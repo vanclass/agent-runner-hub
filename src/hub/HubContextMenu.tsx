@@ -5,6 +5,7 @@ import './hubContextMenu.css';
 type ContextMenuAction = {
   id: string;
   label: string;
+  secondaryText?: string;
   icon?: ReactNode;
   disabled?: boolean;
   disabledReason?: string;
@@ -19,7 +20,7 @@ export type ContextMenuAnchor = { x: number; y: number; invoker: HTMLElement };
 export function HubContextMenu({ anchor, label, groups, onDismiss }: {
   anchor: ContextMenuAnchor;
   label: string;
-  groups: readonly (readonly ContextMenuItem[])[];
+  groups: readonly (readonly ContextMenuItem[] | { heading: string; items: readonly ContextMenuItem[] })[];
   onDismiss: () => void;
 }) {
   const menu = useRef<HTMLDivElement>(null);
@@ -119,13 +120,16 @@ export function HubContextMenu({ anchor, label, groups, onDismiss }: {
       }
     }}>
     <div ref={menu} className="hub-context-menu" role="menu" aria-label={label} tabIndex={-1}>
-      {groups.filter(group => group.length).map((group, index) => <div role="presentation" key={group[0].id}>
+      {groups.map(group => 'items' in group ? group : { heading: undefined, items: group })
+        .filter(group => group.items.length).map(({ heading, items }, index) =>
+        <div role={heading ? 'group' : 'presentation'} aria-label={heading} key={heading ?? items[0].id}>
         {index > 0 && <div role="separator" />}
-        {group.map(item => {
+        {heading && <div className="hub-context-menu-heading" aria-hidden="true">{heading}</div>}
+        {items.map(item => {
           const submenu = 'children' in item;
           const expanded = submenu && item.id === branch?.id;
           return <button type="button" role="menuitem" key={item.id} data-context-item={item.id}
-            title={item.disabledReason} aria-description={item.disabledReason}
+            title={item.disabledReason ?? item.secondaryText} aria-description={item.disabledReason}
             disabled={item.disabled} tabIndex={-1} aria-haspopup={submenu ? 'menu' : undefined}
             aria-expanded={submenu ? expanded : undefined} aria-controls={expanded ? flyoutId : undefined}
             onPointerEnter={event => {
@@ -138,7 +142,9 @@ export function HubContextMenu({ anchor, label, groups, onDismiss }: {
               else { restoreFocus(); onDismiss(); item.select(); }
             }}>
             <span className="hub-context-menu-icon" aria-hidden="true">{item.icon}</span>
-            <span>{item.label}</span>
+            <span>{item.label}
+              {item.secondaryText && <span className="hub-context-menu-detail">{item.secondaryText}</span>}
+            </span>
             {submenu && <span className="menu-arrow" aria-hidden="true">›</span>}
           </button>;
         })}

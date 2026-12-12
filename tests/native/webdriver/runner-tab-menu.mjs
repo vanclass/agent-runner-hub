@@ -1,8 +1,24 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { PNG } from 'pngjs';
 import { BlockedPrerequisite, defineNativeCase, UnverifiedObservation } from '../../../tools/native-probe/case.mjs';
 import { HubActions } from './hub-actions.mjs';
 import { readyInstalledHub, visibleConnection, watchObservations } from './runner-flow.mjs';
 import { executionReleased } from './runner-observations.mjs';
+
+export async function captureTabMenu(browser, name) {
+  if (!process.env.HUB_MENU_SCREENSHOTS) return;
+  const rect = await browser.execute(() => {
+    const { x, y, width, height } = document.querySelector('.hub-context-menu').getBoundingClientRect();
+    return { x, y, width, height, viewport: innerWidth };
+  });
+  const frame = PNG.sync.read(Buffer.from(await browser.takeScreenshot(), 'base64'));
+  const pixels = value => Math.round(value * frame.width / rect.viewport);
+  const menu = new PNG({ width: pixels(rect.width), height: pixels(rect.height) });
+  PNG.bitblt(frame, menu, pixels(rect.x), pixels(rect.y), menu.width, menu.height, 0, 0);
+  await fs.writeFile(path.join(process.env.HUB_MENU_SCREENSHOTS, name + '.png'), PNG.sync.write(menu));
+}
 
 export async function verifyTabDetach(hub, runnerRoot, workloadId) {
   const { browser, dom, tabs, terminal, observations } = hub;
@@ -197,8 +213,36 @@ export const runnerTabMenu = runnerRoot => defineNativeCase({
       defaultContextEventPrevented: true, removalWarningCancelled: true, retainedHelpScrollback: retained.baseY };
   },
   async observe(browser) {
-    const { tabs, dom } = new HubActions(browser);
-    assert.equal(await tabs.openMenu(await tabs.active()), false);
+    const { tabs, dom, settings } = new HubActions(browser);
+    const tab = await tabs.active();
+    const variants = [];
+    for (const language of ['ko', 'en']) {
+      await settings.edit('language', language);
+      for (const theme of ['black', 'light']) {
+        await settings.setTheme(theme);
+        const appearance = await settings.appearance();
+        assert.equal(appearance.language, language);
+        assert.equal(appearance.theme, theme);
+        const edge = await browser.execute(() => ({ clientX: innerWidth - 1, clientY: innerHeight - 1 }));
+        assert.equal(await dom.dispatch(await tabs.rowSelector(tab) + ' .nav-row', 'contextmenu',
+          { ...edge, button: 2 }, 'MouseEvent'), false);
+        const variant = await browser.execute(() => {
+          const menu = document.querySelector('.hub-context-menu');
+          const bounds = menu.getBoundingClientRect();
+          return {
+            headings: [...menu.querySelectorAll('.hub-context-menu-heading')].map(node => node.textContent),
+            fits: bounds.top >= 0 && bounds.left >= 0 && bounds.right <= innerWidth && bounds.bottom <= innerHeight,
+          };
+        });
+        assert.ok(variant.fits);
+        assert.deepEqual(variant.headings, language === 'ko'
+          ? ['러너 관리', '탭 관리'] : ['Runner Management', 'Tab Management']);
+        variants.push({ language, theme, ...variant });
+        await captureTabMenu(browser, language + '-' + theme);
+        await dom.key('.hub-context-menu', 'Escape');
+      }
+    }
+    assert.equal(await tabs.openMenu(tab), false);
     const menu = await browser.execute(() => {
       const panel = document.querySelector('.hub-context-menu');
       const bounds = panel.getBoundingClientRect();
@@ -209,7 +253,7 @@ export const runnerTabMenu = runnerRoot => defineNativeCase({
         labels: rows.map(row => row.textContent.trim()),
         heights: rows.map(row => row.getBoundingClientRect().height),
         separators: panel.querySelectorAll('[role="separator"]').length,
-        tabButtons: tab.querySelectorAll('button').length,
+        tabButtons: tab.querySelectorAll('button:not(.runner-avatar-button)').length,
         rightPadding: getComputedStyle(tab.querySelector('.nav-row')).paddingRight,
       };
     });
@@ -220,6 +264,6 @@ export const runnerTabMenu = runnerRoot => defineNativeCase({
     assert.equal(menu.tabButtons, 1);
     assert.equal(menu.rightPadding, '10px');
     assert.ok(await dom.state('.hub-context-menu'));
-    return { menu, interaction: 'DOM events in the owned Windows WebView' };
+    return { menu, variants, interaction: 'DOM events in the owned Windows WebView' };
   },
 });

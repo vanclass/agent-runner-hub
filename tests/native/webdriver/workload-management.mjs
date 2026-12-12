@@ -946,9 +946,9 @@ async function verifyIssueDetachAndRecover(hub, root, tab, record, secondFixture
   const detached = await verifyTabDetach(hub, root, record.original);
   const exportLabel = async () => {
     await hub.tabs.openMenu(tab);
-    const label = (await hub.dom.state('.hub-context-menu [data-context-item="export"]'))?.text;
+    const label = (await hub.dom.state('.hub-context-menu [data-context-item="export"] .hub-context-menu-detail'))?.text;
     await hub.dom.key('.hub-context-menu', 'Escape');
-    return label?.split(' · ').at(-1);
+    return label;
   };
   assert.equal(await exportLabel(), record.original);
   await recoverLastInTab(hub, root, exact(record));

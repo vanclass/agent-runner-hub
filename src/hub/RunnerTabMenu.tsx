@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from 'react';
 import { ConfirmationDialog } from './ConfirmationDialog';
 import { HubContextMenu, type ContextMenuAnchor, type ContextMenuItem } from './HubContextMenu';
-import { msg, t, type MessageKey } from './i18n';
+import { t, type MessageKey } from './i18n';
 import type { RunnerSession } from './RunnerSession';
 import type { RunnerSessions } from './RunnerSessions';
 import { RunnerRecoveryConfirmation } from './RunnerRecoveryAction';
@@ -106,14 +106,17 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
   const current = () => controls.get(id) === session && same(authenticated, session?.control.authenticatedConnection);
   const restart = controls.restarts.state(id);
   const work = session?.actions.work;
-  const workItems: ContextMenuItem[] = [], lifecycle: ContextMenuItem[] = [];
+  const workItems: ContextMenuItem[] = [];
+  const autoResume: ContextMenuItem[] = [];
+  const workload: ContextMenuItem[] = [];
+  const lifecycle: ContextMenuItem[] = [];
   if (session && work) {
     if (work.run && authenticated) workItems.push(item('run', 'tabMenu.run', () => {
       if (current()) void runTabWork(session, 'run');
     }));
+    if (work.resume) workItems.push(item('resume', 'tabMenu.resume', () => { if (current()) void runTabWork(session, 'resume'); }));
     if (work.interrupt) workItems.push(item('interrupt', 'tabMenu.interrupt', () =>
       setConfirmation({ kind: 'interrupt', name, session, context: interruptContext(session), invoker: anchor.invoker })));
-    if (work.resume) workItems.push(item('resume', 'tabMenu.resume', () => { if (current()) void runTabWork(session, 'resume'); }));
     if (authenticated) {
       const ownsTab = () => controls.get(id) === session;
       const selectTaskAction = (action: () => void) => {
@@ -124,32 +127,23 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
       if (work.finalize) workItems.push(item('finalize', 'tabMenu.finalize', () => selectTaskAction(() =>
         void runTabFinalize(session, authenticated, ownsTab))));
       const detached = work.settle;
-      if (detached) workItems.push(item('settle', 'tabMenu.settle', () => selectTaskAction(() =>
+      if (detached) workload.push(item('settle', 'tabMenu.settle', () => selectTaskAction(() =>
         onSettle({ tab: id, connection: authenticated, detached }))));
     }
-    if (work.configure) workItems.push(item('configure', 'tabMenu.autoResume', () => {
+    if (work.configure) autoResume.push(item('configure', 'tabMenu.autoResume', () => {
       if (!current()) return;
       onSelect();
       void runTabWork(session, 'configure');
     }));
-    if (work.cancel) workItems.push(item('cancel', 'tabMenu.cancelAutoResume', () => { if (current()) void runTabWork(session, 'cancel'); }));
+    if (work.cancel) autoResume.push(item('cancel', 'tabMenu.cancelAutoResume', () => { if (current()) void runTabWork(session, 'cancel'); }));
   }
-  const recent = projectManagementAvailable() ? controls.recentWork.eligible(id) : undefined;
-  if (recent?.selection) workItems.push({
-    ...item('export', 'tabMenu.exportRecentWorkload', () => {
-      const current = controls.recentWork.eligible(id);
-      if (!current?.selection) return;
-      onExport(current.root, { id: crypto.randomUUID(), selection: current.selection, sourceTabName: name });
-    }),
-    label: `${t('tabMenu.exportRecentWorkload')} · ${exportSelectionLabel(recent.selection)}`,
-  });
   if (session && detach?.anchor === anchor && session.actions.canDetach(detach.inspection))
     workItems.push(item('detach', 'tabMenu.detach', () =>
       setConfirmation({ kind: 'detach', session, inspection: detach.inspection, invoker: anchor.invoker })));
   if (session && authenticated && candidate && manualRecovery?.anchor === anchor && manualRecovery.candidate === candidate
     && manualRecovery.connection === recoveryConnection && restart !== 'running') {
     const connection = authenticated;
-    workItems.push(item('recoverLast', 'tabMenu.recoverLast', () => {
+    workload.push(item('recoverLast', 'tabMenu.recoverLast', () => {
       const current = () => controls.get(id) === session && same(connection, session.control.authenticatedConnection);
       if (!current() || !session.actions.recoveryIdle) return;
       void session.control.recovery.recoverLast(candidate, connection.connectionGeneration, current, () =>
@@ -158,6 +152,15 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
       });
     }));
   }
+  const recent = projectManagementAvailable() ? controls.recentWork.eligible(id) : undefined;
+  if (recent?.selection) workload.push({
+    ...item('export', 'tabMenu.exportRecentWorkload', () => {
+      const current = controls.recentWork.eligible(id);
+      if (!current?.selection) return;
+      onExport(current.root, { id: crypto.randomUUID(), selection: current.selection, sourceTabName: name });
+    }),
+    secondaryText: exportSelectionLabel(recent.selection),
+  });
   if (restart === 'ready') lifecycle.push(item('ready', 'tabMenu.restart', () => current() && controls.restarts.restart(id)));
   if (restart === 'deferred') lifecycle.push(item('deferred', 'tabMenu.scheduleRestart', () => current() && controls.restarts.restart(id)));
   if (restart === 'pending') lifecycle.push(item('pending', 'tabMenu.cancelRestart', () => current() && controls.restarts.cancel(id)));
@@ -168,5 +171,11 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
   }));
   const tabs = [item('rename', 'sidebar.rename', onRename), item('close', 'tabMenu.close', () => onRemove(anchor.invoker))];
   return <HubContextMenu anchor={anchor} label={t('tabMenu.label', { name })}
-    groups={[workItems, lifecycle, tabs]} onDismiss={onDismiss} />;
+    groups={[
+      { heading: t('tabMenu.groups.work'), items: workItems },
+      { heading: t('tabMenu.groups.autoResume'), items: autoResume },
+      { heading: t('tabMenu.groups.workload'), items: workload },
+      { heading: t('tabMenu.groups.runner'), items: lifecycle },
+      { heading: t('tabMenu.groups.tab'), items: tabs },
+    ]} onDismiss={onDismiss} />;
 }

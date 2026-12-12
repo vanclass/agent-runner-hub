@@ -781,6 +781,13 @@
     "presentationFailed": "Could not present or close the Hub exit confirmation. {{detail}}"
   },
   "tabMenu": {
+    "groups": {
+      "work": "Work Control",
+      "autoResume": "Auto Resume",
+      "workload": "Workload",
+      "runner": "Runner Management",
+      "tab": "Tab Management"
+    },
     "run": "Run",
     "exportRecentWorkload": "Export Recent Workload",
     "label": "Actions for {{name}}",

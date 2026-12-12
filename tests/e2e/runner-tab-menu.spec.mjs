@@ -865,12 +865,56 @@ for (const lostAdmission of [false, true]) test(
   await expect(menu.locator('[data-context-item="interrupt"], [data-context-item="resume"]')).toHaveCount(0);
 });
 
+test('Runner tab groups follow available commands and skip headings during keyboard navigation', async ({ page }) => {
+  const id = await setup(page, 1, { tray: true });
+  await advertiseRun(page);
+  await state(page, { resume: true, exhausted: true, auto: { enabled: false, phase: 'off', mode: null } });
+  const identity = 'direct-' + 'long-workload-identity-'.repeat(4);
+  await page.evaluate(async ({ id, identity }) => {
+    const { terminalWork } = await import('/tests/fixtures/work.ts');
+    const work = terminalWork(1, 1, { state: 'failed', terminal: true, outcome: 'failed',
+      work_id: { kind: 'direct_turn', id: 'exact-work', original_session_id: identity } });
+    window.__nativeFixture.notify(id, 'work.changed', { change: 'updated', work });
+  }, { id, identity });
+  const menu = await openTabMenu(row(page));
+  const item = id => menu.locator(`[data-context-item="${id}"]`);
+  await expect(item('export')).toHaveAttribute('title', identity);
+  await expect(menu.locator('.hub-context-menu-heading')).toHaveText([
+    'Work Control', 'Auto Resume', 'Workload', 'Runner Management', 'Tab Management',
+  ]);
+  await expect(menu.getByRole('separator')).toHaveCount(4);
+  await expect.poll(() => menu.getByRole('group').evaluateAll(groups => groups.map(group =>
+    [...group.children].map(node => node.dataset.contextItem ?? node.getAttribute('role') ?? 'heading'))))
+    .toEqual([
+      ['heading', 'run', 'resume', 'interrupt'],
+      ['separator', 'heading', 'configure'],
+      ['separator', 'heading', 'export'],
+      ['separator', 'heading', 'ready'],
+      ['separator', 'heading', 'rename', 'close'],
+    ]);
+  const detail = item('export').locator('.hub-context-menu-detail');
+  await expect(detail).toHaveText(identity);
+  await expect(item('export')).toHaveAccessibleName('Export Recent Workload ' + identity);
+  if (process.env.HUB_MENU_SCREENSHOTS)
+    await menu.screenshot({ path: process.env.HUB_MENU_SCREENSHOTS + '/five-groups-chromium.png' });
+  expect(await detail.evaluate(node => node.scrollWidth > node.clientWidth)).toBe(true);
+  await expect(item('run')).toBeFocused();
+  for (const [key, id] of [['End', 'close'], ['ArrowDown', 'run'], ['ArrowUp', 'close'], ['Home', 'run'],
+    ['ArrowDown', 'resume'], ['ArrowDown', 'interrupt'], ['ArrowDown', 'configure'], ['ArrowDown', 'export']]) {
+    await page.keyboard.press(key);
+    await expect(item(id)).toBeFocused();
+  }
+  await page.keyboard.press('Escape');
+  await expect(row(page).locator('.nav-row')).toBeFocused();
+});
+
 test('Runner tab menu requires observed Auto Resume state and the completed Off receipt', async ({ page }) => {
   const id = await setup(page);
   await state(page, { interrupt: false, exhausted: true, auto: { enabled: null, phase: null, mode: null } });
   const tab = row(page);
   const menu = await openTabMenu(tab);
   await expect(menu.getByRole('menuitem')).toHaveText(['Restart', 'Rename', 'Close Tab']);
+  await expect(menu.locator('.hub-context-menu-heading')).toHaveText(['Runner Management', 'Tab Management']);
   await expect(menu.getByRole('separator')).toHaveCount(1);
 
   await state(page, { exhausted: null, auto: { enabled: false, phase: 'off', mode: null } });
@@ -880,6 +924,7 @@ test('Runner tab menu requires observed Auto Resume state and the completed Off 
   await state(page, { auto: { enabled: true, phase: 'waiting', mode: 'custom_interval' }, autoCommand: false });
   await expect(menu.getByRole('menuitem', { name: 'Cancel Auto Resume' })).toHaveCount(0);
   await state(page, { autoCommand: true });
+  await expect(menu.getByRole('group', { name: 'Auto Resume' }).getByRole('menuitem')).toHaveText(['Cancel Auto Resume']);
   await menu.getByRole('menuitem', { name: 'Cancel Auto Resume' }).click();
   await expect.poll(() => commandLog(page)).toEqual([{ id, command: '/auto-resume off' }]);
   await expect(page.getByRole('dialog')).toHaveCount(0);
@@ -896,6 +941,32 @@ test('Runner tab menu requires observed Auto Resume state and the completed Off 
   await expect(page.locator('.runner-output-diagnostic').filter({ hasText: 'CANCELLED' })).toHaveCount(0);
 });
 
+test('Restarting stays disabled and keyboard navigation skips it', async ({ page }) => {
+  await setup(page);
+  await page.evaluate(() => {
+    const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+    const gate = new Promise(resolve => { window.releaseClose = resolve; });
+    native.invoke = async (command, args) => {
+      if (command === 'pty_close') await gate;
+      return invoke(command, args);
+    };
+  });
+  await tabAction(row(page), 'ready');
+  const menu = await openTabMenu(row(page));
+  try {
+    const runner = menu.getByRole('group', { name: 'Runner Management' });
+    await expect(runner.getByRole('menuitem')).toHaveText(['Restarting']);
+    await expect(runner.getByRole('menuitem')).toBeDisabled();
+    await page.keyboard.press('End');
+    await page.keyboard.press('ArrowUp');
+    await expect(menu.locator('[data-context-item="rename"]')).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await expect(menu.locator('[data-context-item="running"]')).not.toBeFocused();
+  } finally {
+    await page.evaluate(() => window.releaseClose());
+  }
+});
+
 test('Runner tab menu schedules and cancels a deferred restart without confirmation', async ({ page }) => {
   const id = await setup(page);
   await page.evaluate(async id => {
@@ -909,7 +980,10 @@ test('Runner tab menu schedules and cancels a deferred restart without confirmat
   await menu.getByRole('menuitem', { name: 'Schedule Restart', exact: true }).click();
   const progress = page.getByRole('button', { name: 'Expand operations. Operations (1)' });
   await expect(progress).toBeVisible();
-  await tabAction(tab, 'pending');
+  await openTabMenu(tab);
+  const runner = menu.getByRole('group', { name: 'Runner Management' });
+  await expect(runner.getByRole('menuitem')).toHaveText(['Cancel Scheduled Restart']);
+  await runner.locator('[data-context-item="pending"]').click();
   await expect(progress).toHaveCount(0);
   await expect(page.getByRole('dialog')).toHaveCount(0);
   expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual([]);

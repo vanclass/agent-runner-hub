@@ -11,11 +11,12 @@ import { readyInstalledHub, stopWatching, visibleConnection } from './runner-flo
 import { executionReleased, workSubmissions } from './runner-observations.mjs';
 import { interruptTask, reportOnly } from './task-interrupt-resume.mjs';
 import { additional, openManager, press, waitForAction, workloadFixture } from './workload-management.mjs';
-import { detachedHubReadiness, recoverExactInTab, recoverLastAfterRestart, recoverLastInTab, verifyTabDetach } from './runner-tab-menu.mjs';
+import { captureTabMenu, detachedHubReadiness, recoverExactInTab, recoverLastAfterRestart, recoverLastInTab, verifyTabDetach } from './runner-tab-menu.mjs';
 
 const exec = promisify(execFile);
 const menu = '.hub-context-menu';
 const exportItem = menu + ' [data-context-item="export"]';
+const exportDetail = exportItem + ' .hub-context-menu-detail';
 const dialog = '.workload-dialog[open]';
 
 async function traceZipResult(browser) {
@@ -67,8 +68,37 @@ export async function verifyRecoveredDirectZip(hub, runnerRoot, tab, identity, a
   const receipts = [];
   for (const [index, archive] of archives.entries()) {
     await tabs.openMenu(tab);
-    const label = (await dom.state(exportItem))?.text;
-    assert.ok(label?.endsWith(identity), label);
+    const label = (await dom.state(exportDetail))?.text;
+    assert.equal(label, identity);
+    const detail = await browser.execute(selector => {
+      const node = document.querySelector(selector);
+      const row = node.closest('button');
+      const bounds = row.getBoundingClientRect();
+      return {
+        clipped: node.scrollWidth > node.clientWidth,
+        full: row.title,
+        smaller: parseFloat(getComputedStyle(node).fontSize) < parseFloat(getComputedStyle(row).fontSize),
+        fits: bounds.right <= innerWidth && bounds.bottom <= innerHeight,
+      };
+    }, exportDetail);
+    assert.deepEqual(detail, { clipped: true, full: identity, smaller: true, fits: true });
+    if (!index && process.env.HUB_MENU_SCREENSHOTS) {
+      const original = await hub.settings.appearance();
+      for (const language of ['ko', 'en']) {
+        for (const theme of ['light', 'black']) {
+          await dom.key(menu, 'Escape');
+          await hub.settings.edit('language', language);
+          await hub.settings.setTheme(theme);
+          const appearance = await hub.settings.appearance();
+          assert.equal(appearance.language, language);
+          assert.equal(appearance.theme, theme);
+          await tabs.openMenu(tab);
+          assert.equal((await dom.state(exportDetail))?.text, identity);
+          await captureTabMenu(browser, 'long-' + language + '-' + theme);
+        }
+      }
+      assert.deepEqual(await hub.settings.appearance(), original);
+    }
     await dom.click(exportItem);
     let collisionText;
     if (index > 0) {
@@ -131,8 +161,8 @@ async function chooseTaskExport(hub, tab, expected, base, action) {
   const { dom, browser, tabs } = hub;
   const count = await browser.execute(() => window.zipProbeResults.length);
   await tabs.openMenu(tab);
-  const label = (await dom.state(exportItem))?.text;
-  assert.equal(label?.split(' · ').at(-1), expected);
+  const label = (await dom.state(exportDetail))?.text;
+  assert.equal(label, expected);
   await dom.click(exportItem);
   if (action) {
     await hub.wait(() => dom.state(dialog + ' .workload-primary'), 'Task ZIP collision decision missing');
@@ -286,7 +316,7 @@ async function verifyTaskDetachAndRecover(hub, root, records, archives) {
   await verifyTabDetach(hub, root, original.workload);
   await recoverExactInTab(hub, root, nextReference);
   await hub.tabs.openMenu(tab);
-  assert.equal((await hub.dom.state(exportItem))?.text.split(' · ').at(-1), next.project + ' #' + next.task);
+  assert.equal((await hub.dom.state(exportDetail))?.text, next.project + ' #' + next.task);
   await hub.dom.key(menu, 'Escape');
   const restartDetach = await verifyTabDetach(hub, root, next.workload);
   return { detached: restartDetach, originalDetach: detached, restartReference: nextReference,
@@ -326,7 +356,7 @@ export function taskCrossProjectExport(runnerRoot) {
         };
         const menuLabel = async ({ close = true } = {}) => {
           await hub.tabs.openMenu(connection.tab);
-          const label = (await hub.dom.state(exportItem))?.text;
+          const label = (await hub.dom.state(exportDetail))?.text;
           if (close) await hub.dom.key(menu, 'Escape');
           return label;
         };
@@ -380,7 +410,7 @@ export function taskCrossProjectExport(runnerRoot) {
           let collisionText;
           if (collision) {
             await hub.wait(() => hub.dom.state(dialog + ' .workload-primary'), 'No ZIP collision decision');
-            assert.equal((await hub.dom.state(dialog + ' .workload-decision-label')).text, label.split(' · ').at(-1));
+            assert.equal((await hub.dom.state(dialog + ' .workload-decision-label')).text, label);
             assert.equal(path.normalize((await hub.dom.state(dialog + ' .workload-path')).text), base);
             collisionText = (await hub.dom.state(dialog)).text;
             console.log('ZIP collision decision:', collisionText);
