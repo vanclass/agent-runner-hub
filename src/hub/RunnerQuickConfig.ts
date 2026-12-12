@@ -3,7 +3,7 @@ import { runnerOwnsPresentation } from './runnerSubmission';
 import { errorText, HubError, msg, type HubText } from './i18n';
 import { copy, same, type ConfigDesired, type SettingKey } from './runnerConfigContract';
 import type { HubSelections } from './HubSelections';
-import { appliedRunMode, confirmedSettings, type ConfigApplication, type RunnerConfigService } from './RunnerConfigService';
+import { appliedRunMode, confirmedSettings, planDiagnostic, type ConfigApplication, type RunnerConfigService } from './RunnerConfigService';
 import type { ControlSnapshot } from './runnerControl';
 import type { RunnerControlConnection } from './runnerControlTransport';
 import type { RunnerCommands } from './RunnerCommands';
@@ -102,7 +102,7 @@ export class RunnerQuickConfig {
     this.provider = new RunnerConfigProvider(control, selections, this.feedback, this.confirmation,
       assignment => this.setting('provider', assignment).reason, reject);
     this.restoration = new RunnerConfigRestoration(control, selections, this.confirmation, this.provider,
-      this.feedback, editable, canRestore);
+      this.feedback, editable, canRestore, application => this.presentApplication(application));
     this.reservations = new RunnerConfigReservations(control, selections, this.feedback);
   }
 
@@ -189,7 +189,7 @@ export class RunnerQuickConfig {
       config.setDraft(desired);
       const planOutcome = await config.createPlan();
       if (planOutcome !== 'accepted' && planOutcome !== 'rejected') {
-        this.feedback.detail = config.error || msg('config.notSent');
+        this.feedback.detail = planDiagnostic(config.plan) || config.error || msg('config.notSent');
         return { failure: { status: planOutcome === 'outcome-unknown' ? 'uncertain' : 'failed' } } as const;
       }
       const plan = config.plan;
@@ -199,7 +199,7 @@ export class RunnerQuickConfig {
         plan?.impact.account_selection === 'reservation', !!plan?.continuation);
       if (!plan || !config.canApply || plan.continuation && !this.control.snapshot.features?.interaction
         || assignment !== undefined && plan.plan_status !== 'ready') {
-        if (plan?.errors.length) this.feedback.detail = msg('config.requestFailed', { code: plan.errors.join(', ') });
+        if (plan?.errors.length || plan?.recommended_next_action) this.feedback.detail = planDiagnostic(plan);
         else if (plan?.continuation && !this.control.snapshot.features?.interaction
           || this.confirmation.confirmations.length && !plan?.continuation && !this.confirmation.continuationCommand)
           this.feedback.detail = msg('quick.unsupportedInteraction');
@@ -288,6 +288,7 @@ export class RunnerQuickConfig {
         : confirmed !== requested ? msg('assignment.mismatch') : '';
     }
     const step = result.results.find(item => item.outcome !== 'success' && item.outcome !== 'not_attempted');
+    if (result.plan?.recommended_next_action) return planDiagnostic(result.plan);
     const status = msg(applyOutcomes[result.apply_status]);
     const code = result.code ?? (result.apply_status === 'partial' ? undefined : step?.code ?? step?.codes?.join(', '));
     return code ? msg('quick.outcome', { status, code }) : status;

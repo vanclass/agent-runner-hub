@@ -50,15 +50,22 @@ export class ConfigFixture {
       operations: ['session_config.inspect', 'session_config.plan', 'session_config.apply'],
       options_page_size: 2, options_revision: true }, results: [] };
   }
+  latestEfforts = ['low', 'max'];
+  latestId = 'fixture-concrete';
+  private concrete(requested: string) {
+    return { id: this.latestId, reasoning_effort: this.latestEfforts.includes(requested) ? requested : 'low' };
+  }
   get executionModel() {
-    return this.current.model.id === 'Latest' ? { id: 'fixture-concrete', reasoning_effort: 'low' } : this.current.model;
+    return this.current.model.id === 'Latest' ? this.concrete(this.current.model.reasoning_effort) : this.current.model;
   }
   models(account: typeof this.current.account) {
     const models: ConfigInspect['options']['models'] = Array.from({ length: 5 }, (_, i) => ({ id: `${account.profile_name === 'second' ? 's' : 'm'}${i}`,
       reasoning_efforts: ['medium', 'high'], service_tiers: i % 2 ? ['default'] : ['default', 'fast'] }));
-    if (this.features.sessionConfig?.latest_model_selection)
-      models.unshift({ id: 'Latest', agent_id: account.agent_id, effective_id: 'fixture-concrete',
-        default_reasoning_effort: 'low', reasoning_efforts: ['low', 'max'], service_tiers: ['default', 'fast'] });
+    if (this.features.sessionConfig?.latest_model_selection) {
+      const concrete = { id: this.latestId, reasoning_efforts: this.latestEfforts, service_tiers: ['default', 'fast'] };
+      models.unshift({ ...concrete, id: 'Latest', agent_id: account.agent_id, effective_id: concrete.id,
+        default_reasoning_effort: 'low' }, concrete);
+    }
     return models;
   }
   inspection(account = this.current.account, offset = 0): ConfigInspect {
@@ -69,9 +76,12 @@ export class ConfigFixture {
     const options = { targets: targets.slice(offset, offset + 2), accounts: accounts.slice(offset, offset + 2),
       models: models.slice(offset, offset + 2), run_modes: ['pure-direct-run', 'direct-run', 'task-run', 'issue-run', 'subagent-run'] };
     return { api_version: 1, revision: this.revision, options_revision: 'b'.repeat(64), current: copy(this.current),
+      next_execution: { model: copy(this.executionModel), service_tier: this.current.service_tier },
       effective: { agent_id: this.current.account.agent_id, account: this.current.account.profile_name,
         model: 'running-model', reasoning_effort: 'medium', service_tier: 'default',
-        source: 'execution', next_model: this.current.model.id, next_reasoning_effort: this.current.model.reasoning_effort,
+        ...(this.features.sessionConfig?.latest_model_selection && {
+          model_selection: { agent_id: this.current.account.agent_id, ...this.current.model } }),
+        source: 'execution', next_model: this.executionModel.id, next_reasoning_effort: this.executionModel.reasoning_effort,
         next_service_tier: this.current.service_tier }, runner_kind: 'existing', setup_required: false,
       availability: copy(this.availability), constraints: [], reserved_account: copy(this.reservedAccount ?? null),
       reserved_provider: this.reservedProvider, provider_reservation_available: this.providerReservationAvailable,
@@ -83,7 +93,16 @@ export class ConfigFixture {
   }
   plan(desired: ConfigDesired): ConfigPlan {
     const resolved = { ...desired, ...(desired.model && { model: { ...this.current.model, ...desired.model } }) };
-    if (resolved.model) delete resolved.model.agent_id;
+    if (resolved.model) {
+      delete resolved.model.agent_id;
+      delete resolved.model.restore;
+      if (this.features.sessionConfig?.latest_model_selection && desired.model?.id && !desired.model.reasoning_effort
+        && !(desired.model.id === 'Latest' && this.current.model.id === 'Latest')) {
+        const row = this.models(desired.account ?? this.current.account).find(m => m.id === desired.model?.id);
+        if (row && !row.reasoning_efforts.includes(this.current.model.reasoning_effort))
+          resolved.model.reasoning_effort = row.default_reasoning_effort ?? row.reasoning_efforts[0];
+      }
+    }
     const changes = Object.fromEntries(Object.entries(resolved).filter(([key, value]) => !same(this.current[key as keyof typeof this.current], value))
       .map(([key, value]) => [key, { from: this.current[key as keyof typeof this.current], to: value }]));
     if (desired.account && this.reservedAccount && !changes.account)
@@ -94,14 +113,27 @@ export class ConfigFixture {
     const steps = ['account', 'model', 'service_tier', 'run_mode', 'target'].filter(k => k in changes || k === 'run_mode' && 'root' in changes);
     if (reservations && !steps.includes('model')) steps.push('model');
     const errors = this.planStatus === 'invalid' ? ['CONFIG_MODEL_INVALID'] : [];
+    const edit = desired.model, provider = this.reservedProvider ?? desired.account?.agent_id ?? this.current.account.agent_id;
+    if (edit && 'restore' in edit && (edit.restore !== true || edit.id !== 'Latest'
+      || !edit.agent_id || !edit.reasoning_effort || !this.features.sessionConfig?.latest_preference_restore))
+      errors.push('INVALID_SESSION_CONFIG_REQUEST');
+    else if (edit && resolved.model?.id === 'Latest') {
+      const effort = edit.reasoning_effort;
+      if (edit.agent_id && edit.agent_id !== provider || effort && !(edit.restore
+        ? ['low', 'medium', 'high', 'xhigh', 'max', ...(provider === 'claude' ? ['default'] : [])]
+        : this.latestEfforts).includes(effort)) errors.push('CONFIG_MODEL_INVALID');
+      else if (this.fault === 'latest-unavailable') errors.push('CONFIG_LATEST_UNAVAILABLE');
+    }
     if (desired.account?.profile_name === 'second' && desired.model?.id && desired.model.id !== 'Latest' && !desired.model.id.startsWith('s'))
       errors.push('CONFIG_MODEL_INVALID');
     if (desired.run_mode && !this.inspection().options.run_modes.includes(desired.run_mode)) errors.push('CONFIG_RUN_MODE_INVALID');
     const status = errors.length ? 'invalid' : this.planStatus as ConfigPlan['plan_status'];
     return { api_version: 1, desired: copy(desired), resolved, revision: this.revision, changes, steps: steps as ConfigPlan['steps'], atomic: false,
       errors, reservations,
-      ...(resolved.model?.id === 'Latest' && { effective_model: {
-        agent_id: this.current.account.agent_id, id: 'fixture-concrete', reasoning_effort: 'low' } }),
+      ...(errors.includes('CONFIG_LATEST_UNAVAILABLE') && {
+        recommended_next_action: 'Check the destination Account and its Provider model catalog.' }),
+      ...(!errors.length && resolved.model?.id === 'Latest' && { effective_model: {
+        agent_id: provider, ...this.concrete(resolved.model.reasoning_effort ?? 'low') } }),
       required_confirmations: this.planStatus === 'confirmation_required' ? ['release_context_in_runner_terminal'] : [],
       impact: { existing_work: 'preserved', execution_settings: 'next_execution',
         account_selection: reservation ? 'reservation' : changes.account ? 'immediate' : 'unchanged' }, plan_status: status,
@@ -234,6 +266,7 @@ export class ConfigFixture {
         result.state = this.applyOutcome ? this.applyOutcome === 'unknown' ? 'outcome-unknown' : 'failure' : 'accepted';
         result.reply = { api_version: 1, apply_status: this.applyOutcome || 'applied', atomic: false,
           results, outcome_unknown: this.applyOutcome === 'unknown', revision: this.revision, current: copy(this.current),
+          next_execution: { model: copy(this.executionModel), service_tier: this.current.service_tier },
           reserved_account: copy(this.reservedAccount ?? null) };
       }
     }

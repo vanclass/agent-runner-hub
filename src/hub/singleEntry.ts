@@ -7,7 +7,7 @@ import { FailedSubmissionDrafts, SubmissionQueue, submitInstruction, submissionO
 import { copy, isDirectRunMode, isSessionProvider, same, sameInstallation, type ConfigAccount, type ConfigDesired, type SessionProvider } from './runnerConfigContract';
 import type { EntryCatalog } from './RunnerOptionCatalogs';
 import type { QuickChange } from './QuickSettings';
-import { settingChanges } from './runnerConfigDefaults';
+import { savedModelRequest, settingChanges } from './runnerConfigDefaults';
 import { confirmedSettings } from './RunnerConfigService';
 import { modeAssignmentMessages } from './RunnerQuickConfig';
 import { RunnerReferenceSelection } from './referenceSelection';
@@ -273,14 +273,12 @@ export class SingleEntry {
       ...(execution?.root && { root: execution.root }), ...(execution?.target && { target: execution.target }),
       ...(account && { account }),
       ...(execution?.tier && { service_tier: execution.tier }) };
-    if (execution?.model || execution?.reasoning) desired.model = {
-      ...(execution?.model && { id: execution.model }),
-      ...(execution?.reasoning && { reasoning_effort: execution.reasoning }),
-    };
+    const model = savedModelRequest(execution?.modelProvider, execution?.model, execution?.reasoning);
+    if (model) desired.model = model;
     const current = config.settings;
     const changes = settingChanges(desired, current ?? {});
     const needsApply = Object.keys(changes).length > 0;
-    if (desired.model?.id === 'Latest' && !config.capability?.latest_model_selection)
+    if (desired.model?.id === 'Latest' && !desired.model.restore && !config.capability?.latest_model_selection)
       throw new HubError(msg('config.unsupported'));
     if (needsApply) {
       if (desired.model?.id === 'Latest' && !changes.model && !changes.account) delete desired.model;

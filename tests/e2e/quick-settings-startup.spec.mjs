@@ -94,16 +94,59 @@ test('startup restores non-Target settings and leaves Runner Target observations
 test('restart restores requested Latest even when the concrete execution uses low', async ({ page }) => {
   const model = { agent_id: 'codex', model: 'Latest', reasoning_effort: 'max', service_tier: 'default' };
   await restore(page, [{ provider: 'codex', model }], { latest: true });
+  const request = { agent_id: 'codex', id: 'Latest', reasoning_effort: 'max', restore: true };
   for (const restart of [false, true]) {
-    if (restart) await page.reload();
+    if (restart) {
+      await page.evaluate(() => sessionStorage.setItem('replacementCatalog', 'yes'));
+      await page.reload();
+    }
     await runner(page, 0).click();
-    await expect(quickField(page, 'Model')).toHaveText('fixture-concrete');
-    await expect(quickField(page, 'Reasoning effort')).toHaveText('low');
+    await expect(quickField(page, 'Model')).toHaveText(restart ? 'fixture-replacement' : 'fixture-concrete');
+    await expect(quickField(page, 'Reasoning effort')).toHaveText(restart ? 'low' : 'max');
     expect((await preferences(page)).runnerSelections[tabId(0)].model).toEqual(model);
     expect(effects((await evidence(page))[0]).map(r => r.desired.model)).toEqual(
-      Array(2).fill({ agent_id: 'codex', id: 'Latest', reasoning_effort: 'max' }));
+      [request, request]);
   }
 });
+
+test('Latest apply failure reports the outcome once and retains the saved request', async ({ page }) => {
+  const model = { agent_id: 'codex', model: 'Latest', reasoning_effort: 'max', service_tier: 'default' };
+  await restore(page, [{ model }], { latest: true, startupConfig: { 'pty-1': { applyOutcome: 'failed' } } });
+  await runner(page, 0).click();
+  await expect(page.locator('.runner-output-diagnostic')).toContainText('The change failed');
+  const [entry] = await evidence(page);
+  expect(effects(entry).map(r => r.operation)).toEqual(['session_config.plan', 'session_config.apply']);
+  expect(entry.settings.model.id).toBe('m0');
+  expect((await preferences(page)).runnerSelections[tabId(0)].model).toEqual(model);
+});
+
+test('matching Latest skips replay for Fast but replays with a changed Account', async ({ page }) => {
+  const model = { agent_id: 'codex', model: 'Latest', reasoning_effort: 'max', service_tier: 'fast' };
+  const current = { model: { id: 'Latest', reasoning_effort: 'max' } };
+  const accountIdentity = { agent_id: 'codex', profile_name: 'second' };
+  await restore(page, [{ model }, { model, accountIdentity }], { latest: true, lowOnly: true,
+    startupConfig: { 'pty-1': { current }, 'pty-2': { current } } });
+  await expect.poll(async () => (await evidence(page)).slice(0, 2).map(s => s.settings.service_tier))
+    .toEqual(['fast', 'fast']);
+  const [first, second] = await evidence(page);
+  expect(effects(first).map(r => r.desired)).toEqual(Array(2).fill({ service_tier: 'fast' }));
+  expect(effects(second).map(r => r.desired)).toEqual(Array(2).fill({
+    account: accountIdentity, service_tier: 'fast',
+    model: { agent_id: 'codex', id: 'Latest', reasoning_effort: 'max', restore: true },
+  }));
+});
+
+for (const supported of [true, false]) test('Latest restoration reports ' + (supported ? 'catalog failure' : 'missing capability'),
+  async ({ page }) => {
+    const model = { agent_id: 'codex', model: 'Latest', reasoning_effort: 'max', service_tier: 'default' };
+    await restore(page, [{ provider: 'codex', model }], { latest: true, latestRestore: supported,
+      startupConfig: { 'pty-1': { fault: 'latest-unavailable' } } });
+    await runner(page, 0).click();
+    await expect(page.locator('.runner-output-diagnostic')).toContainText(supported
+      ? 'Check the destination Account' : 'cannot restore saved Latest');
+    expect(effects((await evidence(page))[0]).map(r => r.operation)).toEqual(supported ? ['session_config.plan'] : []);
+    expect((await preferences(page)).runnerSelections[tabId(0)].model).toEqual(model);
+  });
 
 test('startup restores a model change with incomplete options and ignores saved Target', async ({ page }) => {
   const matching = { model: { agent_id: 'codex', model: 'm0', reasoning_effort: 'medium', service_tier: 'default' } };

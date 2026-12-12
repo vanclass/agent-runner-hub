@@ -173,7 +173,40 @@ export function quickSettings(runnerRoot, entryOnly = false, latestOnly = false)
           await close();
           assert.equal((await hub.dom.state(button(3))).text, selection.model);
           assert.equal((await hub.dom.state(button(4))).text, selection.reasoning_effort);
-          return { intent: selection.model_selection, model: selection.model, effort: selection.reasoning_effort };
+          if (!connection.snapshot.features.sessionConfig.latest_preference_restore)
+            throw new BlockedPrerequisite('Installed Runner lacks saved Latest restoration support');
+          const saved = selection.model_selection;
+          const alternate = latest.reasoning_efforts.find(value => value !== saved.reasoning_effort);
+          if (!alternate) throw new BlockedPrerequisite('No alternate effort for the restoration check');
+          await click(4);
+          const efforts = await choices();
+          await choose(efforts, efforts.find(row => row.enabled && row.value === alternate));
+          await observe(o => o.selection.model_selection?.reasoning_effort === alternate);
+          const desired = { model: { ...saved, restore: true } };
+          const send = async request => {
+            const { result } = await readConfigRequest(browser, connection, { api_version: 1, ...request });
+            assert.equal(result.state, 'accepted', result.code);
+            return result.reply;
+          };
+          const plan = await send({ operation: 'session_config.plan', desired });
+          assert.deepEqual(plan.desired, desired);
+          assert.equal(plan.plan_status, 'ready');
+          assert.deepEqual(plan.reservations ?? {}, {});
+          const applied = await send({ operation: 'session_config.apply', desired: plan.desired,
+            plan_id: plan.plan_id, revision: plan.revision });
+          assert.equal(applied.apply_status, 'applied');
+          const readback = await send({ operation: 'session_config.inspect', offset: 0 });
+          assert.deepEqual(readback.current.model, applied.current.model);
+          assert.deepEqual(readback.current.model, { id: saved.id, reasoning_effort: saved.reasoning_effort });
+          assert.deepEqual(readback.effective.model_selection, saved);
+          assert.deepEqual(readback.next_execution.model, {
+            id: plan.effective_model.id, reasoning_effort: plan.effective_model.reasoning_effort });
+          const restored = await observe(o => o.selection.model_selection?.reasoning_effort === saved.reasoning_effort);
+          assert.deepEqual(restored.selection.model_selection, saved);
+          assert.equal((await hub.dom.state(button(3))).text, restored.selection.model);
+          assert.equal((await hub.dom.state(button(4))).text, restored.selection.reasoning_effort);
+          return { intent: saved, model: restored.selection.model, effort: restored.selection.reasoning_effort,
+            restored: plan.desired.model, next: readback.next_execution.model };
         }
         await close();
         await click(4);

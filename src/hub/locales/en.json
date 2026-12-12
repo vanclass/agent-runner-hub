@@ -870,6 +870,7 @@
     "receiptUnknown": "Completion is unconfirmed. Do not repeat this apply, even if a later value matches. Review this Runner's final receipts and logs.",
     "identityChanged": "Runner or account identity is invalid or changed. Discard the list and inspect again.",
     "requestFailed": "Runner rejected or failed the request: {{code}}",
+    "restoreUnavailable": "This Runner cannot restore saved Latest preferences. Use a Runner with Latest restoration support.",
     "draftChanged": "The draft changed while checking. Inspect and create a new plan.",
     "stalePlan": "Runner state changed or the plan is stale. Inspect and explicitly create a new plan.",
     "unsupported": "This Runner does not offer supported guarded session configuration. Update or select a Runner with options_revision support.",

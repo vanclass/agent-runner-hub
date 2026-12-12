@@ -51,12 +51,18 @@ export function settingChanges(desired: ConfigDesired, current: ConfigDesired): 
   }));
 }
 
+export function savedModelRequest(agent_id?: string, id?: string, reasoning_effort?: string): ConfigDesired['model'] {
+  if (agent_id && id === 'Latest' && reasoning_effort)
+    return { agent_id, id, reasoning_effort, restore: true };
+  if (id || reasoning_effort) return { ...(id && { id }), ...(reasoning_effort && { reasoning_effort }) };
+}
+
 export function startupSettings(defaults: EntryDefaults, provider: string, currentMode: string): ConfigDesired {
   const desired: ConfigDesired = {};
   const account = defaults.accountIdentity;
   if (account?.agent_id === provider) desired.account = account;
   if (defaults.model?.agent_id === provider && (!account || desired.account)) {
-    desired.model = { id: defaults.model.model, reasoning_effort: defaults.model.reasoning_effort };
+    desired.model = savedModelRequest(provider, defaults.model.model, defaults.model.reasoning_effort);
     desired.service_tier = defaults.model.service_tier;
   }
   const mode = defaults.runMode;

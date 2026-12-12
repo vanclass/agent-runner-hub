@@ -56,6 +56,7 @@ pub struct Capability { pub version: u32, pub operations: Vec<String>, pub optio
     #[serde(default)] pub dependent_account_reservation: bool,
     #[serde(default)] pub independent_quick_settings: bool,
     #[serde(default)] pub latest_model_selection: bool,
+    #[serde(default)] pub latest_preference_restore: bool,
     #[serde(default)] pub test_account_providers: Vec<String> }
 impl Capability {
     fn read(value: &Value) -> Option<Self> {
@@ -83,8 +84,9 @@ impl Capability {
                 Request::SessionConfig(session_config::Request::Plan { desired, .. }
                     | session_config::Request::Apply { desired, .. }
                     | session_config::Request::ConfirmReservation { desired, .. }) =>
-                    self.latest_model_selection || desired.model.as_ref().and_then(Option::as_ref)
-                        .and_then(|m| m.id.as_ref()?.as_deref()) != Some("Latest"),
+                    desired.model.as_ref().and_then(Option::as_ref).is_none_or(|model|
+                        (self.latest_model_selection || model.id.as_ref().and_then(Option::as_deref) != Some("Latest"))
+                        && (model.restore.is_none() || self.latest_preference_restore)),
                 Request::SessionConfig(session_config::Request::Catalog { account, .. }) =>
                     self.destination_catalogs.iter().any(|kind| kind == if account.is_some() { "models" } else { "accounts" }),
                 _ => true,

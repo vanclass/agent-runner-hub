@@ -25,7 +25,7 @@ export type ConfigSettings = { target: string; account: ConfigAccount; model: Co
   service_tier: string; run_mode: string; root: string };
 export type ConfigDesired = {
   [K in keyof ConfigSettings]?: (K extends 'model'
-    ? { agent_id?: string; id?: string | null; reasoning_effort?: string | null } : ConfigSettings[K]) | null;
+    ? { agent_id?: string; id?: string | null; reasoning_effort?: string | null; restore?: true } : ConfigSettings[K]) | null;
 };
 export type SettingKey = keyof ConfigSettings | 'provider' | 'reasoning_effort';
 export type SettingApplication = 'immediate' | 'next_execution' | 'reservation' | 'unavailable';
@@ -45,7 +45,8 @@ export type ConfigModelOption = { id: string; agent_id?: string; effective_id?: 
 export type ConfigOptions = { targets: ConfigTarget[]; accounts: ConfigAccount[]; models: ConfigModelOption[]; run_modes: string[] };
 export type ConfigCapability = { version: 1; operations: string[]; options_page_size: number; options_revision: boolean;
   provider_selection_scope?: string; provider_reservation?: boolean; dependent_account_reservation?: boolean;
-  latest_model_selection?: boolean; independent_quick_settings?: boolean; test_account_selection?: boolean; test_account_providers?: string[]; destination_catalogs?: string[] };
+  latest_model_selection?: boolean; latest_preference_restore?: boolean; independent_quick_settings?: boolean;
+  test_account_selection?: boolean; test_account_providers?: string[]; destination_catalogs?: string[] };
 export type SessionProvider = 'codex' | 'claude';
 export const isSessionProvider = (value: unknown): value is SessionProvider => value === 'codex' || value === 'claude';
 export type ProviderOption = { agent_id: string; label: string; selected: boolean; available: boolean; disabled_reason: string };
@@ -92,6 +93,7 @@ export type ConfigPlan = { api_version: 1; revision: string; desired: ConfigDesi
   changes: Partial<Record<keyof ConfigSettings, { from: unknown; to: unknown }>>; steps: ConfigStep[];
   atomic: false; errors: string[]; required_confirmations: string[]; impact: Record<string, string>;
   effective_model?: QualifiedModel | null;
+  recommended_next_action?: string;
   resolved?: ConfigDesired; reservations?: Partial<Record<ConfigStep, ConfigDesired>>;
   continuation?: { operation: 'session_config.confirm_reservation'; interaction_owner: 'runner_terminal' };
   plan_status: 'ready' | 'invalid' | 'confirmation_required'; plan_id?: string | null };
@@ -222,6 +224,7 @@ export function isPlan(v: unknown): v is ConfigPlan {
     && new Set(v.steps).size === v.steps.length && strings(v.errors) && strings(v.required_confirmations)
     && record(v.impact) && ['ready', 'invalid', 'confirmation_required'].includes(String(v.plan_status))
     && (v.effective_model == null || isQualifiedModel(v.effective_model))
+    && (v.recommended_next_action === undefined || typeof v.recommended_next_action === 'string')
     && (v.resolved === undefined || record(v.resolved))
     && (v.reservations === undefined || record(v.reservations)
       && Object.entries(v.reservations).every(([step, value]) => steps.includes(step) && record(value)))

@@ -70,7 +70,8 @@ pub(super) fn configure_test_session(harness: &mut Harness, session: &Arc<Sessio
         .or_else(|| model.reasoning_efforts.first()).expect("No reasoning effort");
     let tier = model.service_tiers.iter().find(|t| t.as_str() == "default").expect("No default service tier");
     let desired = config::Desired { account:Some(Some(selection.account.clone())),
-        model:Some(Some(config::ModelEdit { agent_id:model.agent_id.clone(), id:Some(Some(model.id.clone())), reasoning_effort:Some(Some(effort.clone())) })),
+        model:Some(Some(config::ModelEdit { agent_id:model.agent_id.clone(), id:Some(Some(model.id.clone())),
+            reasoning_effort:Some(Some(effort.clone())), restore:None })),
         service_tier:Some(Some(tier.clone())),
         run_mode:Some(Some("direct-run".into())), root:Some(Some(selection.runner_root.clone())),
         target:Some(Some("workspace".into())) };

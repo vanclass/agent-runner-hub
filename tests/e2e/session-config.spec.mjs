@@ -7,19 +7,46 @@ test('Latest catalog, plan preview and next execution retain separate identities
     const { ConfigFixture } = await import('/tests/fixtures/sessionConfig.ts');
     const fixture = new ConfigFixture();
     fixture.features.sessionConfig.latest_model_selection = true;
+    fixture.features.sessionConfig.latest_preference_restore = true;
+    fixture.latestEfforts = ['low'];
     const inspection = fixture.inspection();
     const intent = { agent_id: 'codex', id: 'Latest', reasoning_effort: 'max' };
-    const plan = fixture.plan({ model: intent });
+    const explicit = fixture.plan({ model: intent });
+    const plan = fixture.plan({ model: { ...intent, restore: true } });
     const applied = { api_version: 1, atomic: false, apply_status: 'applied', outcome_unknown: false,
       results: [{ setting: 'model', owner_status: 'SUCCESS', outcome: 'success', committed: plan.resolved }],
       current: { ...fixture.current, ...plan.resolved },
       next_execution: { model: { id: 'fixture-concrete', reasoning_effort: 'low' }, service_tier: 'default' } };
-    const valid = isInspection(inspection) && isPlan(plan) && isApply(applied, plan);
+    const valid = explicit.plan_status === 'invalid' && explicit.errors.includes('CONFIG_MODEL_INVALID')
+      && plan.plan_status === 'ready' && plan.effective_model.reasoning_effort === 'low'
+      && !('restore' in plan.resolved.model) && isInspection(inspection) && isPlan(plan) && isApply(applied, plan);
     inspection.options.models[0].agent_id = 'claude';
     return { valid, crossed: isInspection(inspection), incomplete: isPlan({ ...plan, effective_model: {} }),
       malformed: isApply({ ...applied, next_execution: { model: intent } }, plan) };
   });
   expect(evidence).toEqual({ valid: true, crossed: false, incomplete: false, malformed: false });
+});
+
+test('ordinary unsupported Latest edits cannot apply or turn into a restore', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { createConfigHarness } = await import('/tests/fixtures/sessionConfig.ts');
+    const { fixture, service } = createConfigHarness();
+    fixture.latestEfforts = ['low'];
+    Object.assign(fixture.features.sessionConfig, { latest_model_selection: true, latest_preference_restore: true });
+    fixture.current.model = { id: 'Latest', reasoning_effort: 'low' };
+    fixture.changed();
+    const attempts = [];
+    for (const model of [{ reasoning_effort: 'max' }, { id: 'Latest', reasoning_effort: 'max' }]) {
+      service.setDraft({ model });
+      await service.createPlan();
+      attempts.push({ errors: service.plan.errors, canApply: service.canApply });
+    }
+    return { attempts, writes: fixture.requests.map(r => r.desired) };
+  });
+  expect(result.attempts).toEqual(Array(2).fill({ errors: ['CONFIG_MODEL_INVALID'], canApply: false }));
+  expect(result.writes).toEqual([{ model: { reasoning_effort: 'max' } },
+    { model: { id: 'Latest', agent_id: 'codex', reasoning_effort: 'max' } }]);
 });
 
 test('Single Entry replaces only the completed installation, Provider and exact profile', async ({ page }) => {

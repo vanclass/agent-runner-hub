@@ -80,14 +80,32 @@ To check Latest and the Provider menu against a configured installation, run
 node tools/native-probe/hub.mjs --case latest-settings --case provider-navigation --runner-root "<absolute Runner Workspace root>"
 ```
 
-Use an authenticated Provider with Latest available and session switching enabled.
-`latest-settings` selects Latest in the probe tab. Compare the menu checkmark
-with the concrete Model and Reasoning buttons. A clock indicates a reservation.
+Use an authenticated Provider with Latest available, an alternate effort and
+session switching enabled. `latest-settings` selects Latest, changes the effort
+in its own tab, then restores the saved request through native plan and apply.
+Compare `observations.intent` and `observations.next` in the case evidence with
+the concrete Model and Reasoning buttons. A clock indicates a reservation.
+A Runner without `latest_preference_restore` cannot perform this check.
+For a controlled catalog change, run `npm run test:e2e -- --grep Latest`
+and compare the saved max request with the supported and low-only catalogs.
 `provider-navigation` opens `/provider`, expands Provider Selection, visits
 Default Provider Settings and backs out. Check Reasoning Grades and Subagents
 under Reasoning Settings and the highlighted row on return. The case cancels
 the first menu, switches the session to None and restores its original Provider.
 It does not edit startup defaults or send a work instruction.
+
+Run the write check separately on Windows with a local Runner source checkout
+that includes the Runner test fixtures. The probe stages its committed HEAD
+under the disposable Hub profile and supplies a controlled Codex catalog.
+
+```text
+node tools/native-probe/hub.mjs --case provider-reasoning --producer-source "<absolute Runner source root>"
+```
+
+The case edits the low grade, reopens Reasoning Settings, cancels a second
+edit and checks the saved file and highlighted return row. The settings file
+belongs to the disposable installation. No shared settings or live inference
+are needed.
 
 `runner-pool` observes startup standby readiness in a fresh Hub profile and
 checks that sidebar Add retains the original PTY and control generation. It

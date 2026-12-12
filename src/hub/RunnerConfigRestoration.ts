@@ -1,7 +1,9 @@
 import type { QuickConfigFeedback, QuickConfigSession, QuickConfigSelections } from './RunnerQuickConfig';
 import type { RunnerConfigProvider } from './RunnerConfigProvider';
 import type { RunnerConfigConfirmation } from './RunnerConfigConfirmation';
-import { msg, type HubText } from './i18n';
+import { errorText, msg, type HubText } from './i18n';
+import { planDiagnostic, type ConfigApplication } from './RunnerConfigService';
+import { runnerOwnsPresentation } from './runnerSubmission';
 import { isSessionProvider } from './runnerConfigContract';
 import { startupSettings, savedProvider, settingChanges } from './runnerConfigDefaults';
 
@@ -14,7 +16,8 @@ export class RunnerConfigRestoration {
     private readonly selections: QuickConfigSelections,
     private readonly confirmation: Pick<RunnerConfigConfirmation, 'interactionBusy' | 'hasContinuation' | 'clearRequirements'>,
     private readonly provider: Pick<RunnerConfigProvider, 'change'>, private readonly feedback: QuickConfigFeedback,
-    private readonly editable: () => boolean, private readonly canRestore: () => boolean) {}
+    private readonly editable: () => boolean, private readonly canRestore: () => boolean,
+    private readonly presentApplication: (application: ConfigApplication) => void) {}
 
   get pending() { return this.selections()?.restoreAtStartup && !this.finished; }
   get active() { return this.restoring; }
@@ -53,13 +56,23 @@ export class RunnerConfigRestoration {
     const applicable = () => this.pending === true && owner === this.selections() && snapshot === owner.defaults
       && this.canRestore() && !config.uncertain;
     let drafted = false;
+    let failure: HubText = '';
     const provider = savedProvider(snapshot);
+    const saved = snapshot.model ?? (provider ? snapshot.providerPreferences?.[provider]?.model : undefined);
+    const latest = saved?.model === 'Latest' && saved.agent_id === provider;
     this.restoring = true;
     try {
       if (provider && provider !== config.observedAgentId
         && (this.startupBlocked() || config.capability?.independent_quick_settings
-          && config.settingApplication('provider') !== 'immediate' || !await this.provider.change(provider))) return;
-      if (!applicable() || !config.inspectionApplicable) return;
+          && config.settingApplication('provider') !== 'immediate' || !await this.provider.change(provider))) {
+        failure = this.feedback.detail || msg('config.notSent');
+        return;
+      }
+      if (!applicable()) return;
+      if (!config.inspectionApplicable) {
+        failure = msg('config.restoreUnavailable');
+        return;
+      }
       const settings = config.settings;
       if (!settings || !isSessionProvider(config.observedAgentId)) return;
       const picks = provider === config.observedAgentId && provider ? snapshot.providerPreferences?.[provider] : undefined;
@@ -68,28 +81,49 @@ export class RunnerConfigRestoration {
         model: picks?.model === null || picks?.accountIdentity === null ? undefined : snapshot.model ?? picks?.model };
       const desired = startupSettings(defaults, config.observedAgentId, settings.run_mode);
       const changes = settingChanges(desired, settings);
+      if (changes.account && desired.model?.restore) changes.model = desired.model;
       const keys = config.settingKeys(changes);
       const ready = () => applicable() && (!config.capability?.independent_quick_settings
         || keys.every(key => {
           const mode = config.settingApplication(key);
           return mode === 'immediate' || mode === 'next_execution';
         }));
-      if (!keys.length || !ready()) return;
+      if (!keys.length) return;
+      if (!ready()) {
+        failure = msg('assignment.unavailable');
+        return;
+      }
       this.control.assignmentLocked = drafted = true;
       config.resetDraft();
       config.setDraft(changes);
       await config.createPlan();
-      if (ready() && config.canApply && config.plan?.plan_status === 'ready'
-        && !Object.keys(config.plan.reservations ?? {}).length && config.plan.impact.account_selection !== 'reservation'
-        && config.plan.steps.length) await config.apply(undefined, ready);
-    } catch {
-      // Saved settings are best-effort. Explicit operations report their own failures.
+      if (!applicable()) return;
+      const plan = config.plan;
+      if (!ready() || !config.canApply || plan?.plan_status !== 'ready'
+        || Object.keys(plan.reservations ?? {}).length || plan.impact.account_selection === 'reservation') {
+        if (plan?.recommended_next_action || !runnerOwnsPresentation(plan?.presentation_disposition))
+          failure = planDiagnostic(plan) || config.error || msg('config.notSent');
+        return;
+      }
+      if (!plan.steps.length) return;
+      const application = await config.apply(undefined, ready);
+      const result = application?.result;
+      if (!application) failure = config.error || msg('config.notSent');
+      else if (application.verification !== 'verified' || result?.apply_status !== 'applied') {
+        if (latest) this.presentApplication(application);
+      } else if (changes.model?.restore && settingChanges({ model: changes.model }, result.current ?? {}).model) {
+        failure = msg('runtime.entry.selectionMismatch');
+      }
+    } catch (reason) {
+      failure = errorText(reason);
     } finally {
       if (drafted) config.resetDraft();
       if (drafted) this.control.assignmentLocked = false;
       this.restoring = false;
       this.finished = true;
-      this.feedback.detail = ''; this.confirmation.clearRequirements(); this.feedback.changed();
+      this.feedback.detail = latest ? failure : '';
+      if (this.feedback.detail) this.feedback.report(this.feedback.detail);
+      this.confirmation.clearRequirements(); this.feedback.changed();
     }
   }
 }

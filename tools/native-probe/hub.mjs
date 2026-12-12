@@ -141,7 +141,8 @@ export async function runProbe(args, { smoke = false } = {}) {
     runnerIssueSubmission(runnerRoot, false, 'references'),
     runnerIssueSubmission(runnerRoot, false, 'task-run'));
   cases.push(semanticWorkCase(runnerRoot, root, 'runner-quick'));
-  cases.push(providerSwitchCase(runnerRoot), providerNavigationCase(runnerRoot));
+  cases.push(providerSwitchCase(runnerRoot), providerNavigationCase(runnerRoot),
+    providerNavigationCase(undefined, { source: values.get('--producer-source') }));
   cases.push(providerReservationCase(runnerRoot, values.get('--direct-root')));
   const providerWork = [providerWorkCase(runnerRoot, 'runner'), providerWorkCase(runnerRoot, 'single-entry')];
   cases.push(...providerWork);

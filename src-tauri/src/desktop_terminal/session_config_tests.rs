@@ -391,7 +391,7 @@ fn typed_requests_reject_extra_fields_bad_evidence_and_boolean_versions() {
 #[test]
 fn latest_model_intent_and_concrete_preview_round_trip() {
     let mut protocol = configured();
-    let model = json!({"agent_id":"codex","id":"Latest","reasoning_effort":"max"});
+    let model = json!({"agent_id":"codex","id":"Latest","reasoning_effort":"max","restore":true});
     let input = json!({"operation":"session_config.plan","api_version":1,"desired":{"model":model}});
     let request: session_config::Request = serde_json::from_value(input.clone()).unwrap();
     request.validate().unwrap();
@@ -401,12 +401,33 @@ fn latest_model_intent_and_concrete_preview_round_trip() {
     let mut cap = capability();
     cap["latest_model_selection"] = json!(true);
     protocol.snapshot.features.discover(&json!({"session_config":cap}));
+    assert!(!protocol.snapshot.features.supports(&feature));
+    cap["latest_preference_restore"] = json!(true);
+    protocol.snapshot.features.discover(&json!({"session_config":cap}));
     assert!(protocol.snapshot.features.supports(&feature));
     let reply = json!({"api_version":1,"revision":"r","desired":input["desired"],"changes":{},
         "steps":["model"],"atomic":false,"errors":[],"required_confirmations":[],"impact":{},
         "plan_status":"ready","plan_id":"p","resolved":{"model":{"id":"Latest","reasoning_effort":"max"}},
         "effective_model":{"agent_id":"codex","id":"m","reasoning_effort":"low"}});
     assert_eq!(serde_json::to_value(request.response(&reply).unwrap()).unwrap(), reply);
+    let apply = json!({"operation":"session_config.apply","api_version":1,"desired":reply["desired"],
+        "revision":"a".repeat(64),"plan_id":"b".repeat(64)});
+    let parsed: session_config::Request = serde_json::from_value(apply.clone()).unwrap();
+    parsed.validate().unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), apply);
+    let mut failed = reply.clone();
+    failed["plan_status"] = json!("invalid");
+    failed["plan_id"] = json!(null);
+    failed["errors"] = json!(["CONFIG_LATEST_UNAVAILABLE"]);
+    failed["recommended_next_action"] = json!("Check the destination Account.");
+    failed["effective_model"] = json!(null);
+    assert_eq!(serde_json::to_value(request.response(&failed).unwrap()).unwrap(), failed);
+    for bad in [json!({"id":"Latest","restore":true}), json!({"id":"fixed","restore":true}),
+        json!({"id":"Latest","agent_id":"codex","reasoning_effort":"max","restore":false})] {
+        let invalid: session_config::Request = serde_json::from_value(json!({
+            "operation":"session_config.plan","api_version":1,"desired":{"model":bad}})).unwrap();
+        assert!(invalid.validate().is_err());
+    }
     let option = json!({"id":"Latest","agent_id":"codex","effective_id":"m","default_reasoning_effort":"low",
         "reasoning_efforts":["low"],"service_tiers":["default"]});
     let parsed: session_config::ModelOption = serde_json::from_value(option.clone()).unwrap();

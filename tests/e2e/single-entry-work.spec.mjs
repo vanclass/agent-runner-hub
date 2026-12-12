@@ -97,6 +97,7 @@ test('Single Entry reopens qualified Latest and verifies intent before standby d
   await page.evaluate(() => window.__nativeFixture.exit('pty-1', 0));
   await chooseQuick(page, 'Model', 'Latest Codex');
   await chooseQuick(page, 'Reasoning effort', 'max');
+  await page.evaluate(() => sessionStorage.setItem('replacementCatalog', 'yes'));
   await page.reload();
   await expect(quickField(page, 'Model')).toHaveText('Latest');
   await expect(quickField(page, 'Reasoning effort')).toHaveText('max');
@@ -107,11 +108,11 @@ test('Single Entry reopens qualified Latest and verifies intent before standby d
   const assigned = await page.evaluate(() => {
     const session = window.__nativeFixture.sessions.get('pty-1');
     return { desired: session.feature.config.requests.find(r => r.operation === 'session_config.apply')?.desired,
-      selection: session.control.observation.selection };
+      selection: window.__nativeFixture.deliveredSets[0].selection };
   });
   const model = { agent_id: 'codex', id: 'Latest', reasoning_effort: 'max' };
-  expect(assigned).toMatchObject({ desired: { model }, selection: {
-    model_selection: model, model: 'fixture-concrete', reasoning_effort: 'low' } });
+  expect(assigned).toMatchObject({ desired: { model: { ...model, restore: true } }, selection: {
+    model_selection: model, model: 'fixture-replacement', reasoning_effort: 'low' } });
 });
 
 async function ready(page, options = {}) {
@@ -119,6 +120,42 @@ async function ready(page, options = {}) {
   await configure(page);
   await expect(page.locator('.spare-status')).toHaveCount(0);
 }
+
+for (const supported of [true, false]) test('Single Entry stops after Latest ' + (supported ? 'failure' : 'capability absence'),
+  async ({ page }) => {
+    await ready(page, { quick: true, latest: true, latestRestore: supported,
+      startupConfig: { 'pty-1': { fault: 'latest-unavailable' } } });
+    await chooseQuick(page, 'Model', 'Latest Codex');
+    await chooseQuick(page, 'Reasoning effort', 'max');
+    await page.locator('textarea[data-instruction]').fill('Keep this draft');
+    await assign(page);
+    await expect(page.locator('.runner-output-diagnostic')).toContainText(supported
+      ? 'Check the destination Account' : 'cannot restore saved Latest');
+    const state = await page.evaluate(() => {
+      const { feature } = window.__nativeFixture.sessions.get('pty-1');
+      return { sent: feature.requests.some(r => r.operation === 'work.submit'),
+        writes: feature.config.requests.filter(r => r.desired).map(r => r.operation),
+        saved: JSON.parse(localStorage.getItem('agent-runner-hub.preferences.v1')).singleEntry.execution };
+    });
+    expect(state).toMatchObject({ sent: false, writes: supported ? ['session_config.plan'] : [],
+      saved: { modelProvider: 'codex', model: 'Latest', reasoning: 'max' } });
+    expect(state.saved).not.toHaveProperty('restore');
+  });
+
+for (const matched of [true, false]) test('Single Entry without restore capability handles ' +
+  (matched ? 'matching Latest intent' : 'an incomplete Latest choice'), async ({ page }) => {
+  const current = { model: { id: 'Latest', reasoning_effort: 'max' } };
+  await ready(page, { quick: true, latest: true, latestRestore: false,
+    startupConfig: matched ? { 'pty-1': { current } } : {} });
+  await chooseQuick(page, 'Model', 'Latest Codex');
+  if (matched) await chooseQuick(page, 'Reasoning effort', 'max');
+  await page.locator('textarea[data-instruction]').fill('Deliver without replay');
+  await assign(page);
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.deliveredSets.length)).toBe(1);
+  const requests = await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.config.requests
+    .flatMap(r => r.desired?.model ? [r.desired.model] : []));
+  expect(requests).toEqual(matched ? [] : Array(2).fill({ id: 'Latest', agent_id: 'codex' }));
+});
 
 test('Single Entry withholds work if Latest was replaced by its concrete pair', async ({ page }) => {
   await ready(page, { quick: true, latest: true });
@@ -140,7 +177,7 @@ test('Single Entry withholds work if Latest was replaced by its concrete pair', 
     return { intent: session.control.observation.selection.model_selection,
       submitted: session.feature.requests.some(r => r.operation === 'work.submit') };
   });
-  expect(result).toMatchObject({ intent: { id: 'fixture-concrete', reasoning_effort: 'low' }, submitted: false });
+  expect(result).toMatchObject({ intent: { id: 'fixture-concrete', reasoning_effort: 'max' }, submitted: false });
 });
 
 test('Single Entry keeps a fresh instruction unsent after a Provider consent requirement', async ({ page }) => {
@@ -501,7 +538,7 @@ test('work Single Entry explicit reuse preserves the selected visible process wh
 });
 
 test('Single Entry assigns saved Latest to a fresh Runner with a different concrete pair', async ({ page }) => {
-  await transport(page, undefined, { work: true, auto: true, quick: true, latest: true });
+  await transport(page, undefined, { work: true, auto: true, quick: true, latest: true, lowOnly: true });
   await page.goto('/');
   const result = await page.evaluate(async () => {
     const { RunnerSessions } = await import('/src/hub/RunnerSessions.ts');
@@ -510,11 +547,11 @@ test('Single Entry assigns saved Latest to a fresh Runner with a different concr
     await owner.entry.submit('/fixture/install');
     const session = owner.get(owner.entry.runnerId);
     const result = { count: window.__nativeFixture.count(), started: session.control.work.current?.work.started_event_id,
-      selection: session.control.snapshot.observation.selection };
+      selection: window.__nativeFixture.deliveredSets[0].selection };
     await owner.dispose();
     return result;
   });
-  expect(result).toMatchObject({ count: 1, started: 3, selection: { model: 'fixture-concrete', reasoning_effort: 'low',
+  expect(result).toMatchObject({ count: 1, started: 3, selection: { model: 'fixture-replacement', reasoning_effort: 'low',
     model_selection: { agent_id: 'codex', id: 'Latest', reasoning_effort: 'max' } } });
 });
 

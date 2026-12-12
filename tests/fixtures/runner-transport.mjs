@@ -198,6 +198,11 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
           }
           if (referenceOptions.latest) {
             fixture.features.sessionConfig.latest_model_selection = true;
+            fixture.features.sessionConfig.latest_preference_restore = referenceOptions.latestRestore !== false;
+            if (referenceOptions.lowOnly || sessionStorage.getItem('replacementCatalog')) {
+              fixture.config.latestEfforts = ['low'];
+              fixture.config.latestId = 'fixture-replacement';
+            }
             fixture.features.sessionConfig.independent_quick_settings = true;
             const config = fixture.config, original = config.configuration.bind(config);
             config.configuration = () => ({ ...original(), setting_application: {
@@ -440,6 +445,7 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
         }
         if (args.request.feature === 'session_config') return fixture.config.submit(args.id, args.request.request);
         if (args.request.request.operation === 'work.submit') deliveredSets.push({ id: args.id,
+          ...(referenceOptions.latest && { selection: structuredClone(sessions.get(args.id).control.observation.selection) }),
           instruction: args.request.request.instruction, ids: sessions.get(args.id).items.map(item => item.reference_id) });
         return fixture.submit(args.request.request);
       }

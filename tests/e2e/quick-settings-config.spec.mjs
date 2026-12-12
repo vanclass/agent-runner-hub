@@ -50,17 +50,15 @@ test('Latest reservation registers, replaces, cancels and persists only after se
 });
 
 test('Latest keeps requested reasoning separate from the applied and next pairs', async ({ page }) => {
-  const bar = await setup(page, false, { latest: true, startupConfig: { 'pty-1': {
-    current: { model: { id: 'm0', reasoning_effort: 'max' } } } } });
+  const bar = await setup(page, false, { latest: true, lowOnly: true, startupConfig: { 'pty-1': {
+    current: { model: { id: 'Latest', reasoning_effort: 'max' } } } } });
   const model = quickField(page, 'Model'), effort = quickField(page, 'Reasoning effort');
   await model.click();
   const first = quickMenu(page).locator('.quick-option').first();
-  await expect(first).toHaveText('Latest');
-  await first.click();
-  await expect(model).toHaveText('fixture-concrete');
+  await expect(first.locator('.quick-option-label')).toHaveText('Latest');
+  await expect(model).toHaveText('fixture-replacement');
   await expect(effort).toHaveText('low');
   await expect(model).not.toHaveAttribute('aria-description');
-  await model.click();
   await expect(first).toHaveAttribute('aria-current', 'true');
   await page.keyboard.press('Escape');
   const saved = async () => Object.values((await preferences(page)).runnerSelections).find(p => p.model)?.model;
@@ -74,7 +72,7 @@ test('Latest keeps requested reasoning separate from the applied and next pairs'
   await expect.poll(saved).toMatchObject({ model: 'm2' });
   const writes = effects((await evidence(page)).find(s => effects(s).length));
   expect(writes.filter(r => r.operation.endsWith('.apply')).map(r => r.desired)).toEqual([
-    { model: { id: 'Latest', agent_id: 'codex' } }, { service_tier: 'fast' },
+    { service_tier: 'fast' },
     { model: { reasoning_effort: 'low' } }, { model: { id: 'm2' } },
   ]);
   await page.evaluate(async () => {
@@ -84,7 +82,7 @@ test('Latest keeps requested reasoning separate from the applied and next pairs'
     await f.publish(window.__quickSession, true);
   });
   await expect(model).toHaveAttribute('aria-label', 'Model · m2');
-  await expect(model).toHaveAttribute('aria-description', 'Next execution: fixture-concrete');
+  await expect(model).toHaveAttribute('aria-description', 'Next execution: fixture-replacement');
 });
 
 test('Latest stays qualified across Provider changes', async ({ page }) => {
@@ -103,7 +101,9 @@ test('Latest stays qualified across Provider changes', async ({ page }) => {
   });
   const writes = (await evidence(page)).flatMap(s => effects(s))
     .filter(r => r.operation.endsWith('.apply') && r.desired.model?.id);
-  expect(writes.map(r => r.desired.model.agent_id)).toEqual(['codex', 'claude']);
+  expect(writes.map(r => r.desired.model)).toEqual([
+    { id: 'Latest', agent_id: 'codex' }, { id: 'Latest', agent_id: 'claude' },
+  ]);
 });
 
 test('Active Work keeps all controls open and gates Target and Root separately', async ({ page }) => {

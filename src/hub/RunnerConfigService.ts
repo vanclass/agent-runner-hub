@@ -20,6 +20,12 @@ export type ConfigActivity = 'idle' | 'inspecting' | 'catalog' | 'planning' | 'a
 export type ConfigApplication = { receipt: FeatureResult; result?: ConfigApply;
   plan: ConfigPlan; before?: ConfigDesired;
   verification: 'verified' | 'unavailable' | 'unknown' };
+export function planDiagnostic(plan?: ConfigPlan | null): HubText {
+  if (!plan?.errors.length && !plan?.recommended_next_action) return '';
+  return msg('config.requestFailed', {
+    code: [plan.errors.join(', '), plan.recommended_next_action].filter(Boolean).join(' — '),
+  });
+}
 export function confirmedSettings(application: ConfigApplication): ConfigDesired {
   const result = application.result;
   return (!result?.outcome_unknown && result?.current) || Object.assign({}, application.before,
@@ -779,6 +785,9 @@ export class RunnerConfigService {
     this.planned = undefined;
     const identity = this.transport.identity(), version = this.draftVersion, desired = copy(this.draft);
     const providerRevision = this.providerRevision, connection = this.transport.connection?.();
+    if (desired.model?.restore && (!this.capability?.latest_preference_restore || !this.capability.latest_model_selection)) {
+      this.error = msg('config.restoreUnavailable'); this.changed(); return;
+    }
     if (desired.model?.id === 'Latest' && !this.capability?.latest_model_selection) {
       this.error = msg('config.unsupported'); this.changed(); return;
     }

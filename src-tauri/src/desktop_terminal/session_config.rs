@@ -46,6 +46,8 @@ pub struct ModelEdit {
     pub id: Option<Option<String>>,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub restore: Option<bool>,
 }
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -104,6 +106,9 @@ impl Desired {
             && self.account.as_ref().and_then(Option::as_ref).is_none_or(account)
             && self.model.as_ref().and_then(Option::as_ref).is_none_or(|m|
                 m.agent_id.as_deref().is_none_or(|agent| text(agent) && m.id.as_ref().and_then(Option::as_deref) == Some("Latest"))
+                && m.restore.is_none_or(|restore| restore
+                    && matches!(m.agent_id.as_deref(), Some("codex" | "claude"))
+                    && m.reasoning_effort.as_ref().is_some_and(Option::is_some))
                 && (m.id.is_some() || m.reasoning_effort.is_some()) && valid_text(&m.id) && valid_text(&m.reasoning_effort))
             && self.root.as_ref().and_then(Option::as_ref).is_none_or(|root| !root.is_empty() && !root.contains('\0'))
     }
@@ -244,6 +249,7 @@ pub struct Plan { pub api_version: u32, pub revision: String, pub desired: Desir
     pub plan_id: Option<String>,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub effective_model: Option<Option<QualifiedModel>>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub recommended_next_action: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub resolved: Option<Desired>,
     #[serde(skip_serializing_if = "Option::is_none")] pub reservations: Option<BTreeMap<String, Desired>>,
     #[serde(skip_serializing_if = "Option::is_none")] pub continuation: Option<Continuation> }

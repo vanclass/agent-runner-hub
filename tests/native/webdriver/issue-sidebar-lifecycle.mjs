@@ -56,6 +56,7 @@ export async function stageProducer(source, root, completion, bootstrapFile = '.
   try {
     const selection = ['src', 'tests', 'docs', 'resources', '.agent', '.codex', 'AGENTS.md', 'config.json'];
     if (bootstrapFile === './task-recovery-bootstrap.py') selection.push('.gpt/task', '.gpt/hardlock');
+    if (bootstrapFile === './provider-reasoning-bootstrap.py') selection.push('.gpt/instruction/fixed_format_rules.md');
     const located = await command('where.exe', ['git.exe'], opts);
     const git = located.stdout.trim().split(/\r?\n/)[0];
     assert.ok(path.isAbsolute(git));

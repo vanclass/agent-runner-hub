@@ -414,15 +414,29 @@ async function submitProbe(hub, connection, provider, surface, preference, durin
     session: destination.session, generation: destination.generation, released: true, ...(duringWork && { overlap }) };
 }
 
-export function providerNavigationCase(runnerRoot) {
+export function providerNavigationCase(runnerRoot, isolated) {
   return defineNativeCase({
-    id: 'provider-navigation', presentation: 'background',
-    ready: browser => readyInstalledHub(browser, runnerRoot),
+    id: isolated ? 'provider-reasoning' : 'provider-navigation', presentation: 'background',
+    async ready(browser, { profile }) {
+      if (isolated) {
+        const { stageProducer } = await import('./issue-sidebar-lifecycle.mjs');
+        runnerRoot = path.join(profile, 'reasoning');
+        const { envRoot } = await stageProducer(isolated.source, runnerRoot, true, './provider-reasoning-bootstrap.py');
+        const { execFile } = await import('node:child_process');
+        const { promisify } = await import('node:util');
+        await promisify(execFile)(path.join(envRoot, 'Scripts/python.exe'), ['-I', '-m', 'runner', '--prepare'],
+          { cwd: runnerRoot, windowsHide: true, timeout: startupMs });
+      }
+      await readyInstalledHub(browser, runnerRoot);
+    },
     async run(browser) {
       const hub = new HubActions(browser);
       try {
         await hub.addRunner();
-        const connection = await visibleConnection(browser, runnerRoot);
+        const connection = await visibleConnection(browser, runnerRoot).catch(async error => {
+          if (isolated) error.message += ' ' + (await hub.terminal.buffer()).visible.slice(-700);
+          throw error;
+        });
         const snapshot = () => hub.observations.snapshot(connection);
         const initial = (await snapshot()).observation.selection;
         const page = labels => providerPage(hub, connection, labels);
@@ -453,7 +467,31 @@ export function providerNavigationCase(runnerRoot) {
           const { visible } = await hub.terminal.buffer();
           return sections.test(visible) && agents.test(visible);
         }, 'Reasoning Grades and Subagents missing from xterm');
-        await select(grades);
+        let saved;
+        if (isolated) {
+          assert.equal(initial.agent_id, 'codex');
+          const model = 'codex-other-fixture', effort = 'high';
+          const openGrade = async rows => {
+            await select(rows, ['low']);
+            return page([model]);
+          };
+          const assertPair = () => hub.wait(async () => (await hub.terminal.buffer()).visible.split('\n')
+            .some(line => line.includes('low') && line.includes(model) && line.includes(effort)),
+          'Saved low grade missing from the reopened Reasoning Settings');
+          await select(await openGrade(grades), [model]);
+          await select(await page([effort]), [effort]);
+          await select(await page(['low']));
+          await select(await page(reasoningLabels), reasoningLabels);
+          const reopened = await page(['low']);
+          await assertPair();
+          await select(await openGrade(reopened), ['codex-default-fixture']);
+          await select(await page([effort]));
+          await select(await page([model]));
+          await page(['low']);
+          await assertPair();
+          saved = { grade: 'low', model, effort };
+        }
+        await select(isolated ? await page(['low']) : grades);
         const returned = await page(reasoningLabels);
         let focus;
         await hub.wait(async () => {
@@ -462,6 +500,12 @@ export function providerNavigationCase(runnerRoot) {
           return !!focus;
         }, 'Back did not restore Reasoning Settings focus');
         await select(returned);
+        if (isolated) {
+          assert.equal(await receipt(root.command), 'SUCCESS');
+          const settings = JSON.parse(await readFile(path.join(runnerRoot, 'local/config/runner-settings.json'), 'utf8'));
+          assert.deepEqual(settings.reasoning.codex.low, { model: saved.model, reasoning_effort: saved.effort });
+          return { saved, reopened: true, cancelledEdit: true, focus };
+        }
         assert.equal(await receipt(root.command), 'CANCELLED');
         await switchProvider(hub, connection, 'None', 'none');
         await switchProvider(hub, connection, providerLabels[initial.agent_id], initial.agent_id);
