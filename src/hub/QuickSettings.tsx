@@ -25,7 +25,7 @@ const settingKeys = {
   provider: 'provider', account: 'account', model: 'model', reasoning: 'reasoning_effort',
   fast: 'service_tier', mode: 'run_mode', location: 'target',
 } as const satisfies Record<QuickField, SettingKey>;
-type SettingMarkers = { reserved?: string; next?: string };
+type SettingMarkers = { reserved?: string };
 type FieldView = SettingMarkers & { value?: string; unavailable?: boolean; reason?: string };
 
 function useQuickPopover() {
@@ -53,7 +53,7 @@ function useQuickPopover() {
 }
 
 type QuickPanel = { contents: ReactNode };
-type FastSetting = SettingMarkers & { tier?: string; blocked: boolean };
+type FastSetting = SettingMarkers & { next?: string; tier?: string; blocked: boolean };
 
 function QuickSettingsView({ values, popover, panel, onOpen, fast, directRoot, labelWhenUnset, busy, feedback }: {
   values: Partial<Record<QuickField, FieldView>>;
@@ -94,15 +94,15 @@ function quickTierLabel(tier: string) {
   return tier === 'fast' ? t('quick.fastActive') : tier === 'default' ? t('quick.defaultTier') : tier;
 }
 
-function settingLabels({ reserved, next }: SettingMarkers) {
-  return [next && t('quick.nextValue', { value: next }), reserved && t('quick.reservedValue', { value: reserved })].filter(Boolean);
+function reservationLabel(reserved?: string) {
+  return reserved && t('quick.reservedValue', { value: reserved });
 }
 
 function QuickFast({ tier, blocked, open, onOpen, reserved, next }: FastSetting & {
   open: boolean; onOpen: (anchor: HTMLButtonElement) => void;
 }) {
   const title = tier === undefined ? t('quick.unset') : quickTierLabel(tier);
-  const markers = settingLabels({ reserved, next });
+  const markers = [next && t('quick.nextTier', { value: next }), reservationLabel(reserved)].filter(Boolean);
   return <QuickButton className="quick-fast" name="fast" aria-label={t(fields.fast)} aria-pressed={tier === 'fast'}
     aria-haspopup="dialog" aria-expanded={open} data-supported={true} unavailable={blocked}
     title={[title, ...markers].join(' · ')} aria-description={markers.join(' · ') || undefined}
@@ -117,19 +117,18 @@ function QuickButton({ children, onActivate, unavailable, ...props }: {
     onClick={event => { if (!unavailable) onActivate(event.currentTarget); }}>{children}</button>;
 }
 
-function QuickTrigger({ name, label, value, labelWhenUnset, open, unavailable, reason, onActivate, reserved, next }: SettingMarkers & {
+function QuickTrigger({ name, label, value, labelWhenUnset, open, unavailable, reason, onActivate, reserved }: SettingMarkers & {
   name: string; label: string; value?: string; open: boolean;
   labelWhenUnset?: boolean; unavailable?: boolean; reason?: string; onActivate: (button: HTMLButtonElement) => void;
 }) {
   const shown = value || t('quick.unset');
   const accessibleName = t('quick.value', { field: label, value: shown });
-  const description = [reason, ...settingLabels({ reserved, next })].filter(Boolean).join(' · ');
+  const description = [reason, reservationLabel(reserved)].filter(Boolean).join(' · ');
   return <QuickButton name={name} aria-label={accessibleName} aria-expanded={open} unavailable={unavailable}
     aria-haspopup="dialog" aria-description={description || undefined}
     title={[accessibleName, description].filter(Boolean).join(' · ')} onActivate={onActivate}>
     {reserved && <span className="quick-reserved" aria-hidden="true">◷ </span>}
     {!value && labelWhenUnset ? accessibleName : shown}
-    {next && <small> · {t('quick.nextValue', { value: next })}</small>}
   </QuickButton>;
 }
 
@@ -158,7 +157,7 @@ type QuickSettingsProps = {
   preconfigure?: boolean;
   reserved?: ConfigDesired & { provider?: string | null };
   nextModel?: ConfigModel;
-  effective?: { model?: string; reasoning_effort?: string; service_tier?: string };
+  effectiveTier?: string;
   locationLabel?: string;
   unavailable?: boolean;
   busy?: boolean;
@@ -177,7 +176,7 @@ const distinct = <T,>(values: readonly T[], key: (value: T) => string) =>
   [...new Map(values.map(value => [key(value), value])).values()];
 
 export function QuickSettings({ catalog, selection, onChange, installationRoot, avatarPreview, preconfigure,
-  reserved = {}, effective, nextModel, locationLabel, unavailable, busy, blocked, releaseTarget, feedback }: QuickSettingsProps) {
+  reserved = {}, effectiveTier, nextModel, locationLabel, unavailable, busy, blocked, releaseTarget, feedback }: QuickSettingsProps) {
   useHubTranslation();
   const popover = useQuickPopover();
   const { open, close } = popover;
@@ -195,8 +194,12 @@ export function QuickSettings({ catalog, selection, onChange, installationRoot, 
   const tuningAccount = reserved.account ?? (reserved.provider ? undefined : account);
   const models = quickModelOptions(catalog, scopeProvider, tuningAccount);
   const selectedModel = reserved.model?.id ?? (!reserved.provider && !reserved.account ? model?.id : undefined);
-  const capabilities = selectedModel ? models.filter(choice => choice.id === selectedModel
+  const selectedOptions = selectedModel ? models.filter(choice => choice.id === selectedModel
     && (!modelProvider || reserved.model?.id || choice.account.agent_id === modelProvider)) : models;
+  const capabilities = !selectedOptions.length && provider === 'claude' && selectedModel === 'opus'
+    && !reserved.model?.id
+    && !reserved.provider && !reserved.account && nextModel
+    ? models.filter(choice => choice.id === nextModel.id) : selectedOptions;
   const labelTarget = (id?: string | null) => catalog.targets.find(choice => choice.id === id)?.project || id || undefined;
   const select = (change: QuickChange) => { close(true); onChange(change); };
   const apply = (desired: ConfigDesired, modelProvider?: string) => select({ desired, modelProvider });
@@ -236,7 +239,7 @@ export function QuickSettings({ catalog, selection, onChange, installationRoot, 
       ];
       case 'account': return [
         ...(preconfigure ? [unset(account, () => apply({ account: null }))]
-          : reserved.account ? [cancel('cancel', { account: reserved.provider ? null : account })] : []),
+          : reserved.provider ? [row('', t('quick.unsetAccount'), !reserved.account, () => apply({ account: null }))] : []),
         ...accounts.map(choice => {
           const identity = { ...choice, installationRoot: installationRoot ?? '' };
           const key = accountAvatarKey(identity);
@@ -262,8 +265,7 @@ export function QuickSettings({ catalog, selection, onChange, installationRoot, 
       case 'reasoning':
       case 'fast': return tuningOptions(field);
       case 'mode': return [
-        ...(preconfigure ? [unset(run_mode, () => apply({ run_mode: null }))]
-          : reserved.run_mode ? [cancel('cancel', { run_mode: null })] : []),
+        ...(preconfigure ? [unset(run_mode, () => apply({ run_mode: null }))] : []),
         ...Array.from(new Set(catalog.modes), mode => row(mode, runModeLabel(mode), mode === run_mode,
           () => apply({ run_mode: mode }), { reserved: mode === reserved.run_mode })),
       ];
@@ -279,7 +281,6 @@ export function QuickSettings({ catalog, selection, onChange, installationRoot, 
           onApply={value => apply({ root: value })} onChange={setDirectory} />
         : row('direct-root', t('config.root'), false, () => setDirectory(reserved.root ?? root ?? ''), {}, 'root')}
       {preconfigure && root && row('unset-root', t('quick.unsetRoot'), false, () => apply({ root: null }), { action: true }, 'root')}
-      {reserved.target && cancel('cancel-target', { target: null })}
       {preconfigure ? unset(target, () => apply({ target: null })) : releaseTarget &&
         <QuickOption label={t('quick.unset')} selected={releaseTarget.selected} action reason={releaseTarget.reason}
           description={releaseTarget.selected ? undefined : t('quick.releaseContext')}
@@ -289,23 +290,20 @@ export function QuickSettings({ catalog, selection, onChange, installationRoot, 
     </>;
   }
 
-  const next = (actual?: string, configured?: string | null) =>
-    actual && actual !== configured ? configured ?? undefined : undefined;
-  const nextTier = next(effective?.service_tier, service_tier);
-  const view = (value?: string | null, pending?: string | null, next?: string) =>
-    ({ value: value ?? undefined, unavailable, reserved: pending ?? undefined, next });
+  const nextTier = effectiveTier && effectiveTier !== service_tier ? service_tier ?? undefined : undefined;
+  const view = (value?: string | null, pending?: string | null) =>
+    ({ value: value ?? undefined, unavailable, reserved: pending ?? undefined });
   return <QuickSettingsView popover={popover} directRoot={direct} busy={busy} feedback={feedback}
     labelWhenUnset={preconfigure} onOpen={key => { if (key === 'location') setDirectory(direct ? reserved.root ?? root ?? '' : undefined); }}
     panel={open ? { contents: choices() } : undefined}
-    fast={{ tier: effective?.service_tier ?? service_tier ?? undefined, blocked: !!unavailable,
+    fast={{ tier: effectiveTier ?? service_tier ?? undefined, blocked: !!unavailable,
       reserved: reserved.service_tier ? quickTierLabel(reserved.service_tier) : undefined,
       next: nextTier && quickTierLabel(nextTier) }}
     values={{
       provider: view(providerLabel(provider), providerLabel(reserved.provider)),
       account: view(account?.profile_name, reserved.account?.profile_name),
-      model: view(effective?.model ?? model?.id, reserved.model?.id, next(effective?.model, nextModel?.id)),
-      reasoning: view(effective?.reasoning_effort ?? model?.reasoning_effort, reserved.model?.reasoning_effort,
-        next(effective?.reasoning_effort, nextModel?.reasoning_effort)),
+      model: view(preconfigure ? model?.id : nextModel?.id, reserved.model?.id),
+      reasoning: view(preconfigure ? model?.reasoning_effort : nextModel?.reasoning_effort, reserved.model?.reasoning_effort),
       mode: view(run_mode && runModeLabel(run_mode), reserved.run_mode && runModeLabel(reserved.run_mode)),
       location: view(locationLabel ?? ((direct ? root : labelTarget(target)) || root || labelTarget(target)),
         [labelTarget(reserved.target), reserved.root].filter(Boolean).join(' · ')),

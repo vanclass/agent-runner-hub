@@ -100,7 +100,7 @@ test('Runner quick settings proportional row, anchored choices and themes', asyn
     expect(layout.gap).toBe(5);
     expect(layout.title).toContain('long registered Target label');
     const variable = layout.total - 60;
-    [12, 18, 15, 8, 0, 17, 30].forEach((weight, i) => {
+    [12, 16, 15, 11, 0, 17, 29].forEach((weight, i) => {
       if (weight) expect(Math.abs(layout.widths[i] - variable * weight / 100)).toBeLessThan(1);
     });
     if (width === 520) {

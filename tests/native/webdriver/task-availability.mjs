@@ -9,13 +9,77 @@ import { readyInstalledHub, stopWatching, visibleConnection } from './runner-flo
 import { stageProducer } from './issue-sidebar-lifecycle.mjs';
 import { awaitActiveReservation, openQuickMenus } from './semantic-work.mjs';
 
+async function targetChanges(hub, snapshot) {
+  const changes = [];
+  const trigger = '.quick-grid button[name="location"]';
+  for (const [target, outcome] of [['project:alpha', 'registered'], ['project:beta', 'replaced'],
+    ['workspace', 'cancelled'], ['project:alpha', 'registered']]) {
+    await hub.dom.click(trigger);
+    const option = '.quick-popover .quick-option[value="' + target + '"]';
+    assert.ok(await hub.dom.state(option), target);
+    if (outcome === 'cancelled') {
+      assert.equal(await hub.browser.execute(s => document.querySelector(s).getAttribute('aria-current'), option), 'true');
+      assert.equal((await hub.dom.state('.quick-popover button[value="project:beta"] > .quick-reserved')).text, 'Reserved');
+    }
+    const after = Math.max(0, ...(await snapshot()).features.results.map(r => r.id));
+    await hub.dom.click(option);
+    let result;
+    await hub.wait(async () => {
+      const current = await snapshot();
+      result = current.features.results.findLast(r => r.id > after && r.feature === 'session_config');
+      if (result?.operation === 'session_config.confirm_reservation' || result?.state === 'rejected')
+        throw new Error('Unexpected Target response ' + JSON.stringify(result));
+      return result?.operation === 'session_config.apply' && result.phase === 'completed';
+    }, 'No Target Apply for ' + target);
+    const plan = await hub.browser.execute(() => window.__wg3Observation.workSession.control.config.latestApplication.plan);
+    assert.deepEqual(plan.desired, { target });
+    assert.equal(plan.plan_status, 'ready');
+    assert.equal(result.reply.apply_status, 'applied');
+    assert.equal(result.reply.current.target, 'workspace');
+    const [step] = result.reply.results;
+    assert.equal(step.setting, 'target');
+    assert.equal(step.reservation_outcome, outcome);
+    const pending = outcome === 'cancelled' ? undefined : target;
+    await hub.wait(async () => {
+      const { observation } = await snapshot();
+      return observation.session_config.pending_settings.target === pending
+        && observation.target.owner === 'Workspace' && observation.execution.owned_execution_alive
+        && !!await hub.dom.state(trigger + ' .quick-reserved') === !!pending;
+    }, 'Target projection did not follow ' + outcome);
+    assert.ok(!await hub.dom.state('.quick-interaction, .quick-feedback'));
+    changes.push({ id: result.id, desired: plan.desired, step });
+  }
+  return changes;
+}
+
 async function settings(hub, connection) {
   await awaitActiveReservation(hub, connection);
   await openQuickMenus(hub);
   const snapshot = () => hub.observations.snapshot(connection);
+  const reasoning = '.quick-grid button[name="reasoning"]';
+  assert.equal((await snapshot()).observation.selection.reasoning_effort, 'high');
+  await hub.dom.click(reasoning);
+  await hub.chooseQuickLabel('xhigh');
+  await hub.wait(async () => (await hub.dom.state(reasoning)).text === 'xhigh', 'Missing applied effort');
+  const { selection, execution } = (await snapshot()).observation;
+  assert.equal(selection.reasoning_effort, 'high');
+  assert.equal(selection.next_reasoning_effort, 'xhigh');
+  assert.ok(execution.owned_execution_alive);
+  const targets = await targetChanges(hub, snapshot);
+  const invalid = 'hub-missing-direct-root';
+  await hub.edit('directRoot', invalid);
+  let rootPlan;
+  await hub.wait(async () => {
+    rootPlan = (await snapshot()).features.results.findLast(r => r.operation === 'session_config.plan'
+      && r.reply?.desired?.root === invalid);
+    return rootPlan?.state === 'rejected';
+  }, 'No invalid Direct Root plan');
+  assert.deepEqual(rootPlan.reply.desired, { root: invalid });
+  assert.deepEqual(rootPlan.reply.errors, ['DIRECT_WORKING_PATH_INVALID']);
+  assert.equal((await snapshot()).observation.session_config.pending_settings.target, 'project:alpha');
   const receipts = [];
   for (const [label, outcome] of [['Issue Run', 'registered'], ['Subagent Run', 'replaced'],
-    ['Cancel reservation', 'cancelled'], ['Issue Run', 'registered']]) {
+    ['Task Run', 'cancelled'], ['Issue Run', 'registered']]) {
     const after = Math.max(0, ...(await snapshot()).features.results.map(r => r.id));
     await hub.dom.click('.quick-grid button[name="mode"]');
     await hub.chooseQuickLabel(label);
@@ -31,17 +95,42 @@ async function settings(hub, connection) {
     assert.ok(observation.execution.owned_execution_alive);
     receipts.push(step);
   }
-  return receipts;
+  return { receipts, targets, selection, rootPlan: rootPlan.reply.errors };
 }
 
-export function taskAvailability(source) {
+async function cancelConsent(hub, connection) {
+  const trigger = '.quick-grid button[name="location"]';
+  await hub.dom.click(trigger);
+  await hub.chooseQuickLabel('alpha');
+  const panel = '.quick-interaction';
+  await hub.wait(() => hub.dom.state(panel), 'Missing Direct context release interaction');
+  const buttons = await hub.browser.execute(() => [...document.querySelectorAll('.quick-interaction button')]
+    .map(button => button.firstChild.textContent.trim()));
+  const index = buttons.indexOf('Cancel');
+  assert.ok(index >= 0, JSON.stringify(buttons));
+  await hub.browser.execute(index => document.querySelectorAll('.quick-interaction button')[index].click(), index);
+  let receipt;
+  await hub.wait(async () => {
+    receipt = (await hub.observations.snapshot(connection)).features.results.findLast(r =>
+      r.operation === 'session_config.confirm_reservation');
+    return receipt?.phase === 'completed';
+  }, 'No confirmation cancellation receipt');
+  assert.equal(receipt.reply.code, 'CONFIG_CANCELLED');
+  assert.equal(receipt.reply.apply_status, 'cancelled');
+  assert.ok(!await hub.dom.state(trigger + ' .quick-reserved'));
+  assert.equal((await hub.observations.snapshot(connection)).observation.target.owner, 'Workspace');
+  return { buttons, cancelled: receipt.reply.code };
+}
+
+export function taskAvailability(source, consent = false) {
   let installation, producer;
   return defineNativeCase({
-    id: 'task-availability', presentation: 'background',
+    id: consent ? 'settings-consent' : 'task-availability', presentation: 'background',
     async ready(browser, { profile }) {
       installation = path.join(profile, 'task');
       producer = await stageProducer(source, installation, true, './task-recovery-bootstrap.py');
       await fs.writeFile(path.join(installation, 'signals/availability'), '', { flag: 'wx' });
+      if (consent) await fs.writeFile(path.join(installation, 'signals/consent'), '', { flag: 'wx' });
       await readyInstalledHub(browser, installation);
     },
     async run(browser) {
@@ -54,6 +143,7 @@ export function taskAvailability(source) {
       try {
         const tab = await hub.tabs.add('runner');
         const original = await visibleConnection(browser, installation);
+        if (consent) return { producer, ...await cancelConsent(hub, original) };
         assert.equal(original.snapshot.observation.run_mode, 'task-run');
         await submit('Target\n- Owner: Project\n- Project: missing-project\n\nGoal\n- Reject mismatched Target.');
         let rejected;
@@ -86,9 +176,9 @@ export function taskAvailability(source) {
         const work = { tab, session: original.session, generation: original.generation,
           requestId: active.work.submission_request_id };
         assert.equal(await mountedRunner(browser, 'retain-work-session', work), true);
-        const receipts = await settings(hub, original);
+        const { receipts, targets, selection, rootPlan } = await settings(hub, original);
         const reserved = receipts.at(-1);
-        await browser.execute(reserved => {
+        await browser.execute((reserved, target) => {
           const watch = window.__wg3Observation;
           const session = watch.workSession;
           const { control } = session;
@@ -98,6 +188,9 @@ export function taskAvailability(source) {
             const settled = ob?.session_config?.post_run_actions?.find(row =>
               row.run_id === reserved.run_id && row.action_id === reserved.action_id && row.settlement);
             if (settled) watch.settled = { action: settled, mode: ob.run_mode };
+            const changed = ob?.session_config?.post_run_actions?.find(row =>
+              row.run_id === target.run_id && row.action_id === target.action_id && row.settlement);
+            if (changed) watch.target = { action: changed, committed: ob.target };
             const sample = JSON.stringify([session.actions.restart, session.actions.reservedRestart, control.work.restartEvidence,
               ob?.execution.lifecycle_state, ob?.execution.owned_execution_alive, ob?.execution.workflow_kind,
               ob?.execution.work_blocker, ob?.attention.awaiting_user_command_reason, control.pending,
@@ -105,7 +198,7 @@ export function taskAvailability(source) {
               ob?.commands.filter(c => ['/target', '/files'].includes(c.text)).map(c => c.enabled)]);
             if (sample !== watch.release.at(-1)) watch.release.push(sample);
           });
-        }, reserved);
+        }, reserved, targets.at(-1).step);
         const draft = 'Unsent Task draft';
         await hub.draft('runner', draft);
         await hub.tabs.restartAll();
@@ -123,13 +216,16 @@ export function taskAvailability(source) {
         assert.equal(completion.outcome, 'succeeded');
         const settled = await browser.execute(() => window.__wg3Observation.settled);
         assert.equal(settled?.mode, 'issue-run');
+        const target = await browser.execute(() => window.__wg3Observation.target);
+        assert.equal(target?.action.settlement.outcome, 'completed', JSON.stringify(target));
+        assert.equal(target.committed.project, 'alpha');
         action = settled.action;
         assert.equal(action.settlement.outcome, 'completed');
         assert.equal(action.run_phase, 'released');
         assert.equal(await hub.observations.exited(original.session), true);
         assert.equal(replacement.identity.tab, tab);
         assert.equal((await hub.dom.state('textarea[data-instruction]')).value, draft);
-        return { producer, tab, rejected, fast, active: active.work, receipts, action, completion,
+        return { producer, tab, rejected, fast, active: active.work, receipts, action, completion, targets, target, selection, rootPlan,
           restartAfterFailure: 'ready', draftPreserved: true, retired: true, appliedMode: settled.mode,
           original: original.session, replacement: replacement.identity.session };
       } catch (error) {

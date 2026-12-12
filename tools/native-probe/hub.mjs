@@ -124,7 +124,8 @@ export async function runProbe(args, { smoke = false } = {}) {
   cases.push(quickSettings(runnerRoot), quickSettings(runnerRoot, true), quickSettings(runnerRoot, false, true));
   cases.push(taskInterruptCase(runnerRoot, values.get('--task-target')));
   cases.push(taskTargetRelease(runnerRoot, values.get('--task-target'), values.get('--task-next-target')));
-  if (process.platform === 'win32') cases.push(taskDeferredRestart(runnerRoot), taskAvailability(values.get('--producer-source')));
+  if (process.platform === 'win32') cases.push(taskDeferredRestart(runnerRoot),
+    taskAvailability(values.get('--producer-source')), taskAvailability(values.get('--producer-source'), true));
   cases.push(taskInterruptCase(runnerRoot, values.get('--task-target'), true));
   cases.push(taskInterruptCase(runnerRoot, values.get('--task-target'), 'replacement'));
   if (process.platform === 'win32') cases.push(

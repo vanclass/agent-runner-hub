@@ -263,7 +263,7 @@ async function observeAccountReservation(hub, connection, current, destination) 
       () => hub.edit('account', destination), /Account change scheduled:|계정 변경 예약:/u);
     const cancelled = await observeAccountChange(hub, snapshot, current, null, async () => {
       await hub.dom.click('.quick-grid > button:nth-child(2)');
-      await hub.chooseQuickLabel('Cancel reservation');
+      await hub.chooseQuickLabel(current.profile_name);
     }, /Account change reservation cleared\.|계정 변경 예약을 취소했습니다\./u);
     const activity = await hub.browser.execute(() => window.__configurationActivity.read());
     assert.ok(activity.visible);

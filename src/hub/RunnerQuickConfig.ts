@@ -236,10 +236,19 @@ export class RunnerQuickConfig {
       const result = application?.result;
       if (result) {
         if (result.apply_status === 'applied') config.resetDraft();
-        const reservations = result.results.filter(step => step.reservation_outcome || step.reservation_changed != null);
-        if (result.apply_status === 'applied' && reservations.length) await this.control.fresh();
+        const reserved = result.apply_status === 'applied'
+          && result.results.some(step => step.reservation_outcome || step.reservation_changed != null);
         const accountCommit = result.results.find(step => step.setting === 'account')?.committed?.account;
-        if (accountCommit) await this.control.fresh(same(config.settings?.account, accountCommit));
+        if (reserved || accountCommit) {
+          const observed = this.control.snapshot.observation?.session_config;
+          const matchesReservation = observed && result.pending_settings && result.post_run_actions
+            && same(observed.pending_settings, result.pending_settings)
+            && same(observed.post_run_actions, result.post_run_actions)
+            && same(observed.reserved_account, result.reserved_account)
+            && observed.reserved_provider === result.reserved_provider;
+          await this.control.fresh((!reserved || !!matchesReservation)
+            && (!accountCommit || same(config.settings?.account, accountCommit)));
+        }
         this.confirmation.setRequirements(result.plan?.required_confirmations ?? [],
           (result.plan ?? plan).impact.account_selection === 'reservation');
         if (application) this.feedback.detail = this.applicationDiagnostic(application);
@@ -302,7 +311,8 @@ export class RunnerQuickConfig {
       const { result, receipt } = application;
       const step = result?.results.find(item => item.outcome !== 'success' && item.outcome !== 'not_attempted');
       const aggregate = receipt.presentation_disposition ?? result?.presentation_disposition;
-      return runnerOwnsPresentation(aggregate === undefined && !result?.code ? step?.presentation_disposition : aggregate);
+      return runnerOwnsPresentation(aggregate ?? (!result?.code || result.code === step?.code
+        ? step?.presentation_disposition : undefined));
     };
     if (verification === 'unknown' && !result) {
       this.feedback.report(this.applicationDiagnostic(application), {}, () => application.verification !== 'unknown', 'warning');
@@ -312,7 +322,7 @@ export class RunnerQuickConfig {
     if (result?.apply_status === 'partial') {
       const step = result.results.find(item => item.outcome !== 'success' && item.outcome !== 'not_attempted');
       const code = step?.code ?? step?.codes?.join(', ');
-      if (step && code) this.feedback.report(msg('config.requestFailed', { code }), step,
+      if (step && code && code !== result.code) this.feedback.report(msg('config.requestFailed', { code }), step,
         () => runnerOwnsPresentation(step.presentation_disposition));
     }
   }

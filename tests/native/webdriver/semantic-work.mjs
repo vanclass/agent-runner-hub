@@ -83,6 +83,7 @@ export async function reservationReceipt(browser, hub, connection, mode, { answe
     const snapshot = await hub.observations.snapshot(connection);
     result = snapshot.features.results.findLast(r => r.id > after
       && ['session_config.confirm_reservation', 'session_config.apply'].includes(r.operation));
+    if (answer === null) assert.notEqual(result?.operation, 'session_config.confirm_reservation');
     if (!answered && result?.state === 'pending-interaction') {
       answered = await browser.execute(labels => {
         const choice = [...document.querySelectorAll('.quick-interaction button')].find(button =>

@@ -19,7 +19,8 @@ export function RunnerQuickSettings({ session }: { session: RunnerSession }) {
     : location?.kind === 'target' && settings?.target !== '' ? location.label : undefined;
   return <QuickSettings catalog={config.quickSettingsCatalog} installationRoot={session.installationRoot}
     avatarPreview={session.tabView} selection={{ ...settings, provider: config.observedAgentId }}
-    reserved={reserved} effective={observation?.selection} nextModel={observation && nextModel(observation)}
+    reserved={reserved} effectiveTier={observation?.selection.service_tier}
+    nextModel={observation ? nextModel(observation) : config.actual?.next_execution?.model}
     locationLabel={locationLabel}
     busy={pending} unavailable={!session.actions.quickSettings}
     blocked={key => tr(session.actions.setting(key).reason) || undefined}

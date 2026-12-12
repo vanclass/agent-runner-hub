@@ -93,8 +93,11 @@ test('Quick Settings show Runner availability and next-execution values during w
   await chooseQuick(page, 'Model', 'm2');
   await chooseQuick(page, 'Reasoning effort', 'high');
   await chooseQuick(page, 'Fast Mode', 'Fast on');
-  await expect(quickField(page, 'Model')).toHaveAttribute('aria-description', 'Next execution: m2');
-  await expect(quickField(page, 'Reasoning effort')).toHaveAttribute('aria-description', 'Next execution: high');
+  for (const [name, value] of [['Model', 'm2'], ['Reasoning effort', 'high']]) {
+    await expect(quickField(page, name)).toHaveText(value);
+    await expect(quickField(page, name)).not.toHaveAttribute('aria-description');
+    await expect(quickField(page, name)).toHaveAttribute('title', name + ' · ' + value);
+  }
   await expect(quickField(page, 'Fast Mode')).toHaveAttribute('aria-description', 'Next execution: Fast on');
   const frozen = await page.evaluate(owner => window.__nativeFixture.sessions.get(owner).control.observation.selection, owner);
   expect(frozen).toMatchObject({ model: 'm0', reasoning_effort: 'medium', service_tier: 'default' });
@@ -114,6 +117,7 @@ for (const published of [true, false]) test(`Quick Settings ${published ? 'leave
         step.code = code;
         if (published) {
           step.presentation_disposition = 'runner_published';
+          result.reply.code = code;
           fixture.emit('pty-1', 'Model change failed: ' + code + '\r\n');
         }
       }
@@ -219,17 +223,28 @@ test('Quick Settings wait for the original reservation receipt and observe settl
       || JSON.stringify(pending.desired) !== '{"run_mode":"issue-run"}' || f.commands.length)
       throw new Error('The confirmation did not retain exact plan evidence');
     const receipt = c.features.results.find(result => result.operation === pending.operation);
-    c.pendingSettings = pending.desired;
+    c.pendingSettings = { ...pending.desired, root: 'C:/reserved' };
+    f.observationReads.length = 0;
     const reservation = { run_id: 'run', action_id: 'action', reserved: pending.desired };
     c.actions = [{ ...reservation, kind: 'run_context_change', phase: 'pending', run_phase: 'bound',
-      settings: pending.desired, settlement: null }];
+      settings: c.pendingSettings, settlement: null }];
     Object.assign(receipt, { phase: 'completed', state: 'accepted', reply: { api_version: 1, atomic: false,
       apply_status: 'applied', outcome_unknown: false, current: c.current, pending_settings: c.pendingSettings,
+      post_run_actions: c.actions, reserved_provider: null, reserved_account: null,
       results: [{ ...reservation, setting: 'run_mode', outcome: 'success', status: 'SUCCESS',
         reservation_outcome: 'registered' }] } });
     await f.publish('pty-1', true);
   });
   await expect(trigger).toHaveAttribute('aria-description', 'Reserved: Issue Run');
+  await expect(quickField(page, 'Project / Target')).toHaveAttribute('aria-description', 'Reserved: C:/reserved');
+  await quickField(page, 'Project / Target').click();
+  await expect(quickMenu(page).getByText('Cancel reservation')).toHaveCount(1);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.runner-quick-settings')).toHaveAttribute('aria-busy', 'false');
+  expect(await page.evaluate(() => window.__nativeFixture.observationReads)).toEqual([]);
+  await trigger.click();
+  await expect(quickMenu(page).getByText('Cancel reservation')).toHaveCount(0);
+  await page.keyboard.press('Escape');
   await expect(page.locator('.quick-feedback')).toHaveCount(0);
   await expect(page.locator('.hub-activity')).toBeEmpty();
   const savedMode = () => page.evaluate(() => Object.values(
@@ -306,6 +321,7 @@ test('Account reservation retains the current account until Runner switches it',
   await trigger.click();
   await expect(menu.locator('.quick-heading')).toHaveText('Account');
   await expect(menu.getByRole('button', { name: 'first', exact: true })).toHaveAttribute('aria-current', 'true');
+  await expect(menu.getByText('Cancel reservation')).toHaveCount(0);
   await menu.getByRole('button', { name: 'second Reserved', exact: true }).click();
   await pick('third');
   await expect(page.locator('.xterm-rows')).toContainText('Account reservation registered.');
@@ -402,7 +418,9 @@ test('Quick Settings reserve a Provider and its Account while keeping the effect
   await expectQuickChoice(page, 'Model', 'm2');
   await tab(0).click();
   await pick('Provider', 'Claude Reserved');
-  await pick('Account', 'Cancel reservation');
+  await pick('Account', 'Unset');
+  await expect(quickField(page, 'Provider')).toHaveAttribute('aria-description', 'Reserved: Claude');
+  await expect(quickField(page, 'Account')).not.toHaveAttribute('aria-description');
   await pick('Account', 'destination');
   await pick('Provider', 'None');
   await expect(quickField(page, 'Account')).toBeEnabled();

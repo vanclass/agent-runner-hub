@@ -65,18 +65,48 @@ def successor(case, root, session, retained):
 
 def availability(case, root, session):
     inputs = runner_inputs.make_inputs
+    from tests.support import model_fixtures, recovery_scope_fixtures
+    catalog_entry = model_fixtures.catalog_entry
+
+    def extended(*args, **kwargs):
+        entry = catalog_entry(*args, **kwargs)
+        efforts = (*entry.supported_reasoning_entries, replace(entry.supported_reasoning_entries[-1], effort="xhigh"))
+        return replace(entry, supported_reasoning_entries=efforts)
+
+    case.enterContext(patch.object(model_fixtures, "catalog_entry", extended))
     with patch.object(runner_inputs, "make_inputs", lambda root, **kw: inputs(root, session_id=session)):
         runner, target, _, _ = lifecycle_fixtures.make_working_runner(case, root, validation_results=[0])
+    recovery_scope_fixtures.register_projects(runner._state_store.storage, "alpha", "beta")
+    missing = root / "missing-direct-root"
     from tests.support.runner_state_fixtures import build_runner_state
     state = build_runner_state(session_id=session, repo_root=str(root), status="interactive_ready",
         lifecycle_state="INTERACTIVE_READY", run_mode="task-run", target_binding_state="bound",
         target={"owner": "Workspace", "project": "agent-workspace"}, codex_profile_name="bailesx",
         codex_home=str(root / "local/profiles/codex/accounts/bailesx"), model="gpt-5.4-mini",
-        reasoning_effort="medium", service_tier="default")
+        reasoning_effort="high", service_tier="default")
+    runner._session_pipeline.update_configuration(state, direct_working_path=str(missing))
     lifecycle_fixtures.prepare_fixture_state(runner, state)
     runner.session_ownership.claim()
     case.addCleanup(runner.session_ownership.release)
     return runner, state, target
+
+
+def direct_consent(case, runner, state, root):
+    from runner.agents.codex.evidence import CodexExecRunEvidence
+    from runner.state import ExecRunRecord
+    from tests.test_local_control_interaction import LocalControlInteractionTests
+
+    runner._session_pipeline.update_configuration(state, run_mode="direct-run", direct_working_path=str(root))
+    runner._persist_runner_state(state)
+    runner._post_run_queue.accept(state)
+    lifecycle_fixtures.attach_exec_run(runner, state, ExecRunRecord(
+        exec_run_id="active", session_id=state.identity.session_id, workflow_kind="direct",
+        state="running", per_turn_process_owned=False,
+        agent_evidence=runner._agent_provider.evidence.exec_run_envelope(
+            CodexExecRunEvidence(model="gpt-5.4-mini", reasoning_effort="high", service_tier="default"))))
+    runner._persist_runner_state(state)
+    case.enterContext(patch.object(runner._direct_conversation_coordinator, "active_turn_alive", return_value=True))
+    return case.enterContext(LocalControlInteractionTests().backend(False))
 
 
 def run(args, installation, signals, case):
@@ -94,11 +124,15 @@ def run(args, installation, signals, case):
     runner, state, target = (successor(case, root, session, retained) if restart else create(case, root, session))
     controller = runner._interactive_controller
     controller.retain_context(state, None, target)
-    backend = interactive_fakes.FakeInteractiveBackend()
-    backend.selection_navigation = nullcontext
-    backend.ingest_active_operation_stage_diagnostic = lambda *args: None
+    consent = probe and (signals / "consent").is_file()
     requests = Queue()
-    backend.publish_control_request = lambda item: requests.put(item) or True
+    if consent:
+        backend = direct_consent(case, runner, state, root)
+    else:
+        backend = interactive_fakes.FakeInteractiveBackend()
+        backend.selection_navigation = nullcontext
+        backend.ingest_active_operation_stage_diagnostic = lambda *args: None
+        backend.publish_control_request = lambda item: requests.put(item) or True
     controller.backend = backend
     supervisor = runner._auto_resume_supervisor
     reset = int(time.time()) + 60
@@ -142,6 +176,10 @@ def run(args, installation, signals, case):
         runner.attach_local_control(channel)
         try:
             while not channel.closed:
+                if consent:
+                    if not backend.input_pump.poll_control():
+                        time.sleep(0.05)
+                    continue
                 try:
                     request = requests.get(timeout=0.05)
                 except Empty:

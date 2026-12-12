@@ -6,7 +6,8 @@
 .quick-scroll { overflow-x: auto; padding: 2px 0; }
 .quick-grid {
   display: grid;
-  grid-template-columns: minmax(0, 12fr) minmax(0, 18fr) minmax(0, 15fr) minmax(0, 8fr) 30px minmax(0, 17fr) minmax(0, 30fr);
+  /* 각 열의 비율을 높이면 해당 버튼이 넓어지고 낮추면 좁아진다. 빠른 모드는 고정 폭이다. */
+  grid-template-columns: minmax(0, 12fr) minmax(0, 16fr) minmax(0, 15fr) minmax(0, 11fr) 30px minmax(0, 17fr) minmax(0, 29fr);
   gap: 5px;
   min-width: 460px;
 }

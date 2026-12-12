@@ -12,7 +12,7 @@ test('Latest reservation registers, replaces, cancels and persists only after se
     c.modelReservation = {};
     const project = c.configuration.bind(c);
     c.configuration = () => ({ ...project(), setting_application: { model: 'reservation' },
-      pending_settings: c.modelReservation, post_run_actions: c.actions ?? [] });
+      pending_settings: { ...c.modelReservation, ...(c.reservedAccount && { service_tier: 'fast' }) }, post_run_actions: c.actions ?? [] });
     await f.publish(window.__quickSession, true);
   });
   const model = quickField(page, 'Model');
@@ -24,6 +24,7 @@ test('Latest reservation registers, replaces, cancels and persists only after se
   await expect(model).toHaveAttribute('aria-description', 'Reserved: s2');
   await chooseQuick(page, 'Model', 'Cancel reservation');
   await expect(model).not.toHaveAttribute('aria-description');
+  await expect(quickField(page, 'Fast Mode')).toHaveAttribute('aria-description', 'Reserved: Fast on');
   await chooseQuick(page, 'Model', 'Latest');
   await expect(model).toHaveAttribute('aria-description', 'Reserved: Latest');
   await expect(model).toHaveAttribute('aria-label', 'Model · m0');
@@ -81,8 +82,46 @@ test('Latest keeps requested reasoning separate from the applied and next pairs'
     s.feature.config.current.model = { id: 'Latest', reasoning_effort: 'max' };
     await f.publish(window.__quickSession, true);
   });
-  await expect(model).toHaveAttribute('aria-label', 'Model · m2');
-  await expect(model).toHaveAttribute('aria-description', 'Next execution: fixture-replacement');
+  await expect(model).toHaveText('fixture-replacement');
+  await expect(model).not.toHaveAttribute('aria-description');
+});
+
+test('Saved Claude alias uses the observed concrete model for Provider efforts', async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 700 });
+  await setup(page, false, { latest: true, startupConfig: { 'pty-1': {
+    provider: 'claude', current: { model: { id: 'opus', reasoning_effort: 'persistent' } },
+    models: [{ id: 'fixture-opus', reasoning_efforts: ['ultra', 'persistent'], service_tiers: ['default'] }],
+  } } });
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture, c = f.sessions.get(window.__quickSession).feature.config;
+    const configuration = c.configuration.bind(c);
+    c.configuration = () => ({ ...configuration(), next_execution: {
+      model: { id: 'fixture-opus', reasoning_effort: c.current.model.reasoning_effort }, service_tier: 'default' } });
+    await f.publish(window.__quickSession, true);
+  });
+  await expect(quickField(page, 'Model')).toHaveText('fixture-opus');
+  const effort = quickField(page, 'Reasoning effort');
+  await expect(effort).toHaveText('persistent');
+  const size = await effort.evaluate(button => {
+    const range = document.createRange();
+    range.selectNodeContents(button);
+    return { grid: button.parentElement.clientWidth, button: button.getBoundingClientRect().width,
+      content: button.clientWidth - 2 * parseFloat(getComputedStyle(button).paddingLeft),
+      text: range.getBoundingClientRect().width };
+  });
+  console.log('Reasoning fit', size);
+  expect(size.text).toBeLessThanOrEqual(size.content);
+  expect((await evidence(page))[0].settings.model.id).toBe('opus');
+  await effort.click();
+  await expect(quickMenu(page).locator('.quick-option-label')).toHaveText(['ultra', 'persistent']);
+  await page.keyboard.press('Escape');
+  await expect(effort).toBeFocused();
+  await chooseQuick(page, 'Reasoning effort', 'ultra');
+  const saved = async () => Object.values((await preferences(page)).runnerSelections).find(p => p.model)?.model;
+  await expect.poll(saved).toMatchObject({ agent_id: 'claude', model: 'opus', reasoning_effort: 'ultra' });
+  expect(effects((await evidence(page))[0]).map(r => r.desired)).toEqual([
+    { model: { reasoning_effort: 'ultra' } }, { model: { reasoning_effort: 'ultra' } },
+  ]);
 });
 
 test('Latest stays qualified across Provider changes', async ({ page }) => {

@@ -317,7 +317,7 @@ async function activeQuickSettings(hub, connection, observe, waitFor, before, sa
   }, 'Runner did not publish both next-execution values');
   assert.deepEqual(frozen(next), frozenBefore, 'Frozen execution settings changed');
   assert.ok(next.execution.owned_execution_alive, 'TaskRun released before next-execution evidence');
-  await hub.wait(async () => (await markers('reasoning')).text.includes(effort.label), 'Hub did not present next Reasoning');
+  await hub.wait(async () => (await markers('reasoning')).text === effort.label, 'Hub did not present next Reasoning');
   const nextPresentation = { reasoning: await markers('reasoning'), fast: await markers('fast') };
 
   const chooseOtherTarget = async () => {
@@ -333,26 +333,12 @@ async function activeQuickSettings(hub, connection, observe, waitFor, before, sa
   };
   const targetStep = step => step.setting === 'target';
   assert.ok(next.execution.workflow_kind === 'task' && next.target.owner === 'Project');
-  const declineStart = await lastId();
-  const declinedLabel = await chooseOtherTarget();
-  const targetDeclined = await reservationReceipt(browser, hub, connection, targetStep,
-    { after: declineStart, answer: 'no' });
-  assert.equal(targetDeclined.operation, 'session_config.confirm_reservation');
-  assert.equal(targetDeclined.code, 'CONFIG_CONFIRMATION_DECLINED', JSON.stringify(targetDeclined));
-  const declined = (await observe()).observation;
-  assert.deepEqual(declined.target, next.target);
-  assert.deepEqual(declined.selection, next.selection);
-  assert.deepEqual(declined.session_config.pending_settings, next.session_config.pending_settings);
-  assert.equal((await markers('location')).reserved, false);
-
   const targetStart = await lastId();
   const targetLabel = await chooseOtherTarget();
-  assert.equal(targetLabel, declinedLabel);
-  const carryOverWarning = 'Any conversation retained from this TaskRun will carry over to the selected Target.';
-  await hub.wait(async () => (await hub.dom.state('.quick-interaction [data-role="warning"]'))?.text.includes(carryOverWarning),
-    'Runner did not present consent for a continuation this TaskRun can create');
-  const targetReservation = await reservationReceipt(browser, hub, connection, targetStep, { after: targetStart });
-  assert.equal(targetReservation.confirmed, true, 'Target reservation did not use Runner consent');
+  const targetReservation = await reservationReceipt(browser, hub, connection, targetStep,
+    { after: targetStart, answer: null });
+  assert.equal(targetReservation.confirmed, false);
+  assert.ok(!await hub.dom.state('.quick-interaction, .quick-feedback'));
   async function updateMode(label, outcome) {
     const after = await lastId();
     await openMenu('mode');
@@ -367,7 +353,7 @@ async function activeQuickSettings(hub, connection, observe, waitFor, before, sa
   const modeUpdates = [
     await updateMode('Issue Run', 'registered'),
     await updateMode('Subagent Run', 'replaced'),
-    await updateMode('Cancel reservation', 'cancelled'),
+    await updateMode('Task Run', 'cancelled'),
   ];
   const modeStart = await lastId();
   await openMenu('mode');
@@ -432,11 +418,11 @@ async function activeQuickSettings(hub, connection, observe, waitFor, before, sa
   for (const id of applies.map(r => r.id).concat(targetReservation.id, modeReservation.id))
     assert.ok(retained.has(id), 'Originating Runner receipt was not retained: ' + id);
   console.log('TaskRun Target reserved and committed:', JSON.stringify({
-    targetDeclined, targetReservation, settlement: actions.target.settlement,
+    targetReservation, settlement: actions.target.settlement,
     pending: pendingPresentation.location, committed: settledPresentation.location, menusAfterCompletion: 7,
   }));
   return { frozenBefore, activeTarget: active.target, effort: effort.label, tier, second,
-    requests: requests.map(receiptSummary), nextPresentation, targetLabel, targetDeclined, carryOverWarning,
+    requests: requests.map(receiptSummary), nextPresentation, targetLabel,
     targetReservation, modeReservation,
     pendingPresentation, actions, settled: { runMode: settled.observation.run_mode, target: settled.observation.target,
       selection: settled.observation.selection }, unrelated: unrelated(settled.observation), settledPresentation,
@@ -573,8 +559,8 @@ export function taskInterruptCase(runnerRoot, project, tabMenu = false) {
             const identity = await mountedRunner(browser, 'identity');
             assert.deepEqual(identity, { tab: connection.tab, session: connection.session });
             if (ui.tab !== connection.tab || ui.activity !== activity || snapshot.activity !== activity
-              || !ui.hasAccount || ui.model !== selection.model
-              || ui.effort !== selection.reasoning_effort
+              || !ui.hasAccount || ui.model !== selection.next_model
+              || ui.effort !== selection.next_reasoning_effort
               || ui.target !== targetLabel) return false;
             evidence[stage] = { activity, hasAccount: ui.hasAccount, model: ui.model,
               effort: ui.effort, target: ui.target, observationSerial: snapshot.observationSerial };
