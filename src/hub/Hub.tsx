@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { discardLegacyAccountUsage, transientHub } from './hubStorage';
-import { checkpoint, retained, inventory } from './hubAttachment';
+import { checkpoint, retained, inventory, reportRendering } from './hubAttachment';
 import { RunnerSessions } from './RunnerSessions';
 import { useHubWindowLifecycle } from './useHubWindowLifecycle';
 import { Sidebar } from './Sidebar';
@@ -162,6 +162,10 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
   const selected = allRunners.find(runner => runner.id === selectedId) ?? sessions.failures.find(runner => runner.id === selectedId);
   const dropHost = useRef<HTMLDivElement>(null);
   const workspace = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (workspace.current && !attachmentError && (setup === null || !inventory().length))
+      return reportRendering(workspace.current);
+  }, [attachmentError, setup]);
   const focusOperationWorkspace = useCallback(() => workspace.current
     ?.querySelector<HTMLButtonElement>('.sidebar .single-entry')?.focus({ preventScroll: true }), []);
   const dropSession = sessions.get(selectedId ?? undefined) ?? sessions.getFailure(selectedId ?? undefined);

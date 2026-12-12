@@ -358,6 +358,17 @@ impl Feature {
 }
 
 impl<D: Send + 'static> ManagementWindow<D> {
+    fn build<R: Runtime>(app: &tauri::AppHandle<R>, feature: Feature, appearance: &Appearance)
+        -> Result<tauri::WebviewWindow<R>, String> {
+        let instance = app.state::<crate::hub_instance::Instance>();
+        let builder = WebviewWindowBuilder::new(app, feature.label,
+            WebviewUrl::App(format!("index.html?{}", feature.label).into()))
+            .title(appearance.title(&instance, feature)).inner_size(feature.size.0, feature.size.1)
+            .min_inner_size(feature.minimum.0, feature.minimum.1)
+            .visible(false).focused(false).decorations(true).resizable(true);
+        instance.webview(builder).build().map_err(|e| e.to_string())
+    }
+
     pub(super) async fn open<R: Runtime>(&self, window: &Window<R>, feature: Feature, appearance: Appearance,
         destination: Option<D>, activate: bool, closing: impl Fn() -> bool) -> Result<(), String> {
         if window.label() != "main" { return Err(format!("{} opens from the Hub menu", feature.title)); }
@@ -379,15 +390,7 @@ impl<D: Send + 'static> ManagementWindow<D> {
         }
         let secondary = match app.get_webview_window(feature.label) {
             Some(existing) => existing,
-            None => {
-                let instance = app.state::<crate::hub_instance::Instance>();
-                let builder = WebviewWindowBuilder::new(app, feature.label,
-                    WebviewUrl::App(format!("index.html?{}", feature.label).into()))
-                    .title(appearance.title(&instance, feature)).inner_size(feature.size.0, feature.size.1)
-                    .min_inner_size(feature.minimum.0, feature.minimum.1)
-                    .visible(false).focused(false).decorations(true).resizable(true);
-                instance.webview(builder).build().map_err(|e| e.to_string())?
-            }
+            None => Self::build(app, feature, &appearance)?,
         };
         if closing() {
             let _ = secondary.destroy();
@@ -400,6 +403,22 @@ impl<D: Send + 'static> ManagementWindow<D> {
             let hwnd = secondary.hwnd().map_err(|e| e.to_string())?;
             unsafe { ShowWindow(hwnd.0, SW_SHOWNOACTIVATE); }
         }
+        Ok(())
+    }
+
+    // Recreate only the surface. Retain any pending destination and the
+    // external execution owner. Never submit an operation on restoration.
+    pub(super) async fn restore<R: Runtime>(&self, app: &tauri::AppHandle<R>, feature: Feature) -> Result<(), String> {
+        let _opening = self.window_open.lock().await;
+        if app.get_webview_window(feature.label).is_some() { return Ok(()); }
+        let appearance = self.appearance.lock().unwrap().clone().ok_or("Missing management appearance")?;
+        let secondary = Self::build(app, feature, &appearance)?;
+        if app.get_webview_window("main").is_none() || app.state::<Arc<crate::external_work::ExternalWorkManager>>().closing() {
+            let _ = secondary.destroy();
+            return Err("Hub is exiting".into());
+        }
+        let hwnd = secondary.hwnd().map_err(|e| e.to_string())?;
+        unsafe { ShowWindow(hwnd.0, SW_SHOWNOACTIVATE); }
         Ok(())
     }
 

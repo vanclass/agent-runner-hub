@@ -82,6 +82,36 @@ for (const gap of [false, true]) test(`initial inventory admits tracked recovery
   expect(result).toEqual({ atPage: true, received: [{ workId: '["task","restored",""]', revision: ' exact ' }], unread: false });
 });
 
+test('reattachment reconciles only a matching pending Work once', async ({ page }) => {
+  const { transport } = await import('./runner-test-setup.mjs');
+  await transport(page);
+  await setup(page);
+  const result = await page.evaluate(async () => {
+    const { RunnerWork } = await import('/src/hub/runnerWork.ts');
+    const { work, identity, fixture, terminalWork } = window.__discovery;
+    const successes = [];
+    fixture.changed();
+    const active = terminalWork(1, 1);
+    work.receive({ change: 'created', work: active });
+    const terminal = { state: 'succeeded', terminal: true, outcome: 'succeeded' };
+    const end = { ...active, ...terminal, event_id: 3 };
+    fixture.observations.set('terminal:2', terminalWork(2, 2, terminal));
+    fixture.observations.set('terminal:1', end);
+    for (let i = 0; i < 2; i++) {
+      const next = new RunnerWork({ identity: () => identity, available: () => true,
+        submit: (_, request) => fixture.submit(request) }, () => {}, (_, success) => {
+        if (success) successes.push(success);
+      });
+      fixture.changed = () => next.observe('owned', 'ready', structuredClone(fixture.features));
+      fixture.changed();
+      await next.refreshInventory();
+      next.receive({ change: 'updated', work: end });
+    }
+    return successes;
+  });
+  expect(result).toEqual([{ workId: '["direct_turn","turn-1",""]' }]);
+});
+
 test('historical Task publication stays silent across settlement and another observation', async ({ page }) => {
   await setup(page);
   const actual = await page.evaluate(async () => {

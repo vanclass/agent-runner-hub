@@ -40,6 +40,13 @@ export function formatHubTimestamp(timestamp: number) {
 }
 
 export function formatHubRecord(record: HubEvent) {
+  if (record.component === 'system' && record.operation === 'view-recovery') {
+    const key = `hubLog.view.${record.code}` as MessageKey;
+    const label = i18n.exists(key) ? t(key) : t('hubLog.events.other');
+    const tone = /FAILED$|UNRESOLVED$/.test(record.code) ? 'failure'
+      : /RESPONSIVE$|RESTORED$/.test(record.code) ? 'success' : 'warning';
+    return { category: t('hubLog.categories.system'), tone, message: [label, record.actual].join(' · ') };
+  }
   if (record.component === 'workload') {
     const operation = Object.hasOwn(methodLabels, record.operation) ? t(methodLabels[record.operation]) : t('workloads.title');
     const status = Object.hasOwn(statusLabels, record.actual) ? t(statusLabels[record.actual]) : record.actual;

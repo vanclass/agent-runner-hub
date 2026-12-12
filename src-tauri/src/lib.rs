@@ -90,6 +90,10 @@ pub fn run() {
             app.manage(instance);
             #[cfg(windows)]
             app.manage(hub_view::View::default());
+            #[cfg(windows)]
+            if let Err(error) = hub_window::install(app.handle()) {
+                eprintln!("Hub tray setup failed: {error}");
+            }
             let instance = app.state::<hub_instance::Instance>();
             for config in &windows {
                 #[cfg(windows)]

@@ -10,6 +10,8 @@ System capture uses visible session lifetime states and meaningful control conne
 
 Recovery capture records each failure outcome and its safe diagnostic code once through `HubLogCapture`. The terminal decides whether the warning still applies. Closing or hiding a warning does not append another event or erase the retained log entry.
 
+[Windows Hub UI recovery](runner_terminals.md#windows-hub-ui-recovery) writes system events under `view-recovery` through the same native [Hub Log store](../../src-tauri/src/hub_log.rs) even during document loss. One incident records the failure kind, response or bounded reload and recreation attempts, and the rendered epoch or unresolved condition. Registration and management restoration failures have distinct codes. Ordinary deliveries and activity updates produce no recovery log records.
+
 Task capture uses all retained `RunnerWork.attempts`, confirmed admission/start evidence and original `WorkObservation` terminal outcomes, preserving rejected, interrupted, incomplete and unknown states. Submission rejection or uncertain delivery without an observation remains separate evidence. Settings capture uses explicit `RunnerConfigService.applications` receipts and validated apply results, including partial, failed and unresolved outcomes. Inspection, catalog acquisition, planning, work-list requests, ordinary polls and assignment progress messages produce no entries. In-memory suppression distinguishes session instances, attempts and outcomes.
 
 ## Durable order and failure boundary

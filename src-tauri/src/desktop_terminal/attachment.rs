@@ -30,6 +30,21 @@ impl Sessions {
         Ok(state)
     }
 
+    #[cfg(windows)]
+    pub fn epoch(&self) -> u64 { self.attachment.lock().unwrap().epoch }
+
+    #[cfg(windows)]
+    pub fn rendered(&self, owner: &str, epoch: u64) -> Result<(), String> {
+        let _document = self.current(owner, epoch)?;
+        for session in self.sessions.lock().unwrap().values() {
+            if session.phase() == "live" && session.binding.lock().unwrap().root.is_some()
+                && !session.stream.attached(epoch) {
+                return Err("Missing live Runner attachment".into());
+            }
+        }
+        Ok(())
+    }
+
     pub fn begin_shutdown(&self, owner: &str, epoch: u64) -> Result<(), String> {
         self.current(owner, epoch)?.shutdown = true;
         Ok(())
@@ -121,6 +136,7 @@ impl Sessions {
             return Err("Obsolete standby".into());
         }
         binding.tab = Some(tab);
+        self.activity_changed();
         Ok(())
     }
 
@@ -132,7 +148,10 @@ impl Sessions {
 
     pub(super) fn release_settled(&self, id: &str) {
         let mut sessions = self.sessions.lock().unwrap();
-        if sessions.get(id).is_some_and(|s| s.releasable.load(Ordering::Acquire)) { sessions.remove(id); }
+        if sessions.get(id).is_some_and(|s| s.releasable.load(Ordering::Acquire)) {
+            sessions.remove(id);
+            self.activity_changed();
+        }
     }
 
     pub fn activity(&self) -> Vec<Value> {
@@ -142,7 +161,10 @@ impl Sessions {
             let available = phase == "live" && snapshot.state == "ready"
                 && snapshot.observation_current && !snapshot.delivery_incomplete
                 && snapshot.coverage.iter().any(|topic| topic == "runner.observation.changed");
-            json!({ "id": id, "tab": session.binding.lock().unwrap().tab, "state": phase,
+            let binding = session.binding.lock().unwrap();
+            json!({ "id": id, "tab": binding.tab, "state": phase,
+                "standby": binding.tab.is_none() && binding.standby.is_some(),
+                "failed": session.stream.failed() || phase == "live" && snapshot.state == "disconnected",
                 "pid": session.pid.load(Ordering::Acquire), "runner": snapshot.runner_session_id, "generation": snapshot.presentation_generation,
                 "high": session.stream.high(),
                 "connection": snapshot.state, "serial": snapshot.observation_serial,

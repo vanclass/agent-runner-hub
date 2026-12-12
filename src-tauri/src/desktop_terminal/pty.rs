@@ -322,9 +322,20 @@ impl Session {
 }
 
 #[derive(Default)]
-pub struct Sessions { sessions: Registry, attachment: Mutex<attachment::Document>, next: AtomicU64 }
+pub struct Sessions {
+    sessions: Registry,
+    attachment: Mutex<attachment::Document>,
+    next: AtomicU64,
+    #[cfg(windows)]
+    pub tray: std::sync::OnceLock<std::sync::mpsc::SyncSender<()>>,
+}
 
 impl Sessions {
+    fn activity_changed(&self) {
+        #[cfg(windows)]
+        if let Some(sender) = self.tray.get() { let _ = sender.try_send(()); }
+    }
+
     pub fn owned(&self, id: &str, owner: &str) -> Result<Arc<Session>, String> {
         let sessions = self.sessions.lock().map_err(|e| e.to_string())?;
         let session = sessions.get(id).ok_or("Unknown or exited PTY")?;
@@ -367,6 +378,7 @@ impl Sessions {
             pid: AtomicU64::new(0), started_process: AtomicBool::new(false), releasable: AtomicBool::new(false) });
         let mut sessions = self.sessions.lock().map_err(|e| e.to_string())?;
         sessions.insert(id.clone(), session.clone());
+        self.activity_changed();
         for member in sessions.values() { member.stream.budget(sessions.len()); }
         Ok((id, session))
     }
@@ -376,7 +388,7 @@ impl Sessions {
         #[cfg(windows)]
         if session.exit_finished.load(Ordering::Acquire) && session.job.lock().unwrap().is_some() {
             match session.clipboard.lock().unwrap().release_after_termination() {
-                Ok(()) => { self.sessions.lock().unwrap().remove(id); }
+                Ok(()) => { self.sessions.lock().unwrap().remove(id); self.activity_changed(); }
                 Err(error) => eprintln!("PTY clipboard cleanup: {error}"),
             }
             return Ok(true);
@@ -392,6 +404,7 @@ impl Sessions {
                 settled: true, termination_error: None, control: None });
             self.sessions.lock().unwrap().remove(&id);
         }
+        self.activity_changed();
         result
     }
 
@@ -491,8 +504,14 @@ impl Sessions {
         if let Some(launch) = control_launch {
             if let Some(pid) = child.process_id() {
                 let weak = Arc::downgrade(&session);
+                let tray = self.tray.get().cloned();
                 *session.control.lock().unwrap() = Some(launch.bind_with_updates(pid, cfg!(feature = "native-io"),
-                    move |update| { if let Some(session) = weak.upgrade() { session.stream.control(update); } }));
+                    move |update| {
+                        if let (Some(tray), control::Update::Snapshot { .. }) = (&tray, &update) {
+                            let _ = tray.try_send(());
+                        }
+                        if let Some(session) = weak.upgrade() { session.stream.control(update); }
+                    }));
             } else {
                 startup_error = Some("Runner process identity is unavailable".to_string());
             }
@@ -509,6 +528,8 @@ impl Sessions {
             }
         }
         session.started_process.store(true, Ordering::Release);
+        #[cfg(windows)]
+        let tray = self.tray.get().cloned();
         let exit_id = id.clone();
         thread::spawn(move || {
             let status = child.wait();
@@ -540,6 +561,8 @@ impl Sessions {
             session.exit_finished.store(true, Ordering::Release);
             session.releasable.store(!retain, Ordering::Release);
             session.stream.finish(PtyEvent::Exit { id: exit_id, code, error, settled, termination_error, control });
+            #[cfg(windows)]
+            if let Some(tray) = tray { let _ = tray.try_send(()); }
         });
         Ok(id)
     }

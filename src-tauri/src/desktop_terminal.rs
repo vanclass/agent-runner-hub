@@ -11,6 +11,18 @@ use std::sync::Arc;
 use tauri::{ipc::Channel, Manager, Runtime, State, Window};
 
 #[cfg(windows)]
+pub(crate) fn watch_activity<R: Runtime>(app: &tauri::AppHandle<R>) -> std::sync::mpsc::Receiver<()> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    app.state::<Arc<Sessions>>().tray.set(tx).expect("One tray per Hub");
+    rx
+}
+
+#[cfg(windows)]
+pub(crate) fn refresh_activity<R: Runtime>(app: &tauri::AppHandle<R>) {
+    if let Some(tx) = app.state::<Arc<Sessions>>().tray.get() { let _ = tx.try_send(()); }
+}
+
+#[cfg(windows)]
 pub(crate) fn session_activity<R: Runtime>(app: &tauri::AppHandle<R>) -> Vec<serde_json::Value> {
     app.state::<Arc<Sessions>>().activity()
 }
@@ -20,7 +32,7 @@ pub fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
     let builder = builder.invoke_handler(tauri::generate_handler![runner_resolve, runner_observe, runner_refresh_observation, runner_command,
         installation_location::runner_location_read, installation_location::runner_location_save,
         runner_presentation, runner_terminal_geometry, runner_feature, runner_reference, runner_images_list, runner_image_read, runner_stage_clipboard, pty_open, pty_write,
-        hub_attach, hub_detach, hub_checkpoint, pty_attach, pty_release, pty_promote,
+        hub_attach, hub_rendered, hub_detach, hub_checkpoint, pty_attach, pty_release, pty_promote,
         pty_resize, pty_ack, pty_close, local_file_preview, crate::hub_log::hub_log, crate::hub_instance::hub_instance_language,
         crate::notification_sounds::list_notification_sounds, crate::notification_sounds::read_notification_sound,
         crate::notification_sounds::open_notification_sound_folder,
@@ -198,6 +210,19 @@ async fn runner_resolve<R: Runtime>(window: Window<R>, location: String) -> Resu
     Ok(verified)
 }
 
+#[cfg(windows)]
+pub(crate) fn document_epoch<R: Runtime>(app: &tauri::AppHandle<R>) -> u64 {
+    app.state::<Arc<Sessions>>().epoch()
+}
+
+#[cfg(windows)]
+#[tauri::command]
+fn hub_rendered<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>, epoch: u64, probe: u64) -> Result<(), String> {
+    state.rendered(window.label(), epoch)?;
+    window.state::<crate::hub_view::View>().rendered(epoch, probe);
+    Ok(())
+}
+
 #[tauri::command]
 fn hub_attach<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>) -> Result<serde_json::Value, String> {
     state.discover(window.label())
@@ -205,7 +230,11 @@ fn hub_attach<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>) ->
 
 #[tauri::command]
 fn hub_detach<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>, epoch: u64) {
-    if window.label() == "main" { state.retire(Some(epoch)); }
+    if window.label() == "main" {
+        state.retire(Some(epoch));
+        #[cfg(windows)]
+        window.state::<crate::hub_view::View>().detached(epoch);
+    }
 }
 
 #[tauri::command]
@@ -214,10 +243,23 @@ fn hub_checkpoint<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>
     state.checkpoint(window.label(), epoch, key, revision, value)
 }
 
+fn delivery<R: Runtime>(_window: &Window<R>, _epoch: u64, channel: Channel<PtyEvent>)
+    -> Arc<dyn Fn(PtyEvent) -> Result<(), String> + Send + Sync> {
+    #[cfg(windows)]
+    let app = _window.app_handle().clone();
+    Arc::new(move |event| {
+        #[cfg(windows)]
+        if matches!(event, PtyEvent::Control { receipt: true, .. } | PtyEvent::Output { .. }) {
+            crate::hub_view::delivered(&app, _epoch);
+        }
+        channel.send(event).map_err(|e| e.to_string())
+    })
+}
+
 #[tauri::command]
 fn pty_attach<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>, epoch: u64, id: String,
     on_event: Channel<PtyEvent>) -> Result<(), String> {
-    state.subscribe(window.label(), epoch, &id, Arc::new(move |event| on_event.send(event).map_err(|e| e.to_string())))
+    state.subscribe(window.label(), epoch, &id, delivery(&window, epoch, on_event))
 }
 
 #[tauri::command]
@@ -240,7 +282,7 @@ async fn pty_open<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>
     // PTY creation can block; keep it off the WebView/main event loop.
     let sessions = state.inner().clone();
     let (id, session) = sessions.reserve(window.label(), epoch, binding, &request,
-        Arc::new(move |event| on_event.send(event).map_err(|e| e.to_string())))
+        delivery(&window, epoch, on_event))
         .map_err(|e| runner::LaunchFailure::new("ownership-unknown", e))?;
     tauri::async_runtime::spawn_blocking(move || sessions.start(id, session, request))
         .await.map_err(|e| runner::LaunchFailure::new("ownership-unknown", e.to_string()))?
@@ -260,7 +302,10 @@ async fn pty_resize<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions
 
 #[tauri::command]
 fn pty_ack<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>, epoch: u64, id: String, sequence: u64) -> Result<(), String> {
-    state.attached(window.label(), epoch, &id)?.acknowledge(epoch, sequence)
+    state.attached(window.label(), epoch, &id)?.acknowledge(epoch, sequence)?;
+    #[cfg(windows)]
+    window.state::<crate::hub_view::View>().acknowledged(epoch);
+    Ok(())
 }
 
 #[tauri::command]

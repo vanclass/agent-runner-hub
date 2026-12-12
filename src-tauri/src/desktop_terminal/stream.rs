@@ -162,6 +162,12 @@ impl Stream {
         self.signal();
     }
 
+    #[cfg(windows)]
+    pub fn attached(&self, epoch: u64) -> bool {
+        self.history.lock().unwrap().subscriber.as_ref()
+            .is_some_and(|sub| sub.epoch == epoch && sub.fence.is_none())
+    }
+
     pub fn detach(&self) { self.history.lock().unwrap().subscriber = None; }
 
     pub fn acknowledge(&self, epoch: u64, sequence: u64) -> Result<(), String> {
@@ -223,6 +229,12 @@ impl Stream {
         }
         sub.updates.push_back(update);
         self.signal();
+    }
+
+    pub fn failed(&self) -> bool {
+        matches!(&self.history.lock().unwrap().exit,
+            Some(PtyEvent::Exit { code, error, settled, .. })
+                if !settled || error.is_some() || code.is_some_and(|c| c != 0))
     }
 
     pub fn failed_launch(&self, exit: PtyEvent) {

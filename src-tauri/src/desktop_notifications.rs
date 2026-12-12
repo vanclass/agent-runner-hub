@@ -469,10 +469,14 @@ pub fn desktop_notifications_click<R: Runtime>(
 }
 
 
+pub fn retire<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(toast) = app.get_webview_window(TOASTS) {
+        let _ = toast.destroy();
+    }
+}
+
 pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
     if window.label() == MAIN && matches!(event, WindowEvent::Destroyed) {
-        if let Some(toast) = window.app_handle().get_webview_window(TOASTS) {
-            let _ = toast.destroy();
-        }
+        retire(window.app_handle());
     }
 }

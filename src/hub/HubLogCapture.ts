@@ -1,3 +1,4 @@
+import { listen } from '@tauri-apps/api/event';
 import type { HubText } from './i18n';
 import { isInputAttempt } from './runnerWork';
 import type { RunnerSessions } from './RunnerSessions';
@@ -111,6 +112,13 @@ export function createHubLogCapture(log: HubLog) {
   const stop = source.subscribe(refresh);
   // Age cleanup continues even when no event or view change occurs.
   const timer = setInterval(() => { void log.prune(); }, 3_600_000);
-  return () => { stop(); stopLifecycle(); clearInterval(timer); };
+  const native = '__HUB_RENDER__' in window
+    ? listen('hub-view-log-changed', () => { void log.prune(); }) : undefined;
+  return () => {
+    stop();
+    stopLifecycle();
+    clearInterval(timer);
+    void native?.then(unlisten => unlisten()).catch(console.error);
+  };
   };
 }

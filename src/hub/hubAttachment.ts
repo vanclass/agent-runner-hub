@@ -31,6 +31,28 @@ export function sessionInvoke<T>(command: string, args?: Record<string, unknown>
 
 export function inventory() { return current?.sessions ?? []; }
 
+// Installed only after attachment and replay settle and React commits the workspace.
+export function reportRendering(workspace: HTMLElement) {
+  const host = window as Window & { __HUB_RENDER__?: (probe: number) => void };
+  if (!current || !('__HUB_RENDER__' in host)) return;
+  const check = (probe: number) => {
+    const report = () => {
+      if (host.__HUB_RENDER__ !== check || !current || !workspace.isConnected) return;
+      const sidebar = workspace.querySelector<HTMLElement>('.sidebar');
+      if (!sidebar?.offsetHeight || !workspace.offsetWidth || !workspace.offsetHeight
+        || getComputedStyle(workspace).visibility !== 'visible') return;
+      void sessionInvoke('hub_rendered', { probe }).catch(console.error);
+    };
+    // Hidden controllers can suspend animation frames. Verify layout without
+    // forcing a window out of the tray. Visible views must cross a paint.
+    if (document.hidden) report();
+    else requestAnimationFrame(() => requestAnimationFrame(report));
+  };
+  host.__HUB_RENDER__ = check;
+  check(0);
+  return () => { host.__HUB_RENDER__ = undefined; };
+}
+
 export function retained<T>(key: string): T | undefined {
   const edit = current?.edits[key];
   return edit?.[1] ? JSON.parse(edit[1]) as T : undefined;

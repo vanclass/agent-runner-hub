@@ -616,6 +616,16 @@
     "recoveryFailed": "Runner recovery failed",
     "restartUnconfirmed": "Runner restart unconfirmed",
     "recoveryUnconfirmed": "Runner recovery unconfirmed",
+    "view": {
+      "HUB_VIEW_REQUEST": "Checking Hub UI",
+      "HUB_VIEW_RESPONSIVE": "Hub UI responded",
+      "HUB_VIEW_ATTEMPT": "Restoring Hub UI",
+      "HUB_VIEW_RETRY": "Retrying Hub UI recovery",
+      "HUB_VIEW_RESTORED": "Hub UI restored",
+      "HUB_VIEW_UNRESOLVED": "Recovery failed. Choose Recover Hub UI from the tray.",
+      "HUB_VIEW_HANDLER_FAILED": "WebView2 failure monitoring is incomplete",
+      "HUB_VIEW_AUXILIARY_FAILED": "Could not restore an additional window"
+    },
     "outcomes": {"succeeded":"Completed","failed":"Failed","applied":"Applied","partial":"Partially applied","unknown":"Outcome unconfirmed","incomplete":"Incomplete","interrupted":"Interrupted","rejected":"Rejected","failure":"Operation failed","notSent":"Not sent","ready":"Ready","disconnected":"Disconnected","running":"Running","exited":"Exited"},
     "events": {"sparePrepared":"Spare Runner ready","sparePromoted":"Spare Runner assigned","spareFailed":"Spare Runner preparation failed","restarted":"Runner restarted","shutdown":"Runner shut down","restartFailed":"Runner restart failed","lifecycle":"Runner state","connection":"Connection","admitted":"Task admitted","started":"Task started","work":"Task outcome","submission":"Task submission","settings":"Settings application","other":"Hub event"},
     "promoted": "Spare Runner assigned to {{runner}}",

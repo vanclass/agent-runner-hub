@@ -10,6 +10,11 @@ use tauri::{
 pub const MAIN: &str = "main";
 const TRAY: &str = "hub";
 const TOOLTIP: &str = "AgentRunnerHub";
+mod status;
+#[cfg(all(debug_assertions, feature = "native-webdriver"))]
+pub(crate) use status::Status;
+pub(crate) use crate::desktop_terminal::refresh_activity as refresh;
+const RECOVER: &str = "hub-recover";
 const OPEN: &str = "hub-open";
 const EXIT: &str = "hub-exit";
 const EXIT_REQUESTED: &str = "hub-exit-requested";
@@ -35,24 +40,24 @@ pub fn configure_hub_tray<R: Runtime>(
     if window.label() != MAIN {
         return Err("The Hub tray belongs to the main window".into());
     }
-    let (open, exit) = match language.as_str() {
-        "en" => ("Open Hub", "Exit"),
-        "ko" => ("허브 열기", "종료"),
+    let ko = match language.as_str() {
+        "en" => false,
+        "ko" => true,
         _ => return Err("Unsupported Hub tray language".into()),
     };
     close_to_tray.0.store(matches!(close_behavior, Some(CloseBehavior::Tray)), Ordering::Relaxed);
-    configure(window.app_handle(), open, exit)
-        .map_err(|error| format!("Could not set up the Hub tray: {error}"))
+    let app = window.app_handle();
+    if app.tray_by_id(TRAY).is_none() {
+        install(app).map_err(|error| format!("Could not set up the Hub tray: {error}"))?;
+    }
+    app.state::<status::Status<R>>().language(ko).map_err(|error| error.to_string())?;
+    refresh(app);
+    Ok(())
 }
 
-fn configure<R: Runtime>(app: &AppHandle<R>, open: &str, exit: &str) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, OPEN, open, true, None::<&str>)?;
-    let exit = MenuItem::with_id(app, EXIT, exit, true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &exit])?;
-    let tray = if let Some(tray) = app.tray_by_id(TRAY) {
-        tray.set_menu(Some(menu))?;
-        tray
-    } else {
+pub fn install<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
+    let status = status::Status::new(app)?;
+    let tray = {
         let icon = app.default_window_icon().ok_or_else(|| {
             std::io::Error::new(std::io::ErrorKind::NotFound, "Hub application icon is missing")
         })?;
@@ -64,10 +69,11 @@ fn configure<R: Runtime>(app: &AppHandle<R>, open: &str, exit: &str) -> tauri::R
         TrayIconBuilder::with_id(TRAY)
             .icon(tray_image)
             .tooltip(TOOLTIP)
-            .menu(&menu)
+            .menu(&status.menu)
             .show_menu_on_left_click(false)
             .on_menu_event(|app, event| match event.id().as_ref() {
                 OPEN => open_hub(app),
+                RECOVER => crate::hub_view::recover(app),
                 EXIT => request_exit(app),
                 _ => {}
             })
@@ -78,6 +84,8 @@ fn configure<R: Runtime>(app: &AppHandle<R>, open: &str, exit: &str) -> tauri::R
             })
             .build(app)?
     };
+    app.manage(status);
+    status::watch(app);
     tray.set_tooltip(Some(TOOLTIP))
 }
 
@@ -125,6 +133,7 @@ pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
         }
         WindowEvent::Destroyed => {
             drop(app.remove_tray_by_id(TRAY));
+            refresh(app); // Release the status worker's application handle.
         }
         _ => {}
     }

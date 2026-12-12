@@ -27,6 +27,29 @@ export async function processes(rows) {
 export const identities = rows => rows.map(({ id, pid, tab, runner, generation }) =>
   ({ id, pid, tab, runner, generation })).sort((a, b) => a.id.localeCompare(b.id));
 
+export async function stall(browser, ms) {
+  await browser.execute(duration => {
+    setTimeout(() => {
+      const until = performance.now() + duration;
+      while (performance.now() < until) { /* block only this isolated renderer */ }
+      window.stallEnded = true;
+    }, 200);
+  }, ms);
+  await delay(800);
+}
+
+export async function recoveryLog(browser) {
+  return browser.execute(async () => {
+    const history = await window.__TAURI_INTERNALS__.invoke('hub_log', { request: { retentionDays: 30 } });
+    return history.records.filter(r => r.operation === 'view-recovery').map(({ code, actual }) => ({ code, actual }));
+  });
+}
+
+async function selection(browser, epoch, value, revision) {
+  await browser.execute((epoch, value, revision) => window.__TAURI_INTERNALS__.invoke('hub_checkpoint',
+    { key: 'selected', epoch, value, revision: 1000000 + revision }), epoch, value, revision);
+}
+
 export function replacementCase(source) {
   let root, tabs, expected, initial, revision;
   const draft = 'unsent across view replacement';
@@ -81,7 +104,7 @@ export function replacementCase(source) {
       console.log('Initial concurrent help complete');
       await hub.draft('runner', draft);
       const transitions = [];
-      for (const mode of ['reload', 'replace', 'loss']) {
+      for (const mode of ['reload', 'manual', 'renderer', 'loss', 'failed']) {
         const previous = await epoch();
         const before = await view.activity();
         const admissions = await submit();
@@ -92,15 +115,43 @@ export function replacementCase(source) {
           await delay(1200);
         }
         else {
-          if (mode === 'loss') {
-            const lost = await view.loseBrowser();
+          if (mode === 'failed') {
+            // A malformed presentation edit blocks React after adoption, across
+            // both attempts. Repair only that edit on the attached document.
+            await selection(browser, previous, '{', 1);
+            await view.loseBrowser();
+            await hub.wait(async () => {
+              const menu = await view.tray();
+              return menu.stage === 'failed' && /Recovery failed|복구 실패/.test(menu.rows.join(' '));
+            }, 'Retries did not stop with a failure message');
+            const stopped = await view.tray();
+            console.log('Exhausted', stopped);
+            assert.equal(stopped.epoch, previous + 2);
             await delay(1500);
+            assert.deepEqual(await view.tray(), stopped);
+            assert.deepEqual(identities(await view.activity()), expected);
+            await browser.switchToWindow('main');
+            await selection(browser, stopped.epoch, JSON.stringify(second), 2);
+            await view.tray('recover');
+            await view.restored(stopped.epoch);
+          } else if (mode === 'loss') {
+            const lost = await view.loseBrowser();
             const detached = await view.activity();
-            console.log('Browser unavailable', lost.lost, detached.map(({ id, high, serial, activity }) => ({ id, high, serial, activity })));
+            console.log('Browser exited', lost.lost, detached.map(({ id, high, serial, activity }) => ({ id, high, serial, activity })));
             assert.deepEqual(identities(detached), expected);
-            const replacement = await view.replace();
+            const replacement = await view.restored(previous);
             assert.notEqual(replacement.browser, lost.lost);
-          } else await view.replace();
+          } else {
+            if (mode === 'manual') {
+              await stall(browser, 15000);
+              const tray = await view.tray();
+              console.log('While stalled', tray);
+              assert.match(tray.rows.join(' '), /Visible Runners  2|탭 Runner  2/);
+              assert.match(tray.rows.join(' '), /Standby  1|예비 Runner  1/);
+            }
+            await view.tray(mode === 'manual' ? 'recover' : 'crash');
+            await view.restored(previous);
+          }
           await browser.switchToWindow('main');
         }
         console.log('Waiting for new attachment', mode);
@@ -135,7 +186,12 @@ export function replacementCase(source) {
       await hub.tabs.requestRemoval(first);
       if (await hub.tabs.removalPrompt()) await hub.tabs.confirmRemoval();
       await ready(2);
-      return { revision, runners, expected, promoted, transitions };
+      const events = await recoveryLog(browser);
+      console.log('Recovery log', events);
+      assert.ok(events.some(e => e.actual.startsWith('RendererExit')));
+      assert.ok(events.some(e => e.actual.startsWith('BrowserExit')));
+      assert.equal(events.filter(e => e.code === 'HUB_VIEW_UNRESOLVED').length, 1);
+      return { revision, runners, expected, promoted, transitions, events };
     },
     async observe(browser) {
       const hub = new HubActions(browser);

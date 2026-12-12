@@ -1,4 +1,5 @@
 import { HubError, msg } from './i18n';
+import { checkpoint, retained } from './hubAttachment';
 import type { RunnerObservation } from './runnerControl';
 import type { ConnectedRunMode, RecoveryReference } from './RunnerRecovery';
 import { copy, record, same, type ConfigIdentity, type FeatureAdmission, type FeatureResult, type FeatureSnapshot } from './runnerConfigContract';
@@ -556,11 +557,23 @@ export class RunnerWork {
       this.unread ||= !this.viewed && this.isPresented(attempt);
     }
     if (work.event_id !== previous?.event_id && this.isPresented(attempt)) {
-      const success = this.observeSuccess(attempt, work, previous, source);
+      // Only an observation from this PTY and authenticated generation can
+      // turn an initial inventory entry into a missed transition.
+      const { session, generation } = attempt.identity;
+      const slot = 'pendingWork:' + JSON.stringify([session, generation, key]);
+      const pending = retained<{ id?: string; event: number; start: number }>(slot);
+      const missed = source === 'baseline' && pending && work.event_id > pending.event
+        && (!pending.start || pending.start === work.started_event_id)
+        && (!pending.id || pending.id === workKey(attempt, work));
+      const success = this.observeSuccess(attempt, work, previous, missed ? 'inventory' : source);
       // The initial inventory can race a submission or a live Resume.
       const trackedPreparation = (attempt.instruction || previous?.admission === 'admitted')
         && (taskPreparationFailed(work) || previous && taskPreparationFailed(previous));
-      if (live || success || trackedPreparation) this.observationApplied?.(attempt, success);
+      if (live || missed || success || trackedPreparation) this.observationApplied?.(attempt, success);
+      if (!work.terminal && !publishedRevision(work) && work.admission === 'admitted' && work.outcome === 'pending') {
+        void checkpoint(slot, { id: work.work_id && work.started_event_id ? workKey(attempt, work) : undefined,
+          event: work.event_id, start: work.started_event_id });
+      } else if ((work.terminal || publishedRevision(work)) && pending) void checkpoint(slot, undefined);
     }
     this.changed();
   }

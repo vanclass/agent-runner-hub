@@ -24,7 +24,7 @@ enum Message {
     Clear,
 }
 
-pub fn install(window: &WebviewWindow, https: bool) -> tauri::Result<()> {
+pub fn install<R: tauri::Runtime>(window: &WebviewWindow<R>, https: bool) -> tauri::Result<()> {
     let origin = if https { "https://tauri.localhost" } else { "http://tauri.localhost" };
     #[cfg(all(target_arch = "x86_64", feature = "native-io"))]
     let editor = window.state::<Arc<crate::video_editor::Editor>>().inner().clone();

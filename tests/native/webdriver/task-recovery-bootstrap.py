@@ -226,6 +226,11 @@ def run(args, installation, signals, case):
                     else:
                         controller._consume_live_input_request(request)
                 if probe:
+                    if continuity and started and (signals / "release").exists() and not (signals / "completed.json").exists():
+                        for work in runner._local_work_evidence.discover(0, 100)["works"]:
+                            if work["terminal"]:
+                                save_json(signals / "completed.json", {"event": work["event_id"],
+                                          "observation": work["observation_id"], "outcome": work["outcome"]})
                     continue
                 if not started and not restart and (signals / session).exists():
                     started = True

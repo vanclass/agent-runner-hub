@@ -31,6 +31,19 @@ enum Storage {
 }
 
 impl Store {
+    #[cfg(windows)]
+    pub fn record_native(&self, event: Event) -> Result<(), String> {
+        // Only the preferences owner can select a shorter retention window.
+        let history = self.transact(Request { retention_days: u32::MAX, event: Some(event) })?;
+        history.issue.map_or(Ok(()), Err)
+    }
+
+    fn transact(&self, request: Request) -> Result<History, String> {
+        let mut storage = self.0.lock().map_err(|_| "HUB_LOG_LOCK_FAILED")?;
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| "HUB_LOG_CLOCK_FAILED")?.as_millis() as u64;
+        storage.transact(request, now)
+    }
+
     pub fn new(app_data: Option<&Path>) -> Self {
         Self(Mutex::new(match app_data {
             Some(root) => Storage::Persistent(root.join("hub-logs")),
@@ -134,11 +147,8 @@ impl Storage {
 pub async fn hub_log<R: Runtime>(window: Window<R>, store: State<'_, std::sync::Arc<Store>>, request: Request) -> Result<History, String> {
     if window.label() != "main" { return Err("HUB_LOG_MAIN_WINDOW_ONLY".into()); }
     let store = store.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut storage = store.0.lock().map_err(|_| "HUB_LOG_LOCK_FAILED")?;
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| "HUB_LOG_CLOCK_FAILED")?.as_millis() as u64;
-        storage.transact(request, now)
-    }).await.map_err(|_| "HUB_LOG_WORKER_FAILED")?
+    tauri::async_runtime::spawn_blocking(move || store.transact(request))
+        .await.map_err(|_| "HUB_LOG_WORKER_FAILED")?
 }
 
 #[cfg(test)]

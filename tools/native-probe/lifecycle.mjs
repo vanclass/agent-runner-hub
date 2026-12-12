@@ -28,14 +28,17 @@ async function endSession(browser, platform) {
       if (value === undefined) return send.call(bridge, raw);
       queueMicrotask(() => window.__TAURI_INTERNALS__.runCallback(message.callback, value));
     };
-    const confirm = new MutationObserver(() => {
+    const accept = () => {
       const action = document.querySelector('dialog[open]:has(#hub-exit-targets) .tab-close-confirm');
       if (!action) return;
       confirm.disconnect();
       window.fetch = fetch;
       bridge.postMessage = send;
       action.click();
-    });
+      return true;
+    };
+    const confirm = new MutationObserver(accept);
+    if (accept()) return;
     confirm.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['open'] });
     window.setTimeout(() => {
       void window.__TAURI_INTERNALS__.invoke('plugin:event|emit_to', {
@@ -148,13 +151,23 @@ export async function executeCase(spec, environment, resources) {
     evidence.observations = await testCase.run(browser, focusRequired
       ? Object.freeze({ pid: owner.pid, hwnd: evidence.stages.initial.hwnd,
         snapshot: () => owner.request('snapshot'),
+        ...(testCase.replaceView ? { tray: async (action = 'tray') => (await owner.request(action)).menu } : {}),
         closeMain: () => owner.request('close-main', { hwnd: evidence.stages.initial.hwnd }) })
       : testCase.replaceView ? Object.freeze({
           initial: evidence.stages.connected,
           activity: async () => (await owner.request('activity')).activity,
           loseBrowser: () => owner.request('browser-loss'),
-          replace: async () => {
-            const replaced = await owner.request('replace');
+          tray: async (action = 'tray') => (await owner.request(action)).menu,
+          show: () => owner.request('show'),
+          close: hwnd => owner.request('close-main', { hwnd }),
+          snapshot: () => owner.request('snapshot'),
+          restored: async epoch => {
+            await until(async () => {
+              const { menu } = await owner.request('tray');
+              if (menu.epoch > epoch && menu.stage === 'failed') throw Error('Native recovery exhausted');
+              return menu.epoch > epoch && !menu.stage;
+            }, resources.signal);
+            const replaced = await owner.request('browser');
             assert.equal(replaced.pid, owner.pid);
             assert.ok(replaced.hwnd);
             noActivation(replaced);

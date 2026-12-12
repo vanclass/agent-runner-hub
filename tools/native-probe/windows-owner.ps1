@@ -128,7 +128,10 @@ try {
         }
       } elseif ($viewPipe -and $request.action -eq 'activity') {
         $state.activity = @(Read-ViewReply 'activity')
+      } elseif ($viewPipe -and $request.action -in 'tray','recover','open','exit','crash','blank','is-blank') {
+        $state.menu = Read-ViewReply $request.action
       } elseif ($viewPipe -and $request.action -eq 'browser') {
+        if ($browser) { $browser.Dispose() }
         $browser = Get-OwnedBrowser (Read-ViewReply 'browser')
         $state.browser = $browser.Id
       } elseif ($viewPipe -and $request.action -eq 'browser-loss') {
@@ -139,11 +142,6 @@ try {
         $browser.Kill()
         if (!$browser.WaitForExit($BudgetMs)) { throw 'Browser did not exit' }
         $state.lost = $browser.Id
-      } elseif ($viewPipe -and $request.action -eq 'replace') {
-        $browser.Dispose()
-        $browser = Get-OwnedBrowser (Read-ViewReply 'replace')
-        $state = Snapshot
-        $state.browser = $browser.Id
       } elseif ($request.action -eq 'listener') {
         $listeners = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.OwningProcess -eq $owned.Id })
         $state.listeners = @($listeners | ForEach-Object { @{ address=$_.LocalAddress; port=$_.LocalPort } })

@@ -8,7 +8,8 @@ import { HubActions } from './hub-actions.mjs';
 import { stageProducer } from './issue-sidebar-lifecycle.mjs';
 import { readyInstalledHub, visibleConnection } from './runner-flow.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
-import { identities, processes } from './replacement.mjs';
+import { identities, processes, recoveryLog, stall } from './replacement.mjs';
+import { prepareRunnerToast, verifyRunnerToast } from './desktop-work-toasts.mjs';
 
 export function controlledReplacementCase(source) {
   let root, identity, revision, observedWork, visibleStep;
@@ -72,17 +73,25 @@ export function controlledReplacementCase(source) {
         return work?.state === 'active' && current.observation.execution.owned_execution_alive && count >= 2;
       }, 'Missing live Task or PTY', subagentCompletionMs);
       console.log('Started Task', identity, work.observation_id, runners);
-      const lost = await view.loseBrowser();
+      const epoch = (await view.tray()).epoch;
+      await view.show();
+      await stall(browser, 6500);
       const start = await progress();
       const first = await active();
-      await delay(1800);
+      await delay(2500);
       const last = await active();
       console.log('Detached PTY', first.high, last.high, first.activity, last.activity);
       const end = await progress();
       assert.ok(end > start && last.high > first.high);
       assert.equal(last.runner, first.runner);
       assert.equal(last.generation, first.generation);
-      const replacement = await view.replace();
+      const during = await view.tray();
+      console.log('During stall', during);
+      assert.match(during.rows.join(' '), /Running 1|실행 중 1/);
+      await hub.wait(() => browser.execute(() => !!window.stallEnded), 'Short stall did not clear');
+      assert.equal((await view.tray()).epoch, epoch);
+      const lost = await view.loseBrowser();
+      const replacement = await view.restored(epoch);
       assert.notEqual(replacement.browser, lost.lost);
       await browser.switchToWindow('main');
       await hub.wait(async () => (await hub.activeRunner()) === tab && (await state())?.work?.observation_id === work.observation_id,
@@ -103,8 +112,62 @@ export function controlledReplacementCase(source) {
       visibleStep = 'Controlled step ' + String(end).padStart(4, '0');
       assert.ok(history.includes(end));
       console.log('Restored active Task', work.observation_id, { start, end, ordered: history.length });
+      await stall(browser, 60000);
+      const stalled = await view.restored(epoch + 1);
+      await browser.switchToWindow('main');
+      await hub.wait(async () => (await state())?.work?.observation_id === work.observation_id,
+        'Missing active Work after persistent stall');
+      assert.equal((await state()).work.state, 'active');
+      assert.deepEqual(await processes(await assigned()), runners);
+      const recovery = await recoveryLog(browser);
+      console.log('Recovered from persistent stall', stalled.hwnd, recovery);
+      assert.ok(recovery.some(e => e.code === 'HUB_VIEW_RESPONSIVE'));
+      assert.ok(recovery.some(e => e.actual.startsWith('Unresponsive Reload')));
+      const notification = await prepareRunnerToast(browser, hub, 'background', true);
+      const tabName = (await hub.tabs.inventory()).domains.flatMap(domain => domain.tabs).find(row => row.id === tab).name;
+      const absent = (await view.tray()).epoch;
+      // Await the ordinary detach before navigation. A fire-and-forget
+      // pagehide IPC can be lost, leaving a delivery that triggers recovery.
+      await browser.execute(epoch => window.__TAURI_INTERNALS__.invoke('hub_detach', { epoch }), absent);
+      await view.tray('blank');
+      await hub.wait(async () => await view.tray('is-blank') === 1, 'The document remained attached');
+      await signal('release');
+      let published;
+      await hub.wait(async () => {
+        const data = await readFile(path.join(root, 'signals/completed.json'), 'utf8').catch(() => '');
+        if (data) published = JSON.parse(data);
+        return !!published;
+      }, 'Detached Task did not publish', subagentCompletionMs);
+      assert.equal(published.observation, work.observation_id);
+      assert.equal(published.outcome, 'succeeded');
+      const atCompletion = await view.tray();
+      console.log('Published without a Hub document', published, atCompletion);
+      assert.equal(atCompletion.epoch, absent);
+      assert.equal(await view.tray('is-blank'), 1);
+      assert.deepEqual(await processes(await assigned()), runners);
+      await view.tray('recover');
+      await view.restored(absent);
+      await browser.switchToWindow('main');
+      const toast = await verifyRunnerToast(browser, notification, { tabName });
+      assert.match(toast.heading, /Task Published|작업 게시 완료/);
+      console.log('Restored popup', toast);
+      assert.deepEqual(identities(await assigned()), identities(inventory));
+      assert.deepEqual(await processes(await assigned()), runners);
+      const merge = () => browser.execute(async () => {
+        const history = await window.__TAURI_INTERNALS__.invoke('hub_log', { request: { retentionDays: 30 } });
+        return history.records.filter(r => r.operation === 'work-completion').map(r => r.code);
+      });
+      await hub.wait(async () => (await merge()).includes('WORK_SUCCESS_RECONCILED'), 'Missing completion log');
+      const returned = (await view.tray()).epoch;
+      await view.tray('recover');
+      await view.restored(returned);
+      await browser.switchToWindow('main');
+      await hub.wait(async () => (await merge()).includes('WORK_SUCCESS_HISTORICAL'), 'Missing historical classification');
+      assert.deepEqual(await merge(), ['WORK_SUCCESS_RECONCILED', 'WORK_SUCCESS_HISTORICAL']);
+      assert.ok(!(await browser.getWindowHandles()).includes('desktop-notifications'), 'Historical popup replayed');
       return { revision, runners, promoted, sessions: identities(after), identity, request: work.submission_request_id,
-        browser: [lost.lost, replacement.browser], start, end, first, last, ordered: history.length };
+        browser: [lost.lost, replacement.browser], start, end, first, last, ordered: history.length,
+        during, atCompletion, published, toast, events: await recoveryLog(browser) };
     },
     async observe(browser) {
       const hub = new HubActions(browser);
@@ -116,7 +179,6 @@ export function controlledReplacementCase(source) {
           'No displayed output from the detached interval');
       };
       await showDetachedOutput();
-      await signal('release');
       let final, status;
       await hub.wait(async () => {
         const current = await mountedRunner(browser, 'state');

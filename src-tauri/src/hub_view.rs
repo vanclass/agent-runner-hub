@@ -1,46 +1,20 @@
 use tauri::{AppHandle, Manager, WebviewWindowBuilder};
-use std::sync::Mutex;
+use crate::{project_management as project, workload_management as workload};
 
-#[derive(Default, PartialEq)]
-enum Phase {
-    #[default]
-    Running,
-    Replacing,
-    Failed,
-    Shutdown,
-}
+mod events;
+mod recovery;
+pub use recovery::{View, delivered, recover};
 
-#[derive(Default)]
-pub struct View(Mutex<Phase>);
-
-impl View {
-    pub fn preserving(&self) -> bool {
-        !matches!(*self.0.lock().unwrap(), Phase::Shutdown)
-    }
-
-    pub fn shutdown<R: tauri::Runtime>(&self, app: &AppHandle<R>) -> Result<(), String> {
-        let main = app.get_webview_window("main").ok_or("Hub view is unavailable")?;
-        {
-            let mut phase = self.0.lock().unwrap();
-            if *phase != Phase::Running { return Err("Hub view is changing".into()); }
-            *phase = Phase::Shutdown;
-        }
-        main.destroy().map_err(|error| {
-            *self.0.lock().unwrap() = Phase::Running;
-            error.to_string()
-        })
-    }
-}
-
-pub fn build(app: &AppHandle, config: &tauri::utils::config::WindowConfig) -> tauri::Result<()> {
+pub fn build<R: tauri::Runtime>(app: &AppHandle<R>, config: &tauri::utils::config::WindowConfig) -> tauri::Result<()> {
     let instance = app.state::<crate::hub_instance::Instance>();
     let mut builder = WebviewWindowBuilder::from_config(app, config)?
         .disable_drag_drop_handler()
-        .initialization_script("window.__HUB_WEBVIEW2_FILE_DROP__ = true;");
+        .initialization_script("window.__HUB_WEBVIEW2_FILE_DROP__ = true; window.__HUB_RENDER__ = null;");
     if instance.is_transient() {
         builder = builder.title(instance.title("AgentRunnerHub", "en"));
     }
     let main = instance.webview(builder).build()?;
+    events::install(&main)?;
     crate::file_drop_windows::install(&main, config.use_https_scheme)?;
     crate::desktop_notifications::watch_displays(main);
     Ok(())
@@ -48,21 +22,10 @@ pub fn build(app: &AppHandle, config: &tauri::utils::config::WindowConfig) -> ta
 
 // Called from outside the event loop. Completion means a new native surface,
 // never document readiness or successful session reconciliation.
-pub fn replace(app: &AppHandle) -> Result<(), String> {
-    let view = app.state::<View>();
-    {
-        let mut phase = view.0.lock().unwrap();
-        if !matches!(*phase, Phase::Running | Phase::Failed) {
-            return Err("Hub view is changing".into());
-        }
-        *phase = Phase::Replacing;
-    }
-    let result = rebuild(app);
-    *view.0.lock().unwrap() = if result.is_ok() { Phase::Running } else { Phase::Failed };
-    result
-}
-
-fn rebuild(app: &AppHandle) -> Result<(), String> {
+fn rebuild<R: tauri::Runtime>(app: &AppHandle<R>, visible: bool) -> Result<(), String> {
+    let showing = |label| app.get_webview_window(label).is_some_and(|w| w.is_visible().unwrap_or(false));
+    let projects = showing(project::FEATURE.label);
+    let workloads = showing(workload::FEATURE.label);
     if let Some(main) = app.get_webview_window("main") {
         let (destroyed, received) = std::sync::mpsc::channel();
         main.on_window_event(move |event| {
@@ -78,8 +41,24 @@ fn rebuild(app: &AppHandle) -> Result<(), String> {
     app.run_on_main_thread(move || {
         let result = host.config().app.windows.iter().find(|c| c.label == "main")
             .ok_or_else(|| "Missing Hub window configuration".to_string())
-            .and_then(|config| build(&host, config).map_err(|e| e.to_string()));
+            .and_then(|config| {
+                let mut config = config.clone();
+                config.visible = visible;
+                config.focus = false;
+                build(&host, &config).map_err(|e| e.to_string())
+            });
         let _ = tx.send(result);
     }).map_err(|e| e.to_string())?;
-    rx.recv().map_err(|e| e.to_string())?
+    rx.recv().map_err(|e| e.to_string())??;
+    // Main destruction retires the old auxiliary controls. Restore visible
+    // management surfaces through their owner without replaying destinations.
+    tauri::async_runtime::block_on(async {
+        if projects && app.state::<project::ProjectWindow>().restore(app, project::FEATURE).await.is_err() {
+            recovery::log(app, "HUB_VIEW_AUXILIARY_FAILED", "Project Management".into(), "Reopen from Hub");
+        }
+        if workloads && app.state::<workload::WorkloadWindow>().restore(app, workload::FEATURE).await.is_err() {
+            recovery::log(app, "HUB_VIEW_AUXILIARY_FAILED", "Workload Management".into(), "Reopen from Hub");
+        }
+    });
+    Ok(())
 }
