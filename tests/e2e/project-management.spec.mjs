@@ -33,6 +33,10 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
         : props.kind === 'expand' ? 'disclosure' : 'action', ...props,
     });
     const settingsFixture = interactive === 'settings-controls';
+    if (interactive === 'multi') qualified.push(...[
+      'repositories.open', 'repositories.review', 'repositories.apply', 'repositories.discard',
+      'settings.migration_accounts',
+    ].map(method => 'project.' + method));
     const inventory = { sources: false, ssh: false, 'buildweave:settings': false };
     const type = id => row('type:' + id, id === 'WebApp' ? 'Web App' : id, {
       kind: 'project_type_choice', parent_id: 'project_type', choice: id,
@@ -274,6 +278,10 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
     };
     async function rpc(method, params) {
         requests.push([method, params]);
+        if (interactive === 'multi') {
+          const answer = window.multiRequest(method, params, { workspace, original, other, response, row });
+          if (answer) return answer;
+        }
         if (settingsFixture && method.startsWith('settings.')) {
           if (params.language) settingsLocale = params.language;
           if (method === 'settings.set') {
@@ -628,6 +636,8 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
         }
     }
     async function submit({ method, params, jobId, updates, workerId = (nested || settingsFixture) && method === 'settings.open' ? 2 : worker }) {
+      if (interactive === 'multi' && ['repositories.open', 'settings.open', 'projects.order.capture'].includes(method))
+        workerId = 7;
       assignments.push({ method, params, workerId, jobId });
       updates.onmessage({ kind: 'queued' });
       await Promise.resolve();
@@ -677,6 +687,9 @@ const show = (page, destination) =>
   page.evaluate(destination => window.managementFixture.navigateTo({ page: destination }), destination);
 
 const projectedResults = page => page.evaluate(() => window.managementFixture.updates.at(-1)?.results);
+
+import { multiCases } from './project-multi.mjs';
+multiCases(openManagement);
 
 test('projects Settings Apply failure with the exact admitted operation', async ({ page }) => {
   await openManagement(page, 'settings-controls', false, 'live-apply-failed');

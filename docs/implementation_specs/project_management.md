@@ -29,7 +29,19 @@ Settings and registration opens and localized view reads send the current Hub la
 
 Successful Workspace Report Apply settles synchronously. An exact success reply with the closed Workspace draft shows that the settings were saved and offers Reopen Settings or return to latest activity. Failed or discarded edits do not show this result. The synchronous outcome creates no Runner operation or receipt. The shared native scheduler still observes the Apply request as a job.
 
+## Repository membership and conversion
+
+[Inventory](../../src/hub/ProjectInventory.ts) joins each Runner Repository to the exact Project display identities in the flat list. Only Multi members share a heading, including a sole remaining member. The first member places the group. Drag or Alt+Arrow reorders siblings within their existing slots. Moving across groups moves the whole displayed group. Hub sends one complete permutation on the capture Worker and keeps the companion inventory when Apply returns only Projects.
+
+[Repository SCM](../../src/hub/RepositorySettings.tsx) opens from Project Settings with Runner's Repository binding when present. One draft covers all listed members. Review accepts explicit conflict sources, typed edits and any required remote connection decision. Protected values appear as configuration status. Editing invalidates the previous Review. Apply uses the exact Review on the opening Worker and reports the returned generation and members synchronously. Project preferences, Versioning, Components and BuildWeave remain separate.
+
+[Conversion](../../src/hub/ProjectStructure.tsx) follows the offered Settings action. Structured Submit supplies a child folder for conversion to Multi or a null child for promotion to Single, with the applicable Shared, retained and semantic paths. Runner returns the mappings, branch, dependency changes and execution scope. Only an account-required Review requests configured profiles and sends a selected account. The Settings observer owns the resulting Apply. After interruption, reopen the same registration and inspect the retained request before continuing through Runner's current Review.
+
+Recovery requires Runner to resolve the same registration. If publication has moved the source and Runner returns `PROJECT_REGISTRY_PATH_MISSING` on reopen, Hub shows the diagnostic and guidance. It cannot resume until Runner resolves the path and offers the retained request. Do not start a replacement conversion.
+
 ## Registration
+
+New Project offers Runner's Single, new Multi and eligible existing Repository choices alongside the Project information fields. For a sibling, select the existing Repository and enter a direct child path in Project Folder. Link presents the inspected structure at Review. Both paths retain the wizard's registration continuations.
 
 New and Link Existing share a [wizard shell](../../src/hub/ProjectRegistrationScreen.tsx). The sidebar uses the localized order and the independent current, visited, complete, and available flags from Runner's `navigation.phases`. A visited and available destination can be selected in either direction through the advertised `registration.navigate` continuation on the owning Worker. Forward admission to an unvisited stage stays with the page's supplied action. Parent stages use the sidebar for revisits. Contextual Back remains for child editors, decisions and recovery. The [stage controls](../../src/hub/ProjectRegistrationView.tsx) submit supported direct field assignments through `registration.set`. Execution uses a separate explicit action with the exact current Review identifier.
 
@@ -94,6 +106,9 @@ An execution request can need attention before Runner supplies an operation ID. 
 The observer uses matching Runner evidence to associate uncertain delivery with an operation and retire the request notice. The Hub records the operation outcome once and sends no automatic mutation retry. When Runner lacks sufficient evidence to correlate an attempt, the request remains unverified. Wizard input, navigation and Review keep their feedback on the management page.
 
 ## Focused evidence
+
+- The [Multi and managed cases](../../tests/native/webdriver/project-multi.mjs) use the existing Windows probe and a disposable Runner installation. Select `project-management-multi` for local Repository registration, conversion and interruption, or `project-management-managed` for a named fixture account. The latter exercises Runner's execution path with scripted App Server responses. It does not verify live Provider service or credentials.
+- [Multi renderer cases](../../tests/e2e/project-multi.mjs) use the Project Management bridge fixture to check interleaved ordering, conflict and drift choices, stale Review rejection, structured paths, account gating and uncertain delivery.
 
 - [Native pipe tests](../../src-tauri/src/project_management_tests.rs) cover correlation, stderr isolation, startup, process exit and explicit shutdown.
 - [Windows Tauri probe](../../tests/native/webdriver/project-management.mjs) separates read-only installed Runner coverage from the disposable native mutation case. The installed case measures supported destinations in Light and resized Black layouts through normal and compact menus. The disposable case exercises Link, Unlink, New Project Create, and Settings through Runner. It uses a scripted GitHub peer and a local Git remote for Create, and checks Hub Log restoration and process settlement.

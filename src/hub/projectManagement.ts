@@ -81,6 +81,7 @@ export type SettingsEntry = {
   enabled: boolean; selected?: boolean | null; choice?: Json; field?: Field;
   selection?: PathSelection; registration_id?: string | null;
   recovery_draft_id?: string | null; recovery_attempt_id?: string | null;
+  structure?: 'single' | 'multi'; repository_id?: string; settings_generation?: string;
 };
 export type PathSelection = {
   kind: 'directory' | 'file'; continuation: string; invoke_actions: string[];
@@ -90,7 +91,7 @@ export type PathSelection = {
 export type UserAction =
   | { kind: 'input'; continuation: string; types: string[]; setting_id: string; prompt: string; protected: boolean;
       required: boolean; empty_allowed: boolean; blank_behavior?: string; consumer_precondition?: string;
-      accepted_value?: Json }
+      accepted_value?: Json; required_fields?: string[]; path_lists?: string[] }
   | { kind: 'confirmation'; continuation: string; action: string; target: Json; consequences: Json[]; choices: string[] }
   | { kind: 'open_url'; url: string }
   | { kind: 'ssh_readiness'; continuation: string; choices: string[]; evidence: Json; public_key?: string };
@@ -101,6 +102,8 @@ export type SettingsView = {
   language?: HubLanguage; breadcrumb_labels?: string[]; review_labels?: Record<string, string>;
   guidance?: string; validation?: Validation; diagnostic?: Diagnostic;
   presentation_diagnostic?: Diagnostic; user_action?: UserAction;
+  execution?: { continuation: string; review_id: string; account_required: boolean;
+    accounts_method: string; conflict_role?: string };
   recovery?: { draft_revision?: Json; request_id?: string; state?: string; owner_presence?: string;
     cancellation_requested?: boolean };
   cancellation?: { kind: string; continuation: 'settings.cancel_action'; interaction_id: string } | null;

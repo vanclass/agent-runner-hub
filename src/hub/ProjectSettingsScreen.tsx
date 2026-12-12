@@ -2,7 +2,10 @@ import { useRef, useState, type MutableRefObject } from 'react';
 import { useHubTranslation } from './i18n';
 import { draftKey, projectKey, type ProjectIdentity } from './projectManagement';
 import { ProjectActivityOverview } from './ProjectActivityOverview';
+import { projectGroups } from './ProjectInventory';
 import { DiagnosticDetails } from './ProjectDiagnostic';
+import { RepositorySettings } from './RepositorySettings';
+import type { AccountRequest } from './ProjectStructure';
 import { operationPresentationDiagnostic, outcomeLabel, ProjectOperationDetails, ProjectResultSummary } from './ProjectOperationDetails';
 import { ProjectSettingsView, type SettingsInputMemory } from './ProjectSettingsView';
 import type { useProjectManagement } from './useProjectManagement';
@@ -16,11 +19,23 @@ export function ProjectSettingsScreen({ model, active, openDetails, windowGenera
   const [dropTarget, setDropTarget] = useState<string>();
   const dragged = useRef<string>();
   const settingsInputs = useRef<SettingsInputMemory>(new Map());
+  const accounts = useRef(new Map<string, AccountRequest>());
   const connected = model.methods.includes('projects.list');
   const canOrder = model.methods.includes('projects.order.capture') && model.methods.includes('projects.order.apply');
   const name = (item: ProjectIdentity) => item.owner === 'Workspace' ? t('project.workspace') : item.project;
-  const visible = model.projects.filter(item => name(item).toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
+  const matches = (text: string) => text.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase());
+  const groups = projectGroups(model);
+  const visible = groups.flatMap(({ repo, members }) => {
+    const group = repo?.structure === 'multi' ? repo : undefined;
+    return members.filter(item => matches(name(item)) || (group && matches(group.display_name)))
+      .map((item, index) => ({ item, group, first: !index }));
+  });
+  const selectedKey = model.selected && projectKey(model.selected);
+  const repository = groups.find(group => group.members.some(member => projectKey(member) === selectedKey))?.repo;
   const activity = model.activity;
+  const canEditRepository = ['open', 'review', 'apply', 'discard'].every(action =>
+    model.methods.includes('repositories.' + action));
+  const project = model.selected?.owner === 'Project' ? model.selected.project : undefined;
   const activityDiagnostic = model.releaseDiagnostic ?? (model.view?.diagnostic ? undefined : activity?.diagnostic);
   const status = (value: string) => outcomeLabel(value, t);
   const operationId = model.view?.operation_id ?? model.view?.recovery?.request_id;
@@ -30,7 +45,7 @@ export function ProjectSettingsScreen({ model, active, openDetails, windowGenera
       <aside className="management-projects" aria-label={t('project.list')}>
         <input type="search" aria-label={t('project.search')} placeholder={t('project.searchPlaceholder')} value={query}
           onChange={event => setQuery(event.target.value)} />
-        <ul>{visible.map((item, index) => {
+        <ul>{visible.map(({ item, group, first }, index) => {
           const key = projectKey(item);
           const reorder = connected && canOrder && !model.pending;
           return <li key={key} data-project-key={key} data-drop-target={dropTarget === key} draggable={reorder}
@@ -53,12 +68,16 @@ export function ProjectSettingsScreen({ model, active, openDetails, windowGenera
               dragged.current = undefined;
               setDropTarget(undefined);
             }}>
+            {first && group && <strong className="repository-heading" title={group.repository_id}>
+              {group.display_name} · Multi
+            </strong>}
             <button type="button" disabled={!connected || model.pending} title={name(item)}
+              data-member={!!group}
               aria-current={model.selected && projectKey(model.selected) === key ? 'true' : undefined}
               onClick={() => void model.openSettings(item)} onKeyDown={event => {
                 if (!reorder || !event.altKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
                 const other = visible[index + (event.key === 'ArrowUp' ? -1 : 1)];
-                if (other) { event.preventDefault(); void model.reorder(key, projectKey(other)); }
+                if (other) { event.preventDefault(); void model.reorder(key, projectKey(other.item)); }
               }}>
               {name(item)}
             </button>
@@ -66,21 +85,40 @@ export function ProjectSettingsScreen({ model, active, openDetails, windowGenera
         })}</ul>
       </aside>
       <div className="management-content" aria-busy={model.pending}>
+        {model.pending && <p role="status">{t('project.working')}</p>}
+        {model.scm.editor && <details key={model.scm.editor.draft.draft_id}
+          open={model.scm.editor.draft.repository_id
+            ? repository?.repository_id === model.scm.editor.draft.repository_id
+            : model.scm.editor.draft.project === project}>
+          <summary>{t('project.repoSettings')} · {model.scm.editor.draft.projects.join(', ')}</summary>
+          <RepositorySettings state={model.scm} disabled={!connected || model.pending} />
+        </details>}
         {model.selected ? <>
           <button className="project-return" onClick={() => { model.deselect(); model.clearFeedback(); }}>
             ← {t('project.latestActivity')}
           </button>
+          {project && canEditRepository && !model.scm.editor && <>
+            <button type="button" disabled={!connected || model.pending}
+              onClick={() => model.scm.open(project, repository?.repository_id)}>
+              {t('project.repoSettings')} · {repository?.display_name ?? project}
+            </button>
+            {repository && model.scm.result?.repository_id === repository.repository_id &&
+              <p role="status">{t('project.repoSaved')} · {model.scm.result.projects.join(', ')}</p>}
+          </>}
           {model.view?.workspaceApplied ? <section className="management-settings" aria-label={t('project.settings')}>
             <p role="status">{t('project.workspaceSettingsSaved')}</p>
             <button disabled={model.pending || !connected} onClick={() => void model.openSettings(model.selected!)}>
               {t('project.reopenSettings')}
             </button>
-          </section> : model.view ? <ProjectSettingsView key={draftKey(model.view.workerId, model.view.draft_id)}
+          </section> : model.reopen ? null
+          : model.view ? <ProjectSettingsView key={draftKey(model.view.workerId, model.view.draft_id)}
             view={model.view} projectName={name(model.selected)} active={active} windowGeneration={windowGeneration}
             disabled={model.pending || !connected} edit={model.edit}
+            methods={model.methods} accounts={accounts.current} promote={repository?.structure === 'multi'}
             inputMemory={settingsInputs.current} openLog={operationId ? () => openLog(operationId) : undefined} />
-            : <p role="status">{model.pending ? t('project.working') : t('project.settingsUnavailable')}</p>}
-          {model.view?.closed && model.view.operation_id && !model.view.workspaceApplied &&
+            : !model.pending && <p role="status">{t('project.settingsUnavailable')}</p>}
+          {(model.reopen || (!model.view && !model.pending && !model.connectionIssue) ||
+            (model.view?.closed && model.view.operation_id && !model.view.workspaceApplied)) &&
             <button disabled={model.pending || !connected} onClick={() => void model.openSettings(model.selected!)}>
               {t('project.reopenSettings')}
             </button>}

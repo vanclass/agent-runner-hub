@@ -15,6 +15,15 @@
 .management-projects li[data-drop-target='true'] { outline: 2px solid var(--focus); outline-offset: 1px; }
 .management-projects button[aria-current='true'] { background: var(--selected); color: var(--selected-text); }
 .management-projects input { width: 100%; box-sizing: border-box; }
+.repository-heading { display: block; padding-block: .5em; overflow-wrap: anywhere; }
+.management-projects button[data-member='true'] { padding-inline-start: 1.5em; }
+.repository-settings, .repository-settings fieldset { min-width: 0; overflow-wrap: anywhere; }
+.repository-settings fieldset { border: 1px solid var(--border); }
+.repository-field { display: flex; flex-wrap: wrap; gap: .5em; align-items: center; padding-block: .4em; }
+.repository-field strong { flex: 1 1 40%; }
+.repository-field :is(input, select, label), .structure-input textarea { max-width: 100%; box-sizing: border-box; }
+.structure-input label { display: grid; gap: .25em; }
+.structure-input textarea { resize: vertical; }
 .project-management button, .project-management input:not([type='checkbox'], [type='radio']), .project-management select, .project-management textarea {
   border: 1px solid var(--border); border-radius: 5px; padding: 6px 9px; background: var(--surface); color: inherit;
 }

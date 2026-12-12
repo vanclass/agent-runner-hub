@@ -4,6 +4,8 @@ import { useHubTranslation } from './i18n';
 import { draftKey, type Json, type PathSelection, type SettingsEntry, type SettingsView, type UserAction } from './projectManagement';
 import { DiagnosticDetails, ResultEvidence, Review } from './ProjectDiagnostic';
 import { useNativePathPicker } from './useNativePathPicker';
+import { StructureReview, StructureInput, type AccountRequest } from './ProjectStructure';
+import { asRecord } from './projectManagementResults';
 import { actionableValidation, disclosure, entryLabel, ProjectDisclosure, ProjectSelection, scalarType,
   useProjectPresentation } from './ProjectEntryPresentation';
 
@@ -29,6 +31,7 @@ export function hierarchyDepth(entry: SettingsEntry, entries: SettingsEntry[]) {
 }
 
 function inlineType(entry: SettingsEntry) {
+  if (entry.id === 'structure') return;
   if (entry.kind === 'git_inline_group' && entry.selection) return;
   return scalarType(entry, 'settings.set', ['scalar', 'rename', 'browse']);
 }
@@ -231,12 +234,17 @@ function Row({ entry, select, presentation, view, disabled, edit, browse, picker
   </li>;
 }
 
-export function ProjectSettingsView({ view, projectName, active, windowGeneration, disabled, edit, openLog, inputMemory }: {
+export function ProjectSettingsView({ view, projectName, active, windowGeneration, disabled, edit, openLog, inputMemory,
+  accounts, methods, promote }: {
+  accounts: Map<string, AccountRequest>; methods: string[]; promote: boolean;
   view: SettingsView; projectName: string; active: boolean; windowGeneration: MutableRefObject<number>;
   disabled: boolean; edit: SettingsEdit; openLog?: () => void; inputMemory: SettingsInputMemory;
 }) {
   const { t, tr } = useHubTranslation();
   const action = view.user_action;
+  const conversion = !!asRecord(view.review).structure || !!view.execution;
+  const structureInput = action?.kind === 'input' && action.setting_id === 'structure' &&
+    action.types.includes('object') && action.required_fields?.includes('child') && action.continuation === 'settings.submit';
   const key = draftKey(view.workerId, view.draft_id);
   const path = JSON.stringify([view.screen, view.path]);
   const presentation = useProjectPresentation(path, view.entries);
@@ -337,12 +345,18 @@ export function ProjectSettingsView({ view, projectName, active, windowGeneratio
       <ResultEvidence value={view.recovery} />
     </details>}
     {view.busy && <p role="status">{t('project.working')}</p>}
-    {view.review != null && <div className="management-review"><Review value={view.review}
+    {conversion ? <StructureReview key={view.review_id} view={view} disabled={locked}
+      methods={methods} accounts={accounts} edit={dispatch} />
+      : view.review != null && <div className="management-review"><Review value={view.review}
       settingLabels={view.review_labels} localizeFields /></div>}
-    {action?.kind === 'input' && inputIdentity && <InputAction key={inputIdentity}
+    {action?.kind === 'input' && inputIdentity && (structureInput
+      ? <StructureInput key={inputIdentity} action={action} disabled={locked || !methods.includes('settings.submit')}
+          promote={promote} edit={dispatch} initial={retained?.identity === inputIdentity ? retained.value.text : undefined}
+          remember={text => inputMemory.set(key, { identity: inputIdentity, value: { type: 'object', text, boolean: false } })} />
+      : <InputAction key={inputIdentity}
       action={action} disabled={disabled} edit={dispatch}
       retained={!action.protected && retained?.identity === inputIdentity ? retained.value : attemptedBuffer}
-      remember={value => inputMemory.set(key, { identity: inputIdentity, value })} />}
+      remember={value => inputMemory.set(key, { identity: inputIdentity, value })} />)}
     {action?.kind === 'confirmation' && <div className="management-review">
       <h3>{action.action}</h3><Review value={action.target} /><Review value={action.consequences} />
     </div>}
@@ -351,6 +365,7 @@ export function ProjectSettingsView({ view, projectName, active, windowGeneratio
     <ul className="management-entries">{presentation.rows.filter(({ entry }) => entry.kind !== 'path_choice' &&
       (!['project_settings_path_browser', 'project_settings_pr_document_browser'].includes(view.screen) ||
         entry.id === 'create_directory')).map(({ entry, select }) => {
+      if (conversion && entry.id === 'apply') return null;
       const buffer = staged[fieldKey(entry)];
       return <Row key={select?.group ?? entry.id}
       entry={entry} select={select} presentation={presentation} view={view} disabled={locked} edit={dispatch}

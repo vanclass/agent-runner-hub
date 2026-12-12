@@ -23,7 +23,7 @@ const organizationSettingId = 'project.metadata.organization_name';
 const entry = id => '[data-entry-id=' + JSON.stringify(id) + ']';
 const options = { timeout: startupMs, windowsHide: true };
 
-export async function disposableInstallation(installed, profile, { configureProject = true } = {}) {
+export async function disposableInstallation(installed, profile, { configureProject = true, managed = false } = {}) {
   if (!installed) throw new BlockedPrerequisite('Pass --runner-root for the verified installed Runner.');
   const root = path.join(profile, 'project-fixture');
   await fs.mkdir(root);
@@ -37,6 +37,7 @@ export async function disposableInstallation(installed, profile, { configureProj
   const runGit = args => exec(git, ['-C', root, ...args], { ...options, env });
   try {
     await exec(git, ['-C', installed, 'archive', '-o', archive, 'HEAD', '--', 'src', 'tests/support',
+      ...(managed ? ['tests/test_issue_run_role_app_server.py'] : []),
       'resources', 'tools', 'docs', '.agent', '.codex', '.gitignore', 'AGENTS.md',
       'config.json', 'source_topology_contract.json', '.gpt/instruction/fixed_format_rules.md'], { ...options, env });
     await exec('tar.exe', ['-xf', archive, '-C', root], options);
@@ -50,6 +51,7 @@ export async function disposableInstallation(installed, profile, { configureProj
       [root, path.join(root, 'src'), path.join(installedEnvironment, 'Lib/site-packages'), ''].join('\n'), { flag: 'wx' });
     if (configureProject) {
       await exec(python, ['-B', '-I', fixture, 'register', root, installed], { ...options, cwd: root, env });
+      if (managed) await exec(python, ['-B', '-I', fixture, 'managed', root], { ...options, cwd: root, env });
     } else {
       // Inherit the file-only transport fence in every Runner Python process.
       await fs.writeFile(path.join(packages, 'hub-local-git.pth'),
@@ -797,6 +799,8 @@ export function projectManagementCase(installed, isolated = true, partial = fals
   return defineNativeCase({
     id: notifications ? 'project-management-notifications' : inputOnly ? 'project-registration-input'
       : flowsOnly ? 'project-registration-flows' : recoveryOnly ? 'project-registration-recovery'
+      : registrationScope === 'managed' ? 'project-management-managed'
+      : registrationScope === 'multi' ? 'project-management-multi'
       : settingsRecovery ? 'project-settings-recovery'
       : buildWeave ? 'project-management-buildweave' : workspaceApply ? 'project-management-workspace-apply'
       : refresh ? 'project-management-registration-refresh'
@@ -861,12 +865,13 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         return;
       }
       await readyHub(browser);
-      installation = isolated ? await disposableInstallation(installed, profile) : { root: installed };
+      installation = isolated ? await disposableInstallation(installed, profile, { managed: registrationScope === 'managed' })
+        : { root: installed };
       if (!installation.root) throw new BlockedPrerequisite('Pass --runner-root for the installed read-only case.');
       if (flowsOnly) await exec(installation.python, ['-B', '-I', fixture, 'seed-new-reuse', installation.root],
         { ...options, cwd: installation.root });
       if (buildWeave) await fs.writeFile(path.join(installation.root, 'temp', 'buildweave-probe'), '', { flag: 'wx' });
-      if (recoveryOnly || settingsRecovery)
+      if (recoveryOnly || settingsRecovery || registrationScope === 'multi')
         await fs.writeFile(path.join(installation.root, 'temp', 'registration-recovery-probe'), '', { flag: 'wx' });
       await watchObservations(browser);
       const hub = new HubActions(browser);
@@ -997,6 +1002,10 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       }
       const settingsEntry = id => '.management-settings ' + entry(id);
       const clickEntry = id => click(settingsEntry(id) + ' button');
+      if (registrationScope === 'managed') {
+        const { exerciseManaged } = await import('./project-multi.mjs');
+        return exerciseManaged({ browser, hub, click, clickEntry, project: projectRow(game), waitForSettings });
+      }
       if (mixedFifo) {
         await click(projectRow(game) + ' button');
         await editOrganization('Hub Protocol Co');
@@ -1103,7 +1112,8 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         await waitForSettings(browser, () => browser.execute(({ selector, id }) => {
           const node = document.querySelector(selector);
           return node?.getAttribute('aria-busy') === 'false' && node.dataset.registrationInteraction !== id;
-        }, { selector: registration, id: previous.interaction_id }), selector, hide ? subagentCompletionMs : startupMs);
+        }, { selector: registration, id: previous.interaction_id }), selector,
+        hide || (previous.review_id && ['link', 'new'].includes(previous.kind)) ? subagentCompletionMs : startupMs);
         const view = await registrationView();
         assert.equal(view.draft_id, previous.draft_id);
         assert.equal(view.interaction_id, view.operation_id);
@@ -1264,6 +1274,21 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         if (value) await input.addValue(value);
         assert.equal(await input.getValue(), value);
       }
+      if (registrationScope === 'multi') {
+        const { exerciseMulti } = await import('./project-multi.mjs');
+        const interrupt = () => fs.writeFile(path.join(installation.root, 'temp', 'exit-structure-apply'), '', { flag: 'wx' });
+        const establishHistory = async () => {
+          const cwd = path.join(installation.root, 'studio');
+          assert.ok((await fs.stat(path.join(cwd, '.git'))).isDirectory());
+          const env = { ...process.env, GIT_CONFIG_GLOBAL: 'NUL', GIT_CONFIG_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: 'file' };
+          for (const args of [['config', 'user.name', 'Hub test'], ['config', 'user.email', 'hub@example.invalid'],
+            ['add', '--', 'Alpha'], ['commit', '-qm', 'Initial disposable Project']]) {
+            await exec('git', args, { ...options, cwd, env });
+          }
+        };
+        return exerciseMulti({ browser, hub, open, interrupt, establishHistory, openRegistration, registrationView, selectRegistration,
+          typeField, selectType, projectRow, click, clickEntry, request, waitForSettings });
+      }
       async function expectFocus(selector) {
         try {
           await hub.wait(() => browser.execute(value => document.activeElement.matches(value), selector),
@@ -1402,6 +1427,8 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         link = await selectRegistration('continue');
         assert.equal(link.review_id, link.interaction_id);
         assert.equal(link.review.product_name, 'Fixture Display');
+        assert.equal(link.review.structure, 'single');
+        assert.ok((await hub.dom.state(registration + ' .registration-review')).text.includes(link.review.structure));
         assert.equal(link.review.organization_name, 'Fixture Co');
         assert.equal(link.review.versioning.baseline, '1.2.3');
         const linkedResult = await selectRegistration('link', true);

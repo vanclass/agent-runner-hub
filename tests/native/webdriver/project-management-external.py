@@ -74,6 +74,28 @@ if (root / "temp" / "registration-recovery-probe").is_file():
                 frame.f_globals.get("__name__") != "runner.project_management.management"):
             return
         sys.setprofile(None)
+        if (root / "temp/migration-provider").is_file():
+            import json
+            from types import SimpleNamespace
+            from runner.agents.codex.services import CodexAppServerServices
+            from tests.test_issue_run_role_app_server import _RoleLease, _Manager
+
+            def scripted_manager(*_args, **_kwargs):
+                lease = _RoleLease()
+                manager = _Manager(lease)
+                manager.shutdown_all = lambda: SimpleNamespace(resource_settlement_complete=True, exact_processes_absent=True)
+
+                def output(method, params=None, **kwargs):
+                    context, = (root / "runs/project-structure").glob("*/project_migration/context.json")
+                    edits = [dict(path="App/build.js", before='build(".")', after='build("App")')]
+                    result = dict(invocation_id=json.loads(context.read_bytes())["invocation_id"], blocked="", edits=edits)
+                    (context.parent / "result/edits.json").write_bytes(json.dumps(result).encode())
+                    return _RoleLease.begin_request(lease, method, params, **kwargs)
+
+                lease.begin_request = output
+                return manager
+
+            CodexAppServerServices.manager_factory = scripted_manager
         management = frame.f_locals["self"]
         original_refresh = management.handlers["registration.refresh"]
 
@@ -98,6 +120,9 @@ if (root / "temp" / "registration-recovery-probe").is_file():
             if (self.request.accepted_intent["operation"] == "settings_apply" and boundary == "configuration_started"
                     and consume_marker("exit-settings-apply")):
                 os._exit(20)
+            # Stop before publication while the retained Project's registered paths still resolve.
+            if boundary == "structure_candidate" and consume_marker("exit-structure-apply"):
+                os._exit(21)
 
         def fixture_settings_refresh(self, keep_package):
             if consume_marker("fail-settings-refresh"):

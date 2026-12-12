@@ -23,6 +23,21 @@ if sys.argv[1] == "register":
     packages = root / "local/runtime/python-env/Lib/site-packages"
     external = Path(__file__).with_name("project-management-external.py")
     (packages / "sitecustomize.py").write_bytes(external.read_bytes())
+elif sys.argv[1] == "managed":
+    from runner.configuration.runner_settings import runner_settings_path
+    from runner.project_management import repositories
+    from runner.scm.backends.git.project_setup.state import publish
+    from tests.support.package_lifecycle_acceptance import initialize_git
+    from tests.test_issue_run_role_app_server import _RoleLease, _Manager
+
+    (root / "Game/build.js").write_bytes(b'build(".")')
+    initialize_git(root / "Game")
+    publish(root, "Game", dict(management_mode="local", default_branch="main"))
+    repositories.apply(repositories.review(root, "Game"), {}, {})
+    (root / "local/profiles/codex/accounts/fixture").mkdir(parents=True)
+    runner_settings_path(root).write_bytes(b'{"agent":"codex"}')
+    (root / "temp/registration-recovery-probe").touch()
+    (root / "temp/migration-provider").touch()
 elif sys.argv[1] == "seed-new-reuse":
     from runner.storage.json_persistence import dump_json, load_json
 

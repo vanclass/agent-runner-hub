@@ -6,7 +6,7 @@ import { asRecord } from './projectManagementResults';
 const identity = ['project_id', 'project_folder', 'organization_name', 'product_name', 'project_type', 'operation'];
 const groups: { title: MessageKey; keys: string[] }[] = [
   { title: 'project.reviewProjectInformation', keys: identity },
-  { title: 'project.reviewFields.scm', keys: ['scm', 'repository'] },
+  { title: 'project.reviewFields.scm', keys: ['structure', 'scm', 'repository'] },
   { title: 'project.reviewFields.versioning', keys: ['versioning'] },
   { title: 'project.reviewFields.build_release', keys: ['build_release'] },
   { title: 'project.reviewFields.feature_access', keys: ['feature_access'] },
@@ -23,7 +23,11 @@ export function RegistrationReview({ value, settingLabels }: { value: Json; sett
   const projected = Array.isArray(review.sections) ? review.sections : undefined;
   const content = (value: Json) => <Review value={value} settingLabels={settingLabels} localizeFields />;
   if (projected) {
-    return <div className="registration-review">{projected.map((item, index) => {
+    return <div className="registration-review">
+      {review.structure && <section className="management-review"><h3>{t('project.structure')}</h3>
+        {content(review.structure)}{review.repository && content(review.repository)}
+      </section>}
+      {projected.map((item, index) => {
       const section = asRecord(item);
       if (typeof section.title !== 'string' || !Array.isArray(section.rows)) return <div key={index}>{content(item)}</div>;
       return <section className="management-review" key={index}>

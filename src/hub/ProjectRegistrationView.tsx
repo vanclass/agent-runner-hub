@@ -36,7 +36,7 @@ function RegistrationEntry({ entry, disabled, invoke, set, directPath }: {
   return <>
     {radio || toggle ? <label className="project-choice">
       <ChoiceInput type={radio ? 'radio' : 'checkbox'} checked={radio ? !!entry.selected : value === true}
-        name={entry.parent_id ?? undefined}
+        name={entry.structure ? 'structure' : entry.parent_id ?? undefined}
         disabled={disabled}
         onSelect={checked => toggle && set ? set(checked) : invoke()} />{label}
     </label> : choices?.length ? <label className="project-choice">{label}
@@ -47,6 +47,9 @@ function RegistrationEntry({ entry, disabled, invoke, set, directPath }: {
       </select>
     </label> : entry.interaction === 'information' ? <strong>{label}</strong>
       : <button type="button" disabled={disabled} onClick={invoke}>{label}</button>}
+    {entry.structure === 'multi' && <small data-repository-id={entry.repository_id}>
+      {t(entry.repository_id ? 'project.addSibling' : 'project.createRepository')}
+    </small>}
     {directPath && <button type="button" disabled={disabled} onClick={directPath}>{t('project.enterPath')}</button>}
   </>;
 }

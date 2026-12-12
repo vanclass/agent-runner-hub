@@ -21,6 +21,8 @@ fn lease_field(method: &str) -> Result<Option<&'static str>, Failure> {
     match method {
         "projects.list" | "projects.order.capture" | "settings.open" | "registration.open"
         | "registration.capabilities" | "registration.recovery" | "operations.list" | "operations.get" => Ok(None),
+        "repositories.open" | "settings.migration_accounts" => Ok(None),
+        "repositories.review" | "repositories.apply" | "repositories.discard" => Ok(Some("draft_id")),
         "projects.order.apply" => Ok(Some("order_id")),
         "settings.view" | "settings.set" | "settings.invoke" | "settings.submit" | "settings.back"
         | "settings.review" | "settings.apply" | "settings.discard" | "settings.retry_publication"
@@ -127,6 +129,10 @@ fn retention(request: &Request, completed: &Completion) -> Option<LeaseChange> {
             .map(|id| LeaseChange::Retain(local_handle("order_id", id))),
         "project.projects.order.apply" => identity(&request.params["order_id"])
             .map(|id| LeaseChange::Release(local_handle("order_id", id))),
+        "project.repositories.open" =>
+            identity(&result["draft_id"]).map(|id| LeaseChange::Retain(local_handle("draft_id", id))),
+        "project.repositories.apply" | "project.repositories.discard" if result["closed"] == true =>
+            identity(&request.params["draft_id"]).map(|id| LeaseChange::Release(local_handle("draft_id", id))),
         "project.settings.open" | "project.registration.open" if result["closed"] == false =>
             identity(&result["draft_id"]).map(|id| LeaseChange::Retain(local_handle("draft_id", id))),
         _ => {
