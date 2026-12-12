@@ -1,0 +1,135 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { defineNativeCase } from '../../../tools/native-probe/case.mjs';
+import { startupMs, pollMs, settlementMs } from '../../../tools/native-probe/limits.mjs';
+import { stageProducer } from './issue-sidebar-lifecycle.mjs';
+import { readyInstalledHub, visibleConnection } from './runner-flow.mjs';
+import { verifyRunnerToast } from './desktop-work-toasts.mjs';
+import { HubActions } from './hub-actions.mjs';
+import { observePlayback } from './notification-sounds.mjs';
+import { mountedRunner } from './mounted-runner.mjs';
+import { bundledSoundNames } from '../../fixtures/notification-audio.mjs';
+import { Dom } from '../../../tools/native-probe/dom.mjs';
+
+// Stop at the clipboard IPC boundary so the desktop clipboard remains untouched.
+function captureCopy() {
+  const bridge = window.chrome.webview, send = bridge.postMessage, fetch = window.fetch;
+  window.copies = [];
+  const capture = (cmd, payload) => {
+    if (cmd !== 'plugin:clipboard-manager|write_text') return false;
+    window.copies.push(payload.text);
+    return true;
+  };
+  window.fetch = (url, init) => {
+    const cmd = decodeURIComponent(new URL(url, location.href).pathname.slice(1));
+    if (cmd === 'plugin:clipboard-manager|write_text' && capture(cmd, JSON.parse(init.body))) {
+      return Promise.resolve(new Response('null', { headers: { 'Content-Type': 'application/json', 'Tauri-Response': 'ok' } }));
+    }
+    return fetch.call(window, url, init);
+  };
+  bridge.postMessage = raw => {
+    const msg = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (!capture(msg.cmd, msg.payload)) return send.call(bridge, raw);
+    queueMicrotask(() => window.__TAURI_INTERNALS__.runCallback(msg.callback, null));
+  };
+}
+
+export function taskRecoveryToast(source) {
+  let installation, signals, producer;
+  const signal = name => fs.writeFile(path.join(signals, name), '', { flag: 'wx' });
+  const read = async name => {
+    try { return await fs.readFile(path.join(signals, name), 'utf8'); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+  };
+  async function wait(browser, name) {
+    let result, failure;
+    await browser.waitUntil(async () => {
+      failure = await read('error');
+      result = await read(name + '.json');
+      return !!(result || failure);
+    }, { timeout: settlementMs, interval: pollMs, timeoutMsg: name });
+    if (failure) throw new Error(failure);
+    return JSON.parse(result);
+  }
+
+  return defineNativeCase({
+    id: 'task-recovery-toast', presentation: 'background',
+    async ready(browser, { profile }) {
+      if (installation) return;
+      installation = path.join(profile, 'task');
+      signals = path.join(installation, 'signals');
+      producer = await stageProducer(source, installation, true, './task-recovery-bootstrap.py');
+      await browser.waitUntil(() => browser.execute(() => !!document.querySelector('.installation-setup[open]')));
+      const [sound] = await bundledSoundNames();
+      assert.ok(sound);
+      await browser.execute(sound => localStorage.setItem('agent-runner-hub.preferences.v1', JSON.stringify({
+        version: 1, language: 'en', theme: 'light', singleEntry: {}, desktopWorkPopups: true,
+        desktopWorkCopyRevision: true, desktopWorkActivateHub: false, notificationSounds: { workCompleted: sound },
+      })), sound);
+      await browser.refresh();
+      await readyInstalledHub(browser, installation);
+    },
+    async run(browser) {
+      const hub = new HubActions(browser);
+      await hub.tabs.add();
+      const { snapshot, tab } = await visibleConnection(browser, installation).catch(async error => {
+        throw new Error(await read('error') || error.message);
+      });
+      assert.match(snapshot.runnerSessionId, /^[a-f0-9]{32}$/);
+      await signal(snapshot.runnerSessionId);
+      const original = await wait(browser, 'waiting');
+      assert.equal(original.session, snapshot.runnerSessionId);
+      let saved;
+      await browser.waitUntil(async () => {
+        saved = await browser.execute(id => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1'))
+          ?.tabs.find(t => t.id === id), tab);
+        return saved?.launchOnOpen && saved.recovery?.reference?.task_workload_id === original.workload;
+      }, { timeout: startupMs, timeoutMsg: 'No retained Task reference' });
+      await signal('restart');
+      return { producer: producer.revision, tab, tabName: saved.name, original };
+    },
+    async afterRestart(browser, { tab, tabName, original }) {
+      const recovered = await wait(browser, 'recovered');
+      assert.equal(recovered.workload, original.workload);
+      assert.notEqual(recovered.session, original.session);
+      assert.ok(recovered.start > 0);
+      const hub = new HubActions(browser);
+      assert.ok(!(await browser.getWindowHandles()).includes('desktop-notifications'));
+      await hub.tabs.select(tab);
+      await browser.waitUntil(() => mountedRunner(browser, 'watch-recovered-publication',
+        { tab, session: recovered.session, workload: recovered.workload }));
+      await hub.tabs.selectSingleEntry();
+      const unread = await hub.tabs.rowSelector(tab) + ' .unread-completion';
+      assert.equal(await hub.dom.state(unread), null);
+      await browser.execute(observePlayback, false);
+      await browser.execute(captureCopy);
+      await signal('renew');
+      const published = await wait(browser, 'published');
+      assert.equal(published.workload, original.workload);
+      assert.match(published.revision, /^[a-f0-9]{40}$/);
+      const card = await verifyRunnerToast(browser, { completionOnly: true }, { tabName, heading: 'Task Published' });
+      const logs = (await hub.logs.history()).records.filter(r => r.operation === 'work-completion').map(r => r.code);
+      assert.equal(logs.filter(code => ['WORK_SUCCESS_LIVE', 'WORK_SUCCESS_RECONCILED'].includes(code)).length, 1);
+      await browser.switchToWindow('desktop-notifications');
+      try { await new Dom(browser).click('.work-toast-card:not(:disabled)'); }
+      finally { await browser.switchToWindow('main'); }
+      await browser.waitUntil(() => browser.execute(() => window.copies.length > 0));
+      const copies = await browser.execute(() => window.copies);
+      assert.deepEqual(copies, [published.revision]);
+      const first = await browser.execute(() => window.recoveredPublication);
+      assert.equal(first.revision, published.revision);
+      assert.equal(first.observation, recovered.observation);
+      assert.equal(first.start, recovered.start);
+      assert.ok(!first.terminal && first.event < published.event);
+      await browser.waitUntil(() => browser.execute(() => window.notificationProbe.playbacks.length > 0));
+      const audio = await browser.execute(() => window.notificationProbe);
+      assert.equal(audio.starts, 1);
+      assert.ok(audio.playbacks[0].hasSignal && audio.playbacks[0].state === 'running');
+      assert.ok(await hub.dom.state(unread));
+      await hub.tabs.select(tab);
+      await browser.waitUntil(async () => !await hub.dom.state(unread));
+      return { recovered, first, published, logs, tab, card, copies, audio, unreadCleared: true };
+    },
+  });
+}

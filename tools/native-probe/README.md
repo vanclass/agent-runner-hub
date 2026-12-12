@@ -202,6 +202,19 @@ selected and popups disabled in the disposable Hub profile. It checks completed
 playback of the nonzero audio buffer, leaves the WebView output graph intact,
 and records its output timestamp. The probe does not measure speaker audibility.
 
+Run the Windows Task recovery case with a producer containing the Task
+recovery contract fixtures and recovered Work support.
+
+```text
+node tools/native-probe/hub.mjs --case task-recovery-toast --producer-source "<absolute local producer Git repository>"
+```
+
+It stages committed HEAD, uses local Git peers and controlled capacity and
+Provider responses, and restarts the background Hub during Auto Resume waiting.
+After automatic recovery it selects waiting again, renews capacity and checks
+the visible Task Published card, the revision sent to the clipboard boundary,
+audio playback and unread clearing. The desktop clipboard is left untouched.
+
 `task-interruption-toast` uses the installed Runner, real TaskRun interruption
 and resume commands, and the visible Windows popup. Provide an exact disposable
 Project through `--task-target` or let the probe create and retire an isolated

@@ -1,0 +1,161 @@
+"""Run the capacity-recovery contract fixture on Hub-owned Local Control pipes."""
+import json
+import os
+from contextlib import nullcontext
+from dataclasses import replace
+from pathlib import Path
+from queue import Empty, Queue
+import time
+import traceback
+from unittest.mock import patch
+
+from runner.cli import build_parser
+from runner.session.local_control.launch import local_control_launch
+from runner.state import save_json
+from tests.support import (account_fixtures, app_server_fixtures, interactive_fakes,
+                           lifecycle_fixtures, runner_inputs, wg2_recovery_fixtures)
+from tests.task_workload_recovery_contract import TaskWorkloadRecoveryContractTests
+
+LIMIT = "You've hit your usage limit. Try again later."
+
+
+def fresh(case, root, session):
+    def exhausted(thread, number):
+        case._materialize_report_lifecycle(root, runner, state)
+        return [{"type": "thread.started", "thread_id": thread}, {"type": "turn.started"},
+                {"type": "turn.failed", "error": {"message": LIMIT}}]
+
+    inputs = runner_inputs.make_inputs
+    with patch.object(runner_inputs, "make_inputs", lambda root, **kw: inputs(root, session_id=session)):
+        runner, target, _, _ = lifecycle_fixtures.make_working_runner(
+            case, root, turn_events_factory=exhausted, failed_turn_completed_native_payload=True)
+    import subprocess
+    subprocess.run(["git", "config", "core.longpaths", "true"], cwd=root, check=True)
+    state = lifecycle_fixtures.make_state(root / "worktree", session_id=session)
+    lifecycle_fixtures.prepare_fixture_state(runner, state)
+    lifecycle_fixtures.ensure_configuration_model_pair(runner, state)
+    return runner, state, target
+
+
+def successor(case, root, session, retained):
+    runner = case._runner(root, session)
+    del runner._worktree_content_snapshot
+    state = case._bound_recovery_state(runner)
+    plan = wg2_recovery_fixtures.Wg2RecoveryFaultPlan(runner, ["settled"])
+    plan.initial_fault_pending = False
+    plan.histories[retained["thread"]] = [
+        {"id": retained["turn"], "status": "failed", "error": {"message": LIMIT}}]
+    wg2_recovery_fixtures.install_manager(runner, plan, app_server_fixtures.fixture_runtime_selection())
+
+    def complete(*args):
+        tree = Path(state.task.task_start_commands.worktree_path)
+        assert tree.resolve().is_relative_to(root)
+        report = tree / state.task.task_start_commands.report_path
+        text = report.read_text(encoding="utf-8")
+        for field in ("TASK_TITLE_KR", "SUMMARY_KR", "TASK_TITLE", "SUMMARY", "WORK_PLAN",
+                      "WORK_SUMMARY", "VALIDATION_EVIDENCE", "USER_VERIFICATION_MESSAGE"):
+            value = "작업 복구 검증" if field.endswith("_KR") else "Verify capacity recovery"
+            text = text.replace("TASK_START_FILL_" + field, value)
+        report.write_bytes(text.encode("utf-8"))
+        (tree / ".runner-scm-fixture").write_bytes(b"completed after capacity renewal\n")
+
+    runner._scripted_task_app_server_turn_effect = complete
+    return runner, state, None
+
+
+def run(args, installation, signals, case):
+    session = args.session_id
+    assert Path(args.repo_root).resolve() == installation and args.command == "run"
+    toolchain = json.loads((signals / "toolchain.json").read_bytes())
+    os.environ.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_ALLOW_PROTOCOL="file",
+                      GIT_TERMINAL_PROMPT="0", PATH=str(Path(toolchain["git"]).parent) + os.pathsep + os.environ["PATH"])
+    restart = (signals / "restart").exists()
+    retained = json.loads((signals / "waiting.json").read_bytes()) if restart else None
+    root = installation / "children" / (retained["session"] if restart else session)
+    root.mkdir(parents=True, exist_ok=True)
+    runner, state, target = (successor(case, root, session, retained) if restart else fresh(case, root, session))
+    controller = runner._interactive_controller
+    controller.retain_context(state, None, target)
+    backend = interactive_fakes.FakeInteractiveBackend()
+    backend.selection_navigation = nullcontext
+    backend.ingest_active_operation_stage_diagnostic = lambda *args: None
+    requests = Queue()
+    backend.publish_control_request = lambda item: requests.put(item) or True
+    controller.backend = backend
+    supervisor = runner._auto_resume_supervisor
+    reset = int(time.time()) + 60
+    renewed = signals / "renew"
+    exhausted = replace(account_fixtures.available_account_result(),
+        account_rate_limit_capacity=account_fixtures.capacity_snapshot(weekly_remaining="0",
+            weekly_reset_evidence=account_fixtures.rate_limit_reset_evidence("verified", reset)))
+
+    def wait(cancel, timeout):
+        while not cancel.wait(0.05):
+            if renewed.exists():
+                return False
+        return True
+
+    supervisor._dependencies = replace(supervisor._dependencies,
+        wall_clock=lambda: reset + 1 if renewed.exists() else reset - 60, wait_for_cancellation=wait)
+    runner._read_account_status_for_profile = lambda *a, **kw: (
+        account_fixtures.available_account_result() if renewed.exists() else exhausted)
+    transport = runner._task_run_task_end_owner._notification._transport
+    transport.send = lambda *a, **kw: {"telegram_final_state": "SKIPPED", "attempted_send": False, "attempt_count": 0}
+    started = False
+    with local_control_launch(args) as channel:
+        runner.attach_local_control(channel)
+        try:
+            while not channel.closed:
+                try:
+                    request = requests.get(timeout=0.05)
+                except Empty:
+                    request = None
+                if request:
+                    controller._consume_live_input_request(request)
+                if not started and not restart and (signals / session).exists():
+                    started = True
+                    with runner._local_work_evidence.terminal_instruction("task-run"):
+                        outcome = lifecycle_fixtures.run_prompt_task(
+                            runner, target.raw_block + "\n\n" + target.instruction_text, state, None, target=target)
+                    assert outcome["waiting"], outcome
+                    execution = runner._exec_run_store.require(state.recovery.suspension.prior_exec_run_id)
+                    evidence = case._exec_evidence(execution)
+                    retained = {"session": session, "thread": evidence.thread_id, "turn": evidence.app_server_turn_id}
+                if restart and not started and state.references.active_task_workload_id:
+                    started = True
+                    assert state.references.active_task_workload_id == retained["workload"]
+                    store = runner._active_task_workload_store
+                    with patch.object(runner, "_run_target_scm_selection", return_value="reset_time"):
+                        outcome = runner.dispatch_user_input("/auto-resume", state)
+                    assert outcome["status"] == "SUCCESS", outcome
+                if started and supervisor.snapshot().phase == "weekly_reset_waiting":
+                    path = signals / ("recovered.json" if restart else "waiting.json")
+                    if not path.exists():
+                        work, = runner._local_work_evidence.discover(0, 100)["works"]
+                        assert work["state"] == "suspended" and work["outcome"] == "pending"
+                        save_json(path, {**retained, "session": session, "workload": work["work_id"]["id"],
+                                        "observation": work["observation_id"], "start": work["started_event_id"],
+                                        "phase": supervisor.snapshot().phase})
+                if restart and started and renewed.exists() and not (signals / "published.json").exists():
+                    work, = runner._local_work_evidence.discover(0, 100)["works"]
+                    if work["terminal"]:
+                        revision = store.load().task.scm.publication_receipt["published_revision"]
+                        assert work["result"]["published_revision"] == revision and work["outcome"] == "succeeded"
+                        save_json(signals / "published.json", {"revision": revision, "event": work["event_id"],
+                                                              "workload": work["work_id"]["id"]})
+        finally:
+            supervisor.stop_and_join("fixture_cleanup")
+
+
+if __name__ == "__main__":
+    installation = Path(__file__).resolve().parents[2]
+    signals = installation / "signals"
+    case = TaskWorkloadRecoveryContractTests()
+    try:
+        case.setUp()
+        run(build_parser(run_only=True).parse_args(), installation, signals, case)
+    except Exception:
+        (signals / "error").write_text(traceback.format_exc(), encoding="utf-8")
+        raise
+    finally:
+        case.doCleanups()

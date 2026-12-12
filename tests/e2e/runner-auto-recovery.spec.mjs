@@ -122,6 +122,31 @@ test('failed tab retains its exit and output after Hub reload before Recover', a
   await expect(page.getByRole('button', { name: 'Recover', exact: true })).toBeEnabled();
 });
 
+test('manual Task recovery admits publication without another instruction', async ({ page }) => {
+  const task = contexts[2];
+  await seed(page, [restoreRecords[2]], { recoveryContexts: [task], captureHubLog: true });
+  const row = page.locator('.runner-row');
+  await row.locator('.nav-row').click();
+  await expect.poll(async () => (await terminal(page))?.full).toContain('task-run second');
+  await page.evaluate(() => window.__nativeFixture.exit('pty-1', 23, undefined, { error: 'Fixture crash' }));
+  await page.getByRole('button', { name: 'Recover', exact: true }).click();
+  await expect.poll(async () => (await calls(page)).map(call => call.reference)).toEqual([task.reference, task.reference]);
+  const replacement = (await terminal(page)).identity.session;
+  expect(replacement).not.toBe('pty-1');
+  await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
+  await page.evaluate(async ({ replacement, workload }) => {
+    const { terminalWork } = await import('/tests/fixtures/work.ts');
+    const f = window.__nativeFixture;
+    const work = terminalWork(1, 1, { run_mode: 'task-run', state: 'suspended',
+      owner: 'task_suspension', work_id: { kind: 'task', id: workload } });
+    f.notify(replacement, 'work.changed', { change: 'created', work });
+    f.notify(replacement, 'work.changed', { change: 'updated',
+      work: { ...work, event_id: 2, state: 'active', result: { published_revision: 'manual' } } });
+  }, { replacement, workload: task.reference.task_workload_id });
+  await expect(row.locator('.unread-completion')).toBeVisible();
+  expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
+});
+
 test('a disconnected live tab can recover through a fresh Runner', async ({ page }) => {
   await seed(page, [undefined]);
   await page.locator('.runner-row .nav-row').click();

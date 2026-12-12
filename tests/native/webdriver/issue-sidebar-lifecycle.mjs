@@ -44,7 +44,7 @@ for name in ("prompt_toolkit", "tzlocal", "tzdata", "wcwidth"):
 print(json.dumps(versions))
 `;
 
-async function stageProducer(source, root, completion) {
+export async function stageProducer(source, root, completion, bootstrapFile = './issue-sidebar-bootstrap.py') {
   if (!source || process.platform !== 'win32') throw new BlockedPrerequisite(
     'The isolated Discussion fixture requires Windows and --producer-source with the accepted local Git object.');
   const opts = { timeout: startupMs, windowsHide: true, env: {
@@ -55,6 +55,7 @@ async function stageProducer(source, root, completion) {
   await fs.mkdir(path.join(root, 'signals'), { recursive: true });
   try {
     const selection = ['src', 'tests', 'docs', 'resources', '.agent', '.codex', 'AGENTS.md', 'config.json'];
+    if (bootstrapFile === './task-recovery-bootstrap.py') selection.push('.gpt/task', '.gpt/hardlock');
     const located = await command('where.exe', ['git.exe'], opts);
     const git = located.stdout.trim().split(/\r?\n/)[0];
     assert.ok(path.isAbsolute(git));
@@ -73,7 +74,7 @@ async function stageProducer(source, root, completion) {
     const dependencies = await command('python', ['-I', '-c', copyDependencies, packages], opts);
     await fs.writeFile(path.join(packages, 'hub-fixture.pth'),
       path.join(root, 'src') + '\n' + root + '\n', { flag: 'wx' });
-    const bootstrap = await fs.readFile(new URL('./issue-sidebar-bootstrap.py', import.meta.url));
+    const bootstrap = await fs.readFile(new URL(bootstrapFile, import.meta.url));
     // Only the disposable installation's entry-point composition is overlaid.
     await fs.writeFile(path.join(root, 'src/runner/__main__.py'), bootstrap);
     return { revision, archiveSha256, bootstrapSha256: digest(bootstrap),

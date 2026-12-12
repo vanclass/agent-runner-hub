@@ -33,12 +33,64 @@ async function setup(page, changes = {}) {
       submit: (session, request) => {
         if (session !== identity.session) throw new Error('crossed session');
         return fixture.submit(request);
-      } }, () => window.__discovery?.render?.());
+      } }, () => window.__discovery?.render?.(), (_, success) => {
+        if (success) window.__discovery.capture?.(success);
+      });
     Object.assign(fixture.features.work, changes);
     fixture.changed = () => work.observe('owned', 'ready', structuredClone(fixture.features));
     window.__discovery = { fixture, work, identity, terminalWork, available: value => { available = value; } };
   }, changes);
 }
+
+for (const gap of [false, true]) test(`initial inventory admits tracked recovery publication once (gap=${gap})`, async ({ page }) => {
+  await setup(page);
+  const result = await page.evaluate(async gap => {
+    const { work, fixture, terminalWork } = window.__discovery;
+    const received = [];
+    window.__discovery.capture = success => received.push(success);
+    fixture.changed();
+    work.coverageChanged(true);
+    const pending = terminalWork(1, 1, { run_mode: 'task-run', work_id: { kind: 'task', id: 'restored' },
+      state: 'suspended', owner: 'task_suspension', result: { revision: 'candidate' } });
+    const published = { ...pending, state: 'active', event_id: 6, execution_id: 'resume',
+      result: { published_revision: ' exact ' } };
+    fixture.observations.set('terminal:1', published);
+    const inventory = work.refreshInventory();
+    work.receive({ change: 'created', work: pending });
+    if (gap) work.coverageChanged(false);
+    await inventory.catch(error => { if (!gap) throw error; });
+    const atPage = work.unread;
+    work.setViewed(true);
+    work.setViewed(false);
+    work.coverageChanged(true);
+    await work.refreshInventory();
+    work.receive({ change: 'updated', work: published });
+    work.receive({ change: 'updated', work: { ...published, event_id: 7, state: 'succeeded', outcome: 'succeeded', terminal: true } });
+    return { atPage, received, unread: work.unread };
+  }, gap);
+  expect(result).toEqual({ atPage: true, received: [{ workId: '["task","restored",""]', revision: ' exact ' }], unread: false });
+});
+
+test('historical Task publication stays silent across settlement and another observation', async ({ page }) => {
+  await setup(page);
+  const actual = await page.evaluate(async () => {
+    const { work, fixture, terminalWork } = window.__discovery;
+    const successes = [];
+    window.__discovery.capture = value => successes.push(value);
+    fixture.changed();
+    const past = terminalWork(1, 2, { run_mode: 'task-run', work_id: { kind: 'task', id: 'prior' },
+      started_event_id: 1, result: { published_revision: 'past' } });
+    fixture.observations.set(past.observation_id, past);
+    await work.refreshInventory();
+    const history = work.current.completion;
+    const settled = { ...past, event_id: 3, state: 'succeeded', terminal: true, outcome: 'succeeded' };
+    work.receive({ change: 'updated', work: settled });
+    work.receive({ change: 'created', work: { ...settled, event_id: 4, observation_id: 'terminal:2' } });
+    return { history, latest: work.current.completion, unread: work.unread, successes };
+  });
+  expect(actual).toEqual({ history: 'WORK_SUCCESS_HISTORICAL', latest: 'WORK_SUCCESS_DUPLICATE',
+    unread: false, successes: [] });
+});
 
 test('work discovery waits for authenticated readiness and pages sequential short work without duplicate notifications', async ({ page }) => {
   await setup(page);
@@ -124,6 +176,8 @@ test('work discovery merges API receipts and list observations into the original
   await page.evaluate(async () => {
     const { fixture, work } = window.__discovery;
     fixture.changed(); window.__originalAttempt = await work.submit('one instruction');
+    await work.refreshStatus();
+    await work.refreshInventory();
     fixture.mode = 'succeeded'; await work.refreshStatus();
     work.setViewed(true); work.setViewed(false);
   });
@@ -155,7 +209,7 @@ for (const [state, terminal, outcome, activity, unread] of [
         started_event_id: 1, state, terminal, outcome }));
       fixture.changed();
     }, { state, terminal, outcome });
-    await page.clock.runFor(1600);
+    await page.evaluate(() => window.__discovery.work.refreshInventory());
     expect(await page.evaluate(() => ({ activity: window.__discovery.work.activity, unread: window.__discovery.work.unread })))
       .toEqual({ activity, unread });
   });
@@ -169,27 +223,27 @@ test('work discovery keeps unfinished older observations active and rereads term
     fixture.observations.set('terminal:2', terminalWork(2, 2, { state: 'succeeded', terminal: true, outcome: 'succeeded' }));
     fixture.changed();
   });
-  await page.clock.runFor(1600);
+  await page.evaluate(() => window.__discovery.work.refreshInventory());
   expect(await page.evaluate(() => ({ activity: window.__discovery.work.activity, blocked: window.__discovery.work.blocked })))
     .toEqual({ activity: 'running', blocked: true });
   await page.evaluate(async () => {
     const { fixture, work } = window.__discovery;
     fixture.observations.set('terminal:3', window.__discovery.terminalWork(3, 3)); fixture.changed();
   });
-  await page.clock.runFor(1600);
+  await page.evaluate(() => window.__discovery.work.refreshInventory());
   await page.evaluate(async () => { await window.__discovery.work.refreshStatus(); });
   expect(await page.evaluate(() => window.__discovery.fixture.requests.at(-1)))
     .toEqual({ operation: 'work.observe', api_version: 1, observation_id: 'terminal:3' });
 });
 
-test('work discovery retains the watermark across incomplete pages and stops on a stale cursor', async ({ page }) => {
+test('work discovery restarts at zero after malformed pages and stops on a stale cursor', async ({ page }) => {
   await setup(page);
   await page.evaluate(() => {
     const { fixture, terminalWork } = window.__discovery;
     fixture.observations.set('terminal:1', terminalWork(1, 2, { state: 'succeeded', terminal: true, outcome: 'succeeded' }));
     fixture.changed();
   });
-  await page.clock.runFor(1600);
+  await page.evaluate(() => window.__discovery.work.refreshInventory());
   await page.evaluate(() => {
     const { fixture } = window.__discovery, send = fixture.submit.bind(fixture);
     fixture.submit = async request => {
@@ -200,9 +254,10 @@ test('work discovery retains the watermark across incomplete pages and stops on 
       return admission;
     };
   });
-  await page.clock.runFor(1600);
-  await page.clock.runFor(5100);
-  expect(await page.evaluate(() => window.__discovery.fixture.requests.slice(-2).map(r => r.after_event_id))).toEqual([2, 2]);
+  const refresh = () => page.evaluate(() => window.__discovery.work.refreshInventory());
+  await expect(refresh()).rejects.toThrow();
+  await expect(refresh()).rejects.toThrow();
+  expect(await page.evaluate(() => window.__discovery.fixture.requests.map(r => r.after_event_id))).toEqual([0, 0, 0]);
   await page.evaluate(() => {
     const { fixture } = window.__discovery, send = fixture.submit.bind(fixture);
     fixture.submit = async request => {
@@ -212,7 +267,8 @@ test('work discovery retains the watermark across incomplete pages and stops on 
       return admission;
     };
   });
-  await page.clock.runFor(5100);
+  await expect(refresh()).rejects.toThrow();
+  expect(await page.evaluate(() => window.__discovery.work.discoverySupported)).toBe(false);
   const before = await page.evaluate(() => window.__discovery.fixture.requests.length);
   await page.clock.runFor(10000);
   expect(await page.evaluate(() => window.__discovery.fixture.requests.length)).toBe(before);
@@ -227,6 +283,8 @@ test('work discovery does not overlap reads and fences late results after owning
     const gate = new Promise(resolve => { window.__releaseList = resolve; });
     fixture.submit = async request => { await gate; return send(request); };
     fixture.changed();
+    window.__discovery.work.syncInventory();
+    window.__discovery.work.syncInventory();
   });
   await page.clock.runFor(5000);
   expect(await page.evaluate(() => ({ busy: window.__discovery.work.busy, writing: window.__discovery.work.writing,
@@ -255,7 +313,8 @@ test('work discovery unsupported operations preserve API tracking and exact-sess
       return admission;
     };
   });
-  await page.clock.runFor(4800);
+  await expect(page.evaluate(() => window.__discovery.work.refreshInventory())).rejects.toThrow();
+  await page.evaluate(() => window.__discovery.work.refreshStatus());
   expect(await page.evaluate(() => window.__discovery.fixture.requests.filter(r => r.operation === 'work.submit'))).toHaveLength(1);
   expect(await page.evaluate(() => window.__discovery.fixture.requests.some(r => r.operation === 'work.observe'))).toBe(true);
   await page.evaluate(() => {

@@ -90,6 +90,8 @@ export function createHubLogCapture(log: HubLog) {
           }
           if (work.admission === 'admitted') once(`${key}:admitted`, event('task', 'work-admitted', 'admitted'));
           if (work.started_event_id > 0) once(`${key}:started`, event('task', 'work-started', 'started'));
+          if (attempt.completion) once(`${key}:${attempt.completion}`,
+            event('task', 'work-completion', 'succeeded', attempt.completion));
           if (work.terminal || ['unknown', 'incomplete', 'interrupted', 'rejected'].includes(work.state))
             once(`${key}:${work.state}:${work.outcome}`, event('task', 'work-outcome', work.state, token(work.outcome)));
         } else if (attempt.submission && ['rejected', 'failure', 'outcome-unknown', 'not-sent'].includes(attempt.submission.state)) {

@@ -17,6 +17,19 @@ export function mountedRunner(browser, operation, argument) {
       const identity = { tab, session: session.control.sessionId };
       switch (operation) {
         case 'identity': return identity;
+        case 'watch-recovered-publication': {
+          const control = session.control;
+          if (tab !== argument.tab || control.snapshot.runnerSessionId !== argument.session) return false;
+          const attempt = control.work.attempts.find(item => item.work?.work_id?.id === argument.workload);
+          if (!attempt || attempt.instruction || attempt.work.state !== 'suspended') return false;
+          void control.when(() => {
+            const work = attempt.work;
+            if (!work.result?.published_revision) return;
+            return { revision: work.result.published_revision, terminal: work.terminal, event: work.event_id,
+              observation: work.observation_id, start: work.started_event_id, admission: attempt.completion };
+          }).then(result => { window.recoveredPublication = result; });
+          return true;
+        }
         case 'start-log-follow-trace': {
           const trace = [], mark = event => {
             const { viewportY, baseY } = terminal.buffer.active;

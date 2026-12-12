@@ -17,7 +17,8 @@ const eventLabels: Record<string, MessageKey> = {
   'runner-restart-unconfirmed': 'hubLog.restartUnconfirmed', 'runner-recovery-unconfirmed': 'hubLog.recoveryUnconfirmed',
   'runner-lifecycle': 'hubLog.events.lifecycle', connection: 'hubLog.events.connection',
   'work-admitted': 'hubLog.events.admitted', 'work-started': 'hubLog.events.started',
-  'work-outcome': 'hubLog.events.work', 'work-submission': 'hubLog.events.submission',
+  'work-outcome': 'hubLog.events.work', 'work-completion': 'hubLog.events.work',
+  'work-submission': 'hubLog.events.submission',
   'configuration-apply': 'hubLog.events.settings',
 };
 const outcomeLabels: Record<string, MessageKey> = {
@@ -89,6 +90,8 @@ export function formatHubRecord(record: HubEvent) {
   const contextual = ['runner-lifecycle', 'connection', 'work-outcome', 'work-submission', 'configuration-apply'].includes(record.operation);
   let message = modern && label ? t(label) : t('hubLog.events.other');
   if (modern && contextual) message += ` · ${t(outcome)}`;
+  if (modern && record.operation === 'work-completion' && /^WORK_SUCCESS_[A-Z]+$/.test(record.code))
+    message += ` · ${record.code}`;
   if (!modern) {
     const component = ['assignment', 'allocation', 'restoration', 'runner', 'connection', 'configuration', 'work', 'delivery',
       'system', 'task', 'settings'].includes(record.component) ? record.component : '';

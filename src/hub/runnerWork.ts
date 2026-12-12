@@ -26,8 +26,10 @@ export type WorkObservation = {
 };
 export type WorkAttempt = { identity: ConfigIdentity; readonly instruction?: string; readonly issueFollowup?: boolean;
   submissionId?: number; submission?: FeatureResult; observationId?: string;
-  status?: FeatureResult; work?: WorkObservation; uncertain: boolean; notSent: boolean; notified?: boolean };
+  status?: FeatureResult; work?: WorkObservation; uncertain: boolean; notSent: boolean; notified?: boolean;
+  completion?: 'WORK_SUCCESS_LIVE' | 'WORK_SUCCESS_RECONCILED' | 'WORK_SUCCESS_HISTORICAL' | 'WORK_SUCCESS_DUPLICATE' };
 export type WorkActivity = 'idle' | 'running' | 'attention' | 'completed' | 'failed' | 'interrupted' | 'unknown';
+type WorkSource = 'live' | 'inventory' | 'baseline';
 export type WorkSuccess = { workId: string; revision?: string };
 export type WorkObservationListener = (attempt: WorkAttempt, success?: WorkSuccess) => void;
 
@@ -446,7 +448,7 @@ export class RunnerWork {
     // Use the first page watermark across later pages and subscription refreshes.
     this.initialInventoryEnd ??= reply.latest_event_id;
     for (const work of reply.works) if (isWork(work))
-      this.upsert(work, undefined, work.event_id > this.initialInventoryEnd);
+      this.upsert(work, undefined, work.event_id > this.initialInventoryEnd ? 'inventory' : 'baseline');
     this.afterEventId = reply.next_after_event_id;
     this.more = reply.has_more; this.discoveryFailed = false;
   }
@@ -463,7 +465,8 @@ export class RunnerWork {
     }
     this.upsert(reply.work, attempt);
   }
-  private upsert(observation: WorkObservation, attempt?: WorkAttempt, live = true) {
+  private upsert(observation: WorkObservation, attempt?: WorkAttempt, source: WorkSource = 'live') {
+    const live = source !== 'baseline';
     const key = observation.observation_id;
     const work = copy(observation);
     attempt ??= this.attempts.find(a => same(a.identity, this.identity) && (a.observationId === key
@@ -511,18 +514,31 @@ export class RunnerWork {
       attempt.notified = true;
       this.unread ||= !this.viewed && this.isPresented(attempt);
     }
-    if (live && work.event_id !== previous?.event_id && this.isPresented(attempt)) {
-      this.observationApplied?.(attempt, this.observeSuccess(attempt, work, previous));
+    if (work.event_id !== previous?.event_id && this.isPresented(attempt)) {
+      const success = this.observeSuccess(attempt, work, previous, source);
+      if (live || success) this.observationApplied?.(attempt, success);
     }
     this.changed();
   }
-  private observeSuccess(attempt: WorkAttempt, work: WorkObservation, previous: WorkObservation | undefined): WorkSuccess | undefined {
+  private observeSuccess(attempt: WorkAttempt, work: WorkObservation, previous: WorkObservation | undefined,
+    source: WorkSource): WorkSuccess | undefined {
     const revision = publishedRevision(work);
-    if (work.run_mode === 'task-run' ? !revision || publishedRevision(previous)
-      : attempt.uncertain || !successfulWork(work) || successfulWork(previous)) return;
+    if (work.run_mode === 'task-run' ? !revision : attempt.uncertain || !successfulWork(work)) return;
 
     const workId = workKey(attempt, work);
-    if (!this.recordSuccess(workId)) return;
+    // The first page can already include a result newer than the pending event we received.
+    const tracked = previous && !previous.terminal && previous.admission === 'admitted'
+      && previous.outcome === 'pending' && previous.work_id && same(previous.work_id, work.work_id);
+    if (source === 'baseline' && !tracked && !attempt.instruction) {
+      this.notifiedSuccesses.add(workId);
+      attempt.completion = 'WORK_SUCCESS_HISTORICAL';
+      return;
+    }
+    if (!this.recordSuccess(workId)) {
+      attempt.completion = 'WORK_SUCCESS_DUPLICATE';
+      return;
+    }
+    attempt.completion = source === 'live' ? 'WORK_SUCCESS_LIVE' : 'WORK_SUCCESS_RECONCILED';
     return revision === undefined ? { workId } : { workId, revision };
   }
 

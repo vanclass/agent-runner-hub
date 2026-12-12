@@ -811,6 +811,34 @@ test('Task Run requests require independent attention during merge and repair', 
   }
 });
 
+test('Auto Resume without restart keeps the Task through waiting and publishes once', async ({ page }) => {
+  await exportTransport(page, transport);
+  await configure(page);
+  await openAppEntry(page, 'work', 'desktop-notification-settings');
+  await appItem(page, 'notification-popups').click();
+  await page.keyboard.press('Tab');
+  await create(page);
+  const id = await activeFixtureSession(page);
+  await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
+  const cards = () => page.evaluate(() => window.exportFixture.cards.map(card => card.heading));
+  const update = (event, state, fields = {}) => publishExportWork(page, id, event, state, {
+    run_mode: 'task-run', work_id: { kind: 'task', id: 'same-task' }, ...fields,
+  });
+  await update(1, 'active');
+  await update(2, 'suspended', { owner: 'task_suspension' });
+  await update(3, 'active', { execution_id: 'resume', result: { revision: 'candidate' } });
+  expect(await cards()).toEqual([]);
+  await expect(page.locator('.unread-completion')).toHaveCount(0);
+  const publication = { execution_id: 'resume', result: { published_revision: 'published' } };
+  await update(4, 'active', publication);
+  await expect.poll(cards).toEqual(['Task Published']);
+  await expect(page.locator('.unread-completion')).toBeVisible();
+  await page.locator('.runner-row .nav-row').click();
+  await update(5, 'succeeded', { ...publication, terminal: true, outcome: 'succeeded' });
+  expect(await cards()).toEqual(['Task Published']);
+  await expect(page.locator('.unread-completion')).toHaveCount(0);
+});
+
 test('TaskRun interruption notification follows each suspension and keeps its own click action', async ({ page }) => {
   await exportTransport(page, transport);
   await configure(page);
@@ -972,20 +1000,26 @@ test('SubagentRun notifications follow settled invocations and scoped attention'
 
   await update(4, 7, 7);
   await attention('interrupted_ready', 'invocation-4');
+  await page.evaluate(async id => {
+    const f = window.__nativeFixture;
+    Object.assign(f.sessions.get(id), { subscription: null, incomplete: true });
+    await f.publish(id);
+  }, id);
   await page.evaluate(async ({ id, bound, settle }) => {
     const { terminalWork } = await import('/tests/fixtures/work.ts');
     const f = window.__nativeFixture, session = f.sessions.get(id);
-    Object.assign(session, { subscription: null, incomplete: true });
-    await f.publish(id);
     for (const [number, started, event] of [[3, 5, 6], [4, 7, 8]]) {
       const work = terminalWork(number, event, {
         ...settle, run_mode: 'subagent-run', work_id: bound, execution_id: 'invocation-' + number, started_event_id: started,
       });
       session.feature.observations.set(work.observation_id, work);
     }
-    Object.assign(session, { subscription: 2, incomplete: false });
-    await f.publish(id);
   }, { id, bound, settle });
+  await page.evaluate(async id => {
+    const f = window.__nativeFixture;
+    Object.assign(f.sessions.get(id), { subscription: 2, incomplete: false });
+    await f.publish(id);
+  }, id);
   await expect.poll(cards).toEqual(['User Request', 'Work Interrupted', 'Work Interrupted']);
   await expect.poll(sounds).toEqual(['request.wav', 'interrupt.wav', 'interrupt.wav']);
   await update(4, 7, 8, settle);

@@ -237,6 +237,10 @@ composer, correlates the original Work start and completion, and records sidebar
 transitions through Running and settled Idle. An Unknown transition between two
 Running samples leaves the active-work sidebar check unverified.
 
+The Windows `task-recovery-toast` case stages the supplied producer's committed HEAD in a disposable installation. A controlled Provider capacity failure suspends a Task. The case restarts the Hub with its saved tab reference and waits for automatic recovery through Local Control. The recovered Runner selects Auto Resume at reset time. Both sessions must reach weekly capacity waiting with the same Task workload. The Hub must observe the recovered suspended Work without submitting another instruction.
+
+After controlled renewal, the case compares the first nonterminal publication in the Hub with the settled local Git receipt. It checks the visible native Task Published card and originating tab, captures the card's copy request before it reaches the system clipboard, and checks configured audio playback and inactive-tab unread clearing. No Work or notification is injected into the Hub.
+
 The Windows `desktop-work-toast-claude` case uses the configured Runner and Claude account in an owned Hub profile. Pass `--direct-root <absolute directory>` to check a specific existing Root against Runner's Pure Direct requirements. Without that option the probe tries a valid saved Direct Root or the checkout directory. If applying a different directory would update the shared preference, choose Pure Direct Run in Hub Quick Settings and apply an existing directory you want to keep. If Pure Direct Run is already selected, use the Direct Root field.
 
 The case enables popups through Settings, submits one read-only instruction, and checks for successful Work settlement and a visible native popup with the originating tab's card. Select it with `--case desktop-work-toast-claude --runner-root <installed-root>`.

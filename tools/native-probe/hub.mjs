@@ -19,6 +19,7 @@ import { claudeResumptionCase } from '../../tests/native/webdriver/claude-resump
 import { singleEntryIssueCase } from '../../tests/native/webdriver/single-entry-issue.mjs';
 import { singleEntrySettingsCase } from '../../tests/native/webdriver/single-entry-settings.mjs';
 import { issueSidebarLifecycle } from '../../tests/native/webdriver/issue-sidebar-lifecycle.mjs';
+import { taskRecoveryToast } from '../../tests/native/webdriver/task-recovery-toast.mjs';
 import { domInteractions } from '../../tests/native/webdriver/dom-interactions.mjs';
 import { attachmentTileCase, attachmentWorkCase, videoReferenceCase } from '../../tests/native/webdriver/attachment-work.mjs';
 import { backgroundWorkspace, restartOperationPanel } from '../../tests/native/webdriver/background-workspace.mjs';
@@ -101,6 +102,7 @@ export async function runProbe(args, { smoke = false } = {}) {
   cases.push(singleEntryIssueCase(runnerRoot, values.get('--issue-target'), false));
   cases.push(singleEntryIssueCase(runnerRoot, values.get('--issue-target'), true));
   cases.push(issueSidebarLifecycle(values.get('--producer-source')));
+  if (process.platform === 'win32') cases.push(taskRecoveryToast(values.get('--producer-source')));
   if (process.platform === 'win32') cases.push(issueSidebarLifecycle(values.get('--producer-source'), 'domain-continuity'));
   cases.push(issueSidebarLifecycle(values.get('--producer-source'), true));
   if (process.platform === 'win32') cases.push(issueSidebarLifecycle(values.get('--producer-source'), 'tab-run'));
