@@ -859,6 +859,8 @@ test('TaskRun interruption notification follows each suspension and keeps its ow
   await work(2, 'suspended', 'pending', 'task_suspension');
   await work(3, 'suspended', 'interrupted', 'task_suspension');
   await work(4, 'suspended', 'interrupted', 'task_suspension');
+  await work(5, 'suspended', 'interrupted', 'workload_detach');
+  await work(6, 'suspended', 'interrupted', 'task_suspension');
   await expect.poll(async () => (await cards()).map(card => card.heading)).toEqual(['Work Interrupted']);
   const [first] = await cards();
   await page.evaluate(id => window.exportEvent('desktop-notification-clicked', {
@@ -866,8 +868,8 @@ test('TaskRun interruption notification follows each suspension and keeps its ow
   }), first.id);
   await expect.poll(() => page.evaluate(() => window.exportFixture.actions.map(([command]) => command))).toEqual(['activate_hub']);
   await expect(page.locator('.runner-row.active')).toContainText('Runner 1');
-  await work(5, 'active', 'pending', 'execution_turn');
-  await work(6, 'suspended', 'interrupted', 'task_suspension');
+  await work(7, 'active', 'pending', 'execution_turn');
+  await work(8, 'suspended', 'interrupted', 'task_suspension');
   await expect.poll(async () => (await cards()).map(card => card.heading)).toEqual(['Work Interrupted']);
   expect((await cards())[0].id).not.toBe(first.id);
 });

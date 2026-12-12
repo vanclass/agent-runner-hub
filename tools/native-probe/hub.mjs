@@ -32,6 +32,7 @@ import { videoEditorDuringCommand, videoEditorDuringProviderWork } from '../../t
 import { quickSettings } from '../../tests/native/webdriver/quick-settings.mjs';
 import { runnerIssueSubmission, taskTargetRelease } from '../../tests/native/webdriver/runner-issue-submission.mjs';
 import { taskDeferredRestart } from '../../tests/native/webdriver/task-deferred-restart.mjs';
+import { taskAvailability } from '../../tests/native/webdriver/task-availability.mjs';
 import { taskInterruptCase } from '../../tests/native/webdriver/task-interrupt-resume.mjs';
 import { recoveredTaskCrossProjectExport, taskCrossProjectExport, verifyRecoveredDirectZip } from '../../tests/native/webdriver/task-cross-project-export.mjs';
 import { externalQueryDeletionCase, projectManagementCase } from '../../tests/native/webdriver/project-management.mjs';
@@ -123,7 +124,7 @@ export async function runProbe(args, { smoke = false } = {}) {
   cases.push(quickSettings(runnerRoot), quickSettings(runnerRoot, true), quickSettings(runnerRoot, false, true));
   cases.push(taskInterruptCase(runnerRoot, values.get('--task-target')));
   cases.push(taskTargetRelease(runnerRoot, values.get('--task-target'), values.get('--task-next-target')));
-  if (process.platform === 'win32') cases.push(taskDeferredRestart(runnerRoot));
+  if (process.platform === 'win32') cases.push(taskDeferredRestart(runnerRoot), taskAvailability(values.get('--producer-source')));
   cases.push(taskInterruptCase(runnerRoot, values.get('--task-target'), true));
   cases.push(taskInterruptCase(runnerRoot, values.get('--task-target'), 'replacement'));
   if (process.platform === 'win32') cases.push(

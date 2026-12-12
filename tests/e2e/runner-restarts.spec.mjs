@@ -90,6 +90,101 @@ async function owner(page, count = 1, options = {}, verified = false) {
 
 const snapshot = page => page.evaluate(() => window.__restartOwner.restarts.snapshot);
 
+for (const kind of ['task', 'issue']) {
+  test(`verified ${kind} detach releases only the original session ownership`, async ({ page }) => {
+    await owner(page);
+    await page.evaluate(async kind => {
+      const { terminalWork } = await import('/tests/fixtures/work.ts');
+      const session = window.__originals[0], { control } = session;
+      const f = window.__nativeFixture.sessions.get(control.sessionId);
+      f.feature.config.current.run_mode = kind + '-run';
+      f.control.observation.execution.fresh_work_eligible = true;
+      await control.fresh();
+      const work = terminalWork(1, 2, { run_mode: kind + '-run', work_id: { kind, id: 'original' },
+        started_event_id: 0, execution_id: '', owner: kind, owner_revision: kind === 'issue' ? 1 : 0,
+        state: kind === 'task' ? 'suspended' : 'instruction_admitted',
+        outcome: kind === 'task' ? 'interrupted' : 'pending' });
+      control.work.receive({ change: 'created', work });
+      window.__originalAttempt = control.work.current;
+      window.__updateOwner = (owner, event_id) =>
+        control.work.receive({ change: 'updated', work: { ...work, owner, event_id } });
+    }, kind);
+    const decisions = () => page.evaluate(() => {
+      const s = window.__originals[0], w = s.control.work;
+      return [s.actions.assignment, s.actions.reuse(false), s.actions.restart, s.actions.recoveryIdle,
+        s.removalRisk, w.observedActivity, w.hasUnresolvedAttempts, w.restartEvidence];
+    });
+    const connected = await decisions();
+    expect(connected[0]).toBe('blocked');
+    await page.evaluate(() => window.__updateOwner('workload_detach', 3));
+    expect(await decisions()).toEqual(['available', true, 'available', true, 'settled', 'idle', false, 'settled']);
+    expect(await page.evaluate(() => window.__originals[0].verifyRestart())).toBe(true);
+    await page.evaluate(kind => window.__updateOwner(kind, 4), kind);
+    expect(await decisions()).toEqual(connected);
+    expect(await page.evaluate(() => {
+      const w = window.__originals[0].control.work;
+      return [w.attempts.length, w.current === window.__originalAttempt, w.current.work.terminal, w.unread];
+    })).toEqual([1, true, false, false]);
+    await cleanup(page);
+  });
+}
+
+test('detach does not revive an older allocation or release conflicting owner evidence', async ({ page }) => {
+  await owner(page);
+  expect(await page.evaluate(async () => {
+    const { terminalWork } = await import('/tests/fixtures/work.ts');
+    const s = window.__originals[0], w = s.control.work;
+    const issue = { run_mode: 'issue-run', owner: 'issue', work_id: { kind: 'issue', id: 'older' } };
+    w.receive({ change: 'created', work: terminalWork(1, 1, { ...issue,
+      state: 'succeeded', outcome: 'succeeded', terminal: true }) });
+    const work = terminalWork(2, 3, { ...issue, owner: 'workload_detach', started_event_id: 2,
+      work_id: { kind: 'issue', id: 'current' } });
+    w.receive({ change: 'created', work });
+    const prior = w.matchesAdmittedWork('issue-run', { family: 'issue-run', issue_run_id: 'older' });
+    const allocated = w.latestLiveAllocation?.work_id?.id;
+    w.receive({ change: 'updated', work: { ...work, owner: 'issue' } });
+    return [prior, allocated ?? null, s.actions.assignment, s.actions.restart, s.actions.recoveryIdle,
+      s.removalRisk, w.observedActivity, w.hasUnresolvedAttempts];
+  })).toEqual([false, null, 'blocked', 'unverified', false, 'unknown', 'unknown', true]);
+  await cleanup(page);
+});
+
+test('a pending fresh Issue submission survives later detached history', async ({ page }) => {
+  await owner(page, 1, { workMode: 'dispatch' });
+  expect(await page.evaluate(async () => {
+    const { terminalWork } = await import('/tests/fixtures/work.ts');
+    const [s] = window.__originals, w = s.control.work;
+    const f = window.__nativeFixture.sessions.get(s.control.sessionId);
+    f.feature.config.current.run_mode = 'issue-run';
+    await s.control.fresh();
+    const work = terminalWork(1, 1, { run_mode: 'issue-run', owner: 'workload_detach',
+      work_id: { kind: 'issue', id: 'old' }, state: 'instruction_admitted', started_event_id: 0, execution_id: '' });
+    w.receive({ change: 'created', work });
+    const fresh = await w.submit('new Issue');
+    w.receive({ change: 'updated', work: { ...work, event_id: 3 } });
+    w.receive({ change: 'created', work: terminalWork(2, 4, { terminal: true, state: 'failed', outcome: 'failed' }) });
+    return [fresh.issueFollowup, fresh.work.admission, w.hasUnresolvedAttempts, w.observedActivity,
+      s.actions.assignment, s.actions.reuse(false), s.actions.restart, s.actions.recoveryIdle, s.removalRisk];
+  })).toEqual([false, 'pending', true, 'running', 'blocked', false, 'unverified', false, 'unknown']);
+  await cleanup(page);
+});
+
+test('unknown ownership survives newer detached and terminal records', async ({ page }) => {
+  await owner(page);
+  expect(await page.evaluate(async () => {
+    const { terminalWork } = await import('/tests/fixtures/work.ts');
+    const s = window.__originals[0], w = s.control.work;
+    const send = work => w.receive({ change: 'created', work });
+    const detached = { run_mode: 'issue-run', work_id: { kind: 'issue', id: 'i' }, owner: 'workload_detach' };
+    send(terminalWork(1, 1, { ...detached, state: 'unknown', outcome: 'unknown' }));
+    send(terminalWork(2, 2, { ...detached, work_id: { kind: 'issue', id: 'other' } }));
+    send(terminalWork(3, 3, { state: 'succeeded', terminal: true, outcome: 'succeeded' }));
+    return [s.actions.assignment, s.actions.reuse(false), s.actions.restart, s.actions.recoveryIdle,
+      s.removalRisk, w.observedActivity, w.hasUnresolvedAttempts];
+  })).toEqual(['blocked', false, 'unverified', false, 'unknown', 'unknown', true]);
+  await cleanup(page);
+});
+
 const restartAll = page => openAppEntry(page, 'runner', 'restart-all');
 
 const operationPanel = page => page.locator('.hub-operation-panel');
@@ -954,6 +1049,33 @@ for (const mode of ['direct-run', 'pure-direct-run', 'task-run', 'issue-run']) {
     expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-2', 'pty-1']);
     expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests.filter(r => r.operation === 'work.submit').length)).toBe(1);
     expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-4').feature.requests.filter(r => r.operation === 'work.submit').length)).toBe(0);
+    await cleanup(page);
+  });
+}
+
+for (const blocker of ['release', 'post_run_action']) {
+  test(`only a reserved restart waits through ${blocker} after Work settlement`, async ({ page }) => {
+    await owner(page);
+    const result = await page.evaluate(async blocker => {
+      const [s] = window.__originals, f = window.__nativeFixture.sessions.get(s.control.sessionId);
+      f.feature.config.current.run_mode = 'task-run';
+      await s.control.fresh();
+      await s.control.work.submit('active Task');
+      window.__restartOwner.restarts.restartAll();
+      Object.assign(f.control.observation.execution, { work_blocker: blocker, fresh_work_eligible: false });
+      await s.control.fresh();
+      f.feature.mode = 'succeeded';
+      await s.control.work.refreshStatus();
+      return [s.actions.restart, s.actions.reservedRestart, s.control.work.restartEvidence];
+    }, blocker);
+    expect(result).toEqual(['blocked', 'deferred', 'settled']);
+    expect((await snapshot(page)).pending).toBe(1);
+    await page.evaluate(async () => {
+      const [s] = window.__originals, f = window.__nativeFixture.sessions.get(s.control.sessionId);
+      Object.assign(f.control.observation.execution, { work_blocker: '', fresh_work_eligible: true });
+      await s.control.fresh();
+    });
+    await expect.poll(async () => (await snapshot(page)).restarted).toBe(1);
     await cleanup(page);
   });
 }

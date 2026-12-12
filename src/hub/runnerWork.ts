@@ -84,6 +84,20 @@ export function isIssueInputAttempt(attempt: WorkAttempt) {
 export function isInputAttempt(attempt: WorkAttempt) {
   return isInputDelivery(attempt.work) || isIssueInputAttempt(attempt);
 }
+
+// Detach releases session ownership without settling the workload. Recovery updates the same attempt.
+function detached(attempt: WorkAttempt) {
+  const { work } = attempt;
+  return !attempt.uncertain && work?.owner === 'workload_detach' && !work.terminal
+    && work.state !== 'unknown' && work.outcome !== 'unknown' && allocatedWork(work)
+    && (work.run_mode === 'task-run' || work.run_mode === 'issue-run');
+}
+
+function unresolved(attempt: WorkAttempt) {
+  return !attempt.notSent && !rejectedBeforeWork(attempt.submission) && !detached(attempt)
+    && (attempt.uncertain || !attempt.work?.terminal || attempt.work.outcome === 'unknown');
+}
+
 function issueActionSignal(attempt: WorkAttempt | undefined, observation: RunnerObservation) {
   const signal = observation.issue_run_user_action;
   const work = attempt?.work;
@@ -220,11 +234,11 @@ export class RunnerWork {
     return latest;
   }
   get current() {
-    return this.latest(this.attempts.filter(attempt => !isInputAttempt(attempt)
+    return this.latest(this.attempts.filter(attempt => !isInputAttempt(attempt) && !detached(attempt)
       && (attempt.work || !rejectedBeforeWork(attempt.submission))));
   }
   hasExecution(mode: string) {
-    return this.attempts.some(attempt => attempt.work?.run_mode === mode && !attempt.work.terminal
+    return this.attempts.some(attempt => attempt.work?.run_mode === mode && !attempt.work.terminal && !detached(attempt)
       && ['execution_started', 'active'].includes(attempt.work.state)
       && this.hasConfirmedStart(attempt));
   }
@@ -240,9 +254,10 @@ export class RunnerWork {
     return this.liveObservations.has(attempt);
   }
   get latestLiveAllocation() {
-    return this.latest(this.presentedAttempts.filter(attempt => !attempt.notSent && attempt.work
+    const latest = this.latest(this.presentedAttempts.filter(attempt => !attempt.notSent && attempt.work
       && same(attempt.identity, this.identity) && (attempt.instruction || this.hasLiveObservation(attempt))
-      && allocatedWork(attempt.work)), workStartOrder)?.work;
+      && allocatedWork(attempt.work)), workStartOrder);
+    return latest && !detached(latest) ? latest.work : undefined;
   }
   matchesAdmittedWork(mode: ConnectedRunMode, reference: RecoveryReference) {
     if (this.closed) return false;
@@ -250,7 +265,7 @@ export class RunnerWork {
     const attempt = this.latest(this.presentedAttempts.filter(a => a.work?.admission === 'admitted'
       && a.work.work_id && (a.instruction || this.hasLiveObservation(a))), workStartOrder);
     const work = attempt?.work;
-    if (!attempt || attempt.notSent || attempt.uncertain || !same(attempt.identity, this.transport.identity())
+    if (!attempt || attempt.notSent || attempt.uncertain || detached(attempt) || !same(attempt.identity, this.transport.identity())
       || !work?.work_id || work.run_mode !== mode) return false;
     const { kind, id } = work.work_id;
     switch (reference.family) {
@@ -272,7 +287,7 @@ export class RunnerWork {
     const { work, identity } = attempt;
     if (this.closed || attempt.notSent || attempt.uncertain
       || !same(identity, this.identity) || !same(identity, this.transport.identity())
-      || !work || work.run_mode !== 'issue-run'
+      || !work || work.run_mode !== 'issue-run' || detached(attempt)
       || work.terminal || work.admission !== 'admitted' || work.started_event_id !== 0
       || work.work_id?.kind !== 'issue' || observation.run_mode !== 'issue-run') return false;
     const live = observation.issue_run_execution;
@@ -341,8 +356,7 @@ export class RunnerWork {
     return this.inventoryUnverified ? 'unknown' : this.observedActivity;
   }
   get observedActivity(): WorkActivity {
-    const attempt = this.latest(this.attempts.filter(a => !isInputAttempt(a) && !a.notSent
-      && !rejectedBeforeWork(a.submission) && (a.uncertain || !a.work?.terminal))) ?? this.current;
+    const attempt = this.latest(this.attempts.filter(a => !isInputAttempt(a) && unresolved(a))) ?? this.current;
     const work = attempt?.work;
     if (!attempt || attempt.notSent) return 'idle';
     if (attempt.uncertain || !work || work.state === 'unknown') return 'unknown';
@@ -361,7 +375,7 @@ export class RunnerWork {
     // A newer terminal record must not hide another attempt whose outcome is unknown.
     let running = false, attention = false;
     for (const attempt of this.attempts) {
-      if (attempt.notSent || rejectedBeforeWork(attempt.submission)) continue;
+      if (attempt.notSent || rejectedBeforeWork(attempt.submission) || detached(attempt)) continue;
       const work = attempt.work;
       if (attempt.uncertain || !work || work.state === 'unknown' || work.outcome === 'unknown'
         || work.admission === 'unknown') return 'unverified';
@@ -377,8 +391,7 @@ export class RunnerWork {
     return this.inventoryUnverified || this.hasUnresolvedAttempts;
   }
   get hasUnresolvedAttempts() {
-    return this.attempts.some(a => !a.notSent && !rejectedBeforeWork(a.submission)
-      && (a.uncertain || !a.work?.terminal || a.work.outcome === 'unknown'));
+    return this.attempts.some(unresolved);
   }
   get supported() {
     return this.supports('work.submit');

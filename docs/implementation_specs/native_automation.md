@@ -262,6 +262,18 @@ output, and retirement of the restart operation. Select
 `--case task-deferred-global-restart --runner-root <installed-root>`.
 The case requires an installation without external Task settlement notifications.
 
+The Windows background [Task availability case](../../tests/native/webdriver/task-availability.mjs)
+uses `--case task-availability --producer-source <Runner-checkout>` with an
+isolated Git archive, scripted Task App Server and disabled fixture delivery.
+It submits a mismatched Target, checks immediate Restart and Fast changes,
+then submits valid work on the same tab at the default tier. During execution
+it registers, replaces, cancels and registers a Run Mode reservation and
+schedules Restart all Runners. The case joins the final run and action IDs
+to released settlement and checks Work completion, original PTY exit,
+same-tab replacement, draft retention and retirement of the restart operation.
+The companion `--case issue-settings-reservation` uses live Issue Discussion
+and a Target reservation. See [Quick Settings](runner_session_config.md).
+
 [`issue-sidebar-lifecycle`](../../tests/native/webdriver/issue-sidebar-lifecycle.mjs)
 uses the background Windows WebView2 path to correlate the sidebar row and computed
 accessible marker with authentic Local Control observations. The case stages the

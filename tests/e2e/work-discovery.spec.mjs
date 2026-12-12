@@ -1,20 +1,31 @@
 import { test, expect } from '../../.project-config/managed/web-app-testing/fixture.mjs';
 
 test('newer Work presentation does not clear historical admission restrictions', async ({ page }) => {
-  await setup(page);
+  const { transport } = await import('./runner-test-setup.mjs');
+  await transport(page, undefined, { auto: true, work: true });
+  await page.goto('/');
   const result = await page.evaluate(async () => {
-    const { work, fixture, terminalWork } = window.__discovery;
-    fixture.changed();
+    const { RunnerSessions } = await import('/src/hub/RunnerSessions.ts');
+    const { terminalWork } = await import('/tests/fixtures/work.ts');
+    const owner = new RunnerSessions();
+    const { session, launched } = owner.create('/fixture/install');
+    await launched;
+    await session.control.fresh();
+    const { work, sessionId } = session.control;
+    const fixture = window.__nativeFixture.sessions.get(sessionId).feature;
+    await work.refreshInventory();
+    if (!session.assignmentAvailable) throw new Error('Expected an assignable Runner before discovery');
+    work.coverageChanged(false);
     fixture.observations.set('terminal:1', terminalWork(1, 1, { state: 'unknown', terminal: true, outcome: 'unknown' }));
     await work.refreshInventory();
     fixture.observations.set('terminal:2', terminalWork(2, 2)); await work.refreshInventory();
     fixture.observations.set('terminal:2', terminalWork(2, 3, { started_event_id: 2, state: 'succeeded', terminal: true, outcome: 'succeeded' }));
     await work.refreshInventory();
-    let refused = false;
-    try { await work.submit('must remain blocked'); } catch { refused = true; }
+    // The session owns allocation. The raw submit transport also carries active follow-ups.
+    const refused = !session.reserve(Symbol('must remain blocked'));
     const result = { refused, blocked: work.blocked, activity: work.activity,
       count: work.attempts.length, unread: work.unread, submissions: fixture.requests.filter(r => r.operation === 'work.submit').length };
-    work.close(); return result;
+    await owner.dispose(); return result;
   });
   expect(result).toEqual({ refused: true,
     blocked: true, activity: 'unknown', count: 2, unread: true, submissions: 0 });
@@ -374,7 +385,10 @@ test(`API observation completes without status and ${rejectList ? 'rejected' : '
     };
     fixture.changed(); await work.submit('one retained API instruction');
     if (rejectList) try { await work.refreshInventory(); } catch { /* Expected rejection. */ }
+    // Uncovered submissions reconcile once. Elapsed time alone never requests another read.
+    await work.syncSubmission();
     fixture.mode = 'succeeded';
+    await work.refreshStatus();
   }, rejectList);
   await page.clock.runFor(6000);
   expect(await page.evaluate(() => {

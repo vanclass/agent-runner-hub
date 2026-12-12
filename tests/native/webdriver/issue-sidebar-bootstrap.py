@@ -37,7 +37,11 @@ def main():
     signals = root / "signals"
     signals.mkdir(parents=True)
     print("Hub fixture " + args.session_id, flush=True)
-    repository = SystemAcceptanceRepository.create(root)
+    if (installation / "signals/settings").exists():
+        from tests.support.issue_run.system_acceptance import registered_target_repositories
+        repository, _ = registered_target_repositories(root, local=True)
+    else:
+        repository = SystemAcceptanceRepository.create(root)
     harness = InteractiveDiscussionHarness(
         repository.root, target={"owner": "Workspace", "project": "agent-workspace"},
         semantic_outputs=SystemAcceptanceRoleProcess(), session_id=args.session_id)

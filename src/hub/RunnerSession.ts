@@ -200,12 +200,13 @@ export class RunnerSession {
   get actions() {
     const session = this, { control, quick } = this;
     return {
-      get restart() { return session.restartDecision; },
+      get restart() { return session.restartDecision(false); },
+      get reservedRestart() { return session.restartDecision(true); },
       get recover() { return session.recoveryAvailable; },
       get recoveryIdle() {
         return !session.disposed && session.view.status === 'running' && !session.view.closing
           && !session.view.submitting && !session.assignmentReserved && !control.config.uncertain
-          && !control.detachments.unsettled && control.recoveryIdle;
+          && !control.detachments.unsettled && !control.work.blocked && control.recoveryIdle;
       },
       get assignment() { return session.assignmentDecision; },
       get freshWork() { return control.freshWork; },
@@ -238,7 +239,7 @@ export class RunnerSession {
       canDetach: (inspection: import('./RunnerDetach').DetachInspection) => control.detachments.canDetachInspected(inspection),
     } as const;
   }
-  private get restartDecision(): RestartDecision {
+  private restartDecision(reserved: boolean): RestartDecision {
     const { control } = this;
     if (this.disposed || this.view.closing || this.recoveringCrash || this.showRecover
       || this.view.status !== 'running' || !this.process.running || !this.pty) return 'unavailable';
@@ -246,7 +247,7 @@ export class RunnerSession {
       || !!this.reservation || this.submissionUncertain || this.references.prepared
       || !this.references.capable || this.restartConfigurationUnsettled || control.assignmentLocked
       || control.snapshot.results.some(result => result.state === 'outcome-unknown');
-    return restartDecision(control, this.safeIdle(true), held);
+    return restartDecision(control, this.safeIdle(true), held, reserved);
   }
   get restartReady() { return this.actions.restart === 'available'; }
   get restartObservation() {
@@ -459,7 +460,7 @@ export class RunnerSession {
     const { activity, observation, deliveryIncomplete } = control.snapshot;
     if (this.disposed || this.terminationIssue || !this.process.running || !this.pty
       || this.view.status !== 'running' || !control.observationFresh || !observation || deliveryIncomplete
-      || activity === 'unknown' || !activity) return 'unknown';
+      || control.detachments.unsettled || activity === 'unknown' || !activity) return 'unknown';
     if (activity !== 'idle') return 'active';
     const connected = control.recovery.connectedLifecycle;
     if (connected && !connected.terminal)

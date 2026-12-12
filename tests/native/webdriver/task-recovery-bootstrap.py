@@ -63,6 +63,22 @@ def successor(case, root, session, retained):
     return runner, state, None
 
 
+def availability(case, root, session):
+    inputs = runner_inputs.make_inputs
+    with patch.object(runner_inputs, "make_inputs", lambda root, **kw: inputs(root, session_id=session)):
+        runner, target, _, _ = lifecycle_fixtures.make_working_runner(case, root, validation_results=[0])
+    from tests.support.runner_state_fixtures import build_runner_state
+    state = build_runner_state(session_id=session, repo_root=str(root), status="interactive_ready",
+        lifecycle_state="INTERACTIVE_READY", run_mode="task-run", target_binding_state="bound",
+        target={"owner": "Workspace", "project": "agent-workspace"}, codex_profile_name="bailesx",
+        codex_home=str(root / "local/profiles/codex/accounts/bailesx"), model="gpt-5.4-mini",
+        reasoning_effort="medium", service_tier="default")
+    lifecycle_fixtures.prepare_fixture_state(runner, state)
+    runner.session_ownership.claim()
+    case.addCleanup(runner.session_ownership.release)
+    return runner, state, target
+
+
 def run(args, installation, signals, case):
     session = args.session_id
     assert Path(args.repo_root).resolve() == installation and args.command == "run"
@@ -73,7 +89,9 @@ def run(args, installation, signals, case):
     retained = json.loads((signals / "waiting.json").read_bytes()) if restart else None
     root = installation / "children" / (retained["session"] if restart else session)
     root.mkdir(parents=True, exist_ok=True)
-    runner, state, target = (successor(case, root, session, retained) if restart else fresh(case, root, session))
+    probe = (signals / "availability").is_file()
+    create = availability if probe else fresh
+    runner, state, target = (successor(case, root, session, retained) if restart else create(case, root, session))
     controller = runner._interactive_controller
     controller.retain_context(state, None, target)
     backend = interactive_fakes.FakeInteractiveBackend()
@@ -103,6 +121,24 @@ def run(args, installation, signals, case):
     transport.send = lambda *a, **kw: {"telegram_final_state": "SKIPPED", "attempted_send": False, "attempt_count": 0}
     started = False
     with local_control_launch(args) as channel:
+        if probe:
+            runner._read_account_status_for_profile = lambda *a, **kw: account_fixtures.available_account_result()
+            # Delay only the scripted peer's response. Runner owns Turn start, live control and release.
+            lease = lifecycle_fixtures._ScriptedTaskAppServerLease
+            receive = lease.next_notification
+            def delayed(peer, **kwargs):
+                nonlocal started
+                if not started:
+                    started = True
+                    deadline = time.monotonic() + 35
+                    while not channel.closed and (remaining := deadline - time.monotonic()) > 0:
+                        try:
+                            request = requests.get(timeout=remaining)
+                        except Empty:
+                            break
+                        controller._consume_live_input_request(request)
+                return receive(peer, **kwargs)
+            case.enterContext(patch.object(lease, "next_notification", delayed))
         runner.attach_local_control(channel)
         try:
             while not channel.closed:
@@ -112,6 +148,8 @@ def run(args, installation, signals, case):
                     request = None
                 if request:
                     controller._consume_live_input_request(request)
+                if probe:
+                    continue
                 if not started and not restart and (signals / session).exists():
                     started = True
                     with runner._local_work_evidence.terminal_instruction("task-run"):

@@ -7,7 +7,7 @@ export type RestartDecision = 'available' | 'deferred' | 'unverified' | 'blocked
 
 export function restartDecision(control: Pick<RunnerSession['control'],
   'snapshot' | 'authenticatedConnection' | 'observationFresh' | 'work' | 'config' | 'recovery' | 'detachments'>,
-  ready: boolean, held: boolean): RestartDecision {
+  ready: boolean, held: boolean, reserved: boolean): RestartDecision {
   const { snapshot, config, recovery, detachments } = control;
   const evidence = control.work.restartEvidence;
   const { observation } = snapshot;
@@ -15,12 +15,16 @@ export function restartDecision(control: Pick<RunnerSession['control'],
     || evidence === 'unverified' || config.uncertain || recovery.adoptionUnresolved
     || recovery.code === 'RECOVERY_SAVE_FAILED' || detachments.unsettled) return 'unverified';
   if (held) return 'blocked';
-  if (ready) return 'available';
   const { execution, attention } = observation;
+  const releasing = execution.work_blocker === 'release' || execution.work_blocker === 'post_run_action';
+  if (ready && !releasing) return 'available';
   if (evidence === 'attention' || attention.termination_confirmation_active
     || attention.restart_confirmation_required || attention.foreground_interaction_active
     || attention.account_setup_required || attention.suspension_status !== 'inactive') return 'blocked';
   if (execution.owned_execution_alive || evidence === 'running') return 'deferred';
+  // Whole Work can finish before Runner releases its Task or commits post-run settings.
+  if (reserved && releasing && execution.lifecycle_state === 'INTERACTIVE_READY'
+    && !execution.workflow_kind && !attention.awaiting_user_command_reason) return 'deferred';
   return 'blocked';
 }
 
@@ -171,12 +175,12 @@ export function sessionRestartTarget(id: string, session: RestartSession, owns: 
   pooled?: { reusable(): boolean; reserve(): void; release(): void }): RestartTarget {
   const connection = JSON.stringify(session.control.authenticatedConnection);
   const current = () => connection === JSON.stringify(session.control.authenticatedConnection);
-  const decision = (): RestartDecision => {
+  const decision = (reserved = true): RestartDecision => {
     if (!current()) return 'unverified';
-    const state = session.actions.restart;
+    const state = reserved ? session.actions.reservedRestart : session.actions.restart;
     return state === 'available' && pooled && !pooled.reusable() ? 'blocked' : state;
   };
-  const initial = decision();
+  const initial = decision(false);
   const admitted = initial === 'available' || initial === 'deferred';
   const problem: RestartProblem = { state: 'unconfirmed', detail: msg('restart.unavailable') };
   const unconfirmed = () => {

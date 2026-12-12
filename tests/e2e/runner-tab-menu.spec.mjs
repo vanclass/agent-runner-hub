@@ -207,6 +207,7 @@ async function installDetach(page, mode, available = true, connected = true) {
         if (request.operation === 'recovery.recover' && !uncertain) {
           fixture.connected = true;
           c.activity = 'suspended';
+          fixture.publishWork?.(mode === 'task-run' ? 'task_suspension' : 'issue', 4);
           c.observation.commands.find(command => command.text === '/resume').enabled = true;
           f.notify(id, 'recovery.changed', fixture.connectedResult());
         }
@@ -518,6 +519,20 @@ for (const [mode, outcome] of [['task-run', 'detached'], ['issue-run', 'detached
   test(`Runner tab menu detach presents ${outcome} for ${mode} only after completion`, async ({ page }) => {
     const id = await setup(page, 2), target = row(page), neighbor = row(page, 1);
     const selection = await installDetach(page, mode);
+    await page.evaluate(async mode => {
+      const { terminalWork } = await import('/tests/fixtures/work.ts');
+      const id = window.__tabMenuTarget, f = window.__nativeFixture, fixture = window.__detach;
+      const task = mode === 'task-run';
+      fixture.publishWork = (owner, event) => {
+        const work = terminalWork(1, event, { run_mode: mode, owner,
+          work_id: { kind: task ? 'task' : 'issue', id: fixture.selection.workload_id },
+          state: task ? 'suspended' : 'instruction_admitted', outcome: task ? 'interrupted' : 'pending',
+          execution_id: task ? 'original' : '', started_event_id: task ? 1 : 0, owner_revision: task ? 0 : 1 });
+        f.sessions.get(id).feature.observations.set(work.observation_id, work);
+        f.notify(id, 'work.changed', { change: event === 2 ? 'created' : 'updated', work });
+      };
+      fixture.publishWork(task ? 'task_suspension' : 'issue', 2);
+    }, mode);
     await neighbor.locator('.nav-row').click();
     const calls = () => page.evaluate(() => window.__detach.calls);
     await tabAction(target, 'detach');
@@ -541,6 +556,7 @@ for (const [mode, outcome] of [['task-run', 'detached'], ['issue-run', 'detached
         c.activity = 'idle';
         f.notify(id, 'recovery.changed', fixture.connectedResult());
       };
+      if (outcome === 'detached') fixture.publishWork('workload_detach', 3);
       if (outcome === 'detached' && mode === 'task-run') release();
       const reply = { selection: window.__detach.selection, detach_status: outcome, outcome_unknown: outcome === 'unknown',
         owner_status: outcome === 'detached' ? 'SUCCESS' : 'REJECTED', recommended_next_action: 'Inspect current status.' };

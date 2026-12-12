@@ -14,7 +14,7 @@ import { prepareRunnerToast, verifyRunnerToast } from './desktop-work-toasts.mjs
 import { mountedRunner } from './mounted-runner.mjs';
 import { observePlayback } from './notification-sounds.mjs';
 import { bundledSoundNames } from '../../fixtures/notification-audio.mjs';
-import { reserveDuringWork } from './semantic-work.mjs';
+import { reservationReceipt } from './semantic-work.mjs';
 import { prepareDomainNavigation } from './domain-work-continuity.mjs';
 
 const producerRevision = 'ab3f4bd4523e13916ab6ccfe6b617b397e9e7822';
@@ -142,14 +142,14 @@ function discussion(s, previous, id) {
     matchesMarker(s.marker, waiting);
 }
 
-async function waitSample(browser, connection, root, description, predicate) {
+async function waitSample(browser, connection, root, description, predicate, timeout = startupMs) {
   let last, failure;
   await browser.waitUntil(async () => {
     failure = await record(root, 'failure');
     if (failure) return true;
     last = await sample(browser, connection);
     return predicate(last);
-  }, { timeout: startupMs, interval: pollMs, timeoutMsg: description }).catch(error => {
+  }, { timeout, interval: pollMs, timeoutMsg: description }).catch(error => {
     throw new UnverifiedObservation(error.message + ': ' + JSON.stringify(last));
   });
   if (failure) throw new UnverifiedObservation(description + ': ' + failure.error);
@@ -232,6 +232,7 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
     async ready(browser, { profile, executable }) {
       installation = path.join(profile, 'issue-sidebar');
       producer = await stageProducer(source, installation, completion);
+      if (settingsReservation) await fs.writeFile(path.join(installation, 'signals/settings'), '', { flag: 'wx' });
       const hash = createHash('sha256');
       for await (const chunk of createReadStream(executable)) hash.update(chunk);
       executableSha256 = hash.digest('hex');
@@ -291,9 +292,39 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
         observed('before-work', { executableSha256, producer, isolation: ready, binding, idle });
 
         if (tabRun) return { executableSha256, producer, binding, ...await runFromTabMenu(browser, connection) };
+        if (settingsReservation) {
+          const hub = new HubActions(browser);
+          await hub.draft('runner', 'Discuss the fixture goal.');
+          await hub.submit('runner');
+          const first = await waitSample(browser, connection, root, 'Live Interpretation', live, subagentCompletionMs);
+          const { observation } = await hub.observations.snapshot(connection);
+          assert.equal(observation.session_config.setting_application.target, 'reservation');
+          await hub.dom.click('.quick-grid button[name="location"]');
+          await hub.chooseQuickLabel('alpha');
+          const reservation = await reservationReceipt(browser, hub, connection, step => step.setting === 'target');
+          const pending = (await hub.observations.snapshot(connection)).observation;
+          assert.equal(pending.issue_run_execution.status, 'running');
+          assert.equal(pending.target.owner, 'Workspace');
+          assert.equal(pending.session_config.pending_settings.target, 'project:alpha');
+          await releasePeer(ready);
+          await waitSample(browser, connection, root, 'Committed Discussion',
+            s => discussion(s, first.execution.state_revision, first.execution.issue_run_id), subagentCompletionMs);
+          await hub.draft('runner', '/abort');
+          await hub.submit('runner');
+          let action;
+          await hub.wait(async () => {
+            const { observation } = await hub.observations.snapshot(connection);
+            action = observation.session_config.post_run_actions.find(row =>
+              row.run_id === reservation.run && row.action_id === reservation.action);
+            return !!action?.settlement && observation.target.project === 'alpha';
+          }, 'IssueRun reservation did not settle after abort');
+          assert.equal(action.run_phase, 'released');
+          assert.equal(action.settlement.outcome, 'completed');
+          return { executableSha256, producer, binding, first, reservation, action };
+        }
         if (completion) {
           const hub = new HubActions(browser);
-          const toast = soundOnly || settingsReservation ? undefined : await prepareRunnerToast(browser, hub, 'background', true);
+          const toast = soundOnly ? undefined : await prepareRunnerToast(browser, hub, 'background', true);
           if (soundOnly) {
             const preferences = await settings.saved();
             assert.equal(preferences.desktopWorkPopups, false);
@@ -303,8 +334,6 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
           const tabName = await browser.execute(() => document.querySelector('.runner-row.active .runner-name').textContent);
           await hub.draft('runner', 'Implement the fixture goal.');
           await hub.submit('runner', { brief: true });
-          const reservation = settingsReservation
-            ? await reserveDuringWork(hub, connection, 'task-run', 'Task Run') : undefined;
           let final;
           await hub.wait(async () => {
             const runs = await mountedRunner(browser, 'typed-run-observation', binding);
@@ -313,19 +342,6 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
           }, 'Missing committed IssueRun terminal receipt', subagentCompletionMs);
           assert.equal(final.lifecycle_status, 'finalized');
           assert.equal(final.terminal_reason, 'issue_run_finalized');
-          if (reservation) {
-            let action;
-            await hub.wait(async () => {
-              const { observation } = await hub.observations.snapshot(connection);
-              action = observation?.session_config?.post_run_actions?.find(row =>
-                row.run_id === reservation.run && row.action_id === reservation.action);
-              return !!action?.settlement && observation.run_mode === 'task-run';
-            }, 'Run Mode reservation did not settle on its released IssueRun', subagentCompletionMs);
-            assert.equal(action.run_phase, 'released');
-            assert.equal(action.settlement.outcome, 'completed', action.settlement.evidence);
-            assert.equal((await hub.dom.state('.quick-grid button[name="mode"]')).text, 'Task Run');
-            return { executableSha256, producer, binding, final, reservation, action };
-          }
           if (soundOnly) {
             const playbacks = () => browser.execute(() => window.notificationProbe.playbacks);
             await hub.wait(async () => (await playbacks()).length > 0, 'Issue completion sound did not finish', commandMs);
@@ -407,6 +423,16 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
         assert.deepEqual(closure, { pid: ready.pid, runnerStopped: true });
         return { executableSha256, producer, isolation: ready, binding, idle,
           initial, first, work, wait, gate, resumed, committed, settled, closure };
+      } catch (error) {
+        if (settingsReservation && !ready) {
+          const children = path.join(installation, 'children');
+          for (const name of await fs.readdir(children).catch(() => [])) {
+            if (!/^[a-f0-9]{32}$/.test(name)) continue;
+            const failure = await record(path.join(children, name), 'failure');
+            if (failure) throw new Error(failure.error, { cause: error });
+          }
+        }
+        throw error;
       } finally {
         // Unblock outstanding fixture work before the existing native owner closes its job.
         // The fixture also releases the peer when the owned control channel closes after capture.
