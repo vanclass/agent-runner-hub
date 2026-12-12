@@ -52,6 +52,10 @@ export function quickSettings(runnerRoot, entryOnly = false, latestOnly = false)
         return observation;
       };
       let connection;
+      // Native retires completed reads when another configuration request begins.
+      const waitForCatalogs = () => hub.wait(async () =>
+        (await mountedRunner(browser, 'quick-state'))?.loading === false,
+      'Runner catalog preparation still active before direct inspection');
       const readCurrent = async () => {
         let current;
         await hub.wait(async () => {
@@ -188,6 +192,7 @@ export function quickSettings(runnerRoot, entryOnly = false, latestOnly = false)
         assert.ok(connection.snapshot.observation.context_location, 'Authenticated context_location missing');
         let switchedAccount = false;
         for (const account of after.options.accounts.filter(a => a.profile_name !== after.current.account.profile_name)) {
+          await waitForCatalogs();
           const destination = await inspectRequest(browser, connection, { operation: 'session_config.inspect',
             api_version: 1, account, offset: 0 });
           if (destination.result.state !== 'accepted' || !destination.result.reply.options.models.some(model =>
@@ -258,6 +263,7 @@ export function quickSettings(runnerRoot, entryOnly = false, latestOnly = false)
         assert.equal(rejectedRoot.observation.context_location.kind, 'target');
         assert.ok(rejectedRoot.features.results.some(r => r.operation === 'session_config.plan' && r.state === 'rejected'
           && r.reply?.plan_status === 'invalid'), 'Runner must reject the invalid directory through its plan owner');
+        await waitForCatalogs();
         const providerCatalog = await readConfigRequest(browser, connection, { operation: 'session_config.providers', api_version: 1 });
         const none = providerCatalog.result.reply.providers.find(p => p.agent_id === 'none' && p.available);
         let switchedProvider = false;
@@ -268,6 +274,7 @@ export function quickSettings(runnerRoot, entryOnly = false, latestOnly = false)
           assert.ok(option, 'Runner-advertised None selection missing');
           await choose(available, option);
           await observe(o => o.selection.agent_id === 'none');
+          await waitForCatalogs();
           const inspection = await inspectRequest(browser, connection, {
             operation: 'session_config.inspect', api_version: 1, offset: 0,
           });

@@ -14,7 +14,7 @@ import type { RunnerInstallation } from './runnerInstallation';
 import { sameInstallation } from './runnerConfigContract';
 import type { RunnerAccountUsage } from './RunnerAccountUsage';
 import type { AccountIdentity, UsageOperation } from './accountUsageContract';
-import { RunnerOptionCatalogs } from './RunnerOptionCatalogs';
+import { SingleEntryCatalogs } from './RunnerOptionCatalogs';
 import type { WorkAttempt, WorkSuccess } from './runnerWork';
 import { RunnerSession } from './RunnerSession';
 import type { TerminalTheme } from './terminalTheme';
@@ -52,16 +52,12 @@ export class RunnerSessions {
   readonly workspace = new RunnerWorkspace();
   private consumers = 0;
   private terminalTheme: TerminalTheme = 'light';
-  private readonly optionCatalogs = new RunnerOptionCatalogs(() => {
-    if (this.disposed) return;
-    this.selectionBindings.scheduleRestoration();
-    this.publishPresentation();
-  });
+  private readonly entryCatalogs = new SingleEntryCatalogs();
   private newSession(tab: RunnerTabRecord | Pick<RunnerTabRecord, 'installationRoot'>,
     restored = false, changed?: () => void,
     installation: Readonly<RunnerInstallation> | undefined = this.pool.installationFor(tab.installationRoot),
     retainedPresentation?: RunnerTerminalPresentation): RunnerSession {
-    const session = new RunnerSession(tab, changed ?? (() => this.sessionChanged(session)), restored, this.optionCatalogs,
+    const session = new RunnerSession(tab, changed ?? (() => this.sessionChanged(session)), restored, this.entryCatalogs,
       payload => this.observeAccountUsage?.(payload, tab.installationRoot), installation,
       (attempt, success) => {
         if (!this.disposed && this.sessions.get(session.view.id) === session)
@@ -105,11 +101,11 @@ export class RunnerSessions {
     completionUrlSettings?: EntryCompletionUrlSettings) {
     this.subscribeWork((session, attempt) => this.recentWork.observe(session.view.id, attempt, session.control, session.installationRoot));
     this.selectionBindings = new RunnerSelectionBindings(savedSelections, saveSelections, forgetSelection,
-      this.sessions, () => this.disposed, this.optionCatalogs, this.navigation);
+      this.sessions, () => this.disposed, this.navigation);
     this.entry = new SingleEntry(() => [...this.sessions.values()],
       this.allocation.allocateEntry.bind(this.allocation),
       durable => durable ? this.saveAndPublish() : this.publishPresentation(), defaults, saveDefaults,
-      () => this.optionCatalogs.quickSettings(this.pool.installation?.root),
+      () => this.entryCatalogs.quickSettings(this.pool.installation?.root),
       id => this.navigation.snapshot.affinities[id], completionUrlSettings);
   }
   readonly getSnapshot = () => this.snapshot;

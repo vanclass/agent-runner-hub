@@ -180,6 +180,7 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
               ? { agent_id: 'codex', profile_name: startup.extraAccount } : startup.extraAccount);
             if (startup.provider) fixture.config.current.account = fixture.config.accounts.find(a => a.agent_id === startup.provider);
             if (startup.current) Object.assign(fixture.config.current, startup.current);
+            if (startup.models) fixture.config.models = () => startup.models;
             if (startup.fault) fixture.config.fault = startup.fault;
             if (startup.holdOperation) fixture.config.holdOperation = startup.holdOperation;
             if (startup.planStatus) fixture.config.planStatus = startup.planStatus;

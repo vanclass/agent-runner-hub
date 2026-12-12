@@ -73,6 +73,7 @@ test('Runner observations do not become Hub defaults and raw native errors retai
   await openAppEntry(page, 'runner', 'installation');
   await page.getByRole('textbox', { name: 'AgentRunner 위치', exact: true }).fill('/missing');
   await page.getByRole('button', { name: '설치 검증', exact: true }).click();
-  await expect(page.getByRole('alert')).toContainText('Runner managed Python is missing. Run native bootstrap.');
+  await expect(page.getByRole('dialog', { name: 'AgentRunner 설치' }).getByRole('alert'))
+    .toContainText('Runner managed Python is missing. Run native bootstrap.');
   expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([]);
 });

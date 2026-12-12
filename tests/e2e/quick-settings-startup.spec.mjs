@@ -1,8 +1,72 @@
 import { test, expect, useRunnerTestSettings } from './runner-test-setup.mjs';
-import { chooseQuick, quickBar, quickField } from './quick-settings-actions.mjs';
+import { chooseQuick, quickBar, quickField, expectQuickChoice, quickMenu } from './quick-settings-actions.mjs';
+import { openAppEntry } from './application-menu.mjs';
 import { tabId, project, saved, preferences, runner, restore, evidence, effects } from './quick-settings-fixture.mjs';
 
 useRunnerTestSettings();
+
+const updatedModels = [
+  { id: 'm0', reasoning_efforts: ['medium'], service_tiers: ['default'] },
+  { id: 'added', reasoning_efforts: ['high'], service_tiers: ['default', 'fast'] },
+];
+
+test('same-account tabs keep separate inventories when one runtime reconnects', async ({ page }) => {
+  await restore(page, [null, null], { singleEntry: { provider: 'codex' } });
+  for (const index of [0, 1]) {
+    await runner(page, index).click();
+    await expectQuickChoice(page, 'Model', 'm4');
+  }
+  await page.evaluate(async models => {
+    const f = window.__nativeFixture, session = f.sessions.get('pty-2');
+    session.control.state = 'connecting';
+    await f.publish('pty-2', true);
+    session.feature.config.models = () => models;
+    session.control.state = 'ready';
+    await f.publish('pty-2', true);
+  }, updatedModels);
+  await expectQuickChoice(page, 'Model', 'added');
+  await page.locator('.single-entry').click();
+  await expectQuickChoice(page, 'Model', 'added');
+  await runner(page, 0).click();
+  await quickField(page, 'Model').click();
+  await expect(quickMenu(page).getByRole('button', { name: 'm4' })).toBeVisible();
+  await expect(quickMenu(page).getByRole('button', { name: 'added' })).toHaveCount(0);
+  expect((await evidence(page)).flatMap(effects)).toEqual([]);
+});
+
+test('Runner restart replaces visible models on both surfaces without restarting Hub', async ({ page }) => {
+  await restore(page, [null], { startupConfig: {
+    'pty-3': { models: updatedModels }, 'pty-4': { models: updatedModels },
+  }, singleEntry: { provider: 'codex', runMode: 'task-run',
+    execution: { account: { agent_id: 'codex', profile_name: 'first' }, modelProvider: 'codex', model: 'm0' } } });
+  await runner(page, 0).click();
+  await expectQuickChoice(page, 'Model', 'm4');
+  await page.locator('.single-entry').click();
+  await expectQuickChoice(page, 'Model', 'm4');
+  await openAppEntry(page, 'runner', 'restart-all');
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.closed.includes('pty-1'))).toBe(true);
+  await runner(page, 0).click();
+  for (const entry of [false, true]) {
+    if (entry) await page.locator('.single-entry').click();
+    await quickField(page, 'Model').click();
+    await expect(quickMenu(page).getByRole('button', { name: 'added' })).toBeEnabled();
+    await expect(quickMenu(page).getByRole('button', { name: 'm4' })).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(quickField(page, 'Model')).toHaveText('m0');
+    for (const [field, kept, removed] of [['Reasoning effort', 'medium', 'high'], ['Fast Mode', 'Default', 'Fast on']]) {
+      await quickField(page, field).click();
+      await expect(quickMenu(page).getByRole('button', { name: kept })).toBeVisible();
+      await expect(quickMenu(page).getByRole('button', { name: removed })).toHaveCount(0);
+      await page.keyboard.press('Escape');
+    }
+  }
+  expect((await evidence(page)).flatMap(effects)).toEqual([]);
+  await chooseQuick(page, 'Model', 'added');
+  await expect(quickField(page, 'Model')).toHaveText('added');
+  await runner(page, 0).click();
+  await chooseQuick(page, 'Model', 'added');
+  await expect(quickField(page, 'Model')).toHaveText('added');
+});
 
 test('startup restores non-Target settings and leaves Runner Target observations in force', async ({ page }) => {
   const workspace = { binding_state: 'bound', owner: 'Workspace', project: '' };
@@ -139,7 +203,8 @@ test('startup restoration applies each saved Provider and configuration on its o
         service_tier: 'default', run_mode: 'task-run', root: '' },
     ]);
     const entries = await evidence(page);
-    expect(entries.flatMap(e => e.config).filter(r => r.operation === 'session_config.providers')).toHaveLength(1);
+    for (const entry of entries)
+      expect(entry.config.filter(r => r.operation === 'session_config.providers')).toHaveLength(1);
     expect(entries.slice(0, 5).map(e => effects(e).map(r => r.operation))).toEqual([
       ['session_config.select_provider', 'session_config.plan', 'session_config.apply'],
       ['session_config.select_provider', 'session_config.plan', 'session_config.apply'],

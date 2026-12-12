@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import type { ReferenceSnapshot } from './referenceSelection';
 import { RunnerImages } from './runnerImages';
 import { RunnerConfigService } from './RunnerConfigService';
-import type { RunnerOptionCatalogs } from './RunnerOptionCatalogs';
+import type { CatalogDestination } from './RunnerOptionCatalogs';
 import { RunnerWork, type WorkObservationListener } from './runnerWork';
 import { RunnerBrief } from './RunnerBrief';
 import { RunnerTypedRun } from './RunnerTypedRun';
@@ -138,7 +138,7 @@ export class RunnerControl {
 
   get sessionId() { return this.id; }
 
-  constructor(private readonly emit: () => boolean | void, catalogs?: RunnerOptionCatalogs,
+  constructor(private readonly emit: () => boolean | void, catalogs?: CatalogDestination,
     observeAccountUsage?: (payload: unknown) => void,
     observationApplied?: WorkObservationListener) {
     const changed = this.changed;

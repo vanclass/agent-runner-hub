@@ -16,29 +16,95 @@ export type EntryCatalog = Readonly<{
   targets: readonly Readonly<ConfigOptions['targets'][number]>[];
 }>;
 
-class InstallationCatalogs {
-  observationVersion = 0;
-  readonly observations = new Map<string, number>();
-  targetsIncomplete = false;
-  readonly accountsIncomplete = new Set<string>();
-  readonly accountTotals = new Map<string, number>();
-  readonly modelsIncomplete = new Set<string>();
-  providers?: { choices: Omit<ProviderOption, 'selected'>[]; immediateAvailable?: boolean | null };
+type ProviderOptions = { choices: Omit<ProviderOption, 'selected'>[]; immediateAvailable?: boolean | null };
+type CompletedOptions = { providers: ProviderOptions } | { targets: ConfigOptions['targets'] }
+  | { modes: string[] } | { provider: string; accounts: ConfigAccount[] } | ModelOptions;
+
+class CatalogInventory {
+  private readonly completed = new Map<string, number>();
+  providers?: ProviderOptions;
   targets?: ConfigOptions['targets'];
   modes?: ConfigOptions['run_modes'];
   readonly accounts = new Map<string, ConfigAccount[]>();
   readonly models = new Map<string, ModelOptions>();
+
+  replace(key: string, order: number, rows: CompletedOptions) {
+    if ((this.completed.get(key) ?? 0) >= order) return false;
+    this.completed.set(key, order);
+    if ('providers' in rows) this.providers = rows.providers;
+    else if ('targets' in rows) {
+      if (!same(this.targets, rows.targets)) this.targets = rows.targets;
+    } else if ('modes' in rows) {
+      if (!same(this.modes, rows.modes)) this.modes = rows.modes;
+    } else if ('accounts' in rows) {
+      if (!same(this.accounts.get(rows.provider), rows.accounts)) this.accounts.set(rows.provider, rows.accounts);
+    } else if (!same(this.models.get(key), rows)) this.models.set(key, rows);
+    return true;
+  }
+}
+
+class InstallationCatalogs extends CatalogInventory {
+  readonly stale = new Set<string>();
+  readonly accountTotals = new Map<string, number>();
   readonly reads = new Map<string, Read>();
   readonly views = new Map<string, OptionCatalog>();
 }
 
-/** Reusable option data for one Hub lifetime. Requests still run through an authenticated session. */
+function quickSettings(catalogs?: CatalogInventory): EntryCatalog {
+  const accounts = [...(catalogs?.accounts.values() ?? [])].flat();
+  const models = [...(catalogs?.models.values() ?? [])]
+    .filter(entry => entry.status === 'available' && accounts.some(account => same(account, entry.account)))
+    .flatMap(entry => entry.models.map(model => ({ ...model, account: entry.account })));
+  return { providers: catalogs?.providers?.choices ?? [], accounts, models,
+    modes: catalogs?.modes ?? [], targets: catalogs?.targets ?? [] };
+}
+
+/** Only completed choices outlive the authenticated sessions that collected them. */
+export class SingleEntryCatalogs {
+  private readonly installations = new Map<string, CatalogInventory>();
+  private order = 0;
+
+  beginCollection() { return ++this.order; }
+
+  publish(scope: string, key: string, order: number, rows: CompletedOptions) {
+    let inventory = this.installations.get(scope);
+    if (!inventory) this.installations.set(scope, inventory = new CatalogInventory());
+    inventory.replace(key, order, structuredClone(rows));
+  }
+
+  quickSettings(root?: string) {
+    return quickSettings(root ? this.installations.get(RunnerOptionCatalogs.rootKey(root)) : undefined);
+  }
+}
+
+export type CatalogDestination = Pick<SingleEntryCatalogs, 'beginCollection' | 'publish'>;
+
 export class RunnerOptionCatalogs {
   private readonly installations = new Map<string, InstallationCatalogs>();
   private readonly startup = new Map<string, Map<string, ConfigAccount>>();
   private notificationPending = false;
 
-  constructor(private readonly changed: () => void = () => {}) {}
+  constructor(private readonly changed: () => void, private readonly entry?: CatalogDestination) {}
+
+  private order = 0;
+  beginCollection() { return this.entry?.beginCollection() ?? ++this.order; }
+
+  clear() {
+    this.installations.clear();
+    this.startup.clear();
+  }
+
+  refresh(scope: string) {
+    const catalogs = this.installation(scope);
+    for (const key of catalogs.models.keys()) catalogs.stale.add(key);
+    for (const key of catalogs.accounts.keys()) catalogs.stale.add(key);
+    catalogs.stale.add('providers');
+    for (const [key, read] of catalogs.reads) if (read.error) catalogs.reads.delete(key);
+  }
+
+  needsProviders(scope: string) {
+    return this.installation(scope).stale.has('providers');
+  }
 
   private notify() {
     if (this.notificationPending) return;
@@ -57,15 +123,8 @@ export class RunnerOptionCatalogs {
     return /^(?:[a-z]:|\/\/)/i.test(normalized) ? normalized.toLowerCase() : normalized;
   }
 
-  quickSettings(root?: string): EntryCatalog {
-    const catalogs = root ? this.installations.get(RunnerOptionCatalogs.rootKey(root)) : undefined;
-    const accounts = [...(catalogs?.accounts.values() ?? [])].flat();
-    const models = [...(catalogs?.models.values() ?? [])]
-      .filter(entry => entry.status === 'available' && !catalogs?.modelsIncomplete.has(RunnerOptionCatalogs.accountKey(entry.account))
-        && accounts.some(account => same(account, entry.account)))
-      .flatMap(entry => entry.models.map(model => ({ ...model, account: entry.account })));
-    return { providers: catalogs?.providers?.choices ?? [], accounts, models,
-      modes: catalogs?.modes ?? [], targets: catalogs?.targets ?? [] };
+  quickSettings(scope?: string) {
+    return quickSettings(scope ? this.installations.get(scope) : undefined);
   }
 
   static accountKey(account: ConfigAccount) {
@@ -89,48 +148,49 @@ export class RunnerOptionCatalogs {
   providers(scope: string) { return this.installation(scope).providers; }
   accountsFor(scope: string, provider: string) {
     const catalogs = this.installation(scope);
-    return catalogs.accountsIncomplete.has(provider) ? undefined : catalogs.accounts.get(provider);
+    return catalogs.stale.has(provider) ? undefined : catalogs.accounts.get(provider);
   }
   hasModelResult(scope: string, account: ConfigAccount) {
     const catalogs = this.installation(scope), key = RunnerOptionCatalogs.accountKey(account);
-    return catalogs.models.has(key) && !catalogs.modelsIncomplete.has(key);
+    return catalogs.models.has(key) && !catalogs.stale.has(key);
   }
 
-  private isCurrent(catalogs: InstallationCatalogs, key: string, version: number) {
-    return (catalogs.observations.get(key) ?? 0) <= version;
-  }
-
-  publishDestination(scope: string, provider: string, version: number,
-    rows: { accounts: ConfigAccount[] } | { account: ConfigAccount; models: ConfigOptions['models'] }) {
+  private replace(scope: string, order: number, rows: CompletedOptions, accountTotal?: number) {
     const catalogs = this.installation(scope);
-    if ('accounts' in rows) {
-      if (!this.isCurrent(catalogs, provider, version)) return;
-      catalogs.accounts.set(provider, rows.accounts);
-      catalogs.accountsIncomplete.delete(provider);
-      catalogs.accountTotals.set(provider, rows.accounts.length);
-    } else {
-      const key = RunnerOptionCatalogs.accountKey(rows.account);
-      if (!this.isCurrent(catalogs, key, version)) return;
-      catalogs.models.set(key, { account: rows.account, status: 'available', models: rows.models });
-      catalogs.modelsIncomplete.delete(key);
+    const key = 'providers' in rows ? 'providers' : 'targets' in rows ? 'targets' : 'modes' in rows ? 'modes'
+      : 'accounts' in rows ? rows.provider : RunnerOptionCatalogs.accountKey(rows.account);
+    const unavailable = 'status' in rows && rows.status !== 'available';
+    if (unavailable && catalogs.models.get(key)?.status === 'available') {
+      catalogs.stale.delete(key);
+      return;
     }
+    if (!catalogs.replace(key, order, rows)) return;
+    catalogs.stale.delete(key);
+    if ('accounts' in rows) catalogs.accountTotals.set(key, accountTotal ?? rows.accounts.length);
+    if (!unavailable) this.entry?.publish(scope, key, order, rows);
     this.notify();
   }
 
-  publishProviders(scope: string, catalog: ProviderCatalog) {
-    this.installation(scope).providers = {
+  publishDestination(scope: string, provider: string, order: number,
+    rows: { accounts: ConfigAccount[] } | { account: ConfigAccount; models: ConfigOptions['models'] }) {
+    this.replace(scope, order, 'accounts' in rows ? { provider, accounts: rows.accounts }
+      : { ...rows, status: 'available' });
+  }
+
+  publishProviders(scope: string, catalog: ProviderCatalog, order: number) {
+    this.replace(scope, order, { providers: {
       choices: catalog.providers.map(({ selected, ...option }) => option),
       immediateAvailable: catalog.provider_immediate_available,
-    };
-    this.notify();
+    } });
   }
 
   options(scope: string, account: ConfigAccount, partial = false): OptionCatalog | undefined {
     const catalogs = this.installation(scope), key = RunnerOptionCatalogs.accountKey(account);
-    const model = catalogs.modelsIncomplete.has(key) ? undefined : catalogs.models.get(key);
-    const accounts = this.accountsFor(scope, account.agent_id);
-    const { targets, modes } = catalogs;
-    if (!targets || catalogs.targetsIncomplete || !modes || !partial && (!accounts || !model)) return;
+    const model = catalogs.models.get(key);
+    const accounts = catalogs.accounts.get(account.agent_id);
+    const { targets, modes, stale } = catalogs;
+    if (!targets || !modes || !partial && (!accounts || !model
+      || stale.has('targets') || stale.has(account.agent_id) || stale.has(key))) return;
     const previous = catalogs.views.get(key);
     const { options, inspection } = previous ?? {};
     if (options?.targets === targets && options.run_modes === modes
@@ -145,38 +205,19 @@ export class RunnerOptionCatalogs {
     return view;
   }
 
-  observationVersion(scope?: string) {
-    return scope ? this.installation(scope).observationVersion : 0;
-  }
-
-  publish(scope: string, account: ConfigAccount, options: ConfigOptions, status: string, version: number,
-    accountsProvider = account.agent_id, accountTotal = options.accounts.length) {
-    const catalogs = this.installation(scope), key = RunnerOptionCatalogs.accountKey(account);
-    if (this.isCurrent(catalogs, 'targets', version)) {
-      if (!same(catalogs.targets, options.targets)) catalogs.targets = options.targets;
-      catalogs.targetsIncomplete = false;
-    }
-    if (this.isCurrent(catalogs, 'modes', version) && !same(catalogs.modes, options.run_modes)) catalogs.modes = options.run_modes;
-    if (this.isCurrent(catalogs, accountsProvider, version)) {
-      if (!same(catalogs.accounts.get(accountsProvider), options.accounts)) catalogs.accounts.set(accountsProvider, options.accounts);
-      catalogs.accountsIncomplete.delete(accountsProvider);
-      catalogs.accountTotals.set(accountsProvider, accountTotal);
-    }
-    const model = catalogs.models.get(key);
-    if (this.isCurrent(catalogs, key, version) && (!model || model.status !== 'available' || status === 'available')) {
-      if (model?.status !== status || !same(model.models, options.models))
-        catalogs.models.set(key, { account, status, models: options.models });
-      catalogs.modelsIncomplete.delete(key);
-    }
-    this.notify();
+  publish(scope: string, account: ConfigAccount, options: ConfigOptions, status: string | undefined, order: number,
+    accountsProvider: string, accountTotal: number) {
+    this.replace(scope, order, { targets: options.targets });
+    this.replace(scope, order, { modes: options.run_modes });
+    this.replace(scope, order, { provider: accountsProvider, accounts: options.accounts }, accountTotal);
+    if (status) this.replace(scope, order, { account, status, models: options.models });
   }
 
   setupCompleted(scope: string, account: ConfigAccount) {
     const catalogs = this.installation(scope), key = RunnerOptionCatalogs.accountKey(account);
     if (catalogs.models.get(key)?.status === 'unavailable') {
       catalogs.models.delete(key);
-      catalogs.modelsIncomplete.delete(key);
-      catalogs.observations.set(key, ++catalogs.observationVersion);
+      catalogs.stale.delete(key);
       this.notify();
     }
     this.retry(scope, key);
@@ -188,55 +229,27 @@ export class RunnerOptionCatalogs {
   }
 
   /** A verification page can replace complete lists and invalidate conflicting partial lists. */
-  observePage(scope: string, inspection: ConfigInspect, optionsChanged: boolean) {
+  observePage(scope: string, inspection: ConfigInspect, optionsChanged: boolean, order: number) {
     const account = inspection.model_options_account;
     if (!account) return;
     const catalogs = this.installation(scope), key = RunnerOptionCatalogs.accountKey(account);
     const { options, options_page: { totals }, model_catalog_status: status } = inspection;
-    const version = catalogs.observationVersion;
-    const note = (name: string) => catalogs.observations.set(name, ++catalogs.observationVersion);
-    const reconcile = <T>(previous: T[] | undefined, page: T[], complete: boolean,
-      wasIncomplete: boolean, total: number, id: (row: T) => string, name: string) => {
-      const incomplete = !complete && (wasIncomplete || optionsChanged
-        || previous?.length !== total || !same(previous.slice(0, page.length), page));
-      const rows = incomplete
-        ? [...new Map([...(previous ?? []), ...page].map(row => [id(row), row])).values()]
-        : complete ? page : previous!;
-      const changed = !same(previous, rows);
-      if (changed || incomplete !== wasIncomplete) note(name);
-      return { rows: changed ? rows : previous!, incomplete };
+    const provider = inspection.reserved_provider ?? account.agent_id;
+    const accounts = options.accounts.filter(candidate => candidate.agent_id === provider);
+    const check = <T>(name: string, previous: T[] | undefined, page: T[], total: number, rows: CompletedOptions) => {
+      if (page.length === total) this.replace(scope, order, rows);
+      else if (optionsChanged || previous?.length !== total || !same(previous.slice(0, page.length), page))
+        catalogs.stale.add(name);
     };
-    const targets = reconcile(catalogs.targets, options.targets, options.targets.length === totals.targets,
-      catalogs.targetsIncomplete, totals.targets, target => target.id, 'targets');
-    catalogs.targets = targets.rows;
-    catalogs.targetsIncomplete = targets.incomplete;
-    if (!same(catalogs.modes, options.run_modes)) {
-      catalogs.modes = options.run_modes;
-      note('modes');
-    }
-    const accountsProvider = inspection.reserved_provider ?? account.agent_id;
-    const priorAccounts = catalogs.accounts.get(accountsProvider);
-    const providerAccounts = options.accounts.filter(candidate => candidate.agent_id === accountsProvider);
-    const completeAccounts = options.accounts.length === totals.accounts;
-    const expected = catalogs.accountTotals.get(accountsProvider) === totals.accounts ? priorAccounts?.length : totals.accounts;
-    const accounts = reconcile(priorAccounts, providerAccounts, completeAccounts,
-      catalogs.accountsIncomplete.has(accountsProvider), expected ?? totals.accounts, RunnerOptionCatalogs.accountKey, accountsProvider);
-    catalogs.accounts.set(accountsProvider, accounts.rows);
-    if (completeAccounts) catalogs.accountTotals.set(accountsProvider, totals.accounts);
-    if (accounts.incomplete) catalogs.accountsIncomplete.add(accountsProvider);
-    else catalogs.accountsIncomplete.delete(accountsProvider);
-    const previous = catalogs.models.get(key);
-    if (status === 'available' || previous?.status !== 'available') {
-      const models = reconcile(previous?.models, options.models, options.models.length === totals.models,
-        catalogs.modelsIncomplete.has(key), totals.models, model => model.id, key);
-      if (models.incomplete) catalogs.modelsIncomplete.add(key);
-      else catalogs.modelsIncomplete.delete(key);
-      if (previous?.models !== models.rows || previous.status !== status) {
-        if (previous?.status !== status) note(key);
-        catalogs.models.set(key, { account, status, models: models.rows });
-      }
-    }
-    if (version !== catalogs.observationVersion) this.notify();
+    this.replace(scope, order, { modes: options.run_modes });
+    check('targets', catalogs.targets, options.targets, totals.targets, { targets: options.targets });
+    if (options.accounts.length === totals.accounts)
+      this.replace(scope, order, { provider, accounts }, totals.accounts);
+    else if (optionsChanged || catalogs.accountTotals.get(provider) !== totals.accounts
+      || !same(catalogs.accounts.get(provider)?.slice(0, accounts.length), accounts))
+      catalogs.stale.add(provider);
+    check(key, catalogs.models.get(key)?.models, options.models, totals.models,
+      { account, status, models: options.models });
   }
 
   pending(scope: string, key: string) { return this.installation(scope).reads.get(key)?.pending; }

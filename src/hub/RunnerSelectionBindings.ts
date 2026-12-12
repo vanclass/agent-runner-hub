@@ -1,7 +1,6 @@
 import { HubSelections } from './HubSelections';
 import type { EntryDefaults } from './singleEntry';
 import type { RunnerNavigation } from './RunnerNavigation';
-import type { RunnerOptionCatalogs } from './RunnerOptionCatalogs';
 import type { RunnerSession } from './RunnerSession';
 
 export class RunnerSelectionBindings {
@@ -13,20 +12,19 @@ export class RunnerSelectionBindings {
     private readonly forgetSelection: (id: string) => void,
     private readonly sessions: Pick<ReadonlyMap<string, RunnerSession>, 'get' | 'values'>,
     private readonly disposed: () => boolean,
-    private readonly catalogs: Pick<RunnerOptionCatalogs, 'prepare'>,
     private readonly navigation: Pick<RunnerNavigation, 'confirmMode'>,
   ) {
     this.savedSelections = { ...savedSelections };
   }
 
-  private prepareSavedOptions(root: string, defaults: EntryDefaults) {
-    this.catalogs.prepare(root, [defaults.accountIdentity, defaults.providerPreferences?.codex?.accountIdentity,
-      defaults.providerPreferences?.claude?.accountIdentity]);
-  }
   bind(session: RunnerSession, retained?: EntryDefaults, restore = false) {
     const id = session.view.id, saved = this.savedSelections[id];
-    if (saved) this.prepareSavedOptions(session.tab.installationRoot, saved);
-    const selections = new HubSelections(retained ?? saved ?? {}, value => {
+    const defaults = retained ?? saved;
+    if (defaults) session.control.config.prepareSavedOptions(session.tab.installationRoot, [
+      defaults.accountIdentity, defaults.providerPreferences?.codex?.accountIdentity,
+      defaults.providerPreferences?.claude?.accountIdentity,
+    ]);
+    const selections = new HubSelections(defaults ?? {}, value => {
       if (this.sessions.get(id) !== session) return;
       this.saveSelections(id, value);
       this.savedSelections[id] = value;

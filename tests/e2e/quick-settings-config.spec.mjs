@@ -140,8 +140,7 @@ test('Runner quick settings discover Providers and resume Work and options after
     const { config, requests } = sessions.get(window.__quickSession).feature;
     return { inspect: config.requests.filter(r => r.operation === 'session_config.inspect').length,
       inspectStarts: config.requests.filter(r => r.operation === 'session_config.inspect' && r.offset === 0).length,
-      providers: [...sessions.values()].flatMap(s => s.feature.config.requests)
-        .filter(r => r.operation === 'session_config.providers').length,
+      providers: config.requests.filter(r => r.operation === 'session_config.providers').length,
       work: requests.filter(r => r.operation === 'work.list').length };
   });
   await expect.poll(counts).toMatchObject({ inspectStarts: 1, inspect: 3, providers: 1 });
@@ -196,8 +195,10 @@ test('Runner quick settings count startup, menu and reasoning requests', async (
   await expectQuickChoice(page, 'Model', 'm4');
   await expect(bar).toHaveAttribute('aria-busy', 'false');
   const startup = await requests();
-  const sharedStartup = (await evidence(page)).flatMap(s => s.config)
-    .map(request => [request.operation, request.offset ?? null]);
+  const perSession = async () => (await evidence(page)).map(s => s.config
+    .map(request => [request.operation, request.offset ?? null]));
+  const expected = [['session_config.providers', null], ...[0, 2, 4].map(offset => ['session_config.inspect', offset])];
+  await expect.poll(perSession).toEqual([expected, expected]);
   for (let i = 0; i < 2; i++) {
     await trigger.click();
     await expect(bar.getByRole('dialog').getByRole('button', { name: 'high' })).toBeVisible();
@@ -212,11 +213,8 @@ test('Runner quick settings count startup, menu and reasoning requests', async (
   await expect(bar.getByRole('button', { name: 'Reasoning effort · high' })).toBeVisible();
   await expect(bar).toHaveAttribute('aria-busy', 'false');
   const change = (await requests()).slice(before);
-  const counts = { startup, sharedStartup, menus, change };
+  const counts = { startup, perSession: await perSession(), menus, change };
   await info.attach('configuration-requests', { body: JSON.stringify(counts), contentType: 'application/json' });
-  expect(sharedStartup.filter(([op]) => op === 'session_config.inspect').map(([, offset]) => offset).sort())
-    .toEqual([0, 2, 4]);
-  expect(sharedStartup.filter(([op]) => op === 'session_config.providers')).toHaveLength(1);
   expect(menus).toEqual([]);
   expect(change).toEqual(['plan', 'apply']);
 });

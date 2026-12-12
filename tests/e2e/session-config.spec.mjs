@@ -22,78 +22,132 @@ test('Latest catalog, plan preview and next execution retain separate identities
   expect(evidence).toEqual({ valid: true, crossed: false, incomplete: false, malformed: false });
 });
 
-test('shared option collection joins overlapping sessions without borrowing settings evidence', async ({ page }) => {
+test('Single Entry replaces only the completed installation, Provider and exact profile', async ({ page }) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {
-    const { RunnerOptionCatalogs } = await import('/src/hub/RunnerOptionCatalogs.ts');
+    const { SingleEntryCatalogs } = await import('/src/hub/RunnerOptionCatalogs.ts');
     const { createConfigHarness } = await import('/tests/fixtures/sessionConfig.ts');
-    const catalogs = new RunnerOptionCatalogs();
-    const a = createConfigHarness('a', 1, catalogs), b = createConfigHarness('b', 2, catalogs);
-    b.fixture.current.run_mode = 'issue-run'; b.fixture.revision = 'c'.repeat(64); b.fixture.changed();
-    a.fixture.hold = true; a.service.prepareOptions(); b.service.prepareOptions();
-    const demand = b.service.inspect(undefined, true);
-    const overlap = [a.fixture.requests.length, b.fixture.requests.length];
-    a.fixture.hold = false; a.fixture.complete(); await demand;
-    return { overlap, a: a.fixture.requests.map(r => r.offset), b: b.fixture.requests.map(r => r.offset),
-      shared: a.service.currentCatalog.options === b.service.currentCatalog.options,
-      local: [b.service.catalog.identity.session, b.service.actual.current.run_mode, b.service.actual.revision],
-      model: b.service.currentCatalog.options.models[0] };
+    const entry = new SingleEntryCatalogs();
+    const collect = async (root, provider, name, id) => {
+      const { fixture, service } = createConfigHarness(id, 1, entry);
+      fixture.features.runnerRoot = root;
+      fixture.accounts.push({ agent_id: 'codex', profile_name: 'First' });
+      fixture.current.account = fixture.accounts.find(a => a.agent_id === provider && a.profile_name === name);
+      fixture.models = () => [{ id, reasoning_efforts: ['high'], service_tiers: ['default'] }];
+      fixture.changed();
+      await service.lookupOptions();
+      service.close();
+    };
+    await collect('D:/Runner', 'codex', 'first', 'obsolete');
+    await collect('D:/Runner', 'codex', 'First', 'capitalized');
+    await collect('D:/Runner', 'claude', 'first', 'other-provider');
+    await collect('D:/Other', 'codex', 'first', 'other-installation');
+    await collect('d:/runner/', 'codex', 'first', 'replacement');
+    return ['D:/Runner', 'D:/Other'].map(root => entry.quickSettings(root).models.map(row => row.id).sort());
   });
-  expect(result).toMatchObject({ overlap: [1, 0], a: [0, 2, 4], b: [0], shared: true,
-    local: ['b', 'issue-run', 'c'.repeat(64)],
-    model: { id: 'm0', reasoning_efforts: ['medium', 'high'], service_tiers: ['default', 'fast'] } });
+  expect(result).toEqual([['capitalized', 'other-provider', 'replacement'], ['other-installation']]);
 });
 
-for (const fault of ['', 'token']) test(`destination models share a guarded read across sessions (${fault || 'complete'})`, async ({ page }) => {
+test('failed refresh retains prior choices without lending them to a new Runner', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { SingleEntryCatalogs } = await import('/src/hub/RunnerOptionCatalogs.ts');
+    const { createConfigHarness } = await import('/tests/fixtures/sessionConfig.ts');
+    const entry = new SingleEntryCatalogs();
+    const a = createConfigHarness('a', 1, entry);
+    await a.service.lookupOptions();
+    const before = a.service.quickSettingsCatalog.models;
+    a.fixture.features.sessionConfig.latest_model_selection = true;
+    a.fixture.fault = 'token';
+    a.fixture.changed();
+    await a.service.lookupOptions();
+    const b = createConfigHarness('b', 2, entry);
+    b.fixture.fault = 'token';
+    await b.service.lookupOptions();
+    const after = a.service.quickSettingsCatalog.models;
+    a.service.close();
+    return { preserved: [after, entry.quickSettings('D:/Runner').models].every(rows =>
+      JSON.stringify(rows) === JSON.stringify(before)), fresh: b.service.quickSettingsCatalog.models,
+      offsets: a.fixture.requests.map(r => r.offset), size: before.length };
+  });
+  expect(result).toEqual({ preserved: true, fresh: [], offsets: [0, 2, 4, 0, 2], size: 5 });
+});
+
+test('independent reads join local demand and late results cannot replace newer Single Entry options', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { SingleEntryCatalogs } = await import('/src/hub/RunnerOptionCatalogs.ts');
+    const { createConfigHarness } = await import('/tests/fixtures/sessionConfig.ts');
+    const catalogs = new SingleEntryCatalogs();
+    const a = createConfigHarness('a', 1, catalogs), b = createConfigHarness('b', 2, catalogs);
+    b.fixture.current.run_mode = 'issue-run'; b.fixture.revision = 'c'.repeat(64); b.fixture.changed();
+    a.fixture.models = () => [{ id: 'older', reasoning_efforts: ['high'], service_tiers: ['default'] }];
+    a.fixture.hold = true;
+    const late = a.service.lookupOptions();
+    b.service.prepareOptions();
+    const demand = b.service.inspect(undefined, true);
+    const overlap = [a.fixture.requests.length, b.fixture.requests.length];
+    await demand;
+    a.fixture.hold = false; a.fixture.complete(); await late;
+    const older = a.service.currentCatalog.options.models[0].id;
+    const shared = a.service.currentCatalog.options === b.service.currentCatalog.options;
+    const local = [b.service.catalog.identity.session, b.service.actual.current.run_mode, b.service.actual.revision];
+    a.service.close(); b.service.close();
+    return { overlap, a: a.fixture.requests.map(r => r.offset), b: b.fixture.requests.map(r => r.offset),
+      local, shared, older, retained: catalogs.quickSettings('D:/Runner').models.map(row => row.id),
+      closed: [a.service.quickSettingsCatalog.models, b.service.quickSettingsCatalog.models] };
+  });
+  expect(result).toEqual({ overlap: [1, 1], a: [0, 2], b: [0, 2, 4], shared: false, older: 'older',
+    local: ['b', 'issue-run', 'c'.repeat(64)], retained: ['m0', 'm1', 'm2', 'm3', 'm4'], closed: [[], []] });
+});
+
+for (const fault of ['', 'token']) test(`destination models use a session-local guarded read (${fault || 'complete'})`, async ({ page }) => {
   await page.goto('/');
   const result = await page.evaluate(async fault => {
-    const { RunnerOptionCatalogs } = await import('/src/hub/RunnerOptionCatalogs.ts');
+    const { SingleEntryCatalogs } = await import('/src/hub/RunnerOptionCatalogs.ts');
     const { createConfigHarness } = await import('/tests/fixtures/sessionConfig.ts');
-    const catalogs = new RunnerOptionCatalogs();
+    const catalogs = new SingleEntryCatalogs();
     const a = createConfigHarness('a', 1, catalogs), b = createConfigHarness('b', 2, catalogs);
     for (const client of [a, b]) {
       client.fixture.features.sessionConfig.operations.push('session_config.catalog');
       client.fixture.features.sessionConfig.destination_catalogs = ['models'];
       client.fixture.changed();
     }
-    const account = a.fixture.accounts[2];
-    for (const client of [a, b]) client.fixture.accounts.splice(1, 1);
+    const account = a.fixture.accounts[1];
     await a.service.lookupOptions();
-    catalogs.publishProviders('d:/runner', { api_version: 1, current_agent_id: 'codex',
-      providers: ['codex', 'claude'].map(agent_id => ({ agent_id, label: agent_id,
-        selected: agent_id === 'codex', available: true, disabled_reason: '' })) });
-    catalogs.publishDestination('d:/runner', 'claude', catalogs.observationVersion('d:/runner'), { accounts: [account] });
+    await b.service.lookupOptions();
     a.fixture.requests.length = 0;
     a.fixture.fault = fault;
     a.fixture.hold = true;
     a.service.prepareOptions();
-    const key = RunnerOptionCatalogs.accountKey(account);
-    const first = catalogs.pending('d:/runner', key);
-    b.service.prepareOptions();
+    const first = a.service.lookupOptions(account);
+    const joined = first === a.service.lookupOptions(account);
+    const peer = b.service.lookupOptions(account);
     a.fixture.hold = false;
     a.fixture.complete();
-    await first;
+    await Promise.all([first, peer]);
+    const models = a.service.quickSettingsCatalog.models.filter(model => model.account.profile_name === 'second');
+    a.service.prepareOptions();
     a.service.close();
     const options = catalogs.quickSettings('d:\\Runner\\');
     const other = catalogs.quickSettings('D:/Other');
-    return { joined: !!first, offsets: a.fixture.requests.map(r => r.offset), peerRequests: b.fixture.requests.length,
-      models: options.models.filter(model => model.account.agent_id === 'claude').map(model => model.id),
-      isolated: Object.values(other).every(rows => !rows.length),
-      error: !!catalogs.error('d:/runner', key), settings: b.fixture.current.account.agent_id };
+    return { joined, offsets: a.fixture.requests.map(r => r.offset), peerRequests: b.fixture.requests.length,
+      models: models.map(model => model.id),
+      retained: options.models.filter(model => model.account.profile_name === 'second').map(model => model.id),
+      isolated: Object.values(other).every(rows => !rows.length), settings: b.fixture.current.account.agent_id };
   }, fault);
-  expect(result).toEqual({ joined: true, offsets: fault ? [0, 2] : [0, 2, 4], peerRequests: 0,
-    models: fault ? [] : ['m0', 'm1', 'm2', 'm3', 'm4'], isolated: true, error: !!fault, settings: 'codex' });
+  expect(result).toEqual({ joined: true, offsets: fault ? [0, 2] : [0, 2, 4], peerRequests: 6,
+    models: fault ? [] : ['s0', 's1', 's2', 's3', 's4'], retained: ['s0', 's1', 's2', 's3', 's4'],
+    isolated: true, settings: 'codex' });
 });
 
 test('startup warms saved accounts through the matching effective Provider and reuses them on return', async ({ page }) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {
-    const { RunnerOptionCatalogs } = await import('/src/hub/RunnerOptionCatalogs.ts');
     const { createConfigHarness } = await import('/tests/fixtures/sessionConfig.ts');
-    const catalogs = new RunnerOptionCatalogs();
-    const { fixture, service } = createConfigHarness('a', 1, catalogs);
+    const { fixture, service } = createConfigHarness();
     const [first, second, claude] = fixture.accounts;
-    catalogs.prepare('d:\\Runner', [second, claude]);
+    service.prepareSavedOptions('d:\\Runner', [second, claude]);
     const collect = async () => { service.prepareOptions(); await service.lookupOptions(); };
     await collect();
     service.prepareOptions(); await service.lookupOptions(second);
@@ -114,14 +168,15 @@ test('startup warms saved accounts through the matching effective Provider and r
     common: true, secondModel: 's0', firstModel: 'm0', requests: 9, onlyReads: true });
 });
 
-test('a session verification page updates complete options for peers without enumerating again', async ({ page }) => {
+test('a complete verification page updates local and Single Entry options only', async ({ page }) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {
-    const { RunnerOptionCatalogs } = await import('/src/hub/RunnerOptionCatalogs.ts');
+    const { SingleEntryCatalogs } = await import('/src/hub/RunnerOptionCatalogs.ts');
     const { createConfigHarness } = await import('/tests/fixtures/sessionConfig.ts');
-    const catalogs = new RunnerOptionCatalogs();
+    const catalogs = new SingleEntryCatalogs();
     const a = createConfigHarness('a', 1, catalogs), b = createConfigHarness('b', 2, catalogs);
     await a.service.lookupOptions();
+    await b.service.lookupOptions();
     const inspect = b.fixture.inspection.bind(b.fixture);
     b.fixture.inspection = (...args) => {
       const page = inspect(...args);
@@ -131,12 +186,14 @@ test('a session verification page updates complete options for peers without enu
       return page;
     };
     await b.service.inspect(undefined, true, true);
-    return { models: a.service.currentCatalog.options.models, peerStillObserved: a.service.actual.current.model.id,
+    return { models: b.service.currentCatalog.options.models, peerStillObserved: a.service.actual.current.model.id,
+      peer: a.service.quickSettingsCatalog.models.map(m => m.id), entry: catalogs.quickSettings('D:/Runner').models.map(m => m.id),
       pages: [a.fixture.requests.map(r => r.offset), b.fixture.requests.map(r => r.offset)] };
   });
   expect(result).toEqual({
     models: [{ id: 'updated', reasoning_efforts: ['high'], service_tiers: ['default'] }],
-    peerStillObserved: 'm0', pages: [[0, 2, 4], [0]],
+    peer: ['m0', 'm1', 'm2', 'm3', 'm4'], entry: ['updated'],
+    peerStillObserved: 'm0', pages: [[0, 2, 4], [0, 2, 4, 0]],
   });
 });
 

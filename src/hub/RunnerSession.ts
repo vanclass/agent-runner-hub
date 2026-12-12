@@ -22,7 +22,7 @@ import { restartDecision, type RestartDecision, type RestartProblem } from './Ru
 import type { RunnerInstallation } from './runnerInstallation';
 import { same } from './runnerConfigContract';
 import { RunnerTabIdentity } from './RunnerTabIdentity';
-import type { RunnerOptionCatalogs } from './RunnerOptionCatalogs';
+import type { CatalogDestination } from './RunnerOptionCatalogs';
 import { issueUserAction, type WorkObservationListener } from './runnerWork';
 import type { HubSelections } from './HubSelections';
 import { RunnerQuickConfig } from './RunnerQuickConfig';
@@ -295,7 +295,7 @@ export class RunnerSession {
     return checkIdle();
   }
   constructor(tab: RunnerTabRecord | Pick<RunnerTabRecord, 'installationRoot'>,
-    private onChanged: () => boolean | void, restored = false, catalogs?: RunnerOptionCatalogs,
+    private onChanged: () => boolean | void, restored = false, catalogs?: CatalogDestination,
     observeAccountUsage?: (payload: unknown) => void, readonly verifiedInstallation?: Readonly<RunnerInstallation>,
     observationApplied?: WorkObservationListener,
     retainedPresentation?: RunnerTerminalPresentation, startupWaitChanged?: () => void) {

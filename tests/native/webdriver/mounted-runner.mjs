@@ -248,7 +248,7 @@ export function mountedRunner(browser, operation, argument) {
             supportsProviders: control.config.supports('providers'),
             uncertain: control.config.uncertain, recovery: control.recovery.busy, work: control.work.busy,
             assignment: control.assignmentLocked, quick: quick.available, editing: session.hubSelections?.editable,
-            loading: session.hubSelections?.loadingOptions, foreground: session.foregroundInteraction,
+            loading: control.config.loadingOptions, foreground: session.foregroundInteraction,
             lifecycle: control.snapshot.observation?.execution.lifecycle_state };
         }
         case 'state': {
