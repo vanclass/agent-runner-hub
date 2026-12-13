@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, type ReactNode } from 'react';
+import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import {
   accountAvatarIconIds, accountAvatarKey, accountAvatarPalette, projectAccountAvatar, resolveAccountAvatar,
   type AccountAvatarAppearance, type AccountAvatarIconId, type AccountAvatarIdentity,
@@ -67,13 +67,36 @@ const AvatarContext = createContext<{
   open: (request: EditorRequest) => void;
 } | undefined>(undefined);
 
+let avatarMetrics: CanvasRenderingContext2D | null;
+
 function AvatarCircle({ identity, appearance, large }: {
   identity: AccountAvatarIdentity; appearance?: AccountAvatarAppearance; large?: boolean;
 }) {
   const { backgroundColor, content } = resolveAccountAvatar(identity, appearance);
+  const label = useRef<SVGTextElement>(null);
+  const text = content.kind === 'text' ? content.text : undefined;
+  useLayoutEffect(() => {
+    const node = label.current;
+    const circle = node?.ownerSVGElement?.parentElement;
+    if (!node || !circle || !text) return;
+    const context = avatarMetrics ??= document.createElement('canvas').getContext('2d');
+    if (!context) return;
+    const style = getComputedStyle(node);
+    context.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+    context.textAlign = 'center';
+    const { actualBoundingBoxLeft: left, actualBoundingBoxRight: right,
+      actualBoundingBoxAscent: ascent, actualBoundingBoxDescent: descent } = context.measureText(text);
+    // Fit wide pairs inside the circle, then place the ink midpoint at its center.
+    const diameter = parseFloat(getComputedStyle(circle).width);
+    const scale = Math.min(1, diameter / Math.hypot(left + right, ascent + descent));
+    const x = diameter / 2 + scale * (left - right) / 2;
+    const y = diameter / 2 + scale * (ascent - descent) / 2;
+    node.setAttribute('transform', `translate(${x} ${y}) scale(${scale})`);
+  }, [text, large]);
   return <span className={large ? 'account-avatar avatar-large' : 'account-avatar'} aria-hidden="true"
     style={{ backgroundColor, color: foreground(backgroundColor) }}>
-    {content.kind === 'icon' ? <AvatarIcon id={content.iconId} /> : content.text}
+    {content.kind === 'icon' ? <AvatarIcon id={content.iconId} /> :
+      <svg className="avatar-text" fill="currentColor"><text ref={label} textAnchor="middle">{text}</text></svg>}
   </span>;
 }
 

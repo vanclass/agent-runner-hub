@@ -30,6 +30,8 @@ Tab selection preferences are deleted after the workspace owner commits tab remo
 
 ### Account avatars
 
+`AvatarCircle` centers the visible bounds of the whole label in the editor, tab preview, Runner tabs and account menus. It measures the effective font at each size and scales down only when the ink rectangle would extend beyond the circle. Icons retain their separate SVG sizing. The [Windows modal probe](../../tests/native/webdriver/hub-modal-interactions.mjs) checks rendered text pixels in the editor and preview.
+
 [The avatar model](../../src/hub/accountAvatars.ts) keys each account by a JSON tuple of the installation root normalized by `RunnerOptionCatalogs.rootKey`, the Provider ID and the exact profile name. It resolves the background by hashing the key's UTF-8 bytes with FNV-1a and indexing the fixed palette. Default text is the profile name's first Unicode code point.
 
 HubPreferences v1 optionally stores an `accountAvatars` map of appearance overrides. A missing color or content field uses its automatic default. Each entry accepts a six-digit HEX background and either one or two Unicode code points or a catalog icon ID. The preference owner validates the entire map during restoration, applies the existing invalid-record protections on failure, and saves or resets one account through the shared write path. The focused [preference tests](../../tests/e2e/preferences.spec.mjs) cover default resolution, restoration and write protection.

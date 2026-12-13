@@ -12,6 +12,7 @@
   box-shadow: inset 0 0 0 1px rgb(127 127 127 / 28%);
 }
 .account-avatar svg { width: 70%; height: 70%; }
+.account-avatar .avatar-text { width: 100%; height: 100%; }
 .account-avatar.avatar-large { width: 60px; height: 60px; font-size: 26px; }
 .edit-account-avatar {
   display: inline-grid; place-items: center; flex: 0 0 auto; padding: 0;

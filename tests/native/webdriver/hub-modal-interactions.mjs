@@ -1,7 +1,33 @@
 import assert from 'node:assert/strict';
+import { PNG } from 'pngjs';
 import { defineNativeCase } from '../../../tools/native-probe/case.mjs';
 import { HubActions } from './hub-actions.mjs';
 import { readyInstalledHub, visibleConnection } from './runner-flow.mjs';
+
+function inkOffset(frame, rect) {
+  const scale = frame.width / rect.viewport;
+  const radius = rect.width * scale / 2;
+  const cx = rect.x * scale + radius, cy = rect.y * scale + radius;
+  const xs = [], ys = [], circleX = [], circleY = [];
+  for (let y = Math.floor(cy - radius) - 1; y <= cy + radius + 1; y++) {
+    for (let x = Math.floor(cx - radius) - 1; x <= cx + radius + 1; x++) {
+      const i = 4 * (y * frame.width + x);
+      if (frame.data[i + 2] - frame.data[i] > 70) {
+        circleX.push(x);
+        circleY.push(y);
+      }
+      if (Math.hypot(x + .5 - cx, y + .5 - cy) < radius - 2 && frame.data[i] >= 160) {
+        xs.push(x);
+        ys.push(y);
+      }
+    }
+  }
+  assert.ok(xs.length, 'Missing WebView avatar ink');
+  const center = axis => (Math.min(...axis) + Math.max(...axis)) / 2;
+  const offsets = [(center(xs) - center(circleX)) / scale, (center(ys) - center(circleY)) / scale];
+  for (const offset of offsets) assert.ok(Math.abs(offset) <= 1, JSON.stringify({ rect, scale, offsets }));
+  return offsets;
+}
 
 export const hubModalInteractions = runnerRoot => defineNativeCase({
   id: 'hub-modal-interactions', presentation: 'nonactivating',
@@ -74,6 +100,23 @@ export const hubModalInteractions = runnerRoot => defineNativeCase({
     await hub.dom.click('.runner-row .edit-account-avatar');
     const avatar = await hub.dom.state('.account-avatar-dialog[open]');
     assert.ok(avatar?.rect.width > 0 && avatar.rect.height > 0);
-    return { avatar };
+    await hub.dom.click('.avatar-swatch[title="#356BC4"]');
+    const ink = [];
+    for (const text of ['지', 'g', 'a']) {
+      await hub.dom.changeValue('.avatar-text-input input', text);
+      await browser.execute(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))));
+      const rects = await browser.execute(() => Array.from(
+        document.querySelectorAll('.account-avatar-dialog .account-avatar'), circle => {
+          const { x, y, width } = circle.getBoundingClientRect();
+          return { x, y, width, viewport: innerWidth, label: circle.textContent };
+        }));
+      assert.deepEqual(rects.map(r => r.width), [60, 20]);
+      const frame = PNG.sync.read(Buffer.from(await browser.takeScreenshot(), 'base64'));
+      for (const rect of rects) {
+        assert.equal(rect.label, text);
+        ink.push({ text, size: rect.width, offset: inkOffset(frame, rect) });
+      }
+    }
+    return { avatar, ink };
   },
 });

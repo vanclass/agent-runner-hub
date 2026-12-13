@@ -132,16 +132,17 @@ test('account avatar overrides round-trip and reset independently in legacy v1 p
       afterReset: resolveAccountAvatar(identity, reloaded.value.accountAvatars[keys[0]]),
       persisted: JSON.parse(localStorage.getItem(hubPreferencesKey)) };
   });
-  expect(result.before).toEqual(legacy);
+  const restoredLegacy = { ...legacy, notificationSounds: { ...defaultSounds, projectCompleted: null } };
+  expect(result.before).toEqual(restoredLegacy);
   const [primary, otherRoot, otherProvider, otherProfile] = result.keys;
   expect(new Set(result.keys).size).toBe(4);
   const remaining = { [otherRoot]: { backgroundColor: '#7755B5' },
     [otherProvider]: { backgroundColor: '#a1B2c3', content: { kind: 'icon', iconId: 'gamepad-2' } },
     [otherProfile]: { content: { kind: 'text', text: 'P' } } };
   const customText = { kind: 'text', text: '\u{1F98A}A' };
-  expect(result.saved).toEqual({ ...legacy, accountAvatars: { ...remaining, [primary]: { content: customText } } });
+  expect(result.saved).toEqual({ ...restoredLegacy, accountAvatars: { ...remaining, [primary]: { content: customText } } });
   expect(result.effective).toEqual({ ...result.automatic, content: customText });
-  expect(result.reset).toEqual({ ...legacy, accountAvatars: remaining });
+  expect(result.reset).toEqual({ ...restoredLegacy, accountAvatars: remaining });
   expect(result.persisted).toEqual(result.reset);
   expect(result.afterReset).toEqual(result.automatic);
   expect(result.issue).toBe('');

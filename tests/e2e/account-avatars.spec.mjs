@@ -1,3 +1,4 @@
+import { PNG } from 'pngjs';
 import { chooseQuick, quickField, quickMenu } from './quick-settings-actions.mjs';
 import { activeFixtureSession, tabAction } from './runner-tab-actions.mjs';
 import { test, expect, useRunnerTestSettings, transport, configure, create } from './runner-test-setup.mjs';
@@ -58,6 +59,58 @@ test('sidebar retains confirmed Provider and account through observation loss wi
   await expect(first.locator('.provider-icon[data-provider]')).toHaveCount(0);
   await expect(avatarButton(first, 'other')).toHaveCount(0);
   await expect(avatarButton(second, 'first')).toBeVisible();
+});
+
+async function checkInk(circle, text, size, info) {
+  await expect(circle).toHaveText(text);
+  const { x, y, width: w, height: h } = await circle.boundingBox();
+  expect([w, h]).toEqual([size, size]);
+  const clip = { x: Math.round(x), y: Math.round(y), width: size, height: size };
+  const body = await circle.page().screenshot({ clip, scale: 'css' });
+  await info.attach(`${size}px ${text}`, { body, contentType: 'image/png' });
+  const { width, height, data } = PNG.sync.read(body);
+  expect([width, height]).toEqual([size, size]);
+  const xs = [], ys = [];
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const radius = Math.hypot(x + .5 - size / 2, y + .5 - size / 2);
+      if (radius >= size / 2 - .5 || data[(y * size + x) * 4 + 2] >= 160) continue;
+      xs.push(x);
+      ys.push(y);
+    }
+  }
+  const offsets = [xs, ys].map(axis => (Math.min(...axis) + Math.max(...axis) + 1 - size) / 2);
+  expect(xs.length).toBeGreaterThan(0);
+  expect(Math.min(...xs, ...ys)).toBeGreaterThan(0);
+  expect(Math.max(...xs, ...ys)).toBeLessThan(size - 1);
+  for (const delta of offsets) {
+    expect(Math.abs(delta), `${size}px ${text} ink offset [${offsets}]`).toBeLessThanOrEqual(1);
+  }
+}
+
+test('Account avatar ink stays centered through editing and saving', async ({ page }, info) => {
+  await transport(page, undefined, { auto: true, work: true, quick: true });
+  await configure(page);
+  await create(page);
+  const edit = avatarButton(sidebarRows(page).first(), 'first');
+  await edit.click();
+  const dialog = editor(page);
+  await dialog.getByLabel('Custom background color').fill('#fefefe');
+  for (const text of ['지', 'g', 'a', 'W', '7', '지지', '🦊A', 'Ag']) {
+    await avatarText(dialog).fill(text);
+    await checkInk(dialog.locator('.avatar-large'), text, 60, info);
+    await checkInk(dialog.locator('.avatar-tab-preview .account-avatar'), text, 20, info);
+  }
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await checkInk(edit.locator(avatarCircle), 'Ag', 20, info);
+  await chooseAppPreference(page, 'view', 'theme', 'black');
+  await page.keyboard.press('Escape');
+  await quickField(page, 'Account').click();
+  const menuEdit = avatarButton(quickMenu(page), 'first');
+  await checkInk(menuEdit.locator(avatarCircle), 'Ag', 20, info);
+  await menuEdit.click();
+  await checkInk(dialog.locator('.avatar-large'), 'Ag', 60, info);
+  await checkInk(dialog.locator('.avatar-tab-preview .account-avatar'), 'Ag', 20, info);
 });
 
 test('Account avatar editor previews, saves and resets a shared appearance in the production Hub', async ({ page }, info) => {
