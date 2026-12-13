@@ -157,6 +157,7 @@ export async function runProbe(args, { smoke = false } = {}) {
   cases.push(replacementCase(values.get('--producer-source')));
   cases.push(controlledReplacementCase(values.get('--producer-source')));
   cases.push(pageCase(values.get('--producer-source')), historyCase(values.get('--producer-source')));
+  cases.push(pageCase(values.get('--producer-source'), true));
   cases.push(providerSwitchCase(runnerRoot), providerNavigationCase(runnerRoot),
     providerNavigationCase(undefined, { source: values.get('--producer-source') }));
   cases.push(providerReservationCase(runnerRoot, values.get('--direct-root')));

@@ -15,6 +15,8 @@ export function PageNavigation({ pages }: { pages: RunnerPages }) {
       aria-label={label} title={label}>{icon}</button>;
   };
   return <nav className="work-pages" aria-label={t('terminal.pages')}>
+    {pages.liveCoverageLimited && <span role="status" title={t('lifecycle.liveCoverageLimited')}
+      aria-label={t('lifecycle.liveCoverageLimited')}>⚠</span>}
     {arrow(-5, '«', t('terminal.backFive'))}
     {arrow(-1, '‹', t('terminal.previousPage'))}
     {Array.from({ length: Math.min(count - start, 5) }, (_, offset) => {

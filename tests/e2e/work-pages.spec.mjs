@@ -50,8 +50,8 @@ async function setup(page, mounted = false) {
     };
     const frame = (event, fields) => '\x1b]6975;' + JSON.stringify({ v: 1, stream_id: stream.streamId,
       writer_id: 'writer', event, ...fields }) + '\x1b\\';
-    const bind = (id, boundary) => {
-      const page = { run_mode: 'task-run', repository_namespace: 'repo', task_number: String(id), task_workload_id: String(id) };
+    const bind = (id, boundary, page = { run_mode: 'task-run', repository_namespace: 'repo',
+      task_number: String(id), task_workload_id: String(id) }) => {
       events.push({ type: 'work', sequence: events.length + 1, after_sequence: events.length, boundary_id: boundary, page });
       return frame('work_ready', { presentation_stream_id: 'stream', sequence: events.length });
     };
@@ -65,9 +65,9 @@ async function setup(page, mounted = false) {
         (end ? frame('work_end', { ...fields, presentation_id: boundary }) : '') +
         frame('commit', { batch, count: 1, work_count: bad ? 0 : Number(start) + Number(end) });
     };
-    const settle = (id, outcome = 'succeeded') => {
-      attempts.push({ work: { admission: 'admitted', terminal: true, outcome, event_id: attempts.length + 1,
-        run_mode: 'task-run', work_id: { kind: 'task', id: String(id) } } });
+    const settle = (id, outcome = 'succeeded', fields = {}) => {
+      attempts.push({ work: { admission: 'admitted', terminal: true, state: outcome, outcome, event_id: attempts.length + 1,
+        run_mode: 'task-run', work_id: { kind: 'task', id: String(id) }, ...fields } });
       pages.observe(control);
     };
     const lines = async (term = pages.projection?.terminal ?? terminal) => {
@@ -75,7 +75,7 @@ async function setup(page, mounted = false) {
       const buffer = term.buffer.normal;
       return Array.from({ length: buffer.length }, (_, i) => buffer.getLine(i).translateToString(true)).filter(Boolean);
     };
-    window.pagesTest = { pages, terminal, requests, presentation, packet, send, bind, settle, lines };
+    window.pagesTest = { pages, terminal, requests, presentation, packet, send, bind, settle, lines, control };
   }, mounted ? await activePty(page) : undefined);
 }
 
@@ -214,6 +214,138 @@ test('workspace persists only the latest surviving selector and clears the last 
     return saved;
   });
   expect(result).toEqual(['1', '2', '1', null]);
+});
+
+test('marker eviction follows the source until another page can be projected', async ({ page }) => {
+  await setup(page);
+  const result = await page.evaluate(async () => {
+    const { pages, terminal, packet, send, bind, lines } = window.pagesTest;
+    terminal.options.scrollback = 3;
+    await send(bind(1, 'long') + packet('long', 'begin', { end: false }));
+    const marker = pages.open.start.marker;
+    await send('scroll\r\n'.repeat(30));
+    await new Promise(requestAnimationFrame);
+    const live = [marker.isDisposed, pages.isContinuous, pages.liveCoverageLimited];
+    await send('still visible\r\n');
+    const tail = (await lines()).at(-1);
+    await send(bind(2, 'next') + packet('next', 'independent'));
+    const next = [pages.index, pages.liveCoverageLimited, await lines()];
+    pages.select(0);
+    return { live, tail, next, history: await lines() };
+  });
+  expect(result.live).toEqual([true, true, true]);
+  expect(result.tail).toBe('still visible');
+  expect(result.next).toEqual([1, false, ['independent']]);
+  expect(result.history.join('')).toMatch(/history|기록/i);
+});
+
+test('finalized partial Issue survives incomplete coverage and replaces only eligible references', async ({ page }) => {
+  await setup(page);
+  const result = await page.evaluate(async () => {
+    const { pages, packet, send, bind, settle } = window.pagesTest;
+    await send(bind(1, 'done') + packet('done', 'success'));
+    settle(1);
+    const issue = { run_mode: 'issue-run', issue_run_id: 'partial' };
+    await send(bind(2, 'partial', issue) + packet('partial', 'report', { end: false }));
+    pages.gap();
+    const fields = { run_mode: issue.run_mode, owner: 'issue_lifecycle', work_id: { kind: 'issue', id: 'partial' } };
+    settle(2, 'incomplete', { ...fields, terminal: false });
+    const before = [pages.removable(1), pages.latest.task_number];
+    settle(2, 'incomplete', fields);
+    const after = [pages.removable(1), pages.latest];
+    await send(bind(3, 'active') + packet('active', 'running', { end: false }));
+    pages.setCapacity(2);
+    const retained = pages.latest;
+    pages.delete(0, false);
+    return [before, after, retained, pages.count, !!pages.latest];
+  });
+  const issue = { run_mode: 'issue-run', issue_run_id: 'partial' };
+  expect(result).toEqual([[false, '1'], [true, issue], issue, 1, false]);
+});
+
+test('only exact non-resumable work can be deleted alongside suspended or uncertain work', async ({ page }) => {
+  await setup(page);
+  const result = await page.evaluate(async () => {
+    const { pages, packet, send, bind, settle, control } = window.pagesTest;
+    pages.bind(control, undefined, false, () => {});
+    for (let i = 1; i <= 4; i++) await send(bind(i, String(i)) + packet(String(i), 'body'));
+    settle(1, 'failed', { owner: 'task_suspension', state: 'suspended', terminal: false });
+    const reference = { family: 'task-run', ...pages.selector(1) };
+    control.recovery = { connectedLifecycle: { reference, terminal: false, disposition: 'suspended' } };
+    settle(2, 'interrupted', { owner: 'task_termination' });
+    settle(3, 'interrupted', { owner: 'task_termination' });
+    settle(4, 'unknown', { owner: 'task_termination', terminal: false });
+    const before = [0, 1, 2, 3].map(i => pages.removable(i));
+    pages.delete(3, true);
+    const remaining = pages.state().pages.map(p => p.selector.task_number);
+    control.recovery.connectedLifecycle = { reference, terminal: true, disposition: 'discarded' };
+    pages.observe(control);
+    return [before, remaining, pages.latest?.task_number];
+  });
+  expect(result).toEqual([[false, false, true, false], ['1', '2', '4'], '2']);
+});
+
+test('terminal Subagent invocation needs exact settlement without a correction boundary', async ({ page }) => {
+  await setup(page);
+  const states = await page.evaluate(async () => {
+    const { pages, packet, send, bind, settle, control } = window.pagesTest;
+    const role = { role_id: 'research', workload_name: 'research-1', original_session_id: 'session' };
+    const selector = { run_mode: 'subagent-run', ...role, subagent_run_id: 'run', invocation_id: 'turn' };
+    await send(bind(1, 'sub', selector) + packet('sub', 'result'));
+    control.observationFresh = true;
+    control.snapshot.runnerSessionId = 'runner';
+    settle(1, 'failed', { run_mode: selector.run_mode, owner: 'subagent_settlement',
+      work_id: { kind: 'subagent_turn', id: 'run', ...role }, execution_id: 'turn' });
+    const results = [pages.removable(0)];
+    for (const session_state of ['result_rejected', 'output_correction_required', 'interrupted_ready', 'execution_failed']) {
+      control.snapshot.observation = { run_mode: selector.run_mode,
+        subagent_run: { ...selector, runner_session_id: 'runner', session_state } };
+      pages.observe(control);
+      results.push(pages.removable(0));
+    }
+    return results;
+  });
+  expect(states).toEqual([false, false, false, false, true]);
+});
+
+test('Direct recovery protects its turn while an independent settled turn remains removable', async ({ page }) => {
+  await setup(page);
+  const result = await page.evaluate(async () => {
+    const { pages, packet, send, bind, settle, control } = window.pagesTest;
+    pages.bind(control, undefined, false, () => {});
+    const mode = 'direct-run';
+    const reference = { family: mode, generation_id: 'g', session_id: 's', source_exec_run_id: 'second' };
+    control.recovery = { contextReconciled: true, connectedLifecycle: { reference, terminal: false } };
+    for (const id of ['first', 'second']) {
+      await send(bind(id, id, { run_mode: mode, session_id: 's', direct_generation_id: 'g', direct_turn_id: id })
+        + packet(id, 'failed'));
+      settle(id, 'failed', { owner: 'direct_settlement', run_mode: mode, work_id: { kind: 'direct_turn', id } });
+    }
+    const before = [pages.removable(0), pages.removable(1), pages.latest.direct_turn_id];
+    pages.setCapacity(1);
+    const kept = pages.selector(0).direct_turn_id;
+    control.recovery.connectedLifecycle = { reference, terminal: true, disposition: 'discarded' };
+    pages.observe(control);
+    return [before, kept, pages.latest?.direct_turn_id];
+  });
+  expect(result).toEqual([[true, false, 'first'], 'second', 'second']);
+});
+
+test('a saved selector is cleared when that exact page is live again', async ({ page }) => {
+  await setup(page);
+  const result = await page.evaluate(async () => {
+    const { pages, send, bind, packet, settle, control } = window.pagesTest;
+    const selector = { run_mode: 'task-run', repository_namespace: 'repo', task_number: '2', task_workload_id: '2' };
+    const saved = [];
+    pages.bind(control, selector, false, () => saved.push(pages.latest?.task_number ?? null));
+    await send(bind(1, 'other') + packet('other', 'unresolved'));
+    const prior = pages.latest?.task_number;
+    await send(bind(2, 'same') + packet('same', 'continued', { end: false }));
+    settle(2, 'failed', { state: 'suspended', terminal: false, owner: 'task_suspension' });
+    settle(2);
+    return [prior, saved];
+  });
+  expect(result).toEqual(['2', [null, '2']]);
 });
 
 test('incomplete intervals are evicted only after settlement', async ({ page }) => {

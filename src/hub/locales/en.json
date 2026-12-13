@@ -807,6 +807,7 @@
     "recoveryDiscoveryIncomplete": "Recovery target discovery was incomplete, and the recovery result could not be verified.",
     "recoveryEvidence": "{{code}}\nEvidence code {{evidence}}",
     "recoveryInUse": "The saved workload is in use.",
+    "liveCoverageLimited": "Page history is incomplete. Showing live output.",
     "historyIncomplete": "Runner restored only part of the terminal history.",
     "historyUnverified": "Terminal history restoration could not be confirmed.",
     "outputGap": "Terminal history is incomplete. Output batches {{first}}–{{last}} are unavailable.",

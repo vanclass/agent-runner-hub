@@ -8,6 +8,7 @@
   display: flex; padding: 2px; min-width: 0; border-radius: 9px; border: 1px solid var(--border);
   background: color-mix(in srgb, var(--sidebar) 90%, transparent); box-shadow: 0 2px 6px #0002;
 }
+.work-pages [role="status"] { align-self: center; padding-inline: 4px; color: var(--text); }
 .hub .work-pages button {
   border: 1px solid transparent; background: transparent; color: var(--muted); border-radius: 7px;
   width: 26px; min-width: 0; height: 26px; padding: 0; font-variant-numeric: tabular-nums;

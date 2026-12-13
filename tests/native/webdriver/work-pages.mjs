@@ -7,7 +7,7 @@ import { stageProducer } from './issue-sidebar-lifecycle.mjs';
 import { readyInstalledHub } from './runner-flow.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
 
-export function pageCase(source) {
+export function pageCase(source, coverage = false) {
   let root, identity;
   const signal = name => writeFile(path.join(root, 'signals', name), '', { flag: 'wx' });
   const inspect = browser => browser.execute(() => {
@@ -16,11 +16,12 @@ export function pageCase(source) {
       disabled: buttons.map(b => b.disabled), output: document.querySelector('.work-page-output .xterm-rows')?.innerText };
   });
   return defineNativeCase({
-    id: 'runner-work-pages', presentation: 'nonactivating', replaceView: true,
+    id: coverage ? 'runner-live-coverage' : 'runner-work-pages', presentation: 'nonactivating', replaceView: true,
     async ready(browser, { profile }) {
       root = path.join(profile, 'pages');
       await stageProducer(source, root, true, './task-recovery-bootstrap.py');
       for (const name of ['availability', 'continuity', 'pages']) await signal(name);
+      if (coverage) await signal('coverage');
       await readyInstalledHub(browser, root);
     },
     async run(browser, view) {
@@ -37,6 +38,17 @@ export function pageCase(source) {
         console.log('Fixture', await readFile(path.join(root, 'signals/error'), 'utf8').catch(() => 'no error'),
           await inspect(browser), await mountedRunner(browser, 'page-status'));
         throw e;
+      }
+      if (coverage) {
+        await hub.wait(async () => (await inspect(browser)).output?.includes('body 7'), 'Missing live page');
+        assert.ok(await mountedRunner(browser, 'short-scrollback') < 190);
+        await signal('evict');
+        await hub.wait(() => mountedRunner(browser, 'start-evicted'), 'Starting marker retained');
+        await hub.wait(() => browser.execute(() => !!document.querySelector('.work-pages [role=status]')), 'No warning');
+        await signal('more');
+        const status = await mountedRunner(browser, 'page-status');
+        assert.deepEqual(status.records.map(row => row[2]), [true, true, true, false, true, false, false]);
+        return { identity, evicted: true, status };
       }
       const click = index => browser.execute(i => document.querySelectorAll('.work-pages button')[i].click(), index);
       assert.deepEqual((await inspect(browser)).disabled.slice(-2), [true, true]);
@@ -71,6 +83,17 @@ export function pageCase(source) {
       return { identity, first, status };
     },
     async observe(browser) {
+      if (coverage) {
+        const visible = () => browser.execute(() => {
+          const rows = document.querySelector('.terminal-host > .xterm .xterm-rows');
+          const warning = document.querySelector('.work-pages [role=status]');
+          return rows?.checkVisibility({ visibilityProperty: true }) && rows.innerText.includes('continued seven')
+            && !document.querySelector('.work-page-output') && warning?.title;
+        });
+        await new HubActions(browser).wait(visible, 'Missing live continuation or warning');
+        assert.equal((await inspect(browser)).current, '7');
+        return { warning: await visible(), continuation: 'continued seven' };
+      }
       const old = await inspect(browser);
       assert.equal(old.current, '5');
       assert.ok(old.output.includes('before interruption'));

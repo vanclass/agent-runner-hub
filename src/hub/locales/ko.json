@@ -807,6 +807,7 @@
     "recoveryDiscoveryIncomplete": "복구 대상 탐색이 완료되지 않아 복구 결과를 확인할 수 없습니다.",
     "recoveryEvidence": "{{code}}\n근거 코드 {{evidence}}",
     "recoveryInUse": "저장된 작업이 사용 중입니다.",
+    "liveCoverageLimited": "페이지 기록이 불완전하여 실시간 출력을 표시합니다.",
     "historyIncomplete": "터미널 기록의 일부만 복원되었습니다.",
     "historyUnverified": "터미널 기록의 복원 여부를 확인할 수 없습니다.",
     "outputGap": "터미널 기록이 불완전합니다. 출력 {{first}}~{{last}} 구간이 누락되었습니다.",

@@ -47,7 +47,8 @@ test('cold recovery gate, unsupported and unavailable history and late admission
     const { RunnerTerminalPresentation } = await import('/src/hub/RunnerTerminalPresentation.ts');
     const selector = { run_mode: 'issue-run', issue_run_id: 'exact' };
     const results = {};
-    for (const scenario of ['live', 'empty', 'interrupted', 'unresolved', 'idle', 'unsupported', 'unavailable', 'new', 'replaced']) {
+    for (const scenario of ['live', 'empty', 'interrupted', 'unresolved', 'idle', 'unsupported', 'unavailable',
+      'new', 'replaced', 'partial', 'aborted', 'paused']) {
       const presentation = new RunnerTerminalPresentation();
       const { pages } = presentation;
       let resolve, calls = 0;
@@ -60,6 +61,16 @@ test('cold recovery gate, unsupported and unavailable history and late admission
         recovery: { contextReconciled: scenario !== 'unresolved',
           connectedLifecycle: scenario === 'interrupted' ? { terminal: false } : scenario === 'idle' ? { idleConversation: true } : undefined },
       };
+      if (['partial', 'aborted', 'paused'].includes(scenario)) {
+        const partial = scenario === 'partial', paused = scenario === 'paused';
+        const outcome = partial ? 'incomplete' : 'interrupted';
+        const current = { work: { run_mode: 'issue-run', work_id: { kind: 'issue', id: 'exact' },
+          admission: 'admitted', terminal: !paused, event_id: 1, state: paused ? 'suspended' : outcome, outcome,
+          owner: paused ? 'issue_user_pause' : 'issue_lifecycle' } };
+        Object.assign(control.work, { current, presentedAttempts: [current],
+          activity: partial || paused ? 'attention' : 'interrupted',
+          restartEvidence: partial || paused ? 'attention' : 'settled' });
+      }
       pages.bind(control, scenario === 'empty' ? undefined : selector, scenario !== 'live', () => {});
       pages.observe(control);
       pages.observe(control);
@@ -80,7 +91,8 @@ test('cold recovery gate, unsupported and unavailable history and late admission
   for (const name of ['live', 'interrupted', 'unresolved']) expect(results[name]).toEqual([0, 'none', 0, true]);
   expect(results.empty).toEqual([0, 'none', 0, false]);
   for (const name of ['new', 'replaced']) expect(results[name]).toEqual([1, 'none', 0, true]);
-  expect(results.idle).toEqual([1, 'exact', 0, false]);
+  for (const name of ['idle', 'partial', 'aborted']) expect(results[name]).toEqual([1, 'exact', 0, false]);
+  expect(results.paused).toEqual([0, 'none', 0, true]);
   expect(results.unsupported).toEqual([0, 'diagnostic', 0, false]);
   expect(results.unavailable).toEqual([1, 'diagnostic', 0, false]);
 });

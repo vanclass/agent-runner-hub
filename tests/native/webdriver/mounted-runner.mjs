@@ -30,6 +30,11 @@ export function mountedRunner(browser, operation, argument) {
             text: rows?.map(row => row.translateToString(true)).join('\n').trimEnd(),
             card: rows?.some(row => row.getCell(0).getBgColor() === 0x303030) };
         }
+        case 'short-scrollback':
+          terminal.options.scrollback = 5;
+          return terminal.rows;
+        case 'start-evicted':
+          return session.presentation.pages.open?.start.marker?.isDisposed === true;
         case 'page-status': {
           const pages = session.presentation.pages;
           return { identity, count: pages.count, batch: pages.batch, pending: pages.pending.length,

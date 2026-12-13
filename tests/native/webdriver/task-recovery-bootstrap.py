@@ -217,6 +217,9 @@ def run(args, installation, signals, case):
                 if pages and (signals / session).exists():
                     pages = False
                     page_fixture(runner, case, signals)
+                if (signals / "evict").exists() and not getattr(runner, "evicted", False):
+                    runner.evicted = True
+                    runner.page_console.raw_output("\n".join(f"scroll {i}" for i in range(200)))
                 if (signals / "more").exists() and getattr(runner, "page_console", None):
                     runner.page_console.raw_output("continued seven")
                     runner.page_console = None
@@ -287,6 +290,8 @@ def run(args, installation, signals, case):
 
 def page_fixture(runner, case, signals):
     import sys
+    from types import SimpleNamespace as State
+    coverage = (signals / "coverage").exists()
     from tests.test_recovery_replay import MainBufferTerminalSurface, RecordingScope, _control
     from runner.interactive.command_presentation import submitted_input_card_batch
 
@@ -341,9 +346,28 @@ def page_fixture(runner, case, signals):
             entry = evidence._restore(kind, identity, owner["run_mode"])
             if index == 4:
                 entry.work_id.update(role_id=owner["role_id"], original_session_id="session", workload_name="role")
-            evidence._started(entry, identity, kind)
-            if index != 7:
+            if coverage and index == 6:
+                evidence.runner_state(State(identity=State(session_id=evidence.session_id), session=State(post_run=None),
+                    references=State(active_task_workload_id=identity, active_issue_run_id=""),
+                    lifecycle=State(lifecycle_state="TASK_SUSPENDED"), task=State(scm=State(publication_receipt=None)),
+                    recovery=State(suspension=State(status="active", resume_phase="PREPARATION",
+                        reason="retryable_preparation_failure", failure_code="PREPARATION_FAILED"))))
+            else:
+                evidence._started(entry, identity, kind)
+            if coverage and index == 3:
+                evidence.issue_state(State(identity=State(issue_run_id=identity), persistence=State(state_revision=1),
+                    role_execution=State(role_invocations=[]), lifecycle=State(status="finalized"),
+                    stage_control=State(), work_group_collection=State(work_groups=[]),
+                    terminal_metadata=State(terminal_reason="issue_run_partial")))
+            elif coverage and index == 4:
+                evidence.subagent_state(dict(invocation_id=identity, subagent_run_id=identity, role_id=owner["role_id"],
+                    workload_path="role", original_session_id="session", session_state="result_rejected",
+                    invocation_outcome="failed"))
+            elif coverage and index == 5:
+                evidence.event("task_termination_aborted", dict(session_id=evidence.session_id, task_workload_id=identity))
+            elif index != 7 and not (coverage and index == 6):
                 evidence._change(entry, terminal=True, state="succeeded", outcome="succeeded")
+            if index != 7:
                 console.emit_completion_boundary("done", "1s")
                 history.retire()
     surface.start()

@@ -1,16 +1,94 @@
 import { record, type FeatureResult } from './runnerConfigContract';
 import type { PageSelector } from './runnerPageStream';
 import type { RunnerControl } from './runnerControl';
+import type { WorkAttempt, WorkObservation } from './runnerWork';
+import type { RecoveryReference } from './RunnerRecovery';
 
 export type HistoryPage = { text: string; incomplete: boolean };
 
-export function settledForHistory(control: RunnerControl) {
+function matches(page: PageSelector, work: WorkObservation) {
+  const id = work.work_id;
+  if (!id || work.run_mode !== page.run_mode || work.admission !== 'admitted') return false;
+  switch (id.kind) {
+    case 'task': return id.id === page.task_workload_id;
+    case 'issue': return id.id === page.issue_run_id;
+    case 'direct_turn': return id.id === page.direct_turn_id;
+    case 'subagent_turn': return id.id === page.subagent_run_id && work.execution_id === page.invocation_id
+      && id.role_id === page.role_id && id.workload_name === page.workload_name && id.original_session_id === page.original_session_id;
+    default: return false;
+  }
+}
+
+function refersTo(page: PageSelector, ref: RecoveryReference | undefined, work: WorkObservation) {
+  if (!ref) return false;
+  switch (ref.family) {
+    case 'task-run': return ref.task_workload_id === page.task_workload_id
+      && ref.repository_namespace === page.repository_namespace && ref.task_number === page.task_number;
+    case 'issue-run': return ref.issue_run_id === page.issue_run_id;
+    case 'direct-run': return ref.session_id === page.session_id && ref.generation_id === page.direct_generation_id
+      && (ref.source_exec_run_id === page.direct_turn_id || ref.source_exec_run_id === work.execution_id);
+  }
+}
+
+export function latestPageAttempt(page: PageSelector, attempts: readonly WorkAttempt[]) {
+  let latest: WorkAttempt | undefined;
+  for (const attempt of attempts) {
+    const work = attempt.work;
+    if (!attempt.notSent && work && matches(page, work) && (!latest?.work || latest.work.event_id < work.event_id))
+      latest = attempt;
+  }
+  return latest;
+}
+
+export function settledPage(page: PageSelector, attempt: WorkAttempt, control?: RunnerControl) {
+  const work = attempt.work;
+  if (attempt.uncertain || !work) return false;
+  if (!work.terminal || work.state !== work.outcome || work.state === 'unknown' || work.state === 'rejected') return false;
+  const recovery = control?.recovery;
+  const lifecycle = recovery?.connectedLifecycle;
+  if (refersTo(page, recovery?.lastDetached?.reference, work)) return false;
+  if (refersTo(page, lifecycle?.reference ?? recovery?.saved?.reference, work)) {
+    return !!(lifecycle?.terminal || lifecycle?.idleConversation);
+  }
+  if (work.state === 'succeeded') return true;
+  switch (work.run_mode) {
+    case 'issue-run': return work.owner === 'issue_lifecycle'
+      && (work.state === 'incomplete' || work.state === 'interrupted');
+    case 'task-run': return work.owner === 'task_termination' && work.state === 'interrupted'
+      || work.owner === 'task_preparation' && (work.state === 'failed' || work.state === 'interrupted');
+    case 'direct-run':
+    case 'pure-direct-run':
+      // A settled native turn may still own a recoverable Direct generation.
+      return work.owner === 'direct_settlement' && !!recovery?.contextReconciled
+        && (work.state === 'failed' || work.state === 'interrupted');
+    case 'subagent-run': {
+      const signal = control?.snapshot.observation?.subagent_run;
+      return !!(control?.observationFresh && !control.snapshot.deliveryIncomplete && signal
+        && control.snapshot.observation?.run_mode === work.run_mode
+        && signal.runner_session_id && signal.runner_session_id === control.snapshot.runnerSessionId
+        && signal.subagent_run_id === page.subagent_run_id && signal.invocation_id === page.invocation_id
+        && signal.role_id === page.role_id && signal.workload_name === page.workload_name
+        && work.owner === 'subagent_settlement'
+        && ['execution_failed', 'admission_failed', 'closed'].includes(signal.session_state));
+    }
+    default: return false;
+  }
+}
+
+export function settledForHistory(control: RunnerControl, page: PageSelector) {
   const { recovery, work, snapshot: { observation, deliveryIncomplete, state } } = control;
   if (state !== 'ready' || !control.observationFresh || deliveryIncomplete || !observation
     || recovery.busy || recovery.failure || recovery.adoptionUnresolved || recovery.lastDetached
-    || work.latestLiveAllocation || work.restartEvidence !== 'settled' || work.writing || work.activity === 'interrupted'
+    || work.latestLiveAllocation || work.writing
     || observation.execution.owned_execution_alive || observation.attention.suspension_status !== 'inactive'
     || observation.attention.foreground_interaction_active) return false;
+  const latest = latestPageAttempt(page, work.presentedAttempts);
+  if (latest && !settledPage(page, latest, control)) return false;
+  const evidence = work.restartEvidence;
+  if (evidence !== 'settled' || work.activity === 'interrupted') {
+    if (evidence !== 'attention' && evidence !== 'settled' || !latest || latest !== work.current
+      || work.presentedAttempts.some(a => !a.notSent && !a.work?.terminal)) return false;
+  }
   const lifecycle = recovery.connectedLifecycle;
   if (lifecycle) return lifecycle.terminal || !!lifecycle.idleConversation;
   return !recovery.saved?.reference && (recovery.contextReconciled || observation.run_mode === 'subagent-run');

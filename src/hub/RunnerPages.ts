@@ -4,9 +4,9 @@ import { RunnerLogViewportState } from './runnerLogViewportState';
 import { pageCells, type Scrollback } from './runnerPageCells';
 import { boundaryLimit, RunnerPageStream, type PageSelector } from './runnerPageStream';
 import type { RunnerControl } from './runnerControl';
-import { settledForHistory, type HistoryPage } from './runnerPageHistory';
+import { latestPageAttempt, settledForHistory, settledPage, type HistoryPage } from './runnerPageHistory';
 import { t } from './i18n';
-import type { WorkAttempt, WorkObservation } from './runnerWork';
+import type { WorkAttempt } from './runnerWork';
 
 export type Cut = { boundary: string; index: number; marker?: IMarker; column: number; divider?: string };
 type Link = { boundary: string; writer: string; batch: number; stream: string; divider?: string };
@@ -15,19 +15,6 @@ export type RunnerPageState = { pages: RecordState[]; selected: number; followin
   stream?: string; through: number };
 type Span = { writer: string; batch: number; start: Cut; end?: Cut; invalid?: boolean; page?: Page; confirmed?: boolean };
 type Page = RecordState & { spans: Span[] };
-
-function matches(page: PageSelector, work: WorkObservation) {
-  const id = work.work_id;
-  if (!id || work.run_mode !== page.run_mode || work.admission !== 'admitted') return false;
-  switch (id.kind) {
-    case 'task': return id.id === page.task_workload_id;
-    case 'issue': return id.id === page.issue_run_id;
-    case 'direct_turn': return id.id === page.direct_turn_id;
-    case 'subagent_turn': return id.id === page.subagent_run_id && work.execution_id === page.invocation_id
-      && id.role_id === page.role_id && id.workload_name === page.workload_name && id.original_session_id === page.original_session_id;
-    default: return false;
-  }
-}
 
 function release(span: Span) {
   span.start.marker?.dispose();
@@ -62,6 +49,8 @@ export class RunnerPages {
   private revision = 0;
   private display?: { terminal: Terminal; logViewport: RunnerLogViewportState };
   private showing?: Page;
+  private limited = false;
+  get liveCoverageLimited() { return this.limited; }
   private rendered = '';
   private scrollback?: { start: Cut; cache: Partial<Scrollback> };
   private frame?: number;
@@ -107,18 +96,18 @@ export class RunnerPages {
       this.connection = new RunnerPageStream(id, generation, () => this.reconcile());
       if (this.slot) this.connection.wake();
     }
-    if (this.settle()) this.publish();
+    if (this.settle(control)) this.publish();
     const selector = this.cold;
     if (!selector || this.owner !== control) return;
     if (this.count || control.work.latestLiveAllocation) { this.cold = undefined; return; }
-    if (!settledForHistory(control) || !control.work.historyReady) return;
+    if (!settledForHistory(control, selector) || !control.work.historyReady) return;
     this.cold = undefined;
     const workGeneration = control.snapshot.features?.generation;
     const current = () => this.owner === control && this.latest === selector && !this.count
       && control.sessionId === id && control.snapshot.features?.generation === workGeneration
       && !control.work.latestLiveAllocation && control.snapshot.state === 'ready';
     const restore = (history?: HistoryPage) => {
-      if (!current() || !settledForHistory(control)) return;
+      if (!current() || !settledForHistory(control, selector)) return;
       this.selected = { selector, history, completed: true, links: [], spans: [] };
       this.records.push(this.selected);
       this.publish();
@@ -127,20 +116,12 @@ export class RunnerPages {
     else void control.work.history(selector, current).then(restore, () => restore());
   }
 
-  private settle() {
+  private settle(control = this.owner) {
     let changed = false;
     for (const page of this.records) {
-      let latest: WorkObservation | undefined;
-      let uncertain = false;
-      for (const attempt of this.attempts) {
-        const work = attempt.work;
-        if (!attempt.notSent && work && matches(page.selector, work) && (!latest || latest.event_id < work.event_id)) {
-          latest = work;
-          uncertain = attempt.uncertain;
-        }
-      }
+      const latest = latestPageAttempt(page.selector, this.attempts);
       if (!latest) continue;
-      const completed = !uncertain && latest.terminal && (latest.outcome === 'succeeded' || latest.outcome === 'failed');
+      const completed = settledPage(page.selector, latest, control);
       if (completed !== page.completed) { changed = true; page.completed = completed; }
     }
     return changed;
@@ -182,9 +163,7 @@ export class RunnerPages {
     this.scrollback = undefined;
     for (const span of this.pending) if (!span.page) release(span);
     this.pending = [];
-    const previous = this.showing;
-    this.refresh();
-    if (previous !== this.showing) this.notify();
+    this.refreshAndNotify();
   }
 
   wake(stream: string, through: number) {
@@ -267,7 +246,7 @@ export class RunnerPages {
       }
       if (span === this.open) this.active = page;
     }
-    this.pending = this.pending.filter(span => !span.confirmed && !span.invalid && !span.start.marker?.isDisposed);
+    this.pending = this.pending.filter(span => !span.confirmed && !span.invalid);
     while (this.pending.length > boundaryLimit) {
       const span = this.pending.shift()!;
       if (!span.page) release(span);
@@ -324,6 +303,10 @@ export class RunnerPages {
   }
 
   private publish() {
+    if (!this.inventoryOwnsReference && this.fallback) {
+      const saved = JSON.stringify(this.fallback);
+      this.inventoryOwnsReference = this.records.some(page => JSON.stringify(page.selector) === saved);
+    }
     while (this.count > this.capacity) {
       const index = this.records.findIndex((_, i) => this.removable(i));
       if (index < 0) break;
@@ -357,13 +340,26 @@ export class RunnerPages {
     if (!this.selected || !this.following || this.frame !== undefined) return;
     this.frame = requestAnimationFrame(() => {
       this.frame = undefined;
-      const old = this.showing;
-      this.refresh();
-      if (old !== this.showing) this.notify();
+      this.refreshAndNotify();
     });
   }
 
+  private refreshAndNotify() {
+    const { showing, limited } = this;
+    this.refresh();
+    if (showing !== this.showing || limited !== this.limited) this.notify();
+  }
+
+  private unavailable(page: Page) {
+    if (this.following && page.links.length) {
+      this.showing = undefined;
+      this.limited = true;
+      this.scrollback = undefined;
+    } else this.render(page, t('lifecycle.historyUnverified'));
+  }
+
   private refresh() {
+    this.limited = false;
     const { selected, source } = this;
     const last = selected?.spans.at(-1);
     const buffer = source.buffer.normal;
@@ -380,7 +376,7 @@ export class RunnerPages {
     }
     if (!last || selected.incomplete || selected.spans.length !== selected.links.length ||
       selected.spans.some(span => span.invalid || span.end && !span.confirmed)) {
-      this.render(selected, t('lifecycle.historyUnverified'));
+      this.unavailable(selected);
       return;
     }
     if (outside) { this.showing = undefined; return; }
@@ -389,7 +385,7 @@ export class RunnerPages {
     else if (last.start !== this.scrollback?.start) this.scrollback = { start: last.start, cache: {} };
     const parts = selected.spans.map(span => pageCells(source, span.start, span.end,
       span === last ? this.scrollback?.cache : undefined));
-    if (parts.includes(undefined)) this.render(selected, t('lifecycle.historyUnverified'));
+    if (parts.includes(undefined)) this.unavailable(selected);
     else this.render(selected, parts.join(''), last);
   }
 
