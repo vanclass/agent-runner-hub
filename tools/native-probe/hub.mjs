@@ -28,6 +28,7 @@ import { runnerTabMenu } from '../../tests/native/webdriver/runner-tab-menu.mjs'
 import { hubModalInteractions } from '../../tests/native/webdriver/hub-modal-interactions.mjs';
 import { controlledReplacementCase } from '../../tests/native/webdriver/controlled-replacement.mjs';
 import { pageCase } from '../../tests/native/webdriver/work-pages.mjs';
+import { historyCase } from '../../tests/native/webdriver/page-history.mjs';
 import { replacementCase } from '../../tests/native/webdriver/replacement.mjs';
 import { providerNavigationCase, providerReservationCase, providerSwitchCase, providerWorkCase } from '../../tests/native/webdriver/provider-switch.mjs';
 import { usageOrderCase } from '../../tests/native/webdriver/account-usage-order.mjs';
@@ -155,7 +156,7 @@ export async function runProbe(args, { smoke = false } = {}) {
   cases.push(semanticWorkCase(runnerRoot, root, 'runner-quick'));
   cases.push(replacementCase(values.get('--producer-source')));
   cases.push(controlledReplacementCase(values.get('--producer-source')));
-  cases.push(pageCase(values.get('--producer-source')));
+  cases.push(pageCase(values.get('--producer-source')), historyCase(values.get('--producer-source')));
   cases.push(providerSwitchCase(runnerRoot), providerNavigationCase(runnerRoot),
     providerNavigationCase(undefined, { source: values.get('--producer-source') }));
   cases.push(providerReservationCase(runnerRoot, values.get('--direct-root')));

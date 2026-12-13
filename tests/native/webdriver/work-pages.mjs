@@ -79,7 +79,13 @@ export function pageCase(source) {
       await new HubActions(browser).wait(async () => (await inspect(browser)).output?.includes('continued seven'), 'Missing continuation');
       const current = await inspect(browser);
       assert.equal(current.labels, '«‹6›»');
-      return { old, current };
+      await signal('next-page');
+      await new HubActions(browser).wait(async () => (await inspect(browser)).output?.includes('independent eight'),
+        'Missing independent work after WebView replacement');
+      const next = await inspect(browser);
+      assert.equal(next.current, '7');
+      assert.ok(!next.output.includes('continued seven'));
+      return { old, current, next };
     },
   });
 }

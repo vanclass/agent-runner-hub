@@ -143,7 +143,7 @@ test('late work, split OSC, repeated selectors, ordinary output and broken commi
     all: ['outside', 'first', 'followup', 'ordinary', 'invalid'], continuous: true });
 });
 
-test('a split commit survives resize, while missing prefix remains continuous', async ({ page }) => {
+test('a split commit survives resize and independent work recovers after a prefix gap', async ({ page }) => {
   await setup(page);
   const result = await page.evaluate(async () => {
     const { pages, presentation, send, packet, bind, lines } = window.pagesTest;
@@ -154,10 +154,82 @@ test('a split commit survives resize, while missing prefix remains continuous', 
     await send(bytes.slice(-1));
     const projected = await lines();
     pages.missingPrefix();
-    await send(bind(2, 'later') + packet('later', 'uncovered'));
-    return { before, projected, count: pages.count, continuous: pages.isContinuous, after: await lines() };
+    presentation.terminal.reset();
+    await send(bind(2, 'later') + packet('later', 'independent'));
+    const after = await lines();
+    pages.select(0);
+    const missing = await lines();
+    window.pagesTest.settle(1);
+    pages.delete(0, false);
+    return { before, projected, count: pages.count, after, missing };
   });
-  expect(result).toEqual({ before: 0, projected: ['styled'], count: 1, continuous: true, after: ['styled', 'uncovered'] });
+  expect(result).toMatchObject({ before: 0, projected: ['styled'], count: 1, after: ['independent'] });
+  expect(result.missing.join('')).not.toMatch(/styled|independent/);
+});
+
+test('independent work follows the restored page and capacity retires the old selector', async ({ page }) => {
+  await setup(page);
+  const result = await page.evaluate(async () => {
+    const { pages, bind, packet, send, lines } = window.pagesTest;
+    const control = { sessionId: 'fixture', observationFresh: true,
+      snapshot: { state: 'ready', observation: { execution: {}, attention: { suspension_status: 'inactive' } } },
+      recovery: { contextReconciled: true },
+      work: { presentedAttempts: [], historyReady: true, restartEvidence: 'settled',
+        supports: () => true, history: async () => ({ text: 'retained', incomplete: true }) } };
+    pages.bind(control, { run_mode: 'issue-run', issue_run_id: 'old' }, true, () => {});
+    pages.observe(control);
+    await Promise.resolve();
+    const restored = await lines();
+    await send(bind(2, 'new') + packet('new', 'second', { end: false }));
+    const selected = [pages.count, pages.index, await lines()];
+    pages.setCapacity(1);
+    return { restored, selected, latest: !!pages.latest, count: pages.count };
+  });
+  expect(result.restored[0]).toBe('retained');
+  expect(result.restored.length).toBeGreaterThan(1);
+  expect(result.selected).toEqual([2, 1, ['second']]);
+  expect(result.latest).toBe(false);
+  expect(result.count).toBe(1);
+});
+
+test('workspace persists only the latest surviving selector and clears the last deletion', async ({ page }) => {
+  await setup(page);
+  const result = await page.evaluate(async () => {
+    const { RunnerWorkspace } = await import('/src/hub/RunnerWorkspace.ts');
+    const { pages, send, bind, packet, settle } = window.pagesTest;
+    const workspace = new RunnerWorkspace();
+    workspace.load();
+    const tab = { id: crypto.randomUUID(), name: 'Runner', createdOrder: 1, installationRoot: '/runner', launchOnOpen: true };
+    const saved = [];
+    pages.bind({}, undefined, false, () => {
+      if (!workspace.save([{ ...tab, lastPage: pages.latest }])) throw Error('save failed');
+      saved.push(new RunnerWorkspace().load()[0].lastPage?.task_number ?? null);
+    });
+    for (const id of [1, 2]) {
+      await send(bind(id, String(id)) + packet(String(id), 'private page ' + id));
+      settle(id);
+    }
+    pages.delete(1, false);
+    pages.delete(0, false);
+    return saved;
+  });
+  expect(result).toEqual(['1', '2', '1', null]);
+});
+
+test('incomplete intervals are evicted only after settlement', async ({ page }) => {
+  await setup(page);
+  const result = await page.evaluate(async () => {
+    const { pages, send, bind, packet, settle } = window.pagesTest;
+    pages.setCapacity(1);
+    await send(bind(1, 'gap') + packet('gap', 'incomplete', { end: false }));
+    pages.gap();
+    settle(1, 'interrupted');
+    await send(bind(2, 'live') + packet('live', 'running', { end: false }));
+    const protectedCount = pages.count;
+    settle(1);
+    return [protectedCount, pages.count, pages.selector(0).task_number, pages.removable(0)];
+  });
+  expect(result).toEqual([2, 1, '2', false]);
 });
 
 test('bounded page inventory, protected work and browsing while output advances', async ({ page }) => {

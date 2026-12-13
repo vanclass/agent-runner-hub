@@ -15,15 +15,29 @@ pub enum Request {
     List { api_version: u32, after_event_id: u64, limit: u32 },
     #[serde(rename = "work.observe")]
     Observe { api_version: u32, observation_id: String },
+    #[serde(rename = "work.history")]
+    History { api_version: u32, page: std::collections::BTreeMap<String, String>, cursor: String },
 }
 impl Request {
     pub fn operation(&self) -> &'static str {
         match self { Self::Submit { .. } => "work.submit", Self::Status { .. } => "work.status",
-            Self::List { .. } => "work.list", Self::Observe { .. } => "work.observe" }
+            Self::List { .. } => "work.list", Self::Observe { .. } => "work.observe",
+            Self::History { .. } => "work.history" }
     }
     pub fn validate(&self) -> Result<(), &'static str> {
         let valid = match self {
             Self::Submit { api_version, .. } => *api_version == 1,
+            Self::History { api_version, page, cursor } => {
+                let keys = match page.get("run_mode").map(String::as_str) {
+                    Some("task-run") => "repository_namespace task_number task_workload_id",
+                    Some("direct-run" | "pure-direct-run") => "session_id direct_generation_id direct_turn_id",
+                    Some("issue-run") => "issue_run_id",
+                    Some("subagent-run") => "workload_name role_id subagent_run_id original_session_id invocation_id",
+                    _ => return Err("INVALID_WORK_REQUEST"),
+                };
+                *api_version == 1 && identifier(cursor) && page.len() == keys.split_whitespace().count() + 1
+                    && keys.split_whitespace().all(|key| page.get(key).is_some_and(|v| !v.is_empty() && identifier(v)))
+            }
             Self::Status { api_version, submission_request_id } => *api_version == 1 && *submission_request_id > 0,
             Self::List { api_version, after_event_id, limit } => *api_version == 1
                 && *after_event_id <= MAX_EVENT && (1..=100).contains(limit),
@@ -39,14 +53,21 @@ impl Request {
                 Self::Submit { .. } => work.submission_request_id == Some(id) && work.origin == "api",
                 Self::Status { submission_request_id, .. } => work.submission_request_id == Some(*submission_request_id),
                 Self::Observe { observation_id, .. } => &work.observation_id == observation_id,
-                Self::List { .. } => false,
+                Self::List { .. } | Self::History { .. } => false,
             };
             if !correlated || !work.valid() { return Err("Work observation correlation mismatch"); }
-        } else if packet["status"] == "accepted" && !matches!(self, Self::List { .. }) {
+        } else if packet["status"] == "accepted" && !matches!(self, Self::List { .. } | Self::History { .. }) {
             return Err("Missing work observation");
         }
         if packet["status"] == "accepted" {
             if packet["phase"] != "completed" { return Err("Incomplete work response"); }
+            if let Self::History { cursor, .. } = self {
+                if !matches!(reply.coverage.as_deref(), Some("observed" | "incomplete"))
+                    || !reply.next_cursor.as_ref().is_some_and(|c| identifier(c) && (c.is_empty() || c != cursor))
+                    || reply.items.is_none() {
+                    return Err("Malformed work history");
+                }
+            }
             if let Self::List { after_event_id, limit, .. } = self {
                 reply.validate_page(*after_event_id, *limit)?;
             }
@@ -70,7 +91,7 @@ impl Capability {
         let mut cap: Self = serde_json::from_value(value.clone()).ok()?;
         let discovery = cap.origins.len() == 2 && ["api", "terminal"].iter().all(|origin|
             cap.origins.iter().any(|s| s == origin)) && (1..=100).contains(&cap.max_page_size);
-        cap.operations.retain(|op| matches!(op.as_str(), "work.submit" | "work.status" | "work.list" | "work.observe"));
+        cap.operations.retain(|op| matches!(op.as_str(), "work.submit" | "work.status" | "work.list" | "work.observe" | "work.history"));
         (cap.version == 1 && discovery && !cap.operations.is_empty()
             && RUN_MODES.iter().any(|mode| cap.run_modes.iter().any(|s| s == mode))
             && value["observation_lifetime"] == "process_session" && value["automatic_retry"] == false).then_some(cap)
@@ -158,7 +179,15 @@ impl Observation {
     }
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct HistoryItem {
+    pub sequence: u64, pub kind: String, pub style: String, pub text: String,
+    pub final_fragment: bool, pub terminate_line: bool,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Response {
+    #[serde(skip_serializing_if = "Option::is_none")] pub items: Option<Vec<HistoryItem>>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub coverage: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub next_cursor: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub presentation_disposition: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")] pub receipt: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub work: Option<Observation>,

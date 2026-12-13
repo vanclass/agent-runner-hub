@@ -194,7 +194,7 @@ export class RunnerSession {
     if (!this.tabRecord) throw new Error('Hidden Runner has no workspace tab');
     const { recovery: _prior, detachedRecovery: _detached, failure, incidents, retiredRecoveryTargets, ...tab } = this.tabRecord;
     const { saved, lastDetached, retiredTargets } = this.control.recovery;
-    return { ...tab,
+    return { ...tab, lastPage: this.presentation.pages.latest,
       incidents: this.presentation.notifications.retained,
       retiredRecoveryTargets: [...retiredTargets],
       ...(saved ? { recovery: saved } : {}), ...(lastDetached ? { detachedRecovery: lastDetached } : {}) };
@@ -379,6 +379,8 @@ export class RunnerSession {
       () => {
         if (!this.disposed) { this.captureVerified(); this.changed(); }
       }, () => this.canRestoreSelections(), token => this.ownsAssignment(token), notifications);
+    this.presentation.pages.bind(this.control, record?.lastPage, restored && !!record?.launchOnOpen && !retainedPresentation,
+      () => { if (!this.disposed && this.tabRecord && !this.presentationTransferred) this.changed(); });
     this.restoration.initialize(this.control.recovery, record);
     this.references = new RunnerReferenceSelection(this.control.attachments, () => { if (!this.disposed) this.changed(); });
     this.geometry = new RunnerGeometry(this.presentation, this.control,

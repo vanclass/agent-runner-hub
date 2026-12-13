@@ -17,6 +17,19 @@ export function mountedRunner(browser, operation, argument) {
       const identity = { tab, session: session.control.sessionId };
       switch (operation) {
         case 'identity': return identity;
+        case 'history-status': {
+          const pages = session.presentation.pages;
+          const { recovery, work } = session.control;
+          const buffer = pages.projection?.terminal.buffer.normal;
+          const rows = buffer && Array.from({ length: buffer.length }, (_, i) => buffer.getLine(i));
+          return { identity: { tab, session: session.control.snapshot.runnerSessionId },
+            count: pages.count, index: pages.index, selector: pages.latest,
+            work: work.restartEvidence, attempts: work.presentedAttempts.length,
+            recovery: recovery.contextReconciled, lifecycle: recovery.connectedLifecycle?.disposition,
+            state: session.control.snapshot.state, pending: !!pages.cold, history: pages.records[0]?.history?.incomplete,
+            text: rows?.map(row => row.translateToString(true)).join('\n').trimEnd(),
+            card: rows?.some(row => row.getCell(0).getBgColor() === 0x303030) };
+        }
         case 'page-status': {
           const pages = session.presentation.pages;
           return { identity, count: pages.count, batch: pages.batch, pending: pages.pending.length,

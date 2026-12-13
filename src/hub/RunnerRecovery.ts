@@ -19,6 +19,7 @@ const connectedDispositions = ['completed', 'discarded', 'suspended', 'incomplet
 type ConnectedLifecycle = Readonly<{
   reference: Readonly<RecoveryReference>;
   disposition: typeof connectedDispositions[number];
+  idleConversation?: boolean;
   terminal: boolean;
   eligibility: 'eligible' | 'ineligible';
 }>;
@@ -369,10 +370,15 @@ export class RunnerRecovery {
       && ['eligible', 'ineligible'].includes(String(reply.lifecycle.eligibility))) {
       const { terminal, ownership, eligibility, disposition: reported } = reply.lifecycle;
       const disposition = connectedDispositions.find(value => value === reported);
+      const evidence = reply.lifecycle.evidence;
+      const idleConversation = disposition === 'in_use' && reply.reference.family === 'direct-run'
+        && eligibility === 'eligible' && record(evidence) && evidence.owner === 'direct_generation'
+        && evidence.state === 'completed' && evidence.phase === 'exited' && evidence.sealed === false;
       const lifecycle = disposition && terminal === (disposition === 'completed' || disposition === 'discarded')
         && ownership === (disposition === 'in_use' ? 'in_use' : 'available')
         && (eligibility === 'eligible' || eligibility === 'ineligible')
-        ? Object.freeze({ reference: Object.freeze(copy(reply.reference)), disposition, terminal, eligibility })
+        ? Object.freeze({ reference: Object.freeze(copy(reply.reference)), disposition, terminal, eligibility,
+          ...(idleConversation ? { idleConversation } : {}) })
         : undefined;
       return { reply, lifecycle, context: { runMode, reference: reply.reference, state: 'eligible' } satisfies RecoveryRecord };
     }

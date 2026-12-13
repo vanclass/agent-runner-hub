@@ -1,0 +1,83 @@
+import assert from 'node:assert/strict';
+import { copyFile, readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { defineNativeCase } from '../../../tools/native-probe/case.mjs';
+import { HubActions } from './hub-actions.mjs';
+import { stageProducer } from './issue-sidebar-lifecycle.mjs';
+import { readyInstalledHub } from './runner-flow.mjs';
+import { mountedRunner } from './mounted-runner.mjs';
+
+export function historyCase(source) {
+  let root;
+  const signal = (name, mode = '') => writeFile(path.join(root, 'signals', name), mode, { flag: 'wx' });
+  const modes = ['direct-run', 'pure-direct-run', 'subagent-run', 'task-run', 'issue-run'];
+  const inspect = browser => mountedRunner(browser, 'history-status');
+  const diagnostic = async browser => console.log(await inspect(browser),
+    await readFile(path.join(root, 'signals/error'), 'utf8').catch(() => 'no fixture exception'));
+  return defineNativeCase({
+    id: 'runner-page-history', presentation: 'nonactivating', replaceView: true,
+    async ready(browser, { profile }) {
+      if (root) {
+        await browser.waitUntil(() => browser.execute(() => document.readyState === 'complete'
+          && document.querySelectorAll('.runner-row').length === 5), { timeout: 60000 });
+        return;
+      }
+      root = path.join(profile, 'cold');
+      await stageProducer(source, root, true, './task-recovery-bootstrap.py');
+      await copyFile(new URL('./page_history_fixture.py', import.meta.url), path.join(root, 'src/runner/page_history_fixture.py'));
+      for (const name of ['availability', 'continuity', 'cold']) await signal(name);
+      await readyInstalledHub(browser, root);
+    },
+    async run(browser, view) {
+      const hub = new HubActions(browser);
+      await view.show();
+      const tabs = [];
+      for (const mode of modes) {
+        await hub.addRunner();
+        await hub.wait(async () => (await inspect(browser))?.state === 'ready', 'Startup', 60000);
+        const { identity } = await inspect(browser);
+        const assigned = (await view.activity()).find(row => row.tab === identity.tab);
+        await signal(assigned.runner, mode);
+        try {
+          await hub.wait(async () => {
+            const { selector } = await inspect(browser);
+            return selector?.run_mode === mode && (selector.invocation_id ?? selector.direct_turn_id ?? 'latest') === 'latest';
+          }, mode, 30000);
+        } catch (error) { await diagnostic(browser); throw error; }
+        tabs.push(await inspect(browser));
+      }
+      return tabs;
+    },
+    async afterRestart(browser, tabs) {
+      const hub = new HubActions(browser);
+      const results = [];
+      for (const { identity, selector } of tabs) {
+        await hub.selectRunner(identity.tab);
+        try {
+          await hub.wait(async () => (await inspect(browser))?.text?.includes('17s'), 'Cold page', 90000);
+        } catch (error) { await diagnostic(browser); throw error; }
+        const result = await inspect(browser);
+        console.log(result);
+        assert.equal(result.identity.tab, identity.tab);
+        assert.notEqual(result.identity.session, identity.session);
+        assert.deepEqual(result.selector, selector);
+        assert.equal(result.count, 1);
+        assert.equal(result.index, 0);
+        assert.equal(result.attempts, 0);
+        assert.equal(result.card, true);
+        assert.ok(result.text.startsWith('  ' + selector.run_mode + ' latest'));
+        assert.doesNotMatch(result.text, /earlier|superseded|unrelated progress/);
+        assert.match(result.text, /original done.*17s/);
+        if (selector.run_mode === 'issue-run') {
+          assert.match(result.text, /last Reporter/);
+          assert.doesNotMatch(result.text, /agent answer/);
+        } else assert.match(result.text, /agent answer latest/);
+        if (selector.run_mode === 'task-run') assert.match(result.text, /abcdef1234567890/);
+        if (selector.run_mode !== 'subagent-run') assert.match(result.text, /additional input/);
+        results.push(result);
+      }
+      return results;
+    },
+    observe: inspect,
+  });
+}

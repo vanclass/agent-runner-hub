@@ -12,7 +12,7 @@ const fields: Record<string, string> = {
   'subagent-run': 'workload_name role_id subagent_run_id original_session_id invocation_id',
 };
 
-function selector(page: PageSelector) {
+export function selector(page: PageSelector) {
   const names = fields[page?.run_mode];
   if (typeof names !== 'string') return;
   const keys = ['run_mode', ...names.split(' ')];

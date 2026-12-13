@@ -1,4 +1,6 @@
 import { HubError, msg } from './i18n';
+import type { PageSelector } from './runnerPageStream';
+import { readHistory } from './runnerPageHistory';
 import { checkpoint, retained } from './hubAttachment';
 import type { RunnerObservation } from './runnerControl';
 import type { ConnectedRunMode, RecoveryReference } from './RunnerRecovery';
@@ -10,6 +12,7 @@ const deliveryTimeoutMs = 90000;
 export type WorkRequest = { operation: 'work.submit'; api_version: 1; instruction: string }
   | { operation: 'work.status'; api_version: 1; submission_request_id: number }
   | { operation: 'work.list'; api_version: 1; after_event_id: number; limit: number }
+  | { operation: 'work.history'; api_version: 1; page: PageSelector; cursor: string }
   | { operation: 'work.observe'; api_version: 1; observation_id: string };
 export type WorkCapability = { version: 1; operations: string[]; run_modes: string[]; origins: string[]; max_page_size: number };
 export type WorkObservation = {
@@ -226,7 +229,7 @@ export class RunnerWork {
   private more = false;
   private discoveryFailed = false;
   private discoveryDisabled = false;
-  private readonly waiting = new Map<'delivery' | 'query', { id?: number; request: WorkRequest;
+  private readonly waiting = new Map<'delivery' | 'query' | 'history', { id?: number; request: WorkRequest;
     finish: (result: FeatureResult) => void; timer: ReturnType<typeof setTimeout> }>();
   private readonly requests = new Map<number, WorkRequest>();
   private readonly seen = new Map<number, FeatureResult>();
@@ -357,7 +360,19 @@ export class RunnerWork {
     this.inventoryVerified = true;
     this.inventoryUnverified = false;
   }
-  get busy() { return this.waiting.size > 0; }
+  get busy() { return this.writing || this.waiting.has('query'); }
+  get historyReady() { return !this.busy && this.transport.available('work.history'); }
+  private reading?: { page: PageSelector; result: ReturnType<typeof readHistory> };
+  history(page: PageSelector, current: () => boolean) {
+    if (this.reading && same(page, this.reading.page)) return this.reading.result;
+    if (this.reading) throw new HubError(msg('work.unavailable'));
+    const result = readHistory(page, cursor => {
+      if (!current()) throw new HubError(msg('work.unavailable'));
+      return this.request({ operation: 'work.history', api_version: 1, page, cursor });
+    }).finally(() => { this.reading = undefined; });
+    this.reading = { page, result };
+    return result;
+  }
   get writing() { return this.waiting.has('delivery'); }
   get activity(): WorkActivity {
     return this.inventoryUnverified ? 'unknown' : this.observedActivity;
@@ -431,7 +446,7 @@ export class RunnerWork {
     for (const [slot, wait] of this.waiting) {
       const receipt = snapshot?.results.find(r => r.id === wait.id && r.feature === 'work' && r.operation === wait.request.operation);
       if (!receipt) continue;
-      if (slot === 'delivery' || !this.writing) this.progress = copy(receipt);
+      if (slot === 'delivery' || slot === 'query' && !this.writing) this.progress = copy(receipt);
       if (settled(receipt)) wait.finish(copy(receipt));
     }
     if (state === 'disconnected') this.close();
@@ -612,8 +627,9 @@ export class RunnerWork {
 
   private request(request: WorkRequest, attempt?: WorkAttempt, attachmentLease?: symbol, ticket?: string): Promise<FeatureResult> {
     const identity = this.transport.identity();
-    const mode = request.operation === 'work.submit' ? null : this.runMode;
-    const slot = request.operation === 'work.submit' ? 'delivery' : 'query';
+    const mode = request.operation === 'work.submit' ? null
+      : request.operation === 'work.history' ? request.page.run_mode : this.runMode;
+    const slot = request.operation === 'work.submit' ? 'delivery' : request.operation === 'work.history' ? 'history' : 'query';
     if (!this.supports(request.operation, mode) || !identity || !same(identity, this.identity)
       || !this.transport.available(request.operation, attachmentLease) || this.waiting.has(slot)
       || request.operation === 'work.list' && !this.discoverySupported)
@@ -625,6 +641,7 @@ export class RunnerWork {
         if (this.waiting.get(slot) !== wait) return;
         clearTimeout(wait.timer);
         this.waiting.delete(slot);
+        if (slot === 'history') { resolve(result); return; }
         if (slot === 'delivery' || !this.writing) this.progress = result;
         this.consume(result);
         if (slot === 'delivery') this.flushDeferred();
@@ -634,8 +651,10 @@ export class RunnerWork {
       const wait: { id?: number; request: WorkRequest; finish: typeof finish; timer: ReturnType<typeof setTimeout> } =
         { request, finish, timer: setTimeout(() => finish(unknown()), deliveryTimeoutMs) };
       this.waiting.set(slot, wait);
-      if (slot === 'delivery' || !this.writing) this.progress = { ...unknown(), state: 'sending' };
-      this.changed();
+      if (slot !== 'history') {
+        if (slot === 'delivery' || !this.writing) this.progress = { ...unknown(), state: 'sending' };
+        this.changed();
+      }
       void this.transport.submit(identity.session, request, ticket).then(admission => {
         if (this.waiting.get(slot) !== wait) return;
         if (admission.state !== 'submitted') {
@@ -650,7 +669,7 @@ export class RunnerWork {
         if (!same(identity, this.transport.identity()) || admission.generation !== identity.generation) {
           finish(unknown(admission.id)); return;
         }
-        if (request.operation !== 'work.submit') this.requests.set(admission.id, copy(request));
+        if (slot === 'query') this.requests.set(admission.id, copy(request));
         if (slot === 'delivery') this.flushDeferred();
         // A snapshot can arrive before the native admission promise resolves.
         this.observe(identity.session, 'ready', this.snapshot);

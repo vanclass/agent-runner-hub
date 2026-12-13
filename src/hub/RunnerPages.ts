@@ -4,11 +4,13 @@ import { RunnerLogViewportState } from './runnerLogViewportState';
 import { pageCells, type Scrollback } from './runnerPageCells';
 import { boundaryLimit, RunnerPageStream, type PageSelector } from './runnerPageStream';
 import type { RunnerControl } from './runnerControl';
+import { settledForHistory, type HistoryPage } from './runnerPageHistory';
+import { t } from './i18n';
 import type { WorkAttempt, WorkObservation } from './runnerWork';
 
 export type Cut = { boundary: string; index: number; marker?: IMarker; column: number; divider?: string };
 type Link = { boundary: string; writer: string; batch: number; stream: string; divider?: string };
-type RecordState = { selector: PageSelector; completed: boolean; links: Link[] };
+type RecordState = { selector: PageSelector; completed: boolean; links: Link[]; history?: HistoryPage; incomplete?: boolean };
 export type RunnerPageState = { pages: RecordState[]; selected: number; following: boolean; continuous: boolean;
   stream?: string; through: number };
 type Span = { writer: string; batch: number; start: Cut; end?: Cut; invalid?: boolean; page?: Page; confirmed?: boolean };
@@ -49,7 +51,11 @@ export class RunnerPages {
   private following = true;
   private through = 0;
   private replayThrough = 0;
-  private lostPrefix = false;
+  private cold?: PageSelector;
+  private fallback?: PageSelector;
+  private inventoryOwnsReference = false;
+  private owner?: RunnerControl;
+  private save?: () => void;
   private restoredStream?: string;
   private capacity = Infinity;
   private listeners = new Set<() => void>();
@@ -61,6 +67,17 @@ export class RunnerPages {
   private frame?: number;
 
   constructor(private readonly source: Terminal) {}
+
+  bind(control: RunnerControl, saved: PageSelector | undefined, cold: boolean, save: () => void) {
+    this.owner = control;
+    this.save = save;
+    this.fallback = saved;
+    this.cold = cold ? saved : undefined;
+  }
+
+  get latest() {
+    return this.fallback;
+  }
 
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
@@ -74,7 +91,8 @@ export class RunnerPages {
   get isContinuous() { return !this.showing; }
 
   state(): RunnerPageState {
-    return { pages: this.records.map(({ selector, completed, links }) => ({ selector, completed, links })),
+    return { pages: this.records.map(({ selector, completed, links, history, incomplete }) =>
+      ({ selector, completed, links, history, incomplete })),
       selected: this.index, following: this.following, continuous: this.continuous,
       stream: this.connection?.stream ?? this.restoredStream, through: this.through };
   }
@@ -90,19 +108,39 @@ export class RunnerPages {
       if (this.slot) this.connection.wake();
     }
     if (this.settle()) this.publish();
+    const selector = this.cold;
+    if (!selector || this.owner !== control) return;
+    if (this.count || control.work.latestLiveAllocation) { this.cold = undefined; return; }
+    if (!settledForHistory(control) || !control.work.historyReady) return;
+    this.cold = undefined;
+    const workGeneration = control.snapshot.features?.generation;
+    const current = () => this.owner === control && this.latest === selector && !this.count
+      && control.sessionId === id && control.snapshot.features?.generation === workGeneration
+      && !control.work.latestLiveAllocation && control.snapshot.state === 'ready';
+    const restore = (history?: HistoryPage) => {
+      if (!current() || !settledForHistory(control)) return;
+      this.selected = { selector, history, completed: true, links: [], spans: [] };
+      this.records.push(this.selected);
+      this.publish();
+    };
+    if (!control.work.supports('work.history', selector.run_mode)) restore();
+    else void control.work.history(selector, current).then(restore, () => restore());
   }
 
   private settle() {
     let changed = false;
     for (const page of this.records) {
       let latest: WorkObservation | undefined;
+      let uncertain = false;
       for (const attempt of this.attempts) {
         const work = attempt.work;
-        if (!attempt.uncertain && !attempt.notSent && work && matches(page.selector, work)
-          && (!latest || latest.event_id < work.event_id)) latest = work;
+        if (!attempt.notSent && work && matches(page.selector, work) && (!latest || latest.event_id < work.event_id)) {
+          latest = work;
+          uncertain = attempt.uncertain;
+        }
       }
       if (!latest) continue;
-      const completed = latest.terminal && (latest.outcome === 'succeeded' || latest.outcome === 'failed');
+      const completed = !uncertain && latest.terminal && (latest.outcome === 'succeeded' || latest.outcome === 'failed');
       if (completed !== page.completed) { changed = true; page.completed = completed; }
     }
     return changed;
@@ -113,12 +151,16 @@ export class RunnerPages {
     this.writer = undefined;
     this.batch = this.through = this.replayThrough = 0;
     if (this.slot) void checkpoint(this.slot, undefined);
-    if (!stream) this.lostPrefix = false;
+    if (!stream) this.cold = undefined;
     this.slot = stream && 'pages:' + stream;
     if (this.slot) this.connection?.wake();
     const saved = this.slot && retained<RunnerPageState>(this.slot);
-    if (!saved) return;
+    if (!saved) {
+      if (this.slot && this.count) this.publish();
+      return;
+    }
     this.records = saved.pages.map(page => ({ ...page, spans: [] }));
+    this.inventoryOwnsReference = true;
     this.selected = this.records[saved.selected];
     this.following = saved.following;
     this.continuous = saved.continuous;
@@ -129,7 +171,7 @@ export class RunnerPages {
   }
 
   missingPrefix() {
-    this.lostPrefix = true;
+    for (const page of this.records) if (page.links.length) page.incomplete = true;
     this.gap();
   }
 
@@ -193,7 +235,7 @@ export class RunnerPages {
         l.writer === writer && l.batch === batch && l.boundary === boundary));
       let page = span.page ?? prior;
       if (!page && binding && reader?.stream) {
-        if (binding.sequence <= this.replayThrough || this.lostPrefix || links >= boundaryLimit) {
+        if (binding.sequence <= this.replayThrough || links >= boundaryLimit) {
           // Deleted on the preceding attachment or outside retained coverage.
           span.invalid = true;
           release(span);
@@ -241,11 +283,13 @@ export class RunnerPages {
 
   removable(index: number) {
     const page = this.records[index];
-    return !!page?.completed && page !== this.open?.page && page.spans.every(span => span.confirmed);
+    return !!page?.completed;
   }
 
   private remove(index: number) {
     const [page] = this.records.splice(index, 1);
+    if (this.open?.page === page) this.open = undefined;
+    this.pending = this.pending.filter(span => span.page !== page);
     page.spans.forEach(release);
     if (this.closed?.page === page || this.showing === page) {
       this.closed = this.showing = undefined;
@@ -285,7 +329,14 @@ export class RunnerPages {
       if (index < 0) break;
       this.remove(index);
     }
-    if (this.slot && (this.count || this.through)) void checkpoint(this.slot, this.state());
+    let last: PageSelector | undefined;
+    for (const page of this.records) if (page.completed) last = page.selector;
+    this.inventoryOwnsReference ||= !!last;
+    if (this.inventoryOwnsReference && last !== this.fallback) {
+      this.fallback = last;
+      this.save?.();
+    }
+    if (this.slot && (this.count || this.through || this.inventoryOwnsReference)) void checkpoint(this.slot, this.state());
     this.refresh();
     this.notify();
   }
@@ -318,18 +369,32 @@ export class RunnerPages {
     const buffer = source.buffer.normal;
     const outside = this.following && (this.open ? this.open.page !== selected :
       !last?.end || last.end.marker?.line !== buffer.baseY + buffer.cursorY || last.end.column !== buffer.cursorX);
-    if (this.lostPrefix || this.continuous || outside || !selected || !last ||
-      selected.spans.some(span => span.invalid || span.end && !span.confirmed)) {
+    if (this.continuous || !selected) {
       this.showing = undefined;
       return;
     }
+    if (selected.history) {
+      const { text, incomplete } = selected.history;
+      this.render(selected, text + (incomplete ? '\r\n' + t('lifecycle.historyIncomplete') : ''));
+      return;
+    }
+    if (!last || selected.incomplete || selected.spans.length !== selected.links.length ||
+      selected.spans.some(span => span.invalid || span.end && !span.confirmed)) {
+      this.render(selected, t('lifecycle.historyUnverified'));
+      return;
+    }
+    if (outside) { this.showing = undefined; return; }
     if (this.showing === selected && last.confirmed && this.closed === last) return;
     if (last.end) this.scrollback = undefined;
     else if (last.start !== this.scrollback?.start) this.scrollback = { start: last.start, cache: {} };
     const parts = selected.spans.map(span => pageCells(source, span.start, span.end,
       span === last ? this.scrollback?.cache : undefined));
-    if (parts.includes(undefined)) { this.showing = undefined; return; }
-    const text = parts.join('');
+    if (parts.includes(undefined)) this.render(selected, t('lifecycle.historyUnverified'));
+    else this.render(selected, parts.join(''), last);
+  }
+
+  private render(selected: Page, text: string, last?: Span) {
+    const { source } = this;
     if (!this.display) {
       const terminal = new Terminal({ disableStdin: true, cols: source.cols, rows: source.rows,
         theme: source.options.theme, scrollback: source.options.scrollback, fontFamily: source.options.fontFamily,
@@ -345,7 +410,7 @@ export class RunnerPages {
     } else if (text.length > this.rendered.length) terminal.write(text.slice(this.rendered.length));
     this.rendered = text;
     this.showing = selected;
-    this.closed = last.confirmed ? last : undefined;
+    this.closed = last?.confirmed ? last : undefined;
   }
   private closed?: Span;
 
@@ -353,6 +418,8 @@ export class RunnerPages {
   theme() { if (this.display) this.display.terminal.options.theme = this.source.options.theme; }
 
   dispose() {
+    this.owner = undefined;
+    this.save = undefined;
     if (this.frame !== undefined) cancelAnimationFrame(this.frame);
     this.connection?.dispose();
     this.display?.terminal.dispose();

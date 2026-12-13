@@ -203,15 +203,26 @@ def run(args, installation, signals, case):
                 kernel.SetConsoleMode(output, flags.value | 4)
             print("\033[?2004hControlled Runner ready", flush=True)
         pages = (signals / "pages").exists()
+        cold = (signals / "cold").exists()
+        if cold:
+            from runner import page_history_fixture
+            runner._commit_runner_state(state)
+            page_history_fixture.connect(runner, signals)
         runner.attach_local_control(channel)
         try:
             while not channel.closed:
+                if cold and (signals / session).exists():
+                    cold = False
+                    page_history_fixture.publish(runner, case, (signals / session).read_text(encoding="ascii"))
                 if pages and (signals / session).exists():
                     pages = False
                     page_fixture(runner, case, signals)
                 if (signals / "more").exists() and getattr(runner, "page_console", None):
                     runner.page_console.raw_output("continued seven")
                     runner.page_console = None
+                if (signals / "next-page").exists() and getattr(runner, "next_page", None):
+                    runner.next_page()
+                    runner.next_page = None
                 if consent:
                     if not backend.input_pump.poll_control():
                         time.sleep(0.05)
@@ -338,6 +349,22 @@ def page_fixture(runner, case, signals):
     surface.start()
     assert surface.wait_until_first_render()
     runner.page_console = console
+
+    def next_page():
+        with evidence._lock:
+            evidence._change(entry, terminal=True, state="succeeded", outcome="succeeded")
+        console.emit_completion_boundary("done", "1s")
+        history.retire()
+        history.begin()
+        history.bind(RecordingScope("session", Path("unused"),
+            owner=(("run_mode", "task-run"), ("repository_namespace", "fixture"), ("task_number", "8")),
+            binding=(("task_workload_id", "task-8"),), record_plain=False))
+        with evidence._lock:
+            active = evidence._restore("task", "task-8", "task-run")
+            evidence._started(active, "task-8", "task")
+        console.raw_output("independent eight")
+
+    runner.next_page = next_page
 
 
 if __name__ == "__main__":
