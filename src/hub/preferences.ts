@@ -18,6 +18,7 @@ export type HubTheme = 'light' | 'black';
 export type HubCloseBehavior = 'exit' | 'tray';
 export type HubPreferencesValue = { version: 1; language: HubLanguage; theme: HubTheme; terminalTheme?: TerminalThemePreference; singleEntry: SingleEntryDefaults;
   accountUsageOrder?: UsageOrder;
+  sidebarWidth?: number;
   closeBehavior?: HubCloseBehavior; externalRunnerCount?: number;
   runnerSelections?: Record<string, EntryDefaults>; confirmRunnerRemoval: boolean; shortcuts?: ShortcutMap; domainDisplay?: DomainDisplay;
   hubLogRetentionDays?: number; notificationSounds?: NotificationSoundSelections;
@@ -35,6 +36,8 @@ const defaultExternalRunnerCount = 2;
 const defaultRunnerPageRetentionCount = 10;
 export const validRunnerPageRetentionCount = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 1;
+const validSidebarWidth = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 export const maxExternalRunnerCount = 0xff;
 export const validExternalRunnerCount = (value: unknown): value is number =>
   typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= maxExternalRunnerCount;
@@ -181,7 +184,8 @@ export class HubPreferences {
       if (!object(value) || !keys(value, ['version', 'language', 'theme', 'terminalTheme', 'singleEntry', 'runnerSelections', 'confirmRunnerRemoval', 'shortcuts', 'domainDisplay', 'hubLogRetentionDays', 'notificationSounds',
         'desktopWorkPopups', 'desktopWorkDisplay', 'desktopWorkDisplayName', 'desktopWorkCopyRevision', 'desktopWorkActivateHub',
         'workCompletionUrlEnabled', 'workCompletionLastTrigger', 'singleEntryCompletionUrl', 'accountAvatars', 'accountUsageOrder', 'closeBehavior',
-        'externalRunnerCount', 'runnerPageRetentionCount']) || value.version !== 1
+        'externalRunnerCount', 'runnerPageRetentionCount', 'sidebarWidth']) || value.version !== 1
+        || (value.sidebarWidth !== undefined && !validSidebarWidth(value.sidebarWidth))
         || (value.workCompletionUrlEnabled !== undefined && typeof value.workCompletionUrlEnabled !== 'boolean')
         || (value.workCompletionLastTrigger !== undefined && !isWorkCompletionTrigger(value.workCompletionLastTrigger))
         || (value.closeBehavior !== undefined && !validCloseBehavior(value.closeBehavior))
@@ -211,6 +215,7 @@ export class HubPreferences {
       const singleEntryCompletionUrl = restoreWorkCompletionUrl(value.singleEntryCompletionUrl);
       this.value = { version: 1, language: value.language as HubLanguage, theme: value.theme as HubTheme, singleEntry,
         ...(accountUsageOrder ? { accountUsageOrder } : {}),
+        ...(value.sidebarWidth !== undefined ? { sidebarWidth: value.sidebarWidth } : {}),
         ...(value.externalRunnerCount !== undefined ? { externalRunnerCount: value.externalRunnerCount as number } : {}),
         ...(value.runnerPageRetentionCount !== undefined ? { runnerPageRetentionCount: value.runnerPageRetentionCount as number } : {}),
         ...(value.closeBehavior !== undefined ? { closeBehavior: value.closeBehavior } : {}),
@@ -297,6 +302,7 @@ export class HubPreferences {
     if (change.hubLogRetentionDays !== undefined && !validRetentionDays(change.hubLogRetentionDays)) return;
     if (change.domainDisplay !== undefined && !domainOptions.some(option => option.value === change.domainDisplay)) return;
     if (change.accountUsageOrder !== undefined && !validUsageOrder(change.accountUsageOrder)) return;
+    if (change.sidebarWidth !== undefined && !validSidebarWidth(change.sidebarWidth)) return;
     const singleEntry = projectSingleEntryDefaults(change.singleEntry ?? this.value.singleEntry);
     if (!singleEntry) return;
     const runnerSelections = change.runnerSelections === undefined ? undefined : projectRunnerSelections(change.runnerSelections);

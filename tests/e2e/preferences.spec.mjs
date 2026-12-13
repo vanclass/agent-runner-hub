@@ -48,8 +48,9 @@ for (const transient of [false, true]) test('account usage preference storage, t
     const store = new HubPreferences();
     const before = structuredClone({ ...store.value, notificationSounds: store.notificationSounds });
     const order = [{ provider: 'codex', accounts: [['/root', 'Exact']] }];
-    const accepted = store.update({ accountUsageOrder: order });
+    const accepted = store.update({ accountUsageOrder: order, runnerPageRetentionCount: 7, sidebarWidth: 278 });
     const restored = new HubPreferences();
+    restored.update({ sidebarWidth: -1 });
     const rejected = restored.update({ accountUsageOrder: [{ ...order[0], observations: {} }] });
     return { accepted, rejected, before, after: restored.value, raw: localStorage.getItem(key) };
   }, key);
@@ -57,6 +58,7 @@ for (const transient of [false, true]) test('account usage preference storage, t
   expect(result.rejected).toBeUndefined();
   expect(result.before.accountUsageOrder).toBeUndefined();
   expect(result.after).toEqual({ ...result.before,
+    sidebarWidth: 278, runnerPageRetentionCount: 7,
     accountUsageOrder: [{ provider: 'codex', accounts: [['/root', 'Exact']] }] });
   if (transient) expect(result.raw).toBe(legacy);
   else expect(JSON.parse(result.raw)).toEqual(result.after);

@@ -5,6 +5,7 @@ import { checkpoint, retained, inventory, reportRendering } from './hubAttachmen
 import { RunnerSessions } from './RunnerSessions';
 import { useHubWindowLifecycle } from './useHubWindowLifecycle';
 import { Sidebar } from './Sidebar';
+import { SidebarDivider } from './SidebarDivider';
 import { HubOperationPanel } from './HubOperationPanel';
 import { useHubOperations } from './HubOperations';
 import { useRunnerRestartOperations } from './RunnerRestartOperations';
@@ -287,6 +288,10 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
         onAdd={createRunner} addDisabled={!installation} onExport={exportRecent}
         onSettle={source => void sessions.workloadDelivery.settleDetachedTask(source, { language, theme })}
         onRemove={closeRunner} confirmRemoval={confirmRemoval} failures={sessions.failures} />
+      <SidebarDivider width={preferences.value.sidebarWidth} onChange={sidebarWidth => {
+        preferences.update({ sidebarWidth });
+        refreshPreferences(revision => revision + 1);
+      }} />
       <Workspace key={selectedId ?? 'single-entry'} runner={selected}
         completionUrl={preferences.workCompletionUrlEnabled ? {
           lastTrigger: preferences.workCompletionLastTrigger,

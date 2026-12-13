@@ -6,6 +6,12 @@
 
 Hub-owned UI, status, validation, tooltips and accessibility labels use semantic keys and named interpolation. Retained Hub messages store keys and values so a later language change also updates earlier errors and assignment evidence. Runner output, agent responses, user names, paths, commands and protocol values remain original. Uncoded native errors retain their raw diagnostic text; the Hub does not infer error identities from English prose. English is the runtime fallback for a missing translation, while automated catalog checks reject missing, unused or mismatched entries.
 
+## Sidebar width
+
+[SidebarDivider](../../src/hub/SidebarDivider.tsx) controls the shared edge of Runner navigation and Account Usage. The handle captures the pointer and measures horizontal motion from the original divider position. Hub binds the settled CSS pixel width to the optional `sidebarWidth` in version 1 preferences. Double-click clears the override. The responsive rules in [hub.css](../../src/hub/hub.css) supply the default and constrain the rendered width when the viewport narrows. An external resize leaves the stored choice intact.
+
+The divider samples Tauri window geometry once per gesture. It converts the requested change to physical pixels, preserves client height and limits growth by the space beyond the decorated right edge on the current monitor. The main window's [size capability](../../src-tauri/capabilities/default.json) permits this adjustment. Further motion shares space inside the window, as does the entire gesture when maximized, fullscreen or native sizing is unavailable. Only one size request can be outstanding. The existing terminal observer handles resulting layout changes without replacing the selected session.
+
 ## Independent preference storage
 
 Native startup acquires the OS file lock in the Tauri app-local data root before creating any Hub webview or opening Hub stores. The process that acquires the lock runs in Persistent Mode. Contention selects Transient Mode for the process lifetime. A later launch can acquire ownership after the owner exits, while existing transient processes retain their mode. See [native instance ownership](../../src-tauri/src/hub_instance.rs) and [startup composition](../../src-tauri/src/lib.rs).

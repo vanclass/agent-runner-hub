@@ -144,7 +144,19 @@
 .language-picker select { color: var(--text); background: var(--inset); border: 1px solid var(--border); border-radius: 5px; padding: 5px; }
 .preferences-error { margin: 0; padding: 6px 20px; flex-shrink: 0; font-size: 11px; }
 .shell-body { position: relative; display: flex; flex: 1; min-height: 0; isolation: isolate; }
-.sidebar { width: 220px; flex-shrink: 0; display: flex; flex-direction: column; background: var(--sidebar); border-right: 1px solid var(--border); padding: 20px 12px 0; }
+.sidebar { --sidebar-default: 220px; flex-shrink: 0; display: flex; flex-direction: column; background: var(--sidebar); border-right: 1px solid var(--border); padding: 20px 12px 0;
+  /* 최소 너비를 늘리면 해당 영역이 넓어지고 줄이면 반대쪽에 더 많은 공간이 남는다. */
+  --sidebar-min: 132px;
+  --workspace-min: 360px;
+  width: clamp(var(--sidebar-min), var(--sidebar-width, var(--sidebar-default)), 100% - var(--workspace-min));
+}
+.sidebar-divider {
+  position: relative; z-index: 3; flex: 0 0 10px; margin-inline: -5px;
+  cursor: ew-resize; touch-action: none; user-select: none;
+}
+.sidebar-divider:hover::after, .sidebar-divider[data-dragging]::after {
+  content: ''; position: absolute; inset-block: 0; left: 3px; width: 3px; background: var(--accent);
+}
 .sidebar nav { flex: 1; min-height: 0; display: flex; flex-direction: column; margin-block-start: -12px; }
 .sidebar .sidebar-label { margin: 0 10px 10px; color: var(--muted); font-size: 10px; font-weight: 650; letter-spacing: 1.1px; }
 .custom-domain-label { display: block; max-width: calc(100% - 20px); border: 0; padding: 0; background: transparent; text-align: inherit; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -414,16 +426,15 @@
   .workspace { --composer-inline-inset: 18px; }
   .toolbar { padding: 0 12px; }
   .language-picker { flex-direction: column; align-items: flex-start; gap: 2px; }
-  .sidebar { width: 186px; padding-left: 8px; padding-right: 8px; }
+  .sidebar { --sidebar-default: 186px; padding-left: 8px; padding-right: 8px; }
   .output { padding: 16px 18px; }.composer-area { padding: 0 var(--composer-inline-inset) 12px; }
 }
 @media (max-width: 520px) {
-  .sidebar { width: 145px; }
   .theme-picker button { padding: 5px 6px; }
   .send-button { padding: 7px; }.send-button > span { margin-left: 3px; }
 }
 @media (max-width: 620px) {
-  .sidebar { width: 132px; }
+  .sidebar { --sidebar-default: 132px; }
   .output { padding: 12px; }
   .workspace { --composer-inline-inset: 10px; }
   .composer-area { padding: 0 var(--composer-inline-inset) 10px; }
