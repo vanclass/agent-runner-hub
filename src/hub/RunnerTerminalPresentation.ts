@@ -3,6 +3,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import type { PtyProvenance } from '../../.project-config/managed/web-app-desktop/terminal/bridge';
 import { RunnerLogViewportState } from './runnerLogViewportState';
 import { RunnerPtyProvenance } from './runnerPtyProvenance';
+import { RunnerPages } from './RunnerPages';
 import { terminalPalettes, type TerminalTheme } from './terminalTheme';
 import '@xterm/xterm/css/xterm.css';
 import { RunnerStatusNotifications } from './RunnerStatusNotifications';
@@ -22,7 +23,8 @@ export class RunnerTerminalPresentation {
     theme: terminalPalettes.light,
   });
   readonly logViewport = new RunnerLogViewportState(this.terminal);
-  private readonly provenance = new RunnerPtyProvenance(this.terminal);
+  readonly pages = new RunnerPages(this.terminal);
+  private readonly provenance = new RunnerPtyProvenance(this.terminal, this.pages);
   private readonly fit = new FitAddon();
   private host?: HTMLElement;
 
@@ -32,7 +34,7 @@ export class RunnerTerminalPresentation {
 
   write(bytes: Uint8Array, parsed: () => void, stream?: PtyProvenance) {
     if (stream) this.provenance.begin(stream);
-    this.provenance.write(bytes, parsed);
+    this.provenance.write(bytes, () => { this.pages.parsed(); parsed(); });
   }
 
   drained() {
@@ -73,11 +75,16 @@ export class RunnerTerminalPresentation {
   }
 
   resize(cols: number, rows: number) {
-    const { terminal } = this;
+    this.resizePreservingSelection(this.terminal, cols, rows);
+    const view = this.pages.displayTerminal;
+    if (view) this.resizePreservingSelection(view, cols, rows);
+  }
+
+  private resizePreservingSelection(terminal: Terminal, cols: number, rows: number) {
     if (terminal.cols === cols && terminal.rows === rows) return;
     const selection = terminal.getSelectionPosition();
-    const start = selection && this.selectionAnchor(selection.start);
-    const end = selection && this.selectionAnchor(selection.end);
+    const start = selection && this.selectionAnchor(terminal, selection.start);
+    const end = selection && this.selectionAnchor(terminal, selection.end);
     try {
       terminal.resize(cols, rows);
       const first = start?.position(), last = end?.position();
@@ -93,8 +100,7 @@ export class RunnerTerminalPresentation {
 
   // Follow the start of the wrapped line through xterm's reflow. Xterm 6
   // clears its selection on row changes and does not remap it on column changes.
-  private selectionAnchor({ x, y }: IBufferCellPosition) {
-    const { terminal } = this;
+  private selectionAnchor(terminal: Terminal, { x, y }: IBufferCellPosition) {
     const buffer = terminal.buffer.active;
     const width = (row: number) => {
       const last = buffer.getLine(row)?.getCell(terminal.cols - 1);
@@ -134,6 +140,7 @@ export class RunnerTerminalPresentation {
 
   setTheme(theme: TerminalTheme) {
     this.terminal.options.theme = terminalPalettes[theme];
+    this.pages.theme();
     this.syncBackground();
   }
 
@@ -142,6 +149,7 @@ export class RunnerTerminalPresentation {
   }
 
   dispose() {
+    this.pages.dispose();
     this.provenance.dispose();
     this.terminal.dispose();
   }

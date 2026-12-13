@@ -365,7 +365,10 @@ export class SingleEntry {
     };
     control.assignmentLocked = false;
     const deliver = () => submitInstruction(control, text, brief, attachments, true, verify, {
-      beforeDelivery: () => { if (completionUrl) session.setWorkCompletionUrl(completionUrl); },
+      beforeDelivery: () => {
+        session.presentation.pages.follow();
+        if (completionUrl) session.setWorkCompletionUrl(completionUrl);
+      },
     }, submission.input.ticket);
     return deliver();
   }

@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useSyncExternalStore, type ReactNode } from 'react';
 import type { RunnerSession } from './RunnerSession';
+import { PageNavigation } from './PageNavigation';
 import { t } from './i18n';
 import { bindLogTextDrag } from './logTextDrag';
 import { logKeyAction, logKeyContext } from './runnerLogKeys';
@@ -7,10 +8,24 @@ import { searchHighlightLimit, type RunnerLogSearch } from './runnerLogSearch';
 
 export function RunnerLogViewport({ session, bookmark }: { session: RunnerSession; bookmark?: ReactNode }) {
   const host = useRef<HTMLDivElement>(null);
-  const { logViewport, terminal } = session;
+  useLayoutEffect(() => session.attach(host.current!), [session]);
+  const { pages } = session.presentation;
+  useSyncExternalStore(pages.subscribe, pages.snapshot);
+  const { logViewport } = session;
+  const terminal = pages.projection?.terminal ?? session.terminal;
+  useLayoutEffect(() => {
+    if (terminal === session.terminal) return;
+    const live = session.terminal.element!;
+    live.style.visibility = 'hidden';
+    if (!terminal.element) terminal.open(host.current!);
+    else host.current!.appendChild(terminal.element);
+    terminal.element!.classList.add('work-page-output');
+    terminal.refresh(0, terminal.rows - 1);
+    return () => { live.style.visibility = ''; terminal.element?.remove(); };
+  }, [session, terminal]);
   const away = useSyncExternalStore(logViewport.subscribeScroll, logViewport.awayFromLatest);
   const copyFailed = useSyncExternalStore(logViewport.subscribeCopy, logViewport.copyError);
-  useLayoutEffect(() => session.attach(host.current!), [session]);
+  // Drag and scrollbar operations follow the currently displayed buffer.
   useLayoutEffect(() => bindLogTextDrag(host.current!, event => {
     if (terminal.modes.mouseTrackingMode !== 'none' || !(event.target instanceof Element)) return;
     const source = event.target.closest<HTMLElement>('.xterm-screen');
@@ -36,12 +51,15 @@ export function RunnerLogViewport({ session, bookmark }: { session: RunnerSessio
       logViewport.scrollPage(event.clientY < thumb.top ? -1 : 1);
     }} />
     {bookmark}
+    <div className="runner-log-actions">
+      {pages.count > 0 && <PageNavigation pages={pages} />}
+      {away && <button type="button" className="runner-log-latest" title={t('terminal.jumpToLatest')}
+        aria-label={t('terminal.jumpToLatest')} onClick={() => {
+          logViewport.jumpToLatest();
+          terminal.focus();
+        }}><span aria-hidden="true">↓</span></button>}
+    </div>
     <RunnerLogSearchOverlay search={logViewport.search} />
-    {away && <button type="button" className="runner-log-latest" title={t('terminal.jumpToLatest')}
-      aria-label={t('terminal.jumpToLatest')} onClick={() => {
-        logViewport.jumpToLatest();
-        terminal.focus();
-      }}><span aria-hidden="true">↓</span></button>}
     {copyFailed && <div className="runner-log-copy-error" role="alert">{t('terminal.copyFailed')}</div>}
   </div>;
 }

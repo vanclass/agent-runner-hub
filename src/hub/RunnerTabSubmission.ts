@@ -43,7 +43,7 @@ export class RunnerTabSubmission {
   constructor(private readonly control: RunnerControl,
     private readonly references: RunnerReferenceSelection,
     private readonly input: Pick<RunnerInput, 'submitForeground'>,
-    private readonly presentation: Pick<RunnerTerminalPresentation, 'logViewport' | 'notifications'>,
+    private readonly presentation: Pick<RunnerTerminalPresentation, 'pages' | 'logViewport' | 'notifications'>,
     private readonly process: Pick<RunnerProcess, 'exited'>,
     private readonly startupSelections: Pick<RunnerConfigRestoration, 'finish'>,
     private readonly host: SubmissionHost) {}
@@ -106,6 +106,7 @@ export class RunnerTabSubmission {
     if (!this.canCompose || !this.control.taskTabActionPending || !this.foregroundInteraction) return;
     try {
       this.input.submitForeground(text);
+      this.presentation.pages.follow();
       this.presentation.logViewport.jumpToLatest();
     } catch (reason) { this.submissionBlocked(reason); }
   }
@@ -154,6 +155,7 @@ export class RunnerTabSubmission {
     if (!briefRun && (foreground || !text)) {
       try {
         this.input.submitForeground(text);
+        this.presentation.pages.follow();
         this.presentation.logViewport.jumpToLatest();
         if (text) this.clearSubmittedDraft(text);
         this.host.changed();
@@ -181,6 +183,7 @@ export class RunnerTabSubmission {
       return;
     }
     this.presentation.logViewport.jumpToLatest();
+    if (!command) this.presentation.pages.follow();
     const input = this.inputs.begin(text, selection);
     this.clearSubmittedDraft(text);
     const revision = this.draftRevision;

@@ -202,9 +202,16 @@ def run(args, installation, signals, case):
             if kernel.GetConsoleMode(output, ctypes.byref(flags)):
                 kernel.SetConsoleMode(output, flags.value | 4)
             print("\033[?2004hControlled Runner ready", flush=True)
+        pages = (signals / "pages").exists()
         runner.attach_local_control(channel)
         try:
             while not channel.closed:
+                if pages and (signals / session).exists():
+                    pages = False
+                    page_fixture(runner, case, signals)
+                if (signals / "more").exists() and getattr(runner, "page_console", None):
+                    runner.page_console.raw_output("continued seven")
+                    runner.page_console = None
                 if consent:
                     if not backend.input_pump.poll_control():
                         time.sleep(0.05)
@@ -265,6 +272,72 @@ def run(args, installation, signals, case):
                                                               "workload": work["work_id"]["id"]})
         finally:
             supervisor.stop_and_join("fixture_cleanup")
+
+
+def page_fixture(runner, case, signals):
+    import sys
+    from tests.test_recovery_replay import MainBufferTerminalSurface, RecordingScope, _control
+    from runner.interactive.command_presentation import submitted_input_card_batch
+
+    surface = MainBufferTerminalSurface(output=sys.stdout, terminal_control_owner=_control())
+    case.addCleanup(surface.close)
+    console = runner.console
+    console.set_output_sink(surface)
+    history = console.terminal_history
+    surface.output_queue.terminal_history = history
+    console.raw_output("ordinary prefix")
+    evidence = runner._local_work_evidence
+    for index in range(1, 8):
+        identity = f"task-{index}"
+        history.begin()
+        console.emit_presentation_batch(submitted_input_card_batch(f"card {index}"))
+        owner = dict(run_mode="task-run", repository_namespace="fixture", task_number=str(index))
+        binding = dict(task_workload_id=identity)
+        kind = "task"
+        if index in (1, 2):
+            owner = dict(run_mode="direct-run" if index == 1 else "pure-direct-run",
+                         session_id="session", direct_generation_id="generation")
+            binding = dict(direct_turn_id=identity)
+            kind = "direct_turn"
+        elif index == 3:
+            owner = dict(run_mode="issue-run", issue_run_id=identity)
+            binding = {}
+            kind = "issue"
+        elif index == 4:
+            owner = dict(run_mode="subagent-run", workload_name="role", role_id="issue_interpreter",
+                         original_session_id="session", subagent_run_id=identity)
+            binding = dict(invocation_id=identity)
+            kind = "subagent_turn"
+        def bind():
+            history.bind(RecordingScope("session", Path("unused"), owner=tuple(owner.items()),
+                                        binding=tuple(binding.items()), record_plain=False))
+        bind()
+        if index in (1, 2):
+            console.raw_output("first turn")
+            binding["direct_followup_id"] = "later"
+            bind()
+        if index == 5:
+            console.raw_output("before interruption")
+            console.emit_completion_boundary("interrupted", "1s")
+            history.retire()
+            with evidence._lock:
+                prior = evidence._restore(kind, identity, owner["run_mode"])
+                evidence._started(prior, "prior", kind)
+                evidence._change(prior, terminal=True, state="interrupted", outcome="interrupted")
+            bind()
+        console.raw_output(f"body {index}")
+        with evidence._lock:
+            entry = evidence._restore(kind, identity, owner["run_mode"])
+            if index == 4:
+                entry.work_id.update(role_id=owner["role_id"], original_session_id="session", workload_name="role")
+            evidence._started(entry, identity, kind)
+            if index != 7:
+                evidence._change(entry, terminal=True, state="succeeded", outcome="succeeded")
+                console.emit_completion_boundary("done", "1s")
+                history.retire()
+    surface.start()
+    assert surface.wait_until_first_render()
+    runner.page_console = console
 
 
 if __name__ == "__main__":

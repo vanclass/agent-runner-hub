@@ -62,6 +62,14 @@ After a native submission, spaced status reads follow the authenticated lease an
 
 An unconfirmed cancellation or applied fit keeps its transition token and diagnostic while durable output continues. With advertised `terminal_geometry.recover`, the Hub attempts reconciliation after the hold expires. A later host resize, attachment or control readiness change can retry that token even when xterm already has the desired dimensions. After expiry, authenticated `status` must qualify the previous size for a definitively unsubmitted resize or the target size for a change witnessed while applying. A signal submission, elapsed lease or first matching sample after expiry leaves settlement unverified. The same xterm fits the qualified size through its parser queue when needed. A completed `recovered` receipt clears the diagnostic and permits the latest fit. Independently writing console clients are outside the exclusive-writer contract.
 
+### Work pages
+
+[RunnerPages](../../src/hub/RunnerPages.ts) joins parsed OSC positions from [PTY provenance](../../src/hub/runnerPtyProvenance.ts) to authenticated [work and log events](../../src/hub/runnerPageStream.ts). A binding identifies the exact page, including a card that predates binding. Only committed ordered batches qualify. A divider must also match the final semantic fragment. Work observations own settlement. A wake requests a read and has no position.
+
+The live terminal continues parsing while a single reusable read-only view displays resolved cells. Page numbers select work in groups of five. Selecting the displayed number again exposes continuous output. Missing coverage falls back to that terminal. [Page controls](../../src/hub/PageNavigation.tsx) and retention retire completed page references independently of the native stream, workload files and reports. Protected work can temporarily exceed capacity.
+
+The native attachment checkpoints the inventory and selection in memory. Retained PTY replay recreates positions with the original geometry where available. A lost prefix cannot establish earlier screen state. See [Chromium coverage](../../tests/e2e/work-pages.spec.mjs) and the [Windows attachment probe](../../tests/native/webdriver/work-pages.mjs).
+
 ### Terminal theme and viewport
 
 `terminalTheme.ts` owns the Light and Dark xterm palettes. The resolved theme travels from the [Hub preference](hub_preferences.md#independent-preference-storage) through `RunnerSessions` to mounted, retained and restored Runner tabs. Live changes update the existing xterm options in place, preserving the process, buffer and scrollback.

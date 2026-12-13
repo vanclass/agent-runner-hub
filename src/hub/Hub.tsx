@@ -63,6 +63,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
         save: singleEntryCompletionUrl => { preferences.update({ singleEntryCompletionUrl }); },
       });
     owner.setTerminalTheme(resolveTerminalTheme(preferences.terminalTheme, preferences.value.theme));
+    owner.setPageCapacity(preferences.runnerPageRetentionCount);
     return owner;
   });
   const liveRunners = useSyncExternalStore(sessions.subscribe, sessions.getSnapshot);
@@ -210,6 +211,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     runnerPageRetentionCount: preferences.runnerPageRetentionCount,
     onRunnerPageRetentionCount: runnerPageRetentionCount => {
       preferences.update({ runnerPageRetentionCount });
+      sessions.setPageCapacity(preferences.runnerPageRetentionCount);
       refreshPreferences(revision => revision + 1);
     },
     externalRunnerCount: preferences.externalRunnerCount,

@@ -67,6 +67,7 @@ export class RunnerSessions {
         if (!this.disposed && this.sessions.get(session.view.id) === session) this.publish();
       });
     session.setTheme(this.terminalTheme);
+    session.presentation.pages.setCapacity(this.pageCapacity);
     return session;
   }
   private readonly pool = new RunnerPool(
@@ -79,6 +80,12 @@ export class RunnerSessions {
   readonly domainDeletion = new RunnerDomainDeletion(this.navigation, this.pool, this.sessions,
     (id, domain) => this.requestClose(id, domain), () => this.disposed);
   get poolSnapshot() { return this.pool.snapshot; }
+  private pageCapacity = Infinity;
+  setPageCapacity(count: number) {
+    this.pageCapacity = count;
+    for (const session of this.sessions.values()) session.presentation.pages.setCapacity(count);
+    this.pool.forEachSession(session => session.presentation.pages.setCapacity(count));
+  }
   setTerminalTheme(theme: TerminalTheme) {
     if (this.terminalTheme === theme) return;
     this.terminalTheme = theme;

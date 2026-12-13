@@ -33,7 +33,7 @@ import { checkpoint, retained, sessionInvoke, type Member } from './hubAttachmen
 export class RunnerSession {
   readonly presentation: RunnerTerminalPresentation;
   get terminal() { return this.presentation.terminal; }
-  get logViewport() { return this.presentation.logViewport; }
+  get logViewport() { return this.presentation.pages.projection?.logViewport ?? this.presentation.logViewport; }
   hubSelections?: HubSelections;
   get requestedRunMode() {
     if (this.control.observationFresh) return this.control.snapshot.observation?.run_mode;
@@ -340,6 +340,7 @@ export class RunnerSession {
         this.captureVerified();
         this.submission.observe();
         this.geometry.observe();
+        this.presentation.pages.observe(this.control);
         return this.changed();
       }
     }, catalogs, observeAccountUsage, observationApplied);
@@ -354,6 +355,7 @@ export class RunnerSession {
     }, (bytes, consumed, provenance) => this.output.receive(bytes, consumed, provenance), {
       resize: (cols, rows) => this.presentation.resize(cols, rows),
       gap: (first, last) => {
+        this.presentation.pages.missingPrefix();
         this.terminal.reset();
         notifications.publish({}, { text: msg('lifecycle.outputGap', { first, last }), tone: 'warning' }, true);
       },

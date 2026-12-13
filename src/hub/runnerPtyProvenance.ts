@@ -3,13 +3,19 @@ import type { PtyProvenance } from '../../.project-config/managed/web-app-deskto
 import { RunnerPtyExtents, type PtyExtentWitness } from './runnerPtyExtents';
 import { RunnerReplayRows, type SourceRange } from './runnerReplayRows';
 
+import type { RunnerPages, Cut } from './RunnerPages';
+
 type RowStart = NonNullable<ReturnType<RunnerReplayRows['start']>>;
 type RowSpan = NonNullable<ReturnType<RunnerReplayRows['finish']>>;
 type Placement = { source: SourceRange; span: RowSpan; replay: boolean };
 type OrderedWrite = { witnesses: PtyExtentWitness[]; cursor: number; invalid: boolean;
-  committed: Placement[]; awaitingSlash: Placement[] };
+  committed: Placement[]; awaitingSlash: Placement[]; effects: Effect[]; split: Effect[] };
+type Effect = { cuts: Cut[]; apply(): void };
+function release(effects: Effect[]) {
+  for (const effect of effects.splice(0)) for (const cut of effect.cuts) cut.marker?.dispose();
+}
 type OpenRange = { index: number; source?: SourceRange; start?: RowStart; token: symbol; replay: boolean };
-type Batch = { id: number; count: number; open?: OpenRange; placed: Placement[] };
+type Batch = { id: number; count: number; open?: OpenRange; placed: Placement[]; cuts: Cut[] };
 
 function object(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
@@ -54,10 +60,12 @@ export class RunnerPtyProvenance {
   private batch?: Batch;
   private awaitingSlash: Placement[] = [];
 
-  constructor(private readonly terminal: Terminal) {
+  private split: Effect[] = [];
+
+  constructor(private readonly terminal: Terminal, private readonly pages?: RunnerPages) {
     this.rows = new RunnerReplayRows(terminal);
     this.handler = terminal.parser.registerOscHandler(6975, body => { this.frame(body); return true; });
-    this.resize = terminal.onResize(() => this.clear());
+    this.resize = terminal.onResize(() => this.resized());
   }
 
   begin(value?: PtyProvenance) {
@@ -68,6 +76,7 @@ export class RunnerPtyProvenance {
     this.lastBatch = 0;
     this.stream = value && /^[0-9a-f]{32}$/.test(value.streamId) && value.workspace ? value : undefined;
     this.extents = this.stream && new RunnerPtyExtents();
+    this.pages?.begin(this.stream?.streamId);
   }
 
   write(bytes: Uint8Array, parsed: () => void) {
@@ -77,17 +86,23 @@ export class RunnerPtyProvenance {
     }
     const { frames, previousTerminated } = this.extents.scan(bytes);
     const write: OrderedWrite = { witnesses: frames, cursor: 0, invalid: previousTerminated === false,
-      committed: [], awaitingSlash: [] };
+      committed: [], awaitingSlash: [], effects: [], split: [] };
     this.writes.push(write);
     this.terminal.write(bytes, () => {
       this.writes.shift();
       if (write.invalid || write.cursor !== write.witnesses.length) {
+        release(write.effects);
+        release(write.split);
+        this.pages?.gap();
         this.discardBatch();
         this.discardSplitCommit();
         for (const { span } of [...write.committed, ...write.awaitingSlash]) span.marker.dispose();
       } else {
         const settled = previousTerminated ? this.awaitingSlash.concat(write.committed) : write.committed;
         this.awaitingSlash = write.awaitingSlash;
+        if (previousTerminated) for (const effect of this.split) effect.apply();
+        this.split = write.split;
+        for (const effect of write.effects) effect.apply();
         for (const { source, span, replay } of settled) this.rows.settle(source, span, replay);
       }
       this.rows.parsed();
@@ -97,11 +112,31 @@ export class RunnerPtyProvenance {
 
   parsed() { this.rows.parsed(); }
 
+  // Reflow retires replay placement evidence. Work markers follow the
+  // normal buffer and retain their ordered transaction across that resize.
+  private resized() {
+    const batch = this.batch;
+    if (batch) {
+      if (batch.open?.start) {
+        batch.open.start.marker.dispose();
+        batch.open.start = undefined;
+      }
+      for (const { span } of batch.placed.splice(0)) span.marker.dispose();
+    }
+    for (const { span } of this.awaitingSlash.splice(0)) span.marker.dispose();
+    for (const write of this.writes) {
+      for (const { span } of [...write.committed.splice(0), ...write.awaitingSlash.splice(0)]) span.marker.dispose();
+    }
+    this.rows.clear();
+  }
+
   clear() {
     this.discardBatch();
     this.discardSplitCommit();
     for (const write of this.writes) {
       for (const { span } of [...write.committed, ...write.awaitingSlash]) span.marker.dispose();
+      release(write.effects);
+      release(write.split);
       write.committed.length = 0;
       write.awaitingSlash.length = 0;
     }
@@ -115,6 +150,7 @@ export class RunnerPtyProvenance {
   }
 
   private discardBatch() {
+    if (this.batch) for (const cut of this.batch.cuts) cut.marker?.dispose();
     this.batch?.open?.start?.marker.dispose();
     for (const { span } of this.batch?.placed ?? []) span.marker.dispose();
     this.batch = undefined;
@@ -122,6 +158,7 @@ export class RunnerPtyProvenance {
 
   private discardSplitCommit() {
     for (const { span } of this.awaitingSlash) span.marker.dispose();
+    release(this.split);
     this.awaitingSlash = [];
   }
 
@@ -139,7 +176,15 @@ export class RunnerPtyProvenance {
     if (!object(frame) || frame.v !== 1 || frame.stream_id !== stream.streamId) return;
     const { writer_id: writer, event, batch: id } = frame;
     if (typeof writer !== 'string' || !writer || this.retired.has(writer)) return;
-    if (event !== 'coverage' && event !== 'range' && event !== 'end' && event !== 'commit') return;
+    const effects = witness.splitTerminator ? write.split : write.effects;
+    if (event === 'work_ready') {
+      const { presentation_stream_id: identity, sequence } = frame;
+      if (typeof identity === 'string' && identity && ordinal(sequence))
+        effects.push({ cuts: [], apply: () => this.pages?.wake(identity, sequence) });
+      return;
+    }
+    if (event !== 'coverage' && event !== 'range' && event !== 'end' && event !== 'commit'
+      && event !== 'work_start' && event !== 'work_end') return;
 
     if (writer !== this.writer) {
       if (this.writer) this.retired.add(this.writer);
@@ -147,17 +192,41 @@ export class RunnerPtyProvenance {
       this.lastBatch = 0;
       this.discardBatch();
     }
-    if (event === 'coverage') return;
+    if (event === 'coverage') {
+      if (frame.status !== 'complete') effects.push({ cuts: [], apply: () => this.pages?.gap() });
+      return;
+    }
     if (!ordinal(id) || id <= 0 || id < this.lastBatch) return;
     if (id > this.lastBatch) {
       this.discardBatch();
       this.lastBatch = id;
-      if (event === 'range') this.batch = { id, count: 0, placed: [] };
+      if (event === 'range' || event === 'work_start' || event === 'commit')
+        this.batch = { id, count: 0, placed: [], cuts: [] };
     }
     const batch = this.batch;
-    if (!batch || batch.id !== id) return;
+    if (!batch || batch.id !== id) {
+      if (event === 'commit') effects.push({ cuts: [], apply: () => this.pages?.gap() });
+      return;
+    }
 
     switch (event) {
+      case 'work_start':
+      case 'work_end': {
+        const { index, boundary_id: boundary, presentation_id: divider } = frame;
+        const start = event === 'work_start';
+        if (batch.open || !ordinal(index) || index !== batch.count - (start ? 0 : 1)
+          || batch.cuts.some(cut => cut.index === index && !!cut.divider === !start)
+          || typeof boundary !== 'string' || !boundary ||
+          (!start && (typeof divider !== 'string' || !divider))) {
+          this.discardBatch();
+          return;
+        }
+        const buffer = this.terminal.buffer.active;
+        batch.cuts.push({ boundary, index, divider: start ? undefined : String(divider),
+          marker: this.pages && buffer.type === 'normal' ? this.terminal.registerMarker() : undefined,
+          column: buffer.cursorX });
+        break;
+      }
       case 'range': {
         const { index, origin, placed } = frame;
         const source = sourceRange(frame.source, stream.workspace);
@@ -185,10 +254,16 @@ export class RunnerPtyProvenance {
         break;
       }
       case 'commit':
-        if (batch.open || frame.count !== batch.count) this.discardBatch();
+        if (batch.open || frame.count !== batch.count ||
+          (frame.work_count === undefined ? 0 : frame.work_count) !== batch.cuts.length ||
+          batch.cuts.some(cut => cut.index >= batch.count)) {
+          this.discardBatch();
+          effects.push({ cuts: [], apply: () => this.pages?.gap() });
+        }
         else {
           const committed = witness.splitTerminator ? write.awaitingSlash : write.committed;
           committed.push(...batch.placed);
+          effects.push({ cuts: batch.cuts, apply: () => this.pages?.commit(writer, id, batch.cuts) });
           this.batch = undefined;
         }
         break;

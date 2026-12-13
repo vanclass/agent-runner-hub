@@ -17,6 +17,15 @@ export function mountedRunner(browser, operation, argument) {
       const identity = { tab, session: session.control.sessionId };
       switch (operation) {
         case 'identity': return identity;
+        case 'page-status': {
+          const pages = session.presentation.pages;
+          return { identity, count: pages.count, batch: pages.batch, pending: pages.pending.length,
+            stream: pages.connection?.stream, bindings: pages.connection?.bindings.size,
+            work: session.control.work.presentedAttempts.map(a => a.work?.state),
+            records: pages.records.map((p, i) => [p.selector.run_mode, p.completed, pages.removable(i)]),
+            menu: [...document.querySelectorAll('.hub-context-menu button')].map(b => [b.innerText, b.disabled]),
+            supported: session.control.snapshot.presentationSupported, state: session.control.snapshot.state };
+        }
         case 'watch-recovered-publication': {
           const control = session.control;
           if (tab !== argument.tab || control.snapshot.runnerSessionId !== argument.session) return false;
