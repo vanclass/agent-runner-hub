@@ -46,7 +46,12 @@ pub enum Request {
 impl Request {
     pub fn validate(&self) -> Result<(), &'static str> {
         let valid = match self {
-            Self::Subscribe { api_version, types } => *api_version == 1 && *types == ["log", "activity"],
+            Self::Subscribe { api_version, types } => {
+                let has = |kind: &str| types.iter().any(|value| value == kind);
+                *api_version == 1 && has("log")
+                    && (has("work") || has("activity"))
+                    && types.len() == 1 + usize::from(has("work")) + usize::from(has("activity"))
+            }
             Self::Read { api_version, subscription_id, .. } |
             Self::Unsubscribe { api_version, subscription_id } => *api_version == 1 && identity(subscription_id),
         };

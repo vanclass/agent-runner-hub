@@ -203,6 +203,11 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
   }
   const appPreferences: ApplicationPreferences = {
     installation, theme, terminalTheme, confirmRemoval, domainDisplay, retentionDays, shortcuts,
+    runnerPageRetentionCount: preferences.runnerPageRetentionCount,
+    onRunnerPageRetentionCount: runnerPageRetentionCount => {
+      preferences.update({ runnerPageRetentionCount });
+      refreshPreferences(revision => revision + 1);
+    },
     externalRunnerCount: preferences.externalRunnerCount,
     onExternalRunnerCount: externalRunnerCount => {
       preferences.update({ externalRunnerCount });

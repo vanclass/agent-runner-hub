@@ -1070,6 +1070,8 @@
     "saveFailed": "Hub preferences could not be saved: {{diagnostic}}. Changes apply to this window; the last saved preferences were retained.",
     "theme": "Application theme",
     "terminalTheme": "Terminal Theme",
+    "runnerPageRetentionCount": "Runner Page Retention Count",
+    "invalidPageRetention": "Enter a positive whole number.",
     "externalRunnerCount": "External Runner Count",
     "invalidExternalRunnerCount": "Enter a whole number from 1 to {{max}}.",
     "closeBehavior": "Close Button Behavior",

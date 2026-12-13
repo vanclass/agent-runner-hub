@@ -14,6 +14,34 @@ const geometry = browser => browser.execute(() => {
     latestVisible: latest.top >= view.top && latest.bottom <= view.top + node.clientHeight + 2,
     singleEntry: !!document.querySelector('.single-entry.active') };
 });
+export function pageRetentionCase(runnerRoot) {
+  return defineNativeCase({
+    id: 'runner-page-retention',
+    presentation: 'background',
+    async ready(browser) {
+      await browser.waitUntil(() => browser.execute(() => !!document.querySelector('.installation-setup[open], .shell-body')),
+        { timeout: startupMs, timeoutMsg: 'Hub shell unavailable' });
+    },
+    async run(browser) {
+      await readyInstalledHub(browser, runnerRoot);
+      const { settings } = new HubActions(browser);
+      assert.equal((await settings.field('runnerPageRetentionCount')).value, '10');
+      await settings.edit('runnerPageRetentionCount', 1);
+      await browser.waitUntil(async () => (await settings.saved())?.runnerPageRetentionCount === 1,
+        { timeoutMsg: 'Page count did not persist' });
+      await stopWatching(browser);
+      return { initial: 10, saved: 1 };
+    },
+    async afterRestart(browser) {
+      const hub = new HubActions(browser);
+      await hub.openConfiguration();
+      const restored = await hub.settings.field('runnerPageRetentionCount');
+      assert.equal(restored.value, '1');
+      return { restored: restored.value };
+    },
+  });
+}
+
 export function hubLogCase(runnerRoot, displayed = false) {
   return defineNativeCase({
     id: displayed ? 'hub-log-presentation' : 'hub-log',

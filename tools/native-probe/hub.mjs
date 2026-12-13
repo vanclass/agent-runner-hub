@@ -9,7 +9,7 @@ import { rendererProbe } from '../../tests/native/webdriver/probe.mjs';
 import { languageCase } from '../../tests/native/webdriver/language.mjs';
 import { notificationSoundsCase, notificationSoundEventsCase } from '../../tests/native/webdriver/notification-sounds.mjs';
 import { desktopWorkToastsCase, desktopWorkToastClickCase, desktopWorkToastZOrderCase, workloadExportToastCase } from '../../tests/native/webdriver/desktop-work-toasts.mjs';
-import { hubLogCase } from '../../tests/native/webdriver/hub-log.mjs';
+import { hubLogCase, pageRetentionCase } from '../../tests/native/webdriver/hub-log.mjs';
 import { subagentRun } from '../../tests/native/webdriver/subagent.mjs';
 import { composerNotIdle, composerRejections, terminalCommands, terminalShortcut } from '../../tests/native/webdriver/terminal-presentation.mjs';
 import { terminalGeometryCase } from '../../tests/native/webdriver/terminal-geometry.mjs';
@@ -65,6 +65,7 @@ export async function runProbe(args, { smoke = false } = {}) {
     hubLogCase(runnerRoot), hubLogCase(runnerRoot, true), subagentRun(runnerRoot), terminalCommands(runnerRoot), terminalCommands(runnerRoot, true),
     configurationPresentation(runnerRoot), domInteractions, notificationSoundsCase, notificationSoundEventsCase(runnerRoot)];
   if (process.platform === 'win32') {
+    cases.push(pageRetentionCase(runnerRoot));
     for (const shape of ['multiline', 'wrapped']) cases.push(semanticWorkCase(runnerRoot, root, 'runner', true, shape));
     cases.push(accountReservationPresentation(runnerRoot, values.get('--direct-root')), configurationActivity(runnerRoot),
       composerNotIdle(runnerRoot), composerRejections(runnerRoot), terminalShortcut(runnerRoot));

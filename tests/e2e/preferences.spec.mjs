@@ -788,6 +788,33 @@ for (const shortcuts of [null, 'Home', {}, { assign: 'Home', entry: 'Home', runn
   });
 }
 
+test('Runner page retention uses the settings editor and persists independently', async ({ page }) => {
+  await seed(page, JSON.stringify({ ...defaults, hubLogRetentionDays: 14 }));
+  await page.goto('/tests/fixtures/hub.html');
+  await openAppEntry(page, 'settings', 'page-retention');
+  const editor = page.getByRole('dialog', { name: 'Runner Page Retention Count' });
+  const count = editor.getByRole('spinbutton');
+  await expect(count).toBeFocused();
+  await expect(count).toHaveValue('10');
+  await count.press('0');
+  await expect(count).toHaveValue('0');
+  await count.press('Enter');
+  await expect(editor.getByRole('alert')).toBeVisible();
+  await count.fill('2');
+  await editor.getByRole('button', { name: 'Cancel' }).click();
+  const item = appItem(page, 'page-retention');
+  await expect(item).toBeFocused();
+  await expect(item.locator('.menu-value')).toHaveText('10');
+  await item.click();
+  await count.fill('1');
+  await count.press('Enter');
+  await expect(item.locator('.menu-value')).toHaveText('1');
+  await expect(appItem(page, 'retention').locator('.menu-value')).toHaveText('14');
+  await page.reload();
+  await openAppEntry(page, 'settings', 'page-retention');
+  await expect(count).toHaveValue('1');
+});
+
 test('retention popover validates, cancels and applies through existing preferences', async ({ page }) => {
   await seed(page, JSON.stringify({ ...defaults, hubLogRetentionDays: 14 }));
   await page.goto('/tests/fixtures/hub.html');

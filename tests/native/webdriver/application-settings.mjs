@@ -9,9 +9,13 @@ const entries = {
   domainDisplay: ['view', 'domain'],
   terminalTheme: ['view', 'terminal-theme'],
   retentionDays: ['settings', 'retention'],
+  runnerPageRetentionCount: ['settings', 'page-retention'],
   externalRunnerCount: ['settings', 'external-runners'],
 };
-const numericFields = { retentionDays: '#retention-days', externalRunnerCount: '#external-runners-count' };
+const numericFields = {
+  retentionDays: '#retention-days', runnerPageRetentionCount: '#runner-page-retention-count',
+  externalRunnerCount: '#external-runners-count',
+};
 const shortcutControls = {
   assign: '.shortcut-row:nth-of-type(1) button',
   entry: '.shortcut-row:nth-of-type(2) button',

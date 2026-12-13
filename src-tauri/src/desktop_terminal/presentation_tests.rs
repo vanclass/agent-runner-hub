@@ -4,6 +4,18 @@ fn capability() -> Value {
     json!({"version":1,"delivery":"pull","read_only":true,"lifetime":"process_session",
         "operations":["presentation.subscribe","presentation.read","presentation.unsubscribe"]})
 }
+#[test]
+fn work_subscription_preserves_log_dependency_and_exact_types() {
+    let validate = |types: Vec<&str>| presentation::Request::Subscribe {
+        api_version: 1, types: types.into_iter().map(String::from).collect(),
+    }.validate();
+    assert!(validate(vec!["log", "work"]).is_ok());
+    assert!(validate(vec!["log", "activity", "work"]).is_ok());
+    assert!(validate(vec!["work"]).is_err());
+    assert!(validate(vec!["log", "work", "work"]).is_err());
+    assert!(validate(vec!["log", "work", "other"]).is_err());
+}
+
 fn subscribe() -> presentation::Request { presentation::Request::Subscribe { api_version: 1, types: vec!["log".into(), "activity".into()] } }
 #[test]
 fn discovers_only_supported_pull_contract() {

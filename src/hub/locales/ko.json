@@ -1070,6 +1070,8 @@
     "saveFailed": "Hub 설정을 저장하지 못했습니다: {{diagnostic}}. 변경 사항은 이 창에 적용되며 마지막으로 저장된 설정은 유지했습니다.",
     "theme": "앱 테마",
     "terminalTheme": "터미널 테마",
+    "runnerPageRetentionCount": "Runner 페이지 보관 수",
+    "invalidPageRetention": "1 이상의 정수를 입력하세요.",
     "externalRunnerCount": "외부 Runner 수",
     "invalidExternalRunnerCount": "1부터 {{max}}까지의 정수를 입력하세요.",
     "closeBehavior": "닫기 버튼 동작",
