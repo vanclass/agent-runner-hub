@@ -10,7 +10,9 @@ export type Member = {
   state: 'opening' | 'live' | 'closing' | 'exited';
   high: number;
 };
-type Attachment = { epoch: number; sessions: Member[]; edits: Record<string, [number, string]> };
+type ImageEdit = { json: string; images: string[] };
+type Edit = string | ImageEdit;
+type Attachment = { epoch: number; sessions: Member[]; edits: Record<string, [number, Edit]> };
 let current: Attachment | undefined;
 
 export async function attachHub() {
@@ -53,17 +55,55 @@ export function reportRendering(workspace: HTMLElement) {
   return () => { host.__HUB_RENDER__ = undefined; };
 }
 
+// Composer projections include immutable base64 strings, also in pending and failed
+// submissions. Keep those strings by reference between writes, in JSON traversal order.
+function project(key: string, data: unknown): Edit {
+  const composer = data as { references?: unknown[]; inputs?: unknown[]; failed?: unknown[] } | undefined;
+  if ((key !== 'entry' && !key.startsWith('tab:')) ||
+      !(composer?.references?.length || composer?.inputs?.length || composer?.failed?.length))
+    return JSON.stringify(data) ?? '';
+  const images: string[] = [];
+  const json = JSON.stringify(data, (name, value) => {
+    if (name !== 'imageData' || typeof value !== 'string') return value;
+    images.push(value);
+    return '';
+  }) ?? '';
+  return images.length ? { json, images } : json;
+}
+
+function read(edit: Edit) {
+  if (typeof edit === 'string') return JSON.parse(edit);
+  let next = 0;
+  return JSON.parse(edit.json, (name, value) =>
+    name === 'imageData' && value === '' ? edit.images[next++] : value);
+}
+
+function sameEdit(previous: Edit, next: Edit) {
+  if (typeof next === 'string') return previous === next;
+  if (typeof previous === 'string') return previous.includes('"imageData":') && previous === wire(next);
+  return previous.json === next.json && previous.images.length === next.images.length
+    && previous.images.every((image, i) => image === next.images[i]);
+}
+
+function wire(edit: Edit) {
+  return typeof edit === 'string' ? edit : JSON.stringify(read(edit));
+}
+
 export function retained<T>(key: string): T | undefined {
   const edit = current?.edits[key];
-  return edit?.[1] ? JSON.parse(edit[1]) as T : undefined;
+  return edit?.[1] ? read(edit[1]) as T : undefined;
 }
 
 const pending = new Map<string, Promise<void>>();
 export function checkpoint(key: string, data: unknown) {
   if (!current) return Promise.resolve();
-  const value = JSON.stringify(data) ?? '';
+  const value = project(key, data);
   const latest = current.edits[key];
-  if (latest?.[1] === value) return pending.get(key) ?? Promise.resolve();
+  if (latest && sameEdit(latest[1], value)) {
+    // Compact native JSON on the first unchanged projection after adoption.
+    if (typeof latest[1] === 'string' && typeof value !== 'string') latest[1] = value;
+    return pending.get(key) ?? Promise.resolve();
+  }
   const state = current;
   const revision = (latest?.[0] ?? 0) + 1;
   state.edits[key] = [revision, value];
@@ -77,7 +117,7 @@ export function checkpoint(key: string, data: unknown) {
     try {
       while (current === state && state.edits[key] !== acknowledged) {
         const edit = state.edits[key];
-        await sessionInvoke<void>('hub_checkpoint', { key, revision: edit[0], value: edit[1] });
+        await sessionInvoke<void>('hub_checkpoint', { key, revision: edit[0], value: wire(edit[1]) });
         acknowledged = edit;
       }
     } catch (reason) {

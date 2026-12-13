@@ -2,6 +2,52 @@ import { test, expect, useRunnerTestSettings, transport } from './runner-test-se
 
 useRunnerTestSettings();
 
+test('image checkpoints compare exact bytes and preserve native JSON through rollback and removal', async ({ page }) => {
+  await transport(page);
+  await page.goto('/');
+  await expect.poll(() => page.evaluate(() => window.__HUB_EPOCH__)).toBe(1);
+  const result = await page.evaluate(async () => {
+    const { checkpoint, retained } = await import('/src/hub/hubAttachment.ts');
+    const bridge = window.__TAURI_INTERNALS__;
+    const invoke = bridge.invoke;
+    const writes = [];
+    const failure = new Error('capacity');
+    const key = 'tab:images';
+    bridge.invoke = async (name, args) => {
+      if (name !== 'hub_checkpoint' || args.key !== key) return invoke(name, args);
+      writes.push([args.revision, args.value]);
+      if (writes.length === 3) throw failure;
+    };
+    const data = { draft: 'imageData', references: [{ imageData: 'YQ==' }],
+      inputs: [{ items: [{ imageData: 'Yg==' }] }], failed: [{ items: [{ imageData: 'Yw==' }] }] };
+    const first = JSON.stringify(data);
+    await checkpoint(key, data);
+    await checkpoint(key, structuredClone(data));
+    data.references[0].imageData = 'ZA==';
+    const second = JSON.stringify(data);
+    await checkpoint(key, data);
+    const saved = retained(key);
+    const log = console.error;
+    let reported = false;
+    console.error = (...args) => {
+      if (args[0] === failure) reported = true;
+      else log(...args);
+    };
+    try {
+      await checkpoint(key, undefined).catch(error => { if (error !== failure) throw error; });
+    } finally { console.error = log; }
+    if (!reported) throw new Error('Expected the failed checkpoint diagnostic');
+    const rollback = retained(key);
+    await checkpoint(key, undefined);
+    bridge.invoke = invoke;
+    return { writes, first, second, saved, rollback, cleared: retained(key) === undefined };
+  });
+  expect(result.writes).toEqual([[1, result.first], [2, result.second], [3, ''], [3, '']]);
+  expect(result.saved).toEqual(JSON.parse(result.second));
+  expect(result.rollback).toEqual(result.saved);
+  expect(result.cleared).toBe(true);
+});
+
 test('a replacement reconciles the original command without dispatching the draft or answering replay queries', async ({ page }) => {
   await transport(page);
   await page.goto('/');
