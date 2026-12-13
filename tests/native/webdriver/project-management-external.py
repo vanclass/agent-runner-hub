@@ -120,8 +120,8 @@ if (root / "temp" / "registration-recovery-probe").is_file():
             if (self.request.accepted_intent["operation"] == "settings_apply" and boundary == "configuration_started"
                     and consume_marker("exit-settings-apply")):
                 os._exit(20)
-            # Stop before publication while the retained Project's registered paths still resolve.
-            if boundary == "structure_candidate" and consume_marker("exit-structure-apply"):
+            # Interrupt after publication and local installation, before registration settlement.
+            if boundary == "structure_local" and consume_marker("exit-structure-apply"):
                 os._exit(21)
 
         def fixture_settings_refresh(self, keep_package):

@@ -23,6 +23,29 @@ if sys.argv[1] == "register":
     packages = root / "local/runtime/python-env/Lib/site-packages"
     external = Path(__file__).with_name("project-management-external.py")
     (packages / "sitecustomize.py").write_bytes(external.read_bytes())
+elif sys.argv[1] == "repository":
+    from runner.scm.backends.git.project_setup import state
+    from runner.storage.json_persistence import load_json, dump_json
+    from tests.support.package_lifecycle_acceptance import initialize_git, git
+
+    checkout = root / "shared"
+    checkout.mkdir()
+    registry = root / "local/config/projects.json"
+    document = load_json(registry)
+    for name in ("Game", "Other"):
+        (root / name).rename(checkout / name)
+        entry = document["projects"][name]
+        for key in ("project_root", "source_root", "project_docs_root", "unity_root"):
+            entry[key] = "shared/" + entry[key]
+        entry["git_root"] = "shared"
+        state.publish(root, name, dict(management_mode="remote", transport="https",
+            visibility="private", default_branch="main", repository_name="previous"))
+        folder = state.settings_path(root, name).parent
+        dump_json(folder / "github.credentials.json", dict(github_owner="owner", github_token="fixture-token"))
+        dump_json(folder / "auto_commit_publish.json", dict(enabled=name == "Other"))
+    initialize_git(checkout)
+    git(checkout, "remote", "add", "origin", "https://github.com/owner/observed.git")
+    dump_json(registry, document)
 elif sys.argv[1] == "managed":
     from runner.configuration.runner_settings import runner_settings_path
     from runner.project_management import repositories

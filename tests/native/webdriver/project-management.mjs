@@ -801,6 +801,7 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       : flowsOnly ? 'project-registration-flows' : recoveryOnly ? 'project-registration-recovery'
       : registrationScope === 'managed' ? 'project-management-managed'
       : registrationScope === 'multi' ? 'project-management-multi'
+      : registrationScope === 'repository' ? 'project-management-repository'
       : settingsRecovery ? 'project-settings-recovery'
       : buildWeave ? 'project-management-buildweave' : workspaceApply ? 'project-management-workspace-apply'
       : refresh ? 'project-management-registration-refresh'
@@ -868,6 +869,8 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       installation = isolated ? await disposableInstallation(installed, profile, { managed: registrationScope === 'managed' })
         : { root: installed };
       if (!installation.root) throw new BlockedPrerequisite('Pass --runner-root for the installed read-only case.');
+      if (registrationScope === 'repository')
+        await exec(installation.python, ['-B', '-I', fixture, 'repository', installation.root], { ...options, cwd: installation.root });
       if (flowsOnly) await exec(installation.python, ['-B', '-I', fixture, 'seed-new-reuse', installation.root],
         { ...options, cwd: installation.root });
       if (buildWeave) await fs.writeFile(path.join(installation.root, 'temp', 'buildweave-probe'), '', { flag: 'wx' });
@@ -1002,6 +1005,12 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       }
       const settingsEntry = id => '.management-settings ' + entry(id);
       const clickEntry = id => click(settingsEntry(id) + ' button');
+      if (registrationScope === 'repository') {
+        const { exerciseRepository } = await import('./project-multi.mjs');
+        const drift = () => exec('git', ['remote', 'set-url', 'origin', 'https://github.com/owner/current.git'],
+          { ...options, cwd: path.join(installation.root, 'shared') });
+        return exerciseRepository({ browser, hub, click, drift, game: projectRow(game), other: projectRow(other), waitForSettings });
+      }
       if (registrationScope === 'managed') {
         const { exerciseManaged } = await import('./project-multi.mjs');
         return exerciseManaged({ browser, hub, click, clickEntry, project: projectRow(game), waitForSettings });
@@ -1286,7 +1295,16 @@ export function projectManagementCase(installed, isolated = true, partial = fals
             await exec('git', args, { ...options, cwd, env });
           }
         };
-        return exerciseMulti({ browser, hub, open, interrupt, establishHistory, openRegistration, registrationView, selectRegistration,
+        const studio = path.join(installation.root, 'studio');
+        const publication = async () => {
+          const registry = JSON.parse(await fs.readFile(path.join(installation.root, 'local/config/projects.json'), 'utf8'));
+          const { stdout } = await exec('git', ['rev-parse', 'HEAD'], { ...options, cwd: studio });
+          const entry = registry.projects.Alpha;
+          return { head: stdout.trim(), root: path.relative(studio, path.resolve(installation.root, entry.project_root)),
+            docs: path.relative(studio, path.resolve(installation.root, entry.project_docs_root)),
+            registration: entry.registration_id, request: entry.structure_binding?.request_id };
+        };
+        return exerciseMulti({ browser, hub, open, interrupt, establishHistory, publication, openRegistration, registrationView, selectRegistration,
           typeField, selectType, projectRow, click, clickEntry, request, waitForSettings });
       }
       async function expectFocus(selector) {

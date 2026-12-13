@@ -1,10 +1,10 @@
 import { test, expect } from '../../.project-config/managed/web-app-testing/fixture.mjs';
 
 function bridge() {
-  let input = false, review, applied, settings;
+  let input = false, review, applied, settings, order;
   window.multiRequest = (method, params, { workspace, original, other, response, row }) => {
     const single = { ...original, project: 'Flat', registration_id: 'c'.repeat(32) };
-    const projects = [original, workspace, single, other];
+    const projects = order ?? [original, workspace, single, other];
     const repositories = [
       { repository_id: 'repo', display_name: 'Studio', structure: 'multi', projects: [original, other] },
       { repository_id: 'flat', display_name: 'Flat repo', structure: 'single', projects: [single] },
@@ -18,7 +18,9 @@ function bridge() {
     switch (method) {
       case 'projects.list':
       case 'projects.order.capture': return response({ projects, repositories, order_id: 'order' });
-      case 'projects.order.apply': return response({ projects: params.projects });
+      case 'projects.order.apply':
+        order = params.projects;
+        return response({ projects: order });
       case 'repositories.open': return response({ draft_id, repository_id: 'repo', project: params.project,
         projects: ['Game', 'Other'], previous, origin: { repository_name: 'observed' },
         sources: { Game: { ...previous, repository_name: 'stored' }, Other: { ...previous, auto_commit_publish: true } },
@@ -72,17 +74,38 @@ export function multiCases(openManagement) {
   test('Multi groups follow exact captured order and keep selection', async ({ page }) => {
     await open(page);
     const sidebar = page.locator('.management-projects');
-    await expect(sidebar.locator('.repository-heading')).toHaveText(['Studio · Multi']);
-    await expect(sidebar.getByRole('button')).toHaveText(['Game', 'Other', 'Workspace', 'Flat']);
+    const heading = sidebar.getByRole('button', { name: 'Studio · Multi' });
+    const search = sidebar.getByRole('searchbox');
+    await expect(heading).toHaveAttribute('aria-expanded', 'true');
+    await heading.click();
+    await expect(sidebar.getByRole('button')).toHaveText(['Studio · Multi', 'Workspace', 'Flat']);
+    await search.fill('other');
+    await expect(sidebar.getByRole('button')).toHaveText(['Studio · Multi', 'Other']);
+    await search.fill('Studio');
+    await expect(sidebar.getByRole('button')).toHaveText(['Studio · Multi', 'Game', 'Other']);
+    await search.clear();
+    await expect(heading).toHaveAttribute('aria-expanded', 'false');
+    await heading.click();
+    await expect(sidebar.locator('[data-project-key] button')).toHaveText(['Game', 'Other', 'Workspace', 'Flat']);
     await sidebar.getByRole('button', { name: 'Game' }).press('Alt+ArrowDown');
-    await expect(sidebar.getByRole('button')).toHaveText(['Other', 'Game', 'Workspace', 'Flat']);
+    await expect(sidebar.locator('[data-project-key] button')).toHaveText(['Other', 'Game', 'Workspace', 'Flat']);
     await expect(sidebar.locator('[aria-current]')).toHaveText('Game');
     const order = (await calls(page)).find(item => item.method === 'projects.order.apply');
     expect(order.workerId).toBe(7);
     expect(order.params.projects.map(item => item.registration_id)).toEqual(['b'.repeat(32), undefined,
       'c'.repeat(32), 'a'.repeat(32)]);
     await sidebar.getByRole('button', { name: 'Game' }).press('Alt+ArrowDown');
-    await expect(sidebar.getByRole('button')).toHaveText(['Workspace', 'Game', 'Other', 'Flat']);
+    await expect(sidebar.locator('[data-project-key] button')).toHaveText(['Workspace', 'Other', 'Game', 'Flat']);
+    await heading.click();
+    await heading.press('Alt+ArrowDown');
+    await expect(sidebar.getByRole('button')).toHaveText(['Workspace', 'Flat', 'Studio · Multi']);
+    const moved = (await calls(page)).filter(item => item.method === 'projects.order.apply').at(-1);
+    expect(moved.workerId).toBe(7);
+    expect(moved.params.projects.map(item => item.registration_id)).toEqual([
+      undefined, 'c'.repeat(32), 'b'.repeat(32), 'a'.repeat(32)]);
+    await expect(heading).toHaveAttribute('aria-expanded', 'false');
+    await expect(heading).toBeFocused();
+    await heading.click();
     await expect(sidebar.locator('[aria-current]')).toHaveText('Game');
   });
   test('Multi Repository conflict, drift and stale synchronous Review', async ({ page }) => {

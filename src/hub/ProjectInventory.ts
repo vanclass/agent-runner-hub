@@ -25,12 +25,13 @@ export function projectGroups({ projects, repositories = [] }: ProjectList) {
     if (!groups.has(id)) groups.set(id, { repo, members: [] });
     groups.get(id)!.members.push(project);
   }
-  return Array.from(groups.values());
+  return Array.from(groups, ([id, group]) => ({ id, ...group }));
 }
 
 export function moveProject(snapshot: ProjectList, source: string, destination: string) {
   const groups = projectGroups(snapshot);
-  const index = (key: string) => groups.findIndex(group => group.members.some(item => projectKey(item) === key));
+  const index = (key: string) => groups.findIndex(group =>
+    group.id === key || group.members.some(item => projectKey(item) === key));
   const from = index(source);
   const to = index(destination);
   if (from < 0 || to < 0) return;
@@ -41,6 +42,7 @@ export function moveProject(snapshot: ProjectList, source: string, destination: 
     order.splice(anchor + (from < to ? 1 : 0), 0, ...moved);
     return order;
   }
+  if (groups[from].id === source || groups[to].id === destination) return;
   const members = groups[from].members;
   const slots = new Set(members);
   const target = members.findIndex(item => projectKey(item) === destination);

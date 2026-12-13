@@ -15,7 +15,12 @@
 .management-projects li[data-drop-target='true'] { outline: 2px solid var(--focus); outline-offset: 1px; }
 .management-projects button[aria-current='true'] { background: var(--selected); color: var(--selected-text); }
 .management-projects input { width: 100%; box-sizing: border-box; }
-.repository-heading { display: block; padding-block: .5em; overflow-wrap: anywhere; }
+.management-projects .repository-heading {
+  display: flex; align-items: center; justify-content: space-between; gap: .5em;
+  padding-block: .5em; white-space: normal; overflow-wrap: anywhere;
+}
+.repository-heading svg { flex: none; }
+.repository-heading[aria-expanded='false'] svg { transform: rotate(-90deg); }
 .management-projects button[data-member='true'] { padding-inline-start: 1.5em; }
 .repository-settings, .repository-settings fieldset { min-width: 0; overflow-wrap: anywhere; }
 .repository-settings fieldset { border: 1px solid var(--border); }

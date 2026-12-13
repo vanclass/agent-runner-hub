@@ -31,13 +31,15 @@ Successful Workspace Report Apply settles synchronously. An exact success reply 
 
 ## Repository membership and conversion
 
-[Inventory](../../src/hub/ProjectInventory.ts) joins each Runner Repository to the exact Project display identities in the flat list. Only Multi members share a heading, including a sole remaining member. The first member places the group. Drag or Alt+Arrow reorders siblings within their existing slots. Moving across groups moves the whole displayed group. Hub sends one complete permutation on the capture Worker and keeps the companion inventory when Apply returns only Projects.
+[Inventory](../../src/hub/ProjectInventory.ts) joins Runner Repository membership to exact Project identities in the flat order. Single Projects stay flat. The first Multi member places the heading, which remains even for a sole child. [Project Settings](../../src/hub/ProjectSettingsScreen.tsx) remembers collapsed headings locally by `repository_id`. Folding leaves selection and drafts intact. A search temporarily expands matching groups and shows matching Projects or all members of a matching Repository.
+
+Drag or Alt+Arrow reorders siblings within their existing slots. Moving a heading, including a collapsed heading, or moving across groups carries the whole group. Hub submits the complete permutation on the capture Worker and keeps the companion inventory when Apply returns only Projects.
 
 [Repository SCM](../../src/hub/RepositorySettings.tsx) opens from Project Settings with Runner's Repository binding when present. One draft covers all listed members. Review accepts explicit conflict sources, typed edits and any required remote connection decision. Protected values appear as configuration status. Editing invalidates the previous Review. Apply uses the exact Review on the opening Worker and reports the returned generation and members synchronously. Project preferences, Versioning, Components and BuildWeave remain separate.
 
 [Conversion](../../src/hub/ProjectStructure.tsx) follows the offered Settings action. Structured Submit supplies a child folder for conversion to Multi or a null child for promotion to Single, with the applicable Shared, retained and semantic paths. Runner returns the mappings, branch, dependency changes and execution scope. Only an account-required Review requests configured profiles and sends a selected account. The Settings observer owns the resulting Apply. After interruption, reopen the same registration and inspect the retained request before continuing through Runner's current Review.
 
-Recovery requires Runner to resolve the same registration. If publication has moved the source and Runner returns `PROJECT_REGISTRY_PATH_MISSING` on reopen, Hub shows the diagnostic and guidance. It cannot resume until Runner resolves the path and offers the retained request. Do not start a replacement conversion.
+After publication and local installation, the registered paths can still describe the old layout. Reopening the same Project lets Runner verify the retained conversion and return its structure Review directly, without opening the ordinary editor. Hub shows the recovery evidence and waits for explicit Apply using the current Review ID. Runner resumes the original request, reuses the published revision and settles the same registration. If Runner cannot verify recovery, Hub surfaces its diagnostic without starting another conversion.
 
 ## Registration
 
@@ -107,7 +109,7 @@ The observer uses matching Runner evidence to associate uncertain delivery with 
 
 ## Focused evidence
 
-- The [Multi and managed cases](../../tests/native/webdriver/project-multi.mjs) use the existing Windows probe and a disposable Runner installation. Select `project-management-multi` for local Repository registration, conversion and interruption, or `project-management-managed` for a named fixture account. The latter exercises Runner's execution path with scripted App Server responses. It does not verify live Provider service or credentials.
+- The [Windows cases](../../tests/native/webdriver/project-multi.mjs) use a disposable Runner installation. Select `project-management-multi` for disclosure, order and conversion interrupted at `structure_local`. Select `project-management-repository` for conflicting member settings, native Git origin drift, stale Review rejection, reconciliation and verification from a sibling. The `project-management-managed` case exercises a named fixture account with scripted App Server responses. These cases do not verify live Provider service or credentials.
 - [Multi renderer cases](../../tests/e2e/project-multi.mjs) use the Project Management bridge fixture to check interleaved ordering, conflict and drift choices, stale Review rejection, structured paths, account gating and uncertain delivery.
 
 - [Native pipe tests](../../src-tauri/src/project_management_tests.rs) cover correlation, stderr isolation, startup, process exit and explicit shutdown.

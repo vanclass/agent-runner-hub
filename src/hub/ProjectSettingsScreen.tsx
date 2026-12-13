@@ -16,6 +16,14 @@ export function ProjectSettingsScreen({ model, active, openDetails, windowGenera
 }) {
   const { t, tr } = useHubTranslation();
   const [query, setQuery] = useState('');
+  const [collapsed, setCollapsed] = useState(new Set<string>());
+  function toggle(id: string) {
+    setCollapsed(previous => {
+      const next = new Set(previous);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+  }
   const [dropTarget, setDropTarget] = useState<string>();
   const dragged = useRef<string>();
   const settingsInputs = useRef<SettingsInputMemory>(new Map());
@@ -25,10 +33,14 @@ export function ProjectSettingsScreen({ model, active, openDetails, windowGenera
   const name = (item: ProjectIdentity) => item.owner === 'Workspace' ? t('project.workspace') : item.project;
   const matches = (text: string) => text.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase());
   const groups = projectGroups(model);
-  const visible = groups.flatMap(({ repo, members }) => {
+  const searching = !!query.trim();
+  const visible = groups.flatMap(({ id, repo, members }) => {
     const group = repo?.structure === 'multi' ? repo : undefined;
-    return members.filter(item => matches(name(item)) || (group && matches(group.display_name)))
-      .map((item, index) => ({ item, group, first: !index }));
+    const items = members.filter(item => matches(name(item)) || (group && matches(group.display_name)));
+    if (!items.length) return [];
+    const expanded = !group || searching || !collapsed.has(group.repository_id);
+    const rows = expanded ? items.map(item => ({ key: projectKey(item), group, item, expanded })) : [];
+    return group ? [{ key: id, group, item: undefined, expanded }, ...rows] : rows;
   });
   const selectedKey = model.selected && projectKey(model.selected);
   const repository = groups.find(group => group.members.some(member => projectKey(member) === selectedKey))?.repo;
@@ -45,17 +57,25 @@ export function ProjectSettingsScreen({ model, active, openDetails, windowGenera
       <aside className="management-projects" aria-label={t('project.list')}>
         <input type="search" aria-label={t('project.search')} placeholder={t('project.searchPlaceholder')} value={query}
           onChange={event => setQuery(event.target.value)} />
-        <ul>{visible.map(({ item, group, first }, index) => {
-          const key = projectKey(item);
+        <ul>{visible.map(({ key, item, group, expanded }, index) => {
           const reorder = connected && canOrder && !model.pending;
-          return <li key={key} data-project-key={key} data-drop-target={dropTarget === key} draggable={reorder}
+          const canDrop = () => reorder && dragged.current && dragged.current !== key &&
+            !(group && visible.some(row => row.key === dragged.current && row.group === group && (!item || !row.item)));
+          return <li key={key} data-project-key={item && key} data-drop-target={dropTarget === key} draggable={reorder}
+            onKeyDown={event => {
+              if (!reorder || !event.altKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+              const step = event.key === 'ArrowUp' ? -1 : 1;
+              let next = index + step;
+              while (group && visible[next]?.group === group && (!item || !visible[next].item)) next += step;
+              if (visible[next]) { event.preventDefault(); void model.reorder(key, visible[next].key); }
+            }}
             onDragStart={event => {
               dragged.current = key;
               event.dataTransfer.effectAllowed = 'move';
               event.dataTransfer.setData('text/plain', key);
             }}
             onDragOver={event => {
-              if (!reorder || !dragged.current || dragged.current === key) return;
+              if (!canDrop()) return;
               event.preventDefault();
               event.dataTransfer.dropEffect = 'move';
               setDropTarget(key);
@@ -64,23 +84,23 @@ export function ProjectSettingsScreen({ model, active, openDetails, windowGenera
             onDragEnd={() => { dragged.current = undefined; setDropTarget(undefined); }}
             onDrop={event => {
               event.preventDefault();
-              if (reorder && dragged.current) void model.reorder(dragged.current, key);
+              if (canDrop() && dragged.current) void model.reorder(dragged.current, key);
               dragged.current = undefined;
               setDropTarget(undefined);
             }}>
-            {first && group && <strong className="repository-heading" title={group.repository_id}>
-              {group.display_name} · Multi
-            </strong>}
-            <button type="button" disabled={!connected || model.pending} title={name(item)}
+            {!item && group && <button type="button" className="repository-heading" title={group.repository_id}
+              aria-expanded={expanded} aria-disabled={searching} onClick={() => !searching && toggle(group.repository_id)}>
+              <strong>{group.display_name} · Multi</strong>
+              <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5">
+                <path d="m3 4.5 3 3 3-3" />
+              </svg>
+            </button>}
+            {item && <button type="button" disabled={!connected || model.pending} title={name(item)}
               data-member={!!group}
               aria-current={model.selected && projectKey(model.selected) === key ? 'true' : undefined}
-              onClick={() => void model.openSettings(item)} onKeyDown={event => {
-                if (!reorder || !event.altKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
-                const other = visible[index + (event.key === 'ArrowUp' ? -1 : 1)];
-                if (other) { event.preventDefault(); void model.reorder(key, projectKey(other.item)); }
-              }}>
+              onClick={() => void model.openSettings(item)}>
               {name(item)}
-            </button>
+            </button>}
           </li>;
         })}</ul>
       </aside>
