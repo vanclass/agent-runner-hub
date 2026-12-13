@@ -57,6 +57,86 @@ const calls = page => page.evaluate(() => window.__usageOperations.requests.map(
 const finish = (page, index, state, reply) => page.evaluate(({ index, state, reply }) =>
   window.__usageOperations.finish(index, state, reply), { index, state, reply });
 
+test('usage drag keeps Provider boundaries, exact targets and saved slots across restart', async ({ page }, info) => {
+  await page.setViewportSize({ width: 620, height: 860 });
+  await transport(page, undefined, { auto: true, work: true, accountUsage: true });
+  await configure(page);
+  await create(page);
+  await advertise(page);
+  const observe = (provider, profile, at = 1) => send(page, 'pty-1',
+    sample(provider, profile, at, { weekly_remaining_percent: String(50 + at) }));
+  await observe('codex', 'Alpha');
+  await observe('codex', 'alpha');
+  await observe('claude', 'Beta');
+  const usage = page.locator('[data-sidebar-group="account-usage"]');
+  const names = usage.locator('.account-usage-name');
+  const headings = usage.locator('h3');
+  const rows = usage.locator('.account-usage-account-heading');
+  const preferences = () => page.evaluate(() =>
+    JSON.parse(localStorage.getItem('agent-runner-hub.preferences.v1')));
+  const selected = () => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.config.current.account);
+  const selection = await selected();
+  await expect(names).toHaveText(['Alpha', 'alpha', 'Beta']);
+  for (const theme of ['light', 'black']) {
+    if (theme === 'black') {
+      await chooseAppPreference(page, 'view', 'theme', 'black');
+      await page.keyboard.press('Escape');
+    }
+    await expect(headings.locator('.provider-icon')).toHaveCount(2);
+    const colors = await headings.evaluateAll(nodes => nodes.map(n => getComputedStyle(n).backgroundColor));
+    expect(colors[0]).not.toBe(colors[1]);
+    expect(await usage.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    await usage.screenshot({ path: info.outputPath('providers-' + theme + '.png') });
+  }
+  const before = await preferences();
+  const drag = async (from, to, outcome = 'drop') => {
+    const start = await from.locator('.usage-grip').boundingBox();
+    const end = await to.boundingBox();
+    await page.mouse.move(start.x + 4, start.y + 6);
+    await page.mouse.down();
+    await page.mouse.move(end.x + 30, end.y + end.height / 2, { steps: 7 });
+    await expect(usage.locator('.usage-preview')).toBeVisible();
+    await expect(usage.locator('.runner-drop-space')).toHaveCount(outcome === 'invalid' ? 0 : 1);
+    if (outcome === 'cancel') await page.keyboard.press('Escape');
+    await page.mouse.up();
+    await expect(usage.locator('.usage-preview')).toHaveCount(0);
+  };
+  await drag(headings.first(), headings.last(), 'cancel');
+  await drag(rows.first(), rows.last(), 'invalid');
+  expect(await preferences()).toEqual(before);
+  await expect(names).toHaveText(['Alpha', 'alpha', 'Beta']);
+  await drag(rows.first(), rows.nth(1));
+  await expect(names).toHaveText(['alpha', 'Alpha', 'Beta']);
+  await drag(headings.last(), headings.first());
+  await expect(names).toHaveText(['Beta', 'alpha', 'Alpha']);
+  await observe('codex', 'Alpha', 2);
+  await observe('codex', 'New');
+  await expect(names).toHaveText(['Beta', 'alpha', 'Alpha', 'New']);
+  const { accountUsageOrder, ...other } = await preferences();
+  expect(other).toEqual(before);
+  expect(accountUsageOrder).toEqual([
+    { provider: 'claude', accounts: [['/fixture/install', 'Beta']] },
+    { provider: 'codex', accounts: [['/fixture/install', 'alpha'], ['/fixture/install', 'Alpha']] },
+  ]);
+  expect(await selected()).toEqual(selection);
+  expect(await calls(page)).toHaveLength(0);
+  await rows.nth(1).locator('.account-usage-refresh').click();
+  await expect.poll(() => calls(page)).toMatchObject([{ account: { agent_id: 'codex', profile_name: 'alpha' } }]);
+  await rows.first().locator('.account-usage-remove').click();
+  await expect(headings).toHaveText(['Codex']);
+  await drag(rows.first(), rows.nth(1));
+  await observe('claude', 'Beta', 3);
+  await expect(names).toHaveText(['Beta', 'Alpha', 'alpha', 'New']);
+  await page.reload();
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.observed.has('pty-1'))).toBe(true);
+  await expect(usage).toHaveCount(0);
+  await observe('codex', 'New');
+  await observe('codex', 'alpha');
+  await observe('claude', 'Beta');
+  await observe('codex', 'Alpha');
+  await expect(names).toHaveText(['Beta', 'Alpha', 'alpha', 'New']);
+});
+
 test('account usage follows pooled and inactive Runners within one Hub lifetime', async ({ page }) => {
   await transport(page, undefined, { auto: true, work: true, accountUsage: true });
   await page.addInitScript(({ key, legacy }) => {
@@ -151,6 +231,26 @@ test('account usage merges initial and live events from restored tabs while coll
   await expect(usage.getByRole('meter', { name: 'Weekly' })).toHaveCount(2);
   for (const value of ['60%', '55%'])
     await expect(usage.locator(`[role="meter"][aria-valuetext="${value}"]`)).toBeVisible();
+});
+
+test('usage order distinguishes installations and preserves unavailable accounts and Providers', async ({ page }) => {
+  await page.goto('/');
+  const actual = await page.evaluate(async payload => {
+    const { HubAccountUsage } = await import('/src/hub/HubAccountUsage.ts');
+    const { usagePresentation } = await import('/src/hub/accountUsageOrder.ts');
+    const store = new HubAccountUsage();
+    for (const root of ['C:/first', 'C:/second', 'C:/third']) store.receive(payload, root);
+    const saved = usagePresentation(store.getSnapshot()).move('codex', 2, 0);
+    const next = new HubAccountUsage();
+    next.receive(payload, 'c:/FIRST/');
+    next.receive({ ...payload, agent_id: 'claude' }, 'C:/first');
+    next.receive(payload, 'C:/second');
+    const partial = usagePresentation(next.getSnapshot(), saved).move('codex', 0, 1);
+    next.receive(payload, 'C:/third');
+    const { groups } = usagePresentation(next.getSnapshot(), partial);
+    return groups.map(([provider, rows]) => [provider, rows.map(row => row.installationRoot)]);
+  }, sample('codex', 'shared', 1, { weekly_remaining_percent: '72' }));
+  expect(actual).toEqual([['codex', ['C:/third', 'C:/second', 'c:/FIRST/']], ['claude', ['C:/first']]]);
 });
 
 test('account usage store publishes immutable snapshots and accepts registration after removal', async ({ page }) => {
@@ -822,6 +922,8 @@ test('account usage sidebar scrolls separately and supports keyboard removal and
   const usageBox = await usage.boundingBox();
   const sidebarBox = await sidebar.boundingBox();
   expect(usageBox.y + usageBox.height).toBeCloseTo(sidebarBox.y + sidebarBox.height, 0);
+  expect(await body.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+  expect(await usage.locator('.account-usage-name').first().evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
   await sidebar.screenshot({ path: info.outputPath('usage-light.png') });
   await chooseAppPreference(page, 'view', 'theme', 'black');
   await expect(page.locator('.hub')).toHaveAttribute('data-theme', 'black');

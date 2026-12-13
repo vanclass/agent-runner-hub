@@ -1,11 +1,36 @@
 .account-usage-account { --usage-low: #b13640; }
 .hub[data-theme='black'] .account-usage-account { --usage-low: #f1868f; }
 .account-usage-provider h3 {
-  margin: 4px 4px 1px; color: var(--muted); font-size: 11px; font-weight: 650; overflow-wrap: anywhere;
+  display: flex; align-items: center; gap: 5px; margin: 0 0 1px; padding: 3px 4px;
+  color: var(--text); background: var(--hover); border-radius: 5px;
+  font-size: 12px; font-weight: 650; overflow-wrap: anywhere;
+}
+.account-usage-provider[data-provider='codex'] h3 { color: #154e8f; background: #deecff; }
+.account-usage-provider[data-provider='claude'] h3 { color: #903c0c; background: #ffead7; }
+.hub[data-theme='black'] .account-usage-provider[data-provider='codex'] h3 { color: #bcdbff; background: #172e4a; }
+.hub[data-theme='black'] .account-usage-provider[data-provider='claude'] h3 { color: #ffc18e; background: #452919; }
+.account-usage-provider h3 .provider-icon { color: inherit; width: 15px; height: 15px; }
+.usage-grip { flex: none; opacity: .65; }
+.account-usage-provider { padding-block-start: 4px; }
+.usage-groups, .account-usage-provider ul { position: relative; --runner-list-padding: 0px; }
+.usage-groups h3, .account-usage-account-heading { cursor: grab; user-select: none; }
+.usage-groups[data-moving] :is(.account-usage-provider, .account-usage-account) {
+  transition: transform 160ms ease-out;
+}
+.usage-groups[data-moving='move'] [data-usage-origin] { opacity: 0; }
+.usage-groups[data-moving='invalid'] [data-usage-origin] { opacity: .45; }
+.usage-preview {
+  display: flex; align-items: center; gap: 5px; padding: 4px; border-radius: 5px; font-size: 12px; font-weight: 600;
+}
+.hub:has(.usage-groups[data-moving='invalid']) * { cursor: not-allowed !important; }
+.hub:has(.usage-groups[data-moving='move']) * { cursor: grabbing !important; }
+.usage-preview span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (prefers-reduced-motion: reduce) {
+  .usage-groups[data-moving] :is(.account-usage-provider, .account-usage-account) { transition: none; }
 }
 .account-usage-provider ul { margin: 0; padding: 0; list-style: none; }
 .account-usage-account {
-  display: grid; gap: 2px; padding: 2px 4px 4px;
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; padding: 2px 4px 4px;
 }
 .account-usage-account + .account-usage-account { border-block-start: 1px solid var(--border); }
 .account-usage-account-heading { display: flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; }
@@ -42,6 +67,16 @@
 .account-usage-quota[data-color='red'] { --usage-fill: var(--usage-low); }
 .account-usage-quota .account-usage-number { color: var(--usage-fill); }
 .account-usage-credits { align-items: center; }
+@media (max-width: 800px) {
+  .account-usage-account-heading { position: relative; flex-wrap: wrap; row-gap: 0; }
+  .account-usage-account-heading .usage-grip { height: 21px; }
+  .account-usage-account:not(:hover, :focus-within) .account-usage-actions {
+    position: absolute; inset-inline-end: 0; top: 0;
+  }
+  .account-usage-status { order: 1; width: 100%; }
+  .account-usage-name { flex: 1; }
+  .account-usage-credits { flex-wrap: wrap; row-gap: 1px; }
+}
 .account-usage-credits .reset-credit-use { flex: none; margin-inline-start: auto; padding: 1px 6px; }
 .hub .reset-credit-use, .reset-credit-actions button {
   border: 1px solid var(--border); border-radius: 5px; background: var(--inset);

@@ -1,3 +1,4 @@
+import { sidebarInsertion } from './sidebarDrag';
 import type { DomainMove } from './RunnerNavigation';
 
 type DomainSlot = { id: string; section: HTMLElement; top: number };
@@ -42,16 +43,7 @@ export function domainInsertion(drag: DomainDrag | undefined) {
   if (drag?.intent?.kind !== 'move') return;
   const { slots, sourceIndex, pitch, end } = drag.geometry;
   const { index } = drag.intent;
-  const anchor = index < sourceIndex ? index : index + 1;
-  return {
-    top: (slots[anchor]?.top ?? end) - (index >= sourceIndex ? pitch : 0),
-    height: pitch,
-    offset: (id: string) => {
-      const peer = slots.findIndex(slot => slot.id === id);
-      if (peer >= index && peer < sourceIndex) return pitch;
-      return peer > sourceIndex && peer <= index ? -pitch : 0;
-    },
-  };
+  return sidebarInsertion(slots, sourceIndex, pitch, end, index);
 }
 
 export function hitDomain(container: HTMLElement, drag: DomainDrag, x: number, y: number): DomainIntent | undefined {

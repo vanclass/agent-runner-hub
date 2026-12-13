@@ -1,3 +1,4 @@
+import { type UsageOrder, validUsageOrder } from './accountUsageOrder';
 import type { EntryDefaults, SingleEntryDefaults } from './singleEntry';
 import { isWorkCompletionTrigger, restoreWorkCompletionUrl, type WorkCompletionTrigger, type WorkCompletionUrl } from './workCompletionUrl';
 import { hubStorage } from './hubStorage';
@@ -16,6 +17,7 @@ export type HubLanguage = 'en' | 'ko';
 export type HubTheme = 'light' | 'black';
 export type HubCloseBehavior = 'exit' | 'tray';
 export type HubPreferencesValue = { version: 1; language: HubLanguage; theme: HubTheme; terminalTheme?: TerminalThemePreference; singleEntry: SingleEntryDefaults;
+  accountUsageOrder?: UsageOrder;
   closeBehavior?: HubCloseBehavior; externalRunnerCount?: number;
   runnerSelections?: Record<string, EntryDefaults>; confirmRunnerRemoval: boolean; shortcuts?: ShortcutMap; domainDisplay?: DomainDisplay;
   hubLogRetentionDays?: number; notificationSounds?: NotificationSoundSelections;
@@ -178,7 +180,7 @@ export class HubPreferences {
       const value: unknown = JSON.parse(raw);
       if (!object(value) || !keys(value, ['version', 'language', 'theme', 'terminalTheme', 'singleEntry', 'runnerSelections', 'confirmRunnerRemoval', 'shortcuts', 'domainDisplay', 'hubLogRetentionDays', 'notificationSounds',
         'desktopWorkPopups', 'desktopWorkDisplay', 'desktopWorkDisplayName', 'desktopWorkCopyRevision', 'desktopWorkActivateHub',
-        'workCompletionUrlEnabled', 'workCompletionLastTrigger', 'singleEntryCompletionUrl', 'accountAvatars', 'closeBehavior',
+        'workCompletionUrlEnabled', 'workCompletionLastTrigger', 'singleEntryCompletionUrl', 'accountAvatars', 'accountUsageOrder', 'closeBehavior',
         'externalRunnerCount', 'runnerPageRetentionCount']) || value.version !== 1
         || (value.workCompletionUrlEnabled !== undefined && typeof value.workCompletionUrlEnabled !== 'boolean')
         || (value.workCompletionLastTrigger !== undefined && !isWorkCompletionTrigger(value.workCompletionLastTrigger))
@@ -201,11 +203,14 @@ export class HubPreferences {
       if (!singleEntry) { this.retainOriginal(); return; }
       const runnerSelections = value.runnerSelections === undefined ? undefined : projectRunnerSelections(value.runnerSelections);
       if (value.runnerSelections !== undefined && !runnerSelections) { this.retainOriginal(); return; }
+      const accountUsageOrder = value.accountUsageOrder;
+      if (accountUsageOrder !== undefined && !validUsageOrder(accountUsageOrder)) { this.retainOriginal(); return; }
       const accountAvatars = value.accountAvatars === undefined ? undefined : projectAccountAvatars(value.accountAvatars);
       if (value.accountAvatars !== undefined && !accountAvatars) { this.retainOriginal(); return; }
       const shortcuts = value.shortcuts === undefined ? undefined : restoreShortcuts(value.shortcuts);
       const singleEntryCompletionUrl = restoreWorkCompletionUrl(value.singleEntryCompletionUrl);
       this.value = { version: 1, language: value.language as HubLanguage, theme: value.theme as HubTheme, singleEntry,
+        ...(accountUsageOrder ? { accountUsageOrder } : {}),
         ...(value.externalRunnerCount !== undefined ? { externalRunnerCount: value.externalRunnerCount as number } : {}),
         ...(value.runnerPageRetentionCount !== undefined ? { runnerPageRetentionCount: value.runnerPageRetentionCount as number } : {}),
         ...(value.closeBehavior !== undefined ? { closeBehavior: value.closeBehavior } : {}),
@@ -291,6 +296,7 @@ export class HubPreferences {
     if ('terminalTheme' in change && !validTerminalTheme(change.terminalTheme)) return;
     if (change.hubLogRetentionDays !== undefined && !validRetentionDays(change.hubLogRetentionDays)) return;
     if (change.domainDisplay !== undefined && !domainOptions.some(option => option.value === change.domainDisplay)) return;
+    if (change.accountUsageOrder !== undefined && !validUsageOrder(change.accountUsageOrder)) return;
     const singleEntry = projectSingleEntryDefaults(change.singleEntry ?? this.value.singleEntry);
     if (!singleEntry) return;
     const runnerSelections = change.runnerSelections === undefined ? undefined : projectRunnerSelections(change.runnerSelections);

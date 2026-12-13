@@ -67,7 +67,10 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
   const liveRunners = useSyncExternalStore(sessions.subscribe, sessions.getSnapshot);
   const [usageOperations] = useState(() => new AccountUsageOperations(accountUsage, sessions.accountUsageConnections));
   useEffect(() => usageOperations.start(sessions.subscribe), [usageOperations, sessions]);
-  const usageGroup = useAccountUsageGroup(accountUsage, usageOperations);
+  const usageGroup = useAccountUsageGroup(accountUsage, usageOperations, preferences.value.accountUsageOrder, accountUsageOrder => {
+    preferences.update({ accountUsageOrder });
+    refreshPreferences(revision => revision + 1);
+  });
   const operations = useHubOperations();
   useRunnerRestartOperations(sessions.restarts, sessions.subscribe, operations.update);
   const [hubLog] = useState(() => new HubLog(preferences.logRetentionDays));

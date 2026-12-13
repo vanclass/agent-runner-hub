@@ -29,6 +29,7 @@ import { hubModalInteractions } from '../../tests/native/webdriver/hub-modal-int
 import { controlledReplacementCase } from '../../tests/native/webdriver/controlled-replacement.mjs';
 import { replacementCase } from '../../tests/native/webdriver/replacement.mjs';
 import { providerNavigationCase, providerReservationCase, providerSwitchCase, providerWorkCase } from '../../tests/native/webdriver/provider-switch.mjs';
+import { usageOrderCase } from '../../tests/native/webdriver/account-usage-order.mjs';
 import { menuPresentation } from '../../tests/native/webdriver/menu-presentation.mjs';
 import { videoEditorDuringCommand, videoEditorDuringProviderWork } from '../../tests/native/webdriver/video-editor.mjs';
 import { quickSettings, reasoningFit } from '../../tests/native/webdriver/quick-settings.mjs';
@@ -72,6 +73,7 @@ export async function runProbe(args, { smoke = false } = {}) {
     cases.push(composerClipboardCase(runnerRoot));
     cases.push(...['fresh', 'promotion', 'target-mismatch'].map(allocation => singleEntrySettingsCase(runnerRoot, allocation)));
     cases.push(hubModalInteractions(runnerRoot), reasoningFit(runnerRoot));
+    cases.push(usageOrderCase(runnerRoot, 'light'), usageOrderCase(runnerRoot, 'black'));
     cases.push(accountUsageReadOnly(runnerRoot), runnerTabMenu(runnerRoot), instanceStorage(runnerRoot), desktopWorkToastsCase, desktopWorkToastClickCase,
       desktopWorkToastZOrderCase, workloadExportToastCase, workloadManagementCase(runnerRoot), externalWorkPoolCase(runnerRoot),
       workloadManagementCase(runnerRoot, 'workload-management-settlement'), workloadWarningsCase(runnerRoot),

@@ -35,6 +35,33 @@ test('external Runner count starts after verification, resizes live, and restore
   await page.reload();
   await expect.poll(counts).toEqual([1]);
 });
+for (const transient of [false, true]) test('account usage preference storage, transient=' + transient, async ({ page }) => {
+  const legacy = JSON.stringify({ ...defaults, language: 'ko', theme: 'black' });
+  await seed(page, legacy);
+  if (transient) {
+    await page.addInitScript(installRunnerTransport, {});
+    await page.addInitScript(() => { window.__HUB_TRANSIENT__ = true; });
+  }
+  await page.goto('/');
+  const result = await page.evaluate(async key => {
+    const { HubPreferences } = await import('/src/hub/preferences.ts');
+    const store = new HubPreferences();
+    const before = structuredClone({ ...store.value, notificationSounds: store.notificationSounds });
+    const order = [{ provider: 'codex', accounts: [['/root', 'Exact']] }];
+    const accepted = store.update({ accountUsageOrder: order });
+    const restored = new HubPreferences();
+    const rejected = restored.update({ accountUsageOrder: [{ ...order[0], observations: {} }] });
+    return { accepted, rejected, before, after: restored.value, raw: localStorage.getItem(key) };
+  }, key);
+  expect(result.accepted).toBe(true);
+  expect(result.rejected).toBeUndefined();
+  expect(result.before.accountUsageOrder).toBeUndefined();
+  expect(result.after).toEqual({ ...result.before,
+    accountUsageOrder: [{ provider: 'codex', accounts: [['/root', 'Exact']] }] });
+  if (transient) expect(result.raw).toBe(legacy);
+  else expect(JSON.parse(result.raw)).toEqual(result.after);
+});
+
 test('close behavior restores legacy v1 without rewriting and round-trips both choices', async ({ page }) => {
   const legacy = JSON.stringify(defaults, null, 2);
   await seed(page, legacy);

@@ -6,6 +6,9 @@ import { ResetCreditDialog } from './ResetCreditDialog';
 import type { SidebarGroupRegistration } from './SidebarGroup';
 import { i18n, msg, t, tr, useHubTranslation } from './i18n';
 import { expiryLabel, remainingTime, exactTime } from './accountUsageTime';
+import { ProviderIcon, providerName } from './ProviderIcon';
+import { usagePresentation, type UsageOrder } from './accountUsageOrder';
+import { useAccountUsageDrag } from './useAccountUsageDrag';
 import './accountUsage.css';
 
 type UsageStore = Pick<HubAccountUsage, 'subscribe' | 'getSnapshot' | 'remove'>;
@@ -61,7 +64,14 @@ function balanceLabel(value: string) {
   return Number(value) < 0.01 ? `<${format.format(0.01)}` : format.format(Number(value));
 }
 
-function AccountRow({ account, store, operations, now, onRemoved, openCredits }: {
+function Grip() {
+  return <svg className="usage-grip" aria-hidden="true" width="9" height="14" viewBox="0 0 9 14">
+    <path stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" d="M2 3h0m5 0h0M2 7h0m5 0h0M2 11h0m5 0h0" />
+  </svg>;
+}
+
+function AccountRow({ account, index, ordering, store, operations, now, onRemoved, openCredits }: {
+  index: number; ordering: ReturnType<typeof useAccountUsageDrag>;
   account: TrackedAccount; store: UsageStore; operations: AccountUsageOperations; now: number;
   onRemoved: () => void; openCredits: (account: TrackedAccount, invoker: HTMLButtonElement) => void;
 }) {
@@ -73,8 +83,9 @@ function AccountRow({ account, store, operations, now, onRemoved, openCredits }:
   const balance = observations.account_credit_balance?.value;
   const formattedBalance = typeof balance === 'string' ? balanceLabel(balance) : undefined;
   const status = operations.refreshStatus(account, now);
-  return <li className="account-usage-account">
-    <div className="account-usage-account-heading">
+  return <li className="account-usage-account" {...ordering.item(index, account.agent_id)}>
+    <div className="account-usage-account-heading" onPointerDown={event => ordering.start(event, account.agent_id)}>
+      <Grip />
       <span className="account-usage-name" title={name}>{name}</span>
       {status && <span className="account-usage-status" role="status" data-state={status}>
         {tr(refreshLabels[status])}
@@ -119,11 +130,10 @@ function AccountRow({ account, store, operations, now, onRemoved, openCredits }:
   </li>;
 }
 
-function providerName(id: string) {
-  return id === 'codex' ? 'Codex' : id === 'claude' ? 'Claude' : id;
-}
+type OrderProps = { order?: UsageOrder; saveOrder: (order: UsageOrder) => void };
 
-export function useAccountUsageGroup(store: UsageStore, operations: AccountUsageOperations): SidebarGroupRegistration | null {
+export function useAccountUsageGroup(store: UsageStore, operations: AccountUsageOperations,
+  order: UsageOrder | undefined, saveOrder: OrderProps['saveOrder']): SidebarGroupRegistration | null {
   const getVisibility = useCallback(() => store.getSnapshot().length > 0, [store]);
   const visible = useSyncExternalStore(store.subscribe, getVisibility);
   if (!visible) return null;
@@ -131,11 +141,11 @@ export function useAccountUsageGroup(store: UsageStore, operations: AccountUsage
     id: 'account-usage',
     title: t('accountUsage.title'),
     content: ({ expanded, restoreFocus }) =>
-      <AccountUsage store={store} operations={operations} expanded={expanded} restoreFocus={restoreFocus} />,
+      <AccountUsage order={order} saveOrder={saveOrder} store={store} operations={operations} expanded={expanded} restoreFocus={restoreFocus} />,
   };
 }
 
-function AccountUsage({ store, operations, expanded, restoreFocus }: {
+function AccountUsage({ store, operations, expanded, restoreFocus, order, saveOrder }: OrderProps & {
   store: UsageStore; operations: AccountUsageOperations; expanded: boolean; restoreFocus: (groupRemains: boolean) => void;
 }) {
   useHubTranslation();
@@ -146,12 +156,12 @@ function AccountUsage({ store, operations, expanded, restoreFocus }: {
   const [dialog, setDialog] = useState<{
     account: TrackedAccount; invoker: HTMLButtonElement; load: ReturnType<AccountUsageOperations['list']>;
   }>();
-  const groups = new Map<string, TrackedAccount[]>();
-  for (const account of accounts) {
-    const group = groups.get(account.agent_id);
-    if (group) group.push(account);
-    else groups.set(account.agent_id, [account]);
-  }
+  const { groups, move } = usagePresentation(accounts, order);
+  const ordering = useAccountUsageDrag(JSON.stringify(accounts.map(usageKey)), expanded,
+    (provider, from, to) => saveOrder(move(provider, from, to)));
+  const { drag, slot } = ordering;
+  const insertion = slot && <div aria-hidden="true" className="runner-drop-space" data-same-list
+    style={{ top: slot.top, height: slot.height }} />;
   useEffect(() => {
     if (!expanded) return;
     const tick = () => tickClock(Date.now());
@@ -160,14 +170,27 @@ function AccountUsage({ store, operations, expanded, restoreFocus }: {
     return () => window.clearInterval(timer);
   }, [expanded]);
 
-  return <>{[...groups].map(([id, group]) => <div key={id} className="account-usage-provider">
-    <h3>{providerName(id)}</h3>
-    <ul>{group.map(account => <AccountRow key={usageKey(account)} account={account} store={store} operations={operations}
-      now={now} onRemoved={() => restoreFocus(store.getSnapshot().length > 0)}
-      openCredits={(target, invoker) => {
-        if (!dialog) setDialog({ account: target, invoker, load: operations.list(target) });
-      }} />)}</ul>
-  </div>)}
+  return <><div className="usage-groups" {...ordering.events} data-moving={drag && (slot ? 'move' : 'invalid')}>
+    {groups.map(([id, group], index) => <div key={id} className="account-usage-provider"
+      data-provider={id} {...ordering.item(index)}>
+      <h3 onPointerDown={event => ordering.start(event)}>
+        <Grip /><ProviderIcon provider={id} />{providerName(id) ?? id}
+      </h3>
+      <ul>{group.map((account, row) => <AccountRow key={usageKey(account)} account={account}
+        index={row} ordering={ordering} store={store} operations={operations}
+        now={now} onRemoved={() => restoreFocus(store.getSnapshot().length > 0)}
+        openCredits={(target, invoker) => {
+          if (!dialog) setDialog({ account: target, invoker, load: operations.list(target) });
+        }} />)}
+        {ordering.provider === id && insertion}
+      </ul>
+    </div>)}
+    {ordering.provider === undefined && insertion}
+  </div>
+    {drag && <div className="runner-drag-preview usage-preview" aria-hidden="true"
+      style={{ left: drag.left, top: drag.top, width: drag.width }}>
+      <Grip /><span>{drag.label}</span>
+    </div>}
     {dialog && <ResetCreditDialog {...dialog} operations={operations} now={now} close={() => {
       setDialog(undefined);
       requestAnimationFrame(() => {
