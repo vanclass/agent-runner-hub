@@ -12,7 +12,7 @@ export function RunnerLogViewport({ session, bookmark }: { session: RunnerSessio
   const { pages } = session.presentation;
   useSyncExternalStore(pages.subscribe, pages.snapshot);
   const { logViewport } = session;
-  const terminal = pages.projection?.terminal ?? session.terminal;
+  const terminal = pages.viewer?.terminal ?? session.terminal;
   useLayoutEffect(() => {
     if (terminal === session.terminal) return;
     const live = session.terminal.element!;

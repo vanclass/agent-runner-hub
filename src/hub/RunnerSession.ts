@@ -34,7 +34,7 @@ import { checkpoint, retained, sessionInvoke, type Member } from './hubAttachmen
 export class RunnerSession {
   readonly presentation: RunnerTerminalPresentation;
   get terminal() { return this.presentation.terminal; }
-  get logViewport() { return this.presentation.pages.projection?.logViewport ?? this.presentation.logViewport; }
+  get logViewport() { return this.presentation.pages.viewer?.logViewport ?? this.presentation.logViewport; }
   hubSelections?: HubSelections;
   get requestedRunMode() {
     if (this.control.observationFresh) return this.control.snapshot.observation?.run_mode;

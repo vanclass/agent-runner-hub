@@ -1,12 +1,6 @@
 import type { IBufferCell, Terminal } from '@xterm/xterm';
 import type { IMarker } from '@xterm/xterm';
 
-export type Cut = { boundary: string; index: number; marker?: IMarker; column: number; divider?: string; cells?: PageCells };
-export function releaseCut(cut: Cut) {
-  cut.marker?.dispose();
-  cut.cells?.dispose();
-}
-
 // 러너 로그에서 화면 위에 보존할 최대 행 수
 export const logScrollback = 10000;
 
@@ -30,6 +24,18 @@ function rendition(cell: IBufferCell) {
   return '\x1b[' + codes.join(';') + 'm';
 }
 
+// A wrapped double-width glyph can leave one padding cell in the previous
+// row. Its inherited SGR does not turn the padding into a space.
+export function logicalWidth(terminal: Terminal, row: number) {
+  const buffer = terminal.buffer.normal;
+  const next = buffer.getLine(row + 1);
+  if (next?.isWrapped && next.getCell(0)?.getWidth() === 2) {
+    const last = buffer.getLine(row)?.getCell(terminal.cols - 1);
+    if (last?.getCode() === 0 && last.getWidth() === 1) return terminal.cols - 1;
+  }
+  return terminal.cols;
+}
+
 // Project resolved cells, never control sequences from the PTY. Soft lines
 // join before rendering so the display can wrap at its current width.
 function rows(terminal: Terminal, first: number, left: number, last: number, right: number, continued: boolean) {
@@ -42,7 +48,7 @@ function rows(terminal: Terminal, first: number, left: number, last: number, rig
     const line = buffer.getLine(y);
     if (!line) return;
     if ((continued || y !== first) && !line.isWrapped) result += '\r\n';
-    const limit = y === last ? right : line.length;
+    const limit = Math.min(y === last ? right : line.length, logicalWidth(terminal, y));
     let blanks = 0;
     for (let x = y === first ? left : 0; x < limit; x++) {
       if (!line.getCell(x, cell) || !cell.getWidth()) continue;
@@ -64,8 +70,6 @@ export class PageCells {
   private frozen: string[] = [];
   private through = 0;
   private readonly scroll;
-  private closed = false;
-  private snapshot?: string;
 
   constructor(private readonly terminal: Terminal, column: number) {
     this.left = column;
@@ -87,41 +91,37 @@ export class PageCells {
     this.next = terminal.registerMarker(-buffer.cursorY);
   }
 
-  // Only the screen can still change. Supply the projection with rows newly
-  // frozen since its last update, then the current screen.
-  read(since?: number) {
-    const tail = this.closed ? this.snapshot : this.screen();
-    if (tail === undefined) return;
+  finish() {
+    const tail = this.screen();
     const first = this.through - this.frozen.length;
-    const incremental = since !== undefined && since >= first;
     let text = '';
-    for (let i = incremental ? since : first; i < this.through; i++)
-      text += this.frozen[i % logScrollback];
-    return { text: text + tail, tail, through: this.through, incremental };
+    for (let i = first; i < this.through; i++) text += this.frozen[i % logScrollback];
+    this.dispose();
+    return tail === undefined ? undefined : text + tail;
   }
 
   private screen() {
     const { terminal, next } = this;
     if (!next || next.isDisposed || terminal.buffer.active.type !== 'normal') return;
     const buffer = terminal.buffer.normal;
-    return rows(terminal, next.line, this.left, buffer.baseY + buffer.cursorY, buffer.cursorX, this.through > 0);
-  }
-
-  finish() {
-    this.snapshot = this.screen();
-    this.closed = true;
-    this.stop();
-  }
-
-  private stop() {
-    this.next?.dispose();
-    this.next = undefined;
-    this.scroll.dispose();
+    // A retained update may leave the cursor above or inside visible text.
+    // Inspect the mutable screen only once, when the execution ends.
+    let last = buffer.baseY + buffer.cursorY;
+    let right = buffer.cursorX;
+    for (let y = buffer.length - 1; y >= last; y--) {
+      if (buffer.getLine(y)?.translateToString(true, y === last ? right : 0)) {
+        last = y;
+        right = terminal.cols;
+        break;
+      }
+    }
+    return rows(terminal, next.line, this.left, last, right, this.through > 0);
   }
 
   dispose() {
-    this.stop();
-    this.snapshot = undefined;
     this.frozen = [];
+    this.next?.dispose();
+    this.next = undefined;
+    this.scroll.dispose();
   }
 }

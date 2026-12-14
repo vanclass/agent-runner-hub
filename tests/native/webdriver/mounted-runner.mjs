@@ -20,7 +20,7 @@ export function mountedRunner(browser, operation, argument) {
         case 'history-status': {
           const pages = session.presentation.pages;
           const { recovery, work } = session.control;
-          const buffer = pages.projection?.terminal.buffer.normal;
+          const buffer = pages.viewer?.terminal.buffer.normal;
           const rows = buffer && Array.from({ length: buffer.length }, (_, i) => buffer.getLine(i));
           return { identity: { tab, session: session.control.snapshot.runnerSessionId },
             count: pages.count, index: pages.index, selector: pages.latest,
@@ -31,14 +31,16 @@ export function mountedRunner(browser, operation, argument) {
             card: rows?.some(row => row.getCell(0).getBgColor() === 0x303030) };
         }
         case 'short-scrollback':
-          terminal.options.scrollback = 5;
+          terminal.options.scrollback = 100;
+          window.pageStart = terminal.registerMarker();
           return terminal.rows;
         case 'start-evicted':
-          return session.presentation.pages.open?.start.marker?.isDisposed === true;
-        case 'projection-position': {
-          const buffer = session.presentation.pages.projection?.terminal.buffer.normal;
-          if (!buffer) return null;
-          return { top: buffer.viewportY, bottom: buffer.baseY,
+          return window.pageStart?.isDisposed === true;
+        case 'live-position': {
+          const buffer = terminal.buffer.normal;
+          if (argument === 'mark')
+            window.reader = terminal.registerMarker(buffer.viewportY - buffer.baseY - buffer.cursorY);
+          return { top: buffer.viewportY, bottom: buffer.baseY, anchor: window.reader?.line,
             row: buffer.getLine(buffer.viewportY)?.translateToString(true),
             tail: Array.from({ length: 6 }, (_, i) =>
               buffer.getLine(buffer.baseY + buffer.cursorY - i)?.translateToString(true)).join(' ') };
@@ -48,7 +50,7 @@ export function mountedRunner(browser, operation, argument) {
           return { identity, count: pages.count, batch: pages.batch, pending: pages.pending.length,
             stream: pages.connection?.stream, bindings: pages.connection?.bindings.size,
             work: session.control.work.presentedAttempts.map(a => a.work?.state),
-            records: pages.records.map((p, i) => [p.selector.run_mode, p.completed, pages.removable(pages.count - 1 - i)]),
+            records: pages.records.map((p, i) => [p.selector?.run_mode, p.completed, pages.removable(pages.count - 1 - i)]),
             menu: [...document.querySelectorAll('.hub-context-menu button')].map(b => [b.innerText, b.disabled]),
             supported: session.control.snapshot.presentationSupported, state: session.control.snapshot.state };
         }

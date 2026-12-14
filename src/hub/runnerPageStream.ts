@@ -78,7 +78,7 @@ export class RunnerPageStream {
         this.changed();
       }
     } catch {
-      // A failed optional read leaves the continuous terminal authoritative.
+      // A failed optional read leaves the live terminal authoritative.
       this.changed();
     } finally {
       this.inFlight = false;

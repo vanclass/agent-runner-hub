@@ -1,8 +1,8 @@
 import type { Terminal } from '@xterm/xterm';
 import { checkpoint, retained } from './hubAttachment';
-import { RunnerPageProjection } from './RunnerPageProjection';
+import { RunnerHistoryViewer } from './RunnerHistoryViewer';
 import type { RunnerLogViewportState } from './runnerLogViewportState';
-import { releaseCut, type Cut } from './runnerPageCells';
+import { PageCells } from './runnerPageCells';
 import { boundaryLimit, RunnerPageStream, type PageSelector } from './runnerPageStream';
 import type { RunnerControl } from './runnerControl';
 import { latestPageAttempt, settledForHistory, settledPage, type HistoryPage } from './runnerPageHistory';
@@ -10,15 +10,27 @@ import { t } from './i18n';
 import type { WorkAttempt } from './runnerWork';
 
 type Link = { boundary: string; writer: string; batch: number; stream: string; divider?: string };
-type RecordState = { selector: PageSelector; completed: boolean; links: Link[]; history?: HistoryPage; incomplete?: boolean };
-export type RunnerPageState = { pages: RecordState[]; selected: number; following: boolean; continuous: boolean;
-  stream?: string; through: number };
-type Span = { writer: string; batch: number; start: Cut; end?: Cut; invalid?: boolean; page?: Page; confirmed?: boolean };
-type Page = RecordState & { spans: Span[] };
+export type Cut = { boundary: string; index: number; divider?: string; key?: string };
+type RecordState = { key?: string; selector?: PageSelector; completed: boolean; links: Link[];
+  history?: HistoryPage; incomplete?: boolean };
+type Page = RecordState & { text?: string; top?: number };
+type Span = { writer: string; batch: number; start: Cut; end?: Cut; page: Page };
+export type RunnerPageState = { pages: RecordState[]; selected: number; following: boolean;
+  stream?: string; through: number; openings: Record<string, number> };
 
-function release(span: Span) {
-  releaseCut(span.start);
-  span.end?.marker?.dispose();
+// Use the installed xterm's CSI handlers synchronously at ST. A terminal.write
+// here would queue the erase behind the payload already being parsed.
+function erase(terminal: Terminal) {
+  type Input = {
+    eraseInDisplay(params: { params: number[] }): void;
+    cursorPosition(params: { params: number[]; length: number }): void;
+  };
+  const input = (terminal as unknown as { _core: { _inputHandler: Input } })._core._inputHandler;
+  terminal.clearSelection();
+  terminal.scrollToBottom();
+  input.eraseInDisplay({ params: [2] });
+  input.eraseInDisplay({ params: [3] });
+  input.cursorPosition({ params: [1, 1], length: 2 });
 }
 
 export class RunnerPages {
@@ -33,10 +45,13 @@ export class RunnerPages {
   private selected?: Page;
   private needsRead = false;
   private ready?: { stream: string; through: number };
-  private continuous = false;
+  private live?: Page;
+  private capture?: PageCells;
+  private readonly seen = new Set<string>();
+  private openings = new Map<string, number>();
+  private replay = new Map<string, number>();
   private following = true;
   private through = 0;
-  private replayThrough = 0;
   private cold?: PageSelector;
   private fallback?: PageSelector;
   private inventoryOwnsReference = false;
@@ -46,11 +61,9 @@ export class RunnerPages {
   private capacity = Infinity;
   private listeners = new Set<() => void>();
   private revision = 0;
-  private display?: RunnerPageProjection;
+  private display?: RunnerHistoryViewer;
   private showing?: Page;
-  private limited = false;
-  get liveCoverageLimited() { return this.limited; }
-  private frame?: number;
+  get liveCoverageLimited() { return !!this.live?.incomplete && !this.showing; }
 
   constructor(private readonly source: Terminal, private readonly liveViewport: RunnerLogViewportState) {}
 
@@ -75,14 +88,14 @@ export class RunnerPages {
   private position(index: number) { return this.count - 1 - index; }
   selector(index: number) { return this.records[this.position(index)]?.selector; }
   get index() { return this.selected ? this.position(this.records.indexOf(this.selected)) : -1; }
-  get projection() { return this.showing ? this.display : undefined; }
-  get isContinuous() { return !this.showing; }
+  get viewer() { return this.showing ? this.display : undefined; }
+  identity(index: number) { return this.records[this.position(index)]; }
 
   state(): RunnerPageState {
-    return { pages: this.records.map(({ selector, completed, links, history, incomplete }) =>
-      ({ selector, completed, links, history, incomplete })),
+    return { pages: this.records.map(({ key, selector, completed, links, history, incomplete }) =>
+      ({ key, selector, completed, links, history, incomplete })),
       selected: this.selected ? this.records.indexOf(this.selected) : -1,
-      following: this.following, continuous: this.continuous,
+      following: this.following, openings: Object.fromEntries(this.openings),
       stream: this.connection?.stream ?? this.restoredStream, through: this.through };
   }
 
@@ -108,7 +121,7 @@ export class RunnerPages {
       && !control.work.latestLiveAllocation && control.snapshot.state === 'ready';
     const restore = (history?: HistoryPage) => {
       if (!current() || !settledForHistory(control, selector)) return;
-      this.selected = { selector, history, completed: true, links: [], spans: [] };
+      this.selected = { selector, history, completed: true, links: [] };
       this.records.push(this.selected);
       this.publish();
     };
@@ -119,6 +132,7 @@ export class RunnerPages {
   private settle(control = this.owner) {
     let changed = false;
     for (const page of this.records) {
+      if (!page.selector) continue;
       const latest = latestPageAttempt(page.selector, this.attempts);
       if (!latest) continue;
       const completed = settledPage(page.selector, latest, control);
@@ -128,9 +142,14 @@ export class RunnerPages {
   }
 
   begin(stream?: string) {
-    this.gap();
+    this.seal();
+    this.open = undefined;
+    this.pending = [];
+    this.seen.clear();
+    this.openings.clear();
+    this.replay.clear();
     this.writer = undefined;
-    this.batch = this.through = this.replayThrough = 0;
+    this.batch = this.through = 0;
     if (this.slot) void checkpoint(this.slot, undefined);
     if (!stream) this.cold = undefined;
     this.slot = stream && 'pages:' + stream;
@@ -140,31 +159,58 @@ export class RunnerPages {
       if (this.slot && this.count) this.publish();
       return;
     }
-    this.records = saved.pages.map(page => ({ ...page, spans: [] }));
+    this.records = saved.pages.map(page => ({ ...page, links: [...page.links] }));
+    this.openings = new Map(Object.entries(saved.openings));
+    this.replay = new Map(this.openings);
     this.inventoryOwnsReference = true;
     this.selected = this.records[saved.selected];
     this.following = saved.following;
-    this.continuous = saved.continuous;
     this.restoredStream = saved.stream;
-    this.through = this.replayThrough = saved.through;
+    this.through = saved.through;
     this.settle();
     this.publish();
   }
 
+  private seal() {
+    if (this.live && this.capture) {
+      this.live.text = this.capture.finish();
+      if (this.live.text === undefined) this.live.incomplete = true;
+      if (this.following && this.liveViewport.awayFromLatest()) {
+        this.live.top = this.source.buffer.normal.viewportY;
+        this.following = false;
+      }
+    }
+    this.capture = undefined;
+    this.live = undefined;
+  }
+
+  start(key: string, writer: string, batch: number) {
+    if (this.seen.has(key)) return;
+    this.seen.add(key);
+    const prior = this.records.find(page => page.key === key);
+    this.seal();
+    if (this.liveViewport.search.snapshot().open) this.liveViewport.search.close();
+    erase(this.source);
+    // During attachment replay, cuts of deleted pages still separate bytes.
+    if (!prior && batch <= (this.replay.get(writer) ?? 0)) return;
+    this.openings.set(writer, Math.max(batch, this.openings.get(writer) ?? 0));
+    this.live = prior ?? { key, completed: false, links: [] };
+    if (!prior) this.records.push(this.live);
+    this.capture = new PageCells(this.source, this.source.buffer.normal.cursorX);
+    if (this.following && (!prior || prior === this.records.at(-1))) this.selected = this.live;
+    this.publish();
+  }
+
   missingPrefix() {
-    for (const page of this.records) if (page.links.length) page.incomplete = true;
+    for (const page of this.records) if (page.key && page.text === undefined) page.incomplete = true;
     this.gap();
   }
 
   gap() {
-    if (this.open) {
-      this.open.invalid = true;
-      this.open.start.cells?.dispose();
-    }
+    if (this.open) this.open.page.incomplete = true;
     this.open = undefined;
-    for (const span of this.pending) if (!span.page) release(span);
     this.pending = [];
-    this.refreshAndNotify();
+    this.notify();
   }
 
   wake(stream: string, through: number) {
@@ -179,25 +225,16 @@ export class RunnerPages {
     if (!cuts.length) return;
     for (const cut of cuts) {
       if (cut.divider) {
-        if (!this.open || this.open.start.boundary !== cut.boundary) {
-          cut.marker?.dispose();
-          this.gap();
-          continue;
-        }
-        this.open.end = cut;
+        if (this.open?.start.boundary === cut.boundary) this.open.end = cut;
+        else if (this.open) this.gap();
         this.open = undefined;
       } else {
-        if (this.open) {
-          const point = cut.marker;
-          const buffer = this.source.buffer.normal;
-          this.open.end = { ...cut, marker: point && !point.isDisposed
-            ? this.source.registerMarker(point.line - buffer.baseY - buffer.cursorY) : undefined };
-        }
-        this.open = { writer, batch, start: cut };
-        this.pending.push(this.open);
+        if (this.open) this.open.end = cut;
+        const page = cut.key && this.records.find(p => p.key === cut.key);
+        this.open = page ? { writer, batch, start: cut, page } : undefined;
+        if (this.open) this.pending.push(this.open);
       }
     }
-    // Several transactions may share a single ordered xterm write.
     this.needsRead = true;
   }
 
@@ -205,58 +242,35 @@ export class RunnerPages {
     const reader = this.connection;
     if (reader?.stream && this.restoredStream !== reader.stream) {
       this.restoredStream = reader.stream;
-      this.through = this.replayThrough = 0;
+      this.through = 0;
     }
     let links = this.records.reduce((sum, page) => sum + page.links.length, 0);
-    for (const span of this.pending) {
-      const { start: { boundary }, writer, batch, end } = span;
+    this.pending = this.pending.filter(({ start: { boundary }, writer, batch, end, page }) => {
       const binding = reader?.bindings.get(boundary);
-      const prior = this.records.find(page => page.links.some(l =>
-        l.writer === writer && l.batch === batch && l.boundary === boundary));
-      let page = span.page ?? prior;
-      if (!page && binding && reader?.stream) {
-        if (binding.sequence <= this.replayThrough || links >= boundaryLimit) {
-          // Deleted on the preceding attachment or outside retained coverage.
-          span.invalid = true;
-          release(span);
-          continue;
+      let link = page.links.find(l => l.writer === writer && l.batch === batch && l.boundary === boundary);
+      if (!link && binding && reader?.stream) {
+        if (links >= boundaryLimit || page.selector && JSON.stringify(page.selector) !== JSON.stringify(binding.page)) {
+          page.incomplete = true;
+          return false;
         }
+        page.selector ??= binding.page;
+        link = { writer, batch, boundary, stream: reader.stream };
+        page.links.push(link);
         links++;
-        page = this.records.find(p => JSON.stringify(p.selector) === JSON.stringify(binding.page));
-        if (!page) {
-          page = { selector: binding.page, completed: false, links: [], spans: [] };
-          this.records.push(page);
-        }
-        page.links.push({ writer, batch, boundary, stream: reader.stream });
         this.through = Math.max(this.through, binding.sequence);
-        if (this.following && this.selected !== page) {
-          if (this.projection?.logViewport.awayFromLatest()) this.following = false;
-          else {
-            this.continuous = !this.showing && this.liveViewport.awayFromLatest();
-            this.selected = page;
-          }
-        }
       }
-      if (!page) continue;
-      if (!span.page) {
-        span.page = page;
-        page.spans.push(span);
-      }
-      const link = page.links.find(l => l.boundary === boundary && l.writer === writer && l.batch === batch)!;
-      if (end?.divider && (link.divider === end.divider ||
-        binding && reader?.stream === link.stream && reader.complete(binding, end.divider))) {
+      if (!link || !end) return true;
+      if (end.divider) {
+        if (link.divider !== end.divider &&
+          !(binding && reader?.stream === link.stream && reader.complete(binding, end.divider))) return true;
         link.divider = end.divider;
-        span.confirmed = true;
-      } else if (end && !end.divider) {
+      } else {
         const next = reader?.bindings.get(end.boundary);
-        span.confirmed = !!next && JSON.stringify(next.page) === JSON.stringify(page.selector);
+        if (!next || JSON.stringify(next.page) !== JSON.stringify(page.selector)) return true;
       }
-    }
-    this.pending = this.pending.filter(span => !span.confirmed && !span.invalid);
-    while (this.pending.length > boundaryLimit) {
-      const span = this.pending.shift()!;
-      if (!span.page) release(span);
-    }
+      return false;
+    });
+    while (this.pending.length > boundaryLimit) this.pending.shift()!.page.incomplete = true;
     this.settle();
     this.publish();
   }
@@ -274,11 +288,15 @@ export class RunnerPages {
     const [page] = this.records.splice(index, 1);
     if (this.open?.page === page) this.open = undefined;
     this.pending = this.pending.filter(span => span.page !== page);
-    page.spans.forEach(release);
-    this.display?.remove(page);
-    if (this.closed?.page === page) this.closed = undefined;
-    if (this.showing === page) this.showing = undefined;
-    if (this.selected === page) this.selected = this.records[Math.min(index, this.count - 1)];
+    if (this.live === page) {
+      this.capture?.dispose();
+      this.capture = undefined;
+      this.live = undefined;
+    }
+    if (this.selected === page) {
+      this.selected = this.records[Math.min(index, this.count - 1)];
+      this.following = this.selected === this.live;
+    }
     if (!this.count) {
       this.following = true;
       this.display?.terminal.dispose();
@@ -297,19 +315,16 @@ export class RunnerPages {
   select(index: number) {
     const page = this.records[this.position(index)];
     if (!page) return;
-    this.continuous = page === this.selected && !!this.showing;
     this.selected = page;
-    this.following = page === this.open?.page;
+    this.following = page === this.live;
     this.publish();
   }
 
   follow() {
     this.following = true;
-    this.continuous = false;
-    this.selected = this.open?.page ?? this.records.at(-1);
+    this.selected = this.live;
     this.publish();
     this.liveViewport.jumpToLatest();
-    this.projection?.logViewport.jumpToLatest();
   }
 
   private publish() {
@@ -344,68 +359,25 @@ export class RunnerPages {
     this.ready = undefined;
     if (this.needsRead) {
       this.needsRead = false;
-      // The stream callback reconciles committed cuts after the corresponding
-      // read. Publishing before that read briefly exposes the live terminal.
       if (this.connection) this.connection.wake();
       else this.reconcile();
-      return;
     }
-    if (!this.selected || !this.following || this.frame !== undefined) return;
-    this.frame = requestAnimationFrame(() => {
-      this.frame = undefined;
-      if (!this.connection?.reading || !this.pending.length) this.refreshAndNotify();
-    });
-  }
-
-  private refreshAndNotify() {
-    const { showing, limited } = this;
-    this.refresh();
-    if (showing !== this.showing || limited !== this.limited) this.notify();
-  }
-
-  private unavailable(page: Page) {
-    if (this.following && page.links.length) {
-      this.showing = undefined;
-      this.limited = true;
-    } else this.render(page, t('lifecycle.historyUnverified'));
   }
 
   private refresh() {
-    this.limited = false;
-    const { selected, source } = this;
-    const last = selected?.spans.at(-1);
-    const buffer = source.buffer.normal;
-    const outside = this.following && (this.open ? this.open.page !== selected :
-      !last?.end || last.end.marker?.line !== buffer.baseY + buffer.cursorY || last.end.column !== buffer.cursorX);
-    if (this.continuous || !selected) {
+    const { selected } = this;
+    if (!selected || selected === this.live) {
       this.showing = undefined;
       return;
     }
-    if (selected.history) {
-      const { text, incomplete } = selected.history;
-      this.render(selected, text + (incomplete ? '\r\n' + t('lifecycle.historyIncomplete') : ''));
-      return;
-    }
-    if (!last || selected.incomplete || selected.spans.length !== selected.links.length ||
-      selected.spans.some(span => span.invalid || span.end && !span.confirmed)) {
-      this.unavailable(selected);
-      return;
-    }
-    if (outside && !this.projection?.logViewport.awayFromLatest()) { this.showing = undefined; return; }
-    if (this.showing === selected && last.confirmed && this.closed === last) return;
-    this.display ??= new RunnerPageProjection(source);
-    if (!this.display.project(selected, selected.spans)) return this.unavailable(selected);
+    if (this.showing === selected) return;
+    const { history, text, incomplete } = selected;
+    const content = history ? history.text + (history.incomplete ? '\r\n' + t('lifecycle.historyIncomplete') : '')
+      : incomplete || text === undefined ? t('lifecycle.historyUnverified') : text;
+    this.display ??= new RunnerHistoryViewer(this.source);
+    this.display.render(content, selected.top);
     this.showing = selected;
-    this.closed = last.confirmed ? last : undefined;
   }
-
-  private render(selected: Page, text: string) {
-    this.display ??= new RunnerPageProjection(this.source);
-    this.display.render(selected, text);
-    this.showing = selected;
-    this.closed = undefined;
-  }
-  private closed?: Span;
 
   get displayTerminal() { return this.display?.terminal; }
   theme() { if (this.display) this.display.terminal.options.theme = this.source.options.theme; }
@@ -413,11 +385,9 @@ export class RunnerPages {
   dispose() {
     this.owner = undefined;
     this.save = undefined;
-    if (this.frame !== undefined) cancelAnimationFrame(this.frame);
+    this.capture?.dispose();
     this.connection?.dispose();
     this.display?.terminal.dispose();
-    this.records.forEach(page => page.spans.forEach(release));
-    for (const span of this.pending) if (!span.page) release(span);
     if (this.slot) void checkpoint(this.slot, undefined);
   }
 }

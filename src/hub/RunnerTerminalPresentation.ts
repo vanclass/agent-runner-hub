@@ -4,7 +4,7 @@ import type { PtyProvenance } from '../../.project-config/managed/web-app-deskto
 import { RunnerLogViewportState } from './runnerLogViewportState';
 import { RunnerPtyProvenance } from './runnerPtyProvenance';
 import { RunnerPages } from './RunnerPages';
-import { logScrollback } from './runnerPageCells';
+import { logicalWidth, logScrollback } from './runnerPageCells';
 import { terminalPalettes, type TerminalTheme } from './terminalTheme';
 import '@xterm/xterm/css/xterm.css';
 import { RunnerStatusNotifications } from './RunnerStatusNotifications';
@@ -103,13 +103,7 @@ export class RunnerTerminalPresentation {
   // clears its selection on row changes and does not remap it on column changes.
   private selectionAnchor(terminal: Terminal, { x, y }: IBufferCellPosition) {
     const buffer = terminal.buffer.active;
-    const width = (row: number) => {
-      const last = buffer.getLine(row)?.getCell(terminal.cols - 1);
-      const next = buffer.getLine(row + 1);
-      // A wide character wrapped to the next row can leave a padding cell.
-      return next?.isWrapped && next.getCell(0)?.getWidth() === 2 && last?.getCode() === 0
-        && last.getWidth() === 1 ? terminal.cols - 1 : terminal.cols;
-    };
+    const width = (row: number) => logicalWidth(terminal, row);
     let offset = x;
     while (y > 0 && buffer.getLine(y)?.isWrapped) offset += width(--y);
     const marker = terminal.registerMarker(y - buffer.baseY - buffer.cursorY);

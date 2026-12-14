@@ -46,7 +46,7 @@ async function setup(page, mounted = false) {
       }
       await presentation.drained();
       while (pages.connection.reading) await new Promise(resolve => setTimeout(resolve, 1));
-      if (pages.projection) await new Promise(r => pages.projection.terminal.write('', r));
+      if (pages.viewer) await new Promise(r => pages.viewer.terminal.write('', r));
     };
     const frame = (event, fields) => '\x1b]6975;' + JSON.stringify({ v: 1, stream_id: stream.streamId,
       writer_id: 'writer', event, ...fields }) + '\x1b\\';
@@ -55,9 +55,9 @@ async function setup(page, mounted = false) {
       events.push({ type: 'work', sequence: events.length + 1, after_sequence: events.length, boundary_id: boundary, page });
       return frame('work_ready', { presentation_stream_id: 'stream', sequence: events.length });
     };
-    const packet = (boundary, body, { start = true, end = true, bad = false } = {}) => {
+    const packet = (boundary, body, { start = true, end = true, bad = false, occurrence = boundary } = {}) => {
       batch++;
-      const fields = { boundary_id: boundary, index: 0, batch };
+      const fields = { occurrence_id: occurrence, boundary_id: boundary, index: 0, batch };
       if (end) events.push({ type: 'log', boundary: 'work_completion', presentation_id: boundary,
         sequence: events.length + 1, start_offset: 0, end_offset: 4, final_fragment: true });
       return (start ? frame('work_start', fields) : '') +
@@ -70,7 +70,7 @@ async function setup(page, mounted = false) {
         run_mode: 'task-run', work_id: { kind: 'task', id: String(id) }, ...fields } });
       pages.observe(control);
     };
-    const lines = async (term = pages.projection?.terminal ?? terminal) => {
+    const lines = async (term = pages.viewer?.terminal ?? terminal) => {
       await new Promise(r => term.write('', r));
       const buffer = term.buffer.normal;
       return Array.from({ length: buffer.length }, (_, i) => buffer.getLine(i).translateToString(true)).filter(Boolean);
@@ -79,223 +79,146 @@ async function setup(page, mounted = false) {
   }, mounted ? await activePty(page) : undefined);
 }
 
-test('direct xterm keeps live parser state while an open interval waits for binding', async ({ page }) => {
+test('parser rotates before payload, preserves modes and styles and accepts delayed bindings', async ({ page }) => {
   await setup(page);
-  await page.evaluate(async () => {
-    const { terminal, packet, send } = window.pagesTest;
-    const host = document.body.appendChild(document.createElement('div'));
-    host.id = 'direct';
-    terminal.open(host);
-    await send(packet('a', '\x1b[31mfirst', { end: false }));
-  });
-  const rows = page.locator('#direct .xterm-rows');
-  await expect(rows).toContainText('first');
   const result = await page.evaluate(async () => {
-    const { pages, terminal, packet, send, bind, lines } = window.pagesTest;
-    const direct = !pages.displayTerminal && !pages.count;
-    await send(bind(1, 'a') + packet('a', 'end', { start: false }) + 'outside\r\n'
-      + bind(2, 'b') + packet('b', 'second', { end: false }));
+    const { pages, terminal, send, packet, bind, lines } = window.pagesTest;
+    await send('\x1b[?2004h\x1b[31m' + packet('one', 'original') + 'partial');
+    const next = packet('two', 'second');
+    const slash = next.indexOf('\x1b\\') + 1;
+    await send(next.slice(0, slash));
+    const before = await lines();
+    await send(next.slice(slash), true);
+    const early = [pages.count, pages.selector(0), await lines(), !!pages.displayTerminal];
+    await send(bind(1, 'one') + bind(2, 'two'));
     pages.select(1);
-    const viewer = pages.projection.terminal;
-    await send('\x1b[3');
-    await send('2mgreen');
-    const history = await lines();
-    const color = term => term.buffer.normal.getLine(0).getCell(0).getFgColor();
-    const red = color(viewer);
+    return { before, early, prior: await lines(), color: terminal.buffer.normal.getLine(0).getCell(0).getFgColor(),
+      mode: terminal.modes.bracketedPasteMode, id: pages.selector(1)?.task_number };
+  });
+  expect(result).toEqual({ before: ['original', 'partial'], early: [2, undefined, ['second'], false],
+    prior: ['original', 'partial'], color: 1, mode: true, id: '1' });
+});
+
+test('A B resumed A C stay separate while continuation and ordinary output stay live', async ({ page }) => {
+  await setup(page);
+  const result = await page.evaluate(async () => {
+    const { pages, terminal, send, packet, bind, lines } = window.pagesTest;
+    await send(bind(1,'a') + packet('a','original') + bind(2,'b') + packet('b','other')
+      + bind(1,'resume') + packet('resume','again') + bind(1,'follow')
+      + packet('follow','later',{ occurrence:'resume' }) + 'outside\r\n');
+    const direct = !pages.displayTerminal;
     pages.select(1);
-    return { direct, history, red, continuous: pages.isContinuous, live: await lines(terminal),
-      colors: [3, 4].map(y => terminal.buffer.normal.getLine(y).getCell(0).getFgColor()) };
-  });
-  expect(result).toEqual({ direct: true, history: ['first', 'end'], red: 1, continuous: true,
-    live: ['first', 'end', 'outside', 'second', 'green'], colors: [1, 2] });
-  await expect(rows).toContainText('green');
-});
-
-test('sealed cells survive eviction with no viewer until history is requested', async ({ page }) => {
-  await setup(page);
-  const result = await page.evaluate(async () => {
-    const { terminal, pages, send, lines } = window.pagesTest;
-    const { PageCells } = await import('/src/hub/runnerPageCells.ts');
-    const { RunnerPageProjection } = await import('/src/hub/RunnerPageProjection.ts');
-    terminal.options.scrollback = 3;
-    await send('outside:');
-    const cells = new PageCells(terminal, terminal.buffer.normal.cursorX);
-    await send('\x1b[31mfirst\r\n' + 'row\r\n'.repeat(20) + 'end');
-    cells.finish();
-    const text = cells.read().text;
-    cells.dispose();
-    await send('\r\n' + 'next\r\n'.repeat(20));
-    const direct = !pages.displayTerminal && !(await lines(terminal)).includes('first');
-    const viewer = new RunnerPageProjection(terminal);
-    viewer.render({}, text);
-    await send('live');
-    const history = await lines(viewer.terminal);
-    const color = viewer.terminal.buffer.normal.getLine(0).getCell(0).getFgColor();
-    viewer.terminal.dispose();
-    return { direct, history, color, latest: (await lines(terminal)).at(-1) };
-  });
-  expect(result).toEqual({ direct: true, history: ['first', ...Array(20).fill('row'), 'end'], color: 1, latest: 'live' });
-});
-
-test('in-band erase separates styled output only at a known parser boundary', async ({ page }) => {
-  await setup(page);
-  const result = await page.evaluate(async () => {
-    const { terminal, send, lines } = window.pagesTest;
-    const erase = '\x1b[2J\x1b[3J\x1b[H';
-    await send('\x1b[?2004h\x1b[31m' + 'old\r\n'.repeat(15) + 'prefix' + erase + 'new\x1b[3');
-    await send('2mnext');
-    const row = terminal.buffer.normal.getLine(0);
-    return { output: await lines(terminal), paste: terminal.modes.bracketedPasteMode,
-      colors: [row.getCell(0).getFgColor(), row.getCell(3).getFgColor()] };
-  });
-  expect(result).toEqual({ output: ['newnext'], paste: true, colors: [1, 2] });
-});
-
-test('writing an erase from work_start runs after the rest of the PTY write', async ({ page }) => {
-  await setup(page);
-  const result = await page.evaluate(async () => {
-    const { terminal, pages, lines, send, packet, bind } = window.pagesTest;
-    let atStart;
-    const handler = terminal.parser.registerOscHandler(6975, body => {
-      if (JSON.parse(body).event === 'work_start') {
-        atStart = pages.count;
-        terminal.write('\x1b[2J\x1b[3J\x1b[H');
-      }
-      return false;
-    });
-    await send('prior' + bind(1, 'a') + packet('a', '\x1b[31mnew', { end: false }));
-    handler.dispose();
-    const erased = await lines(terminal);
-    await send('later');
-    return { atStart, count: pages.count, erased, after: await lines(terminal),
-      color: terminal.buffer.normal.getLine(0).getCell(0).getFgColor() };
-  });
-  expect(result).toEqual({ atStart: 0, count: 1, erased: [], after: ['later'], color: 1 });
-});
-
-test('delayed admission cannot infer a rewritten prefix from the committed xterm position', async ({ page }) => {
-  await setup(page);
-  const result = await page.evaluate(async () => {
-    const { terminal, pages, send, packet, bind } = window.pagesTest;
-    const samples = [];
-    for (const [id, body] of [['a', 'new'], ['b', '\r\x1b[2Kprevnew']]) {
-      await send('prev' + packet(id, body, { end: false }).slice(0, -1));
-      const beforeSlash = pages.count;
-      await send('\\');
-      const beforeBinding = pages.count;
-      await send(bind(id, id));
-      const cut = pages.open.start;
-      const row = terminal.buffer.normal.getLine(cut.marker.line);
-      samples.push({ beforeSlash, beforeBinding, column: cut.column,
-        row: row.translateToString(true), suffix: row.translateToString(true, cut.column) });
+    const viewer = pages.viewer.terminal;
+    await send(bind(3,'c') + packet('c','latest'));
+    const stable = [pages.index, await lines(), await lines(terminal)];
+    const content = [];
+    for (const i of [3,2,1,0]) {
+      pages.select(i);
+      content.push([pages.selector(i).task_number, await lines()]);
     }
-    const isolated = [];
-    for (const body of ['new', '\r\x1b[2Kprevnew']) {
-      await send('prev\x1b[2J\x1b[3J\x1b[H' + body + '\r\n');
-      isolated.push(terminal.buffer.normal.getLine(0).translateToString(true));
-    }
-    return { samples, isolated };
+    return { direct, stable, content, reused: viewer === pages.displayTerminal, live: !pages.viewer };
   });
-  expect(result.isolated).toEqual(['new', 'prevnew']);
-  expect(result.samples).toEqual([0, 1].map(count => ({ beforeSlash: count, beforeBinding: count,
-    column: 4, row: 'prevnew', suffix: 'new' })));
+  expect(result).toEqual({ direct:true, stable:[2,['other'],['latest']], reused:true, live:true,
+    content:[['1',['original']],['2',['other']],['1',['again','later','outside']],['3',['latest']]] });
 });
 
-test('xterm clear retains a partial row and loses continuous history and markers', async ({ page }) => {
+test('malformed or absent occurrence and replay ranges cannot erase or create pages', async ({ page }) => {
   await setup(page);
   const result = await page.evaluate(async () => {
-    const { terminal, send, lines } = window.pagesTest;
-    await send('prior\r\n\x1b[31mprefix');
-    const marker = terminal.registerMarker();
-    terminal.clear();
-    await send('next');
-    return { content: await lines(), disposed: marker.isDisposed,
-      color: terminal.buffer.normal.getLine(0).getCell(6).getFgColor() };
+    const { pages, send, packet, lines } = window.pagesTest;
+    await send(packet('a','original'));
+    await send(packet('bad','invalid',{ occurrence: 7 }) + packet('empty','missing',{ occurrence:' ' }));
+    await send(packet('replay','history',{ start:false,end:false }).replace('"live"', '"replay"'));
+    const bad = packet('split','unused');
+    await send(bad.slice(0,bad.indexOf('\x1b\\')+1));
+    await send('X');
+    return [pages.count,await lines()];
   });
-  expect(result).toEqual({ content: ['prefixnext'], disposed: true, color: 1 });
+  expect(result).toEqual([1,['original','invalid','missing','history']]);
 });
 
-test('resuming A after B needs disjoint intervals in one page and intact continuous output', async ({ page }) => {
+test('commit still owns attribution, and a new writer scopes the occurrence', async ({ page }) => {
   await setup(page);
   const result = await page.evaluate(async () => {
-    const { pages, packet, send, bind, lines, terminal } = window.pagesTest;
-    await send(bind(1, 'a') + packet('a', 'first') + bind(2, 'b') + packet('b', 'other'));
-    const viewer = pages.displayTerminal;
-    await send('outside\r\n' + bind(1, 'resume') + packet('resume', 'again', { end: false }));
-    const resumed = await lines();
-    pages.select(0);
-    await send('later\r\n');
-    const other = await lines();
-    pages.follow();
-    return { resumed, other, followed: await lines(), count: pages.count, index: pages.index,
-      reused: pages.displayTerminal === viewer, continuous: await lines(terminal) };
+    const { pages, send, bind, packet, lines } = window.pagesTest;
+    await send(bind(1, 'bad') + packet('bad', 'unsettled', { bad: true }));
+    const state = [pages.count, pages.selector(0), await lines()];
+    await send((bind(2, 'second') + packet('second', 'new writer', { occurrence: 'bad' }))
+      .replaceAll('"writer_id":"writer"', '"writer_id":"replacement"'));
+    await send(packet('retired', 'ordinary'));
+    return [state, pages.count, pages.selector(0)?.task_number, await lines()];
   });
-  expect(result).toEqual({ resumed: ['first', 'again'], other: ['other'], followed: ['first', 'again', 'later'],
-    count: 2, index: 1, reused: true, continuous: ['first', 'other', 'outside', 'again', 'later'] });
+  expect(result).toEqual([[1, undefined, ['unsettled']], 2, '2', ['new writer', 'ordinary']]);
 });
 
-test('queued appends and mutable rows use the applied projection coordinates', async ({ page }) => {
+test('rotation keeps visible cells after the retained cursor moves back', async ({ page }) => {
   await setup(page);
+  const result = await page.evaluate(async () => {
+    const { pages, send, bind, packet, lines } = window.pagesTest;
+    await send(bind(1, 'first') + packet('first', 'one', { end: false }) +
+      'two\r\nthree\x1b[A\r' + bind(2, 'second') + packet('second', 'next'));
+    pages.select(1);
+    return lines();
+  });
+  expect(result).toEqual(['one', 'two', 'three']);
+});
+
+test('historical soft wraps reflow at the reader width without replaying the PTY', async ({ page }) => {
+  await setup(page);
+  const result = await page.evaluate(async () => {
+    const { pages, presentation, send, bind, packet, lines } = window.pagesTest;
+    const wide = 'x'.repeat(59) + '가' + 'y'.repeat(60);
+    await send(bind(1, 'first') + packet('first', '\x1b[32m' + wide + '\x1b[0m'));
+    await send(bind(2, 'second') + packet('second', 'later'));
+    presentation.resize(35, 11);
+    pages.select(1);
+    const text = (await lines()).join('');
+    const color = pages.viewer.terminal.buffer.normal.getLine(1).getCell(1).getFgColor();
+    return { text, wide, color };
+  });
+  expect(result.text).toBe(result.wide);
+  expect(result.color).toBe(2);
+});
+
+test('inactive Runner keeps parsing behind one stable historical viewer', async ({ page }) => {
+  await setup(page, true);
+  const host = page.locator('.terminal-host');
+  const nav = page.locator('.work-pages');
   await page.evaluate(async () => {
-    const { terminal, lines } = window.pagesTest;
-    const { RunnerPageProjection } = await import('/src/hub/RunnerPageProjection.ts');
-    const { PageCells } = await import('/src/hub/runnerPageCells.ts');
-    const display = new RunnerPageProjection(terminal);
-    const spans = [{ start: { cells: new PageCells(terminal, 0) } }];
-    const output = display.terminal;
-    output.open(document.body.appendChild(document.createElement('div')));
-    const rows = Array.from({ length: 50 }, (_, i) => 'row ' + i);
-    await new Promise(done => terminal.write(rows.join('\r\n'), done));
-    display.project(spans, spans);
-    await lines(output);
-    output.scrollLines(-12);
-    output.select(0, 30, 3);
-    const before = output.buffer.normal.viewportY;
-    const base = output.buffer.normal.baseY;
-    const burst = ['\r\nfirst', '\r\n' + 'x'.repeat(75), '\r\x1b[Kshort', '\r\npending', '\r\x1b[Kfinal'];
-    const queued = await Promise.all(burst.map(data => new Promise(done => terminal.write(data, () => {
-      done(display.project(spans, spans) && output.buffer.normal.baseY === base);
-    }))));
-    window.burst = { output, before, queued, wrapped: terminal.buffer.normal.getLine(52).isWrapped };
+    const { send, bind, packet } = window.pagesTest;
+    await send(bind(1,'a') + packet('a','archived') + bind(2,'b') + packet('b','before'));
   });
-  await expect.poll(() => page.evaluate(() => {
-    const { output, before, queued } = window.burst;
-    const buffer = output.buffer.normal;
-    const lines = Array.from({ length: buffer.length }, (_, i) => buffer.getLine(i).translateToString(true));
-    return { queued: queued.every(Boolean), shift: buffer.viewportY - before,
-      selection: output.getSelection(), matchesWrap: buffer.getLine(52)?.isWrapped === window.burst.wrapped, lines };
-  })).toEqual({ queued: true, shift: 0, selection: 'row', matchesWrap: true,
-    lines: [...Array.from({ length: 50 }, (_, i) => 'row ' + i), 'first', 'x'.repeat(60), 'short', 'final'] });
+  await expect(host.locator('.xterm')).toHaveCount(1);
+  await nav.getByText('2').click();
+  await expect(host.locator('.work-page-output')).toContainText('archived');
+  await create(page);
+  await page.evaluate(async () => {
+    const { send, bind, packet } = window.pagesTest;
+    await send(bind(3,'c') + packet('c','received off tab'));
+  });
+  await page.locator('.runner-row .nav-row').first().click();
+  await expect(nav.locator('[aria-current]')).toHaveText('3');
+  await expect(host.locator('.work-page-output')).toContainText('archived');
+  await nav.getByText('1').click();
+  await expect(host.locator('.xterm')).toHaveCount(1);
+  await expect(host.locator('.xterm-rows')).toContainText('received off tab');
 });
 
-test('mutable output preserves a scrolled projection and selection', async ({ page }) => {
+test('page cut preserves the reader and new live output follows the bottom', async ({ page }) => {
   await setup(page);
   const result = await page.evaluate(async () => {
-    const { pages, packet, send, bind, lines } = window.pagesTest;
-    await send(bind(1, 'live') + packet('live', Array.from({ length: 50 }, (_, i) => 'row ' + i).join('\r\n'), { end: false }));
-    const { terminal, logViewport } = pages.projection;
-    terminal.open(document.body.appendChild(document.createElement('div')));
-    const frame = () => new Promise(requestAnimationFrame);
-    const update = async text => { await send(text); await frame(); await lines(terminal); await frame(); };
-    await update('progress 100');
+    const { pages, terminal, send, bind, packet, lines } = window.pagesTest;
+    await send(bind(1,'old') + packet('old', 'long\r\n'.repeat(40)));
     terminal.scrollLines(-12);
-    await frame();
-    terminal.select(0, 30, 3);
-    const before = terminal.buffer.active.viewportY;
-    const positions = [];
-    terminal.onScroll(y => positions.push(y));
-    await update('\r\x1b[Kshort');
-    const after = terminal.buffer.active.viewportY;
-    const selection = terminal.getSelection();
-    await update('\r\nappended');
-    const appended = terminal.buffer.active.viewportY;
-    logViewport.jumpToLatest();
-    await update('\r\nlatest');
-    return { before, after, selection, appended, positions, away: logViewport.awayFromLatest(),
-      tail: (await lines()).slice(-3) };
+    const top = terminal.buffer.normal.viewportY;
+    await send(bind(2,'new') + packet('new', 'another\r\n'.repeat(40)));
+    await lines();
+    const selected = [pages.index, pages.viewer.terminal.buffer.normal.viewportY];
+    pages.select(0);
+    return [selected, top, terminal.buffer.normal.viewportY === terminal.buffer.normal.baseY];
   });
-  expect(result).toMatchObject({ after: result.before, appended: result.before, selection: 'row',
-    away: false, tail: ['short', 'appended', 'latest'] });
+  expect(result[0]).toEqual([1,result[1]]);
+  expect(result[2]).toBe(true);
 });
 
 test('wheel history in a live page stays put until composer submission', async ({ page }) => {
@@ -305,7 +228,7 @@ test('wheel history in a live page stays put until composer submission', async (
     await send(bind(7, 'wheel') + packet('wheel',
       Array.from({ length: 150 }, (_, i) => 'entry ' + i).join('\r\n'), { end: false }));
   });
-  const output = page.locator('.work-page-output');
+  const output = page.locator('.terminal-host > .xterm');
   const rows = output.locator('.xterm-rows');
   const latest = page.locator('.runner-log-latest');
   await expect(rows).toContainText('entry 149');
@@ -330,22 +253,6 @@ test('wheel history in a live page stays put until composer submission', async (
   await expect(rows).toContainText('submitted tail');
   await page.evaluate(() => window.pagesTest.send('after submit\r\n'));
   await expect(rows).toContainText('after submit');
-});
-
-test('ordered follow-ups and page transitions keep a single projection mounted', async ({ page }) => {
-  await setup(page);
-  const result = await page.evaluate(async () => {
-    const { pages, bind, packet, send, lines } = window.pagesTest;
-    await send(bind(1, 'a') + packet('a', 'first', { end: false }));
-    const display = pages.projection;
-    const lost = [];
-    pages.subscribe(() => { if (display !== pages.projection) lost.push(pages.index); });
-    await send(bind(1, 'b') + packet('b', 'second'));
-    const combined = await lines();
-    await send(bind(2, 'c') + packet('c', 'third'));
-    return { combined, next: await lines(), lost };
-  });
-  expect(result).toEqual({ combined: ['first', 'second'], next: ['third'], lost: [] });
 });
 
 test('mounted page groups, search and log navigation stay local', async ({ page }) => {
@@ -394,25 +301,6 @@ test('mounted page groups, search and log navigation stay local', async ({ page 
   await expect(page.getByRole('menuitem', { name: 'Delete Page', exact: true })).toBeDisabled();
 });
 
-test('late work, split OSC, repeated selectors, ordinary output and broken commit', async ({ page }) => {
-  await setup(page);
-  const result = await page.evaluate(async () => {
-    const { pages, terminal, packet, send, bind, lines, presentation } = window.pagesTest;
-    await send('outside\r\n' + packet('a', '\x1b[31mfirst\x1b[0m', { end: false }), true);
-    const before = pages.count;
-    await send(bind(1, 'a'));
-    const active = await lines();
-    const color = pages.projection?.terminal.buffer.normal.getLine(0).getCell(0).getFgColor();
-    presentation.resize(45, 8);
-    await send(bind(1, 'b') + packet('b', 'followup'));
-    const combined = await lines();
-    await send('ordinary\r\n' + bind(2, 'c') + packet('c', 'invalid', { bad: true }));
-    return { before, active, color, combined, count: pages.count, all: await lines(terminal), continuous: pages.isContinuous };
-  });
-  expect(result).toEqual({ before: 0, active: ['first'], color: 1, combined: ['first', 'followup'], count: 1,
-    all: ['outside', 'first', 'followup', 'ordinary', 'invalid'], continuous: true });
-});
-
 test('a split commit survives resize and independent work recovers after a prefix gap', async ({ page }) => {
   await setup(page);
   const result = await page.evaluate(async () => {
@@ -422,7 +310,7 @@ test('a split commit survives resize and independent work recovers after a prefi
     const before = pages.count;
     presentation.resize(40, 11);
     await send(bytes.slice(-1));
-    const projected = await lines();
+    const direct = await lines();
     pages.missingPrefix();
     presentation.terminal.reset();
     await send(bind(2, 'later') + packet('later', 'independent'));
@@ -431,9 +319,9 @@ test('a split commit survives resize and independent work recovers after a prefi
     const missing = await lines();
     window.pagesTest.settle(1);
     pages.delete(1, false);
-    return { before, projected, count: pages.count, after, missing };
+    return { before, direct, count: pages.count, after, missing };
   });
-  expect(result).toMatchObject({ before: 0, projected: ['styled'], count: 1, after: ['independent'] });
+  expect(result).toMatchObject({ before: 1, direct: ['styled'], count: 1, after: ['independent'] });
   expect(result.missing.join('')).not.toMatch(/styled|independent/);
 });
 
@@ -503,7 +391,7 @@ test('selected work survives renumbering and completed marker eviction', async (
     await lines();
     pages.select(index);
     const content = await lines();
-    return { order, index, content, color: pages.projection.terminal.buffer.normal.getLine(0).getCell(0).getFgColor() };
+    return { order, index, content, color: pages.viewer.terminal.buffer.normal.getLine(0).getCell(0).getFgColor() };
   });
   expect(result).toEqual({ order: ['C', 'B', 'A'], index: 3, content: ['A', ...Array(25).fill('line'), 'A end'], color: 1 });
 });
@@ -514,10 +402,10 @@ test('open and closed content survives source scrollback eviction', async ({ pag
     const { pages, terminal, packet, send, bind, lines } = window.pagesTest;
     terminal.options.scrollback = 3;
     await send(bind(1, 'long') + packet('long', 'begin', { end: false }));
-    const marker = pages.open.start.marker;
+    const marker = terminal.registerMarker();
     await send('scroll\r\n'.repeat(30));
     await new Promise(requestAnimationFrame);
-    const live = [marker.isDisposed, pages.isContinuous, pages.liveCoverageLimited];
+    const live = [marker.isDisposed, !!pages.viewer, pages.liveCoverageLimited];
     await send('still visible\r\n');
     await new Promise(requestAnimationFrame);
     const tail = (await lines()).at(-1);

@@ -15,7 +15,7 @@ def connect(runner, signals):
 
 def publish(runner, case, mode):
     storage = runner._work_history.storage
-    surface = MainBufferTerminalSurface(output=sys.stdout, terminal_control_owner=_control())
+    surface = MainBufferTerminalSurface(output=sys.stdout, terminal_control_owner=_control(), hub_presentation=True)
     case.addCleanup(surface.close)
     console = runner.console
     console.set_output_sink(surface)

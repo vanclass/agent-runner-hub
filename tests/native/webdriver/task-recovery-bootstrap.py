@@ -306,7 +306,7 @@ def page_fixture(runner, case, signals):
     from tests.test_recovery_replay import MainBufferTerminalSurface, RecordingScope, _control
     from runner.interactive.command_presentation import submitted_input_card_batch
 
-    surface = MainBufferTerminalSurface(output=sys.stdout, terminal_control_owner=_control())
+    surface = MainBufferTerminalSurface(output=sys.stdout, terminal_control_owner=_control(), hub_presentation=True)
     case.addCleanup(surface.close)
     console = runner.console
     console.set_output_sink(surface)
