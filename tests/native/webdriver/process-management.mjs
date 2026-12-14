@@ -114,7 +114,7 @@ export function processManagementCase(runnerRoot) {
         assert.ok(promoted > 0 && promoted < opened.findIndex(r => r.key === 'pool'));
         assert.equal(opened[promoted + 1].pid, sparePid);
         assert.equal(names.length, 2);
-        for (const name of names) assert.ok(opened.some(r => r.name.endsWith(name)));
+        for (const name of names) assert.ok(opened.some(r => r.key.startsWith('session-') && r.name.endsWith(name)));
         for (const session of [first.session, second.session]) {
           assert.ok(opened.some(r => r.key === 'session-' + session && r.memory?.max > 0));
         }
