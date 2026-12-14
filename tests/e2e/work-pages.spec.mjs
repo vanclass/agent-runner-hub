@@ -402,7 +402,8 @@ test('independent work follows the restored page and capacity retires the old se
     return { restored, selected, latest: !!pages.latest, count: pages.count };
   });
   expect(result.restored[0]).toBe('retained');
-  expect(result.restored.length).toBeGreaterThan(1);
+  expect(result.restored.slice(1).join('')).toBe(
+    'Runner reports incomplete history coverage. Some log entries may be missing.');
   expect(result.selected).toEqual([2, 0, ['second']]);
   expect(result.latest).toBe(false);
   expect(result.count).toBe(1);

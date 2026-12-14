@@ -1,7 +1,11 @@
 .terminal-host > .work-page-output { position: absolute; inset: 0; }
+.runner-log-viewport { anchor-scope: --log-scrollbar; }
+.terminal-host .xterm-scrollable-element > .scrollbar.vertical { anchor-name: --log-scrollbar; }
 .runner-log-actions {
-  position: absolute; z-index: 2; left: 50%; bottom: 10px; transform: translateX(-50%);
-  display: flex; align-items: center; gap: var(--bookmark-control-gap); max-width: calc(100% - 24px);
+  position: absolute; z-index: 2; left: 0; right: 0; bottom: 10px;
+  right: anchor(--log-scrollbar left, 0px);
+  width: max-content; max-width: calc(100% - 24px); margin-inline: auto;
+  display: flex; flex-direction: column-reverse; align-items: center; gap: var(--bookmark-control-gap);
 }
 .runner-log-actions .runner-log-latest { position: static; transform: none; flex: none; }
 .work-pages {

@@ -7,6 +7,29 @@ import { stageProducer } from './issue-sidebar-lifecycle.mjs';
 import { readyInstalledHub } from './runner-flow.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
 
+async function checkControls(browser, hub) {
+  const layout = () => browser.execute(() => {
+    const rect = selector => document.querySelector(selector)?.getBoundingClientRect();
+    const bar = rect('.work-pages'), jump = rect('.runner-log-latest');
+    const host = rect('.terminal-host'), track = rect('.terminal-host .scrollbar.vertical');
+    const center = (host.left + track.left) / 2;
+    return { width: host.width, center, bar: [bar.left, bar.top, bar.width, bar.height],
+      jump: jump && [jump.left + jump.width / 2, jump.bottom] };
+  });
+  const before = await layout();
+  assert.ok(Math.abs(before.bar[0] + before.bar[2] / 2 - before.center) < 1, JSON.stringify(before));
+  await browser.execute(() => document.querySelector('.terminal-host textarea')
+    .dispatchEvent(new KeyboardEvent('keydown', { key: 'PageUp', bubbles: true, cancelable: true })));
+  await hub.wait(async () => !!(await layout()).jump, 'Jump button missing');
+  const away = await layout();
+  assert.deepEqual(away.bar, before.bar);
+  assert.ok(Math.abs(away.jump[0] - away.center) < 1 && away.jump[1] < away.bar[1], JSON.stringify(away));
+  await browser.execute(() => document.querySelector('.runner-log-latest').click());
+  await hub.wait(async () => !(await layout()).jump, 'Jump button remained visible');
+  assert.deepEqual((await layout()).bar, before.bar);
+  return away;
+}
+
 export function pageCase(source, coverage = false) {
   let root, identity;
   const signal = name => writeFile(path.join(root, 'signals', name), '', { flag: 'wx' });
@@ -101,6 +124,16 @@ export function pageCase(source, coverage = false) {
       }
       const click = index => browser.execute(i => document.querySelectorAll('.work-pages button')[i].click(), index);
       assert.deepEqual((await inspect(browser)).disabled.slice(0, 2), [true, true]);
+      await signal('evict');
+      await hub.wait(async () => (await inspect(browser)).output?.includes('scroll 199'), 'Missing scrollback');
+      const initial = await checkControls(browser, hub);
+      const { x, y, width, height } = await browser.getWindowRect();
+      await browser.setWindowRect(x, y, width - 120, height);
+      await hub.wait(() => browser.execute(previous =>
+        document.querySelector('.terminal-host').getBoundingClientRect().width !== previous, initial.width),
+      'Viewport did not resize');
+      const resized = await checkControls(browser, hub);
+      await browser.setWindowRect(x, y, width, height);
       await click(8);
       await hub.wait(async () => (await inspect(browser)).output?.includes('body 3'), 'Missing historical rows');
       const first = await inspect(browser);
@@ -137,7 +170,7 @@ export function pageCase(source, coverage = false) {
       await browser.switchToWindow('main');
       await hub.wait(async () => (await inspect(browser)).output?.includes('body 5'), 'Restore fifth');
       assert.deepEqual(await mountedRunner(browser, 'identity'), identity);
-      return { identity, first, status };
+      return { identity, first, status, initial, resized };
     },
     async observe(browser) {
       if (coverage) {

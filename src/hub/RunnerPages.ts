@@ -381,7 +381,7 @@ export class RunnerPages {
     }
     if (this.showing === selected) return;
     const { history, text, incomplete } = selected;
-    const content = history ? history.text + (history.incomplete ? '\r\n' + t('lifecycle.historyIncomplete') : '')
+    const content = history ? history.text + (history.incomplete ? '\r\n' + t('lifecycle.historyCoverageIncomplete') : '')
       : text === undefined ? t('lifecycle.historyUnverified')
       : incomplete ? text + '\r\n' + t('lifecycle.historyUnverified') : text;
     this.display ??= new RunnerHistoryViewer(this.source);

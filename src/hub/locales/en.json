@@ -810,6 +810,7 @@
     "recoveryInUse": "The saved workload is in use.",
     "liveCoverageLimited": "Page history is incomplete. Showing live output.",
     "historyIncomplete": "Runner restored only part of the terminal history.",
+    "historyCoverageIncomplete": "Runner reports incomplete history coverage. Some log entries may be missing.",
     "historyUnverified": "Terminal history restoration could not be confirmed.",
     "outputGap": "Terminal history is incomplete. Output batches {{first}}–{{last}} are unavailable.",
     "geometrySuspended": "Terminal resizing is paused. Some live output may be out of view.\n{{stage}}",
