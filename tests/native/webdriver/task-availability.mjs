@@ -122,10 +122,10 @@ async function cancelConsent(hub, connection) {
   return { buttons, cancelled: receipt.reply.code };
 }
 
-export function taskAvailability(source, consent = false) {
+export function taskAvailability(source, consent = false, restartOnly = false) {
   let installation, producer;
   return defineNativeCase({
-    id: consent ? 'settings-consent' : 'task-availability', presentation: 'background',
+    id: restartOnly ? 'task-scheduled-restart' : consent ? 'settings-consent' : 'task-availability', presentation: 'background',
     async ready(browser, { profile }) {
       installation = path.join(profile, 'task');
       producer = await stageProducer(source, installation, true, './task-recovery-bootstrap.py');
@@ -176,29 +176,32 @@ export function taskAvailability(source, consent = false) {
         const work = { tab, session: original.session, generation: original.generation,
           requestId: active.work.submission_request_id };
         assert.equal(await mountedRunner(browser, 'retain-work-session', work), true);
-        const { receipts, targets, selection, rootPlan } = await settings(hub, original);
-        const reserved = receipts.at(-1);
-        await browser.execute((reserved, target) => {
-          const watch = window.__wg3Observation;
-          const session = watch.workSession;
-          const { control } = session;
-          watch.release = [];
-          void control.when(() => {
-            const ob = control.snapshot.observation;
-            const settled = ob?.session_config?.post_run_actions?.find(row =>
-              row.run_id === reserved.run_id && row.action_id === reserved.action_id && row.settlement);
-            if (settled) watch.settled = { action: settled, mode: ob.run_mode };
-            const changed = ob?.session_config?.post_run_actions?.find(row =>
-              row.run_id === target.run_id && row.action_id === target.action_id && row.settlement);
-            if (changed) watch.target = { action: changed, committed: ob.target };
-            const sample = JSON.stringify([session.actions.restart, session.actions.reservedRestart, control.work.restartEvidence,
-              ob?.execution.lifecycle_state, ob?.execution.owned_execution_alive, ob?.execution.workflow_kind,
-              ob?.execution.work_blocker, ob?.attention.awaiting_user_command_reason, control.pending,
-              control.config.reservationPending, control.config.busy, control.work.busy, control.recovery.busy,
-              ob?.commands.filter(c => ['/target', '/files'].includes(c.text)).map(c => c.enabled)]);
-            if (sample !== watch.release.at(-1)) watch.release.push(sample);
-          });
-        }, reserved, targets.at(-1).step);
+        const changes = restartOnly ? undefined : await settings(hub, original);
+        if (changes) {
+          const { receipts, targets } = changes;
+          const reserved = receipts.at(-1);
+          await browser.execute((reserved, target) => {
+            const watch = window.__wg3Observation;
+            const session = watch.workSession;
+            const { control } = session;
+            watch.release = [];
+            void control.when(() => {
+              const ob = control.snapshot.observation;
+              const settled = ob?.session_config?.post_run_actions?.find(row =>
+                row.run_id === reserved.run_id && row.action_id === reserved.action_id && row.settlement);
+              if (settled) watch.settled = { action: settled, mode: ob.run_mode };
+              const changed = ob?.session_config?.post_run_actions?.find(row =>
+                row.run_id === target.run_id && row.action_id === target.action_id && row.settlement);
+              if (changed) watch.target = { action: changed, committed: ob.target };
+              const sample = JSON.stringify([session.actions.restart, session.actions.reservedRestart, control.work.restartEvidence,
+                ob?.execution.lifecycle_state, ob?.execution.owned_execution_alive, ob?.execution.workflow_kind,
+                ob?.execution.work_blocker, ob?.attention.awaiting_user_command_reason, control.pending,
+                control.config.reservationPending, control.config.busy, control.work.busy, control.recovery.busy,
+                ob?.commands.filter(c => ['/target', '/files'].includes(c.text)).map(c => c.enabled)]);
+              if (sample !== watch.release.at(-1)) watch.release.push(sample);
+            });
+          }, reserved, targets.at(-1).step);
+        }
         const draft = 'Unsent Task draft';
         await hub.draft('runner', draft);
         await hub.tabs.restartAll();
@@ -214,6 +217,12 @@ export function taskAvailability(source, consent = false) {
             && replacement?.fresh && !status.presented;
         }, 'Task did not settle and restart', subagentCompletionMs);
         assert.equal(completion.outcome, 'succeeded');
+        assert.equal(await hub.observations.exited(original.session), true);
+        assert.equal(replacement.identity.tab, tab);
+        assert.equal((await hub.dom.state('textarea[data-instruction]')).value, draft);
+        if (!changes) return { producer, tab, rejected, active: active.work, completion, draftPreserved: true,
+          original: original.session, replacement: replacement.identity.session };
+        const { receipts, targets, selection, rootPlan } = changes;
         const settled = await browser.execute(() => window.__wg3Observation.settled);
         assert.equal(settled?.mode, 'issue-run');
         const target = await browser.execute(() => window.__wg3Observation.target);
@@ -222,9 +231,6 @@ export function taskAvailability(source, consent = false) {
         action = settled.action;
         assert.equal(action.settlement.outcome, 'completed');
         assert.equal(action.run_phase, 'released');
-        assert.equal(await hub.observations.exited(original.session), true);
-        assert.equal(replacement.identity.tab, tab);
-        assert.equal((await hub.dom.state('textarea[data-instruction]')).value, draft);
         return { producer, tab, rejected, fast, active: active.work, receipts, action, completion, targets, target, selection, rootPlan,
           restartAfterFailure: 'ready', draftPreserved: true, retired: true, appliedMode: settled.mode,
           original: original.session, replacement: replacement.identity.session };

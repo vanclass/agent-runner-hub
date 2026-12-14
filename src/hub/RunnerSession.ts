@@ -7,7 +7,7 @@ import { RunnerTabRestoration } from './RunnerTabRestoration';
 import { RunnerInput } from './runnerInput';
 import { RunnerGeometry } from './runnerGeometry';
 import { RunnerControl, type ControlSnapshot } from './runnerControl';
-import { commandNamed, isRunnerCommand } from './RunnerCommands';
+import { isRunnerCommand } from './RunnerCommands';
 import { RunnerReferenceSelection } from './referenceSelection';
 import type { RunnerRemovalRisk, RunnerView } from './model';
 import { idleReason } from './singleEntry';
@@ -246,28 +246,15 @@ export class RunnerSession {
     } as const;
   }
   private restartDecision(reserved: boolean): RestartDecision {
-    const { control } = this;
-    if (this.disposed || this.view.closing || this.recoveringCrash || this.showRecover
-      || this.view.status !== 'running' || !this.process.running || !this.pty) return 'unavailable';
-    const held = control.work.restartEvidence === 'attention' && !this.retainedWorkloadSettled
-      || !!this.reservation || this.submissionUncertain || this.references.prepared
-      || !this.references.capable || this.restartConfigurationUnsettled || control.assignmentLocked
-      || control.snapshot.results.some(result => result.state === 'outcome-unknown');
-    return restartDecision(control, this.safeIdle(true), held, reserved);
+    if (this.disposed || this.recoveringCrash || this.view.closing && !this.terminationIssue) return 'unavailable';
+    if (this.terminationSettled) return 'available';
+    return restartDecision(this.control, reserved);
   }
   get restartReady() { return this.actions.restart === 'available'; }
   get restartObservation() {
-    const { control } = this, { snapshot, work, recovery, config } = control;
-    const { observation } = snapshot;
-    // Compare eligibility facts rather than observation serials or verification receipt IDs.
-    return JSON.stringify([this.view.status, this.view.closing, snapshot.state, snapshot.subscription,
-      snapshot.runnerSessionId, control.observationFresh, observation?.execution, observation?.attention,
-      observation?.run_mode, observation?.target, this.retainedWorkloadSettled,
-      this.input.canSubmit, this.submissionUncertain, control.pending, idleReason(this),
-      work.activity, work.blocked, work.restartEvidence,
-      config.uncertain, config.reservationPending, this.restartConfigurationUnsettled,
-      recovery.connectedReference, recovery.code === 'RECOVERY_SAVE_FAILED',
-      this.references.capable, this.references.prepared]);
+    const { snapshot, work } = this.control;
+    return JSON.stringify([this.actions.reservedRestart, snapshot.subscription, snapshot.runnerSessionId,
+      snapshot.observation?.execution, work.restartEvidence]);
   }
   private get restartConfigurationUnsettled() {
     const { config } = this.control;
@@ -284,21 +271,24 @@ export class RunnerSession {
     this.tabIdentity.observe(undefined, this.installationRoot, this.control.snapshot);
     this.update({ closing: true });
   }
-  verifyReusable(blocked?: () => void) { return this.verifyIdle(false, blocked); }
-  verifyRestart(blocked?: () => void) { return this.verifyIdle(true, blocked); }
-  private async verifyIdle(preserveDraft: boolean, blocked?: () => void) {
+  async verifyRestart(blocked?: () => void, scheduled = false) {
+    if (this.terminationSettled) return true;
+    if (!this.control.authenticatedConnection) return false;
+    await this.control.fresh(true);
+    if (this.control.authenticatedConnection) await this.control.work.refreshInventory();
+    const state = scheduled ? this.actions.reservedRestart : this.actions.restart;
+    if (state === 'deferred') blocked?.();
+    return state === 'available';
+  }
+  async verifyReusable(blocked?: () => void) {
     const checkIdle = () => {
-      const idle = this.safeIdle(preserveDraft);
+      const idle = this.safeIdle();
       if (!idle) blocked?.();
       return idle;
     };
     await this.control.fresh(true);
     if (!checkIdle()) return false;
-    if (preserveDraft) await this.control.work.refreshInventory();
-    if (!checkIdle()) return false;
-    const retainedWithoutFileAccess = preserveDraft && this.retainedWorkloadSettled
-      && commandNamed(this.control.snapshot, '/files')?.enabled === false;
-    if (!retainedWithoutFileAccess) await this.references.verifyAssignment();
+    await this.references.verifyAssignment();
     return checkIdle();
   }
   constructor(tab: RunnerTabRecord | Pick<RunnerTabRecord, 'installationRoot'>,
@@ -443,36 +433,15 @@ export class RunnerSession {
       && !control.recovery.busy && !control.recovery.saved?.reference && !idleReason(this);
   }
   private get idleForClose() { return this.safeIdle(); }
-  private get retainedWorkloadSettled() {
-    if (!this.control.observationFresh) return false;
-    const observation = this.control.snapshot.observation;
-    const reference = this.control.recovery.connectedReference;
-    if (!observation || !reference || observation.run_mode !== reference.family) return false;
-    if (reference.family === 'task-run') return observation.execution.lifecycle_state === 'TASK_SUSPENDED';
-    return reference.family === 'issue-run' && observation.issue_run_execution?.status === 'idle'
-      && observation.issue_run_execution.issue_run_id === reference.issue_run_id;
-  }
-  private safeIdle(preserveDraft = false) {
-    const control = this.control, snapshot = control.snapshot, observation = snapshot.observation;
-    const retained = preserveDraft && this.retainedWorkloadSettled;
+  private safeIdle() {
+    const control = this.control;
     if (this.disposed || this.recoveringCrash || !this.process.running || !this.pty || !this.input.canSubmit
-      || this.view.status !== 'running' || !control.observationFresh || !observation
+      || this.view.status !== 'running' || !control.observationFresh || !control.snapshot.observation
       || this.reservation || this.submissionUncertain || this.view.submitting
-      || !preserveDraft && (this.view.draft || this.failedDrafts.pending)
+      || this.view.draft || this.failedDrafts.pending
       || control.pending || control.config.busy || control.config.uncertain || control.config.reservationPending || control.work.busy
-      || control.work.blocked && !(retained && control.work.activity === 'attention')
-      || !this.references.capable || this.references.prepared) return false;
-    if (this.restartConfigurationUnsettled) return false;
-    const { execution, attention } = observation;
-    if (!retained) {
-      if (preserveDraft && (execution.lifecycle_state !== 'INTERACTIVE_READY' || execution.owned_execution_alive
-        || execution.workflow_kind || attention.suspension_status !== 'inactive'
-        || attention.foreground_interaction_active || attention.restart_confirmation_required
-        || attention.termination_confirmation_active)) return false;
-      return !idleReason(this);
-    }
-    return !execution.owned_execution_alive && !attention.foreground_interaction_active
-      && !attention.restart_confirmation_required && !attention.termination_confirmation_active && !attention.account_setup_required;
+      || control.work.blocked || !this.references.capable || this.references.prepared) return false;
+    return !this.restartConfigurationUnsettled && !idleReason(this);
   }
   get removalRisk(): RunnerRemovalRisk {
     const { control } = this;

@@ -117,6 +117,7 @@ export async function runProbe(args, { smoke = false } = {}) {
   cases.push(singleEntryIssueCase(runnerRoot, values.get('--issue-target'), true));
   cases.push(issueSidebarLifecycle(values.get('--producer-source')));
   if (process.platform === 'win32') cases.push(taskRecoveryToast(values.get('--producer-source')),
+    taskRecoveryToast(values.get('--producer-source'), true),
     taskPreparationToast(values.get('--producer-source')));
   if (process.platform === 'win32') cases.push(issueSidebarLifecycle(values.get('--producer-source'), 'domain-continuity'));
   cases.push(issueSidebarLifecycle(values.get('--producer-source'), true));
@@ -139,6 +140,7 @@ export async function runProbe(args, { smoke = false } = {}) {
   cases.push(taskInterruptCase(runnerRoot, values.get('--task-target')));
   cases.push(taskTargetRelease(runnerRoot, values.get('--task-target'), values.get('--task-next-target')));
   if (process.platform === 'win32') cases.push(taskDeferredRestart(runnerRoot),
+    taskAvailability(values.get('--producer-source'), false, true),
     taskAvailability(values.get('--producer-source')), taskAvailability(values.get('--producer-source'), true));
   cases.push(taskInterruptCase(runnerRoot, values.get('--task-target'), true));
   cases.push(taskInterruptCase(runnerRoot, values.get('--task-target'), 'replacement'));

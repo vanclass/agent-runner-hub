@@ -161,9 +161,10 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
     }),
     secondaryText: exportSelectionLabel(recent.selection),
   });
-  if (restart === 'ready') lifecycle.push(item('ready', 'tabMenu.restart', () => current() && controls.restarts.restart(id)));
-  if (restart === 'deferred') lifecycle.push(item('deferred', 'tabMenu.scheduleRestart', () => current() && controls.restarts.restart(id)));
-  if (restart === 'pending') lifecycle.push(item('pending', 'tabMenu.cancelRestart', () => current() && controls.restarts.cancel(id)));
+  const ownsSession = () => controls.get(id) === session;
+  if (restart === 'ready') lifecycle.push(item('ready', 'tabMenu.restart', () => ownsSession() && controls.restarts.restart(id)));
+  if (restart === 'deferred') lifecycle.push(item('deferred', 'tabMenu.scheduleRestart', () => ownsSession() && controls.restarts.restart(id)));
+  if (restart === 'pending') lifecycle.push(item('pending', 'tabMenu.cancelRestart', () => ownsSession() && controls.restarts.cancel(id)));
   if (restart === 'running') lifecycle.push(item('running', 'tabMenu.restarting', () => {}, true));
   if (session?.actions.recover && restart !== 'running') lifecycle.push(item('recover', 'tabMenu.recover', () => {
     if (session.view.status === 'running') setConfirmation({ kind: 'recover', session, invoker: anchor.invoker });

@@ -272,6 +272,12 @@ composer and observes the settled Work, one visible failure card with its code
 and one non-silent Web Audio playback. This checks delivery through the native
 window and audio graph without requiring an Agent Turn or a working SSH account.
 
+The Windows background [suspended Task restart case](../../tests/native/webdriver/task-recovery-toast.mjs)
+uses `--case task-suspended-restart --producer-source <Runner-checkout>`. It stages the
+capacity recovery fixture, invokes Restart from the suspended tab and checks
+original PTY exit, same-tab replacement and recovery of the exact workload.
+The renderer suite separately injects the command completion timeout.
+
 The Windows background [Task availability case](../../tests/native/webdriver/task-availability.mjs)
 uses `--case task-availability --producer-source <Runner-checkout>` with an
 isolated Git archive, scripted Task App Server and disabled fixture delivery.
@@ -281,6 +287,9 @@ it registers, replaces, cancels and registers a Run Mode reservation and
 schedules Restart all Runners. The case joins the final run and action IDs
 to released settlement and checks Work completion, original PTY exit,
 same-tab replacement, draft retention and retirement of the restart operation.
+The focused `--case task-scheduled-restart` accepts the same producer source.
+It skips the active settings changes and independently checks global restart
+reservation, completion before replacement, original exit and retained draft.
 The companion `--case issue-settings-reservation` uses live Issue Discussion
 and a Target reservation. See [Quick Settings](runner_session_config.md).
 

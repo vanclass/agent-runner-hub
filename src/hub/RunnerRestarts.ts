@@ -6,31 +6,25 @@ import type { RunnerSession } from './RunnerSession';
 export type RestartDecision = 'available' | 'deferred' | 'unverified' | 'blocked' | 'unavailable';
 
 export function restartDecision(control: Pick<RunnerSession['control'],
-  'snapshot' | 'authenticatedConnection' | 'observationFresh' | 'work' | 'config' | 'recovery' | 'detachments'>,
-  ready: boolean, held: boolean, reserved: boolean): RestartDecision {
-  const { snapshot, config, recovery, detachments } = control;
+  'snapshot' | 'authenticatedConnection' | 'observationFresh' | 'work'>, reserved: boolean): RestartDecision {
+  const { observation, deliveryIncomplete } = control.snapshot;
+  if (!control.authenticatedConnection || !observation) return 'unverified';
   const evidence = control.work.restartEvidence;
-  const { observation } = snapshot;
-  if (!control.authenticatedConnection || !control.observationFresh || !observation || snapshot.deliveryIncomplete
-    || evidence === 'unverified' || config.uncertain || recovery.adoptionUnresolved
-    || recovery.code === 'RECOVERY_SAVE_FAILED' || detachments.unsettled) return 'unverified';
-  if (held) return 'blocked';
-  const { execution, attention } = observation;
-  const releasing = execution.work_blocker === 'release' || execution.work_blocker === 'post_run_action';
-  if (ready && !releasing) return 'available';
-  if (evidence === 'attention' || attention.termination_confirmation_active
-    || attention.restart_confirmation_required || attention.foreground_interaction_active
-    || attention.account_setup_required || attention.suspension_status !== 'inactive') return 'blocked';
-  if (execution.owned_execution_alive || evidence === 'running') return 'deferred';
-  // Whole Work can finish before Runner releases its Task or commits post-run settings.
-  if (reserved && releasing && execution.lifecycle_state === 'INTERACTIVE_READY'
-    && !execution.workflow_kind && !attention.awaiting_user_command_reason) return 'deferred';
-  return 'blocked';
+  const { execution, issue_run_execution, issue_run_activity_groups } = observation;
+  const { activity } = control.snapshot;
+  const active = execution.owned_execution_alive || activity === 'running'
+    || observation.run_mode === 'issue-run' && (issue_run_execution?.status === 'running'
+      || activity === 'mixed' && (issue_run_activity_groups?.active ?? 0) > 0);
+  if (evidence === 'running' || control.observationFresh && active) return 'deferred';
+  if (!control.observationFresh || deliveryIncomplete || evidence === 'unverified'
+    || execution.lifecycle_state === 'UNKNOWN') return 'unverified';
+  if (reserved && (execution.work_blocker === 'release' || execution.work_blocker === 'post_run_action')) return 'deferred';
+  return 'available';
 }
 
 type RestorationSuccess = 'context-restored';
 export type RestartProblem = { state: 'failed' | 'unconfirmed' | 'restoration-failed' | 'restoration-uncertain'; detail: HubText };
-export type RestartOutcome = 'pending' | 'restarted' | 'removed' | RestorationSuccess
+export type RestartOutcome = 'pending' | 'cancelled' | 'restarted' | 'removed' | RestorationSuccess
   | RestartProblem;
 export type RestartTarget = Readonly<{
   id: string;
@@ -171,17 +165,20 @@ type RestartSession = Pick<RunnerSession, 'actions' | 'restartObservation' | 'vi
 };
 
 export function sessionRestartTarget(id: string, session: RestartSession, owns: () => boolean,
-  verify: (blocked: () => void) => Promise<boolean>, replace: () => Promise<RestartOutcome>,
-  pooled?: { reusable(): boolean; reserve(): void; release(): void }): RestartTarget {
+  verify: (blocked: () => void, scheduled: boolean) => Promise<boolean>, replace: () => Promise<RestartOutcome>,
+  pooled?: { reusable(): boolean; reserve(): void; release(): void },
+  warn?: () => Promise<boolean>): RestartTarget {
   const connection = JSON.stringify(session.control.authenticatedConnection);
   const current = () => connection === JSON.stringify(session.control.authenticatedConnection);
-  const decision = (reserved = true): RestartDecision => {
-    if (!current()) return 'unverified';
-    const state = reserved ? session.actions.reservedRestart : session.actions.restart;
+  let scheduled = false;
+  const decision = (): RestartDecision => {
+    if (!current() && (pooled || session.control.authenticatedConnection)) return 'unavailable';
+    const state = scheduled ? session.actions.reservedRestart : session.actions.restart;
+    if (state === 'deferred') scheduled = true;
     return state === 'available' && pooled && !pooled.reusable() ? 'blocked' : state;
   };
-  const initial = decision(false);
-  const admitted = initial === 'available' || initial === 'deferred';
+  const initial = decision();
+  const admitted = initial === 'available' || initial === 'deferred' || initial === 'unverified' && !!warn;
   const problem: RestartProblem = { state: 'unconfirmed', detail: msg('restart.unavailable') };
   const unconfirmed = () => {
     pooled?.release();
@@ -189,7 +186,11 @@ export function sessionRestartTarget(id: string, session: RestartSession, owns: 
   };
   return { id, name: session.view.name || 'Runner',
     problem: admitted ? undefined : problem, reserve: pooled?.reserve,
-    ready: () => !owns() || decision() !== 'deferred',
+    ready: () => {
+      if (!owns()) return true;
+      const state = decision();
+      return state !== 'deferred' && !(scheduled && state === 'unverified');
+    },
     revalidation: () => JSON.stringify([owns(), current(), session.restartObservation]),
     restart: async blocked => {
       if (!owns()) return 'removed';
@@ -197,19 +198,26 @@ export function sessionRestartTarget(id: string, session: RestartSession, owns: 
       const check = () => {
         if (!owns()) return 'removed';
         const state = decision();
-        if (state === 'deferred') { blocked(); return 'pending'; }
-        if (state !== 'available') return unconfirmed();
+        if (state === 'deferred' || scheduled && state === 'unverified') { blocked(); return 'pending'; }
+        if (state !== 'available' && !(warn && state === 'unverified')) return unconfirmed();
       };
       const before = check();
       if (before) return before;
       let verified = false;
       let interrupted = false;
-      try { verified = await verify(() => { interrupted = true; blocked(); }); }
-      catch { return owns() ? unconfirmed() : 'removed'; }
+      try { verified = await verify(() => { interrupted = true; blocked(); }, scheduled); }
+      catch { verified = false; }
       const after = check();
       if (after) return after;
-      // A release can arrive after the exact idle check but before its promise resumes.
-      if (!verified) return interrupted ? 'pending' : unconfirmed();
+      if (!verified && interrupted) return 'pending';
+      if (!verified || decision() === 'unverified') {
+        if (!warn || scheduled) return unconfirmed();
+        const proceed = await warn();
+        if (!owns()) return 'removed';
+        if (!proceed) return 'cancelled';
+        const final = check();
+        if (final) return final;
+      }
       return replace();
     },
   };
@@ -219,7 +227,10 @@ export function sessionRestartTarget(id: string, session: RestartSession, owns: 
 export class RunnerSessionRestarts {
   private readonly queue: RunnerRestarts;
 
-  constructor(changed: () => void,
+  private readonly warnings = new Map<string, { name: string; answer: (accepted: boolean) => void }>();
+  get warning() { return this.warnings.values().next().value; }
+
+  constructor(private readonly changed: () => void,
     private readonly sessions: ReadonlyMap<string, RunnerSession>,
     private readonly disposed: () => boolean,
     private readonly spares: Pick<RunnerPool, 'restartTargets'>,
@@ -230,9 +241,15 @@ export class RunnerSessionRestarts {
 
   get snapshot() { return this.queue.snapshot; }
   observe(id?: string) {
+    for (const [tab, warning] of this.warnings) {
+      if (!this.sessions.has(tab)) warning.answer(false);
+    }
     if (id === undefined || this.queue.state(id) === 'pending') this.queue.observe();
   }
-  dispose() { this.queue.dispose(); }
+  dispose() {
+    this.queue.dispose();
+    for (const warning of this.warnings.values()) warning.answer(false);
+  }
 
   recover(id: string) {
     this.replacement.recover(id, () => this.state(id) === 'running');
@@ -250,8 +267,9 @@ export class RunnerSessionRestarts {
     const reserved = this.queue.state(id);
     if (reserved === 'pending' || reserved === 'running') return reserved;
     const session = this.sessions.get(id);
+    if (session?.recoveringCrash) return 'running';
     const decision = session?.actions.restart;
-    return decision === 'available' ? 'ready' : decision;
+    return decision === 'available' || decision === 'unverified' ? 'ready' : decision;
   }
   restart(id: string) {
     const session = this.sessions.get(id);
@@ -263,10 +281,20 @@ export class RunnerSessionRestarts {
 
   private restartTarget(id: string, session: RunnerSession): RestartTarget {
     const owns = () => !this.disposed() && this.sessions.get(id) === session;
-    return sessionRestartTarget(id, session, owns, async blocked => {
-      if (!await session.verifyRestart(blocked) || !owns() || !session.restartReady) return false;
-      await session.control.recovery.refreshConnected();
-      return true;
-    }, () => this.replacement.replace(id, session));
+    return sessionRestartTarget(id, session, owns, async (blocked, scheduled) => {
+      const verified = await session.verifyRestart(blocked, scheduled);
+      if (owns() && session.control.authenticatedConnection && session.actions.restart !== 'deferred')
+        await session.control.recovery.refreshConnected();
+      return verified;
+    }, () => this.replacement.replace(id, session), undefined, () => new Promise(resolve => {
+      const answer = (accepted: boolean) => {
+        if (this.warnings.get(id)?.answer !== answer) return;
+        this.warnings.delete(id);
+        resolve(accepted);
+        if (!this.disposed()) this.changed();
+      };
+      this.warnings.set(id, { name: session.view.name, answer });
+      this.changed();
+    }));
   }
 }

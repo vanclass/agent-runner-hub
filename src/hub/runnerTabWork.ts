@@ -73,7 +73,8 @@ export function projectTabWork(control: Pick<RunnerSession['control'], 'snapshot
     interrupt: enabled('interrupt'),
     resume: enabled('resume'),
     finalize: !!control.authenticatedConnection && taskFree && enabled('finalize'),
-    settle: taskFree && recoveryIdle ? control.recovery.lastDetachedTask : undefined,
+    settle: taskFree && recoveryIdle && control.snapshot.features?.workloadActions?.operations.includes('workload.settle')
+      ? control.recovery.lastDetachedTask : undefined,
     configure: enabled('configure') && observation?.account_exhaustion === true && autoResumeOff(observation)
       && autoResumeInteraction,
     cancel: enabled('cancel') && observation?.auto_resume?.enabled === true,

@@ -740,6 +740,7 @@
     "status": {"pending": "Pending", "running": "Running"}
   },
   "restart": {
+    "interruptWarning": "Hub cannot tell whether Work is running in {{name}}. Restarting may interrupt it.",
     "title": "Runner restart",
     "status": {
       "restarted": "Restarted",

@@ -90,7 +90,7 @@ export function taskPreparationToast(source) {
   });
 }
 
-export function taskRecoveryToast(source) {
+export function taskRecoveryToast(source, restartTab = false) {
   let installation, signals, producer;
   const signal = name => fs.writeFile(path.join(signals, name), '', { flag: 'wx' });
   const read = async name => {
@@ -108,7 +108,7 @@ export function taskRecoveryToast(source) {
     return JSON.parse(result);
   }
 
-  return defineNativeCase({
+  const recovery = defineNativeCase({
     id: 'task-recovery-toast', presentation: 'background',
     async ready(browser, { profile }) {
       if (installation) return;
@@ -185,6 +185,27 @@ export function taskRecoveryToast(source) {
       await hub.tabs.select(tab);
       await browser.waitUntil(async () => !await hub.dom.state(unread));
       return { recovered, first, published, logs, tab, card, copies, audio, unreadCleared: true };
+    },
+  });
+  if (!restartTab) return recovery;
+  return defineNativeCase({
+    id: 'task-suspended-restart', presentation: 'background', ready: recovery.ready,
+    async run(browser) {
+      const { tab, original } = await recovery.run(browser);
+      const hub = new HubActions(browser);
+      const before = await visibleConnection(browser, installation);
+      await hub.tabs.openMenu(tab);
+      await hub.dom.click('.hub-context-menu [data-context-item="ready"]');
+      await hub.wait(() => hub.observations.exited(before.session), 'Suspended Runner did not exit');
+      const recovered = await wait(browser, 'recovered');
+      assert.equal(recovered.workload, original.workload);
+      assert.notEqual(recovered.session, original.session);
+      await hub.wait(async () => !(await hub.tabs.restartStatus()).pending, 'Restart did not settle');
+      const after = await visibleConnection(browser, installation);
+      assert.equal(after.tab, tab);
+      assert.notEqual(after.session, before.session);
+      assert.deepEqual((await hub.tabs.restartStatus()).failures, []);
+      return { tab, original, recovered };
     },
   });
 }

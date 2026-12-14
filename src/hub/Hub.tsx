@@ -9,6 +9,7 @@ import { SidebarDivider } from './SidebarDivider';
 import { HubOperationPanel } from './HubOperationPanel';
 import { useHubOperations } from './HubOperations';
 import { useRunnerRestartOperations } from './RunnerRestartOperations';
+import { ConfirmationDialog } from './ConfirmationDialog';
 import { Workspace } from './Workspace';
 import { useHubFileDrop } from './hubFileDrop';
 import { HubLog } from './HubLog';
@@ -67,6 +68,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     return owner;
   });
   const liveRunners = useSyncExternalStore(sessions.subscribe, sessions.getSnapshot);
+  const warning = sessions.restarts.warning;
   const [usageOperations] = useState(() => new AccountUsageOperations(accountUsage, sessions.accountUsageConnections));
   useEffect(() => usageOperations.start(sessions.subscribe), [usageOperations, sessions]);
   const usageGroup = useAccountUsageGroup(accountUsage, usageOperations, preferences.value.accountUsageOrder, accountUsageOrder => {
@@ -275,6 +277,11 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     {preferences.issue && <p role="alert" className="runner-error preferences-error">{tr(preferences.issue)}</p>}
     {sessions.workspace.issue && <p role="alert" className="runner-error">{tr(sessions.workspace.issue)}</p>}
     {windowIssue && <p role="alert" className="runner-error">{tr(windowIssue)}</p>}
+    {warning && <ConfirmationDialog title={t('restart.title')} describedBy="restart-warning"
+      description={<p id="restart-warning">{t('restart.interruptWarning', { name: warning.name })}</p>}
+      cancelLabel={t('workloads.cancel')} confirmLabel={t('tabMenu.restart')}
+      onCancel={() => warning.answer(false)} onConfirm={() => warning.answer(true)}
+      onPresentationError={() => warning.answer(false)} />}
     {exitDialog}
     {workloadExport}
     {attachmentError ? <p role="alert">{attachmentError}</p>

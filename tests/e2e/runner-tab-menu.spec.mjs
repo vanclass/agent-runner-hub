@@ -19,7 +19,12 @@ test('Idle unknown Work cannot schedule restart and exact not_started restores R
   await publish({ admission: 'admitted', state: 'unknown', outcome: 'unknown' });
   const menu = await openTabMenu(row(page));
   await expect(menu).toBeVisible();
-  await expect(menu.locator('[data-context-item="deferred"], [data-context-item="ready"]')).toHaveCount(0);
+  await menu.getByRole('menuitem', { name: 'Restart', exact: true }).click();
+  const warning = page.getByRole('dialog', { name: 'Runner restart' });
+  await expect(warning).toContainText('Restarting may interrupt');
+  await warning.getByRole('button', { name: 'Cancel' }).click();
+  expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual([]);
+  await openTabMenu(row(page));
   await publish({ terminal: true, state: 'failed', outcome: 'failed', result: { execution_outcome: 'not_started' } });
   await expect(menu.locator('[data-context-item="ready"]')).toBeVisible();
 });
@@ -171,6 +176,42 @@ async function state(page, values) {
     await f.publish(id);
   }, values);
 }
+
+test('Suspended Task with recovery attention and Resume completion timeout restarts once', async ({ page }) => {
+  const id = await setup(page, 2);
+  await draft(page).fill('Keep this draft');
+  await state(page, { resume: true });
+  await tabAction(row(page), 'resume');
+  await expect.poll(() => commandLog(page)).toEqual([{ id, command: '/resume' }]);
+  await page.evaluate(id => {
+    const { control, feature } = window.__nativeFixture.sessions.get(id);
+    feature.config.current.run_mode = 'task-run';
+    control.observation.execution.lifecycle_state = 'TASK_SUSPENDED';
+    control.observation.attention.suspension_status = 'suspended';
+    control.activity = 'attention';
+  }, id);
+  await state(page, { command: '/resume', receipt: null, resume: false,
+    result: { state: 'outcome-unknown', phase: 'queued', code: 'CONTROL_COMPLETION_TIMEOUT' } });
+  await tabAction(row(page), 'ready');
+  await expect.poll(() => activeFixtureSession(page)).not.toBe(id);
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.closed)).toEqual([id]);
+  await expect(draft(page)).toHaveValue('Keep this draft');
+  expect(await commandLog(page)).toEqual([{ id, command: '/resume' }]);
+});
+
+for (const status of ['disconnected', 'exited']) test(`Restart replaces a ${status} Runner`, async ({ page }) => {
+  const id = await setup(page);
+  if (status === 'exited') await page.evaluate(id => window.__nativeFixture.exit(id, 0), id);
+  else await state(page, { connection: 'disconnected' });
+  await tabAction(row(page), 'ready');
+  if (status === 'disconnected') {
+    const dialog = page.getByRole('dialog', { name: 'Runner restart' });
+    await expect(dialog).toContainText('Restarting may interrupt');
+    await dialog.getByRole('button', { name: 'Restart' }).click();
+  }
+  await expect.poll(() => activeFixtureSession(page)).not.toBe(id);
+  await expect(row(page)).toHaveCount(1);
+});
 
 async function installDetach(page, mode, available = true, connected = true) {
   return page.evaluate(async ({ mode, available, connected }) => {
@@ -343,12 +384,21 @@ test('Runner tab menu Settle retries the exact restored detached Task and retire
   await page.evaluate(id => { window.__tabMenuTarget = id; }, id);
   await installDetach(page, 'task-run', false, false);
   await advertiseTaskActions(page, false);
+  await page.evaluate(async id => {
+    const f = window.__nativeFixture;
+    delete f.sessions.get(id).control.features.workloadActions;
+    await f.publish(id);
+  }, id);
+  const unavailable = await openTabMenu(row(page));
+  await expect(unavailable).toBeVisible();
+  await expect(unavailable.locator('[data-context-item="settle"]')).toHaveCount(0);
+  await unavailable.press('Escape');
   await installSettlement(page);
   await draft(page).fill('Keep the restored tab draft');
   await drop(page, ['/fixture/keep.txt']);
   const expected = await page.evaluate(id => {
     const { fields, scope } = window.__settle;
-    return { request: { id, request: { feature: 'workload_actions', request: { ...fields, operation: 'workload.settle' } } },
+    return { request: { id, epoch: 1, request: { feature: 'workload_actions', request: { ...fields, operation: 'workload.settle' } } },
       discovery: { method: 'workload.actions.discover', params: { scope, action: 'settle' }, root: '/fixture/install' } };
   }, id);
   const trace = () => page.evaluate(() => ({ requests: window.__settle.requests, reads: window.__settle.reads }));
@@ -965,6 +1015,32 @@ test('Restarting stays disabled and keyboard navigation skips it', async ({ page
   } finally {
     await page.evaluate(() => window.releaseClose());
   }
+});
+
+test('A mixed IssueRun keeps its reservation across missing coverage until settlement', async ({ page }) => {
+  const id = await setup(page);
+  await page.evaluate(async id => {
+    const f = window.__nativeFixture, { feature, control } = f.sessions.get(id);
+    feature.config.current.run_mode = 'issue-run';
+    control.activity = 'mixed';
+    control.observation.issue_run_activity_groups = { active: 1, suspended: 1 };
+    await f.publish(id);
+  }, id);
+  await tabAction(row(page), 'deferred');
+  await page.evaluate(async id => {
+    const f = window.__nativeFixture, { control } = f.sessions.get(id);
+    control.activity = 'idle';
+    control.unverified = true;
+    await f.publish(id);
+  }, id);
+  await expect((await openTabMenu(row(page))).locator('[data-context-item="pending"]')).toBeVisible();
+  expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual([]);
+  await page.evaluate(async id => {
+    const f = window.__nativeFixture;
+    f.sessions.get(id).control.unverified = false;
+    await f.publish(id);
+  }, id);
+  await expect.poll(() => activeFixtureSession(page)).not.toBe(id);
 });
 
 test('Runner tab menu schedules and cancels a deferred restart without confirmation', async ({ page }) => {

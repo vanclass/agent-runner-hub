@@ -18,8 +18,8 @@ test('Post-run settings protect idle ownership until Runner settles the exact ac
     await f.publish('pty-1', true);
     return [session.actions.restart, session.actions.assignment, session.actions.setting('run_mode').state];
   }, outcome);
-  expect(await state(null)).toEqual(['blocked', 'pending', 'available']);
-  expect(await state('uncertain')).toEqual(['unverified', 'unverified', 'unverified']);
+  expect(await state(null)).toEqual(['available', 'pending', 'available']);
+  expect(await state('uncertain')).toEqual(['available', 'unverified', 'unverified']);
   expect(await state('completed')).toEqual(['available', 'available', 'available']);
   await cleanup(page);
 });
@@ -67,7 +67,7 @@ test('Per-setting decisions retain each independent mode and protect uncertain c
     const [session] = window.__originals;
     session.control.config.applications.push({ verification: 'unknown' });
     return [session.actions.quickSettings, session.actions.setting('account').state, session.actions.restart];
-  })).toEqual([true, 'unverified', 'unverified']);
+  })).toEqual([true, 'unverified', 'available']);
   await cleanup(page);
 });
 
@@ -599,7 +599,12 @@ for (const path of ['visible', 'speculative']) {
   });
 }
 
-test('global restart rejects missing observation coverage until a fresh request', async ({ page }) => {
+async function answerWarning(page, accepted) {
+  await expect.poll(() => page.evaluate(() => !!window.__restartOwner.restarts.warning)).toBe(true);
+  await page.evaluate(accepted => window.__restartOwner.restarts.warning.answer(accepted), accepted);
+}
+
+test('global restart warns on missing observation coverage and respects cancellation', async ({ page }) => {
   await owner(page);
   await page.evaluate(async () => {
     const f = window.__nativeFixture;
@@ -607,21 +612,22 @@ test('global restart rejects missing observation coverage until a fresh request'
     await f.publish('pty-1');
     window.__restartOwner.restarts.restartAll();
   });
-  await expect.poll(() => snapshot(page)).toMatchObject({ unconfirmed: 1, pending: 0 });
+  await answerWarning(page, false);
+  await expect.poll(() => snapshot(page)).toMatchObject({ running: 0, pending: 0 });
   expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual([]);
   await page.evaluate(async () => {
     const f = window.__nativeFixture;
     f.sessions.get('pty-1').control.unverified = false;
     await f.publish('pty-1');
   });
-  expect((await snapshot(page)).unconfirmed).toBe(1);
+  expect((await snapshot(page)).items[0].status).toBe('cancelled');
   await page.evaluate(() => window.__restartOwner.restarts.restartAll());
   await expect.poll(async () => (await snapshot(page)).restarted).toBe(1);
   expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(2);
   await cleanup(page);
 });
 
-for (const fault of ['work.list', 'references.list', 'transient']) {
+for (const fault of ['work.list', 'transient']) {
   test(`global restart bounds ${fault} revalidation and requires renewed authority`, async ({ page }) => {
     await owner(page);
     await page.evaluate(fault => {
@@ -642,16 +648,10 @@ for (const fault of ['work.list', 'references.list', 'transient']) {
             { state: 'failure', phase: 'completed', reply: null, code: 'INSPECTION_UNAVAILABLE' });
         return admission;
       };
-      const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
-      native.invoke = async (command, args) => {
-        if (window.__inspectionFailed && fault === 'references.list' && args.id === 'pty-1'
-          && args.request?.operation === fault) throw new Error('inspection unavailable');
-        return invoke(command, args);
-      };
       window.__restartOwner.restarts.restartAll();
     }, fault);
-    await expect.poll(async () => (await snapshot(page)).unconfirmed === 1
-      && await page.evaluate(() => window.__verificationCount === 1)).toBe(true);
+    await answerWarning(page, false);
+    await expect.poll(async () => (await snapshot(page)).items[0].status).toBe('cancelled');
     await page.waitForTimeout(1800);
     expect(await page.evaluate(() => window.__verificationCount)).toBe(1);
     expect((await snapshot(page)).pending).toBe(0);
@@ -702,9 +702,9 @@ test('global restart settles an original Runner that disconnects during verifica
     };
     window.__restartOwner.restarts.restartAll();
   });
-  await expect.poll(async () => (await snapshot(page)).unconfirmed).toBe(1);
-  expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(1);
-  expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual([]);
+  await answerWarning(page, true);
+  await expect.poll(async () => (await snapshot(page)).restarted).toBe(1);
+  expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-1']);
   await cleanup(page);
 });
 
@@ -826,7 +826,7 @@ test('individual and global restart share reservations and cancel only the exact
   await cleanup(page);
 });
 
-test('global restart refuses unknown inventory admission and requires fresh inspection and intent', async ({ page }) => {
+test('global restart asks once for unknown inventory and never replays the request', async ({ page }) => {
   await owner(page);
   await page.evaluate(() => {
     window.__inventoryRequests = 0; window.__inspectionFailed = true;
@@ -843,19 +843,10 @@ test('global restart refuses unknown inventory admission and requires fresh insp
     };
     return work.refreshInventory().catch(() => {}).then(() => window.__restartOwner.restarts.restartAll());
   });
-  await expect.poll(() => snapshot(page)).toMatchObject({ pending: 0, unconfirmed: 1 });
-  expect(await page.evaluate(() => window.__inventoryRequests)).toBe(1);
+  await expect.poll(() => page.evaluate(() => !!window.__restartOwner.restarts.warning)).toBe(true);
   await page.evaluate(() => window.__restartOwner.restarts.restartAll());
-  await page.waitForTimeout(6000);
-  expect(await page.evaluate(() => window.__inventoryRequests)).toBe(1);
   expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual([]);
-  await page.evaluate(async () => {
-    window.__inspectionFailed = false;
-    const work = window.__originals[0].control.work;
-    work.coverageChanged(true);
-    await work.refreshInventory();
-    window.__restartOwner.restarts.restartAll();
-  });
+  await answerWarning(page, true);
   await expect.poll(async () => (await snapshot(page)).restarted).toBe(1);
   expect(await page.evaluate(() => window.__inventoryRequests)).toBe(2);
   await cleanup(page);
@@ -1068,7 +1059,7 @@ for (const blocker of ['release', 'post_run_action']) {
       await s.control.work.refreshStatus();
       return [s.actions.restart, s.actions.reservedRestart, s.control.work.restartEvidence];
     }, blocker);
-    expect(result).toEqual(['blocked', 'deferred', 'settled']);
+    expect(result).toEqual(['available', 'deferred', 'settled']);
     expect((await snapshot(page)).pending).toBe(1);
     await page.evaluate(async () => {
       const [s] = window.__originals, f = window.__nativeFixture.sessions.get(s.control.sessionId);
@@ -1128,8 +1119,8 @@ test('global restart retains Task Run release observed during verification', asy
     const verify = session.verifyRestart.bind(session);
     session.verifyRestart = async (...args) => {
       session.verifyRestart = verify;
-      f.control.observation.execution.workflow_kind = 'task-run';
-      await session.control.fresh();
+      f.control.observation.execution.work_blocker = 'release';
+      await window.__nativeFixture.publish('pty-1');
       window.__blockedVerification = !await verify(...args);
       await new Promise(resolve => { window.__releaseVerification = resolve; });
       return !window.__blockedVerification;
@@ -1141,7 +1132,7 @@ test('global restart retains Task Run release observed during verification', asy
   await expect.poll(() => page.evaluate(() => window.__blockedVerification)).toBe(true);
   await page.evaluate(async () => {
     const [session] = window.__originals, f = window.__nativeFixture.sessions.get('pty-1');
-    f.control.observation.execution.workflow_kind = '';
+    f.control.observation.execution.work_blocker = '';
     await session.control.fresh();
   });
   expect(await page.evaluate(() => window.__originals[0].tabView.activity)).toBe('idle');
@@ -1153,7 +1144,7 @@ test('global restart retains Task Run release observed during verification', asy
 });
 
 for (const reason of ['suspended', 'confirmation', 'unknown', 'attachment', 'config-unknown', 'work-unknown', 'incomplete', 'input-unknown', 'reference-unknown']) {
-  test(`global restart reports ${reason} as unconfirmed while independent idle neighbor restarts`, async ({ page }) => {
+  test(`global restart handles ${reason} independently of its idle neighbor`, async ({ page }) => {
     await owner(page, 2);
     await page.evaluate(async reason => {
       const s = window.__originals[0], f = window.__nativeFixture.sessions.get(s.control.sessionId);
@@ -1178,13 +1169,15 @@ for (const reason of ['suspended', 'confirmation', 'unknown', 'attachment', 'con
       if (reason === 'reference-unknown') f.control.references.results.push({ id: 100, operation: 'references.register', state: 'outcome-unknown' });
       await s.control.fresh(); window.__restartOwner.restarts.restartAll();
     }, reason);
-    await expect.poll(async () => (await snapshot(page)).restarted).toBe(1);
-    expect(await snapshot(page)).toMatchObject({ pending: 0, unconfirmed: 1 });
-    expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-2']);
-    expect(await page.evaluate(() => window.__restartOwner.restarts.state(window.__originals[0].view.id)))
-      .toMatch(/^(blocked|unverified)$/);
+    if (reason === 'unknown' || reason === 'work-unknown') {
+      await expect.poll(async () => (await snapshot(page)).restarted).toBe(1);
+      expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-2']);
+      await answerWarning(page, true);
+    }
+    await expect.poll(async () => (await snapshot(page)).restarted).toBe(2);
+    expect(await page.evaluate(() => window.__nativeFixture.closed.slice().sort())).toEqual(['pty-1', 'pty-2']);
     if (reason === 'attachment') expect(await page.evaluate(() =>
-      window.__originals[0].references.candidates.map(({ path, phase }) => ({ path, phase }))))
+      window.__restartOwner.get(window.__originals[0].view.id).references.candidates.map(({ path, phase }) => ({ path, phase }))))
       .toEqual([{ path: '/fixture/unsent.png', phase: 'staged' }]);
     await cleanup(page);
   });
@@ -1519,6 +1512,14 @@ for (const [language, theme, usageFirst] of [['en', 'Light', true], ['ko', 'Blac
     if (usageFirst) { await addUsage(); await expect(usage).toBeVisible(); }
     await openAppMenu(page, 'runner');
     await expect(appItem(page, 'restart-all')).toHaveAccessibleName(label);
+    await page.evaluate(() => {
+      const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+      native.invoke = async (command, args) => {
+        if (command === 'pty_close' && args.id === 'pty-2')
+          throw { code: 'termination-failed', detail: 'fixture spare cleanup failed' };
+        return invoke(command, args);
+      };
+    });
     await appItem(page, 'restart-all').press('Enter');
     const restart = operationPanel(page), disclosure = operationToggle(page);
     await expect(restart.locator('.operation-children > [data-status="problem"]')).toHaveCount(1);

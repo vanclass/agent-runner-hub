@@ -65,6 +65,8 @@ export class RunnerReplacement {
     const root = session.installationRoot;
     const owns = () => !this.disposed() && this.get(id) === session;
     const defaults = copy(session.hubSelections?.defaults ?? {});
+    const staged = session.references.checkpoint().filter(item => item.phase === 'staged' && item.requestId === undefined)
+      .map(item => ({ ...item, sessionId: undefined }));
     if (!await session.closeTab()) {
       if (!owns()) return 'removed';
       const problem = session.restartCleanupProblem;
@@ -80,6 +82,7 @@ export class RunnerReplacement {
     if (!owns()) return 'removed';
     const tab = { ...session.tab, launchOnOpen: true };
     const replacement = this.swap(session, tab, defaults, manual);
+    replacement.references.restore(staged);
     await session.dispose();
     this.changed(replacement, session);
     const replacementOwned = () => !this.disposed() && this.get(id) === replacement;

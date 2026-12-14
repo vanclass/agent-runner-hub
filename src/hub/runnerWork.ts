@@ -392,21 +392,21 @@ export class RunnerWork {
     if (viewed && this.unread) { this.unread = false; this.changed(); }
   }
   get restartEvidence() {
-    if (this.closed || this.inventoryUnverified || this.discoveryFailed
-      || !this.discoverySupported || !this.coverage || !this.inventoryVerified) return 'unverified';
-    // A newer terminal record must not hide another attempt whose outcome is unknown.
-    let running = false, attention = false;
+    if (this.closed) return 'unverified';
+    let uncertain = this.inventoryUnverified || this.discoveryFailed
+      || !this.discoverySupported || !this.coverage || !this.inventoryVerified;
+    let attention = false;
     for (const attempt of this.attempts) {
       if (attempt.notSent || rejectedBeforeWork(attempt.submission) || detached(attempt)) continue;
       const work = attempt.work;
       if (attempt.uncertain || !work || work.state === 'unknown' || work.outcome === 'unknown'
-        || work.admission === 'unknown') return 'unverified';
+        || work.admission === 'unknown') { uncertain = true; continue; }
       if (work.terminal) continue;
       if (work.state === 'suspended' || work.state === 'incomplete') attention = true;
-      else if (work.admission === 'admitted' && !isInputAttempt(attempt)) running = true;
-      else return 'unverified';
+      else if (work.admission === 'admitted' && !isInputAttempt(attempt)) return 'running';
+      else uncertain = true;
     }
-    if (running) return attention ? 'unverified' : 'running';
+    if (uncertain) return 'unverified';
     return attention || this.activity === 'attention' ? 'attention' : 'settled';
   }
   get blocked() {
