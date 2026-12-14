@@ -79,6 +79,40 @@ async function setup(page, mounted = false) {
   }, mounted ? await activePty(page) : undefined);
 }
 
+test('queued appends and mutable rows use the applied projection coordinates', async ({ page }) => {
+  await setup(page);
+  await page.evaluate(async () => {
+    const { terminal, lines } = window.pagesTest;
+    const { RunnerPageProjection } = await import('/src/hub/RunnerPageProjection.ts');
+    const { PageCells } = await import('/src/hub/runnerPageCells.ts');
+    const display = new RunnerPageProjection(terminal);
+    const spans = [{ start: { cells: new PageCells(terminal, 0) } }];
+    const output = display.terminal;
+    output.open(document.body.appendChild(document.createElement('div')));
+    const rows = Array.from({ length: 50 }, (_, i) => 'row ' + i);
+    await new Promise(done => terminal.write(rows.join('\r\n'), done));
+    display.project(spans, spans);
+    await lines(output);
+    output.scrollLines(-12);
+    output.select(0, 30, 3);
+    const before = output.buffer.normal.viewportY;
+    const base = output.buffer.normal.baseY;
+    const burst = ['\r\nfirst', '\r\n' + 'x'.repeat(75), '\r\x1b[Kshort', '\r\npending', '\r\x1b[Kfinal'];
+    const queued = await Promise.all(burst.map(data => new Promise(done => terminal.write(data, () => {
+      done(display.project(spans, spans) && output.buffer.normal.baseY === base);
+    }))));
+    window.burst = { output, before, queued, wrapped: terminal.buffer.normal.getLine(52).isWrapped };
+  });
+  await expect.poll(() => page.evaluate(() => {
+    const { output, before, queued } = window.burst;
+    const buffer = output.buffer.normal;
+    const lines = Array.from({ length: buffer.length }, (_, i) => buffer.getLine(i).translateToString(true));
+    return { queued: queued.every(Boolean), shift: buffer.viewportY - before,
+      selection: output.getSelection(), matchesWrap: buffer.getLine(52)?.isWrapped === window.burst.wrapped, lines };
+  })).toEqual({ queued: true, shift: 0, selection: 'row', matchesWrap: true,
+    lines: [...Array.from({ length: 50 }, (_, i) => 'row ' + i), 'first', 'x'.repeat(60), 'short', 'final'] });
+});
+
 test('mutable output preserves a scrolled projection and selection', async ({ page }) => {
   await setup(page);
   const result = await page.evaluate(async () => {

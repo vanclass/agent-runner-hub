@@ -25,6 +25,8 @@ export class RunnerPageProjection {
   readonly logViewport: RunnerLogViewportState;
   private page?: object;
   private rendered = '';
+  private writes = 0;
+  private pending?: () => void;
   private cursor?: { cells: PageCells; through: number };
 
   constructor(source: Terminal) {
@@ -40,7 +42,7 @@ export class RunnerPageProjection {
     const cursor = this.cursor;
     const frame = cells.read(cursor?.cells === cells ? cursor.through : undefined);
     if (!frame) return false;
-    let update = frame.incremental ? this.delta(frame.text) : undefined;
+    let text = frame.incremental ? frame.text : undefined;
     if (cursor && cursor.cells !== cells && this.page === page) {
       // A follow-up may seal the prior interval and begin another in one write.
       const prior = spans.findIndex(span => span.start.cells === cursor.cells);
@@ -48,23 +50,47 @@ export class RunnerPageProjection {
       if (prior >= 0 && end?.incremental) {
         const middle = spans.slice(prior + 1, -1).map(span => span.start.cells?.read()?.text);
         if (middle.includes(undefined)) return false;
-        update = this.delta(end.text + middle.join('') + frame.text);
+        text = end.text + middle.join('') + frame.text;
       }
     }
-    if (update === undefined) {
-      const parts = spans.slice(0, -1).map(span => span.start.cells?.read()?.text);
-      if (parts.includes(undefined)) return false;
-      const full = frame.incremental ? cells.read()! : frame;
-      this.reset(page, parts.join('') + full.text);
-    } else if (update) this.terminal.write(update);
-    this.cursor = { cells, through: frame.through };
-    this.rendered = frame.tail;
-    return true;
+    // Every frame includes all rows since the last submitted cursor. A newer
+    // frame supersedes any deferred rewrite, including its intervening appends.
+    this.pending = undefined;
+    const submit = (update: string) => {
+      if (update) this.write(update);
+      this.cursor = { cells, through: frame.through };
+      this.rendered = frame.tail;
+      return true;
+    };
+    if (text !== undefined) {
+      if (text.startsWith(this.rendered)) return submit(text.slice(this.rendered.length));
+      const rewrite = () => replacement(this.terminal, this.rendered, text);
+      if (this.writes) {
+        this.pending = () => {
+          const update = rewrite();
+          if (update === undefined) this.project(page, spans);
+          else submit(update);
+        };
+        return true;
+      }
+      const update = rewrite();
+      if (update !== undefined) return submit(update);
+    }
+    const parts = spans.slice(0, -1).map(span => span.start.cells?.read()?.text);
+    if (parts.includes(undefined)) return false;
+    const full = frame.incremental ? cells.read()! : frame;
+    this.reset(page, parts.join('') + full.text);
+    return submit('');
   }
 
-  private delta(text: string) {
-    return text.startsWith(this.rendered) ? text.slice(this.rendered.length)
-      : replacement(this.terminal, this.rendered, text);
+  private write(text: string) {
+    this.writes++;
+    this.terminal.write(text, () => {
+      if (--this.writes) return;
+      const pending = this.pending;
+      this.pending = undefined;
+      pending?.();
+    });
   }
 
   render(page: object, text: string) {
@@ -78,12 +104,14 @@ export class RunnerPageProjection {
     const { terminal, logViewport } = this;
     if (logViewport.search.snapshot().open) logViewport.search.close();
     terminal.clearSelection();
-    terminal.write('\x1bc\x1b[?25l' + text);
+    this.pending = undefined;
+    this.write('\x1bc\x1b[?25l' + text);
     this.page = page;
   }
 
   remove(page: object) {
     if (this.page !== page) return;
+    this.pending = undefined;
     this.page = undefined;
     this.cursor = undefined;
     this.rendered = '';
