@@ -153,6 +153,18 @@ export function multiCases(openManagement) {
     expect(requests.filter(item => item.method === 'operations.get').map(item => item.params.operation_id))
       .toEqual(['structure-op']);
   });
+  test('Multi repository and adaptation labels follow the Hub language', async ({ page }) => {
+    await open(page);
+    await page.getByRole('button', { name: 'Convert' }).click();
+    for (const [language, label, adapt] of [
+      ['ko', '멀티', '에이전트 수정이 필요한 경로'],
+      ['en', 'Multi', 'Paths requiring Agent edits'],
+    ]) {
+      await page.evaluate(async lang => (await import('/src/hub/i18n.ts')).initializeHubLanguage(lang), language);
+      await expect(page.getByRole('button', { name: 'Studio · ' + label })).toBeVisible();
+      await expect(page.getByLabel(adapt)).toBeVisible();
+    }
+  });
   test('Multi managed conversion binds an explicit account and exact Review once', async ({ page }) => {
     await open(page);
     await page.getByRole('button', { name: 'Convert' }).click();

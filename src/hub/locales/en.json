@@ -464,6 +464,7 @@
     "repoReview": "Review shared changes",
     "child": "Child folder",
     "promote": "Move Project to the Repository root (Single)",
+    "multiRepository": "Multi",
     "shared": "Shared directories",
     "retain": "Keep at root",
     "adapt": "Paths requiring Agent edits",

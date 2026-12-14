@@ -464,6 +464,7 @@
     "repoReview": "공유 변경 사항 검토",
     "child": "하위 폴더",
     "promote": "저장소 루트로 프로젝트 이동 (Single)",
+    "multiRepository": "멀티",
     "shared": "공유 디렉터리",
     "retain": "루트에 유지",
     "adapt": "에이전트 수정이 필요한 경로",

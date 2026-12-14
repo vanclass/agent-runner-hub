@@ -21,6 +21,16 @@ const eventLabels: Record<string, MessageKey> = {
   'work-submission': 'hubLog.events.submission',
   'configuration-apply': 'hubLog.events.settings',
 };
+const viewRecoveryLabels = new Map<string, MessageKey>([
+  ['HUB_VIEW_REQUEST', 'hubLog.view.HUB_VIEW_REQUEST'],
+  ['HUB_VIEW_RESPONSIVE', 'hubLog.view.HUB_VIEW_RESPONSIVE'],
+  ['HUB_VIEW_ATTEMPT', 'hubLog.view.HUB_VIEW_ATTEMPT'],
+  ['HUB_VIEW_RETRY', 'hubLog.view.HUB_VIEW_RETRY'],
+  ['HUB_VIEW_RESTORED', 'hubLog.view.HUB_VIEW_RESTORED'],
+  ['HUB_VIEW_UNRESOLVED', 'hubLog.view.HUB_VIEW_UNRESOLVED'],
+  ['HUB_VIEW_HANDLER_FAILED', 'hubLog.view.HUB_VIEW_HANDLER_FAILED'],
+  ['HUB_VIEW_AUXILIARY_FAILED', 'hubLog.view.HUB_VIEW_AUXILIARY_FAILED'],
+]);
 const outcomeLabels: Record<string, MessageKey> = {
   succeeded: 'hubLog.outcomes.succeeded', failed: 'hubLog.outcomes.failed',
   applied: 'hubLog.outcomes.applied', partial: 'hubLog.outcomes.partial',
@@ -41,8 +51,8 @@ export function formatHubTimestamp(timestamp: number) {
 
 export function formatHubRecord(record: HubEvent) {
   if (record.component === 'system' && record.operation === 'view-recovery') {
-    const key = `hubLog.view.${record.code}` as MessageKey;
-    const label = i18n.exists(key) ? t(key) : t('hubLog.events.other');
+    const key = viewRecoveryLabels.get(record.code);
+    const label = key && i18n.exists(key) ? t(key) : t('hubLog.events.other');
     const tone = /FAILED$|UNRESOLVED$/.test(record.code) ? 'failure'
       : /RESPONSIVE$|RESTORED$/.test(record.code) ? 'success' : 'warning';
     return { category: t('hubLog.categories.system'), tone, message: [label, record.actual].join(' · ') };

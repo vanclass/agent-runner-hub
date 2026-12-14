@@ -178,6 +178,26 @@ test('bottom following, historical anchor over multiple appends and expansion, r
   await page.evaluate(() => window.renderLog()); await expect(page.locator('.hub-log-row')).toHaveCount(200); expect(await bottom(page)).toBe(true);
   expect(await page.evaluate(() => window.diskBytes() === window.originalBytes)).toBe(true);
 });
+test('Hub UI recovery messages and unknown codes follow the Hub language', async ({ page }) => {
+  await page.goto('/');
+  for (const lang of ['en', 'ko']) {
+    const { messages, expected } = await page.evaluate(async language => {
+      const { formatHubRecord } = await import('/src/hub/HubLog.ts');
+      const { initializeHubLanguage } = await import('/src/hub/i18n.ts');
+      initializeHubLanguage(language);
+      const { default: { hubLog } } = language === 'en'
+        ? await import('/src/hub/locales/en.json') : await import('/src/hub/locales/ko.json');
+      const labels = { ...hubLog.view, HUB_VIEW_UNKNOWN: hubLog.events.other };
+      const event = { component: 'system', operation: 'view-recovery', actual: 'detail' };
+      return {
+        messages: Object.keys(labels).map(code => formatHubRecord({ ...event, code }).message),
+        expected: Object.values(labels).map(label => label + ' · detail'),
+      };
+    }, lang);
+    expect(messages).toEqual(expected);
+  }
+});
+
 test('localized outcomes, exact local timestamp dates, safe legacy fallback, narrow wrapping and storage error', async ({ page }) => {
   await mount(page);
   const result = await page.evaluate(async () => {

@@ -6,7 +6,11 @@ import { asRecord } from './projectManagementResults';
 
 type Input = Extract<UserAction, { kind: 'input' }>;
 type Edit = (method: string, params: Record<string, unknown>) => void;
-const paths = ['shared', 'retain', 'adapt'] as const;
+const paths = [
+  ['shared', 'project.shared'],
+  ['retain', 'project.retain'],
+  ['adapt', 'project.adapt'],
+] as const;
 
 export function StructureInput({ action, promote, disabled, edit, initial, remember }: {
   action: Input; promote: boolean; disabled: boolean; edit: Edit;
@@ -19,11 +23,11 @@ export function StructureInput({ action, promote, disabled, edit, initial, remem
     set(next);
     remember(JSON.stringify(next));
   }
-  const lists = paths.filter(key => action.path_lists?.includes(key) && !(promote && key === 'retain'));
+  const lists = paths.filter(([key]) => action.path_lists?.includes(key) && !(promote && key === 'retain'));
   return <form className="management-input structure-input" onSubmit={event => {
     event.preventDefault();
     const value = { child: promote ? null : values.child,
-      ...Object.fromEntries(lists.map(key => [key, (values[key] ?? '').split('\n').map(s => s.trim()).filter(Boolean)])) };
+      ...Object.fromEntries(lists.map(([key]) => [key, (values[key] ?? '').split('\n').map(s => s.trim()).filter(Boolean)])) };
     edit(action.continuation, { value });
   }}>
     <strong>{t('project.structure')}</strong>
@@ -31,7 +35,7 @@ export function StructureInput({ action, promote, disabled, edit, initial, remem
       <input required disabled={disabled} value={values.child ?? ''} onChange={e => update('child', e.target.value)} />
     </label>}
     <small>{t('project.onePath')}</small>
-    {lists.map(key => <label key={key}>{t(`project.${key}`)}
+    {lists.map(([key, label]) => <label key={key}>{t(label)}
       <textarea disabled={disabled} value={values[key] ?? ''} onChange={e => update(key, e.target.value)} />
     </label>)}
     <button type="submit" disabled={disabled}>{t('project.review')}</button>

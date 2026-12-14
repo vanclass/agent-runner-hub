@@ -90,7 +90,7 @@ export function ProjectSettingsScreen({ model, active, openDetails, windowGenera
             }}>
             {!item && group && <button type="button" className="repository-heading" title={group.repository_id}
               aria-expanded={expanded} aria-disabled={searching} onClick={() => !searching && toggle(group.repository_id)}>
-              <strong>{group.display_name} · Multi</strong>
+              <strong>{group.display_name} · {t('project.multiRepository')}</strong>
               <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5">
                 <path d="m3 4.5 3 3 3-3" />
               </svg>
