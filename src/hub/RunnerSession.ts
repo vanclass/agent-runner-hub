@@ -347,7 +347,7 @@ export class RunnerSession {
         this.presentation.pages.observe(this.control);
         return this.changed();
       }
-    }, catalogs, observeAccountUsage, observationApplied);
+    }, catalogs, observeAccountUsage, observationApplied, token => this.ownsAssignment(token));
     this.process = new RunnerProcess(this.control, event => {
       if (this.disposed) return;
       if (event.kind === 'exit') this.processExited(event.exit);

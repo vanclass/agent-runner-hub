@@ -9,7 +9,9 @@ import { controlTiming } from './runnerControlTransport';
 const mode = 'subagent-run';
 type Control = Pick<RunnerControl, 'config' | 'snapshot' | 'typedRun' | 'commands' | 'interactions'
   | 'when' | 'tabCommand' | 'fresh' | 'observationFresh'>;
+type Assignment = { token: symbol; current: () => boolean };
 type Selection = {
+  assignment?: Assignment; confirmed?: boolean;
   provider?: string; generation?: number; requested: SubagentRole; previous?: string;
   attempt?: Awaited<ReturnType<Control['commands']['runTyped']>>;
 };
@@ -46,32 +48,45 @@ export class RunnerRoleSelection {
       && (!this.control.observationFresh || !this.live?.input_ready || !this.committed?.enabled
         || !(this.committed.dialogue || this.committed.specialist));
   }
-  get handoffAvailable() {
+  get handoffAvailable() { return this.canHandoff(); }
+  private canHandoff(token?: symbol) {
     return !this.pending && !!this.committed?.handoff && !!this.live?.input_ready
       && !!this.control.snapshot.features?.interaction && !this.quick.confirmation.hasContinuation
-      && this.control.tabCommand('/handoff').state === 'available';
+      && this.control.tabCommand('/handoff', token).state === 'available';
   }
-  handoff() {
+  handoff(assignment?: Assignment) {
     const role = this.live?.role_id;
-    return this.quick.confirmation.handoff(() => this.handoffAvailable && this.live?.role_id === role);
+    return this.quick.confirmation.handoff(() => this.canHandoff(assignment?.token)
+      && this.live?.role_id === role && (!assignment || assignment.current()));
   }
-  get blocked() {
+  get blocked() { return this.selectionBlocked(); }
+  private selectionBlocked(token?: symbol) {
     const { config, commands, snapshot: { features, observation } } = this.control;
     if (!features?.interaction || !commands.canRunTyped || !features.run?.run_modes?.includes(mode))
       return msg('quick.unsupportedInteraction');
     if (this.pending || this.quick.confirmation.hasContinuation || this.quick.changeActive || config.uncertain)
       return msg('runtime.control.finishPending');
     if (observation?.run_mode !== mode) return this.quick.setting('run_mode').reason;
-    const run = this.control.tabCommand('/run');
+    const run = this.control.tabCommand('/run', token);
     return run.state === 'available' ? '' : run.state === 'blocked' && run.reason || msg('runtime.control.unavailable');
   }
 
-  async select(row: SubagentRole, restart = false) {
-    if (!row.enabled || this.blocked || !this.control.config.roles?.includes(row)) return;
+  async applyAssigned(id: string, assignment: Assignment) {
+    const { config } = this.control;
+    await config.requireRoles();
+    const row = config.roles?.find(role => role.id === id);
+    if (!row?.enabled || !assignment.current() || this.pending
+      || this.control.snapshot.observation?.run_mode !== mode) return false;
+    if (this.live?.role_id) return this.live.role_id === id;
+    return this.select(row, false, assignment);
+  }
+
+  async select(row: SubagentRole, restart = false, assignment?: Assignment) {
+    if (!row.enabled || this.selectionBlocked(assignment?.token) || !this.control.config.roles?.includes(row)) return;
     if (!restart && this.live?.role_id === row.id) return;
     const { config, snapshot } = this.control;
     const request: Selection = { provider: config.observedAgentId, generation: snapshot.features?.generation,
-      requested: row, previous: this.live?.role_id };
+      assignment, requested: row, previous: this.live?.role_id };
     this.selection = request;
     await this.perform(async () => {
       if (snapshot.observation?.run_mode !== mode) {
@@ -83,18 +98,20 @@ export class RunnerRoleSelection {
         await this.control.fresh(true);
       }
       if (!this.current(request) || this.control.snapshot.observation?.run_mode !== mode
-        || this.control.tabCommand('/run').state !== 'available' || config.uncertain
+        || this.control.tabCommand('/run', assignment?.token).state !== 'available' || config.uncertain
         || !config.roles?.includes(row)) throw new HubError(msg('quick.reviewAgain'));
       if (!restart && this.live?.role_id === row.id) { this.clear(); return; }
       request.previous = this.live?.role_id;
       request.attempt = await this.control.commands.runTyped('');
       await this.read(request, true);
     });
+    return request.confirmed;
   }
 
   private current(request: Selection) {
     return this.selection === request && request.generation === this.control.snapshot.features?.generation
-      && request.provider === this.control.config.observedAgentId;
+      && request.provider === this.control.config.observedAgentId
+      && (!request.assignment || request.assignment.current());
   }
   private clear() {
     this.selection = undefined;
@@ -128,7 +145,11 @@ export class RunnerRoleSelection {
     this.interaction = undefined;
     const live = this.live;
     if (run.owner_status !== 'SUCCESS' || this.control.observationFresh && run.role_id && run.role_id === live?.role_id
-      && run.session_state === live.session_state && !live.subagent_run_id && !live.invocation_id) this.clear();
+      && run.session_state === live.session_state && !live.subagent_run_id && !live.invocation_id) {
+      request.confirmed = run.owner_status === 'SUCCESS' && run.role_id === request.requested.id
+        && !run.outcome_unknown && settlement?.state === 'accepted' && !this.uncertain;
+      this.clear();
+    }
   }
   private async read(request: Selection, automatic = false) {
     this.observe();

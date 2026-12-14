@@ -32,9 +32,10 @@ export class RunnerAllocation {
     return this.promote(session, location, placement);
   }
 
-  allocateEntry(location: string, token: symbol, provider?: string, mode?: RunMode, executionMode?: string, command = false) {
+  allocateEntry(location: string, token: symbol, provider?: string, mode?: RunMode, executionMode?: string, command = false,
+    compatible?: AllocationRequest['eligible']) {
     const allocated = this.allocate({ location, token, provider, placement: mode ? { kind: 'provisional', mode } : undefined,
-      eligible: session => session.actions.reuse(command)
+      eligible: session => session.actions.reuse(command) && (!compatible || compatible(session))
         && (!executionMode || session.control.snapshot.observation?.run_mode === executionMode) });
     const { session } = allocated;
     const id = session.view.id;

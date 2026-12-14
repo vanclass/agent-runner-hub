@@ -1,6 +1,6 @@
 import { same, type ConfigAccount, type ConfigInspect, type ConfigOptions, type ProviderCatalog, type ProviderOption } from './runnerConfigContract';
 import type { SubagentRole } from './runnerConfigContract';
-import { errorText, type HubText } from './i18n';
+import { i18n, errorText, type HubText } from './i18n';
 
 export type OptionCatalog = { options: ConfigOptions; accountsAvailable?: boolean; inspection: {
   effective: { agent_id?: string }; model_options_account: ConfigAccount; model_catalog_status: string;
@@ -9,7 +9,14 @@ export type OptionCatalog = { options: ConfigOptions; accountsAvailable?: boolea
 type ModelOptions = { account: ConfigAccount; models: ConfigOptions['models']; status: string };
 type Read = { pending?: Promise<void>; error?: HubText };
 
+export function roleSelector(agent_id?: string) {
+  return { catalog: 'subagent_roles', locale: i18n.language === 'ko' ? 'ko' : 'en',
+    ...(agent_id && agent_id !== 'none' ? { agent_id } : {}) } as const;
+}
+
 export type EntryCatalog = Readonly<{
+  roles?: SubagentRole[];
+  roleStatus?: HubText;
   providers: readonly Readonly<Pick<ProviderOption, 'agent_id' | 'label'>>[];
   accounts: readonly Readonly<ConfigAccount>[];
   models: readonly Readonly<ConfigOptions['models'][number] & { account: Readonly<ConfigAccount> }>[];
@@ -85,10 +92,20 @@ export class SingleEntryCatalogs {
     let inventory = this.installations.get(scope);
     if (!inventory) this.installations.set(scope, inventory = new CatalogInventory());
     inventory.replace(key, order, structuredClone(rows));
+    if ('roles' in rows) {
+      // A provider's definition status is not part of the registered metadata.
+      const { catalog, locale, agent_id } = JSON.parse(rows.roleKey);
+      if (agent_id) {
+        const roleKey = JSON.stringify({ catalog, locale });
+        const roles = rows.roles.map(({ enabled, disabled_reason, ...role }) => role);
+        inventory.replace(roleKey, order, { roleKey, roles });
+      }
+    }
   }
 
-  quickSettings(root?: string) {
-    return quickSettings(root ? this.installations.get(RunnerOptionCatalogs.rootKey(root)) : undefined);
+  quickSettings(root?: string, provider?: string) {
+    const inventory = root ? this.installations.get(RunnerOptionCatalogs.rootKey(root)) : undefined;
+    return { ...quickSettings(inventory), roles: inventory?.roles.get(JSON.stringify(roleSelector(provider))) };
   }
 }
 

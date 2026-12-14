@@ -119,6 +119,8 @@ Each has a separate `-presentation` case for output and composer geometry. See
 [`runner-flow.mjs`](../../tests/native/webdriver/runner-flow.mjs) and
 [`semantic-work.mjs`](../../tests/native/webdriver/semantic-work.mjs).
 
+The explicitly selected [Single Entry role cases](../../tests/native/webdriver/subagent.mjs) use the installed Runner and a real Provider. `single-entry-role` checks a single matching dialogue submission. `single-entry-report` checks Versioning navigation and cancellation before submitting a later-page report. The retained Turn and accepted attempt establish execution identity independently of the current command list.
+
 Each case records its identity, invocation, host, architecture, presentation and
 observations independently. Prerequisite blocks, failures and unverified observations
 are distinct outcomes; cleanup failures prevent a pass. The suite cannot continue

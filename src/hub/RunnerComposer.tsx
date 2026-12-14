@@ -6,6 +6,14 @@ import { ComposerAttachments } from './ComposerAttachments';
 import { InstructionTextarea } from './InstructionTextarea';
 import { InstructionHistory } from './instructionHistory';
 
+export function rolePresentation(role: RunnerSession['roles']['committed']) {
+  const report = role?.handoff && !role.dialogue && !role.specialist;
+  const hint = report ? 'quick.reportHint' : role?.specialist
+    ? role.dialogue ? 'quick.consultHint' : 'quick.researchHint'
+    : role?.dialogue ? 'quick.dialogueHint' : undefined;
+  return { report, hint, action: role?.handoff && (report ? 'quick.chooseReport' : 'quick.formalInput') } as const;
+}
+
 export function RunnerComposer({ session }: { session: RunnerSession }) {
   useHubTranslation();
   const text = session.view.draft ?? '';
@@ -23,14 +31,10 @@ export function RunnerComposer({ session }: { session: RunnerSession }) {
     try { await session.submit(briefRun); }
     catch { /* The session publishes delivery failures to the Hub log. */ }
   }
-  const role = session.roles.committed;
-  const report = role?.handoff && !role.dialogue && !role.specialist;
-  const hint = report ? 'quick.reportHint' : role?.specialist
-    ? role.dialogue ? 'quick.consultHint' : 'quick.researchHint'
-    : role?.dialogue ? 'quick.dialogueHint' : 'composer.placeholder';
+  const { report, hint, action } = rolePresentation(session.roles.committed);
   return <ComposerPresentation text={text} compact={session.composerCompact} className="runner-composer">
-    {role?.handoff && <button type="button" className="role-handoff" disabled={!session.roles.handoffAvailable}
-      onClick={() => void session.roles.handoff()}>{t(report ? 'quick.chooseReport' : 'quick.formalInput')}</button>}
+    {action && <button type="button" className="role-handoff" disabled={!session.roles.handoffAvailable}
+      onClick={() => void session.roles.handoff()}>{t(action)}</button>}
     <ComposerAttachments selection={session.references} disabled={!session.canCompose} draftEmpty={!text}
       restoreDraft={session.failedDrafts.pending ? () => session.restoreFailedDraft() : undefined}>
       {readClipboardText => session.control.taskTabActionPending && session.foregroundInteraction
@@ -41,7 +45,7 @@ export function RunnerComposer({ session }: { session: RunnerSession }) {
         history={session.instructionHistory} edit={value => session.setDraft(value)}
         terminalKey={foregroundKey}
         submit={briefRun => void submit(briefRun)}
-        placeholder={t(hint)} />}
+        placeholder={t(hint ?? 'composer.placeholder')} />}
     </ComposerAttachments>
   </ComposerPresentation>;
 }

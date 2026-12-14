@@ -113,7 +113,19 @@ export class RunnerSessions {
     this.entry = new SingleEntry(() => [...this.sessions.values()],
       this.allocation.allocateEntry.bind(this.allocation),
       durable => durable ? this.saveAndPublish() : this.publishPresentation(), defaults, saveDefaults,
-      () => this.entryCatalogs.quickSettings(this.pool.installation?.root),
+      (provider, prepare) => {
+        const root = this.pool.installation?.root;
+        const catalog = this.entryCatalogs.quickSettings(root, provider);
+        if (catalog.roles) return catalog;
+        let roleStatus: ReturnType<RunnerSession['control']['config']['entryRoleStatus']>;
+        const collect = (session: RunnerSession) => {
+          if (session.installationRoot === root)
+            roleStatus ||= session.control.config.entryRoleStatus(provider, prepare);
+        };
+        this.pool.forEachSession(collect);
+        this.sessions.forEach(collect);
+        return { ...catalog, roleStatus };
+      },
       id => this.navigation.snapshot.affinities[id], completionUrlSettings);
   }
   readonly getSnapshot = () => this.snapshot;

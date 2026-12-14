@@ -86,7 +86,7 @@
   justify-self: start;
   padding: 4px 8px;
 }
-.runner-composer .role-handoff { padding: 4px 8px; margin: 4px 0; }
+.composer-area .role-handoff { padding: 4px 8px; margin: 4px 0; }
 .quick-interaction { max-height: 30vh; overflow: auto; }
 .quick-interaction [data-role='destructive'] { color: var(--attention); }
 .quick-feedback { font-size: 12px; overflow-wrap: anywhere; color: var(--attention); }

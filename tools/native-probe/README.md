@@ -78,7 +78,12 @@ Select `subagent-run` with an installed Runner to inspect role selection, the Ru
 
 Select `subagent-input` separately for live Provider work. It requires an unbound Target and submits one Design Advisor question, one Balance Analyst consultation and one Researcher investigation. These create real Subagent workloads and consume Provider usage.
 
-The separate `subagent-handoff` case opens and cancels formal input and Versioning report selection. It uses the registered AgentRunnerHub Project by default. Supply `--task-target` to select an authorized registered Project whose report inventory fits the Runner interaction limit. No report is submitted.
+The separate `subagent-handoff` case opens and cancels formal input and Versioning report selection. It uses the registered AgentRunnerHub Project by default. Supply `--task-target` to select another authorized registered Project. No report is submitted.
+
+Two additional cases use real Provider work through Single Entry. Select them explicitly with `node tools/native-probe/hub.mjs --runner-root "<absolute Runner Workspace root>" --case <id>`.
+
+- `single-entry-role` submits one Design Advisor question using the standby catalog.
+- `single-entry-report` needs a registered Project with multiple pages of numbered reports. It uses AgentRunnerHub by default or the authorized `--task-target`. After exercising navigation and cancellation it submits a page-two report to Versioning. The probe checks the retained original path, digest, invocation and accepted attempt. If a check fails after submission, inspect the retained evidence before considering another live run.
 
 To check Latest and the Provider menu against a configured installation, run
 

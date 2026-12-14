@@ -1,9 +1,8 @@
-import { i18n } from './i18n';
 import type { SubagentRole } from './runnerConfigContract';
 import { msg, errorText, HubError, type HubText } from './i18n';
 import type { RunnerObservation } from './runnerControl';
 import { observedSettings } from './runnerConfigDefaults';
-import { RunnerOptionCatalogs, type CatalogDestination } from './RunnerOptionCatalogs';
+import { roleSelector, RunnerOptionCatalogs, type CatalogDestination } from './RunnerOptionCatalogs';
 import { destinationPage, type DestinationSelector, type ConfigModelOption } from './runnerConfigContract';
 import { copy, same, record, isInspection, isTestSelection, isSessionProvider, sameInstallation, isPlan, isApply, validatePage, uniqueOptions,
   type SettingKey, type SettingApplication, type ConfigAccount, type ConfigCapability, type ConfigCatalog, type ConfigDesired, type ConfigIdentity,
@@ -653,14 +652,23 @@ export class RunnerConfigService {
     return this.supports('catalog') && !!this.capability?.destination_catalogs?.includes('subagent_roles');
   }
   private get roleSelector() {
-    const agent_id = this.observedAgentId;
-    return { catalog: 'subagent_roles', locale: i18n.language === 'ko' ? 'ko' : 'en',
-      ...(agent_id && agent_id !== 'none' ? { agent_id } : {}) } as const;
+    return roleSelector(this.observedAgentId);
   }
   get roles() {
     return this.scope && this.supportsRoles
       ? this.optionCatalogs.rolesFor(this.scope, JSON.stringify(this.roleSelector)) : undefined;
   }
+  entryRoleStatus(provider?: string, prepare = false) {
+    const scope = this.scope;
+    if (!scope || !this.supportsRoles) return;
+    const selector = roleSelector(provider ?? this.observedAgentId), key = JSON.stringify(selector);
+    const error = this.optionCatalogs.error(scope, key);
+    if (error) return error;
+    if (prepare && this.canLoadOptions && !this.optionCatalogs.rolesFor(scope, key)
+      && !this.optionCatalogs.pending(scope, key)) void this.loadDestination(scope, key, selector);
+    return msg('runtime.entry.checking');
+  }
+
   private prepareDestination(scope: string, selector: DestinationSelector) {
     const account = selector.account, provider = account?.agent_id ?? selector.agent_id!;
     const key = account ? this.optionKey(account) : JSON.stringify(['accounts', provider]);
@@ -669,13 +677,24 @@ export class RunnerConfigService {
     if (account ? this.optionCatalogs.hasModelResult(scope, account) : this.optionCatalogs.accountsFor(scope, provider)) return;
     return this.loadDestination(scope, key, selector);
   }
-  private loadDestination(scope: string, key: string, selector: DestinationSelector) {
+  async requireRoles() {
+    const scope = this.scope, selector = this.roleSelector, key = JSON.stringify(selector);
+    if (!scope || !this.supportsRoles || this.roles) return;
+    this.foregroundCatalogKey = key;
+    try {
+      await (this.optionCatalogs.pending(scope, key) ?? this.loadDestination(scope, key, selector, true));
+      const error = this.optionCatalogs.error(scope, key);
+      if (error) throw new HubError(error);
+    } finally { this.foregroundCatalogKey = undefined; }
+  }
+
+  private loadDestination(scope: string, key: string, selector: DestinationSelector, assigned = false) {
     const identity = this.transport.identity(), size = this.capability?.options_page_size;
     if (!identity || !size) return;
     const epoch = this.optionsEpoch;
     const applicable = () => !this.closed && scope === this.scope && epoch === this.optionsEpoch
       && same(identity, this.transport.identity());
-    this.backgroundCollection = true;
+    if (!assigned) this.backgroundCollection = true;
     return this.optionCatalogs.load(scope, key, async () => {
       try {
         const roles: SubagentRole[] = [];
@@ -684,9 +703,9 @@ export class RunnerConfigService {
         let offset: number | null = 0, first: { revision: string; total: number } | undefined;
         while (offset !== null) {
           this.assertIdentity(identity);
-          if (!applicable() || offset && !this.transport.backgroundAvailable()) return;
+          if (!applicable() || offset && this.foregroundCatalogKey !== key && !this.transport.backgroundAvailable()) return;
           const receipt = await this.request({ ...selector, operation: 'session_config.catalog', api_version: 1,
-            offset, ...(first ? { options_revision: first.revision } : {}) }, true);
+            offset, ...(first ? { options_revision: first.revision } : {}) }, !assigned);
           this.assertIdentity(identity);
           const reply = this.completion(receipt);
           if (receipt.state !== 'accepted')
@@ -708,7 +727,7 @@ export class RunnerConfigService {
           version, selector.account ? { account: selector.account, models } : { accounts });
       } catch (reason) {
         if (applicable()) throw reason;
-      } finally { this.backgroundCollection = false; this.changed(); }
+      } finally { if (!assigned) this.backgroundCollection = false; this.changed(); }
     });
   }
   prepareOptions() {

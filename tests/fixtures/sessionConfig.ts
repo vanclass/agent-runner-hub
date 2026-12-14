@@ -188,7 +188,8 @@ export class ConfigFixture {
       const provider = account?.agent_id ?? request.agent_id;
       const kind = request.catalog ?? (account ? 'models' : 'accounts'), size = this.features.sessionConfig!.options_page_size;
       const models = account ? this.models(account) : [];
-      const all = request.catalog ? this.roles : account ? models : this.accounts.filter(candidate => candidate.agent_id === provider);
+      const all = request.catalog ? provider ? this.roles : this.roles.map(({ enabled, disabled_reason, ...row }) => row)
+        : account ? models : this.accounts.filter(candidate => candidate.agent_id === provider);
       const revision = 'e'.repeat(64);
       if (offset && request.options_revision !== revision) {
         result.state = 'rejected'; result.code = 'CONFIG_OPTIONS_REVISION_STALE';

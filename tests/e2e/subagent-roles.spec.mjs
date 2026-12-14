@@ -1,4 +1,5 @@
 import { test, expect, useRunnerTestSettings, transport, configure, create } from './runner-test-setup.mjs';
+import { entry } from './single-entry-fixture.mjs';
 import { drop } from './composer-drop.mjs';
 import { quickField, quickMenu } from './quick-settings-actions.mjs';
 
@@ -6,7 +7,7 @@ useRunnerTestSettings();
 
 const roles = Array.from({ length: 12 }, (_, index) => ({
   id: 'role-' + index, label: 'Choice ' + index, description: 'Details ' + index,
-  dialogue: index === 0 || index === 2, specialist: index === 1 || index === 2,
+  dialogue: index === 0 || index === 2 || index === 4, specialist: index === 1 || index === 2,
   handoff: index !== 0, enabled: index !== 4, disabled_reason: index === 4 ? 'Missing definition' : '',
 }));
 async function open(page, runResult = 'rejected') {
@@ -150,6 +151,140 @@ test('reserving a mode does not start or reserve a role interaction', async ({ p
   expect(result).toEqual({ calls: [{ run_mode: 'subagent-run' }], pending: false });
 });
 
+test('Single Entry keeps only applicable completed roles when the collector exits', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async rows => {
+    const { i18n } = await import('/src/hub/i18n.ts');
+    const { RunnerOptionCatalogs, SingleEntryCatalogs, roleSelector } = await import('/src/hub/RunnerOptionCatalogs.ts');
+    const entry = new SingleEntryCatalogs();
+    const publish = () => {
+      const collector = new RunnerOptionCatalogs(() => {}, entry);
+      collector.publishRoles('/install', JSON.stringify(roleSelector('codex')), collector.beginCollection(), rows);
+    };
+    await i18n.changeLanguage('en');
+    publish();
+    const registered = entry.quickSettings('/install').roles;
+    const qualified = entry.quickSettings('/install', 'codex').roles;
+    await i18n.changeLanguage('ko');
+    const missing = entry.quickSettings('/install', 'codex').roles;
+    await i18n.changeLanguage('en');
+    return [registered.every(row => !('enabled' in row)), qualified[4].enabled, !!missing,
+      !!entry.quickSettings('/other').roles, !!entry.quickSettings('/install', 'claude').roles,
+      entry.quickSettings('/install', 'codex').roles.map(row => row.id)];
+  }, roles);
+  expect(result).toEqual([true, false, false, false, false, roles.map(row => row.id)]);
+});
+
+test('Single Entry unavailable discovery offers no fabricated roles', async ({ page }) => {
+  await transport(page, undefined, { work: true, auto: true, quick: true });
+  await configure(page);
+  await quickField(page, 'Run Mode').click();
+  await quickMenu(page).locator('[value="subagent-run"]').click();
+  await expect(quickMenu(page)).toContainText('No verified choices');
+  await expect(quickMenu(page).locator('.quick-option')).toHaveCount(1);
+});
+
+test('Single Entry rejects unavailable Provider definition and restores unsent references', async ({ page }) => {
+  const mode = await entryRole(page, 4);
+  const input = page.locator('textarea[data-instruction]');
+  await input.fill('Unsatisfied definition');
+  await drop(page, ['/fixture/image.png']);
+  await expect(page.locator('.attachment-chip')).toContainText('image.png');
+  await input.press('Enter');
+  await page.getByRole('main', { name: 'Runner workspace', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
+  await page.getByRole('button', { name: /Restore failed draft/ }).click();
+  await expect(mode).toHaveText('Choice 4');
+  await expect(input).toHaveValue('Unsatisfied definition');
+  await expect(page.locator('.attachment-chip')).toContainText('image.png');
+  expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
+});
+
+async function entryRole(page, id) {
+  await transport(page, undefined, { work: true, auto: true, quick: true, quickConfirm: true, brief: true,
+    runResult: 'pending', roles, destinationCatalogs: ['subagent_roles'] });
+  await configure(page);
+  const mode = quickField(page, 'Run Mode');
+  await mode.click();
+  await quickMenu(page).locator('[value="subagent-run"]').click();
+  await quickMenu(page).locator('[value="role-' + id + '"]').click();
+  await expect(mode).toHaveText('Choice ' + id);
+  return mode;
+}
+
+for (const outcome of ['success', 'unknown', 'cancelled', 'wrong']) test('Single Entry role ' + outcome, async ({ page }) => {
+  const mode = await entryRole(page, 0);
+  await roleInteraction(page, outcome);
+  const input = page.locator('textarea[data-instruction]');
+  await input.fill('Ask once');
+  await input.press('Enter');
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.answers.length)).toBe(1);
+  if (outcome === 'success') {
+    await expect.poll(() => page.evaluate(() => window.__nativeFixture.deliveredSets.length)).toBe(1);
+  } else {
+    await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
+    await expect(mode).toHaveText('Choice 0');
+    await page.getByRole('button', { name: /Restore failed draft/ }).click();
+    await expect(input).toHaveValue('Ask once');
+    expect(await page.evaluate(() => window.__nativeFixture.deliveredSets.length)).toBe(0);
+  }
+});
+
+test('Single Entry restores specialist preselection without Run and opens formal input on assignment', async ({ page }) => {
+  const mode = await entryRole(page, 1);
+  await page.reload();
+  await expect(mode).toHaveText('Choice 1');
+  const input = page.locator('textarea[data-instruction]');
+  await expect(input).toHaveAttribute('placeholder', /investigate/);
+  expect(await page.evaluate(() => [...window.__nativeFixture.sessions.values()].flatMap(s => s.run.requests))).toEqual([]);
+  await input.fill('Keep through cancellation');
+  await roleInteraction(page, 'success');
+  await page.locator('.role-handoff').click();
+  await page.locator('.quick-interaction button').last().click();
+  await expect.poll(() => page.evaluate(() => [...window.__nativeFixture.sessions.values()]
+    .some(s => s.feature.handoffResponse?.action === 'cancel'))).toBe(true);
+  expect(await page.evaluate(() => window.__nativeFixture.commands.map(c => c.command))).toEqual(['/handoff']);
+  await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
+  await expect(input).toHaveValue('Keep through cancellation');
+  await input.press('Enter');
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.deliveredSets.length)).toBe(1);
+});
+
+test('Explicitly unbound Single Entry refuses the bound fixture before selecting any role', async ({ page }) => {
+  const mode = await entryRole(page, 0);
+  await page.locator('.quick-grid button[name="location"]').click();
+  await quickMenu(page).locator('.quick-option[value=""]').click();
+  await page.reload();
+  await expect(mode).toHaveText('Choice 0');
+  const input = page.locator('textarea[data-instruction]');
+  await input.fill('Require no Target');
+  await input.press('Enter');
+  await page.getByRole('main', { name: 'Runner workspace', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
+  await page.getByRole('button', { name: /Restore failed draft/ }).click();
+  await expect(input).toHaveValue('Require no Target');
+  expect(await page.evaluate(() => [...window.__nativeFixture.sessions.values()].flatMap(s => s.run.requests))).toEqual([]);
+  expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
+});
+
+for (const same of [true, false]) test('Single Entry retained role match ' + same, async ({ page }) => {
+  await entryRole(page, 0);
+  await create(page);
+  await page.evaluate(async same => {
+    const f = window.__nativeFixture, s = f.sessions.get('pty-1');
+    s.feature.config.current.run_mode = 'subagent-run';
+    s.control.observation.subagent_run = { role_id: same ? 'role-0' : 'role-1', session_state: 'turn_completed',
+      input_ready: true, subagent_run_id: 'original', invocation_id: 'turn', active: false };
+    await f.publish('pty-1');
+  }, same);
+  await entry(page, 'Continue only the selected conversation');
+  await roleInteraction(page, 'success');
+  await page.locator('textarea[data-instruction]').press('Enter');
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.deliveredSets.map(s => s.id)))
+    .toEqual([same ? 'pty-1' : expect.not.stringMatching(/^pty-1$/)]);
+  expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').run.requests)).toEqual([]);
+});
+
 async function roleInteraction(page, outcome) {
   await page.evaluate(({ roles, outcome }) => {
     const fixture = window.__nativeFixture, bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
@@ -164,7 +299,7 @@ async function roleInteraction(page, outcome) {
         await fixture.publish(args.id);
         return admission;
       }
-      if (feature !== 'interaction') return invoke(command, args);
+      if (feature !== 'interaction' || control.results[0]?.command === '/handoff') return invoke(command, args);
       if (outcome === 'stale' && request.operation === 'interaction.respond') {
         fixture.answers.push(request);
         const id = 10000 + control.features.results.length;
@@ -185,8 +320,8 @@ async function roleInteraction(page, outcome) {
         if (outcome === 'unknown') result.state = 'outcome-unknown';
         else {
           control.observation.attention.foreground_interaction_active = false;
-          const selected = request.action === 'select';
-          const role = { role_id: 'role-0', session_state: 'awaiting_input', subagent_run_id: '', invocation_id: '', input_ready: true };
+          const selected = request.action === 'select' && outcome !== 'cancelled';
+          const role = { role_id: outcome === 'wrong' ? 'role-1' : 'role-' + request.choice_id.slice(7), session_state: 'awaiting_input', subagent_run_id: '', invocation_id: '', input_ready: true };
           if (selected) control.observation.subagent_run = role;
           Object.assign(run.run, { ...role, initiation_status: 'not_started', dispatch_status: 'returned',
             owner_status: selected ? 'SUCCESS' : 'CANCELLED' });

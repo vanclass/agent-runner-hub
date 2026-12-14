@@ -274,15 +274,15 @@ export function QuickSettings({ catalog, selection, onChange, installationRoot, 
             close(true); roles.select(role, restart);
           };
           const reason = (role: SubagentRole) =>
-            role.enabled ? roles.blocked : role.disabled_reason || t('assignment.unavailable');
+            role.enabled || preconfigure && role.enabled === undefined ? roles.blocked : role.disabled_reason || t('assignment.unavailable');
           return [
             <QuickOption key="back" label={t('quick.back')} selected={false} action onSelect={() => showRoles(false)} />,
             reserved.run_mode && run_mode === 'subagent-run' && cancel('cancel-mode', { run_mode }),
             ...(roles.rows?.map(role => <QuickOption key={role.id} value={role.id} label={role.label}
               description={role.description} selected={roles.committed?.id === role.id}
               reason={reason(role)} onSelect={() => pick(role)} />) ?? []),
-            !roles.rows?.length && <p key="empty" role="status">{t('quick.noOptions')}</p>,
-            roles.committed && <QuickOption key="new" label={t('quick.newRoleSession', { role: roles.committed.label })}
+            !roles.rows?.length && <p key="empty" role="status">{roles.blocked || t('quick.noOptions')}</p>,
+            !preconfigure && roles.committed && <QuickOption key="new" label={t('quick.newRoleSession', { role: roles.committed.label })}
               selected={false} action reason={reason(roles.committed)} onSelect={() => pick(roles.committed!, true)} />,
           ];
         }

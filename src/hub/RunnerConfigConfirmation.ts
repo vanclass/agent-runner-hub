@@ -102,7 +102,8 @@ export class RunnerConfigConfirmation {
     if (this.autoResumeInteractionAvailable) await this.openCommand('/auto-resume');
   }
   async handoff(stillAvailable: () => boolean) {
-    if (this.commandInteractionAvailable && stillAvailable()) await this.openCommand('/handoff', stillAvailable);
+    if (this.commandInteractionAvailable && stillAvailable()) return this.openCommand('/handoff', stillAvailable);
+    return false;
   }
   private async openCommand(command: string, stillAvailable?: () => boolean) {
     const provider = this.control.config.observedAgentId;
@@ -113,6 +114,7 @@ export class RunnerConfigConfirmation {
         ? msg('runtime.entry.unsent', { reason: attempt.admission.detail }) : msg('config.receiptUnknown'));
       this.continuation = { command, attempt, provider };
       await this.readInteraction();
+      return !!this.interaction;
     } catch (reason) { this.feedback.report(errorText(reason)); }
     finally { this.interactionBusy = false; this.feedback.changed(); }
   }

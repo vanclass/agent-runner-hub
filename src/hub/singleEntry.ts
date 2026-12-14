@@ -25,14 +25,16 @@ export type EntryDefaults = { target?: Target; model?: Model; accountIdentity?: 
   provider?: SessionProvider; providerPreferences?: ProviderPreferences;
   runMode?: string; root?: string; allocationPolicy?: 'always-new' | 'reuse-idle' | 'reuse-same-mode'; initialized?: true };
 export type EntryExecution = { account?: ConfigAccount; model?: string; reasoning?: string;
-  modelProvider?: SessionProvider; tier?: string; root?: string; target?: string };
-export type SingleEntryDefaults = Pick<EntryDefaults, 'allocationPolicy' | 'runMode' | 'provider'> & { execution?: EntryExecution };
+  modelProvider?: SessionProvider; tier?: string; root?: string; target?: string | null };
+export type SingleEntryDefaults = Pick<EntryDefaults, 'allocationPolicy' | 'runMode' | 'provider'> & { roleId?: string; execution?: EntryExecution };
 
 const emptyCatalog: EntryCatalog = { providers: [], accounts: [], models: [], modes: [], targets: [] };
 const providerFor = ({ provider, execution }: SingleEntryDefaults) => provider ?? execution?.account?.agent_id ?? execution?.modelProvider;
 
 type EntrySubmission = {
-  input: ReturnType<PendingInputs['begin']>;
+  input?: ReturnType<PendingInputs['begin']>;
+  roleId?: string;
+  retainedRun?: string;
   text: string; defaults: SingleEntryDefaults; brief: boolean; command: boolean;
   selection?: RunnerReferenceSelection; revision: number; token: symbol;
   completionUrl?: WorkCompletionUrl;
@@ -68,7 +70,15 @@ export class SingleEntry {
   composerCompact = false;
   readonly attachments: RunnerReferenceSelection;
   defaults: SingleEntryDefaults;
-  get catalog() { return this.readCatalog(); }
+  get catalog() { return this.readCatalog(providerFor(this.defaults)); }
+  prepareRoles() { this.readCatalog(providerFor(this.defaults), true); }
+  get role() {
+    return this.defaults.runMode === 'subagent-run'
+      ? this.catalog.roles?.find(row => row.id === this.defaults.roleId) : undefined;
+  }
+  selectRole(roleId: string) {
+    this.saveSelection({ ...this.defaults, runMode: 'subagent-run', roleId });
+  }
   detail: HubText = '';
   runnerId?: string;
   private readonly submissions = new SubmissionQueue();
@@ -84,16 +94,16 @@ export class SingleEntry {
   }
   private readonly receipts = new Map<SubmissionReceipt, EntryReceipt>();
   constructor(private readonly list: () => readonly RunnerSession[],
-    private readonly create: (location: string, token: symbol, provider?: string, mode?: RunMode, executionMode?: string, command?: boolean) => {
+    private readonly create: (location: string, token: symbol, provider?: string, mode?: RunMode, executionMode?: string, command?: boolean,
+      compatible?: (session: RunnerSession) => boolean) => {
       session: RunnerSession; launched: Promise<void>; settlePlacement?: (verifiedMode?: string) => void;
     },
     private readonly changed: (durable?: boolean) => void, defaults: SingleEntryDefaults = {},
     private readonly saveDefaults: (value: SingleEntryDefaults) => void = () => {},
-    private readonly readCatalog: () => EntryCatalog = () => emptyCatalog,
+    private readonly readCatalog: (provider?: string, prepare?: boolean) => EntryCatalog = () => emptyCatalog,
     private readonly affiliation: (id: string) => string | undefined = () => undefined,
     private readonly completionUrlSettings?: EntryCompletionUrlSettings) {
-    const { allocationPolicy, runMode, provider, execution } = projectSingleEntryDefaults(defaults) ?? {};
-    this.defaults = { allocationPolicy, runMode, provider, execution };
+    this.defaults = projectSingleEntryDefaults(defaults) ?? {};
     this.attachments = new RunnerReferenceSelection(undefined, changed);
     this.completionUrl = completionUrlSettings?.initial;
   }
@@ -105,23 +115,38 @@ export class SingleEntry {
     const policy = defaults.allocationPolicy ?? 'always-new';
     let blocked: string | undefined;
     if (policy !== 'always-new') for (const candidate of this.list()) {
+      if (submission.roleId && location && !sameInstallation(location, candidate.installationRoot)) continue;
       if (!candidate.assignmentAvailable || policy === 'reuse-same-mode'
         && (!defaults.runMode || this.affiliation(candidate.view.id) !== defaults.runMode)) continue;
       try { await candidate.control.fresh(true); } catch { continue; }
       const { control } = candidate;
       if (provider && control.config.observedAgentId !== provider || mode && control.snapshot.observation?.run_mode !== mode)
         continue;
+      if (submission.roleId && !this.compatibleRole(submission, candidate)) continue;
       if (!candidate.actions.reuse(command)) {
         if (!command) blocked ||= candidate.actions.freshWork.reason;
         continue;
       }
       if (!candidate.reserve(token)) continue;
+      if (submission.roleId) submission.retainedRun = candidate.roles.live?.subagent_run_id ?? '';
       return { session: candidate, reused: true };
     }
     if (!location) throw new HubError(blocked || msg('runtime.entry.noEligible'));
     const placement = runModes.find(candidate => candidate === mode);
-    return { ...this.create(location, token, provider, placement, mode, command), reused: false };
+    return { ...this.create(location, token, provider, placement, mode, command,
+      submission.roleId ? session => this.compatibleRole(submission, session) : undefined), reused: false };
   }
+  private compatibleRole(submission: EntrySubmission, session: RunnerSession) {
+    const live = session.roles.live;
+    if (submission.defaults.execution?.target === null && session.control.config.settings?.target !== '') return false;
+    if (!live?.role_id) return !live?.subagent_run_id && !live?.invocation_id && !submission.retainedRun;
+    if (live.role_id !== submission.roleId || !live.input_ready || live.active
+      || submission.retainedRun !== undefined && submission.retainedRun !== live.subagent_run_id) return false;
+    try { this.assertSettings(submission, session); }
+    catch { return false; }
+    return true;
+  }
+
   get allocationPolicy() { return this.defaults.allocationPolicy ?? 'always-new'; }
 
   setAllocationPolicy(value: SingleEntryDefaults['allocationPolicy']) {
@@ -160,7 +185,7 @@ export class SingleEntry {
       if ('account' in desired) execution.account = desired.account ?? undefined;
       if ('run_mode' in desired) runMode = desired.run_mode ?? undefined;
       if ('root' in desired) execution.root = desired.root ?? undefined;
-      if ('target' in desired) execution.target = desired.target ?? undefined;
+      if ('target' in desired) execution.target = runMode === 'subagent-run' ? desired.target : desired.target ?? undefined;
       if ('service_tier' in desired) execution.tier = desired.service_tier ?? undefined;
       if (desired.model && 'id' in desired.model) {
         execution.model = desired.model.id ?? undefined;
@@ -201,10 +226,24 @@ export class SingleEntry {
     this.failedDrafts.hydrate(saved.failed, this.attachments);
   }
 
+  async handoff(location: string | undefined, focus: (id: string) => void) {
+    if (!this.role?.handoff || this.role.enabled === false) return;
+    const defaults = copy(this.defaults);
+    const submission: EntrySubmission = {
+      text: '', defaults, roleId: defaults.roleId, brief: false, command: false,
+      revision: this.draftRevision, token: Symbol('Single Entry handoff'),
+    };
+    await this.submissions.enqueue(() => this.deliver(submission, location, focus));
+  }
+
   async submit(location?: string, focus: (id: string) => void = () => {}, brief = false) {
     const text = this.draft;
     if (!text) return;
     const defaults = copy(this.defaults), command = !brief && isRunnerCommand(text);
+    const roleId = !command && !brief && defaults.runMode === 'subagent-run' ? defaults.roleId : undefined;
+    if (roleId && (!this.role || this.role.enabled === false || !(this.role.dialogue || this.role.specialist))) {
+      this.detail = msg('assignment.unavailable'); this.changed(); return;
+    }
     let selection: RunnerReferenceSelection | undefined;
     try {
       if (!command) selection = this.attachments.takeDraft();
@@ -220,7 +259,7 @@ export class SingleEntry {
     }
     const submission: EntrySubmission = {
       input: this.inputs.begin(text, selection),
-      text, defaults, selection, brief, command, completionUrl,
+      text, defaults, roleId, selection, brief, command, completionUrl,
       revision: this.draftRevision, token: Symbol('Single Entry submission'),
     };
     const pending = this.submissions.enqueue(() => this.deliver(submission, location, focus));
@@ -243,7 +282,7 @@ export class SingleEntry {
       session = assigned.session;
       if ('settlePlacement' in assigned) settlePlacement = assigned.settlePlacement;
       this.runnerId = session.view.id;
-      submission.input.tab = this.runnerId;
+      if (submission.input) submission.input.tab = this.runnerId;
       if (this.draftRevision === submission.revision) focus(this.runnerId);
       if ('launched' in assigned) await assigned.launched;
       if (session.view.status !== 'running') throw new HubError(session.view.detail || msg('runtime.entry.launchFailed'));
@@ -262,7 +301,22 @@ export class SingleEntry {
         }
         configuring = false;
       }
-      submission.input.connection = connection;
+      if (submission.roleId) {
+        const current = () => session!.ownsAssignment(token) && !!connection
+          && same(connection, control.authenticatedConnection);
+        const assignment = { token, current };
+        if (!current() || !await session.roles.applyAssigned(submission.roleId, assignment)
+          || !current()) throw new HubError(msg('runtime.entry.selectionMismatch'));
+        submission.retainedRun ??= session.roles.live?.subagent_run_id;
+        this.verifyRole(submission, session);
+        if (!submission.input) {
+          if (!await session.roles.handoff(assignment)) throw new HubError(msg('quick.reviewAgain'));
+          this.detail = '';
+          session.release(token);
+          return;
+        }
+      }
+      submission.input!.connection = connection;
       await this.checkpoint();
       const receipt = await this.dispatch(submission, session, assigned.reused, connection);
       this.receipts.set(receipt, { submission, session });
@@ -289,7 +343,8 @@ export class SingleEntry {
     const mismatch = () => new HubError(msg('runtime.entry.selectionMismatch'));
     if (provider && control.snapshot.observation?.selection.agent_id !== provider
       && !await quick.selectAssignedProvider(provider, token)) throw new HubError(quick.detail || msg('config.notSent'));
-    if (!session.ownsAssignment(token) || config.uncertain) throw mismatch();
+    if (!session.ownsAssignment(token) || config.uncertain
+      || submission.roleId && !this.compatibleRole(submission, session)) throw mismatch();
     const desired: ConfigDesired = { ...(mode && { run_mode: mode }),
       ...(execution?.root && { root: execution.root }), ...(execution?.target && { target: execution.target }),
       ...(account && { account }),
@@ -330,8 +385,21 @@ export class SingleEntry {
       || execution?.reasoning && execution.reasoning !== settings.model?.reasoning_effort
       || execution?.tier && execution.tier !== settings.service_tier
       || mode && mode !== settings.run_mode
-      || execution?.target && execution.target !== settings.target
+      || execution?.target !== undefined && (execution.target !== null || mode === 'subagent-run')
+        && (execution.target ?? '') !== settings.target
       || execution?.root && isDirectRunMode(settings.run_mode) && (!settings.root || !sameInstallation(settings.root, execution.root)))
+      throw new HubError(msg('runtime.entry.selectionMismatch'));
+  }
+
+  private verifyRole(submission: EntrySubmission, session: RunnerSession) {
+    this.assertSettings(submission, session);
+    if (!submission.roleId) return;
+    const { roles, control } = session;
+    const live = roles.live;
+    if (!control.observationFresh || roles.pending || live?.role_id !== submission.roleId
+      || !live.input_ready || live.active || !roles.committed?.enabled
+      || submission.retainedRun !== live.subagent_run_id
+      || (submission.input ? roles.inputBlocked : !roles.committed.handoff))
       throw new HubError(msg('runtime.entry.selectionMismatch'));
   }
 
@@ -349,7 +417,7 @@ export class SingleEntry {
         throw new HubError(msg('runtime.entry.inputUnsettled'));
       if (completionUrl) session.setWorkCompletionUrl(completionUrl);
       session.quick.restoration.finish();
-      return control.commands.submitCommand(text, submission.input.ticket);
+      return control.commands.submitCommand(text, submission.input!.ticket);
     }
     const attachments = selection!;
     attachments.bind(control.attachments);
@@ -361,7 +429,7 @@ export class SingleEntry {
         || session.actions.freshWork.state !== 'available'
         || control.config.providerRevision !== providerRevision || control.snapshot.observation?.run_mode !== mode)
         throw new HubError(msg('runtime.session.ownershipChanged'));
-      this.assertSettings(submission, session);
+      this.verifyRole(submission, session);
     };
     control.assignmentLocked = false;
     const deliver = () => submitInstruction(control, text, brief, attachments, true, verify, {
@@ -369,12 +437,13 @@ export class SingleEntry {
         session.presentation.pages.follow();
         if (completionUrl) session.setWorkCompletionUrl(completionUrl);
       },
-    }, submission.input.ticket);
+    }, submission.input!.ticket);
     return deliver();
   }
 
   private settle(submission: EntrySubmission, session: RunnerSession | undefined, delivered: boolean, restore = true,
     retainText = false) {
+    if (!submission.input) { session?.release(submission.token); return; }
     this.inputs.finish(submission.input);
     const { selection, token } = submission;
     selection?.finishSubmission(delivered, true);

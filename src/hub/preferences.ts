@@ -122,15 +122,17 @@ export function projectEntryDefaults(value: unknown): EntryDefaults | undefined 
 
 export function projectSingleEntryDefaults(value: unknown): SingleEntryDefaults | undefined {
   if (!object(value)) return;
-  const { execution, ...legacy } = value;
-  const defaults = projectEntryDefaults(legacy);
+  const { execution, roleId, ...legacy } = value;
+  if (roleId !== undefined && !text(roleId)) return;
+  const base = projectEntryDefaults(legacy);
+  const defaults = base && { ...base, roleId: roleId as string | undefined };
   if (!defaults || execution === undefined) return defaults;
   if (!object(execution) || !keys(execution, ['account', 'modelAccount', 'model', 'modelImplied', 'modelProvider',
     'reasoning', 'tier', 'root', 'target'])) return;
   const { account, modelAccount, model, modelImplied, modelProvider, reasoning, tier, root, target } = execution;
   if (modelImplied !== undefined && modelImplied !== true || model !== undefined && !text(model)
     || reasoning !== undefined && !text(reasoning) || tier !== undefined && !text(tier)
-    || target !== undefined && !text(target) || modelProvider !== undefined && !isSessionProvider(modelProvider)) return;
+    || target != null && !text(target) || modelProvider !== undefined && !isSessionProvider(modelProvider)) return;
   // Older explicit model rows bound an exact Account. Implied model rows represented only tuning.
   const projected = projectEntryDefaults({ accountIdentity: account ?? (!modelImplied && model ? modelAccount : undefined), root });
   if (!projected) return;
@@ -143,7 +145,7 @@ export function projectSingleEntryDefaults(value: unknown): SingleEntryDefaults 
       || (defaults.provider ?? selectedAccount?.agent_id ?? selectedProvider) !== selectedProvider)) return;
   const picks = { account: selectedAccount, model: selectedModel, modelProvider: selectedProvider as SessionProvider | undefined,
     reasoning: reasoning as string | undefined, tier: tier as string | undefined,
-    root: projected.root, target: target as string | undefined };
+    root: projected.root, target: target as string | null | undefined };
   return { ...defaults, execution: picks };
 }
 
