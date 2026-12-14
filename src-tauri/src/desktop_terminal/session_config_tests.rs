@@ -44,6 +44,23 @@ fn destination_catalog_selectors_capability_and_guarded_receipts() {
     }
 }
 #[test]
+fn role_catalog_guards_qualification_and_page_identity() {
+    let revision = "a".repeat(64);
+    let input = json!({"operation":"session_config.catalog","api_version":1,
+        "catalog":"subagent_roles","locale":"ko","offset":32,"options_revision":revision});
+    let request: session_config::Request = serde_json::from_value(input).unwrap();
+    assert!(request.validate().is_ok());
+    let reply = json!({"status":"accepted","api_version":1,"session_id":"expected","agent_id":null,
+        "account":null,"locale":"ko","options_revision":revision,"options":{"subagent_roles":[]},
+        "options_page":{"offset":32,"next_offset":null,"totals":{"subagent_roles":32}}});
+    assert!(request.response(&reply).is_ok());
+    for (field, value) in [("agent_id", json!("codex")), ("options_revision", json!("b".repeat(64))),
+        ("locale", json!("en")), ("options", json!({"accounts":[]}))] {
+        let mut crossed = reply.clone(); crossed[field] = value;
+        assert!(request.response(&crossed).is_err(), "{field}");
+    }
+}
+#[test]
 fn inspected_provider_state_is_left_to_runner() {
     let mut protocol = configured();
     let mut cap = capability();

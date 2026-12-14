@@ -13,8 +13,9 @@ import type { RunnerView } from './model';
 import { FailedSubmissionDrafts, presentSubmission, retainsRejectedDraft, SubmissionQueue, submitInstruction, submissionOutcome,
   type SubmissionReceipt } from './runnerSubmission';
 
-function submissionDestination({ run_mode, target, context_location }: RunnerObservation) {
-  return { run_mode, target, root: context_location?.kind === 'direct_root' ? context_location.path : undefined };
+function submissionDestination({ run_mode, target, context_location, subagent_run }: RunnerObservation) {
+  return { run_mode, target, root: context_location?.kind === 'direct_root' ? context_location.path : undefined,
+    ...(run_mode === 'subagent-run' && { role: subagent_run?.role_id, session: subagent_run?.subagent_run_id }) };
 }
 type SubmissionDestination = ReturnType<typeof submissionDestination>;
 
@@ -151,6 +152,7 @@ export class RunnerTabSubmission {
     const text = this.host.read().view.draft ?? '';
     if (!this.canCompose) { this.submissionBlocked(new HubError(msg('runtime.session.inputUnavailable'))); return; }
     const foreground = this.foregroundInteraction;
+    if (!foreground && !text && this.control.typedRun.pending) return;
     if (!briefRun && (foreground || !text)) {
       try {
         this.input.submitForeground(text);

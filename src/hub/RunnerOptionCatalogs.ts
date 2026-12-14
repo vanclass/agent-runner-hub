@@ -1,4 +1,5 @@
 import { same, type ConfigAccount, type ConfigInspect, type ConfigOptions, type ProviderCatalog, type ProviderOption } from './runnerConfigContract';
+import type { SubagentRole } from './runnerConfigContract';
 import { errorText, type HubText } from './i18n';
 
 export type OptionCatalog = { options: ConfigOptions; accountsAvailable?: boolean; inspection: {
@@ -29,6 +30,7 @@ export function modelCapabilities(models: EntryCatalog['models'], id: string, ne
 
 type ProviderOptions = { choices: Omit<ProviderOption, 'selected'>[]; immediateAvailable?: boolean | null };
 type CompletedOptions = { providers: ProviderOptions } | { targets: ConfigOptions['targets'] }
+  | { roleKey: string; roles: SubagentRole[] }
   | { modes: string[] } | { provider: string; accounts: ConfigAccount[] } | ModelOptions;
 
 class CatalogInventory {
@@ -36,6 +38,7 @@ class CatalogInventory {
   providers?: ProviderOptions;
   targets?: ConfigOptions['targets'];
   modes?: ConfigOptions['run_modes'];
+  readonly roles = new Map<string, SubagentRole[]>();
   readonly accounts = new Map<string, ConfigAccount[]>();
   readonly models = new Map<string, ModelOptions>();
 
@@ -43,6 +46,7 @@ class CatalogInventory {
     if ((this.completed.get(key) ?? 0) >= order) return false;
     this.completed.set(key, order);
     if ('providers' in rows) this.providers = rows.providers;
+    else if ('roles' in rows) this.roles.set(key, rows.roles);
     else if ('targets' in rows) {
       if (!same(this.targets, rows.targets)) this.targets = rows.targets;
     } else if ('modes' in rows) {
@@ -156,6 +160,10 @@ export class RunnerOptionCatalogs {
       .filter(account => account.agent_id === provider);
   }
 
+  rolesFor(scope: string, key: string) { return this.installation(scope).roles.get(key); }
+  publishRoles(scope: string, roleKey: string, order: number, roles: SubagentRole[]) {
+    this.replace(scope, order, { roleKey, roles });
+  }
   providers(scope: string) { return this.installation(scope).providers; }
   accountsFor(scope: string, provider: string) {
     const catalogs = this.installation(scope);
@@ -169,6 +177,7 @@ export class RunnerOptionCatalogs {
   private replace(scope: string, order: number, rows: CompletedOptions, accountTotal?: number) {
     const catalogs = this.installation(scope);
     const key = 'providers' in rows ? 'providers' : 'targets' in rows ? 'targets' : 'modes' in rows ? 'modes'
+      : 'roles' in rows ? rows.roleKey
       : 'accounts' in rows ? rows.provider : RunnerOptionCatalogs.accountKey(rows.account);
     const unavailable = 'status' in rows && rows.status !== 'available';
     if (unavailable && catalogs.models.get(key)?.status === 'available') {

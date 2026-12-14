@@ -147,6 +147,8 @@ fn startup_provider<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Opti
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct SubagentRunObservation {
+    #[serde(skip_serializing_if = "Option::is_none")] pub input_ready: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub active: Option<bool>,
     pub session_state: String, pub subagent_run_id: String, pub invocation_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role_id: Option<String>,
@@ -157,6 +159,7 @@ pub struct SubagentRunObservation {
 }
 fn subagent_workload<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Option<SubagentRunObservation>, D::Error> {
     Ok(serde_json::from_value::<SubagentRunObservation>(Value::deserialize(decoder)?).ok().filter(|item|
+        item.input_ready.is_some() && item.role_id.is_some() && !item.session_state.is_empty() ||
         !item.subagent_run_id.is_empty() && !item.invocation_id.is_empty()
             && (item.session_state == "output_correction_required"
                 || [&item.role_id, &item.workload_name, &item.runner_session_id].into_iter()

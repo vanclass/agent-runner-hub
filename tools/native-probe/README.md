@@ -74,6 +74,12 @@ node --test tests/native/wg3.test.mjs tests/native/lifecycle.test.mjs tests/nati
 
 ## Actual Hub cases and explicit selection
 
+Select `subagent-run` with an installed Runner to inspect role selection, the Run Mode button and composer guidance in the native window. It selects Design Advisor without submitting input.
+
+Select `subagent-input` separately for live Provider work. It requires an unbound Target and submits one Design Advisor question, one Balance Analyst consultation and one Researcher investigation. These create real Subagent workloads and consume Provider usage.
+
+The separate `subagent-handoff` case opens and cancels formal input and Versioning report selection. It uses the registered AgentRunnerHub Project by default. Supply `--task-target` to select an authorized registered Project whose report inventory fits the Runner interaction limit. No report is submitted.
+
 To check Latest and the Provider menu against a configured installation, run
 
 ```text

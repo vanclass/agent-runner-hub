@@ -46,6 +46,8 @@ Native and frontend admission require options_revision capability support and a 
 
 `session_config.catalog` v1 reads Provider-qualified Accounts or Models for exact Provider and profile names. Background preparation discovers each read kind through `destination_catalogs` on any authenticated Runner, including a standby. Continuation repeats the selector with the first page's options revision and exact next offset. A verified inspection page can replace a complete list independently. A conflicting partial list calls for a full read while the last complete choices remain visible. Older Runners contribute through applicable current-Provider inspection.
 
+The `subagent_roles` selector includes the Hub locale and optionally the observed Provider. Each page repeats the same locale, nullable Provider identity and null Account. Preserve the order of registered rows and their capability flags. Only qualified rows carry definition availability. [Runner tab Subagent roles](runner_terminals.md#runner-tab-subagent-roles) explains how the Run Mode submenu consumes that collection and how typed Run and live observations settle a selection. The submenu keeps cancellation of a pending mode change available when Subagent Run is already committed.
+
 ## Draft, plan and apply
 
 Actual configured settings, effective execution settings, next execution settings, and saved Hub requests have separate lifetimes. Runner validates account, model, reasoning, tier, Target and Direct Root changes through its existing configuration contract.

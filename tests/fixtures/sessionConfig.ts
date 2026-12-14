@@ -8,6 +8,7 @@ import { copy, same, type ConfigRequest, type ConfigInspect, type ConfigDesired,
 export class ConfigFixture {
   readonly session: string;
   readonly features: FeatureSnapshot;
+  roles: import('../../src/hub/runnerConfigContract').SubagentRole[] = [];
   readonly requests: ConfigRequest[] = [];
   readonly targets = [{ id: 'workspace', owner: 'Workspace', project: '' },
     { id: 'project:Exact', owner: 'Project', project: 'Exact' }];
@@ -185,13 +186,13 @@ export class ConfigFixture {
     } else if (request.operation === 'session_config.catalog') {
       const { account, offset } = request;
       const provider = account?.agent_id ?? request.agent_id;
-      const kind = account ? 'models' : 'accounts', size = this.features.sessionConfig!.options_page_size;
+      const kind = request.catalog ?? (account ? 'models' : 'accounts'), size = this.features.sessionConfig!.options_page_size;
       const models = account ? this.models(account) : [];
-      const all = account ? models : this.accounts.filter(candidate => candidate.agent_id === provider);
+      const all = request.catalog ? this.roles : account ? models : this.accounts.filter(candidate => candidate.agent_id === provider);
       const revision = 'e'.repeat(64);
       if (offset && request.options_revision !== revision) {
         result.state = 'rejected'; result.code = 'CONFIG_OPTIONS_REVISION_STALE';
-      } else result.reply = { api_version: 1, agent_id: provider, account: account ?? null,
+      } else result.reply = { api_version: 1, agent_id: provider ?? null, account: account ?? null, locale: request.locale,
         options_revision: offset && this.fault === 'token' ? 'f'.repeat(64) : revision,
         options: { [kind]: all.slice(offset, offset + size) }, options_page: { offset,
           totals: { [kind]: all.length }, next_offset: offset + size < all.length ? offset + size : null } };

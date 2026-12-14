@@ -648,6 +648,15 @@ fn subagent_workload_observation_preserves_connected_identity_and_legacy_attenti
     let public = serde_json::to_value(protocol.public_snapshot()).unwrap();
     assert_eq!(public["observation"]["subagent_run"], exact);
 
+    for role in ["registered", ""] {
+        let idle = json!({"session_state": if role.is_empty() { "role_required" } else { "awaiting_input" },
+            "role_id":role, "subagent_run_id":"", "invocation_id":"", "input_ready":!role.is_empty(), "active":false});
+        value["subagent_run"] = idle.clone();
+        Protocol::apply_observation(&mut protocol.snapshot, &mut protocol.observed_at, &value, false).unwrap();
+        let public = serde_json::to_value(protocol.public_snapshot()).unwrap();
+        assert_eq!(public["observation"]["subagent_run"], idle);
+    }
+
     let mut legacy = json!({
         "session_state": "output_correction_required", "subagent_run_id": "run", "invocation_id": "turn"
     });

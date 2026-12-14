@@ -30,6 +30,19 @@ fn response(id: u64, original: u64, started: bool) -> Value {
         "lifecycle_terminal":false,"terminal_reason":"","outcome":"","owner_status":"","outcome_unknown":false});
     reply
 }
+#[test]
+fn subagent_selection_result_roundtrips_without_issue_initiation() {
+    let mut reply = response(7, 2, false);
+    let run = &mut reply["run"];
+    run["initiation_status"] = json!("not_started");
+    run["dispatch_status"] = json!("returned");
+    run["owner_status"] = json!("SUCCESS");
+    run["role_id"] = json!("registered");
+    run["session_state"] = json!("awaiting_input");
+    let request = run::Request::Status { api_version: 1, invocation_request_id: 2 };
+    let public = serde_json::to_value(request.response(&reply, 7).unwrap()).unwrap();
+    assert_eq!(public["run"], reply["run"]);
+}
 fn run_ready() -> Protocol {
     let mut p = ready(); p.snapshot.features.discover(&json!({"run":capability()})); p
 }

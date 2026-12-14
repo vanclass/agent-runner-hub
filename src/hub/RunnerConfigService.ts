@@ -1,3 +1,5 @@
+import { i18n } from './i18n';
+import type { SubagentRole } from './runnerConfigContract';
 import { msg, errorText, HubError, type HubText } from './i18n';
 import type { RunnerObservation } from './runnerControl';
 import { observedSettings } from './runnerConfigDefaults';
@@ -647,6 +649,18 @@ export class RunnerConfigService {
       && !this.backgroundWait && this.transport.backgroundAvailable();
   }
 
+  get supportsRoles() {
+    return this.supports('catalog') && !!this.capability?.destination_catalogs?.includes('subagent_roles');
+  }
+  private get roleSelector() {
+    const agent_id = this.observedAgentId;
+    return { catalog: 'subagent_roles', locale: i18n.language === 'ko' ? 'ko' : 'en',
+      ...(agent_id && agent_id !== 'none' ? { agent_id } : {}) } as const;
+  }
+  get roles() {
+    return this.scope && this.supportsRoles
+      ? this.optionCatalogs.rolesFor(this.scope, JSON.stringify(this.roleSelector)) : undefined;
+  }
   private prepareDestination(scope: string, selector: DestinationSelector) {
     const account = selector.account, provider = account?.agent_id ?? selector.agent_id!;
     const key = account ? this.optionKey(account) : JSON.stringify(['accounts', provider]);
@@ -664,6 +678,7 @@ export class RunnerConfigService {
     this.backgroundCollection = true;
     return this.optionCatalogs.load(scope, key, async () => {
       try {
+        const roles: SubagentRole[] = [];
         const accounts: ConfigAccount[] = [], models: ConfigModelOption[] = [];
         const version = this.optionCatalogs.beginCollection();
         let offset: number | null = 0, first: { revision: string; total: number } | undefined;
@@ -679,8 +694,14 @@ export class RunnerConfigService {
           const page = destinationPage(reply, selector, offset, size, first);
           if (!page) throw new HubError(msg('config.incomplete'));
           first ??= page;
+          if (page.roles) roles.push(...page.roles);
           accounts.push(...page.accounts ?? []); models.push(...page.models ?? []);
           offset = page.next;
+        }
+        if (selector.catalog) {
+          if (new Set(roles.map(role => role.id)).size !== roles.length) throw new HubError(msg('config.incomplete'));
+          if (applicable()) this.optionCatalogs.publishRoles(scope, key, version, roles);
+          return;
         }
         if (!uniqueOptions({ accounts, models, targets: [], run_modes: [] })) throw new HubError(msg('config.incomplete'));
         if (applicable()) this.optionCatalogs.publishDestination(scope, selector.account?.agent_id ?? selector.agent_id!,
@@ -707,6 +728,11 @@ export class RunnerConfigService {
     const destination = this.tuningAccount;
     if (destination && !same(destination, this.currentAccount) && this.prepareDestination(scope, { account: destination })) return;
     if (this.lookupOptions()) return;
+    if (this.supportsRoles && !this.roles) {
+      const selector = this.roleSelector, key = JSON.stringify(selector);
+      if (!this.optionCatalogs.pending(scope, key) && !this.optionCatalogs.error(scope, key)
+        && this.loadDestination(scope, key, selector)) return;
+    }
     if (this.reservedProvider !== null) return;
     if (root && this.currentCatalog) for (const account of this.optionCatalogs.preparedAccounts(root, provider)) {
       if (this.currentCatalog.options.accounts.some(candidate => same(candidate, account))

@@ -112,7 +112,10 @@ pub(super) fn configure_test_session(harness: &mut Harness, session: &Arc<Sessio
 
 fn read_destination(harness: &mut Harness, session: &Arc<Session>, cap: &features::Capability, provider: &str) {
     let mut account = None;
-    for kind in ["accounts", "models"] {
+    for (kind, locale, qualified) in [("accounts", None, true), ("models", None, true),
+        ("subagent_roles", Some("en"), true), ("subagent_roles", Some("ko"), true),
+        ("subagent_roles", Some("en"), false), ("subagent_roles", Some("ko"), false)] {
+        if locale.is_some() { account = None; }
         assert!(cap.destination_catalogs.iter().any(|value| value == kind));
         let mut offset = Some(0);
         let mut revision = None;
@@ -120,7 +123,8 @@ fn read_destination(harness: &mut Harness, session: &Arc<Session>, cap: &feature
         let mut first_account = None;
         while let Some(index) = offset {
             let result = call(harness, session, config::Request::Catalog { api_version: 1,
-                agent_id: account.is_none().then(|| provider.to_string()), account: account.clone(),
+                catalog: locale.map(|_| kind.to_string()), locale: locale.map(str::to_string),
+                agent_id: (qualified && account.is_none()).then(|| provider.to_string()), account: account.clone(),
                 offset: Some(index), options_revision: revision.clone() });
             let Some(features::Response::SessionConfig(config::Response::Catalog(page))) = result.reply else {
                 panic!("{provider} {kind}: {}", result.code.as_deref().unwrap_or("missing catalog receipt"));
@@ -133,6 +137,12 @@ fn read_destination(harness: &mut Harness, session: &Arc<Session>, cap: &feature
                     accounts.len()
                 },
                 config::CatalogOptions::Models { models } => models.len(),
+                config::CatalogOptions::Roles { subagent_roles } => {
+                    assert_eq!(page.locale.as_deref(), locale);
+                    assert_eq!(page.agent_id.as_deref(), qualified.then_some(provider));
+                    assert!(count > 0);
+                    subagent_roles.len()
+                },
             };
             assert_eq!(length, cap.options_page_size.min(count - index) as usize);
             offset = page.options_page.next_offset;

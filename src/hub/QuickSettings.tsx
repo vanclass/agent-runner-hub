@@ -7,6 +7,7 @@ import { EditAccountAvatarButton } from './AccountAvatar';
 import { accountAvatarKey, isAccountAvatarKey } from './accountAvatars';
 import type { RunnerTabAppearance } from './RunnerTabAppearance';
 import { DirectRootForm } from './DirectoryInput';
+import type { SubagentRole } from './runnerConfigContract';
 import { modelCapabilities, type EntryCatalog } from './RunnerOptionCatalogs';
 import './runnerQuickSettings.css';
 
@@ -52,7 +53,7 @@ function useQuickPopover() {
   return { open, close, toggle };
 }
 
-type QuickPanel = { contents: ReactNode };
+type QuickPanel = { contents: ReactNode; heading?: string };
 type FastSetting = SettingMarkers & { next?: string; tier?: string; blocked: boolean };
 
 function QuickSettingsView({ values, popover, panel, onOpen, fast, directRoot, labelWhenUnset, busy, feedback }: {
@@ -77,7 +78,7 @@ function QuickSettingsView({ values, popover, panel, onOpen, fast, directRoot, l
         })}
       </div>
     </div>
-    {open && panel && <QuickPopover anchor={open.anchor} label={label(open.field)} onDismiss={close}>
+    {open && panel && <QuickPopover anchor={open.anchor} label={panel.heading ?? label(open.field)} onDismiss={close}>
       {panel.contents}
       <QuickOptionsStatus {...panel} />
     </QuickPopover>}
@@ -142,13 +143,15 @@ function QuickOption({ label, value, provider, selected, unavailable, reason, de
     aria-description={description} title={reason || description || label} onClick={() => { if (!disabled) onSelect(); }}>
     <span aria-hidden="true">{selected ? '✓' : reserved && <span className="quick-reserved">◷</span>}</span>
     <span>{provider && <ProviderIcon provider={provider} />}<span className="quick-option-label">{label}</span>
-      {(reason || description) && <small>{reason || description}</small>}</span>
+      {description && <small>{description}</small>}{reason && <small>{reason}</small>}</span>
     {reserved && <span className="quick-reserved">{t('quick.reserved')}</span>}
   </button>;
 }
 export type QuickChange = { provider: string | undefined } | { desired: ConfigDesired; modelProvider?: string };
 
 type QuickSettingsProps = {
+  roles?: { rows?: SubagentRole[]; committed?: SubagentRole;
+    blocked: string; select: (row: SubagentRole, restart?: boolean) => void };
   catalog: EntryCatalog;
   selection: ConfigDesired & { provider?: string; modelProvider?: string };
   onChange: (change: QuickChange) => void;
@@ -176,10 +179,12 @@ const distinct = <T,>(values: readonly T[], key: (value: T) => string) =>
   [...new Map(values.map(value => [key(value), value])).values()];
 
 export function QuickSettings({ catalog, selection, onChange, installationRoot, avatarPreview, preconfigure,
-  reserved = {}, effectiveTier, nextModel, locationLabel, unavailable, busy, blocked, releaseTarget, feedback }: QuickSettingsProps) {
+  reserved = {}, effectiveTier, nextModel, locationLabel, unavailable, busy, blocked, releaseTarget, feedback, roles }: QuickSettingsProps) {
   useHubTranslation();
   const popover = useQuickPopover();
   const { open, close } = popover;
+  const [rolePage, showRoles] = useState(false);
+  useLayoutEffect(() => { if (open?.field !== 'mode') showRoles(false); }, [open]);
   const [directory, setDirectory] = useState<string>();
   useLayoutEffect(() => { if (unavailable) close(); }, [close, unavailable]);
   const { provider, account, model, modelProvider, run_mode, target, root, service_tier } = selection;
@@ -263,11 +268,33 @@ export function QuickSettings({ catalog, selection, onChange, installationRoot, 
       ];
       case 'reasoning':
       case 'fast': return tuningOptions(field);
-      case 'mode': return [
-        ...(preconfigure ? [unset(run_mode, () => apply({ run_mode: null }))] : []),
-        ...Array.from(new Set(catalog.modes), mode => row(mode, runModeLabel(mode), mode === run_mode,
-          () => apply({ run_mode: mode }), { reserved: mode === reserved.run_mode })),
-      ];
+      case 'mode': {
+        if (roles && rolePage) {
+          const pick = (role: SubagentRole, restart = false) => {
+            close(true); roles.select(role, restart);
+          };
+          const reason = (role: SubagentRole) =>
+            role.enabled ? roles.blocked : role.disabled_reason || t('assignment.unavailable');
+          return [
+            <QuickOption key="back" label={t('quick.back')} selected={false} action onSelect={() => showRoles(false)} />,
+            reserved.run_mode && run_mode === 'subagent-run' && cancel('cancel-mode', { run_mode }),
+            ...(roles.rows?.map(role => <QuickOption key={role.id} value={role.id} label={role.label}
+              description={role.description} selected={roles.committed?.id === role.id}
+              reason={reason(role)} onSelect={() => pick(role)} />) ?? []),
+            !roles.rows?.length && <p key="empty" role="status">{t('quick.noOptions')}</p>,
+            roles.committed && <QuickOption key="new" label={t('quick.newRoleSession', { role: roles.committed.label })}
+              selected={false} action reason={reason(roles.committed)} onSelect={() => pick(roles.committed!, true)} />,
+          ];
+        }
+        return [
+          ...(preconfigure ? [unset(run_mode, () => apply({ run_mode: null }))] : []),
+          ...Array.from(new Set(catalog.modes), mode => mode === 'subagent-run' && roles
+            ? <QuickOption key={mode} value={mode} label={runModeLabel(mode)} selected={mode === run_mode}
+                reserved={mode === reserved.run_mode} onSelect={() => showRoles(true)} />
+            : row(mode, runModeLabel(mode), mode === run_mode,
+                () => apply({ run_mode: mode }), { reserved: mode === reserved.run_mode })),
+        ];
+      }
       case 'location': return locationOptions();
     }
   }
@@ -296,7 +323,8 @@ export function QuickSettings({ catalog, selection, onChange, installationRoot, 
     ({ value: value ?? undefined, unavailable, reserved: pending ?? undefined });
   return <QuickSettingsView popover={popover} directRoot={direct} busy={busy} feedback={feedback}
     labelWhenUnset={preconfigure} onOpen={key => { if (key === 'location') setDirectory(direct ? reserved.root ?? root ?? '' : undefined); }}
-    panel={open ? { contents: choices() } : undefined}
+    panel={open ? { contents: choices(), heading: field === 'mode' && roles && rolePage
+      ? runModeLabel('subagent-run') : undefined } : undefined}
     fast={{ tier: effectiveTier ?? service_tier ?? undefined, blocked: !!unavailable,
       reserved: reserved.service_tier ? quickTierLabel(reserved.service_tier) : undefined,
       next: nextTier && quickTierLabel(nextTier) }}
@@ -305,7 +333,8 @@ export function QuickSettings({ catalog, selection, onChange, installationRoot, 
       account: view(account?.profile_name, reserved.account?.profile_name),
       model: view(preconfigure ? model?.id : nextModel?.id, reserved.model?.id),
       reasoning: view(preconfigure ? model?.reasoning_effort : nextModel?.reasoning_effort, reserved.model?.reasoning_effort),
-      mode: view(run_mode && runModeLabel(run_mode), reserved.run_mode && runModeLabel(reserved.run_mode)),
+      mode: { ...view(roles?.committed?.label || run_mode && runModeLabel(run_mode), reserved.run_mode && runModeLabel(reserved.run_mode)),
+        reason: roles?.committed && [runModeLabel('subagent-run'), roles.committed.id].join(' · ') },
       location: view(locationLabel ?? ((direct ? root : labelTarget(target)) || root || labelTarget(target)),
         [labelTarget(reserved.target), reserved.root].filter(Boolean).join(' · ')),
     }} />;

@@ -78,6 +78,8 @@ pub enum Request {
     Plan { api_version: u32, desired: Desired },
     #[serde(rename = "session_config.catalog")]
     Catalog { api_version: u32,
+        #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")] catalog: Option<String>,
+        #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")] locale: Option<String>,
         #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")] agent_id: Option<String>,
         #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")] account: Option<Account>,
         #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")] offset: Option<u32>,
@@ -134,8 +136,12 @@ impl Request {
                     _ => false,
                 },
             Self::Plan { api_version, desired } => *api_version == 1 && desired.valid(),
-            Self::Catalog { api_version, agent_id, account: selected, offset, options_revision } => *api_version == 1
-                && agent_id.is_some() != selected.is_some()
+            Self::Catalog { api_version, agent_id, account: selected, offset, options_revision, catalog, locale } => *api_version == 1
+                && match (catalog.as_deref(), locale.as_deref()) {
+                    (Some("subagent_roles"), Some("en" | "ko")) => selected.is_none(),
+                    (None, None) => agent_id.is_some() != selected.is_some(),
+                    _ => false,
+                }
                 && agent_id.as_deref().is_none_or(text) && selected.as_ref().is_none_or(account)
                 && options_revision.as_deref().is_none_or(digest)
                 && (offset.unwrap_or_default() == 0 || options_revision.is_some()),
@@ -176,14 +182,15 @@ impl Request {
             },
             Self::Plan { .. } if packet.get("plan_status").is_some() =>
                 serde_json::from_value(packet.clone()).map(Response::Plan),
-            Self::Catalog { agent_id, account, offset, options_revision, .. } if packet["status"] == "accepted" => {
+            Self::Catalog { agent_id, account, offset, options_revision, locale, .. } if packet["status"] == "accepted" => {
                 let page: Catalog = serde_json::from_value(packet.clone())?;
                 let provider = agent_id.as_deref().or_else(|| account.as_ref().map(|a| a.agent_id.as_str()));
-                if page.api_version != 1 || !text(&page.session_id) || Some(page.agent_id.as_str()) != provider
+                if page.api_version != 1 || !text(&page.session_id) || page.agent_id.as_deref() != provider
+                    || page.locale != *locale || packet.get("agent_id").is_none()
                     || &page.account != account || page.options_page.offset != offset.unwrap_or_default()
                     || !digest(&page.options_revision)
                     || options_revision.as_ref().is_some_and(|revision| revision != &page.options_revision)
-                    || !page.options.valid(&page.agent_id, account.is_some()) {
+                    || !page.options.valid(provider, account.is_some(), locale.is_some()) {
                     return Err(serde::de::Error::custom("Invalid destination catalog evidence"));
                 }
                 Ok(Response::Catalog(page))
@@ -220,15 +227,27 @@ pub struct Options { pub targets: Vec<TargetOption>, pub accounts: Vec<Account>,
 pub struct Page { pub offset: u32, pub totals: BTreeMap<String, u32>, pub next_offset: Option<u32> }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Catalog { pub api_version: u32, #[serde(skip_serializing)] pub session_id: String,
-    pub agent_id: String, pub account: Option<Account>,
+    pub agent_id: Option<String>, pub account: Option<Account>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub locale: Option<String>,
     pub options_revision: String, pub options: CatalogOptions, pub options_page: Page }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(untagged, deny_unknown_fields)]
-pub enum CatalogOptions { Accounts { accounts: Vec<Account> }, Models { models: Vec<ModelOption> } }
+pub enum CatalogOptions { Accounts { accounts: Vec<Account> }, Models { models: Vec<ModelOption> },
+    Roles { subagent_roles: Vec<RoleOption> } }
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct RoleOption {
+    pub id: String, pub label: String, pub description: String,
+    pub dialogue: bool, pub specialist: bool, pub handoff: bool,
+    #[serde(skip_serializing_if = "Option::is_none")] pub enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub disabled_reason: Option<String>,
+}
 impl CatalogOptions {
-    fn valid(&self, provider: &str, models: bool) -> bool { match self {
-        Self::Accounts { accounts } => !models && accounts.iter().all(|a| account(a) && a.agent_id == provider),
+    fn valid(&self, provider: Option<&str>, models: bool, roles: bool) -> bool { match self {
+        Self::Accounts { accounts } => !roles && !models && accounts.iter().all(|a| account(a) && Some(a.agent_id.as_str()) == provider),
         Self::Models { models: choices } => models && choices.iter().all(|m| text(&m.id)),
+        Self::Roles { subagent_roles } => roles && subagent_roles.iter().all(|r|
+            text(&r.id) && text(&r.label) && text(&r.description)
+            && r.enabled.is_some() == provider.is_some() && r.disabled_reason.is_some() == provider.is_some()),
     } }
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]

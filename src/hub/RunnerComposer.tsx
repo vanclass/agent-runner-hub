@@ -23,18 +23,25 @@ export function RunnerComposer({ session }: { session: RunnerSession }) {
     try { await session.submit(briefRun); }
     catch { /* The session publishes delivery failures to the Hub log. */ }
   }
+  const role = session.roles.committed;
+  const report = role?.handoff && !role.dialogue && !role.specialist;
+  const hint = report ? 'quick.reportHint' : role?.specialist
+    ? role.dialogue ? 'quick.consultHint' : 'quick.researchHint'
+    : role?.dialogue ? 'quick.dialogueHint' : 'composer.placeholder';
   return <ComposerPresentation text={text} compact={session.composerCompact} className="runner-composer">
+    {role?.handoff && <button type="button" className="role-handoff" disabled={!session.roles.handoffAvailable}
+      onClick={() => void session.roles.handoff()}>{t(report ? 'quick.chooseReport' : 'quick.formalInput')}</button>}
     <ComposerAttachments selection={session.references} disabled={!session.canCompose} draftEmpty={!text}
       restoreDraft={session.failedDrafts.pending ? () => session.restoreFailedDraft() : undefined}>
       {readClipboardText => session.control.taskTabActionPending && session.foregroundInteraction
         ? <TabTaskReply session={session} readClipboardText={readClipboardText} foregroundKey={foregroundKey} />
         : <InstructionTextarea readClipboardText={readClipboardText}
         key={session.view.id} aria-label={t(session.requestedRunMode === 'issue-run' ? 'brief.input' : 'composer.runnerInstructions')} value={text} rows={3}
-        disabled={!session.canCompose}
+        disabled={!session.canCompose || !!report || session.roles.pending || session.quick.confirmation.handoffPending}
         history={session.instructionHistory} edit={value => session.setDraft(value)}
         terminalKey={foregroundKey}
         submit={briefRun => void submit(briefRun)}
-        placeholder={t('composer.placeholder')} />}
+        placeholder={t(hint)} />}
     </ComposerAttachments>
   </ComposerPresentation>;
 }

@@ -114,8 +114,13 @@ export type ConfigApply = SettingProjection & { api_version: 1; apply_status: 'a
   current?: ConfigSettings | null; reserved_account?: ConfigAccount | null; reserved_provider?: string | null;
   revision?: string | null; code?: string | null; plan?: ConfigPlan | null };
 
-export type DestinationSelector = { agent_id: SessionProvider; account?: never }
-  | { account: ConfigAccount; agent_id?: never };
+export type SubagentRole = {
+  id: string; label: string; description: string; dialogue: boolean; specialist: boolean; handoff: boolean;
+  enabled?: boolean; disabled_reason?: string;
+};
+export type DestinationSelector = ({ agent_id: SessionProvider; account?: never }
+  | { account: ConfigAccount; agent_id?: never }) & { catalog?: never; locale?: never }
+  | { catalog: 'subagent_roles'; locale: 'en' | 'ko'; agent_id?: string; account?: never };
 export type ConfigRequest = { operation: 'session_config.inspect'; api_version: 1; execution_context?: never; account?: ConfigAccount; offset: number; options_revision?: string }
   | { operation: 'session_config.inspect'; api_version: 1; execution_context: 'test'; agent_id: SessionProvider;
       account?: never; offset?: never; options_revision?: never }
@@ -289,8 +294,9 @@ export function validatePage(page: ConfigInspect, first: ConfigInspect, offset: 
 }
 export function destinationPage(reply: unknown, selector: DestinationSelector, offset: number, size: number,
   first?: { revision: string; total: number }) {
-  const kind = selector.account ? 'models' : 'accounts';
-  if (!record(reply) || reply.api_version !== 1 || reply.agent_id !== (selector.account?.agent_id ?? selector.agent_id)
+  const kind = selector.catalog ?? (selector.account ? 'models' : 'accounts');
+  if (!record(reply) || reply.api_version !== 1 || reply.agent_id !== (selector.account?.agent_id ?? selector.agent_id ?? null)
+    || reply.locale !== selector.locale
     || !same(reply.account, selector.account ?? null) || !isDigest(reply.options_revision)
     || !record(reply.options_page) || !record(reply.options)) return;
   const { options, options_page: page, options_revision: revision } = reply;
@@ -301,6 +307,12 @@ export function destinationPage(reply: unknown, selector: DestinationSelector, o
     || rows.length !== Math.min(size, total - offset)) return;
   const next = offset + size < total ? offset + size : null;
   if (page.next_offset !== next) return;
+  if (kind === 'subagent_roles' && rows.every((r): r is SubagentRole => record(r)
+    && ['id', 'label', 'description'].every(key => typeof r[key] === 'string' && r[key])
+    && ['dialogue', 'specialist', 'handoff'].every(key => typeof r[key] === 'boolean')
+    && (selector.agent_id ? typeof r.enabled === 'boolean' && typeof r.disabled_reason === 'string'
+      : r.enabled === undefined && r.disabled_reason === undefined)))
+    return { revision, total, next, roles: rows };
   if (kind === 'models' && rows.every((m): m is ConfigModelOption => isModelOption(m, selector.account?.agent_id)) && rows.every(model => !!model.id))
     return { revision, total, next, models: rows };
   if (kind === 'accounts' && rows.every(isAccount)

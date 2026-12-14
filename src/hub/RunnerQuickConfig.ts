@@ -263,7 +263,7 @@ export class RunnerQuickConfig {
           return { failure };
         }
       }
-      if (assignment !== undefined) return { application };
+      return { application };
     } catch (reason) {
       this.feedback.detail = errorText(reason);
       applied = false;

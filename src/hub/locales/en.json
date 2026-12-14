@@ -1176,6 +1176,14 @@
     "singleEntry": "Single Entry"
   },
   "quick": {
+    "newRoleSession": "New session with {{role}}",
+    "requestedRole": "Selecting {{role}}…",
+    "reportHint": "Select a report from a registered Project.",
+    "consultHint": "Ask a question or select a Target for source-bound work.",
+    "researchHint": "Describe what to investigate and any sources to check.",
+    "dialogueHint": "Ask a question or attach references.",
+    "chooseReport": "Select report",
+    "formalInput": "Formal input",
     "label": "Runner quick settings",
     "provider": "Provider",
     "value": "{{field}} · {{value}}",

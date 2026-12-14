@@ -214,6 +214,11 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
             } });
           }
           if (referenceOptions.quick) fixture.features.sessionConfig.operations.push('session_config.providers', 'session_config.select_provider');
+          if (referenceOptions.roles) {
+            fixture.config.roles = referenceOptions.roles;
+            for (const text of ['/run', '/handoff']) sessions.get(id).control.observation.commands.push({
+              id: text.slice(1), text, visible: true, enabled: true, aliases: [], children: [] });
+          }
           if (referenceOptions.destinationCatalogs) {
             fixture.features.sessionConfig.operations.push('session_config.catalog');
             fixture.features.sessionConfig.destination_catalogs = referenceOptions.destinationCatalogs;
@@ -238,6 +243,7 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
             const { RunFixture } = await import('/tests/fixtures/run.ts');
             sessions.get(id).run = new RunFixture(fixture.features, referenceOptions.runResult,
               run => notify(id, 'run.changed', { run }));
+            if (referenceOptions.roles) fixture.features.run.run_modes = ['issue-run', 'subagent-run'];
           }
         }
         if (referenceOptions?.generatedImages) {
@@ -329,7 +335,7 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
         commands.push({ id: args.id, command: args.command });
         const control = sessions.get(args.id).control;
         control.results = [{ id: commands.length, command: args.command, state: 'queued', changed: true }];
-        if (referenceOptions?.quickConfirm && ['/provider', '/queue', '/clear'].includes(args.command)) {
+        if (referenceOptions?.quickConfirm && ['/provider', '/queue', '/clear', '/handoff'].includes(args.command)) {
           control.results[0].state = 'pending-interaction';
           control.observation.attention.foreground_interaction_active = true;
         }
@@ -347,11 +353,20 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
           const configConfirmation = fixture.features.results.find(result => result.operation === 'session_config.confirm_reservation'
             && result.state === 'pending-interaction');
           const reservation = configConfirmation || control.results[0]?.command === '/queue';
+          const handoff = control.results[0]?.command === '/handoff';
           const id = Math.max(1000, ...fixture.features.results.map(r => r.id)) + 1;
+          let accepted = false;
           if (request.operation === 'interaction.respond') {
-            const accepted = referenceOptions.quickAccept && request.choice_id === 'yes';
-            if (request.action !== 'confirm' || request.interaction_id !== 'fixture-confirmation'
-              || (!accepted && request.choice_id !== 'no')) throw new Error('Expected an explicit confirmation choice');
+            if (handoff) {
+              accepted = request.action === 'select' && request.choice_id === 'opaque-report';
+              if (request.interaction_id !== 'current-handoff' || (!accepted && request.action !== 'cancel'))
+                throw new Error('Expected an owned handoff response');
+              fixture.handoffResponse = request;
+            } else {
+              accepted = referenceOptions.quickAccept && request.choice_id === 'yes';
+              if (request.action !== 'confirm' || request.interaction_id !== 'fixture-confirmation'
+                || (!accepted && request.choice_id !== 'no')) throw new Error('Expected an explicit confirmation choice');
+            }
             if (configConfirmation) {
               fixture.config.confirmationChoice = request.choice_id;
             } else {
@@ -365,7 +380,10 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
             }
             control.observation.attention.foreground_interaction_active = false;
           }
-          const interaction = { state: 'active', interaction_id: 'fixture-confirmation', kind: 'confirmation',
+          const interaction = handoff ? { state: 'active', interaction_id: 'current-handoff', kind: 'selection',
+            prompt: 'Select input', context: '', actions: ['select', 'cancel'], text_input: null,
+            choices: [{ choice_id: 'opaque-report', label: 'Report 7', description: '', enabled: true, disabled_reason: '' }],
+          } : { state: 'active', interaction_id: 'fixture-confirmation', kind: 'confirmation',
             prompt: configConfirmation ? 'Reserve this change after work?'
               : reservation ? 'Release context when the reserved account switches?' : 'Release Provider context?',
             context: '', actions: ['confirm'], text_input: null,
@@ -376,7 +394,7 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
           fixture.features.results.push({ id, feature: 'interaction', operation: request.operation, state: 'accepted',
             admission: 'queued', phase: 'completed', reply: request.operation === 'interaction.observe'
               ? { interaction: configConfirmation && fixture.config.confirmationChoice ? null : interaction } : { input_status: 'accepted',
-                interaction_status: request.choice_id === 'yes' ? 'completed' : 'cancelled', outcome_unknown: false } });
+                interaction_status: accepted ? 'completed' : 'cancelled', outcome_unknown: false } });
           return { state: 'submitted', id, generation: fixture.features.generation };
         }
         if (args.request.feature === 'recovery') {

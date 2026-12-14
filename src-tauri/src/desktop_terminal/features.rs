@@ -87,8 +87,9 @@ impl Capability {
                     desired.model.as_ref().and_then(Option::as_ref).is_none_or(|model|
                         (self.latest_model_selection || model.id.as_ref().and_then(Option::as_deref) != Some("Latest"))
                         && (model.restore.is_none() || self.latest_preference_restore)),
-                Request::SessionConfig(session_config::Request::Catalog { account, .. }) =>
-                    self.destination_catalogs.iter().any(|kind| kind == if account.is_some() { "models" } else { "accounts" }),
+                Request::SessionConfig(session_config::Request::Catalog { account, catalog, .. }) =>
+                    self.destination_catalogs.iter().any(|kind| kind == catalog.as_deref()
+                        .unwrap_or(if account.is_some() { "models" } else { "accounts" })),
                 _ => true,
             }
     }

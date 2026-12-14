@@ -1,9 +1,10 @@
 import { isDigest, record } from './runnerConfigContract';
 
-export type RunCapability = { version: 1; operations: string[] };
+export type RunCapability = { version: 1; operations: string[]; run_modes?: string[] };
 export type RunRequest = { operation: 'run.invoke'; api_version: 1; text?: string }
   | { operation: 'run.status'; api_version: 1; invocation_request_id: number };
 export type RunObservation = {
+  role_id?: string; session_state?: string;
   presentation_disposition?: unknown;
   revision?: number;
   invocation_request_id: number; request_status: 'accepted';
@@ -26,6 +27,8 @@ export function isRunObservation(v: unknown, original: number): v is RunObservat
     || typeof v.outcome_unknown !== 'boolean' || typeof v.lifecycle_terminal !== 'boolean'
     || !['issue_run_id', 'authority_digest', 'lifecycle_status', 'terminal_reason', 'outcome', 'owner_status'].every(k => typeof v[k] === 'string')
     || v.user_input_required !== undefined && typeof v.user_input_required !== 'boolean'
+    || v.role_id !== undefined && typeof v.role_id !== 'string'
+    || v.session_state !== undefined && typeof v.session_state !== 'string'
     || v.code !== undefined && typeof v.code !== 'string'
     || v.revision !== undefined && (!Number.isSafeInteger(v.revision) || Number(v.revision) < 1)) return false;
   if (v.initiation_status === 'started') return !!v.issue_run_id && String(v.issue_run_id).length <= 256

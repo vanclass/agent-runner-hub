@@ -65,7 +65,9 @@ export async function runProbe(args, { smoke = false } = {}) {
   const defaults = [installationEntry, configurationSelection(runnerRoot, root), runnerReadOnly(runnerRoot)];
   const languagePresentation = languageCase(true);
   const cases = [...defaults, rendererProbe, languageCase(), languagePresentation,
-    hubLogCase(runnerRoot), hubLogCase(runnerRoot, true), subagentRun(runnerRoot), terminalCommands(runnerRoot), terminalCommands(runnerRoot, true),
+    hubLogCase(runnerRoot), hubLogCase(runnerRoot, true), subagentRun(runnerRoot),
+    subagentRun(runnerRoot, 'subagent-input'), subagentRun(runnerRoot, 'subagent-handoff', values.get('--task-target')),
+    terminalCommands(runnerRoot), terminalCommands(runnerRoot, true),
     configurationPresentation(runnerRoot), domInteractions, notificationSoundsCase, notificationSoundEventsCase(runnerRoot)];
   if (process.platform === 'win32') {
     cases.push(pageRetentionCase(runnerRoot));

@@ -7,7 +7,7 @@ import { RunnerTabRestoration } from './RunnerTabRestoration';
 import { RunnerInput } from './runnerInput';
 import { RunnerGeometry } from './runnerGeometry';
 import { RunnerControl, type ControlSnapshot } from './runnerControl';
-import { commandNamed } from './RunnerCommands';
+import { commandNamed, isRunnerCommand } from './RunnerCommands';
 import { RunnerReferenceSelection } from './referenceSelection';
 import type { RunnerRemovalRisk, RunnerView } from './model';
 import { idleReason } from './singleEntry';
@@ -25,6 +25,7 @@ import { RunnerTabIdentity } from './RunnerTabIdentity';
 import type { CatalogDestination } from './RunnerOptionCatalogs';
 import { issueUserAction, type WorkObservationListener } from './runnerWork';
 import type { HubSelections } from './HubSelections';
+import { RunnerRoleSelection } from './RunnerRoleSelection';
 import { RunnerQuickConfig } from './RunnerQuickConfig';
 import type { TerminalTheme } from './terminalTheme';
 
@@ -49,6 +50,7 @@ export class RunnerSession {
   private readonly parsed: { dispose(): void };
   readonly control: RunnerControl;
   readonly quick: RunnerQuickConfig;
+  readonly roles: RunnerRoleSelection;
   readonly references: RunnerReferenceSelection;
   private readonly process: RunnerProcess;
   private readonly output: RunnerProcessOutput;
@@ -223,6 +225,7 @@ export class RunnerSession {
         return session.submission.canCompose && (control.snapshot.observation?.run_mode ?? session.requestedRunMode) === 'issue-run';
       },
       delivery(instruction: boolean) {
+        if (session.roles.pending || instruction && session.roles.inputBlocked) return 'blocked' as const;
         if (!session.canCompose || control.snapshot.state === 'disconnected') return 'unavailable' as const;
         if (session.foregroundInteraction || instruction && (session.assignmentReserved || session.submission.inputs.uncertain || control.config.uncertain))
           return 'blocked' as const;
@@ -335,6 +338,7 @@ export class RunnerSession {
         if (this.connected && this.control.snapshot.state !== 'ready') this.quick.restoration.finish();
         this.quick.reservations.observe();
         this.quick.confirmation.observeConfigInteraction();
+        this.roles.observe();
         this.restoration.observe(this.control, this.tabRecord, this.canConfirmRestoration, this.recoveringCrash,
           tab => { this.tabRecord = tab; }, this.quick.restoration);
         this.captureVerified();
@@ -379,6 +383,7 @@ export class RunnerSession {
       () => {
         if (!this.disposed) { this.captureVerified(); this.changed(); }
       }, () => this.canRestoreSelections(), token => this.ownsAssignment(token), notifications);
+    this.roles = new RunnerRoleSelection(control, this.quick);
     this.presentation.pages.bind(this.control, record?.lastPage, restored && !!record?.launchOnOpen && !retainedPresentation,
       () => { if (!this.disposed && this.tabRecord && !this.presentationTransferred) this.changed(); });
     this.restoration.initialize(this.control.recovery, record);
@@ -418,7 +423,7 @@ export class RunnerSession {
     const { control, view } = this;
     if (this.disposed || view.closing || this.recoveringCrash
       || view.status !== 'running' && view.status !== 'starting') return 'unavailable';
-    if (this.reservation || control.assignmentLocked || this.quick.restoration.active
+    if (this.reservation || control.assignmentLocked || this.quick.restoration.active || this.roles.pending
       || control.config.busy || control.config.reservationPending || this.quick.confirmation.interactionBusy || control.recovery.busy
       || control.work.busy || control.commands.sending || control.brief.busy || view.submitting
       || control.snapshot.results.some(result => ['sending', 'queued', 'pending-interaction'].includes(result.state))) return 'pending';
@@ -625,6 +630,11 @@ export class RunnerSession {
   restoreFailedDraft() { this.submission.restoreFailedDraft(); }
   presentSubmission(receipt: SubmissionReceipt) { this.submission.presentSubmission(receipt); }
   submit(briefRun = false) {
+    if (this.roles.pending || this.quick.confirmation.handoffPending
+      || this.roles.inputBlocked && !this.foregroundInteraction && !isRunnerCommand(this.view.draft ?? '')) {
+      this.quick.feedback.showCommandDetail(msg('runtime.control.finishPending'));
+      return Promise.resolve();
+    }
     if (briefRun && !this.actions.brief) return Promise.resolve();
     return this.submission.submit(briefRun);
   }

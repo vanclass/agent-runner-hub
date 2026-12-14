@@ -7,7 +7,7 @@ import { record, type InteractionAction } from './runnerConfigContract';
 import { isUnboundTarget } from './runnerConfigDefaults';
 
 type Choice = { choice_id: string; label: string; description: string; enabled: boolean; disabled_reason: string };
-type Interaction = { interaction_id: string; state: 'active'; prompt: string; context: string;
+export type Interaction = { interaction_id: string; state: 'active'; prompt: string; context: string;
   actions: InteractionAction['action'][]; choices: Choice[]; consequences?: { text: string; role: string; details: string[] }[] };
 
 export class RunnerConfigConfirmation {
@@ -15,9 +15,10 @@ export class RunnerConfigConfirmation {
   interaction?: Interaction;
   interactionBusy = false;
   private interactionUnknown = false;
+  unsupportedCode?: string;
   private accountReservationConfirmation = false;
   private deferredConfirmation = false;
-  private continuation?: { command: string; attempt: CommandAttempt; provider: string | undefined };
+  private continuation?: { command: string; attempt: CommandAttempt; provider: string | undefined; promptRead?: boolean };
   private configInteractionRequest?: number;
 
   constructor(private readonly control: Pick<QuickConfigSession, 'snapshot' | 'config' | 'commands' | 'interactions'
@@ -27,6 +28,9 @@ export class RunnerConfigConfirmation {
     private readonly rejectBeforeDispatch: (detail: HubText) => void) {}
 
   get hasContinuation() { return !!this.continuation; }
+  get handoffPending() {
+    return this.continuation?.command === '/handoff' && this.continuation.attempt.state !== 'completed';
+  }
   get blockingContinuation() { return this.continuation?.attempt.state === 'pending' && !!this.interaction; }
 
   clearRequirements() { this.confirmations = []; }
@@ -90,17 +94,21 @@ export class RunnerConfigConfirmation {
     await this.openCommand(command);
   }
 
-  get autoResumeInteractionAvailable() {
+  private get commandInteractionAvailable() {
     return !this.interactionBusy && !this.continuation && !!this.control.snapshot.features?.interaction;
   }
+  get autoResumeInteractionAvailable() { return this.commandInteractionAvailable; }
   async configureAutoResume() {
     if (this.autoResumeInteractionAvailable) await this.openCommand('/auto-resume');
   }
-  private async openCommand(command: string) {
+  async handoff(stillAvailable: () => boolean) {
+    if (this.commandInteractionAvailable && stillAvailable()) await this.openCommand('/handoff', stillAvailable);
+  }
+  private async openCommand(command: string, stillAvailable?: () => boolean) {
     const provider = this.control.config.observedAgentId;
     this.interactionBusy = true; this.interactionUnknown = false; this.feedback.changed();
     try {
-      const attempt = await this.control.commands.command(command);
+      const attempt = await this.control.commands.command(command, stillAvailable);
       if (attempt.admission.state !== 'submitted') throw new HubError(attempt.admission.state === 'not-sent'
         ? msg('runtime.entry.unsent', { reason: attempt.admission.detail }) : msg('config.receiptUnknown'));
       this.continuation = { command, attempt, provider };
@@ -117,6 +125,7 @@ export class RunnerConfigConfirmation {
       else this.feedback.showCommandDetail(msg('quick.reviewAgain'));
       return;
     }
+    if ('choice_id' in action && !this.interaction.choices.some(choice => choice.enabled && choice.choice_id === action.choice_id)) return;
     const interaction_id = this.interaction.interaction_id;
     this.interaction = undefined;
     this.interactionBusy = true; this.feedback.changed();
@@ -136,6 +145,7 @@ export class RunnerConfigConfirmation {
 
   private async readInteraction() {
     const continuation = this.continuation;
+    this.unsupportedCode = undefined;
     if (!continuation) {
       const id = this.pendingConfigInteraction;
       if (id === undefined) return;
@@ -147,13 +157,17 @@ export class RunnerConfigConfirmation {
       return;
     }
     const ready = await this.control.when(() => continuation.attempt.state !== 'pending'
-      || this.control.snapshot.observation?.attention.foreground_interaction_active
-      || continuation.attempt.result?.state === 'pending-interaction' ? true : undefined, controlTiming.refreshMs);
+      || continuation.command !== '/handoff' && this.control.snapshot.observation?.attention.foreground_interaction_active
+      || continuation.attempt.result?.state === 'pending-interaction' ? true : undefined,
+      continuation.command === '/handoff' ? controlTiming.completionMs : controlTiming.refreshMs);
     if (ready && continuation.attempt.state === 'pending') {
+        continuation.promptRead = true;
         const receipt = await this.control.interactions.request({ operation: 'interaction.observe' });
         const view = record(receipt.reply) ? receipt.reply.interaction : undefined;
         if (record(view) && view.state === 'active') { this.interaction = view as Interaction; return; }
         if (receipt.state !== 'accepted' || (record(view) && view.state === 'unsupported')) {
+          if (continuation.command === '/handoff' && record(view) && typeof view.code === 'string')
+            this.unsupportedCode = view.code;
           this.feedback.report(msg('quick.unsupportedInteraction'), receipt);
           return;
         }
@@ -193,6 +207,18 @@ export class RunnerConfigConfirmation {
   }
 
   observeConfigInteraction() {
+    const handoff = this.continuation?.command === '/handoff' ? this.continuation : undefined;
+    if (handoff && !this.interactionBusy && !handoff.promptRead && handoff.attempt.state === 'pending'
+      && handoff.attempt.result?.state === 'pending-interaction') {
+      void this.refreshInteraction();
+      return;
+    }
+    if (handoff && !this.interactionBusy && handoff.attempt.state === 'completed') {
+      this.interactionUnknown = false;
+      this.interaction = undefined;
+      void this.refreshInteraction();
+      return;
+    }
     const id = this.pendingConfigInteraction;
     if (id === this.configInteractionRequest) return;
     this.configInteractionRequest = id;

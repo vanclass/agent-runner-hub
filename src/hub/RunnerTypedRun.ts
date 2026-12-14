@@ -23,6 +23,11 @@ export class RunnerTypedRun {
   private runSubscription?: number;
   private needsReconciliation = false;
   observation(id: number) { return this.observations.get(id); }
+  async reconcile(id: number) {
+    const { session, snapshot, closing } = this.current();
+    if (session && !closing && supportsRun(snapshot.features?.run, 'run.status'))
+      await this.invoke(session, { operation: 'run.status', api_version: 1, invocation_request_id: id });
+  }
   get observedRuns() { return this.observations.values(); }
   startedIssue(issueId: string) {
     let latest: RunObservation | undefined;
@@ -121,7 +126,8 @@ export class RunnerTypedRun {
       this.attempts.delete(attempt);
       if (!run || run.initiation_status === 'pending' || run.outcome_unknown) {
         notifications.publish({}, { text: msg('runtime.session.runStartUnconfirmed'), tone: 'warning' });
-      } else if (run.initiation_status === 'not_started' && !runnerOwnsPresentation(run.presentation_disposition)) {
+      } else if (run.initiation_status === 'not_started' && !(run.owner_status === 'SUCCESS' && run.role_id && run.session_state)
+        && !runnerOwnsPresentation(run.presentation_disposition)) {
         notifications.publish({}, {
           text: msg('runtime.session.runNotStarted'), status: run.code || run.owner_status,
         }, undefined, () => {
@@ -136,6 +142,10 @@ export class RunnerTypedRun {
 
   private observeAttempt(attempt: Attempt, snapshot: ControlSnapshot) {
     if (attempt.settlement?.state === 'accepted') return;
+    if (attempt.settlement?.state === 'unknown' && attempt.admission && this.observation(attempt.admission.id)) {
+      this.finish(attempt, { state: 'accepted' });
+      return;
+    }
     const result = snapshot.features?.results.find(result => result.id === attempt.admission?.id
       && result.feature === 'run' && result.operation === 'run.invoke');
     if (result?.state === 'not-sent') {
