@@ -3,7 +3,7 @@ type LogKeyContext = 'terminal' | 'search' | 'query';
 export function logKeyContext(target: EventTarget | null): LogKeyContext | undefined {
   if (!(target instanceof Element)) return;
   if (target.closest('[data-runner-log-search]')) return target instanceof HTMLInputElement ? 'query' : 'search';
-  if (target.closest('.terminal-host .xterm')) return 'terminal';
+  if (target.closest('.terminal-host .xterm, .mixed-output')) return 'terminal';
 }
 
 export function logKeyAction(event: KeyboardEvent, context: LogKeyContext) {

@@ -1,7 +1,8 @@
 import { SearchAddon } from '@xterm/addon-search';
+import { MixedSearch, searchHighlightLimit } from './mixedSearch';
 import type { Terminal } from '@xterm/xterm';
 
-export const searchHighlightLimit = 1000;
+export { searchHighlightLimit };
 const decorations = {
   matchBorder: '#b88627', matchOverviewRuler: '#b88627',
   activeMatchBorder: '#4387d4', activeMatchColorOverviewRuler: '#4387d4',
@@ -10,6 +11,22 @@ const emptyResults = { resultIndex: -1, resultCount: 0 };
 
 export class RunnerLogSearch {
   private addon?: SearchAddon;
+  private mixed?: MixedSearch;
+
+  attach(root: HTMLElement) {
+    const mixed = this.mixed = new MixedSearch(root);
+    this.refresh();
+    return () => {
+      mixed.clear();
+      this.mixed = undefined;
+      if (this.state.open) this.find(false, true);
+    };
+  }
+
+  refresh() {
+    if (this.mixed && this.state.open && this.state.query)
+      this.update(this.mixed.find(this.state.query, 0, false));
+  }
   private state = { open: false, query: '', focusRequest: 0, ...emptyResults };
   private listeners = new Set<() => void>();
 
@@ -33,10 +50,11 @@ export class RunnerLogSearch {
 
   close = () => {
     this.clear();
-    this.terminal.focus();
+    (this.mixed?.root ?? this.terminal).focus();
   };
 
   private clear() {
+    this.mixed?.clear();
     this.addon?.clearDecorations();
     if (this.terminal.element) this.terminal.clearSelection();
     this.update({ open: false, ...emptyResults });
@@ -54,16 +72,21 @@ export class RunnerLogSearch {
   private find(previous: boolean, incremental: boolean) {
     const { query } = this.state;
     if (!query) {
+      this.mixed?.clear();
       this.addon?.clearDecorations();
       this.terminal.clearSelection();
       this.update(emptyResults);
+      return;
+    }
+    if (this.mixed) {
+      this.update(this.mixed.find(query, incremental ? 0 : previous ? -1 : 1, true));
       return;
     }
     if (!this.addon) {
       this.addon = new SearchAddon({ highlightLimit: searchHighlightLimit });
       this.terminal.loadAddon(this.addon);
       this.addon.onDidChangeResults(result => {
-        if (this.state.open) this.update(result);
+        if (!this.mixed && this.state.open) this.update(result);
       });
     }
     const options = { decorations, incremental };

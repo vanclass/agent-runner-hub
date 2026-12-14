@@ -75,7 +75,7 @@ export type ControlSnapshot = { state: 'connecting' | 'ready' | 'disconnected';
   observationSerial?: number; observationAgeMs?: number | null; references?: ReferenceSnapshot; clipboardStaging?: boolean;
   observationCurrent?: boolean; coverage?: string[]; subscription?: number | null;
   deliveryIncomplete?: boolean;
-  generatedImagesSupported?: boolean; presentationSupported?: boolean; presentationGeneration?: number;
+  generatedImagesSupported?: boolean; presentationContent?: boolean; presentationSupported?: boolean; presentationGeneration?: number;
   terminalGeometrySupported?: boolean; terminalGeometryRecoverySupported?: boolean; features?: FeatureSnapshot };
 
 export class RunnerControl {

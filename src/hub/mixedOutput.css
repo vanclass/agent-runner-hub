@@ -1,0 +1,23 @@
+.mixed-output {
+  position: absolute; inset: 0; overflow: auto; scrollbar-gutter: stable;
+  padding: 0 8px 48px; user-select: text; line-height: 1.3; overflow-wrap: anywhere;
+}
+.terminal-line { white-space: pre-wrap; min-height: 1lh; }
+.mixed-output .output-message {
+  height: auto; max-height: none; overflow: visible; display: flow-root;
+  margin: .5em 0; padding: .35em 1em; color: inherit; background: transparent;
+  border: none; border-inline-start: 3px solid currentColor; border-radius: 0;
+}
+.output-message :is(p,li,td,th) { white-space: pre-wrap; }
+.output-message :is(h1,h2,h3,h4,h5,h6) { line-height: 1.25; margin: 1em 0 .4em; }
+.output-message > :first-child { margin-top: 0; }
+.output-message > :last-child { margin-bottom: 0; }
+.output-message .code-copy {
+  float: right; position: relative; margin: .4em; user-select: none;
+  border: 1px solid var(--border); background: var(--surface); color: var(--text);
+  border-radius: 5px; padding: .3em .6em;
+}
+.output-message .code-copy:hover { background: var(--hover); }
+.output-message :is(th,pre,code) { color: var(--text); }
+::highlight(log-match) { background: #ffd677; color: #161616; }
+::highlight(log-current) { background: #3267ab; color: white; }

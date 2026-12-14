@@ -1,0 +1,53 @@
+{
+  "events": [
+    {
+      "sequence": 1,
+      "type": "work",
+      "page": {
+        "run_mode": "task-run",
+        "repository_namespace": "repo",
+        "task_number": "1",
+        "task_workload_id": "1"
+      },
+      "after_sequence": 0,
+      "boundary_id": "boundary"
+    },
+    {
+      "sequence": 2,
+      "type": "content",
+      "kind": "agent_message",
+      "anchor": {
+        "stream_id": "11111111111111111111111111111111",
+        "writer_id": "writer",
+        "batch": 1,
+        "index": 0
+      },
+      "execution_id": "execution",
+      "turn_id": "turn",
+      "content_id": "item",
+      "text": "# Producer\n\n> verified\n\n- [x] done\n\n| x | y |\n|---|---|\n| 1 | 2 |\n\n---\n\n界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界",
+      "start_offset": 0,
+      "end_offset": 512,
+      "final_fragment": false
+    },
+    {
+      "sequence": 3,
+      "type": "content",
+      "kind": "agent_message",
+      "anchor": {
+        "stream_id": "11111111111111111111111111111111",
+        "writer_id": "writer",
+        "batch": 1,
+        "index": 0
+      },
+      "execution_id": "execution",
+      "turn_id": "turn",
+      "content_id": "item",
+      "text": "🙂𐐀\n\n<script>42</script>",
+      "start_offset": 512,
+      "end_offset": 535,
+      "final_fragment": true
+    }
+  ],
+  "pty": "\u001b]6975;{\"v\":1,\"stream_id\":\"11111111111111111111111111111111\",\"writer_id\":\"writer\",\"event\":\"work_start\",\"batch\":1,\"index\":0,\"boundary_id\":\"boundary\",\"occurrence_id\":\"occurrence\"}\u001b\\\u001b]6975;{\"v\":1,\"stream_id\":\"11111111111111111111111111111111\",\"writer_id\":\"writer\",\"event\":\"range\",\"batch\":1,\"index\":0,\"origin\":\"live\",\"source\":{\"owner\":{\"run_mode\":\"task-run\",\"repository_namespace\":\"repo\",\"task_number\":\"1\"},\"binding\":{\"task_workload_id\":\"1\"},\"publication_identity\":\"publication\",\"start_offset\":0,\"end_offset\":615,\"acceptance_sequence\":1,\"final_fragment\":true,\"journal_sequence\":null},\"placed\":true}\u001b\\────────────────────────────────────────────────────────────\r\n\r\n# Producer\r\n\r\n> verified\r\n\r\n- [x] done\r\n\r\n| x | y |\r\n|---|---|\r\n| 1 | 2 |\r\n\r\n---\r\n\r\n界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界🙂𐐀\r\n\r\n<script>42</script>\r\n\u001b]6975;{\"v\":1,\"stream_id\":\"11111111111111111111111111111111\",\"writer_id\":\"writer\",\"event\":\"end\",\"batch\":1,\"index\":0}\u001b\\\u001b]6975;{\"v\":1,\"stream_id\":\"11111111111111111111111111111111\",\"writer_id\":\"writer\",\"event\":\"commit\",\"batch\":1,\"work_count\":1,\"count\":1}\u001b\\"
+}

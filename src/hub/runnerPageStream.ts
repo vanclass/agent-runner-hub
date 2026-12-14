@@ -1,4 +1,5 @@
 import { sessionInvoke } from './hubAttachment';
+import { RunnerContent, type ContentFragment } from './runnerContent';
 
 // Resource limit for unmatched stream evidence and retained physical links.
 export const boundaryLimit = 2048;
@@ -38,7 +39,10 @@ export class RunnerPageStream {
   readonly dividers = new Map<string, number>();
   get stream() { return this.subscription?.stream_id; }
 
-  constructor(readonly id: string, readonly generation: number, private readonly changed: () => void) {}
+  readonly content = new RunnerContent();
+
+  constructor(readonly id: string, readonly generation: number, private readonly changed: () => void,
+    readonly supportsContent = false) {}
 
   private request(operation: string, fields: object) {
     return sessionInvoke<Reply>('runner_presentation', { id: this.id, generation: this.generation,
@@ -55,7 +59,8 @@ export class RunnerPageStream {
     this.inFlight = true;
     this.requested = false;
     try {
-      this.subscription ??= await this.request('subscribe', { types: ['log', 'work'] });
+      const types = this.supportsContent ? ['log', 'work', 'content'] : ['log', 'work'];
+      this.subscription ??= await this.request('subscribe', { types });
       const { subscription_id, stream_id } = this.subscription;
       this.requested = true;
       while (!this.stopped && this.requested) {
@@ -67,17 +72,26 @@ export class RunnerPageStream {
           (!reply.caught_up && reply.next_sequence === this.cursor)) throw Error('Invalid presentation cursor');
         if (reply.coverage !== 'complete') {
           this.floor = reply.missing_range?.[1] ?? reply.next_sequence;
+          this.content.clear();
           this.fragment = undefined;
         }
         for (const event of reply.events) {
-          if (event.type === 'gap') this.floor = Math.max(this.floor, event.sequence);
-          else if (event.sequence > this.floor && event.sequence > this.cursor) this.accept(event);
+          if (!Number.isSafeInteger(event.sequence) || event.sequence > reply.next_sequence) continue;
+          if (event.type === 'gap') {
+            this.floor = Math.max(this.floor, event.sequence);
+            this.content.clear();
+          } else if (event.sequence > this.floor && event.sequence > this.cursor) {
+            if (event.type === 'content' && this.supportsContent)
+              this.content.accept(event as Event & ContentFragment);
+            else this.accept(event);
+          }
         }
         this.cursor = reply.next_sequence;
         this.requested ||= !reply.caught_up && !this.stopped;
         this.changed();
       }
     } catch {
+      this.content.clear();
       // A failed optional read leaves the live terminal authoritative.
       this.changed();
     } finally {

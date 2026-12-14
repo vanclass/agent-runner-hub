@@ -17,7 +17,7 @@ type BufferService = {
 type XtermCore = { _bufferService?: BufferService; _selectionService?: { selectionStart?: unknown } };
 type RowStart = { buffer: Buffer; marker: IMarker; freeRows: number };
 type RowSpan = { buffer: Buffer; marker: IMarker; rows: Row[]; releaseWatches: Set<() => void> };
-export type SourceRange = { key: string; start: number; end: number };
+export type SourceRange = { page: Record<string, string>; key: string; start: number; end: number };
 type Projection = { source: SourceRange; span: RowSpan };
 
 // A write invalidates attribution even if it happens to reproduce identical
@@ -48,8 +48,9 @@ export class RunnerReplayRows {
   private readonly guards = new WeakMap<Row, IMarker>();
 
   constructor(private readonly terminal: Terminal) {
-    if (terminal.options.windowsPty?.backend === 'conpty') {
-      this.core = (terminal as unknown as { _core?: XtermCore })._core;
+    const core = (terminal as unknown as { _core?: XtermCore })._core;
+    if (core) {
+      this.core = core;
       const service = this.core?._bufferService;
       if (typeof service?.buffers.normal?.lines.splice === 'function' && typeof service._onScroll?.fire === 'function') {
         this.service = service;
@@ -163,7 +164,7 @@ export class RunnerReplayRows {
     this.checkBuffer();
     if (!this.stillRetained(span)) return;
     const projection = { source, span };
-    if (replay && this.covers(source)) {
+    if (this.terminal.options.windowsPty?.backend === 'conpty' && replay && this.covers(source)) {
       this.possibleReplays.add(projection);
       span.marker.onDispose(() => this.possibleReplays.delete(projection));
     } else {

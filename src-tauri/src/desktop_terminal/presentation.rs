@@ -50,7 +50,9 @@ impl Request {
                 let has = |kind: &str| types.iter().any(|value| value == kind);
                 *api_version == 1 && has("log")
                     && (has("work") || has("activity"))
+                    && (!has("content") || has("work"))
                     && types.len() == 1 + usize::from(has("work")) + usize::from(has("activity"))
+                        + usize::from(has("content"))
             }
             Self::Read { api_version, subscription_id, .. } |
             Self::Unsubscribe { api_version, subscription_id } => *api_version == 1 && identity(subscription_id),

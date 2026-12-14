@@ -1,4 +1,5 @@
-import { useLayoutEffect, useRef, useSyncExternalStore, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { MixedOutput } from './MixedOutput';
 import type { RunnerSession } from './RunnerSession';
 import { PageNavigation } from './PageNavigation';
 import { t } from './i18n';
@@ -12,6 +13,9 @@ export function RunnerLogViewport({ session, bookmark }: { session: RunnerSessio
   const { pages } = session.presentation;
   useSyncExternalStore(pages.subscribe, pages.snapshot);
   const { logViewport } = session;
+  const mixed = pages.mixed();
+  const reader = useRef<HTMLDivElement>(null);
+  const [scrolled, setScrolled] = useState(false);
   const terminal = pages.viewer?.terminal ?? session.terminal;
   useLayoutEffect(() => {
     if (terminal === session.terminal) return;
@@ -39,7 +43,7 @@ export function RunnerLogViewport({ session, bookmark }: { session: RunnerSessio
     } };
   }), [terminal]);
   return <div className="runner-log-viewport">
-    <div className="terminal-host" ref={host} onPointerDownCapture={event => {
+    <div className="terminal-host" ref={host} style={{ visibility: mixed ? 'hidden' : undefined }} onPointerDownCapture={event => {
       const track = event.target;
       if (!event.isPrimary || event.button !== 0 || !(track instanceof HTMLElement)
         || !track.matches('.xterm-scrollable-element > .scrollbar.vertical')) return;
@@ -50,11 +54,18 @@ export function RunnerLogViewport({ session, bookmark }: { session: RunnerSessio
       event.stopPropagation();
       logViewport.scrollPage(event.clientY < thumb.top ? -1 : 1);
     }} />
+    {mixed && <MixedOutput page={mixed} options={terminal.options} viewport={logViewport}
+      host={reader} onAway={setScrolled} />}
     {bookmark}
     <div className="runner-log-actions">
       <PageNavigation pages={pages} />
-      {away && <button type="button" className="runner-log-latest" title={t('terminal.jumpToLatest')}
+      {(mixed ? scrolled : away) && <button type="button" className="runner-log-latest" title={t('terminal.jumpToLatest')}
         aria-label={t('terminal.jumpToLatest')} onClick={() => {
+          if (reader.current) {
+            reader.current.scrollTop = reader.current.scrollHeight;
+            reader.current.focus();
+            return;
+          }
           logViewport.jumpToLatest();
           terminal.focus();
         }}><span aria-hidden="true">↓</span></button>}

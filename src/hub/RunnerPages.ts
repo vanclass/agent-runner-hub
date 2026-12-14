@@ -1,4 +1,6 @@
-import type { Terminal } from '@xterm/xterm';
+import type { IMarker, Terminal } from '@xterm/xterm';
+import { PageContent, type PageSnapshot } from './pageContent';
+import type { Anchor } from './runnerContent';
 import { checkpoint, retained } from './hubAttachment';
 import { RunnerHistoryViewer } from './RunnerHistoryViewer';
 import type { RunnerLogViewportState } from './runnerLogViewportState';
@@ -13,7 +15,7 @@ type Link = { boundary: string; writer: string; batch: number; stream: string; d
 export type Cut = { boundary: string; index: number; divider?: string; key?: string };
 type RecordState = { key?: string; selector?: PageSelector; completed: boolean; links: Link[];
   history?: HistoryPage; incomplete?: boolean };
-type Page = RecordState & { text?: string; top?: number };
+type Page = RecordState & { top?: number; content?: PageContent; cells?: PageSnapshot };
 type Span = { writer: string; batch: number; start: Cut; end?: Cut; page: Page };
 export type RunnerPageState = { pages: RecordState[]; selected: number; following: boolean;
   stream?: string; through: number; openings: Record<string, number> };
@@ -107,7 +109,8 @@ export class RunnerPages {
     if (state === 'ready' && id && presentationSupported && generation &&
       (this.connection?.id !== id || this.connection.generation !== generation)) {
       this.connection?.dispose();
-      this.connection = new RunnerPageStream(id, generation, () => this.reconcile());
+      if (this.connection) for (const page of this.records) page.content?.clear();
+      this.connection = new RunnerPageStream(id, generation, () => this.reconcile(), control.snapshot.presentationContent);
       if (this.slot) this.connection.wake();
     }
     if (this.settle(control)) this.publish();
@@ -142,6 +145,7 @@ export class RunnerPages {
   }
 
   begin(stream?: string) {
+    for (const page of this.records) page.content?.clear(this.connection);
     this.seal();
     this.open = undefined;
     this.pending = [];
@@ -173,9 +177,10 @@ export class RunnerPages {
 
   private seal() {
     if (this.live && this.capture) {
-      this.live.text = this.capture.finish();
-      if (this.live.text === undefined) this.live.incomplete = true;
-      if (this.following && this.liveViewport.awayFromLatest()) {
+      this.live.content?.seal();
+      this.live.cells = this.capture.finish();
+      if (!this.live.cells) this.live.incomplete = true;
+      if (this.following && (this.live.content?.scrollTop !== undefined || this.liveViewport.awayFromLatest())) {
         this.live.top = this.source.buffer.normal.viewportY;
         this.following = false;
       }
@@ -197,13 +202,15 @@ export class RunnerPages {
     this.openings.set(writer, Math.max(batch, this.openings.get(writer) ?? 0));
     this.live = prior ?? { key, completed: false, links: [] };
     if (!prior) this.records.push(this.live);
+    this.live.content = new PageContent();
+    this.live.cells = undefined;
     this.capture = new PageCells(this.source, this.source.buffer.normal.cursorX);
     if (this.following && (!prior || prior === this.records.at(-1))) this.selected = this.live;
     this.publish();
   }
 
   missingPrefix() {
-    for (const page of this.records) if (page.key && page.text === undefined) page.incomplete = true;
+    for (const page of this.records) if (page.key && page.cells === undefined) page.incomplete = true;
     this.pending = [];
     this.gap();
   }
@@ -226,11 +233,28 @@ export class RunnerPages {
     this.ready = { stream, through };
   }
 
-  commit(writer: string, batch: number, cuts: Cut[]) {
+  witness(anchor: Anchor, count: number, marker: IMarker, page: PageSelector) {
+    if (this.connection && !this.connection.supportsContent) return;
+    const end = this.capture?.position();
+    if (end !== undefined && end >= count) return this.live?.content?.witness(anchor, end, count, marker, page);
+  }
+
+  commit(writer: string, batch: number, cuts: Cut[], anchors = new Map<number, (boundary: string) => void>()) {
     if (this.open && (this.writer !== writer || this.batch + 1 !== batch)) this.gap();
     this.writer = writer;
     this.batch = batch;
-    if (!cuts.length) return;
+    let boundary = this.open?.start.boundary;
+    let cursor = 0;
+    for (const [index, bind] of anchors) {
+      while (cursor < cuts.length) {
+        const cut = cuts[cursor];
+        if (cut.index > index || cut.index === index && cut.divider) break;
+        boundary = cut.divider ? undefined : cut.boundary;
+        cursor++;
+      }
+      if (boundary) bind(boundary);
+    }
+    if (!cuts.length && !anchors.size) return;
     for (const cut of cuts) {
       if (cut.divider) {
         if (this.open?.start.boundary === cut.boundary) this.open.end = cut;
@@ -281,6 +305,10 @@ export class RunnerPages {
       return false;
     });
     while (this.pending.length > boundaryLimit) this.pending.shift()!.page.incomplete = true;
+    if (reader) for (const page of this.records) {
+      if (page.incomplete) page.content?.clear(reader);
+      else page.content?.resolve(reader, page.links);
+    }
     this.settle();
     this.publish();
   }
@@ -296,6 +324,7 @@ export class RunnerPages {
 
   private remove(index: number) {
     const [page] = this.records.splice(index, 1);
+    page.content?.clear(this.connection);
     if (this.open?.page === page) this.open = undefined;
     this.pending = this.pending.filter(span => span.page !== page);
     if (this.live === page) {
@@ -331,6 +360,7 @@ export class RunnerPages {
   }
 
   follow() {
+    if (this.live?.content) this.live.content.scrollTop = undefined;
     this.following = true;
     this.selected = this.live;
     this.publish();
@@ -364,7 +394,14 @@ export class RunnerPages {
     this.listeners.forEach(listener => listener());
   }
 
+  reflow() {
+    if (this.live?.content?.active) this.notify();
+  }
+
   parsed() {
+    const visible = this.live?.content?.active && this.selected === this.live;
+    if (this.capture) this.live?.content?.seal(this.capture.frozenThrough);
+    if (visible) this.notify();
     if (this.ready && !this.needsRead) this.connection?.wake(this.ready.stream, this.ready.through);
     this.ready = undefined;
     if (this.needsRead) {
@@ -381,7 +418,8 @@ export class RunnerPages {
       return;
     }
     if (this.showing === selected) return;
-    const { history, text, incomplete } = selected;
+    const { history, incomplete } = selected;
+    const text = selected.cells?.lines.join('\r\n');
     const content = history ? history.text + (history.incomplete ? '\r\n' + t('lifecycle.historyCoverageIncomplete') : '')
       : text === undefined ? t('lifecycle.historyUnverified')
       : incomplete ? text + '\r\n' + t('lifecycle.historyUnverified') : text;
@@ -390,8 +428,18 @@ export class RunnerPages {
     this.showing = selected;
   }
 
+  mixed() {
+    const page = this.selected;
+    if (!page?.content?.active || page.incomplete) return;
+    const cells = page === this.live ? this.capture?.snapshot() : page.cells;
+    if (cells) return page.content.project(cells);
+  }
+
   get displayTerminal() { return this.display?.terminal; }
-  theme() { if (this.display) this.display.terminal.options.theme = this.source.options.theme; }
+  theme() {
+    if (this.display) this.display.terminal.options.theme = this.source.options.theme;
+    if (this.selected?.content?.active) this.notify();
+  }
 
   dispose() {
     this.owner = undefined;

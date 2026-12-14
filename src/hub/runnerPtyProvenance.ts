@@ -11,8 +11,8 @@ type Placement = { source: SourceRange; span: RowSpan; replay: boolean };
 type OrderedWrite = { witnesses: PtyExtentWitness[]; cursor: number; invalid: boolean;
   committed: Placement[]; effects: Effect[]; split: Effect[] };
 type Effect = () => void;
-type OpenRange = { index: number; source?: SourceRange; start?: RowStart; token: symbol; replay: boolean };
-type Batch = { id: number; count: number; open?: OpenRange; placed: Placement[]; cuts: Cut[] };
+type OpenRange = { final: boolean; index: number; source?: SourceRange; start?: RowStart; token: symbol; replay: boolean };
+type Batch = { id: number; count: number; open?: OpenRange; placed: Placement[]; anchors: Map<number, (boundary: string) => void>; cuts: Cut[] };
 
 function object(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
@@ -20,7 +20,7 @@ function object(value: unknown): value is Record<string, unknown> {
 
 function stringMap(value: unknown) {
   return object(value) && Object.values(value).every(item => typeof item === 'string')
-    ? Object.keys(value).sort().map(key => [key, value[key]]) : undefined;
+    ? Object.keys(value).sort().map(key => [key, value[key] as string] as const) : undefined;
 }
 
 function ordinal(value: unknown): value is number {
@@ -35,7 +35,9 @@ function sourceRange(value: unknown, workspace: string): SourceRange | undefined
   if (!owner?.length || !binding || typeof identity !== 'string' || !identity
     || !ordinal(start) || !ordinal(end) || end < start || typeof final_fragment !== 'boolean'
     || !ordinal(acceptance_sequence) || journal_sequence !== null && !ordinal(journal_sequence)) return;
-  return { key: JSON.stringify([workspace, owner, binding, identity]), start, end };
+  const page = Object.fromEntries([...owner, ...binding]);
+  if (owner.some(([name, value]) => page[name] !== value)) return;
+  return { key: JSON.stringify([workspace, owner, binding, identity]), start, end, page };
 }
 
 function decode(body: string): unknown {
@@ -120,6 +122,7 @@ export class RunnerPtyProvenance {
   // Reflow retires replay placement evidence. Work markers follow the
   // normal buffer and retain their ordered transaction across that resize.
   private resized() {
+    this.pages?.reflow();
     const batch = this.batch;
     if (batch) {
       if (batch.open?.start) {
@@ -202,7 +205,7 @@ export class RunnerPtyProvenance {
       this.discardBatch(effects);
       this.lastBatch = id;
       if (event === 'range' || event === 'work_start' || event === 'commit')
-        this.batch = { id, count: 0, placed: [], cuts: [] };
+        this.batch = { id, count: 0, anchors: new Map(), placed: [], cuts: [] };
     }
     const batch = this.batch;
     if (!batch || batch.id !== id) {
@@ -244,7 +247,8 @@ export class RunnerPtyProvenance {
           return;
         }
         batch.count++;
-        if (placed) batch.open = { index, source, start: source && source.end > source.start ? this.rows.start() : undefined,
+        if (placed) batch.open = { final: object(frame.source) && frame.source.final_fragment === true,
+          index, source, start: source && source.end > source.start ? this.rows.start() : undefined,
           token: witness.token, replay: origin === 'replay' };
         break;
       }
@@ -258,6 +262,11 @@ export class RunnerPtyProvenance {
         if (open.source && open.start) {
           const span = this.rows.finish(open.start, witness.hardLines);
           if (span) batch.placed.push({ source: open.source, span, replay: open.replay });
+          if (span && open.final && !open.replay) {
+            const mark = this.pages?.witness({ stream_id: stream.streamId, writer_id: writer,
+              batch: id, index: open.index }, witness.hardLines, span.marker, open.source.page);
+            if (mark) batch.anchors.set(open.index, mark);
+          }
         }
         break;
       }
@@ -272,7 +281,7 @@ export class RunnerPtyProvenance {
           const commit = () => {
             const current = this.writes[0];
             current.committed.push(...batch.placed);
-            current.effects.push(() => this.pages?.commit(writer, id, batch.cuts));
+            current.effects.push(() => this.pages?.commit(writer, id, batch.cuts, batch.anchors));
             this.batch = undefined;
           };
           if (witness.splitTerminator) this.onTerminated = commit;

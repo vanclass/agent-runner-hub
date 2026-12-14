@@ -67,8 +67,24 @@ function rows(terminal: Terminal, first: number, left: number, last: number, rig
 export class PageCells {
   private next?: IMarker;
   private left: number;
-  private frozen: string[] = [];
+  // The ring indexes physical eviction without retaining a second transcript.
+  private frozen: { hard: boolean; length: number }[] = [];
   private through = 0;
+  private hard = 0;
+  private removed = 0;
+  private lines = [''];
+
+  // Count hard boundaries in the same coordinate system as the frozen ring.
+  position() {
+    const { next, terminal } = this;
+    if (!next || next.isDisposed || terminal.buffer.active.type !== 'normal') return;
+    const buffer = terminal.buffer.normal;
+    let line = this.hard;
+    for (let y = next.line; y < buffer.baseY + buffer.cursorY; y++) {
+      if (!buffer.getLine(y + 1)?.isWrapped) line++;
+    }
+    return line;
+  }
   private readonly scroll;
 
   constructor(private readonly terminal: Terminal, column: number) {
@@ -84,20 +100,40 @@ export class PageCells {
     for (let y = next.line; y < buffer.baseY; y++) {
       const part = rows(terminal, y, this.left, y, terminal.cols, this.through > 0);
       if (part === undefined) { this.dispose(); return; }
-      this.frozen[this.through++ % logScrollback] = part;
+      const dropped = this.frozen[this.through % logScrollback];
+      if (dropped?.hard) {
+        this.removed++;
+        this.lines.shift();
+      }
+      if (dropped) this.lines[0] = this.lines[0].slice(dropped.length);
+      const hard = part.startsWith('\r\n');
+      const text = hard ? part.slice(2) : part;
+      if (hard) this.lines.push(text);
+      else this.lines[this.lines.length - 1] += text;
+      if (!buffer.getLine(y + 1)?.isWrapped) this.hard++;
+      this.frozen[this.through++ % logScrollback] = { hard, length: text.length };
       this.left = 0;
     }
     next.dispose();
     this.next = terminal.registerMarker(-buffer.cursorY);
   }
 
-  finish() {
+  get frozenThrough() { return this.hard; }
+
+  snapshot() {
     const tail = this.screen();
-    const first = this.through - this.frozen.length;
-    let text = '';
-    for (let i = first; i < this.through; i++) text += this.frozen[i % logScrollback];
+    if (tail === undefined) return;
+    const lines = this.lines.slice();
+    const screen = tail.split('\r\n');
+    lines[lines.length - 1] += screen[0];
+    for (let i = 1; i < screen.length; i++) lines.push(screen[i]);
+    return { lines, first: this.removed };
+  }
+
+  finish() {
+    const snapshot = this.snapshot();
     this.dispose();
-    return tail === undefined ? undefined : text + tail;
+    return snapshot;
   }
 
   private screen() {
@@ -105,7 +141,6 @@ export class PageCells {
     if (!next || next.isDisposed || terminal.buffer.active.type !== 'normal') return;
     const buffer = terminal.buffer.normal;
     // A retained update may leave the cursor above or inside visible text.
-    // Inspect the mutable screen only once, when the execution ends.
     let last = buffer.baseY + buffer.cursorY;
     let right = buffer.cursorX;
     for (let y = buffer.length - 1; y >= last; y--) {
@@ -120,6 +155,7 @@ export class PageCells {
 
   dispose() {
     this.frozen = [];
+    this.lines = [];
     this.next?.dispose();
     this.next = undefined;
     this.scroll.dispose();

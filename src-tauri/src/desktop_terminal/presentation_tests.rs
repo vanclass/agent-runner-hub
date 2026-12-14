@@ -11,6 +11,9 @@ fn work_subscription_preserves_log_dependency_and_exact_types() {
     }.validate();
     assert!(validate(vec!["log", "work"]).is_ok());
     assert!(validate(vec!["log", "activity", "work"]).is_ok());
+    assert!(validate(vec!["log", "work", "content"]).is_ok());
+    assert!(validate(vec!["log", "content"]).is_err());
+    assert!(validate(vec!["log", "work", "content", "content"]).is_err());
     assert!(validate(vec!["work"]).is_err());
     assert!(validate(vec!["log", "work", "work"]).is_err());
     assert!(validate(vec!["log", "work", "other"]).is_err());
@@ -31,9 +34,26 @@ fn authenticated_observation_discovers_presentation_without_command_results() {
     p.request(None, "private").unwrap();
     let mut reply = packet(p.next, "accepted", "completed");
     reply["observation"] = observation(); reply["capabilities"]["presentation"] = capability();
+    reply["capabilities"]["presentation"]["types"] = json!(["log", "work", "content"]);
     p.response(reply).unwrap();
     assert!(p.public_snapshot().presentation_supported);
+    assert!(p.public_snapshot().presentation_content);
     assert!(p.snapshot.results.is_empty());
+}
+#[test]
+fn content_subscription_requires_advertised_type() {
+    let mut p = ready();
+    p.snapshot.presentation_supported = true;
+    let generation = p.snapshot.presentation_generation;
+    let request = || presentation::Request::Subscribe {
+        api_version: 1, types: vec!["log".into(), "work".into(), "content".into()],
+    };
+    let (send, _) = mpsc::channel();
+    assert!(p.presentation_request(request(), generation, send.clone(), "private").is_err());
+    p.snapshot.presentation_content = true;
+    let bytes = p.presentation_request(request(), generation, send, "private").unwrap();
+    let wire: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(wire["types"], json!(["log", "work", "content"]));
 }
 #[test]
 fn presentation_requests_are_authenticated_generation_bound_and_independent() {

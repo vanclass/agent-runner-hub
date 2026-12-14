@@ -2,6 +2,8 @@
   box-sizing: border-box;
   width: min(92vw, 1060px);
   padding: 10px;
+}
+.focused-text-dialog, .output-message {
   --preview-comment: #536a58;
   --preview-literal: #944326;
   --preview-keyword: #6536a0;
@@ -9,7 +11,7 @@
   --preview-match: #ffdd83;
   --preview-match-text: #392400;
 }
-.hub[data-theme='black'] .focused-text-dialog {
+.hub[data-theme='black'] :is(.focused-text-dialog, .output-message) {
   --preview-comment: #98b8a1;
   --preview-literal: #f2b197;
   --preview-keyword: #d7b3ff;

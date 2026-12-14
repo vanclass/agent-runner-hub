@@ -60,8 +60,7 @@ export class RunnerLogViewportState {
     return () => { this.copyListeners.delete(listener); };
   };
 
-  private async copy() {
-    const selected = this.terminal.getSelection();
+  copy = async (selected: string) => {
     if (!selected) return;
     try {
       if (isTauri()) await writeText(selected);
@@ -82,7 +81,7 @@ export class RunnerLogViewportState {
       case 'pageUp': this.scrollPage(-1); break;
       case 'pageDown': this.scrollPage(1); break;
       case 'selectAll': this.terminal.selectAll(); break;
-      case 'copy': void this.copy(); break;
+      case 'copy': void this.copy(this.terminal.getSelection()); break;
       case 'openSearch': this.search.open(); break;
       case 'nextMatch': this.search.navigate(); break;
       case 'previousMatch': this.search.navigate(true); break;

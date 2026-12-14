@@ -1,10 +1,12 @@
 import { test, expect, transport, configure, create, activePty, useRunnerTestSettings } from './runner-test-setup.mjs';
+import { readFileSync } from 'node:fs';
+import { appItem, openAppEntry } from './application-menu.mjs';
 
 import { chooseQuick, quickField } from './quick-settings-actions.mjs';
 
 useRunnerTestSettings();
 
-async function setup(page, mounted = false, quick = false, viewportFixture = false) {
+async function setup(page, mounted = false, quick = false, viewportFixture = false, content = false) {
   const workHistory = mounted ? Array.from({ length: 6 }, (_, i) => ({
     observation_id: 'terminal:' + (i + 1), origin: 'terminal', submission_request_id: null, run_mode: 'task-run',
     work_id: { kind: 'task', id: String(i + 1) }, execution_id: String(i + 1), event_id: i + 1, started_event_id: i + 1,
@@ -13,7 +15,7 @@ async function setup(page, mounted = false, quick = false, viewportFixture = fal
   await transport(page, undefined, { auto: true, work: true, workHistory, quick });
   if (mounted || viewportFixture) { await configure(page); await create(page); }
   else await page.goto('/');
-  await page.evaluate(async pty => {
+  await page.evaluate(async ([pty, content]) => {
     const { RunnerTerminalPresentation } = await import('/src/hub/RunnerTerminalPresentation.ts');
     const presentation = new RunnerTerminalPresentation();
     const { pages, terminal } = presentation;
@@ -21,7 +23,7 @@ async function setup(page, mounted = false, quick = false, viewportFixture = fal
     const stream = { streamId: '1'.repeat(32), workspace: '/verified' };
     const events = [], requests = [], attempts = [];
     const control = { sessionId: 'fixture', snapshot: { state: 'ready', presentationSupported: true,
-      presentationGeneration: 1 }, work: { presentedAttempts: attempts } };
+      presentationContent: content, presentationGeneration: 1 }, work: { presentedAttempts: attempts } };
     const native = window.__TAURI_INTERNALS__, original = native.invoke;
     native.invoke = async (command, args) => {
       if (command !== 'runner_presentation' || args.id !== (pty ?? 'fixture')) return original(command, args);
@@ -32,6 +34,7 @@ async function setup(page, mounted = false, quick = false, viewportFixture = fal
     };
     if (pty) {
       window.__nativeFixture.sessions.get(pty).control.presentationSupported = true;
+      window.__nativeFixture.sessions.get(pty).control.presentationContent = content;
       await window.__nativeFixture.publish(pty);
     } else pages.observe(control);
     let first = true, batch = 0;
@@ -77,8 +80,8 @@ async function setup(page, mounted = false, quick = false, viewportFixture = fal
       const buffer = term.buffer.normal;
       return Array.from({ length: buffer.length }, (_, i) => buffer.getLine(i).translateToString(true)).filter(Boolean);
     };
-    window.pagesTest = { pages, terminal, requests, presentation, packet, send, bind, settle, lines, control };
-  }, mounted ? await activePty(page) : undefined);
+    window.pagesTest = { events, frame, stream, pages, terminal, requests, presentation, packet, send, bind, settle, lines, control };
+  }, [mounted ? await activePty(page) : undefined, content]);
 }
 
 test('parser rotates before payload, preserves modes and styles and accepts delayed bindings', async ({ page }) => {
@@ -156,6 +159,171 @@ test('a rejected batch between valid starts only marks its own occurrence', asyn
   });
   expect(result).toEqual({ initial: false, live: [false, ['after']], last: '3', first: ['1', ['before']],
     failed: [undefined, false, ['damaged', 'Terminal history restoration could not be confirmed.']] });
+});
+
+// Captured from PresentationStream.content + PresentationAPI.read and
+// frame_output with a synthetic final publication and controlled work binding.
+const producer = JSON.parse(readFileSync(new URL('./runner-content.json', import.meta.url), 'utf8'));
+
+test('WG4 consumes producer packets across split OSC and Unicode boundaries', async ({ page }) => {
+  await setup(page, false, false, false, true);
+  const result = await page.evaluate(async ({ events, pty }) => {
+    const fixture = window.pagesTest;
+    fixture.events.push(...events, ...events.slice(1),
+      ...events.slice(1).map((event, i) => ({ ...event, sequence: i + 4 })));
+    await fixture.send(pty, true);
+    const view = fixture.pages.mixed();
+    return [fixture.requests[0].types, view?.blocks.length, view?.blocks[0].content.text];
+  }, producer);
+  expect(result).toEqual([['log', 'work', 'content'], 1, producer.events.slice(1).map(e => e.text).join('')]);
+});
+
+test('WG4 incomplete, wrong and unavailable anchors keep ordinary text', async ({ page }) => {
+  await setup(page, false, false, false, true);
+  const result = await page.evaluate(async ({ events, pty }) => {
+    const fixture = window.pagesTest;
+    events[2].anchor.index++;
+    fixture.events.push(...events);
+    await fixture.send(pty);
+    return [!!fixture.pages.mixed(), (await fixture.lines()).join('')];
+  }, producer);
+  expect(result[0]).toBe(false);
+  expect(result[1]).toContain('# Producer');
+});
+
+
+test('WG4 presents inert GFM from a producer receipt, then retires on a gap', async ({ page }) => {
+  await setup(page, true, false, false, true);
+  await page.evaluate(({ events, pty }) => {
+    window.pagesTest.events.push(...events);
+    return window.pagesTest.send(pty);
+  }, producer);
+  const mixed = page.locator('.mixed-output');
+  await expect(mixed.locator('blockquote')).toHaveText('verified');
+  await expect(mixed.locator('input')).toBeChecked();
+  await expect(mixed.locator('td')).toHaveCount(2);
+  await expect(mixed.locator('hr')).toHaveCount(1);
+  await expect(mixed.locator('script')).toHaveCount(0);
+  await expect(mixed).toContainText('<script>42</script>');
+  await page.evaluate(() => {
+    const { events, send, frame } = window.pagesTest;
+    events.push({ type: 'gap', sequence: events.length + 1 });
+    return send(frame('work_ready', { presentation_stream_id: 'stream', sequence: events.length }));
+  });
+  await expect(mixed).toHaveCount(0);
+  await expect(page.locator('.terminal-host .xterm-rows')).toContainText('<script>42</script>');
+});
+
+
+async function message(page, delayed = false) {
+  await setup(page, true, false, false, true);
+  await page.evaluate(async delayed => {
+    const { stream, events, send, bind, packet, frame } = window.pagesTest;
+    const parts = ['# Hello 😀', '\n\n**same** 界 \u0060x\u0060\n\n\u0060\u0060\u0060js\nconst a = 3;\n\u0060\u0060\u0060'];
+    const plain = parts.join('').replace('\u0060x\u0060', 'x').replaceAll('\n', '\r\n');
+    const start = bind(1, 'one') + packet('one', '\x1b[31msame\x1b[0m', { end: false });
+    const anchor = { stream_id: stream.streamId, writer_id: 'writer', batch: 2, index: 0 };
+    const source = { owner: { run_mode: 'task-run', repository_namespace: 'repo', task_number: '1' },
+      binding: { task_workload_id: '1' }, publication_identity: 'body',
+      start_offset: 0, end_offset: 100, final_fragment: true, acceptance_sequence: 1, journal_sequence: null };
+    const range = frame('range', { ...anchor, source, placed: true, origin: 'live' }) +
+      '─'.repeat(60) + '\r\n\r\n' + plain + '\r\n\r\n  └ 3s\r\n' + frame('end', anchor) +
+      frame('commit', { batch: 2, count: 1 }) + 'tail same\r\n';
+    const publish = () => {
+      let offset = 0;
+      for (const text of parts) {
+        events.push({ anchor, execution_id: '1', turn_id: 't', content_id: 'item', kind: 'agent_message',
+          sequence: events.length + 1, type: 'content', text, start_offset: offset,
+          end_offset: offset += Array.from(text).length, final_fragment: text === parts[1] });
+      }
+      return frame('work_ready', { presentation_stream_id: 'stream', sequence: events.length });
+    };
+    packet('unused', '', { start: false, end: false });
+    window.pagesTest.publish = publish;
+    window.pagesTest.range = range;
+    await send(start + (delayed ? range : publish()));
+  }, delayed);
+}
+
+test('WG4 committed message replaces only its exact body and survives rotation', async ({ page, context }) => {
+  await message(page);
+  await expect.poll(() => page.evaluate(() => window.pagesTest.requests.at(-1)?.operation)).toBe('presentation.read');
+  const mixed = page.locator('.mixed-output');
+  await expect(mixed).toHaveCount(0);
+  await page.evaluate(() => window.pagesTest.send(window.pagesTest.range));
+  await expect(mixed.locator('h1')).toHaveText('Hello 😀');
+  await expect(mixed.locator('strong')).toHaveText('same');
+  await expect(mixed.locator('pre .preview-token-keyword')).toHaveCSS('color', 'rgb(101, 54, 160)');
+  await expect(mixed).toContainText('└ 3s');
+  await expect(mixed).not.toContainText('**same**');
+  await expect(mixed.locator('.terminal-line span').first()).toHaveCSS('color', 'rgb(168, 36, 53)');
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.evaluate(() => {
+    const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    bridge.invoke = (name, args) => name === 'plugin:clipboard-manager|write_text'
+      ? navigator.clipboard.writeText(args.text) : invoke(name, args);
+  });
+  await mixed.locator('.code-copy').click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('const a = 3;');
+  await openAppEntry(page, 'work', 'desktop-notification-settings');
+  await appItem(page, 'work-completion-url').click();
+  await page.locator('.application-menu-shield').click({ position: { x: 1200, y: 620 } });
+  await page.locator('.runner-log-viewport > .work-url-bookmark').click();
+  await expect(page.locator('.work-url-dialog[open] input')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await mixed.press('Control+f');
+  await page.locator('.runner-log-search input').fill('same');
+  await expect(page.locator('.runner-log-search output')).toContainText('3');
+  await page.keyboard.press('F3');
+  await page.keyboard.press('Escape');
+  const strong = mixed.locator('strong');
+  await strong.dblclick();
+  const dragged = await page.evaluate(() => window.getSelection().toString());
+  expect(dragged.trim()).toBe('same');
+  await page.evaluate(() => document.addEventListener('dragstart', event => {
+    window.pageDrag = [event.dataTransfer.getData('text/plain'), event.dataTransfer.effectAllowed];
+  }, { once: true }));
+  const rect = await strong.boundingBox();
+  await page.mouse.move(rect.x + 4, rect.y + rect.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(20, 25, { steps: 18 });
+  await page.mouse.up();
+  expect(await page.evaluate(() => window.pageDrag)).toEqual([dragged, 'copy']);
+  await mixed.press('Control+a');
+  await mixed.press('Control+c');
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain('tail same');
+  await page.evaluate(() => window.pagesTest.send('row\r\n'.repeat(80) + 'bottom'));
+  await expect(mixed).toContainText('bottom');
+  await page.setViewportSize({ width: 1050, height: 690 });
+  await expect(mixed.locator('h1')).toHaveText('Hello 😀');
+  await mixed.press('Home');
+  await expect(mixed.locator('h1')).toBeInViewport();
+  await expect(page.locator('.runner-log-latest')).toBeVisible();
+  await page.locator('.runner-log-latest').click();
+  await expect(page.locator('.runner-log-latest')).toHaveCount(0);
+  await page.evaluate(() => {
+    const { send, bind, packet } = window.pagesTest;
+    return send(bind(2, 'two') + packet('two', 'second'));
+  });
+  await expect(mixed).toHaveCount(0);
+  await page.locator('.work-pages').getByText('2').click();
+  await expect(mixed.locator('h1')).toHaveText('Hello 😀');
+  await page.setViewportSize({ width: 930, height: 600 });
+  await expect(mixed.locator('strong')).toHaveText('same');
+  await page.locator('.work-pages').getByText('2').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Delete Page', exact: true }).click();
+  await expect(mixed).toHaveCount(0);
+});
+
+test('WG4 delayed content binds once', async ({ page }) => {
+  await message(page, true);
+  await expect(page.locator('.terminal-host .xterm-rows')).toContainText('tail same');
+  await page.evaluate(() => window.pagesTest.send(window.pagesTest.publish()));
+  await expect(page.locator('.mixed-output h1')).toHaveCount(1);
+  // Even an identical rewrite of a guarded cell invalidates the attribution.
+  await page.evaluate(() => window.pagesTest.send('\x1b[4;1H#'));
+  await expect(page.locator('.mixed-output')).toHaveCount(0);
+  await expect(page.locator('.terminal-host .xterm-rows')).toContainText('Hello');
 });
 
 test('failed commit warns on its unbound page and retains captured output', async ({ page }) => {
