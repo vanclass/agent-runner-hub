@@ -1,14 +1,16 @@
 import { test, expect, transport, configure, create, activePty, useRunnerTestSettings } from './runner-test-setup.mjs';
 
+import { chooseQuick, quickField } from './quick-settings-actions.mjs';
+
 useRunnerTestSettings();
 
-async function setup(page, mounted = false) {
+async function setup(page, mounted = false, quick = false) {
   const workHistory = mounted ? Array.from({ length: 6 }, (_, i) => ({
     observation_id: 'terminal:' + (i + 1), origin: 'terminal', submission_request_id: null, run_mode: 'task-run',
     work_id: { kind: 'task', id: String(i + 1) }, execution_id: String(i + 1), event_id: i + 1, started_event_id: i + 1,
     admission: 'admitted', terminal: true, state: 'succeeded', outcome: 'succeeded', owner: 'task', owner_revision: 1, code: '',
   })) : [];
-  await transport(page, undefined, { auto: true, work: true, workHistory });
+  await transport(page, undefined, { auto: true, work: true, workHistory, quick });
   if (mounted) { await configure(page); await create(page); }
   else await page.goto('/');
   await page.evaluate(async pty => {
@@ -224,6 +226,33 @@ test('historical soft wraps reflow at the reader width without replaying the PTY
   expect(result.color).toBe(2);
 });
 
+test('explicit account and command input leave history while background output stays live', async ({ page }) => {
+  await setup(page, true, true);
+  const nav = page.locator('.work-pages');
+  const current = nav.locator('[aria-current]');
+  await expect(current).toHaveText('1');
+  await page.evaluate(() => {
+    const { send, bind, packet } = window.pagesTest;
+    return send(bind(1, 'a') + packet('a', 'archive') + bind(2, 'b') + packet('b', 'live'));
+  });
+  for (const action of ['account', '/status', '/help']) {
+    await nav.getByText('2').click();
+    await page.evaluate(() => window.pagesTest.send('background\r\n'));
+    await expect(page.locator('.work-page-output')).toContainText('archive');
+    await expect(current).toHaveText('2');
+    if (action === 'account') {
+      await chooseQuick(page, 'Account', 'second');
+      await expect(quickField(page, 'Account')).toHaveAccessibleName('Account · second');
+    } else {
+      const input = page.locator('textarea[data-instruction]');
+      await input.fill(action);
+      await input.press('Enter');
+    }
+    await expect(current).toHaveText('1');
+    await expect(page.locator('.terminal-host .xterm-rows')).toContainText('background');
+  }
+});
+
 test('inactive Runner keeps parsing behind one stable historical viewer', async ({ page }) => {
   await setup(page, true);
   const host = page.locator('.terminal-host');
@@ -395,8 +424,13 @@ test('independent work follows the restored page and capacity retires the old se
     pages.bind(control, { run_mode: 'issue-run', issue_run_id: 'old' }, true, () => {});
     pages.observe(control);
     await Promise.resolve();
+    if (pages.index !== 0 || pages.viewer || pages.count !== 2) throw Error('Expected idle live and history');
+    pages.select(1);
     const restored = await lines();
+    const viewer = pages.viewer;
     await send(bind(2, 'new') + packet('new', 'second', { end: false }));
+    if (pages.index !== 1 || pages.viewer !== viewer) throw Error('First occurrence displaced history');
+    pages.select(0);
     const selected = [pages.count, pages.index, await lines()];
     pages.setCapacity(1);
     return { restored, selected, latest: !!pages.latest, count: pages.count };
@@ -407,6 +441,28 @@ test('independent work follows the restored page and capacity retires the old se
   expect(result.selected).toEqual([2, 0, ['second']]);
   expect(result.latest).toBe(false);
   expect(result.count).toBe(1);
+});
+
+test('late cold history cannot replace a historical selection after rotation', async ({ page }) => {
+  await setup(page);
+  const result = await page.evaluate(async () => {
+    const { pages, send, bind, packet, lines } = window.pagesTest;
+    let finish;
+    const control = { sessionId: 'fixture', observationFresh: true,
+      snapshot: { state: 'ready', observation: { execution: {}, attention: { suspension_status: 'inactive' } } },
+      recovery: { contextReconciled: true },
+      work: { presentedAttempts: [], historyReady: true, restartEvidence: 'settled',
+        supports: () => true, history: () => new Promise(resolve => { finish = resolve; }) } };
+    pages.bind(control, { run_mode: 'issue-run', issue_run_id: 'old' }, true, () => {});
+    pages.observe(control);
+    await send(bind(1, 'first') + packet('first', 'one') + bind(2, 'second') + packet('second', 'two'));
+    pages.select(1);
+    const viewer = pages.viewer;
+    finish({ text: 'late', incomplete: false });
+    await Promise.resolve();
+    return [pages.count, pages.index, pages.viewer === viewer, await lines()];
+  });
+  expect(result).toEqual([2, 1, true, ['one']]);
 });
 
 test('workspace persists only the latest surviving selector and clears the last deletion', async ({ page }) => {
@@ -427,7 +483,11 @@ test('workspace persists only the latest surviving selector and clears the last 
       settle(id);
     }
     pages.delete(0, false);
+    if (pages.index !== 0 || pages.removable(0) || pages.selector(1)?.task_number !== '1')
+      throw Error('Deleting the last live occurrence must expose an idle slot');
     pages.delete(0, false);
+    if (pages.count !== 2) throw Error('Deleting idle removed history');
+    pages.delete(0, true);
     return saved;
   });
   expect(result).toEqual(['1', '2', '1', null]);

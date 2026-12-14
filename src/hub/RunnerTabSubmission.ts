@@ -182,8 +182,7 @@ export class RunnerTabSubmission {
       this.submissionBlocked(reason);
       return;
     }
-    if (command) (this.presentation.pages.viewer?.logViewport ?? this.presentation.logViewport).jumpToLatest();
-    else this.presentation.pages.follow();
+    this.presentation.pages.follow();
     const input = this.inputs.begin(text, selection);
     this.clearSubmittedDraft(text);
     const revision = this.draftRevision;

@@ -211,7 +211,7 @@ def run(args, installation, signals, case):
         if cold:
             from runner import page_history_fixture
             runner._commit_runner_state(state)
-            page_history_fixture.connect(runner, signals)
+            page_history_fixture.connect(runner, signals, case)
         runner.attach_local_control(channel)
         try:
             while not channel.closed:

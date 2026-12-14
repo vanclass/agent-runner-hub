@@ -9,18 +9,29 @@ from runner.state import save_json
 from tests.test_recovery_replay import MainBufferTerminalSurface, RecordingScope, _control
 
 
-def connect(runner, signals):
+def connect(runner, signals, case):
     runner._work_history.storage = RunnerStoragePaths(signals.parent / "history")
+    if (signals / "relaunch").exists():
+        surface = attach_surface(runner, case)
+        surface.start()
+        assert surface.wait_until_first_render()
 
 
-def publish(runner, case, mode):
-    storage = runner._work_history.storage
+def attach_surface(runner, case):
     surface = MainBufferTerminalSurface(output=sys.stdout, terminal_control_owner=_control(), hub_presentation=True)
     case.addCleanup(surface.close)
     console = runner.console
     console.set_output_sink(surface)
     history = console.terminal_history
     surface.output_queue.terminal_history = history
+    return surface
+
+
+def publish(runner, case, mode):
+    storage = runner._work_history.storage
+    surface = attach_surface(runner, case)
+    console = runner.console
+    history = console.terminal_history
     evidence = runner._local_work_evidence
     owner = dict(run_mode=mode)
     if mode == "subagent-run":

@@ -1,5 +1,6 @@
 import { chooseAppPreference, openAppEntry } from './application-menu.mjs';
 import { mountedRunner } from '../native/webdriver/mounted-runner.mjs';
+import { chooseQuick, quickField } from './quick-settings-actions.mjs';
 import { openTabMenu, tabAction } from './runner-tab-actions.mjs';
 import { test, expect, useRunnerTestSettings, transport } from './runner-test-setup.mjs';
 
@@ -62,6 +63,41 @@ const terminationHeader = page => page.locator('.runner-status-header').filter({
 const terminationDetail = page => page.locator('.runner-status-detail:visible');
 
 const restoreRecords = contexts.map(({ runMode, reference }) => ({ runMode, reference, state: 'eligible' }));
+
+for (const action of ['account', '/status', '/help']) {
+  test('cold idle tab returns from history for ' + action, async ({ page }) => {
+    const { version, family, ...work } = reference(1);
+    await seed(page, [undefined], { quick: true, recoveryContexts: [] }, [{ lastPage: { run_mode: family, ...work } }]);
+    await page.locator('.runner-row .nav-row').click();
+    const nav = page.locator('.work-pages');
+    await expect(nav.getByText('2')).toBeVisible();
+    await expect(nav.locator('[aria-current]')).toHaveText('1');
+    const live = page.locator('.terminal-host > .xterm:not(.work-page-output)');
+    await expect(live).toContainText('pty-1:');
+    await nav.getByText('2').click();
+    await expect(live).toBeHidden();
+    await page.evaluate(async () => {
+      const fixture = window.__nativeFixture;
+      fixture.emit('pty-1', 'background while browsing\r\n');
+      await fixture.publish('pty-1', true);
+    });
+    await expect(nav.locator('[aria-current]')).toHaveText('2');
+    if (action === 'account') {
+      await chooseQuick(page, 'Account', 'second');
+      await expect(quickField(page, 'Account')).toHaveAccessibleName('Account · second');
+    } else {
+      const input = page.locator('textarea[data-instruction]');
+      await input.fill(action);
+      await input.press('Enter');
+      await expect.poll(() => page.evaluate(() => window.__nativeFixture.commands))
+        .toEqual([{ id: 'pty-1', command: action }]);
+    }
+    await page.evaluate(() => window.__nativeFixture.emit('pty-1', 'idle reply\r\n'));
+    await expect(nav.locator('[aria-current]')).toHaveText('1');
+    await expect(live).toBeVisible();
+    await expect(live).toContainText('idle reply');
+  });
+}
 
 test('restored tabs and rapid sidebar additions connect independently after a slow startup', async ({ page }) => {
   await page.clock.install();

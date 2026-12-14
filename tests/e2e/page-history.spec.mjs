@@ -74,31 +74,42 @@ test('cold recovery gate, unsupported and unavailable history and late admission
       pages.bind(control, scenario === 'empty' ? undefined : selector, scenario !== 'live', () => {});
       pages.observe(control);
       pages.observe(control);
+      pages.setCapacity(1);
+      pages.follow();
+      await new Promise(done => presentation.terminal.write('before restore', done));
       if (scenario === 'new') control.work.latestLiveAllocation = {};
       if (scenario === 'replaced') pages.bind({ ...control }, selector, false, () => {});
       resolve?.(scenario === 'unavailable' ? undefined : { text: 'exact', incomplete: false });
       await Promise.resolve();
+      if (pages.viewer || pages.index !== 0 || pages.removable(0) || pages.selector(0)
+        || presentation.terminal.buffer.normal.getLine(0).translateToString(true) !== 'before restore')
+        throw Error('Idle live page lost');
+      pages.delete(0, false);
+      if (pages.state().pages.length !== pages.count - 1) throw Error('Idle page retained');
+      pages.select(1);
       const viewer = pages.viewer?.terminal;
       if (viewer) await new Promise(done => viewer.write('', done));
       const text = viewer?.buffer.normal.getLine(0).translateToString(true);
       if (viewer) {
-        if (pages.index !== 0 || pages.selector(0).issue_run_id !== 'exact') throw Error('Wrong restored page');
+        if (pages.index !== 1 || pages.selector(1).issue_run_id !== 'exact') throw Error('Wrong restored page');
         presentation.terminal.options.scrollback = 1;
         await new Promise(done => presentation.terminal.write('live\r\n'.repeat(100), done));
         if (viewer.buffer.normal.getLine(0).translateToString(true) !== text) throw Error('History changed');
       }
-      pages.delete(0, false);
+      if (viewer && pages.viewer?.terminal !== viewer) throw Error('Background output switched pages');
+      pages.delete(1, false);
+      if (pages.index !== 0 || pages.viewer) throw Error('Live page missing after deletion');
       pages.observe(control);
       results[scenario] = [calls, text === 'exact' ? 'exact' : text ? 'diagnostic' : 'none', pages.count, !!pages.latest];
       presentation.dispose();
     }
     return results;
   });
-  for (const name of ['live', 'interrupted', 'unresolved']) expect(results[name]).toEqual([0, 'none', 0, true]);
-  expect(results.empty).toEqual([0, 'none', 0, false]);
-  for (const name of ['new', 'replaced']) expect(results[name]).toEqual([1, 'none', 0, true]);
-  for (const name of ['idle', 'partial', 'aborted']) expect(results[name]).toEqual([1, 'exact', 0, false]);
-  expect(results.paused).toEqual([0, 'none', 0, true]);
-  expect(results.unsupported).toEqual([0, 'diagnostic', 0, false]);
-  expect(results.unavailable).toEqual([1, 'diagnostic', 0, false]);
+  for (const name of ['live', 'interrupted', 'unresolved']) expect(results[name]).toEqual([0, 'none', 1, true]);
+  expect(results.empty).toEqual([0, 'none', 1, false]);
+  for (const name of ['new', 'replaced']) expect(results[name]).toEqual([1, 'none', 1, true]);
+  for (const name of ['idle', 'partial', 'aborted']) expect(results[name]).toEqual([1, 'exact', 1, false]);
+  expect(results.paused).toEqual([0, 'none', 1, true]);
+  expect(results.unsupported).toEqual([0, 'diagnostic', 1, false]);
+  expect(results.unavailable).toEqual([1, 'diagnostic', 1, false]);
 });

@@ -24,6 +24,8 @@ export function mountedRunner(browser, operation, argument) {
           const rows = buffer && Array.from({ length: buffer.length }, (_, i) => buffer.getLine(i));
           return { identity: { tab, session: session.control.snapshot.runnerSessionId },
             count: pages.count, index: pages.index, selector: pages.latest,
+            visible: terminal.element.checkVisibility({ visibilityProperty: true }),
+            current: document.querySelector('.work-pages [aria-current]')?.textContent,
             work: work.restartEvidence, attempts: work.presentedAttempts.length,
             recovery: recovery.contextReconciled, lifecycle: recovery.connectedLifecycle?.disposition,
             state: session.control.snapshot.state, pending: !!pages.cold, history: pages.records[0]?.history?.incomplete,

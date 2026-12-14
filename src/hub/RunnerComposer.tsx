@@ -22,10 +22,15 @@ export function RunnerComposer({ session }: { session: RunnerSession }) {
       || event.getModifierState('AltGraph')) return false;
     if (event.ctrlKey) {
       if (input || event.key.toLowerCase() !== 'c') return false;
-      if (!event.repeat) session.input.interruptForeground();
+      if (!event.repeat) {
+        session.input.interruptForeground();
+        session.presentation.pages.follow();
+      }
       return true;
     }
-    return (event.key === 'Escape' || !input) && session.input.foregroundKey(event.key);
+    if ((event.key !== 'Escape' && input) || !session.input.foregroundKey(event.key)) return false;
+    session.presentation.pages.follow();
+    return true;
   }
   async function submit(briefRun = false) {
     try { await session.submit(briefRun); }
@@ -34,7 +39,7 @@ export function RunnerComposer({ session }: { session: RunnerSession }) {
   const { report, hint, action } = rolePresentation(session.roles.committed);
   return <ComposerPresentation text={text} compact={session.composerCompact} className="runner-composer">
     {action && <button type="button" className="role-handoff" disabled={!session.roles.handoffAvailable}
-      onClick={() => void session.roles.handoff()}>{t(action)}</button>}
+      onClick={() => { session.presentation.pages.follow(); void session.roles.handoff(); }}>{t(action)}</button>}
     <ComposerAttachments selection={session.references} disabled={!session.canCompose} draftEmpty={!text}
       restoreDraft={session.failedDrafts.pending ? () => session.restoreFailedDraft() : undefined}>
       {readClipboardText => session.control.taskTabActionPending && session.foregroundInteraction

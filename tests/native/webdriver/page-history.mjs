@@ -7,6 +7,19 @@ import { stageProducer } from './issue-sidebar-lifecycle.mjs';
 import { readyInstalledHub } from './runner-flow.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
 
+async function displayed(hub, text) {
+  await hub.wait(async () => {
+    const buffer = await hub.terminal.buffer();
+    const line = buffer.full.split('\n').findIndex(row => row.includes(text));
+    if (line < 0) return false;
+    if (!buffer.visible.includes(text)) await hub.terminal.scroll(line - buffer.viewportY);
+    const rows = await mountedRunner(hub.browser, 'displayed-rows', {
+      ...buffer.identity, generation: buffer.generation,
+    });
+    return rows?.some(row => row.text.includes(text));
+  }, 'Runner output missing from displayed rows');
+}
+
 export function historyCase(source) {
   let root;
   const signal = (name, mode = '') => writeFile(path.join(root, 'signals', name), mode, { flag: 'wx' });
@@ -46,6 +59,7 @@ export function historyCase(source) {
         } catch (error) { await diagnostic(browser); throw error; }
         tabs.push(await inspect(browser));
       }
+      await signal('relaunch');
       return tabs;
     },
     async afterRestart(browser, tabs) {
@@ -54,15 +68,32 @@ export function historyCase(source) {
       for (const { identity, selector } of tabs) {
         await hub.selectRunner(identity.tab);
         try {
+          await hub.wait(async () => (await inspect(browser))?.count === 2, 'Restored history', 90000);
+          const live = await inspect(browser);
+          assert.equal(live.index, 0);
+          assert.equal(live.current, '1');
+          assert.equal(live.visible, true);
+          assert.ok(!live.text);
+          if (!results.length) {
+            await signal('progress');
+            await displayed(hub, 'progress step 11');
+          }
+          await hub.dom.click('.work-pages button:nth-of-type(4)');
           await hub.wait(async () => (await inspect(browser))?.text?.includes('17s'), 'Cold page', 90000);
         } catch (error) { await diagnostic(browser); throw error; }
+        if (!results.length) {
+          await signal('visible_progress');
+          await hub.wait(async () => await hub.terminal.find('visible_progress step 11') >= 0, 'Background output');
+        }
         const result = await inspect(browser);
         console.log(result);
         assert.equal(result.identity.tab, identity.tab);
         assert.notEqual(result.identity.session, identity.session);
         assert.deepEqual(result.selector, selector);
-        assert.equal(result.count, 1);
-        assert.equal(result.index, 0);
+        assert.equal(result.count, 2);
+        assert.equal(result.index, 1);
+        assert.equal(result.current, '2');
+        assert.equal(result.visible, false);
         assert.equal(result.attempts, 0);
         assert.equal(result.card, true);
         assert.ok(result.text.startsWith('  ' + selector.run_mode + ' latest'));
@@ -74,6 +105,28 @@ export function historyCase(source) {
         } else assert.match(result.text, /agent answer latest/);
         if (selector.run_mode === 'task-run') assert.match(result.text, /abcdef1234567890/);
         if (selector.run_mode !== 'subagent-run') assert.match(result.text, /additional input/);
+        if (!results.length) {
+          const destination = { agent_id: 'codex', profile_name: 'bailesx2' };
+          for (const [command, output] of [[null, destination.profile_name],
+            ['/status', result.identity.session], ['/help', '/troubleshoot']]) {
+            assert.equal((await inspect(browser)).text, result.text);
+            if (command) {
+              await hub.draft('runner', command);
+              await hub.submit('runner');
+            } else {
+              await hub.edit('account', destination);
+              await hub.wait(async () => (await hub.field('account'))?.value?.profile_name === destination.profile_name,
+                'Account change');
+            }
+            await displayed(hub, output);
+            const active = await inspect(browser);
+            assert.equal(active.current, '1');
+            assert.equal(active.count, 2);
+            assert.equal(active.attempts, 0);
+            await hub.dom.click('.work-pages button:nth-of-type(4)');
+            await hub.wait(async () => (await inspect(browser))?.text === result.text, 'Immutable history');
+          }
+        }
         results.push(result);
       }
       return results;

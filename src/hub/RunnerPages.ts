@@ -83,13 +83,14 @@ export class RunnerPages {
     return () => { this.listeners.delete(listener); };
   };
   snapshot = () => this.revision;
-  get count() { return this.records.length; }
+  // The idle xterm occupies page one without becoming a retained occurrence.
+  get count() { return this.records.length + (this.live ? 0 : 1); }
   // Checkpoints and eviction retain admission order. Navigation counts from newest.
   private position(index: number) { return this.count - 1 - index; }
   selector(index: number) { return this.records[this.position(index)]?.selector; }
-  get index() { return this.selected ? this.position(this.records.indexOf(this.selected)) : -1; }
+  get index() { return this.selected ? this.position(this.records.indexOf(this.selected)) : 0; }
   get viewer() { return this.showing ? this.display : undefined; }
-  identity(index: number) { return this.records[this.position(index)]; }
+  identity(index: number) { return index === 0 && !this.live ? this.source : this.records[this.position(index)]; }
 
   state(): RunnerPageState {
     return { pages: this.records.map(({ key, selector, completed, links, history, incomplete }) =>
@@ -112,17 +113,16 @@ export class RunnerPages {
     if (this.settle(control)) this.publish();
     const selector = this.cold;
     if (!selector || this.owner !== control) return;
-    if (this.count || control.work.latestLiveAllocation) { this.cold = undefined; return; }
+    if (this.records.length || control.work.latestLiveAllocation) { this.cold = undefined; return; }
     if (!settledForHistory(control, selector) || !control.work.historyReady) return;
     this.cold = undefined;
     const workGeneration = control.snapshot.features?.generation;
-    const current = () => this.owner === control && this.latest === selector && !this.count
+    const current = () => this.owner === control && this.latest === selector && !this.records.length
       && control.sessionId === id && control.snapshot.features?.generation === workGeneration
       && !control.work.latestLiveAllocation && control.snapshot.state === 'ready';
     const restore = (history?: HistoryPage) => {
       if (!current() || !settledForHistory(control, selector)) return;
-      this.selected = { selector, history, completed: true, links: [] };
-      this.records.push(this.selected);
+      this.records.push({ selector, history, completed: true, links: [] });
       this.publish();
     };
     if (!control.work.supports('work.history', selector.run_mode)) restore();
@@ -156,14 +156,14 @@ export class RunnerPages {
     if (this.slot) this.connection?.wake();
     const saved = this.slot && retained<RunnerPageState>(this.slot);
     if (!saved) {
-      if (this.slot && this.count) this.publish();
+      if (this.slot && this.records.length) this.publish();
       return;
     }
     this.records = saved.pages.map(page => ({ ...page, links: [...page.links] }));
     this.openings = new Map(Object.entries(saved.openings));
     this.replay = new Map(this.openings);
     this.inventoryOwnsReference = true;
-    this.selected = this.records[saved.selected];
+    this.selected = saved.following ? undefined : this.records[saved.selected];
     this.following = saved.following;
     this.restoredStream = saved.stream;
     this.through = saved.through;
@@ -182,6 +182,7 @@ export class RunnerPages {
     }
     this.capture = undefined;
     this.live = undefined;
+    if (this.following) this.selected = undefined;
   }
 
   start(key: string, writer: string, batch: number) {
@@ -286,7 +287,7 @@ export class RunnerPages {
 
   setCapacity(value: number) {
     this.capacity = value;
-    if (this.count > value) this.publish();
+    if (this.records.length > value) this.publish();
   }
 
   removable(index: number) {
@@ -303,10 +304,10 @@ export class RunnerPages {
       this.live = undefined;
     }
     if (this.selected === page) {
-      this.selected = this.records[Math.min(index, this.count - 1)];
+      this.selected = this.records[index];
       this.following = this.selected === this.live;
     }
-    if (!this.count) {
+    if (!this.records.length) {
       this.following = true;
       this.display?.terminal.dispose();
       this.display = undefined;
@@ -315,7 +316,7 @@ export class RunnerPages {
 
   delete(index: number, earlier: boolean) {
     const position = this.position(index);
-    if (!this.records[position]) return;
+    if (!this.identity(index) || (!earlier && !this.records[position])) return;
     for (let i = earlier ? position - 1 : position; i >= (earlier ? 0 : position); i--)
       if (this.records[i].completed) this.remove(i);
     this.publish();
@@ -323,7 +324,7 @@ export class RunnerPages {
 
   select(index: number) {
     const page = this.records[this.position(index)];
-    if (!page) return;
+    if (!page && index !== 0) return;
     this.selected = page;
     this.following = page === this.live;
     this.publish();
@@ -341,7 +342,7 @@ export class RunnerPages {
       const saved = JSON.stringify(this.fallback);
       this.inventoryOwnsReference = this.records.some(page => JSON.stringify(page.selector) === saved);
     }
-    while (this.count > this.capacity) {
+    while (this.records.length > this.capacity) {
       const index = this.records.findIndex(page => page.completed);
       if (index < 0) break;
       this.remove(index);
@@ -353,7 +354,7 @@ export class RunnerPages {
       this.fallback = last;
       this.save?.();
     }
-    if (this.slot && (this.count || this.through || this.inventoryOwnsReference)) void checkpoint(this.slot, this.state());
+    if (this.slot && (this.records.length || this.through || this.inventoryOwnsReference)) void checkpoint(this.slot, this.state());
     this.refresh();
     this.notify();
   }

@@ -458,6 +458,7 @@ export class SingleEntry {
         throw new HubError(msg('runtime.entry.inputUnsettled'));
       if (completionUrl) session.setWorkCompletionUrl(completionUrl);
       session.quick.restoration.finish();
+      session.presentation.pages.follow();
       return control.commands.submitCommand(text, submission.input!.ticket);
     }
     const attachments = selection!;

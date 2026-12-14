@@ -52,7 +52,7 @@ export function RunnerLogViewport({ session, bookmark }: { session: RunnerSessio
     }} />
     {bookmark}
     <div className="runner-log-actions">
-      {pages.count > 0 && <PageNavigation pages={pages} />}
+      <PageNavigation pages={pages} />
       {away && <button type="button" className="runner-log-latest" title={t('terminal.jumpToLatest')}
         aria-label={t('terminal.jumpToLatest')} onClick={() => {
           logViewport.jumpToLatest();

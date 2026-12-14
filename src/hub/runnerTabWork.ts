@@ -113,6 +113,7 @@ export async function runTabFinalize(session: RunnerSession, connection: Authent
 
 export async function runTabWork(session: RunnerSession, action: TabWorkAction) {
   if (action !== 'finalize' && !session.actions.work?.[action]) return;
+  session.presentation.pages.follow();
   if (action === 'configure') return session.quick.confirmation.configureAutoResume();
   const { control, quick } = session;
   const generation = control.snapshot.features?.generation;
