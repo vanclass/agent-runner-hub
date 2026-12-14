@@ -342,7 +342,7 @@ async function activeQuickSettings(hub, connection, observe, waitFor, before, sa
   async function updateMode(label, outcome) {
     const after = await lastId();
     await openMenu('mode');
-    await hub.chooseQuickLabel(label);
+    await hub.chooseRunModeReservation(label);
     let receipt;
     await waitFor(snapshot => (receipt = snapshot.features.results.find(result => result.id > after
       && result.operation === 'session_config.apply' && result.state === 'accepted'

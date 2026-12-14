@@ -81,15 +81,23 @@ async function settings(hub, connection) {
   for (const [label, outcome] of [['Issue Run', 'registered'], ['Subagent Run', 'replaced'],
     ['Task Run', 'cancelled'], ['Issue Run', 'registered']]) {
     const after = Math.max(0, ...(await snapshot()).features.results.map(r => r.id));
-    await hub.dom.click('.quick-grid button[name="mode"]');
-    await hub.chooseQuickLabel(label);
+    const trigger = '.quick-grid button[name="mode"]';
+    await hub.dom.click(trigger);
+    const mode = await hub.chooseRunModeReservation(label);
+    const pending = outcome === 'cancelled' ? undefined : mode;
     let step;
     await hub.wait(async () => {
-      const result = (await snapshot()).features.results.findLast(r =>
+      const { features, observation } = await snapshot();
+      const result = features.results.findLast(r =>
         r.id > after && r.operation === 'session_config.apply' && r.state === 'accepted');
       step = result?.reply?.results?.find(s => s.setting === 'run_mode' && s.reservation_outcome === outcome);
-      return !!step;
-    }, 'No Run Mode receipt for ' + outcome);
+      if (!step) return false;
+      assert.equal(result.phase, 'completed');
+      assert.equal(result.reply.apply_status, 'applied');
+      assert.equal(result.reply.current.run_mode, 'task-run');
+      return observation.session_config.pending_settings.run_mode === pending
+        && !!await hub.dom.state(trigger + ' .quick-reserved') === !!pending;
+    }, 'Missing Run Mode receipt or projection for ' + outcome);
     const { observation } = await snapshot();
     assert.equal(observation.run_mode, 'task-run');
     assert.ok(observation.execution.owned_execution_alive);
@@ -130,6 +138,7 @@ export function taskAvailability(source, consent = false, restartOnly = false) {
       installation = path.join(profile, 'task');
       producer = await stageProducer(source, installation, true, './task-recovery-bootstrap.py');
       await fs.writeFile(path.join(installation, 'signals/availability'), '', { flag: 'wx' });
+      if (!consent && !restartOnly) await fs.writeFile(path.join(installation, 'signals/design-advisor'), '', { flag: 'wx' });
       if (consent) await fs.writeFile(path.join(installation, 'signals/consent'), '', { flag: 'wx' });
       await readyInstalledHub(browser, installation);
     },

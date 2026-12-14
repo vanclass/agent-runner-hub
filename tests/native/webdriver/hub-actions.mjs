@@ -150,6 +150,14 @@ export class HubActions {
     await this.dom.click(trigger(name));
     await this.clickQuickOption(index);
   }
+  async chooseRunModeReservation(label) {
+    await this.chooseQuickLabel(label);
+    if (label === 'Subagent Run') {
+      // The mode row opens the catalog. Any enabled role requests the same mode reservation.
+      await this.dom.click(popup + '[aria-label="Subagent Run"] .quick-option[value][aria-disabled="false"]');
+    }
+    return modes[label];
+  }
   async chooseQuickLabel(label) {
     const selector = popup + ' .quick-option';
     let index;

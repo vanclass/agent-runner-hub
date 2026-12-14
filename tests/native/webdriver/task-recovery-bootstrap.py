@@ -120,6 +120,9 @@ def run(args, installation, signals, case):
     retained = json.loads((signals / "waiting.json").read_bytes()) if restart else None
     root = installation / "children" / (retained["session"] if restart else session)
     root.mkdir(parents=True, exist_ok=True)
+    if (signals / "design-advisor").is_file():
+        from tests.support import design_advisor
+        design_advisor.install(root)
     probe = (signals / "availability").is_file()
     continuity = probe and (signals / "continuity").is_file()
     create = availability if probe else fresh
