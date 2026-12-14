@@ -7,4 +7,27 @@
 .generated-image-preview { display: flex; align-items: center; gap: 12px; margin-top: 8px; cursor: zoom-in; max-width: 100%; }
 .generated-image-preview img { display: block; max-height: 104px; max-width: min(50vw, 240px); object-fit: contain; }
 .generated-image-preview span { color: var(--muted); font-size: 11px; }
+.output-image { margin: 10px 0; text-align: left; font: 12px/1.5 system-ui, sans-serif; }
+.output-image figcaption {
+  margin-top: 4px; opacity: .74; white-space: nowrap; overflow-x: auto;
+}
+.output-image > button:not(.output-image-open) {
+  margin-inline-start: 8px; border: 1px solid var(--border); border-radius: 5px;
+  background: var(--surface); color: var(--text); padding: 4px 8px;
+}
+.hub .output-image-open {
+  /* 원본보다 크게 표시하지 않으며, 값을 높이면 큰 이미지가 더 커지고 낮추면 더 작아집니다. */
+  --image-limit: 480px;
+  display: block; position: relative; max-width: min(100%, var(--image-limit));
+  padding: 0; border: 0; background: transparent; cursor: zoom-in;
+}
+.output-image-open img {
+  display: block; width: 100%; height: auto; border-radius: 8px;
+}
+.output-image-open span::before { content: '⤢'; }
+.output-image-open span {
+  position: absolute; top: 6px; right: 6px; background: #000a; color: white;
+  border-radius: 5px; padding: 0 4px; font-size: 16px; opacity: 0; pointer-events: none;
+}
+.output-image-open:is(:hover, :focus-visible) span { opacity: 1; }
 @media (max-width: 700px) { .generated-images { margin-inline: 14px; } }

@@ -1181,6 +1181,9 @@
     "refresh": "Refresh images",
     "enlarge": "Enlarge generated image",
     "verified": "Verified generated image",
+    "retry": "Retry image",
+    "waiting": "Waiting for the image from Runner",
+    "evicted": "Image released from memory",
     "verifiedEnlarged": "Enlarged verified generated image",
     "number": "Image {{index}}",
     "enlargeAction": "Enlarge"

@@ -6,7 +6,7 @@ import type { SourceRange } from './runnerReplayRows';
 type Guard = { marker: IMarker; end: number };
 type Receipt = {
   anchor: Anchor; source: SourceRange; key: string; start: number; end: number;
-  guards: Guard[]; boundary?: string; content?: Content; epoch?: number; frozen?: Block;
+  guards: Guard[]; boundary?: string; content?: Content; epoch?: number; frozen?: Block; release?: () => void;
 };
 
 function invalid(item: Receipt) {
@@ -20,7 +20,9 @@ export const sgr = /\x1b\[[\d;]*m/g;
 // Body geometry is verified only inside the complete committed publication. Runner's
 // completed presenter removes inline delimiters but keeps fenced code literal.
 function body(lines: string[], start: number, end: number, content: Content): Block | undefined {
-  if (content.kind !== 'agent_message' || !content.text || start < 0 || end > lines.length) return;
+  if (start < 0 || end > lines.length) return;
+  if (content.kind === 'generated_image') return { start: end, end, content };
+  if (content.kind !== 'agent_message' || !content.text) return;
   const plain = (i: number) => lines[i].replace(sgr, '');
   const expected = content.text.replaceAll('\r\n', '\n').split('\n');
   while (start < end && !plain(start)) start++;
@@ -47,11 +49,17 @@ export class PageContent {
   private partial?: string;
   scrollTop?: number;
 
+  private drop(key: string) {
+    this.receipts.get(key)?.release?.();
+    this.receipts.delete(key);
+  }
+
   witness(anchor: Anchor, end: number, count: number, marker: IMarker, source: SourceRange) {
     const key = address(anchor);
     const record: Receipt = { key, anchor, source, start: end - count, end, guards: [{ marker, end }] };
+    this.drop(key);
     this.receipts.set(key, record);
-    if (this.receipts.size > 2048) this.receipts.delete(this.receipts.keys().next().value!);
+    if (this.receipts.size > 2048) this.drop(this.receipts.keys().next().value!);
     return (boundary: string) => this.commit(record, boundary);
   }
 
@@ -84,21 +92,24 @@ export class PageContent {
 
   seal(through = Infinity) {
     for (const record of this.receipts.values()) {
-      if (invalid(record)) this.receipts.delete(record.key);
+      if (invalid(record)) this.drop(record.key);
       else if (record.guards.length) record.guards = record.guards.filter(guard => guard.end > through);
     }
   }
 
   clear(reader?: RunnerPageStream) {
-    for (const key of this.receipts.keys()) reader?.content.drop(key);
+    for (const record of this.receipts.values()) {
+      reader?.content.drop(record.key);
+      record.release?.();
+    }
     this.receipts.clear();
     this.partial = undefined;
   }
 
-  resolve(reader: RunnerPageStream, links: Link[]) {
+  resolve(reader: RunnerPageStream, links: Link[], retain?: (content: Content) => (() => void) | undefined) {
     for (const item of this.receipts.values()) {
       if (invalid(item) || item.epoch !== undefined && item.epoch !== reader.content.epoch) {
-        this.receipts.delete(item.key);
+        this.drop(item.key);
         continue;
       }
       if (item.content || !item.boundary || !item.source.final) continue;
@@ -109,6 +120,7 @@ export class PageContent {
         Object.entries(binding.page).every(([name, value]) => item.source.page[name] === value)) {
         item.content = content;
         item.epoch = reader.content.epoch;
+        item.release = retain?.(content);
       }
     }
   }
@@ -122,7 +134,7 @@ export class PageContent {
     const blocks: Block[] = [];
     for (const item of this.receipts.values()) {
       if (invalid(item) || item.start < first) {
-        this.receipts.delete(item.key);
+        this.drop(item.key);
         continue;
       }
       if (!item.content) continue;
@@ -132,7 +144,7 @@ export class PageContent {
         ? { start: item.frozen.start - first, end: item.frozen.end - first, content: item.content }
         : body(lines, item.start - first, item.end - first, item.content);
       if (!block || block.start < (blocks.at(-1)?.end ?? 0)) {
-        this.receipts.delete(item.key);
+        this.drop(item.key);
         continue;
       }
       if (!item.guards.length && !item.frozen)

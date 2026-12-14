@@ -5,7 +5,7 @@ import { RunnerTerminal, type FailureActions } from './RunnerTerminal';
 import { HubLogView } from './HubLogView';
 import type { HubLog } from './HubLog';
 import { RunnerComposer } from './RunnerComposer';
-import { RunnerImagePreviews } from './RunnerImagePreviews';
+import { OutputImages, RunnerImagePreviews } from './RunnerImagePreviews';
 import { RunnerQuickSettings } from './RunnerQuickSettings';
 import { SingleEntryQuickSettings } from './SingleEntryQuickSettings';
 import type { RunnerInstallation } from './runnerInstallation';
@@ -42,8 +42,10 @@ export function Workspace({ runner, session, installation, entry, onSelectRunner
     {fileDropUnavailable && <p className="attachment-drop-hint" role="alert">{t('attachments.fallback')}</p>}
     <section className="output" aria-label={t('workspace.outputLabel')}>
       {singleEntry && <HubLogView log={hubLog} bookmark={bookmark} />}
-      {session ? <RunnerTerminal session={session} failureActions={failureActions} recover={recover}
-        bookmark={bookmark} /> : !singleEntry && <div className="empty-workspace">
+      {session ? <OutputImages.Provider value={session.control.images}>
+        <RunnerTerminal session={session} failureActions={failureActions} recover={recover}
+          bookmark={bookmark} />
+      </OutputImages.Provider> : !singleEntry && <div className="empty-workspace">
         <div className="workspace-symbol" aria-hidden="true">›_</div>
         <h2>{t('workspace.connection')}</h2>
         <p>{t('workspace.noStream')}</p>
@@ -51,7 +53,8 @@ export function Workspace({ runner, session, installation, entry, onSelectRunner
       </div>}
     </section>
     {session && <div className="workspace-context">
-      <RunnerImagePreviews images={session.control.images} />
+      <RunnerImagePreviews images={session.control.images}
+        inline={session.control.snapshot.presentationContent === true} />
     </div>}
     {singleEntry ? <SingleEntryQuickSettings entry={entry} installationRoot={installation?.root} />
       : session && <RunnerQuickSettings key={session.control.sessionId ?? session.view.id} session={session} />}

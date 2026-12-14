@@ -49,6 +49,7 @@ export function MixedOutput({ page, options, viewport, host, onAway }: Props) {
       if (owner.scrollTop === undefined) node.scrollTop = node.scrollHeight;
     });
     resize.observe(node);
+    resize.observe(node.firstElementChild!);
     return () => { resize.disconnect(); detach(); drag(); };
   }, [owner, search, host, onAway]);
   useLayoutEffect(() => {
@@ -66,6 +67,7 @@ export function MixedOutput({ page, options, viewport, host, onAway }: Props) {
     }}
     onKeyDown={event => {
       const node = event.currentTarget;
+      if (event.target instanceof Element && event.target.closest('dialog')) return;
       if (event.target instanceof HTMLButtonElement && event.key === 'Enter') return;
       const selection = window.getSelection();
       switch (logKeyAction(event.nativeEvent, 'terminal')) {
@@ -90,5 +92,5 @@ export function MixedOutput({ page, options, viewport, host, onAway }: Props) {
       }
       event.preventDefault();
       event.stopPropagation();
-    }}>{renderLines(page, options, copy)}</div>;
+    }}><div>{renderLines(page, options, copy)}</div></div>;
 }

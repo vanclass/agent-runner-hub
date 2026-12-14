@@ -3,7 +3,7 @@ export type ContentFragment = {
   kind: string; execution_id: string; turn_id: string; content_id: string;
   anchor: Anchor; sequence: number; start_offset: number; end_offset: number; final_fragment: boolean; text: string;
 };
-export type Content = Readonly<{ id: string; kind: string; sequence: number; text: string }>;
+export type Content = Readonly<{ id: string; contentId: string; kind: string; sequence: number; text: string }>;
 type Pending = { value: Content; offset: number; last: number; complete: boolean };
 
 export function address({ stream_id, writer_id, batch, index }: Anchor) {
@@ -51,7 +51,7 @@ export class RunnerContent {
     if ((prior?.offset ?? 0) !== start_offset || !prior && this.identities.has(id)) return;
     this.identities.set(id, key);
     this.size += text.length;
-    this.pending.set(key, { value: { id, kind, sequence: prior?.value.sequence ?? sequence,
+    this.pending.set(key, { value: { id, contentId: content_id, kind, sequence: prior?.value.sequence ?? sequence,
       text: (prior?.value.text ?? '') + text }, offset: end_offset, last: sequence, complete: event.final_fragment });
     while (this.size > windowLimit || this.pending.size > 2048) this.drop(this.pending.keys().next().value!);
     if (this.identities.size > 2048) this.identities.delete(this.identities.keys().next().value!);

@@ -137,6 +137,7 @@ test('generated image discovery reveals new output without moving input focus or
     const fixture = window.__nativeFixture, session = fixture.sessions.get('pty-1');
     fixture.emit('pty-1', Array.from({ length: 90 }, (_, n) => `history ${n}\r\n`).join(''));
     session.images.push({ ...session.images[0], imageId: 'f'.repeat(32), sourceSequence: 90 });
+    fixture.notify('pty-1', 'generated_images.changed', { images: session.images, incomplete: null });
   });
   await expect(page.getByRole('combobox', { name: 'Select generated image' })).toHaveValue('f'.repeat(32), { timeout: 20000 });
   await expect(image).toBeVisible(); await expect(image).not.toHaveAttribute('src', original);
@@ -190,7 +191,8 @@ test('generated image resources revoke on selection and owned exit without affec
   await expect.poll(() => page.evaluate(url => window.__revokedImages.includes(url), first)).toBe(true);
   expect(await page.evaluate(url => window.__revokedImages.includes(url), second)).toBe(false);
   await expect(image).toHaveAttribute('src', second);
-  await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-2').control.generatedImagesSupported = false; });
+  await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-2').control.generatedImagesSupported = false;
+    return window.__nativeFixture.publish('pty-2'); });
   await expect(page.locator('.generated-images')).toHaveAttribute('data-state', 'unsupported');
   await expect.poll(() => page.evaluate(url => window.__revokedImages.includes(url), second)).toBe(true);
 });

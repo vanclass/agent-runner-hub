@@ -1,4 +1,7 @@
 import { test, expect, transport, configure, create, activePty, useRunnerTestSettings } from './runner-test-setup.mjs';
+import { generatedFixture } from './generated-image-fixture.mjs';
+import { PNG } from 'pngjs';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { appItem, openAppEntry } from './application-menu.mjs';
 
@@ -6,13 +9,13 @@ import { chooseQuick, quickField } from './quick-settings-actions.mjs';
 
 useRunnerTestSettings();
 
-async function setup(page, mounted = false, quick = false, viewportFixture = false, content = false) {
+async function setup(page, mounted = false, quick = false, viewportFixture = false, content = false, images = {}) {
   const workHistory = mounted ? Array.from({ length: 6 }, (_, i) => ({
     observation_id: 'terminal:' + (i + 1), origin: 'terminal', submission_request_id: null, run_mode: 'task-run',
     work_id: { kind: 'task', id: String(i + 1) }, execution_id: String(i + 1), event_id: i + 1, started_event_id: i + 1,
     admission: 'admitted', terminal: true, state: 'succeeded', outcome: 'succeeded', owner: 'task', owner_revision: 1, code: '',
   })) : [];
-  await transport(page, undefined, { auto: true, work: true, workHistory, quick });
+  await transport(page, undefined, { auto: true, work: true, workHistory, quick, ...images });
   if (mounted || viewportFixture) { await configure(page); await create(page); }
   else await page.goto('/');
   await page.evaluate(async ([pty, content]) => {
@@ -164,6 +167,211 @@ test('a rejected batch between valid starts only marks its own occurrence', asyn
 // Captured from PresentationStream.content + PresentationAPI.read and
 // frame_output with a synthetic final publication and controlled work binding.
 const producer = JSON.parse(readFileSync(new URL('./runner-content.json', import.meta.url), 'utf8'));
+
+async function imagePage(page, order, { delayed = false, invalid = false, fail = false } = {}) {
+  const fixture = generatedFixture();
+  const count = order.filter(index => index !== null).length;
+  fixture.generatedImages = Array.from({ length: count }, (_, i) => ({
+    ...fixture.generatedImages[0], sourceSequence: i + 1,
+  }));
+  const large = PNG.sync.write({ width: 960, height: 480, data: Buffer.alloc(960 * 480 * 4, 150) });
+  if (count > 1) Object.assign(fixture.generatedImages[1], { width: 960, height: 480,
+    sha256: createHash('sha256').update(large).digest('hex'), byteLength: large.length });
+  await setup(page, true, false, false, true, fixture);
+  const pty = await activePty(page);
+  await expect(page.locator('.generated-image-preview img')).toBeVisible();
+  return page.evaluate(async ({ pty, large, order, delayed, invalid, fail }) => {
+    const session = window.__nativeFixture.sessions.get(pty);
+    const { stream, events, send, bind, packet, frame } = window.pagesTest;
+    const original = document.querySelector('.generated-image-preview img').src;
+    const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    const reads = window.pagesTest.reads = [];
+    let active = 0;
+    window.pagesTest.peak = 0;
+    const images = session.images;
+    bridge.invoke = async (name, args) => {
+      if (name !== 'runner_image_read' || args.id !== pty) return invoke(name, args);
+      reads.push(args.imageId);
+      window.pagesTest.peak = Math.max(window.pagesTest.peak, ++active);
+      const result = await invoke(name, args).finally(() => active--);
+      if (args.imageId === images[1]?.imageId) {
+        result.bytes = fail ? [] : large;
+        fail = false;
+      }
+      return result;
+    };
+    let data = bind(1, 'one') + packet('one', 'begin', { end: false });
+    const publications = [];
+    for (const [i, index] of order.entries()) {
+      const batch = i + 2;
+      const anchor = { stream_id: stream.streamId, writer_id: 'writer', batch, index: 0 };
+      const text = index === null ? '# Result' : '';
+      const body = (text || 'Completed ' + i) + '\r\n';
+      const source = { owner: { run_mode: 'task-run', repository_namespace: 'repo', task_number: '1' },
+        binding: { task_workload_id: '1' }, publication_identity: 'output' + i, start_offset: 0,
+        end_offset: body.length, final_fragment: true, acceptance_sequence: batch, journal_sequence: null };
+      if (!i) {
+        const prefix = 'publication\r\n';
+        data += frame('range', { ...anchor, placed: true, origin: 'live',
+          source: { ...source, end_offset: prefix.length, final_fragment: false } }) + prefix + frame('end', anchor);
+        anchor.index++;
+        source.start_offset = prefix.length;
+        source.end_offset += prefix.length;
+      }
+      data += frame('range', { ...anchor, source, placed: true, origin: 'live' }) + body +
+        frame('end', anchor) + frame('commit', { batch, count: anchor.index + 1 });
+      packet('unused', '', { start: false, end: false });
+      publications.unshift({ anchor: invalid ? { ...anchor, index: anchor.index + 1 } : anchor, execution_id: '1', turn_id: 't',
+        content_id: text ? 'markdown' : images[index].imageId, kind: text ? 'agent_message' : 'generated_image',
+        type: 'content', text, start_offset: 0, end_offset: text.length, final_fragment: true });
+    }
+    window.pagesTest.publishImages = () => {
+      for (const event of publications) events.push({ ...event, sequence: events.length + 1 });
+      return frame('work_ready', { presentation_stream_id: 'stream', sequence: events.length });
+    };
+    await send(data + 'end\r\n' + (delayed ? '' : window.pagesTest.publishImages()));
+    return { pty, original, second: images[1]?.imageId, size: large.length };
+  }, { pty, large: [...large], order, delayed, invalid, fail });
+}
+
+test('WG5 inline images use publication order, retain completion and share the viewer', async ({ page }) => {
+  const { original, second, size } = await imagePage(page, [1, null, 0]);
+  const mixed = page.locator('.mixed-output');
+  const photos = mixed.locator('figure img');
+  await expect(photos).toHaveCount(2);
+  await expect(mixed).toContainText(/Completed 0\s*960 × 480.*Result.*Completed 2\s*2 × 1.*end/s);
+  await expect(photos.last()).toHaveAttribute('src', original);
+  await expect(photos.last()).toHaveCSS('width', '2px');
+  await expect(page.locator('.generated-images')).toHaveCount(0);
+  const caption = mixed.locator('figcaption').first();
+  await expect(caption).toHaveText('960 × 480 · PNG · ' + size.toLocaleString('en-US') + ' B');
+  await expect(caption).toHaveCSS('font-size', '12px');
+  const photo = photos.first();
+  await expect(photo).toHaveCSS('width', '480px');
+  await expect(photo).toHaveCSS('height', '240px');
+  await expect(photo).toHaveCSS('border-radius', '8px');
+  await photo.hover();
+  await expect(photo).toHaveCSS('cursor', 'zoom-in');
+  await expect(mixed.locator('figure span').first()).toHaveCSS('opacity', '1');
+  await photo.click();
+  const viewer = page.locator('.focused-image-viewport');
+  await expect(viewer.locator('img')).toHaveAttribute('src', await photo.getAttribute('src'));
+  await viewer.hover();
+  await page.mouse.wheel(0, -300);
+  await expect(viewer).not.toHaveAttribute('data-scale', '1');
+  await page.mouse.down();
+  await page.mouse.move(300, 300);
+  await page.mouse.up();
+  await expect(viewer).not.toHaveAttribute('data-x', '0');
+  await page.keyboard.press('Escape');
+  await expect(viewer).toHaveCount(0);
+  await mixed.evaluate(node => { node.style.width = '350px'; });
+  await expect.poll(() => photo.evaluate(img => img.width)).toBeLessThan(350);
+  expect(await photo.evaluate(img => img.width / img.height)).toBeCloseTo(2, 1);
+  expect(await page.evaluate(() => window.pagesTest.reads)).toEqual([second]);
+});
+
+
+test('WG5 images-only output retries just the mismatched image', async ({ page }) => {
+  const { original, second } = await imagePage(page, [0, 1], { fail: true });
+  const mixed = page.locator('.mixed-output');
+  await expect(mixed.locator('img')).toHaveAttribute('src', original);
+  await expect(mixed).toContainText('did not match');
+  await mixed.getByRole('button', { name: 'Retry image' }).click();
+  await expect(mixed.locator('img')).toHaveCount(2);
+  await expect(mixed.locator('img').first()).toHaveAttribute('src', original);
+  expect(await page.evaluate(() => window.pagesTest.reads)).toEqual([second, second]);
+});
+
+test('WG5 delayed placement follows the retained work page and retires on deletion', async ({ page }) => {
+  const { original } = await imagePage(page, [0], { delayed: true });
+  await expect(page.locator('.terminal-host .xterm-rows')).toContainText('Completed 0');
+  await page.evaluate(() => {
+    const { send, bind, packet } = window.pagesTest;
+    return send(bind(2, 'two') + packet('two', 'second'));
+  });
+  await expect(page.locator('.terminal-host .xterm-rows')).toContainText('second');
+  await page.evaluate(() => window.pagesTest.send(window.pagesTest.publishImages()));
+  await expect(page.locator('.generated-images')).toHaveCount(0);
+  await expect(page.locator('.output-image')).toHaveCount(0);
+  await page.locator('.work-pages').getByText('2').click();
+  await expect(page.locator('.output-image img')).toHaveAttribute('src', original);
+  await page.locator('.work-pages').getByText('2').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Delete Page', exact: true }).click();
+  await expect(page.locator('.output-image')).toHaveCount(0);
+  await expect(page.locator('.generated-image-preview img')).toBeVisible();
+  await expect(page.locator('.generated-image-preview img')).not.toHaveAttribute('src', original);
+});
+
+test('WG5 missing receipt leaves completion text and separate image access', async ({ page }) => {
+  const { original } = await imagePage(page, [0], { invalid: true });
+  await expect(page.locator('.terminal-host .xterm-rows')).toContainText('Completed 0');
+  await expect(page.locator('.generated-image-preview img')).toHaveAttribute('src', original);
+  await expect(page.locator('.mixed-output')).toHaveCount(0);
+});
+
+
+test('WG5 bounds reads and cache, follows output and discards retired URLs', async ({ page }) => {
+  await page.addInitScript(() => {
+    const revoke = URL.revokeObjectURL.bind(URL);
+    window.revoked = [];
+    URL.revokeObjectURL = url => { window.revoked.push(url); revoke(url); };
+  });
+  const { pty, original } = await imagePage(page, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+  const mixed = page.locator('.mixed-output');
+  await expect(mixed.locator('img')).toHaveCount(8);
+  await expect(mixed.getByText('Image released from memory', { exact: false })).toHaveCount(2);
+  expect(await page.evaluate(() => window.pagesTest.reads.length)).toBe(9);
+  expect(await page.evaluate(() => window.pagesTest.peak)).toBe(2);
+  expect(await page.evaluate(url => window.revoked.includes(url), original)).toBe(true);
+  const urls = await mixed.locator('img').evaluateAll(imgs => imgs.map(img => img.src));
+  const bottom = () => mixed.evaluate(node => node.scrollHeight - node.scrollTop - node.clientHeight);
+  await expect.poll(bottom).toBeLessThan(2);
+  await mixed.press('Home');
+  await expect(page.locator('.runner-log-latest')).toBeVisible();
+  await page.evaluate(() => window.pagesTest.send('more\r\n'.repeat(30)));
+  await expect(mixed).toContainText('more');
+  expect(await bottom()).toBeGreaterThan(100);
+  await page.locator('.runner-log-latest').click();
+  await expect.poll(bottom).toBeLessThan(2);
+  await page.evaluate(id => {
+    window.__nativeFixture.sessions.get(id).control.generatedImagesSupported = false;
+    return window.__nativeFixture.publish(id);
+  }, pty);
+  await expect(mixed.locator('img')).toHaveCount(0);
+  expect(await page.evaluate(list => list.every(url => window.revoked.includes(url)), urls)).toBe(true);
+});
+
+
+test('WG5 waits for inventory and shares pending reads across tab switches and invalidation', async ({ page }) => {
+  const { pty, original } = await imagePage(page, [0]);
+  const photo = page.locator('.output-image img');
+  await expect(photo).toHaveAttribute('src', original);
+  await page.evaluate(id => {
+    const fixture = window.__nativeFixture, session = fixture.sessions.get(id);
+    session.imageReadGate = new Promise(resolve => { session.releaseImage = resolve; });
+    fixture.notify(id, 'generated_images.changed', { images: [], incomplete: null });
+    window.pagesTest.inventory = () =>
+      fixture.notify(id, 'generated_images.changed', { images: session.images, incomplete: null });
+  }, pty);
+  await expect(photo).toHaveCount(0);
+  await expect(page.locator('.output-image')).toContainText('Waiting');
+  await page.evaluate(() => window.pagesTest.inventory());
+  await expect(page.locator('.output-image')).toContainText(/verifying/i);
+  await create(page);
+  const independent = page.locator('.generated-image-preview img');
+  await expect(independent).toBeVisible();
+  const other = await independent.getAttribute('src');
+  await page.evaluate(() => window.pagesTest.inventory());
+  await page.locator('.runner-row').first().locator('.nav-row').click();
+  await expect(page.locator('.generated-images')).toHaveCount(0);
+  await page.evaluate(id => window.__nativeFixture.sessions.get(id).releaseImage(), pty);
+  await expect(photo).toBeVisible();
+  await expect(photo).not.toHaveAttribute('src', original);
+  await expect(photo).not.toHaveAttribute('src', other);
+  expect(await page.evaluate(() => window.pagesTest.reads.length)).toBe(1);
+});
+
 
 test('WG4 consumes producer packets across split OSC and Unicode boundaries', async ({ page }) => {
   await setup(page, false, false, false, true);

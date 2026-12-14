@@ -180,7 +180,10 @@ export class RunnerPages {
     if (this.live && this.capture) {
       this.live.content?.seal();
       this.live.cells = this.capture.finish();
-      if (!this.live.cells) this.live.incomplete = true;
+      if (!this.live.cells) {
+        this.live.incomplete = true;
+        this.live.content?.clear(this.connection);
+      }
       if (this.following && (this.live.content?.scrollTop !== undefined || this.liveViewport.awayFromLatest())) {
         this.live.top = this.source.buffer.normal.viewportY;
         this.following = false;
@@ -203,6 +206,7 @@ export class RunnerPages {
     this.openings.set(writer, Math.max(batch, this.openings.get(writer) ?? 0));
     this.live = prior ?? { key, completed: false, links: [] };
     if (!prior) this.records.push(this.live);
+    this.live.content?.clear(this.connection);
     this.live.content = new PageContent();
     this.live.cells = undefined;
     this.capture = new PageCells(this.source, this.source.buffer.normal.cursorX);
@@ -226,6 +230,7 @@ export class RunnerPages {
       this.pending = this.pending.filter(span => span !== this.open);
     }
     this.open = undefined;
+    for (const page of this.records) if (page.incomplete) page.content?.clear(this.connection);
     this.notify();
   }
 
@@ -309,7 +314,8 @@ export class RunnerPages {
     while (this.pending.length > boundaryLimit) this.pending.shift()!.page.incomplete = true;
     if (reader) for (const page of this.records) {
       if (page.incomplete) page.content?.clear(reader);
-      else page.content?.resolve(reader, page.links);
+      else page.content?.resolve(reader, page.links, content =>
+        content.kind === 'generated_image' ? this.owner?.images.place(content.contentId) : undefined);
     }
     this.settle();
     this.publish();
@@ -444,6 +450,7 @@ export class RunnerPages {
   }
 
   dispose() {
+    for (const page of this.records) page.content?.clear(this.connection);
     this.owner = undefined;
     this.save = undefined;
     this.capture?.dispose();

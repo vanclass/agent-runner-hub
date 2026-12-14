@@ -1,4 +1,5 @@
 import { memo, useMemo, type ComponentType } from 'react';
+import { GeneratedImageOutput } from './GeneratedImageOutput';
 import { renderDocument } from './markdownDocument';
 import { t } from './i18n';
 import type { Content } from './runnerContent';
@@ -12,6 +13,7 @@ const AgentMessage = memo(function AgentMessage({ content, copy, fallback }: Pro
   return document ? <article className="preview-markdown output-message">{document}</article> : fallback;
 });
 
-export const outputRenderers: ReadonlyMap<string, ComponentType<Props>> = new Map([
+export const outputRenderers: ReadonlyMap<string, ComponentType<Props>> = new Map<string, ComponentType<Props>>([
   ['agent_message', AgentMessage],
+  ['generated_image', GeneratedImageOutput],
 ]);

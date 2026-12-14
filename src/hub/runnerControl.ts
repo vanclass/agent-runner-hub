@@ -320,7 +320,8 @@ export class RunnerControl {
     const workCovered = this.covers('work.changed');
     if (subscriptionChanged || workCovered !== !!previous.coverage?.includes('work.changed'))
       this.work.coverageChanged(workCovered);
-    if (subscriptionChanged) {
+    if (subscriptionChanged || snapshot.runnerSessionId !== previous.runnerSessionId ||
+      snapshot.presentationGeneration !== previous.presentationGeneration) {
       this.images.invalidate();
     }
     this.commands.observe();
