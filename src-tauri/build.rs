@@ -5,6 +5,20 @@ use std::{
 
 fn main() {
     embed_notification_sounds().expect("Failed to embed notification sounds");
+    // Only the Windows resource compiler needs the display name. The parent
+    // Tauri CLI must keep AgentRunnerHub for the existing NSIS installation.
+    #[cfg(windows)]
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        let mut config = match env::var_os("TAURI_CONFIG") {
+            Some(value) => serde_json::from_str::<serde_json::Value>(
+                value.to_str().expect("TAURI_CONFIG must be Unicode"),
+            )
+            .expect("Invalid TAURI_CONFIG"),
+            None => serde_json::json!({}),
+        };
+        config["productName"] = "Agent Runner Hub".into();
+        env::set_var("TAURI_CONFIG", config.to_string());
+    }
     let attributes = tauri_build::Attributes::new();
     tauri_build::try_build(attributes).expect("Tauri build failed");
 }

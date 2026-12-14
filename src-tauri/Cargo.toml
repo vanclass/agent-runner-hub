@@ -45,5 +45,8 @@ windows-sys = { version = "0.61", features = ["Win32_Devices_Display", "Win32_Fo
 [build-dependencies]
 tauri-build = { version = "=2.7.1", features = [] }
 
+[target.'cfg(windows)'.build-dependencies]
+serde_json = "1"
+
 [patch.crates-io]
 portable-pty = { path = "vendor/portable-pty" }
