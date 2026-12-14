@@ -10,7 +10,13 @@ test('desktop notification cards stay stacked, promote overflow and dismiss by s
     window.toastFixture = {
       ready: false, clicks: [], regions: [], entered: [], regionCalls: 0,
       appearance(theme, language) { this.update({ ...state, theme, language }); },
-      processing(cardId) { this.update({ ...state, action: cardId ? { cardId } : null }); },
+      processing(cardId) {
+        this.update({ ...state, action: cardId ? { cardId } : null,
+          cards: state.cards.map(card => ({ ...card, waiting: undefined })) });
+      },
+      waiting(id) {
+        this.update({ ...state, cards: state.cards.map(card => card.id === id ? { ...card, waiting: 1 } : card) });
+      },
       useKorean() {
         this.update({ ...state, language: 'ko',
           cards: state.cards.map(card => ({ ...card, heading: card.id === 'project' ? '프로젝트 관리' : '작업 완료' })) });
@@ -37,6 +43,7 @@ test('desktop notification cards stay stacked, promote overflow and dismiss by s
         }
         if (name === 'desktop_notifications_click') {
           window.toastFixture.clicks.push(args);
+          if (state.action) return;
           window.toastFixture.update({ ...state, cards: state.cards.filter(
             card => card.id !== args.id) });
           return;
@@ -84,16 +91,22 @@ test('desktop notification cards stay stacked, promote overflow and dismiss by s
   await expect(cards.first().locator('time')).toHaveCount(0);
   await expect(cards.first()).toContainText('Processing');
   await expect(cards.first()).toHaveClass(/\bprocessing\b/);
-  await expect(cards.last()).toHaveClass(/\bunavailable\b/);
   await expect(cards.first()).toBeDisabled();
-  await expect(cards.last()).toBeDisabled();
+  await expect(cards.last()).toBeEnabled();
   await expect(cards.first()).not.toHaveCSS('background-color', 'rgb(17, 18, 20)');
   await expect(cards.first()).not.toHaveCSS('border-top-color', originalBorder);
-  await cards.last().hover();
-  await expect(cards.last()).toHaveCSS('background-color', 'rgb(21, 22, 25)');
-  await cards.evaluateAll(elements => elements.forEach(card => card.click()));
+  await cards.last().click();
+  await page.evaluate(() => window.toastFixture.waiting('project'));
+  await expect(cards.last()).toContainText('Waiting #1');
+  await expect(cards.last()).toHaveAttribute('title', 'Middle-click to cancel and dismiss.');
+  await expect(cards.last().locator('time')).toHaveCount(0);
+  await cards.last().click();
   await page.mouse.click(35, 130, { button: 'middle' });
-  expect(await page.evaluate(() => window.toastFixture.clicks)).toEqual([]);
+  await cards.last().click({ button: 'middle' });
+  expect(await page.evaluate(() => window.toastFixture.clicks.splice(0))).toEqual([
+    { id: 'project', generation: 0, intent: 'execute' }, { id: 'project', generation: 0, intent: 'dismiss' },
+  ]);
+  await info.attach('queued popup', { body: await page.screenshot(), contentType: 'image/png' });
   await expect.poll(positions).toEqual([105, 7]);
   await expect.poll(regions).toEqual(stableRegions);
   expect(await page.evaluate(async () => {
@@ -106,6 +119,7 @@ test('desktop notification cards stay stacked, promote overflow and dismiss by s
     } finally { delete HTMLButtonElement.prototype.getBoundingClientRect; }
   })).toBe(0);
   await page.evaluate(() => window.toastFixture.useKorean());
+  await expect(cards.last()).toContainText('대기 1번');
   await expect(cards.first()).toContainText('처리 중');
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await expect(spinner).toHaveCSS('animation-name', 'none');

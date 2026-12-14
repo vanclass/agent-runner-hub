@@ -57,7 +57,7 @@ export function useHubProjectManagement(log: HubLog, dispatch: DispatchNotificat
         context: item.guidance || item.cause || item.code || item.presentationCode,
         marker: success ? 'idle' : item.outcome === 'unverified' ? 'unknown'
           : ['required', 'partial'].includes(item.outcome) ? 'attention' : 'failed',
-      }), async onClick({ report }) {
+      }), capture: () => async ({ report }) => {
         try {
           await openNotice(item);
           return { outcome: 'completed' };

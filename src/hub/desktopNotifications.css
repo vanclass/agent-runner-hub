@@ -34,14 +34,14 @@
   background: color-mix(in srgb, var(--accent) 8%, var(--surface));
   border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
 }
-.hub .work-toast-card.unavailable {
+.hub .work-toast-card.waiting {
   background: var(--inset);
   color: color-mix(in srgb, var(--muted) 45%, var(--text));
 }
 
 .work-toast-card[data-outcome='interrupted'] { --toast-outcome: var(--attention); }
 .work-toast-card[data-outcome='failed'] { --toast-outcome: var(--termination); }
-.hub .work-toast-card[data-outcome]:not(.unavailable) {
+.hub .work-toast-card[data-outcome] {
   background: color-mix(in srgb, var(--toast-outcome) 7%, var(--surface));
   border-color: color-mix(in srgb, var(--toast-outcome) 40%, var(--border));
 }

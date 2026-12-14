@@ -601,6 +601,8 @@
   },
   "desktopNotifications": {
     "processing": "Processing",
+    "waiting": "Waiting #{{position}}",
+    "cancelHint": "Middle-click to cancel and dismiss.",
     "interrupted": "Interrupted",
     "failed": "Action Failed",
     "browserDeparted": "The Chrome window, tab, or page was left or closed.",

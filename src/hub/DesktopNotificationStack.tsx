@@ -160,19 +160,20 @@ function ToastCards({ state }: { state: DesktopToastState }) {
     {shown.map((card, index) => {
       const dismissing = !state.cards.some(item => item.id === card.id);
       const processing = processingId === card.id;
-      const unavailable = Boolean(state.action) && !processing;
-      const result = processing ? undefined : card.result;
-      const tooltip = result && [tr(outcomeReasons[result.reason]), t('desktopNotifications.retryHint'),
-        t('desktopNotifications.dismissHint')].join('\n');
-      const presentation = processing ? ' processing' : unavailable ? ' unavailable' : '';
+      const waiting = card.waiting;
+      const result = processing || waiting ? undefined : card.result;
+      const tooltip = waiting ? t('desktopNotifications.cancelHint')
+        : result && [tr(outcomeReasons[result.reason]), t('desktopNotifications.retryHint'),
+          t('desktopNotifications.dismissHint')].join('\n');
+      const presentation = processing ? ' processing' : waiting ? ' waiting' : '';
       return <div className="work-toast-slot" key={card.id} style={{ bottom: index * (cardHeight + gap) }}>
         <button type="button" data-card={card.id} className={'work-toast-card' + presentation + (dismissing ? ' dismissing' : '')}
-          data-outcome={result?.outcome} title={tooltip} disabled={dismissing || Boolean(state.action)}
-          onClick={() => click(card.id, 'execute')}
+          data-outcome={result?.outcome} title={tooltip} disabled={dismissing || processing}
+          onClick={() => { if (!waiting) click(card.id, 'execute'); }}
           onAuxClick={event => {
             if (event.button !== 1) return;
             event.preventDefault();
-            if (!dismissing && !state.action) click(card.id, 'dismiss');
+            if (!dismissing && !processing) click(card.id, 'dismiss');
           }}
           onAnimationEnd={event => {
             if (dismissing && event.target === event.currentTarget) {
@@ -184,6 +185,7 @@ function ToastCards({ state }: { state: DesktopToastState }) {
               : result ? <OutcomeMarker outcome={result.outcome} /> : <StatusMarker state={card.marker} />}</span>
             <span>{card.heading}</span>
             {processing ? <span className="work-toast-processing-label">{t('desktopNotifications.processing')}</span>
+              : waiting ? <span className="work-toast-processing-label">{t('desktopNotifications.waiting', { position: waiting })}</span>
               : result ? <span className="work-toast-outcome-label">{result.outcome === 'interrupted'
                 ? t('desktopNotifications.interrupted') : t('desktopNotifications.failed')}</span>
               : <time dateTime={new Date(card.completedAt).toISOString()}>{time.format(card.completedAt)}</time>}

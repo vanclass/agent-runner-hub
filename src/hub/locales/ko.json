@@ -601,6 +601,8 @@
   },
   "desktopNotifications": {
     "processing": "처리 중",
+    "waiting": "대기 {{position}}번",
+    "cancelHint": "가운데 버튼을 클릭하면 예약이 취소되고 알림이 닫힙니다.",
     "interrupted": "중단됨",
     "failed": "처리 실패",
     "browserDeparted": "Chrome 창, 탭 또는 페이지에서 벗어났거나 닫혔습니다.",

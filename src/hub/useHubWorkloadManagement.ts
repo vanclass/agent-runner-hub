@@ -58,7 +58,7 @@ export function useHubWorkloadManagement(log: HubLog, dispatch: DispatchNotifica
           marker: 'idle', heading: t('desktopNotifications.exportCompleted'), title: filename,
           titleTooltip: filename, context: [sourceTabName, t('desktopNotifications.showExportedFile')].filter(Boolean).join(' · '),
         }),
-        async onClick({ report }) {
+        capture: () => async ({ report }) => {
           try {
             await invoke('workload_management_select_archive', { path: archive });
             return { outcome: 'completed' };

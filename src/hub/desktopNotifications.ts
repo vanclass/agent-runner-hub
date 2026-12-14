@@ -30,7 +30,9 @@ type RetainedOutcome = {
 };
 export type PopupActionOutcome = { outcome: 'completed' } | RetainedOutcome;
 
-export type DesktopNotificationCard = NotificationContent & { id: string; completedAt: number; result?: RetainedOutcome };
+export type DesktopNotificationCard = NotificationContent & {
+  id: string; completedAt: number; result?: RetainedOutcome; waiting?: number;
+};
 
 // Feature owners admit events and supply the descriptor. Only its card crosses the webview boundary.
 export type DesktopNotification = {
@@ -39,7 +41,7 @@ export type DesktopNotification = {
   completedAt: number;
   runner?: string;
   content: () => NotificationContent;
-  onClick: (click: { report: (failure: PopupFailure) => void; isCurrent: () => boolean }) => Promise<PopupActionOutcome>;
+  capture: () => (click: { report: (failure: PopupFailure) => void; isCurrent: () => boolean }) => Promise<PopupActionOutcome>;
 };
 
 export type DesktopNotificationQueue = {
@@ -50,9 +52,16 @@ export type DesktopNotificationQueue = {
 export type ToastClickIntent = 'execute' | 'dismiss';
 type ToastClick = { id: string; generation: number; intent: ToastClickIntent };
 type QueuedNotification = { notice: DesktopNotification; result?: RetainedOutcome };
+type PopupRequest = {
+  card: QueuedNotification;
+  execute: ReturnType<DesktopNotification['capture']>;
+  isCurrent: () => boolean;
+  invalidated?: boolean;
+};
+type Action = PopupRequest | { card: null; execute: () => Promise<void> };
 type QueueState = {
   cards: readonly QueuedNotification[];
-  executing: { card: QueuedNotification; invalidated?: boolean } | null;
+  actions: readonly Action[];
 };
 
 export type DesktopToastState = {
@@ -70,14 +79,14 @@ export function desktopNotificationsAvailable() {
 export function useDesktopNotifications(theme: DesktopToastState['theme'], language: DesktopToastState['language'],
   preferences: Pick<HubPreferences, 'desktopNotificationPopups' | 'desktopNotificationDisplay' |
     'desktopNotificationDisplayName' | 'setDesktopNotificationPopups' | 'setDesktopNotificationDisplay'>, log: HubLog) {
-  const [queue, setQueue] = useState<QueueState>({ cards: [], executing: null });
+  const [queue, setQueue] = useState<QueueState>({ cards: [], actions: [] });
   const currentQueue = useRef(queue);
   const updateQueue = useCallback((next: QueueState) => {
     // Native clicks can arrive between React commits.
     currentQueue.current = next;
     setQueue(next);
   }, []);
-  const { cards, executing } = queue;
+  const { cards, actions } = queue;
   const [listening, setListening] = useState(false);
   const [ready, setReady] = useState(false);
   const [opened, setOpened] = useState(false);
@@ -105,16 +114,55 @@ export function useDesktopNotifications(theme: DesktopToastState['theme'], langu
       nextAction: operation.includes('display') ? 'inspect-windows-displays' : 'inspect-popup-delivery' });
   }, [log]);
 
+  const runPopup = useCallback(async ({ card, execute, isCurrent }: PopupRequest): Promise<PopupActionOutcome> => {
+    if (!isCurrent()) return { outcome: 'completed' };
+    const reportClick = (failure: PopupFailure) => report(failure, false, card.notice);
+    try {
+      return await execute({ report: reportClick, isCurrent });
+    } catch {
+      reportClick({ operation: 'handle-click', code: 'WORK_POPUP_CLICK_ACTION_FAILED', cause: 'Notification action rejected' });
+      return { outcome: 'failed', reason: 'unexpectedFailure' };
+    }
+  }, [report]);
+
+  const enqueue = useCallback((request: Action) => {
+    const current = currentQueue.current;
+    updateQueue({ ...current, actions: [...current.actions, request] });
+    if (current.actions.length) return;
+
+    // Only the empty-to-occupied transition starts a drain. Re-read the tail after each await.
+    async function drain() {
+      while (currentQueue.current.actions.length) {
+        const head = currentQueue.current.actions[0];
+        const result = head.card ? await runPopup(head) : await head.execute();
+        const { cards, actions: [active, ...pending] } = currentQueue.current;
+        let next = cards;
+        if (active.card) {
+          const card = active.card;
+          const retained = result && result.outcome !== 'completed' && active.isCurrent() && !active.invalidated
+            ? { notice: card.notice, result } : undefined;
+          next = retained ? cards.map(item => item === card ? retained : item) : cards.filter(item => item !== card);
+        }
+        updateQueue({ cards: next, actions: pending });
+      }
+    }
+    void drain();
+  }, [runPopup, updateQueue]);
+
   const dismiss = useCallback<DesktopNotificationQueue['dismiss']>(matches => {
-    const { cards, executing } = currentQueue.current;
-    let action = executing;
+    const { cards, actions } = currentQueue.current;
+    const executing = actions[0];
+    let invalidate = false;
     const retained = cards.filter(card => {
       if (!matches(card.notice)) return true;
       if (card !== executing?.card) return false;
-      if (!executing.invalidated) action = { card, invalidated: true };
+      invalidate = !executing.invalidated;
       return true;
     });
-    if (retained.length !== cards.length || action !== executing) updateQueue({ cards: retained, executing: action });
+    if (retained.length === cards.length && !invalidate) return;
+    const remaining = actions.filter((action, index) => !index || !action.card || retained.includes(action.card));
+    if (invalidate && executing.card) remaining[0] = { ...executing, invalidated: true };
+    updateQueue({ cards: retained, actions: remaining });
   }, [updateQueue]);
 
   useEffect(() => {
@@ -130,33 +178,19 @@ export function useDesktopNotifications(theme: DesktopToastState['theme'], langu
         failures.current.delete('await-ready');
         setReady(true);
       }, main),
-      listen<ToastClick>(toastClicked, async ({ payload }) => {
+      listen<ToastClick>(toastClicked, ({ payload }) => {
         const isCurrent = () => active && currentSettings.current.enabled
           && payload.generation === currentSettings.current.generation;
-        const { cards, executing } = currentQueue.current;
-        if (executing || !isCurrent()) return;
-        const card = cards.find(card => card.notice.id === payload.id);
-        if (!card) return;
+        const { cards, actions } = currentQueue.current;
+        if (!isCurrent()) return;
+        const card = cards.find(item => item.notice.id === payload.id);
+        if (!card || actions[0]?.card === card) return;
         if (payload.intent === 'dismiss') {
-          updateQueue({ cards: cards.filter(item => item !== card), executing: null });
+          dismiss(notice => notice === card.notice);
           return;
         }
-        if (payload.intent !== 'execute') return;
-        updateQueue({ cards, executing: { card } });
-        const reportClick = (failure: PopupFailure) => report(failure, false, card.notice);
-        let result: PopupActionOutcome = { outcome: 'failed', reason: 'unexpectedFailure' };
-        try {
-          result = await card.notice.onClick({ report: reportClick, isCurrent });
-        } catch {
-          reportClick({ operation: 'handle-click', code: 'WORK_POPUP_CLICK_ACTION_FAILED', cause: 'Notification action rejected' });
-        } finally {
-          const latest = currentQueue.current;
-          const retained = result.outcome !== 'completed' && isCurrent() && !latest.executing?.invalidated
-            ? { notice: card.notice, result } : undefined;
-          updateQueue({ cards: retained
-            ? latest.cards.map(item => item === card ? retained : item)
-            : latest.cards.filter(item => item !== card), executing: null });
-        }
+        if (payload.intent !== 'execute' || actions.some(action => action.card === card)) return;
+        enqueue({ card, execute: card.notice.capture(), isCurrent });
       }, main),
     ];
     void Promise.all(listeners).then(() => {
@@ -172,7 +206,7 @@ export function useDesktopNotifications(theme: DesktopToastState['theme'], langu
       readyTimer.current = undefined;
       for (const listener of listeners) void listener.then(stop => stop()).catch(() => {});
     };
-  }, [report, updateQueue]);
+  }, [report, dismiss, enqueue]);
 
   useEffect(() => {
     if (!listening) return;
@@ -190,9 +224,14 @@ export function useDesktopNotifications(theme: DesktopToastState['theme'], langu
     void applied.current?.then(configured => {
       if (!active || !configured) return;
       if (ready && opened) {
+        const processing = actions[0]?.card;
+        const positions = new Map(actions.map(({ card }, index) => [card, index]));
         const state: DesktopToastState = { theme, language, generation: settings.generation,
-          action: executing ? { cardId: cards.includes(executing.card) ? executing.card.notice.id : null } : null,
-          cards: cards.map(({ notice: { id, completedAt, content }, result }) => ({ id, completedAt, ...content(), result })) };
+          action: processing ? { cardId: cards.includes(processing) ? processing.notice.id : null } : null,
+          cards: cards.map(card => {
+            const { notice: { id, completedAt, content }, result } = card;
+            return { id, completedAt, ...content(), result, waiting: positions.get(card) || undefined };
+          }) };
         void emitTo({ kind: 'WebviewWindow', label: toastWindow }, toastState, state).then(() => {
           failures.current.delete('send-cards');
         }, () => report({ operation: 'send-cards', code: 'WORK_POPUP_SEND_FAILED', cause: 'Toast state event rejected' }));
@@ -216,20 +255,31 @@ export function useDesktopNotifications(theme: DesktopToastState['theme'], langu
       }
     });
     return () => { active = false; };
-  }, [cards, executing, theme, language, listening, opened, ready, settings, preferences, report]);
+  }, [cards, actions, theme, language, listening, opened, ready, settings, preferences, report]);
 
   const show = useCallback<DesktopNotificationQueue['show']>(notice => {
     if (desktopNotificationsAvailable() && preferences.desktopNotificationPopups) {
-      const { cards, executing } = currentQueue.current;
-      if (!cards.some(card => card.notice.id === notice.id)) updateQueue({ cards: [...cards, { notice }], executing });
+      const { cards, actions } = currentQueue.current;
+      if (!cards.some(card => card.notice.id === notice.id)) updateQueue({ cards: [...cards, { notice }], actions });
     }
   }, [preferences, updateQueue]);
   return {
     show, dismiss, settings,
+    scheduleOpenPage<T>(open: () => Promise<T>) {
+      return new Promise<T>((resolve, reject) => {
+        enqueue({ card: null, async execute() {
+          try { resolve(await open()); }
+          catch (error) { reject(error); }
+        } });
+      });
+    },
     setEnabled(enabled: boolean) {
       if (enabled === preferences.desktopNotificationPopups) return;
       preferences.setDesktopNotificationPopups(enabled);
-      if (!enabled) updateQueue({ ...currentQueue.current, cards: [] });
+      if (!enabled) {
+        const actions = currentQueue.current.actions.filter((action, index) => !index || !action.card);
+        updateQueue({ cards: [], actions });
+      }
       const current = currentSettings.current;
       currentSettings.current = {
         ...current, enabled: preferences.desktopNotificationPopups, generation: current.generation + (enabled ? 0 : 1),

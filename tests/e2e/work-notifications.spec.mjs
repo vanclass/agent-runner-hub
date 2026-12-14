@@ -46,7 +46,7 @@ async function checkExportNotification(page, row, notice, expect) {
   await expect.poll(cards).toEqual([]);
 }
 
-test('desktop popup actions exclude other sources and release ownership after failure', async ({ page }) => {
+test('desktop popup actions serialize sources and release ownership after failure', async ({ page }) => {
   await exportTransport(page, transport);
   await configure(page);
   await openAppEntry(page, 'work', 'desktop-notification-settings');
@@ -93,10 +93,16 @@ test('desktop popup actions exclude other sources and release ownership after fa
   await expect.poll(async () => (await snapshot()).ids).toHaveLength(3);
   const { ids } = await snapshot();
   const runner = ids.find(id => id !== project && id !== archive);
-  await clicks(archive, runner, project, runner);
+  const canceled = JSON.stringify(['workload-export', 'cancel', 'popup-request']);
+  await emit('workload-management-result', { method: 'export.start', outcome: 'success',
+    operationId: 'cancel', requestId: 'popup-request', archive: 'C:\\exports\\cancel.zip' });
+  await expect.poll(async () => (await snapshot()).ids).toContain(canceled);
+  await clicks(canceled, project, canceled);
+  const waiting = id => page.evaluate(id => window.exportFixture.cards.find(card => card.id === id)?.waiting, id);
+  await expect.poll(() => waiting(canceled)).toBe(1);
   await dismiss(project);
-  await dismiss(archive);
-  expect(await snapshot()).toEqual({ action: { cardId: project }, ids, commands: ['project_management_open'] });
+  await dismiss(canceled);
+  await expect.poll(snapshot).toEqual({ action: { cardId: project }, ids, commands: ['project_management_open'] });
   await finish('navigation rejected');
   await expect.poll(snapshot).toEqual({ action: null, ids,
     commands: ['project_management_open'] });
@@ -123,7 +129,7 @@ test('desktop popup actions exclude other sources and release ownership after fa
   const projectCalls = Array(3).fill('project_management_open');
 
   await hold('workload_management_select_archive');
-  await clicks(archive, archive, runner);
+  await clicks(archive, archive);
   await expect.poll(snapshot).toEqual({ action: { cardId: archive }, ids: ids.filter(id => id !== project),
     commands: [...projectCalls, 'workload_management_select_archive'] });
   await finish('Explorer failed');
@@ -154,6 +160,12 @@ test('desktop popup actions exclude other sources and release ownership after fa
   await hold('workload_management_select_archive');
   await clicks(activeArchive);
   await expect.poll(async () => (await snapshot()).action).toEqual({ cardId: activeArchive });
+  await emit('workload-management-result', { method: 'export.start', outcome: 'success',
+    operationId: 'pending', requestId: 'popup-request', archive: 'C:\\exports\\pending.zip' });
+  const pending = JSON.stringify(['workload-export', 'pending', 'popup-request']);
+  await expect.poll(async () => (await snapshot()).ids).toContain(pending);
+  await clicks(pending);
+  await expect.poll(() => waiting(pending)).toBe(1);
   await openAppEntry(page, 'work', 'desktop-notification-settings');
   await appItem(page, 'notification-popups').click();
   await expect.poll(async () => (await snapshot()).ids).toEqual([]);
@@ -165,10 +177,12 @@ test('desktop popup actions exclude other sources and release ownership after fa
     'activate_hub', 'workload_management_select_archive'];
   await expect.poll(snapshot).toEqual({ action: { cardId: null }, ids: [laterArchive], commands });
   await clicks(laterArchive);
+  await expect.poll(() => waiting(laterArchive)).toBe(1);
   expect(await snapshot()).toEqual({ action: { cardId: null }, ids: [laterArchive], commands });
   await finish('Explorer rejected after disabling');
-  await expect.poll(snapshot).toEqual({ action: null, ids: [laterArchive], commands });
-  await dismiss(laterArchive);
+  commands.push('workload_management_select_archive');
+  await expect.poll(snapshot).toEqual({ action: { cardId: laterArchive }, ids: [laterArchive], commands });
+  await finish(null);
   await expect.poll(snapshot).toEqual({ action: null, ids: [], commands });
 });
 

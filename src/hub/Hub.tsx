@@ -304,6 +304,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
       }} />
       <Workspace key={selectedId ?? 'single-entry'} runner={selected}
         completionUrl={preferences.workCompletionUrlEnabled ? {
+          scheduleOpenPage: desktopNotifications.scheduleOpenPage,
           lastTrigger: preferences.workCompletionLastTrigger,
           saveTrigger: workCompletionLastTrigger => { preferences.update({ workCompletionLastTrigger }); },
         } : undefined}

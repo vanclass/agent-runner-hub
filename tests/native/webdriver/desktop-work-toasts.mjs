@@ -65,10 +65,10 @@ async function openToasts(browser) {
   });
 }
 
-const sendCards = (browser, cards) =>
+const sendCards = (browser, cards, action = null) =>
   command(browser, 'plugin:event|emit_to', {
     target: { kind: 'WebviewWindow', label: toast }, event: 'desktop-notifications-state',
-    payload: { theme: 'light', language: 'en', generation: 0, cards },
+    payload: { theme: 'light', language: 'en', generation: 0, cards, action },
   });
 
 // Fixture-owned overlapping windows and native observations of the real popup HWND.
@@ -668,6 +668,30 @@ export const desktopWorkToastZOrderCase = defineNativeCase({
         'Added card did not restore topmost ordering for the visible popup');
       unchanged(steps.added, foreground);
       assert.deepEqual(steps.added.rect, hidden.rect, 'Added card changed popup geometry');
+
+      const pair = [card('first', 'Initial display'), card('second', 'Added card')];
+      await sendCards(browser, pair, { cardId: 'first' });
+      await browser.switchToWindow(toast);
+      await browser.waitUntil(() => browser.execute(() =>
+        document.querySelector('.processing:disabled')?.innerText.includes('Processing') &&
+        !!document.querySelector('[data-card="second"]:enabled')), { timeout: commandMs });
+      const dom = new Dom(browser);
+      await dom.click('[data-card="second"]');
+      await browser.switchToWindow('main');
+      await browser.waitUntil(() => browser.execute(() => window.toastProbeClick?.id === 'second'), { timeout: commandMs });
+      assert.deepEqual(await browser.execute(() => window.toastProbeClick), { id: 'second', generation: 0, intent: 'execute' });
+      await sendCards(browser, [pair[0], { ...pair[1], waiting: 1 }], { cardId: 'first' });
+      await browser.switchToWindow(toast);
+      await browser.waitUntil(() => browser.execute(() =>
+        document.querySelector('.waiting')?.innerText.includes('Waiting #1')), { timeout: commandMs });
+      steps.reserved = await fixture.request('observe ' + toastHwnd);
+      unchanged(steps.reserved, foreground);
+      assert.equal(await dom.dispatch('.waiting', 'auxclick', { button: 1 }, 'MouseEvent'), false);
+      await browser.switchToWindow('main');
+      await browser.waitUntil(() => browser.execute(() => window.toastProbeClick?.intent === 'dismiss'), { timeout: commandMs });
+      assert.deepEqual(await browser.execute(() => window.toastProbeClick), { id: 'second', generation: 0, intent: 'dismiss' });
+      steps.canceled = await fixture.request('observe ' + toastHwnd);
+      unchanged(steps.canceled, foreground);
 
       // Hide, let the competitor take the top of the band again, then reuse the same window.
       await sendCards(browser, []);

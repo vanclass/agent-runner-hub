@@ -7,7 +7,8 @@ import { useHubTranslation } from './i18n';
 import { isWorkCompletionTrigger, normalizeWorkCompletionUrl, type BrowserActionOutcome,
   type WorkCompletionTrigger, type WorkCompletionUrl } from './workCompletionUrl';
 
-export function WorkCompletionUrlSettings({ owner, lastTrigger, saveTrigger }: {
+export function WorkCompletionUrlSettings({ owner, lastTrigger, saveTrigger, scheduleOpenPage }: {
+  scheduleOpenPage: <T>(open: () => Promise<T>) => Promise<T>;
   owner: { readonly workCompletionUrl?: WorkCompletionUrl; setWorkCompletionUrl(value: WorkCompletionUrl): void };
   lastTrigger: WorkCompletionTrigger;
   saveTrigger: (trigger: WorkCompletionTrigger) => void;
@@ -79,7 +80,8 @@ export function WorkCompletionUrlSettings({ owner, lastTrigger, saveTrigger }: {
     const input = urlInput.current;
     setFeedback(undefined);
     try {
-      const result = await invoke<BrowserActionOutcome>('work_completion_url', { url, action: 'open_new_tab' });
+      const result = await scheduleOpenPage(() =>
+        invoke<BrowserActionOutcome>('work_completion_url', { url, action: 'open_new_tab' }));
       if (result.outcome === 'interrupted' && urlInput.current === input) setFeedback('openInterrupted');
     } catch {
       if (urlInput.current === input) setFeedback('openFailed');

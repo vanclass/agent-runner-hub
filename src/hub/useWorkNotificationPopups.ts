@@ -40,52 +40,57 @@ export function useWorkNotificationPopups(dismiss: DesktopNotificationQueue['dis
             preparation.code].filter(Boolean).join(' · ')
           : [runModeLabel(runMode), project].filter(Boolean).join(' · '),
       }),
-      async onClick({ report, isCurrent }) {
+      capture() {
         const { desktopWorkCopyRevision, desktopWorkActivateHub } = preferences;
         const config = completion && preferences.workCompletionUrlEnabled ? sessions.get(tabId)?.workCompletionUrl : undefined;
-        const sendRevision = config?.url && config.trigger === 'send-revision' ? revision : undefined;
-        let localResult: PopupActionOutcome = { outcome: 'completed' };
-        let clipboardFailed = false;
-        if (completion && (desktopWorkCopyRevision || sendRevision) && revision) {
-          try { await writeText(revision); }
-          catch {
-            clipboardFailed = true;
-            localResult = { outcome: 'failed', reason: 'clipboardFailed' };
-            report({ operation: 'copy-revision', code: 'WORK_POPUP_CLIPBOARD_FAILED', cause: 'Clipboard write rejected' });
+        const destination = config?.url;
+        const sendRevision = destination && config.trigger === 'send-revision' ? revision : undefined;
+        return async ({ report, isCurrent }) => {
+          // Tab removal can precede the React effect that dismisses its cards.
+          if (!sessions.get(tabId)) return { outcome: 'completed' };
+          let localResult: PopupActionOutcome = { outcome: 'completed' };
+          let clipboardFailed = false;
+          if (completion && (desktopWorkCopyRevision || sendRevision) && revision) {
+            try { await writeText(revision); }
+            catch {
+              clipboardFailed = true;
+              localResult = { outcome: 'failed', reason: 'clipboardFailed' };
+              report({ operation: 'copy-revision', code: 'WORK_POPUP_CLIPBOARD_FAILED', cause: 'Clipboard write rejected' });
+            }
           }
-        }
-        const url = (!sendRevision || !clipboardFailed) ? config?.url : undefined;
-        if (desktopWorkActivateHub && isCurrent()) {
-          try {
-            await invoke('activate_hub');
-          } catch (failure) {
-            if (!clipboardFailed) localResult = { outcome: 'failed', reason: 'activationFailed' };
-            const cause = failure && typeof failure === 'object' && 'cause' in failure && typeof failure.cause === 'string'
-              ? failure.cause : 'Could not activate the Hub window';
-            report({ operation: 'activate-hub', code: 'WORK_POPUP_ACTIVATE_FAILED', cause });
+          const url = (!sendRevision || !clipboardFailed) ? destination : undefined;
+          if (desktopWorkActivateHub && isCurrent()) {
+            try {
+              await invoke('activate_hub');
+            } catch (failure) {
+              if (!clipboardFailed) localResult = { outcome: 'failed', reason: 'activationFailed' };
+              const cause = failure && typeof failure === 'object' && 'cause' in failure && typeof failure.cause === 'string'
+                ? failure.cause : 'Could not activate the Hub window';
+              report({ operation: 'activate-hub', code: 'WORK_POPUP_ACTIVATE_FAILED', cause });
+            }
+            if (isCurrent() && sessions.get(tabId)) select(tabId);
           }
-          if (isCurrent() && sessions.get(tabId)) select(tabId);
-        }
-        if (url && isCurrent()) {
-          try {
-            const result = await invoke<BrowserActionOutcome>('work_completion_url', {
-              url, revision: sendRevision,
-            });
-            if (result.outcome === 'completed') return sendRevision ? result : localResult;
-            return { outcome: 'interrupted',
-              reason: result.reason === 'check_conversation' ? 'checkConversation' : 'browserDeparted' };
-          } catch (failure) {
-            let reason: 'browserFailed' | 'existingDraft' | 'checkConversation' = 'browserFailed';
-            if (failure && typeof failure === 'object' && 'code' in failure && typeof failure.code === 'string'
-              && 'cause' in failure && typeof failure.cause === 'string') {
-              report({ operation: 'completion-url', code: failure.code, cause: failure.cause });
-              if (failure.code === 'WORK_POPUP_BROWSER_DRAFT') reason = 'existingDraft';
-              if ('submission_uncertain' in failure && failure.submission_uncertain === true) reason = 'checkConversation';
-            } else report({ operation: 'completion-url', code: 'WORK_POPUP_BROWSER_FAILED', cause: 'Browser action rejected' });
-            return { outcome: 'failed', reason };
+          if (url && isCurrent()) {
+            try {
+              const result = await invoke<BrowserActionOutcome>('work_completion_url', {
+                url, revision: sendRevision,
+              });
+              if (result.outcome === 'completed') return sendRevision ? result : localResult;
+              return { outcome: 'interrupted',
+                reason: result.reason === 'check_conversation' ? 'checkConversation' : 'browserDeparted' };
+            } catch (failure) {
+              let reason: 'browserFailed' | 'existingDraft' | 'checkConversation' = 'browserFailed';
+              if (failure && typeof failure === 'object' && 'code' in failure && typeof failure.code === 'string'
+                && 'cause' in failure && typeof failure.cause === 'string') {
+                report({ operation: 'completion-url', code: failure.code, cause: failure.cause });
+                if (failure.code === 'WORK_POPUP_BROWSER_DRAFT') reason = 'existingDraft';
+                if ('submission_uncertain' in failure && failure.submission_uncertain === true) reason = 'checkConversation';
+              } else report({ operation: 'completion-url', code: 'WORK_POPUP_BROWSER_FAILED', cause: 'Browser action rejected' });
+              return { outcome: 'failed', reason };
+            }
           }
-        }
-        return localResult;
+          return localResult;
+        };
       },
     };
     return notice;

@@ -24,7 +24,11 @@ export function Workspace({ runner, session, installation, entry, onSelectRunner
   fileDropActive?: boolean; fileDropUnavailable?: boolean;
   failureActions?: FailureActions;
   recover?: () => void;
-  completionUrl?: { lastTrigger: WorkCompletionTrigger; saveTrigger: (trigger: WorkCompletionTrigger) => void };
+  completionUrl?: {
+    lastTrigger: WorkCompletionTrigger;
+    saveTrigger: (trigger: WorkCompletionTrigger) => void;
+    scheduleOpenPage: <T>(open: () => Promise<T>) => Promise<T>;
+  };
 }) {
   useHubTranslation();
   const singleEntry = !runner;

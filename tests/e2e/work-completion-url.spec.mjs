@@ -372,6 +372,114 @@ test('completion URL Single Entry transfers configured and empty snapshots to th
   await expect(trigger(page)).toHaveValue('send-revision');
 });
 
+async function publish(page, first, id, published) {
+  await page.evaluate(async ({ first, id, published }) => {
+    const { terminalWork } = await import('/tests/fixtures/work.ts');
+    const fixture = window.__nativeFixture;
+    const work = terminalWork(id, id, published ? {
+      run_mode: 'task-run', work_id: { kind: 'task', id: String(id) },
+    } : {});
+    fixture.notify(first, 'work.changed', { change: 'created', work });
+    fixture.notify(first, 'work.changed', { change: 'updated', work: {
+      ...work, event_id: id + 1, state: 'succeeded', terminal: true, outcome: 'succeeded',
+      ...(published ? { result: { published_revision: published }, owner: 'task_completion' } : {}),
+    } });
+  }, { first, id, published });
+}
+
+test('popup reservations isolate revisions and serialize both directions with Open Page', async ({ page }) => {
+  await transport(page);
+  await configure(page);
+  await settings(page);
+  await appItem(page, 'notification-popups').click();
+  await appItem(page, 'work-completion-url').click();
+  await dismissMenu(page);
+  await create(page);
+  const first = await activeFixtureSession(page);
+  await configureUrl(page, conversation, 'send-revision');
+  await create(page);
+  const second = await activeFixtureSession(page);
+  await configureUrl(page, projectConversation, 'send-revision');
+  const cards = () => page.evaluate(() => window.exportFixture.cards);
+  const actions = () => page.evaluate(() => window.exportFixture.actions);
+  const click = ({ id }, intent = 'execute') => page.evaluate(({ id, intent }) =>
+    window.exportEvent('desktop-notification-clicked', { id, intent, generation: window.exportFixture.settings.generation }),
+  { id, intent });
+  const settle = (outcome, failure) => page.evaluate(({ outcome, failure }) => {
+    window.exportFixture.browserOutcome = outcome;
+    window.exportFixture.finishAction(failure);
+  }, { outcome, failure });
+  const send = (url, revision) => [
+    ['plugin:clipboard-manager|write_text', { label: undefined, text: revision }],
+    ['activate_hub', {}], ['work_completion_url', { url, revision }],
+  ];
+
+  await publish(page, first, 10, 'A');
+  await expect.poll(cards).toHaveLength(1);
+  await publish(page, first, 20, 'C');
+  await expect.poll(cards).toHaveLength(2);
+  await publish(page, second, 30, 'B');
+  await expect.poll(cards).toHaveLength(3);
+  await page.evaluate(() => { window.exportFixture.holdAction = 'work_completion_url'; });
+  const [a, c, b] = await cards();
+  await click(a);
+  const expected = send(conversation, 'A');
+  await expect.poll(actions).toEqual(expected);
+  await click(b);
+  await click(b);
+  await click(c);
+  await click(a);
+  await expect.poll(cards).toEqual([a, { ...c, waiting: 2 }, { ...b, waiting: 1 }]);
+  await expect(row(page, 0)).toHaveClass(/active/);
+  await configureUrl(page, ordinary, 'none');
+  await runner(page, 1);
+  await configureUrl(page, ordinary, 'none');
+  await settings(page);
+  await appItem(page, 'work-activate-hub').click();
+  await dismissMenu(page);
+  await button(page).click();
+  await urlActions(page).last().click();
+  await page.keyboard.press('Escape');
+  expect(await actions()).toEqual(expected);
+
+  await settle({ outcome: 'interrupted', reason: 'check_conversation' });
+  expected.push(...send(projectConversation, 'B'));
+  await expect.poll(actions).toEqual(expected);
+  const interrupted = { ...a, result: { outcome: 'interrupted', reason: 'checkConversation' } };
+  await expect.poll(cards).toEqual([interrupted, { ...c, waiting: 1 }, b]);
+  await settle(null, { code: 'WORK_POPUP_BROWSER_DRAFT', cause: 'Existing draft' });
+  expected.push(...send(conversation, 'C'));
+  await expect.poll(actions).toEqual(expected);
+  await expect(row(page, 0)).toHaveClass(/active/);
+  const failed = { ...b, result: { outcome: 'failed', reason: 'existingDraft' } };
+  await expect.poll(cards).toEqual([interrupted, c, failed]);
+  await settle();
+  expected.push(['work_completion_url', { url: ordinary, action: 'open_new_tab' }]);
+  await expect.poll(actions).toEqual(expected);
+  await expect.poll(cards).toEqual([interrupted, failed]);
+
+  // Both clipboard and activation must wait behind Open Page, including on an explicit retry.
+  await settings(page);
+  await appItem(page, 'work-copy-revision').click();
+  await appItem(page, 'work-activate-hub').click();
+  await dismissMenu(page);
+  await click(b);
+  await click(a);
+  await expect.poll(cards).toEqual([{ ...interrupted, waiting: 2 }, { ...failed, waiting: 1 }]);
+  await tabAction(row(page, 1), 'close');
+  const close = page.locator('.tab-close-dialog');
+  if (await close.isVisible()) await close.locator('.tab-close-actions button').last().click();
+  await expect.poll(cards).toEqual([{ ...interrupted, waiting: 1 }]);
+  expect(await actions()).toEqual(expected);
+  await settle(null, new Error('Open Page rejected'));
+  expected.push(['plugin:clipboard-manager|write_text', { label: undefined, text: 'A' }],
+    ['activate_hub', {}], ['work_completion_url', { url: ordinary, revision: undefined }]);
+  await expect.poll(actions).toEqual(expected);
+  await settle();
+  await expect.poll(cards).toEqual([]);
+  expect(await actions()).toEqual(expected);
+});
+
 test('completion URL popup uses click-time originating tab and captured publication with ordered actions', async ({ page }) => {
   await transport(page);
   await configure(page);
@@ -386,18 +494,7 @@ test('completion URL popup uses click-time originating tab and captured publicat
   const cards = () => page.evaluate(() => window.exportFixture.cards);
   const actions = () => page.evaluate(() => window.exportFixture.actions);
   async function completion(id, published) {
-    await page.evaluate(async ({ first, id, published }) => {
-      const { terminalWork } = await import('/tests/fixtures/work.ts');
-      const fixture = window.__nativeFixture;
-      const work = terminalWork(id, id, published ? {
-        run_mode: 'task-run', work_id: { kind: 'task', id: String(id) },
-      } : {});
-      fixture.notify(first, 'work.changed', { change: 'created', work });
-      fixture.notify(first, 'work.changed', { change: 'updated', work: {
-        ...work, event_id: id + 1, state: 'succeeded', terminal: true, outcome: 'succeeded',
-        ...(published ? { result: { published_revision: published }, owner: 'task_completion' } : {}),
-      } });
-    }, { first, id, published });
+    await publish(page, first, id, published);
     await expect.poll(cards).toHaveLength(1);
     expect(await actions()).toEqual([]);
   }
