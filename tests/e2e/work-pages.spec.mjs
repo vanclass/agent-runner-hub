@@ -137,6 +137,50 @@ test('malformed or absent occurrence and replay ranges cannot erase or create pa
   expect(result).toEqual([1,['original','invalid','missing','history']]);
 });
 
+test('a rejected batch between valid starts only marks its own occurrence', async ({ page }) => {
+  await setup(page);
+  const result = await page.evaluate(async () => {
+    const { pages, send, bind, packet, lines } = window.pagesTest;
+    await send(packet('first', 'before', { end: false }));
+    const initial = pages.liveCoverageLimited;
+    await send(packet('broken', 'damaged', { bad: true }) + packet('last', 'after'));
+    const live = [pages.liveCoverageLimited, await lines()];
+    await send(bind(1, 'first') + bind(3, 'last'));
+    pages.select(1);
+    const failed = [pages.selector(1), pages.removable(1), await lines()];
+    pages.select(2);
+    return { initial, live, failed, first: [pages.selector(2)?.task_number, await lines()],
+      last: pages.selector(0)?.task_number };
+  });
+  expect(result).toEqual({ initial: false, live: [false, ['after']], last: '3', first: ['1', ['before']],
+    failed: [undefined, false, ['damaged', 'Terminal history restoration could not be confirmed.']] });
+});
+
+test('failed commit warns on its unbound page and retains captured output', async ({ page }) => {
+  await setup(page, true);
+  const nav = page.locator('.work-pages');
+  const warning = nav.getByRole('status');
+  const rows = page.locator('.terminal-host .xterm-rows');
+  await page.evaluate(async () => {
+    const { send, packet } = window.pagesTest;
+    await send(packet('bad', 'visible output', { bad: true }));
+  });
+  await expect(rows).toContainText('visible output');
+  await expect(warning).toBeVisible();
+  await page.evaluate(async () => {
+    const { send, bind, packet } = window.pagesTest;
+    await send(bind(2, 'next') + packet('next', 'independent'));
+  });
+  await expect(rows).toContainText('independent');
+  await expect(warning).toHaveCount(0);
+  await nav.getByText('2').click();
+  const history = page.locator('.work-page-output .xterm-rows');
+  await expect(history).toContainText('visible output');
+  await expect(history).toContainText('Terminal history restoration could not be confirmed.');
+  await nav.getByText('1').click();
+  await expect(rows).toContainText('independent');
+});
+
 test('commit still owns attribution, and a new writer scopes the occurrence', async ({ page }) => {
   await setup(page);
   const result = await page.evaluate(async () => {
@@ -299,6 +343,20 @@ test('mounted page groups, search and log navigation stay local', async ({ page 
   await expect(nav).toHaveText('«‹123›»');
   await nav.getByText('1').click({ button: 'right' });
   await expect(page.getByRole('menuitem', { name: 'Delete Page', exact: true })).toBeDisabled();
+});
+
+test('an invalid split commit terminator warns only after the failure', async ({ page }) => {
+  await setup(page);
+  const result = await page.evaluate(async () => {
+    const { pages, send, packet, bind, lines } = window.pagesTest;
+    await send(packet('broken', 'captured').slice(0, -1));
+    const waiting = pages.liveCoverageLimited;
+    await send('[0m');
+    const failed = [pages.liveCoverageLimited, pages.selector(0), await lines()];
+    await send(bind(2, 'valid') + packet('valid', 'recovered'));
+    return [waiting, failed, pages.liveCoverageLimited, pages.selector(0)?.task_number, await lines()];
+  });
+  expect(result).toEqual([false, [true, undefined, ['captured']], false, '2', ['recovered']]);
 });
 
 test('a split commit survives resize and independent work recovers after a prefix gap', async ({ page }) => {

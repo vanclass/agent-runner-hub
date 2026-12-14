@@ -203,13 +203,20 @@ export class RunnerPages {
 
   missingPrefix() {
     for (const page of this.records) if (page.key && page.text === undefined) page.incomplete = true;
+    this.pending = [];
     this.gap();
   }
 
-  gap() {
-    if (this.open) this.open.page.incomplete = true;
+  gap(cuts: Cut[] = []) {
+    // Starts rotate synchronously, so the live page may already be a later occurrence.
+    const keys = new Set(cuts.map(cut => cut.key).filter(Boolean));
+    if (keys.size) {
+      for (const page of this.records) if (page.key && keys.has(page.key)) page.incomplete = true;
+    } else if (this.open) {
+      this.open.page.incomplete = true;
+      this.pending = this.pending.filter(span => span !== this.open);
+    }
     this.open = undefined;
-    this.pending = [];
     this.notify();
   }
 
@@ -219,7 +226,7 @@ export class RunnerPages {
   }
 
   commit(writer: string, batch: number, cuts: Cut[]) {
-    if (this.writer !== writer || this.batch + 1 !== batch) this.gap();
+    if (this.open && (this.writer !== writer || this.batch + 1 !== batch)) this.gap();
     this.writer = writer;
     this.batch = batch;
     if (!cuts.length) return;
@@ -245,7 +252,8 @@ export class RunnerPages {
       this.through = 0;
     }
     let links = this.records.reduce((sum, page) => sum + page.links.length, 0);
-    this.pending = this.pending.filter(({ start: { boundary }, writer, batch, end, page }) => {
+    this.pending = this.pending.filter(span => {
+      const { start: { boundary }, writer, batch, end, page } = span;
       const binding = reader?.bindings.get(boundary);
       let link = page.links.find(l => l.writer === writer && l.batch === batch && l.boundary === boundary);
       if (!link && binding && reader?.stream) {
@@ -259,7 +267,8 @@ export class RunnerPages {
         links++;
         this.through = Math.max(this.through, binding.sequence);
       }
-      if (!link || !end) return true;
+      if (!link) return true;
+      if (!end) return span === this.open;
       if (end.divider) {
         if (link.divider !== end.divider &&
           !(binding && reader?.stream === link.stream && reader.complete(binding, end.divider))) return true;
@@ -373,7 +382,8 @@ export class RunnerPages {
     if (this.showing === selected) return;
     const { history, text, incomplete } = selected;
     const content = history ? history.text + (history.incomplete ? '\r\n' + t('lifecycle.historyIncomplete') : '')
-      : incomplete || text === undefined ? t('lifecycle.historyUnverified') : text;
+      : text === undefined ? t('lifecycle.historyUnverified')
+      : incomplete ? text + '\r\n' + t('lifecycle.historyUnverified') : text;
     this.display ??= new RunnerHistoryViewer(this.source);
     this.display.render(content, selected.top);
     this.showing = selected;
