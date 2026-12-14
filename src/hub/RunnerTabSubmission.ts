@@ -107,7 +107,6 @@ export class RunnerTabSubmission {
     try {
       this.input.submitForeground(text);
       this.presentation.pages.follow();
-      this.presentation.logViewport.jumpToLatest();
     } catch (reason) { this.submissionBlocked(reason); }
   }
   observe() {
@@ -156,7 +155,6 @@ export class RunnerTabSubmission {
       try {
         this.input.submitForeground(text);
         this.presentation.pages.follow();
-        this.presentation.logViewport.jumpToLatest();
         if (text) this.clearSubmittedDraft(text);
         this.host.changed();
       } catch (reason) { this.submissionBlocked(reason); }
@@ -182,8 +180,8 @@ export class RunnerTabSubmission {
       this.submissionBlocked(reason);
       return;
     }
-    this.presentation.logViewport.jumpToLatest();
-    if (!command) this.presentation.pages.follow();
+    if (command) (this.presentation.pages.projection?.logViewport ?? this.presentation.logViewport).jumpToLatest();
+    else this.presentation.pages.follow();
     const input = this.inputs.begin(text, selection);
     this.clearSubmittedDraft(text);
     const revision = this.draftRevision;

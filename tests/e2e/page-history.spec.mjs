@@ -81,6 +81,12 @@ test('cold recovery gate, unsupported and unavailable history and late admission
       const projection = pages.projection?.terminal;
       if (projection) await new Promise(done => projection.write('', done));
       const text = projection?.buffer.normal.getLine(0).translateToString(true);
+      if (projection) {
+        if (pages.index !== 0 || pages.selector(0).issue_run_id !== 'exact') throw Error('Wrong restored page');
+        presentation.terminal.options.scrollback = 1;
+        await new Promise(done => presentation.terminal.write('live\r\n'.repeat(100), done));
+        if (projection.buffer.normal.getLine(0).translateToString(true) !== text) throw Error('History changed');
+      }
       pages.delete(0, false);
       pages.observe(control);
       results[scenario] = [calls, text === 'exact' ? 'exact' : text ? 'diagnostic' : 'none', pages.count, !!pages.latest];

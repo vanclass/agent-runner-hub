@@ -1,6 +1,7 @@
 """Run the capacity-recovery contract fixture on Hub-owned Local Control pipes."""
 import json
 import os
+import sys
 from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
@@ -220,6 +221,16 @@ def run(args, installation, signals, case):
                 if (signals / "evict").exists() and not getattr(runner, "evicted", False):
                     runner.evicted = True
                     runner.page_console.raw_output("\n".join(f"scroll {i}" for i in range(200)))
+                for phase in ("visible_progress", "progress"):
+                    if not (signals / phase).exists() or getattr(runner, phase + "_sent", False):
+                        continue
+                    setattr(runner, phase + "_sent", True)
+                    for step in range(12):
+                        sys.stdout.write(f"\r\x1b[2K{phase} step {step}")
+                        sys.stdout.flush()
+                        time.sleep(0.07)
+                    sys.stdout.write("\r\n")
+                    sys.stdout.flush()
                 if (signals / "more").exists() and getattr(runner, "page_console", None):
                     runner.page_console.raw_output("continued seven")
                     runner.page_console = None

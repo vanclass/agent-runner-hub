@@ -37,7 +37,7 @@ export function PageNavigation({ pages }: { pages: RunnerPages }) {
         { id: 'delete', label: t('terminal.deletePage'), disabled: !pages.removable(menu.index),
           select: () => pages.delete(menu.index, false) },
         { id: 'earlier', label: t('terminal.deleteEarlier'),
-          disabled: !Array.from({ length: menu.index }, (_, i) => pages.removable(i)).some(Boolean),
+          disabled: !Array.from({ length: count - menu.index - 1 }, (_, i) => pages.removable(menu.index + 1 + i)).some(Boolean),
           select: () => pages.delete(menu.index, true) },
       ]]} />}
   </nav>;

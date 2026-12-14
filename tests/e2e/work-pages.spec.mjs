@@ -79,6 +79,86 @@ async function setup(page, mounted = false) {
   }, mounted ? await activePty(page) : undefined);
 }
 
+test('mutable output preserves a scrolled projection and selection', async ({ page }) => {
+  await setup(page);
+  const result = await page.evaluate(async () => {
+    const { pages, packet, send, bind, lines } = window.pagesTest;
+    await send(bind(1, 'live') + packet('live', Array.from({ length: 50 }, (_, i) => 'row ' + i).join('\r\n'), { end: false }));
+    const { terminal, logViewport } = pages.projection;
+    terminal.open(document.body.appendChild(document.createElement('div')));
+    const frame = () => new Promise(requestAnimationFrame);
+    const update = async text => { await send(text); await frame(); await lines(terminal); await frame(); };
+    await update('progress 100');
+    terminal.scrollLines(-12);
+    await frame();
+    terminal.select(0, 30, 3);
+    const before = terminal.buffer.active.viewportY;
+    const positions = [];
+    terminal.onScroll(y => positions.push(y));
+    await update('\r\x1b[Kshort');
+    const after = terminal.buffer.active.viewportY;
+    const selection = terminal.getSelection();
+    await update('\r\nappended');
+    const appended = terminal.buffer.active.viewportY;
+    logViewport.jumpToLatest();
+    await update('\r\nlatest');
+    return { before, after, selection, appended, positions, away: logViewport.awayFromLatest(),
+      tail: (await lines()).slice(-3) };
+  });
+  expect(result).toMatchObject({ after: result.before, appended: result.before, selection: 'row',
+    away: false, tail: ['short', 'appended', 'latest'] });
+});
+
+test('wheel history in a live page stays put until composer submission', async ({ page }) => {
+  await setup(page, true);
+  await page.evaluate(async () => {
+    const { bind, packet, send } = window.pagesTest;
+    await send(bind(7, 'wheel') + packet('wheel',
+      Array.from({ length: 150 }, (_, i) => 'entry ' + i).join('\r\n'), { end: false }));
+  });
+  const output = page.locator('.work-page-output');
+  const rows = output.locator('.xterm-rows');
+  const latest = page.locator('.runner-log-latest');
+  await expect(rows).toContainText('entry 149');
+  await output.locator('.xterm-screen').hover();
+  await page.mouse.wheel(0, -1600);
+  await expect(latest).toBeVisible();
+  const first = rows.locator(':scope > div').first();
+  const top = await first.textContent();
+  await page.evaluate(async () => {
+    const { send } = window.pagesTest;
+    await send('initial progress');
+    await new Promise(requestAnimationFrame);
+    await send('\r\x1b[Kupdated\r\nsubmitted tail\r\n');
+  });
+  await expect(rows).toContainText(top);
+  const input = page.locator('textarea[data-instruction]');
+  await input.fill('continue the work');
+  await expect(first).toHaveText(top);
+  await expect(latest).toBeVisible();
+  await input.press('Enter');
+  await expect(latest).toHaveCount(0);
+  await expect(rows).toContainText('submitted tail');
+  await page.evaluate(() => window.pagesTest.send('after submit\r\n'));
+  await expect(rows).toContainText('after submit');
+});
+
+test('ordered follow-ups and page transitions keep a single projection mounted', async ({ page }) => {
+  await setup(page);
+  const result = await page.evaluate(async () => {
+    const { pages, bind, packet, send, lines } = window.pagesTest;
+    await send(bind(1, 'a') + packet('a', 'first', { end: false }));
+    const display = pages.projection;
+    const lost = [];
+    pages.subscribe(() => { if (display !== pages.projection) lost.push(pages.index); });
+    await send(bind(1, 'b') + packet('b', 'second'));
+    const combined = await lines();
+    await send(bind(2, 'c') + packet('c', 'third'));
+    return { combined, next: await lines(), lost };
+  });
+  expect(result).toEqual({ combined: ['first', 'second'], next: ['third'], lost: [] });
+});
+
 test('mounted page groups, search and log navigation stay local', async ({ page }) => {
   await setup(page, true);
   await page.evaluate(async () => {
@@ -87,9 +167,10 @@ test('mounted page groups, search and log navigation stay local', async ({ page 
       ('row ' + i + '\r\n').repeat(80) + 'bottom ' + i));
   });
   const nav = page.locator('.work-pages'), output = page.locator('.work-page-output');
-  await expect(nav).toHaveText('«‹67›»');
-  await nav.locator('button').first().click();
   await expect(nav).toHaveText('«‹12345›»');
+  await expect(nav.locator('[aria-current]')).toHaveText('1');
+  await nav.locator('button').last().click();
+  await expect(nav).toHaveText('«‹67›»');
   await expect(output.locator('.xterm-rows')).toContainText('bottom 2');
   const row = await output.locator('.xterm-rows > div').filter({ hasText: 'row 2' }).first().boundingBox();
   await page.mouse.move(row.x + 1, row.y + row.height / 2);
@@ -113,14 +194,14 @@ test('mounted page groups, search and log navigation stay local', async ({ page 
   await input.press('PageUp');
   await page.locator('.runner-log-latest').click();
   await expect(output.locator('.xterm-rows')).toContainText('bottom 2');
-  await expect(nav.locator('[aria-current]')).toHaveText('2');
-  await nav.getByText('2').click({ button: 'right' });
+  await expect(nav.locator('[aria-current]')).toHaveText('6');
+  await nav.getByText('6').click({ button: 'right' });
   await page.getByRole('menuitem', { name: 'Delete Page', exact: true }).click();
   await expect(output.locator('.xterm-rows')).toContainText('bottom 3');
-  await nav.getByText('4').click({ button: 'right' });
+  await nav.getByText('3').click({ button: 'right' });
   await page.getByRole('menuitem', { name: 'Delete All Earlier Pages' }).click();
   await expect(nav).toHaveText('«‹123›»');
-  await nav.getByText('3').click({ button: 'right' });
+  await nav.getByText('1').click({ button: 'right' });
   await expect(page.getByRole('menuitem', { name: 'Delete Page', exact: true })).toBeDisabled();
 });
 
@@ -157,10 +238,10 @@ test('a split commit survives resize and independent work recovers after a prefi
     presentation.terminal.reset();
     await send(bind(2, 'later') + packet('later', 'independent'));
     const after = await lines();
-    pages.select(0);
+    pages.select(1);
     const missing = await lines();
     window.pagesTest.settle(1);
-    pages.delete(0, false);
+    pages.delete(1, false);
     return { before, projected, count: pages.count, after, missing };
   });
   expect(result).toMatchObject({ before: 0, projected: ['styled'], count: 1, after: ['independent'] });
@@ -187,7 +268,7 @@ test('independent work follows the restored page and capacity retires the old se
   });
   expect(result.restored[0]).toBe('retained');
   expect(result.restored.length).toBeGreaterThan(1);
-  expect(result.selected).toEqual([2, 1, ['second']]);
+  expect(result.selected).toEqual([2, 0, ['second']]);
   expect(result.latest).toBe(false);
   expect(result.count).toBe(1);
 });
@@ -209,14 +290,36 @@ test('workspace persists only the latest surviving selector and clears the last 
       await send(bind(id, String(id)) + packet(String(id), 'private page ' + id));
       settle(id);
     }
-    pages.delete(1, false);
+    pages.delete(0, false);
     pages.delete(0, false);
     return saved;
   });
   expect(result).toEqual(['1', '2', '1', null]);
 });
 
-test('marker eviction follows the source until another page can be projected', async ({ page }) => {
+test('selected work survives renumbering and completed marker eviction', async ({ page }) => {
+  await setup(page);
+  const result = await page.evaluate(async () => {
+    const { pages, terminal, packet, send, bind, settle, lines } = window.pagesTest;
+    terminal.options.scrollback = 3;
+    for (const id of ['A', 'B', 'C']) {
+      await send(bind(id, id) + packet(id, '\x1b[31m' + id + '\x1b[0m\r\n' + 'line\r\n'.repeat(25) + id + ' end'));
+      settle(id);
+    }
+    const order = [0, 1, 2].map(i => pages.selector(i).task_number);
+    pages.select(2);
+    await send(bind('D', 'D') + packet('D', 'fourth'));
+    const index = pages.index;
+    pages.select(1);
+    await lines();
+    pages.select(index);
+    const content = await lines();
+    return { order, index, content, color: pages.projection.terminal.buffer.normal.getLine(0).getCell(0).getFgColor() };
+  });
+  expect(result).toEqual({ order: ['C', 'B', 'A'], index: 3, content: ['A', ...Array(25).fill('line'), 'A end'], color: 1 });
+});
+
+test('open and closed content survives source scrollback eviction', async ({ page }) => {
   await setup(page);
   const result = await page.evaluate(async () => {
     const { pages, terminal, packet, send, bind, lines } = window.pagesTest;
@@ -227,16 +330,18 @@ test('marker eviction follows the source until another page can be projected', a
     await new Promise(requestAnimationFrame);
     const live = [marker.isDisposed, pages.isContinuous, pages.liveCoverageLimited];
     await send('still visible\r\n');
+    await new Promise(requestAnimationFrame);
     const tail = (await lines()).at(-1);
+    await send(packet('long', 'closed', { start: false }));
     await send(bind(2, 'next') + packet('next', 'independent'));
     const next = [pages.index, pages.liveCoverageLimited, await lines()];
-    pages.select(0);
+    pages.select(1);
     return { live, tail, next, history: await lines() };
   });
-  expect(result.live).toEqual([true, true, true]);
+  expect(result.live).toEqual([true, false, false]);
   expect(result.tail).toBe('still visible');
-  expect(result.next).toEqual([1, false, ['independent']]);
-  expect(result.history.join('')).toMatch(/history|기록/i);
+  expect(result.next).toEqual([0, false, ['independent']]);
+  expect(result.history).toEqual(['begin', ...Array(30).fill('scroll'), 'still visible', 'closed']);
 });
 
 test('finalized partial Issue survives incomplete coverage and replaces only eligible references', async ({ page }) => {
@@ -250,13 +355,13 @@ test('finalized partial Issue survives incomplete coverage and replaces only eli
     pages.gap();
     const fields = { run_mode: issue.run_mode, owner: 'issue_lifecycle', work_id: { kind: 'issue', id: 'partial' } };
     settle(2, 'incomplete', { ...fields, terminal: false });
-    const before = [pages.removable(1), pages.latest.task_number];
+    const before = [pages.removable(0), pages.latest.task_number];
     settle(2, 'incomplete', fields);
-    const after = [pages.removable(1), pages.latest];
+    const after = [pages.removable(0), pages.latest];
     await send(bind(3, 'active') + packet('active', 'running', { end: false }));
     pages.setCapacity(2);
     const retained = pages.latest;
-    pages.delete(0, false);
+    pages.delete(1, false);
     return [before, after, retained, pages.count, !!pages.latest];
   });
   const issue = { run_mode: 'issue-run', issue_run_id: 'partial' };
@@ -270,19 +375,19 @@ test('only exact non-resumable work can be deleted alongside suspended or uncert
     pages.bind(control, undefined, false, () => {});
     for (let i = 1; i <= 4; i++) await send(bind(i, String(i)) + packet(String(i), 'body'));
     settle(1, 'failed', { owner: 'task_suspension', state: 'suspended', terminal: false });
-    const reference = { family: 'task-run', ...pages.selector(1) };
+    const reference = { family: 'task-run', ...pages.selector(2) };
     control.recovery = { connectedLifecycle: { reference, terminal: false, disposition: 'suspended' } };
     settle(2, 'interrupted', { owner: 'task_termination' });
     settle(3, 'interrupted', { owner: 'task_termination' });
     settle(4, 'unknown', { owner: 'task_termination', terminal: false });
     const before = [0, 1, 2, 3].map(i => pages.removable(i));
-    pages.delete(3, true);
+    pages.delete(0, true);
     const remaining = pages.state().pages.map(p => p.selector.task_number);
     control.recovery.connectedLifecycle = { reference, terminal: true, disposition: 'discarded' };
     pages.observe(control);
     return [before, remaining, pages.latest?.task_number];
   });
-  expect(result).toEqual([[false, false, true, false], ['1', '2', '4'], '2']);
+  expect(result).toEqual([[false, true, false, false], ['1', '2', '4'], '2']);
 });
 
 test('terminal Subagent invocation needs exact settlement without a correction boundary', async ({ page }) => {
@@ -328,7 +433,7 @@ test('Direct recovery protects its turn while an independent settled turn remain
     pages.observe(control);
     return [before, kept, pages.latest?.direct_turn_id];
   });
-  expect(result).toEqual([[true, false, 'first'], 'second', 'second']);
+  expect(result).toEqual([[false, true, 'first'], 'second', 'second']);
 });
 
 test('a saved selector is cleared when that exact page is live again', async ({ page }) => {
@@ -374,10 +479,10 @@ test('bounded page inventory, protected work and browsing while output advances'
       settle(i, i === 3 ? 'interrupted' : 'succeeded');
     }
     const first = pages.state().pages[0].selector.task_number;
-    pages.select(1);
+    pages.select(8);
     await send(bind(12, 'active') + packet('active', 'running', { end: false }));
     const historical = await lines();
-    pages.delete(0, false);
+    pages.delete(9, false);
     pages.setCapacity(1);
     const protectedCount = pages.count;
     settle(3);

@@ -1,0 +1,91 @@
+import { Terminal } from '@xterm/xterm';
+import { logScrollback, type PageCells } from './runnerPageCells';
+import { RunnerLogViewportState } from './runnerLogViewportState';
+
+// A changed logical row can span several physical rows after reflow. Locate
+// its start in the display buffer, where cursor addressing is screen-relative.
+function replacement(terminal: Terminal, previous: string, text: string) {
+  let common = 0;
+  while (common < previous.length && previous[common] === text[common]) common++;
+  const separator = previous.slice(0, common).lastIndexOf('\r\n');
+  const start = separator < 0 ? 0 : separator + 2;
+  const buffer = terminal.buffer.normal;
+  let y = buffer.baseY + buffer.cursorY;
+  const count = previous.slice(start).split('\r\n').length;
+  for (let i = 0; i < count; i++) {
+    if (i) y--;
+    while (y >= buffer.baseY && buffer.getLine(y)?.isWrapped) y--;
+    if (y < buffer.baseY) return;
+  }
+  return '\x1b[' + (y - buffer.baseY + 1) + ';1H\x1b[0m\x1b[J' + text.slice(start);
+}
+
+export class RunnerPageProjection {
+  readonly terminal: Terminal;
+  readonly logViewport: RunnerLogViewportState;
+  private page?: object;
+  private rendered = '';
+  private cursor?: { cells: PageCells; through: number };
+
+  constructor(source: Terminal) {
+    this.terminal = new Terminal({ disableStdin: true, cols: source.cols, rows: source.rows,
+      theme: source.options.theme, scrollback: logScrollback, fontFamily: source.options.fontFamily,
+      minimumContrastRatio: source.options.minimumContrastRatio });
+    this.logViewport = new RunnerLogViewportState(this.terminal);
+  }
+
+  project(page: object, spans: readonly { start: { cells?: PageCells } }[]) {
+    const cells = spans.at(-1)?.start.cells;
+    if (!cells) return false;
+    const cursor = this.cursor;
+    const frame = cells.read(cursor?.cells === cells ? cursor.through : undefined);
+    if (!frame) return false;
+    let update = frame.incremental ? this.delta(frame.text) : undefined;
+    if (cursor && cursor.cells !== cells && this.page === page) {
+      // A follow-up may seal the prior interval and begin another in one write.
+      const prior = spans.findIndex(span => span.start.cells === cursor.cells);
+      const end = cursor.cells.read(cursor.through);
+      if (prior >= 0 && end?.incremental) {
+        const middle = spans.slice(prior + 1, -1).map(span => span.start.cells?.read()?.text);
+        if (middle.includes(undefined)) return false;
+        update = this.delta(end.text + middle.join('') + frame.text);
+      }
+    }
+    if (update === undefined) {
+      const parts = spans.slice(0, -1).map(span => span.start.cells?.read()?.text);
+      if (parts.includes(undefined)) return false;
+      const full = frame.incremental ? cells.read()! : frame;
+      this.reset(page, parts.join('') + full.text);
+    } else if (update) this.terminal.write(update);
+    this.cursor = { cells, through: frame.through };
+    this.rendered = frame.tail;
+    return true;
+  }
+
+  private delta(text: string) {
+    return text.startsWith(this.rendered) ? text.slice(this.rendered.length)
+      : replacement(this.terminal, this.rendered, text);
+  }
+
+  render(page: object, text: string) {
+    if (!this.cursor && this.page === page && text === this.rendered) return;
+    this.reset(page, text);
+    this.cursor = undefined;
+    this.rendered = text;
+  }
+
+  private reset(page: object, text: string) {
+    const { terminal, logViewport } = this;
+    if (logViewport.search.snapshot().open) logViewport.search.close();
+    terminal.clearSelection();
+    terminal.write('\x1bc\x1b[?25l' + text);
+    this.page = page;
+  }
+
+  remove(page: object) {
+    if (this.page !== page) return;
+    this.page = undefined;
+    this.cursor = undefined;
+    this.rendered = '';
+  }
+}

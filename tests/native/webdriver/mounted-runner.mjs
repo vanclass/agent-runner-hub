@@ -35,12 +35,20 @@ export function mountedRunner(browser, operation, argument) {
           return terminal.rows;
         case 'start-evicted':
           return session.presentation.pages.open?.start.marker?.isDisposed === true;
+        case 'projection-position': {
+          const buffer = session.presentation.pages.projection?.terminal.buffer.normal;
+          if (!buffer) return null;
+          return { top: buffer.viewportY, bottom: buffer.baseY,
+            row: buffer.getLine(buffer.viewportY)?.translateToString(true),
+            tail: Array.from({ length: 6 }, (_, i) =>
+              buffer.getLine(buffer.baseY + buffer.cursorY - i)?.translateToString(true)).join(' ') };
+        }
         case 'page-status': {
           const pages = session.presentation.pages;
           return { identity, count: pages.count, batch: pages.batch, pending: pages.pending.length,
             stream: pages.connection?.stream, bindings: pages.connection?.bindings.size,
             work: session.control.work.presentedAttempts.map(a => a.work?.state),
-            records: pages.records.map((p, i) => [p.selector.run_mode, p.completed, pages.removable(i)]),
+            records: pages.records.map((p, i) => [p.selector.run_mode, p.completed, pages.removable(pages.count - 1 - i)]),
             menu: [...document.querySelectorAll('.hub-context-menu button')].map(b => [b.innerText, b.disabled]),
             supported: session.control.snapshot.presentationSupported, state: session.control.snapshot.state };
         }

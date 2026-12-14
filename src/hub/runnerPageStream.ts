@@ -27,7 +27,8 @@ type Reply = { stream_id: string; subscription_id: string; events: Event[]; cove
 
 export class RunnerPageStream {
   private subscription?: Reply;
-  private reading = false;
+  private inFlight = false;
+  get reading() { return this.inFlight; }
   private requested = false;
   private stopped = false;
   private cursor = 0;
@@ -51,7 +52,7 @@ export class RunnerPageStream {
   }
 
   private async drain() {
-    this.reading = true;
+    this.inFlight = true;
     this.requested = false;
     try {
       this.subscription ??= await this.request('subscribe', { types: ['log', 'work'] });
@@ -80,7 +81,7 @@ export class RunnerPageStream {
       // A failed optional read leaves the continuous terminal authoritative.
       this.changed();
     } finally {
-      this.reading = false;
+      this.inFlight = false;
       if (this.stopped) this.release();
       else if (this.requested) this.wake();
     }

@@ -4,6 +4,7 @@ import type { PtyProvenance } from '../../.project-config/managed/web-app-deskto
 import { RunnerLogViewportState } from './runnerLogViewportState';
 import { RunnerPtyProvenance } from './runnerPtyProvenance';
 import { RunnerPages } from './RunnerPages';
+import { logScrollback } from './runnerPageCells';
 import { terminalPalettes, type TerminalTheme } from './terminalTheme';
 import '@xterm/xterm/css/xterm.css';
 import { RunnerStatusNotifications } from './RunnerStatusNotifications';
@@ -15,7 +16,7 @@ export class RunnerTerminalPresentation {
   readonly terminal = new Terminal({
     disableStdin: true,
     cursorBlink: false,
-    scrollback: 10000,
+    scrollback: logScrollback,
     // Keep rows in scrollback when a Windows viewport grows.
     windowsPty: this.usesConPty ? { backend: 'conpty' } : undefined,
     fontFamily: 'Consolas, "Malgun Gothic", Menlo, monospace',
@@ -23,7 +24,7 @@ export class RunnerTerminalPresentation {
     theme: terminalPalettes.light,
   });
   readonly logViewport = new RunnerLogViewportState(this.terminal);
-  readonly pages = new RunnerPages(this.terminal);
+  readonly pages = new RunnerPages(this.terminal, this.logViewport);
   private readonly provenance = new RunnerPtyProvenance(this.terminal, this.pages);
   private readonly fit = new FitAddon();
   private host?: HTMLElement;

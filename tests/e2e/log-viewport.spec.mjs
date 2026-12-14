@@ -258,7 +258,25 @@ test('Runner log follows new output until history is inspected and resumes on ad
   await page.mouse.up();
   await expect(firstRow).not.toHaveText(thirdPage);
   await expect(latest).toBeVisible();
+  const preserveRow = async text => {
+    const top = await firstRow.textContent();
+    const received = () => page.evaluate(owner =>
+      window.__nativeFixture.acknowledgements.filter(ack => ack.id === owner).length, owner);
+    const count = await received();
+    await emit(text + '\r\n');
+    await expect.poll(received).toBeGreaterThan(count);
+    await expect(firstRow).toHaveText(top);
+  };
+  await preserveRow('after scrollbar drag');
   await latest.click();
+  await expect(rows).toContainText('after scrollbar drag');
+  await page.locator('.xterm-screen').hover();
+  await page.mouse.wheel(0, -500);
+  await expect(latest).toBeVisible();
+  await preserveRow('after wheel');
+  await page.mouse.wheel(0, 5000);
+  await expect(rows).toContainText('after wheel');
+  await page.mouse.wheel(0, 5000);
   await expect(latest).toHaveCount(0);
   for (let i = 0; i < 8; i++) await terminal.press('Control+ArrowUp');
   await expect(latest).toBeVisible();
