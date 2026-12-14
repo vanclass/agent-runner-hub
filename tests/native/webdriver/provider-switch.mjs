@@ -416,7 +416,8 @@ async function submitProbe(hub, connection, provider, surface, preference, durin
 
 export function providerNavigationCase(runnerRoot, isolated) {
   return defineNativeCase({
-    id: isolated ? 'provider-reasoning' : 'provider-navigation', presentation: 'background',
+    id: isolated?.startupDefaults ? 'terminal-startup-default' : isolated ? 'provider-reasoning' : 'provider-navigation',
+    presentation: 'background',
     async ready(browser, { profile }) {
       if (isolated) {
         const { stageProducer } = await import('./issue-sidebar-lifecycle.mjs');
@@ -450,6 +451,51 @@ export function providerNavigationCase(runnerRoot, isolated) {
           }, 'Provider command still active');
           return result.ownerStatus;
         };
+        if (isolated?.startupDefaults) {
+          const before = (await snapshot()).observation.run_mode;
+          const trigger = '.quick-grid button[name="mode"]';
+          const star = mode => '.quick-option[value="' + mode + '"] + .quick-star';
+          const pressed = mode => browser.execute(selector =>
+            document.querySelector(selector)?.getAttribute('aria-pressed') === 'true', star(mode));
+          await hub.dom.click(trigger);
+          const saved = '.quick-option + .quick-star[aria-pressed="true"]';
+          await hub.wait(() => browser.execute(selector => !!document.querySelector(selector), saved), 'No saved mode');
+          const original = await browser.execute(selector => document.querySelector(selector).previousElementSibling.value, saved);
+          await hub.dom.click(trigger);
+          const task = original !== 'task-run';
+          const next = task ? 'task-run' : 'issue-run';
+          await hub.draft('runner', '/run-mode');
+          await hub.wait(async () => {
+            const active = await hub.observations.active();
+            return active?.fresh && !active.controlBusy;
+          }, 'Mode command unavailable');
+          await hub.submit('runner');
+          const command = () => snapshot().then(state => state.results.findLast(r => r.command === '/run-mode'));
+          await hub.wait(async () => (await command())?.state === 'pending-interaction'
+            || (await snapshot()).observation.attention.foreground_interaction_active, 'Mode menu unavailable');
+          const chooseNumber = async (title, digit) => {
+            await hub.wait(async () => title.test((await hub.terminal.buffer()).visible),
+              'Missing terminal choice ' + title).catch(async error => {
+              error.message += ' ' + (await hub.terminal.buffer()).visible.slice(-800);
+              throw error;
+            });
+            await hub.draft('runner', digit);
+            await hub.submit('runner');
+          };
+          await chooseNumber(/Default run mode settings|기본 실행 모드 설정/, '6');
+          await chooseNumber(/Select default startup run mode|시작 시 기본 실행 모드 선택/, task ? '3' : '4');
+          const result = await receipt(await command()).catch(async error => {
+            error.message = 'Mode command still active ' + (await hub.terminal.buffer()).visible.slice(-800);
+            throw error;
+          });
+          assert.equal(result, 'SUCCESS');
+          await hub.dom.click(trigger);
+          await hub.wait(() => pressed(next), 'Terminal change did not reach the star');
+          await hub.dom.click(star(original));
+          await hub.wait(() => pressed(original), 'Former default did not persist');
+          assert.equal((await snapshot()).observation.run_mode, before);
+          return { original, next, restored: original, current: before };
+        }
         const root = await openProvider(hub, connection);
         assert.ok(root.view.choices.some(c => ['Version management', '버전 관리'].includes(c.label)));
         await select(root.view, selectionLabels);

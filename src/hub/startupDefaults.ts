@@ -1,5 +1,6 @@
 import { same } from './runnerConfigContract';
-import type { RunnerControl } from './runnerControl';
+import type { ControlSnapshot, RunnerControl } from './runnerControl';
+import { RunnerOptionCatalogs } from './RunnerOptionCatalogs';
 import { controlTiming, submitRunnerFeature } from './runnerControlTransport';
 
 export type DefaultControl = Pick<RunnerControl, 'authenticatedConnection' | 'snapshot' | 'when'>;
@@ -41,10 +42,20 @@ async function dispatch(control: DefaultControl, request: DefaultRequest) {
 const key = ({ setting, agent_id }: Scope) => JSON.stringify([setting, agent_id]);
 export type Decision = { scope: Scope; value: string; revision: string; efforts: string[] };
 
+const installations = new Map<string, StartupDefaults>();
+
+export function defaultsFor(root: string) {
+  const key = RunnerOptionCatalogs.rootKey(root);
+  let defaults = installations.get(key);
+  if (!defaults) installations.set(key, defaults = new StartupDefaults());
+  return defaults;
+}
+
 export class StartupDefaults {
   private readonly records = new Map<string, Reply>();
   private readonly errors = new Map<string, string>();
   private readonly pending = new Set<string>();
+  private readonly invalidated = new Set<string>();
   private readonly listeners = new Set<() => void>();
   private version = 0;
   subscribe = (notify: () => void) => {
@@ -60,6 +71,57 @@ export class StartupDefaults {
   error(scope: Scope) { return this.errors.get(key(scope)); }
   busy(scope: Scope) { return this.pending.has(key(scope)); }
 
+  observe(previous: ControlSnapshot, current: ControlSnapshot) {
+    if (previous === current) return;
+    if (current.runnerSessionId !== previous.runnerSessionId || current.subscription !== previous.subscription
+        || current.features?.generation !== previous.features?.generation
+        || current.deliveryIncomplete && !previous.deliveryIncomplete) {
+      this.invalidate();
+      return;
+    }
+    const before = previous.observation;
+    const after = current.observation;
+    if (current.observationCurrent && after?.configured_startup_agent_id != null
+        && (!previous.observationCurrent || before?.configured_startup_agent_id !== after.configured_startup_agent_id)
+        && this.read({ setting: 'provider' })?.saved !== after.configured_startup_agent_id)
+      this.invalidate(['provider']);
+
+    const finished = current.results.filter(row => !['sending', 'queued', 'pending-interaction'].includes(row.state)
+      && !previous.results.some(old => old.id === row.id && old.state === row.state));
+    const agent = before?.selection.agent_id ?? after?.selection.agent_id;
+    for (const row of finished) {
+      if (row.state === 'not-sent' || row.state === 'rejected' || row.settingsChangeCount === 0 || row.changed === false) continue;
+      this.command(row.command, agent);
+    }
+    // Raw terminal interaction can finish without a Local Control command receipt.
+    if (before?.attention.foreground_interaction_active && after && !after.attention.foreground_interaction_active
+        && !finished.length && !current.results.some(row => row.state === 'pending-interaction'))
+      this.invalidate(undefined, agent);
+  }
+
+  private command(command: string, agent?: string) {
+    switch (command.trim().split(/\s+/)[0]) {
+      case '/run-mode': return this.invalidate(['run_mode']);
+      case '/provider': return this.invalidate(['provider']);
+      case '/account': return this.invalidate(['account'], agent);
+      case '/model': return this.invalidate(['model', 'reasoning_effort', 'service_tier'], agent);
+      case '/settings': return this.invalidate(undefined, agent);
+    }
+  }
+
+  private invalidate(settings?: Setting[], agent?: string) {
+    let changed = false;
+    for (const id of new Set([...this.records.keys(), ...this.errors.keys(), ...this.pending])) {
+      const [field, owner] = JSON.parse(id);
+      if (settings && !settings.includes(field) || agent && owner && owner !== agent) continue;
+      this.records.delete(id);
+      this.errors.delete(id);
+      if (this.pending.has(id)) this.invalidated.add(id);
+      changed = true;
+    }
+    if (changed) this.publish();
+  }
+
   async load(control: DefaultControl, scope: Scope, refresh = false) {
     const id = key(scope);
     if (this.pending.has(id) || !refresh && (this.records.has(id) || this.errors.has(id))) return;
@@ -67,13 +129,15 @@ export class StartupDefaults {
     this.publish();
     try {
       const reply = await dispatch(control, { ...scope, api_version: 1, operation: 'startup_defaults.inspect' });
+      if (this.invalidated.has(id)) return;
       if (reply.status !== 'accepted' || reply.warning || reply.outcome_unknown) throw Error(diagnostic(reply));
       this.records.set(id, reply);
       this.errors.delete(id);
     } catch (error) {
       this.records.delete(id);
-      this.errors.set(id, String(error));
+      if (!this.invalidated.has(id)) this.errors.set(id, String(error));
     } finally {
+      this.invalidated.delete(id);
       this.pending.delete(id);
       this.publish();
     }
@@ -98,11 +162,9 @@ export class StartupDefaults {
       this.records.delete(id);
     } finally {
       this.pending.delete(id);
-      if (scope.setting === 'model' || scope.setting === 'reasoning_effort') {
-        const other = key({ ...scope, setting: scope.setting === 'model' ? 'reasoning_effort' : 'model' });
-        this.records.delete(other);
-        this.errors.delete(other);
-      }
+      if (this.invalidated.delete(id)) this.records.delete(id);
+      if (scope.setting === 'model' || scope.setting === 'reasoning_effort')
+        this.invalidate([scope.setting === 'model' ? 'reasoning_effort' : 'model'], scope.agent_id);
       if (failure) {
         await this.load(control, scope, true);
         this.errors.set(id, [failure, this.errors.get(id)].filter(Boolean).join(' · '));

@@ -1,16 +1,7 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { t } from './i18n';
-import { modelCapabilities, RunnerOptionCatalogs, type EntryCatalog } from './RunnerOptionCatalogs';
-import { StartupDefaults, type Decision, type DefaultControl, type Setting } from './startupDefaults';
-
-const installations = new Map<string, StartupDefaults>();
-
-function defaultsFor(root: string) {
-  const key = RunnerOptionCatalogs.rootKey(root);
-  let defaults = installations.get(key);
-  if (!defaults) installations.set(key, defaults = new StartupDefaults());
-  return defaults;
-}
+import { modelCapabilities, type EntryCatalog } from './RunnerOptionCatalogs';
+import { defaultsFor, type Decision, type DefaultControl, type Setting } from './startupDefaults';
 
 export function useStartupStars(control: DefaultControl | undefined, root: string | undefined,
   catalog: EntryCatalog, setting: Setting | undefined, provider: string | undefined, panel?: object) {

@@ -102,9 +102,13 @@ The browser cases in `tests/e2e/quick-settings-startup.spec.mjs`, `tests/e2e/qui
 
 [StartupDefaults](../../src/hub/startupDefaults.ts) shares completed reads by installation and setting. Provider and Base Run Mode are global. Account, Model, Reasoning and Fast use the Provider ID. Model choices follow the startup account, and the saved Model determines which efforts and tiers can be starred. A choice available only for startup has an inactive selection button. When Runner requires a different effort, the model row offers the returned choices before submitting the pair.
 
+[RunnerSession](../../src/hub/RunnerSession.ts) forwards authenticated changes even from background tabs. A changed startup Provider observation or a completed terminal settings command retires the affected cached evidence. A terminal interaction without a command receipt can leave the setting unknown. Connection or subscription changes and incomplete delivery can also break continuity.
+
+An open list requests only missing preferences and eligibility dependencies for its setting and Provider. Consumers share pending reads and accepted results. An invalidated read cannot restore an obsolete revision. A star waits for a valid revision before treating the saved value as unchanged. Reopening a list with valid evidence needs no request.
+
 The [native feature](../../src-tauri/src/desktop_terminal/startup_defaults.rs) uses authenticated Local Control. Each write carries its own inspection revision. A failed or uncertain write triggers inspection and leaves the next decision to the user. These requests bypass session changes, reservations and Hub selection persistence. Runner applies saved preferences on eligible starts under its existing launch and restoration rules.
 
-See [browser checks](../../tests/e2e/startup-defaults.spec.mjs) and the isolated [startup-defaults native case](../../tests/native/webdriver/issue-sidebar-lifecycle.mjs).
+See [browser checks](../../tests/e2e/startup-defaults.spec.mjs), the [terminal-startup-default interaction](../../tests/native/webdriver/provider-switch.mjs) and the isolated [startup-defaults native case](../../tests/native/webdriver/issue-sidebar-lifecycle.mjs).
 
 ### Runner quick settings
 

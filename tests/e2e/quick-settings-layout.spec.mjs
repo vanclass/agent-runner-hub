@@ -213,22 +213,26 @@ for (const view of ['Single Entry', 'Runner']) {
 
     await target.click();
     await expectPlacement(target, 'below');
-    await page.locator('.hub-activity').click({ position: { x: 2, y: 2 } });
+    await page.locator('.hub-activity').click({ position: { x: 12, y: 10 } });
     await expect(popup).toHaveCount(0);
     const trigger = isEntry ? target : quickField(page, 'Model');
     await trigger.focus();
     await page.keyboard.press('Enter');
     await expect(popup).toBeFocused();
-    const choice = popup.getByRole('button', { name: isEntry ? 'Subagent Run' : 'm2', exact: true });
+    const label = isEntry ? 'Issue Run' : 'm2';
+    const choice = popup.getByRole('button', { name: label, exact: true });
     await expect(choice).toBeEnabled();
     await page.keyboard.press(isEntry ? 'End' : 'Home');
-    if (!isEntry) {
+    if (isEntry) {
+      await expect(popup.getByRole('button', { name: 'Subagent Run', exact: true })).toBeFocused();
+      await page.keyboard.press('ArrowUp');
+    } else {
       await page.keyboard.press('ArrowDown');
       await page.keyboard.press('ArrowDown');
     }
     await expect(choice).toBeFocused();
     await page.keyboard.press('Enter');
-    await expect(trigger).toHaveText(isEntry ? 'Subagent Run' : 'm2');
+    await expect(trigger).toHaveText(label);
     await expect(trigger).toBeFocused();
   });
 }

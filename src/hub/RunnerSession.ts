@@ -23,6 +23,7 @@ import type { RunnerInstallation } from './runnerInstallation';
 import { same } from './runnerConfigContract';
 import { RunnerTabIdentity } from './RunnerTabIdentity';
 import type { CatalogDestination } from './RunnerOptionCatalogs';
+import { defaultsFor } from './startupDefaults';
 import { issueUserAction, type WorkObservationListener } from './runnerWork';
 import type { HubSelections } from './HubSelections';
 import { RunnerRoleSelection } from './RunnerRoleSelection';
@@ -320,8 +321,14 @@ export class RunnerSession {
       name: this.tabRecord?.name ?? '', status: this.tabRecord?.launchOnOpen === false
         ? (this.tabRecord.manualRecoveryRequired ? 'failed' : 'exited') : 'starting',
       canSubmit: false, draft: '', submitting: false, exitCode: record?.failure?.exitCode };
+    let previous: RunnerControl['snapshot'] | undefined;
     this.control = new RunnerControl(() => {
       if (!this.disposed) {
+        const snapshot = this.control.snapshot;
+        const prior = previous;
+        previous = snapshot;
+        if (prior && this.control.authenticatedConnection && snapshot.features?.startupDefaults)
+          defaultsFor(snapshot.features.runnerRoot || this.installationRoot).observe(prior, snapshot);
         this.tabIdentity.observe(this.tabRecord?.id, this.installationRoot, this.control.snapshot);
         if (this.control.snapshot.state !== 'connecting') this.output.retireWait();
         this.connected ||= this.control.observationFresh;

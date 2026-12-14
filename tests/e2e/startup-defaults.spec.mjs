@@ -5,8 +5,8 @@ import { restore, runner, preferences, evidence, effects } from './quick-setting
 
 useRunnerTestSettings();
 
-async function prepare(page) {
-  await restore(page, [null, null], { destinationCatalogs: ['accounts', 'models', 'subagent_roles'],
+async function prepare(page, startupConfig) {
+  await restore(page, [null, null], { startupConfig, destinationCatalogs: ['accounts', 'models', 'subagent_roles'],
     roles: [{ id: 'test-role', label: 'Test role', description: 'Test', enabled: true,
       dialogue: true, specialist: false, handoff: false, disabled_reason: '' }],
     singleEntry: { provider: 'codex', runMode: 'task-run' } });
@@ -15,7 +15,7 @@ async function prepare(page) {
     const f = window.__nativeFixture;
     const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
     const calls = window.defaultCalls = [];
-    const saved = { provider: 'claude', run_mode: 'task-run', account: 'first',
+    const saved = window.savedDefaults = { provider: 'claude', run_mode: 'task-run', account: 'first',
       model: 'm0', reasoning_effort: 'medium', service_tier: 'default' };
     bridge.invoke = async (command, args) => {
       if (command !== 'runner_feature' || args.request.feature !== 'startup_defaults') return invoke(command, args);
@@ -54,6 +54,86 @@ async function prepare(page) {
 const trigger = (page, name) => page.locator('.quick-grid button[name="' + name + '"]');
 const star = (page, id) => quickMenu(page).locator('.quick-option[value="' + id + '"] ~ .quick-star');
 const writes = page => page.evaluate(() => window.defaultCalls.filter(r => r.value));
+
+test('authenticated startup Provider changes refresh an open list once', async ({ page }) => {
+  await prepare(page);
+  await trigger(page, 'provider').click();
+  await expect(star(page, 'claude')).toHaveAttribute('aria-pressed', 'true');
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture;
+    const [id, session] = [...f.sessions].find(([, s]) => s.feature);
+    session.control.observation.configured_startup_agent_id = window.savedDefaults.provider = 'codex';
+    await f.publish(id);
+    await f.publish(id);
+  });
+  await expect(star(page, 'codex')).toHaveAttribute('aria-pressed', 'true');
+  await star(page, 'claude').click();
+  await expect(star(page, 'claude')).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('Escape');
+  await trigger(page, 'provider').click();
+  await expect(star(page, 'claude')).toHaveAttribute('aria-pressed', 'true');
+  expect(await page.evaluate(() => window.defaultCalls.map(r => [r.setting, r.value ?? null])))
+    .toEqual([['provider', null], ['provider', null], ['provider', 'claude']]);
+});
+
+test('account changes stay with the originating Provider and refresh only on demand', async ({ page }) => {
+  await prepare(page, { 'pty-2': { provider: 'claude' } });
+  const account = trigger(page, 'account');
+  const first = quickMenu(page).locator('.quick-star-row').filter({ hasText: 'first' }).locator('.quick-star');
+  for (const index of [0, 1]) {
+    await runner(page, index).click();
+    await account.click();
+    await expect(first).toHaveAttribute('aria-pressed', 'true');
+    await page.keyboard.press('Escape');
+  }
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture;
+    const [id, session] = [...f.sessions].find(([, s]) => s.feature?.config.current.account.agent_id === 'codex');
+    window.savedDefaults.account = 'second';
+    session.control.results.push({ id: 702, command: '/account', state: 'accepted', changed: true });
+    await f.publish(id);
+  });
+  await account.click();
+  await expect(first).toHaveAttribute('aria-pressed', 'true');
+  await runner(page, 0).click();
+  await account.click();
+  await expect(first).toHaveAttribute('aria-pressed', 'false');
+  expect(await page.evaluate(() => window.defaultCalls.map(r => [r.setting, r.agent_id]))).toEqual([
+    ['account', 'codex'], ['account', 'claude'], ['account', 'codex']]);
+});
+
+test('terminal default changes retire only applicable reads across Runner tabs', async ({ page }) => {
+  await prepare(page);
+  await trigger(page, 'mode').click();
+  await expect(star(page, 'task-run')).toHaveAttribute('aria-pressed', 'true');
+  await trigger(page, 'model').click();
+  await expect(star(page, 'm0')).toBeEnabled();
+  await page.keyboard.press('Escape');
+  const reads = () => page.evaluate(() => window.defaultCalls.filter(r => !r.value).map(r => [r.setting, r.agent_id ?? null]));
+  const warm = await reads();
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture;
+    const [id, session] = [...f.sessions].find(([, s]) => s.feature);
+    window.savedDefaults.run_mode = 'direct-run';
+    session.control.results.push({ id: 701, command: '/run-mode', state: 'accepted', phase: 'completed' });
+    await f.publish(id);
+  });
+  await runner(page, 1).click();
+  expect(await reads()).toEqual(warm);
+  await trigger(page, 'mode').click();
+  await expect(star(page, 'direct-run')).toHaveAttribute('aria-pressed', 'true');
+  await star(page, 'task-run').click();
+  await expect(star(page, 'task-run')).toHaveAttribute('aria-pressed', 'true');
+  expect(await writes(page)).toMatchObject([{ setting: 'run_mode', value: 'task-run' }]);
+  await page.keyboard.press('Escape');
+  await runner(page, 0).click();
+  await trigger(page, 'mode').click();
+  await expect(star(page, 'task-run')).toHaveAttribute('aria-pressed', 'true');
+  await trigger(page, 'model').click();
+  await expect(star(page, 'm0')).toBeEnabled();
+  expect(await reads()).toEqual([...warm, ['run_mode', null]]);
+  expect((await evidence(page)).flatMap(effects)).toEqual([]);
+});
 
 test('six isolated stars, saved pair, explicit choice, conflict and shared updates', async ({ page }, info) => {
   await prepare(page);

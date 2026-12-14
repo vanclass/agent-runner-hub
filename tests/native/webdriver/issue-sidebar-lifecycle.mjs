@@ -363,7 +363,11 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
             await hub.dom.click('.quick-grid button[name="mode"]');
             const row = '.quick-option[value="direct-run"] + .quick-star';
             await hub.wait(() => browser.execute(selector =>
-              document.querySelector(selector)?.getAttribute('aria-disabled') === 'false', row), 'Startup mode unavailable');
+              document.querySelector(selector)?.getAttribute('aria-disabled') === 'false', row), 'Startup mode unavailable')
+              .catch(async error => {
+                error.message += ' ' + await browser.execute(() => document.querySelector('.quick-popover')?.innerText);
+                throw error;
+              });
             await hub.dom.click(row);
             await hub.wait(() => browser.execute(selector =>
               document.querySelector(selector)?.getAttribute('aria-pressed') === 'true', row), 'Mode did not persist');
