@@ -11,8 +11,8 @@ type Placement = { source: SourceRange; span: RowSpan; replay: boolean };
 type OrderedWrite = { witnesses: PtyExtentWitness[]; cursor: number; invalid: boolean;
   committed: Placement[]; effects: Effect[]; split: Effect[] };
 type Effect = () => void;
-type OpenRange = { final: boolean; index: number; source?: SourceRange; start?: RowStart; token: symbol; replay: boolean };
-type Batch = { id: number; count: number; open?: OpenRange; placed: Placement[]; anchors: Map<number, (boundary: string) => void>; cuts: Cut[] };
+type OpenRange = { index: number; source?: SourceRange; start?: RowStart; token: symbol; replay: boolean };
+type Batch = { id: number; count: number; open?: OpenRange; placed: Placement[]; anchors: Map<number, (boundary: string) => boolean>; cuts: Cut[] };
 
 function object(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
@@ -37,7 +37,8 @@ function sourceRange(value: unknown, workspace: string): SourceRange | undefined
     || !ordinal(acceptance_sequence) || journal_sequence !== null && !ordinal(journal_sequence)) return;
   const page = Object.fromEntries([...owner, ...binding]);
   if (owner.some(([name, value]) => page[name] !== value)) return;
-  return { key: JSON.stringify([workspace, owner, binding, identity]), start, end, page };
+  return { key: JSON.stringify([workspace, owner, binding, identity]), start, end, page,
+    acceptance: acceptance_sequence, final: final_fragment };
 }
 
 function decode(body: string): unknown {
@@ -247,8 +248,8 @@ export class RunnerPtyProvenance {
           return;
         }
         batch.count++;
-        if (placed) batch.open = { final: object(frame.source) && frame.source.final_fragment === true,
-          index, source, start: source && source.end > source.start ? this.rows.start() : undefined,
+        if (placed) batch.open = { index, source,
+          start: source && source.end > source.start ? this.rows.start() : undefined,
           token: witness.token, replay: origin === 'replay' };
         break;
       }
@@ -262,9 +263,9 @@ export class RunnerPtyProvenance {
         if (open.source && open.start) {
           const span = this.rows.finish(open.start, witness.hardLines);
           if (span) batch.placed.push({ source: open.source, span, replay: open.replay });
-          if (span && open.final && !open.replay) {
+          if (span && !open.replay) {
             const mark = this.pages?.witness({ stream_id: stream.streamId, writer_id: writer,
-              batch: id, index: open.index }, witness.hardLines, span.marker, open.source.page);
+              batch: id, index: open.index }, witness.hardLines, span.marker, open.source);
             if (mark) batch.anchors.set(open.index, mark);
           }
         }

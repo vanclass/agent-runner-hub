@@ -1,6 +1,7 @@
 import type { IMarker, Terminal } from '@xterm/xterm';
 import { PageContent, type PageSnapshot } from './pageContent';
 import type { Anchor } from './runnerContent';
+import type { SourceRange } from './runnerReplayRows';
 import { checkpoint, retained } from './hubAttachment';
 import { RunnerHistoryViewer } from './RunnerHistoryViewer';
 import type { RunnerLogViewportState } from './runnerLogViewportState';
@@ -233,17 +234,18 @@ export class RunnerPages {
     this.ready = { stream, through };
   }
 
-  witness(anchor: Anchor, count: number, marker: IMarker, page: PageSelector) {
+  witness(anchor: Anchor, count: number, marker: IMarker, source: SourceRange) {
     if (this.connection && !this.connection.supportsContent) return;
     const end = this.capture?.position();
-    if (end !== undefined && end >= count) return this.live?.content?.witness(anchor, end, count, marker, page);
+    if (end !== undefined && end >= count) return this.live?.content?.witness(anchor, end, count, marker, source);
   }
 
-  commit(writer: string, batch: number, cuts: Cut[], anchors = new Map<number, (boundary: string) => void>()) {
+  commit(writer: string, batch: number, cuts: Cut[], anchors = new Map<number, (boundary: string) => boolean>()) {
     if (this.open && (this.writer !== writer || this.batch + 1 !== batch)) this.gap();
     this.writer = writer;
     this.batch = batch;
     let boundary = this.open?.start.boundary;
+    let publication = false;
     let cursor = 0;
     for (const [index, bind] of anchors) {
       while (cursor < cuts.length) {
@@ -252,9 +254,9 @@ export class RunnerPages {
         boundary = cut.divider ? undefined : cut.boundary;
         cursor++;
       }
-      if (boundary) bind(boundary);
+      if (boundary && bind(boundary)) publication = true;
     }
-    if (!cuts.length && !anchors.size) return;
+    if (!cuts.length && !publication) return;
     for (const cut of cuts) {
       if (cut.divider) {
         if (this.open?.start.boundary === cut.boundary) this.open.end = cut;

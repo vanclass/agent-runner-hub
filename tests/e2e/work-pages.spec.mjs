@@ -215,9 +215,9 @@ test('WG4 presents inert GFM from a producer receipt, then retires on a gap', as
 });
 
 
-async function message(page, delayed = false) {
-  await setup(page, true, false, false, true);
-  await page.evaluate(async delayed => {
+async function message(page, delayed = false, physical = 'single', mounted = true) {
+  await setup(page, mounted, false, false, true);
+  await page.evaluate(async ({ delayed, physical }) => {
     const { stream, events, send, bind, packet, frame } = window.pagesTest;
     const parts = ['# Hello 😀', '\n\n**same** 界 \u0060x\u0060\n\n\u0060\u0060\u0060js\nconst a = 3;\n\u0060\u0060\u0060'];
     const plain = parts.join('').replace('\u0060x\u0060', 'x').replaceAll('\n', '\r\n');
@@ -226,9 +226,38 @@ async function message(page, delayed = false) {
     const source = { owner: { run_mode: 'task-run', repository_namespace: 'repo', task_number: '1' },
       binding: { task_workload_id: '1' }, publication_identity: 'body',
       start_offset: 0, end_offset: 100, final_fragment: true, acceptance_sequence: 1, journal_sequence: null };
-    const range = frame('range', { ...anchor, source, placed: true, origin: 'live' }) +
-      '─'.repeat(60) + '\r\n\r\n' + plain + '\r\n\r\n  └ 3s\r\n' + frame('end', anchor) +
-      frame('commit', { batch: 2, count: 1 }) + 'tail same\r\n';
+    const separator = '─'.repeat(60) + '\r\n\r\n';
+    const payload = plain + '\r\n\r\n  └ 3s\r\n';
+    const extent = (at, text, fields) => frame('range', {
+      ...at, source: { ...source, ...fields }, placed: true, origin: 'live',
+    }) + text + frame('end', at);
+    let range;
+    if (physical === 'single') {
+      range = extent(anchor, separator + payload, {}) + frame('commit', { batch: 2, count: 1 });
+    } else {
+      const sameBatch = physical === 'same batch';
+      const split = sameBatch || physical === 'complete' ? payload.indexOf('\r\n') + 2 : 0;
+      const prefix = separator + payload.slice(0, split);
+      const offset = Array.from(prefix).length;
+      const first = extent(anchor, prefix, { end_offset: offset, final_fragment: false });
+      if (sameBatch) anchor.index++;
+      else anchor.batch++;
+      const final = extent(anchor, payload.slice(split), {
+        start_offset: physical === 'overlap' ? offset - 1 : offset,
+        end_offset: Array.from(separator + payload).length,
+        publication_identity: physical === 'conflict' ? 'other' : 'body',
+        acceptance_sequence: physical === 'fifo' ? 2 : 1,
+      });
+      if (sameBatch) {
+        range = first + final + frame('commit', { batch: 2, count: 2 });
+      } else {
+        range = (physical === 'missing' ? separator : first) +
+          (physical === 'uncommitted' ? '' : frame('commit', { batch: 2, count: physical === 'missing' ? 0 : 1 })) +
+          final + (physical === 'no final commit' ? '' : frame('commit', { batch: 3, count: 1 }));
+        packet('unused', '', { start: false, end: false });
+      }
+    }
+    range += 'tail same\r\n';
     const publish = () => {
       let offset = 0;
       for (const text of parts) {
@@ -242,7 +271,7 @@ async function message(page, delayed = false) {
     window.pagesTest.publish = publish;
     window.pagesTest.range = range;
     await send(start + (delayed ? range : publish()));
-  }, delayed);
+  }, { delayed, physical });
 }
 
 test('WG4 committed message replaces only its exact body and survives rotation', async ({ page, context }) => {
@@ -313,6 +342,60 @@ test('WG4 committed message replaces only its exact body and survives rotation',
   await page.locator('.work-pages').getByText('2').click({ button: 'right' });
   await page.getByRole('menuitem', { name: 'Delete Page', exact: true }).click();
   await expect(mixed).toHaveCount(0);
+});
+
+test('WG4 delayed Markdown spans committed publication ranges on the original work page', async ({ page }) => {
+  await message(page, true, 'complete');
+  await expect(page.locator('.terminal-host .xterm-rows')).toContainText('tail same');
+  await page.evaluate(() => window.pagesTest.send(window.pagesTest.publish()));
+  const mixed = page.locator('.mixed-output');
+  await expect(mixed.locator('h1')).toHaveText('Hello 😀');
+  await expect(mixed.locator('strong')).toHaveText('same');
+  await expect(mixed).toContainText('└ 3s');
+  await expect(mixed).toContainText('tail same');
+  await expect(mixed).not.toContainText('# Hello');
+  await expect(mixed).not.toContainText('**same**');
+  await page.evaluate(() => {
+    const { send, bind, packet } = window.pagesTest;
+    return send(bind(2, 'two') + packet('two', 'second'));
+  });
+  await expect(mixed).toHaveCount(0);
+  await page.locator('.work-pages').getByText('2').click();
+  await expect(mixed.locator('h1')).toHaveText('Hello 😀');
+});
+
+test('WG4 uses the final index for multiple ranges committed together', async ({ page }) => {
+  await message(page, false, 'same batch', false);
+  const blocks = await page.evaluate(async () => {
+    const { send, range, pages } = window.pagesTest;
+    await send(range, true);
+    return pages.mixed()?.blocks.map(block => block.content.text);
+  });
+  expect(blocks).toEqual([expect.stringContaining('Hello 😀\n\n**same** 界')]);
+});
+
+for (const fault of ['missing', 'conflict', 'fifo', 'overlap', 'uncommitted', 'no final commit']) {
+  test('WG4 keeps an independently matching final body ordinary for ' + fault, async ({ page }) => {
+    await message(page, true, fault, false);
+    const result = await page.evaluate(async () => {
+      const { send, publish, pages, lines } = window.pagesTest;
+      await send(publish());
+      return { rich: !!pages.mixed(), text: (await lines()).join('\n') };
+    });
+    expect(result.rich).toBe(false);
+    expect(result.text).toContain('# Hello');
+    expect(result.text).toContain('**same**');
+    expect(result.text).toContain('tail same');
+  });
+}
+
+test('WG4 earlier range rewrite retires the complete message', async ({ page }) => {
+  await message(page, false, 'complete');
+  await page.evaluate(() => window.pagesTest.send(window.pagesTest.range));
+  await expect(page.locator('.mixed-output h1')).toHaveText('Hello 😀');
+  await page.evaluate(() => window.pagesTest.send('\x1b[4;1H#'));
+  await expect(page.locator('.mixed-output')).toHaveCount(0);
+  await expect(page.locator('.terminal-host .xterm-rows')).toContainText('# Hello');
 });
 
 test('WG4 delayed content binds once', async ({ page }) => {

@@ -17,7 +17,10 @@ type BufferService = {
 type XtermCore = { _bufferService?: BufferService; _selectionService?: { selectionStart?: unknown } };
 type RowStart = { buffer: Buffer; marker: IMarker; freeRows: number };
 type RowSpan = { buffer: Buffer; marker: IMarker; rows: Row[]; releaseWatches: Set<() => void> };
-export type SourceRange = { page: Record<string, string>; key: string; start: number; end: number };
+export type SourceRange = {
+  page: Record<string, string>; key: string; start: number; end: number;
+  acceptance: number; final: boolean;
+};
 type Projection = { source: SourceRange; span: RowSpan };
 
 // A write invalidates attribution even if it happens to reproduce identical

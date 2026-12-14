@@ -1,15 +1,23 @@
 import type { IMarker } from '@xterm/xterm';
 import type { RunnerPageStream } from './runnerPageStream';
 import { address, type Anchor, type Content } from './runnerContent';
+import type { SourceRange } from './runnerReplayRows';
 
-type Receipt = { page: Record<string, string>; key: string; start: number; end: number; guard?: IMarker; boundary?: string;
-  content?: Content; epoch?: number; frozen?: Block };
+type Guard = { marker: IMarker; end: number };
+type Receipt = {
+  anchor: Anchor; source: SourceRange; key: string; start: number; end: number;
+  guards: Guard[]; boundary?: string; content?: Content; epoch?: number; frozen?: Block;
+};
+
+function invalid(item: Receipt) {
+  return item.guards.some(guard => guard.marker.isDisposed);
+}
 type Link = { boundary: string; stream: string };
 export type PageSnapshot = { first: number; lines: string[] };
 export type Block = { start: number; end: number; content: Content };
 export const sgr = /\x1b\[[\d;]*m/g;
 
-// Body geometry is verified only inside the exact committed range. Runner's
+// Body geometry is verified only inside the complete committed publication. Runner's
 // completed presenter removes inline delimiters but keeps fenced code literal.
 function body(lines: string[], start: number, end: number, content: Content): Block | undefined {
   if (content.kind !== 'agent_message' || !content.text || start < 0 || end > lines.length) return;
@@ -36,40 +44,69 @@ function body(lines: string[], start: number, end: number, content: Content): Bl
 
 export class PageContent {
   private readonly receipts = new Map<string, Receipt>();
+  private partial?: string;
   scrollTop?: number;
 
-  witness(anchor: Anchor, end: number, count: number, guard: IMarker, page: Record<string, string>) {
+  witness(anchor: Anchor, end: number, count: number, marker: IMarker, source: SourceRange) {
     const key = address(anchor);
-    const record: Receipt = { key, page, start: end - count, end, guard };
+    const record: Receipt = { key, anchor, source, start: end - count, end, guards: [{ marker, end }] };
     this.receipts.set(key, record);
     if (this.receipts.size > 2048) this.receipts.delete(this.receipts.keys().next().value!);
-    return (boundary: string) => { record.boundary = boundary; };
+    return (boundary: string) => this.commit(record, boundary);
+  }
+
+  // Only the ordered commit callback can advance coverage. Keep the final
+  // address for semantic delivery, but retain every still-mutable row guard.
+  private commit(item: Receipt, boundary: string) {
+    const previous = this.partial && this.receipts.get(this.partial);
+    this.partial = undefined;
+    if (previous) this.receipts.delete(previous.key);
+    if (this.receipts.get(item.key) !== item) return false;
+    const { source, anchor } = item;
+    const prefix = previous && previous.boundary === boundary &&
+      previous.anchor.stream_id === anchor.stream_id && previous.anchor.writer_id === anchor.writer_id &&
+      previous.source.key === source.key && previous.source.acceptance === source.acceptance
+      ? previous : undefined;
+    if (invalid(item) || source.start !== (prefix?.source.end ?? 0) ||
+      prefix && (invalid(prefix) || prefix.end !== item.start)) {
+      this.receipts.delete(item.key);
+      return false;
+    }
+    if (prefix) {
+      item.start = prefix.start;
+      prefix.guards.push(...item.guards);
+      item.guards = prefix.guards;
+    }
+    item.boundary = boundary;
+    if (!source.final) this.partial = item.key;
+    return source.final;
   }
 
   seal(through = Infinity) {
     for (const record of this.receipts.values()) {
-      if (record.guard?.isDisposed) this.receipts.delete(record.key);
-      else if (record.end <= through) record.guard = undefined;
+      if (invalid(record)) this.receipts.delete(record.key);
+      else if (record.guards.length) record.guards = record.guards.filter(guard => guard.end > through);
     }
   }
 
   clear(reader?: RunnerPageStream) {
     for (const key of this.receipts.keys()) reader?.content.drop(key);
     this.receipts.clear();
+    this.partial = undefined;
   }
 
   resolve(reader: RunnerPageStream, links: Link[]) {
     for (const item of this.receipts.values()) {
-      if (item.guard?.isDisposed || item.epoch !== undefined && item.epoch !== reader.content.epoch) {
+      if (invalid(item) || item.epoch !== undefined && item.epoch !== reader.content.epoch) {
         this.receipts.delete(item.key);
         continue;
       }
-      if (item.content || !item.boundary) continue;
+      if (item.content || !item.boundary || !item.source.final) continue;
       const binding = reader.bindings.get(item.boundary);
       if (!binding || !links.some(link => link.boundary === item.boundary && link.stream === reader.stream)) continue;
       const content = reader.content.take(item.key);
       if (content && content.sequence > binding.after &&
-        Object.entries(binding.page).every(([name, value]) => item.page[name] === value)) {
+        Object.entries(binding.page).every(([name, value]) => item.source.page[name] === value)) {
         item.content = content;
         item.epoch = reader.content.epoch;
       }
@@ -84,7 +121,7 @@ export class PageContent {
   project({ first, lines }: PageSnapshot) {
     const blocks: Block[] = [];
     for (const item of this.receipts.values()) {
-      if (item.guard?.isDisposed || item.start < first) {
+      if (invalid(item) || item.start < first) {
         this.receipts.delete(item.key);
         continue;
       }
@@ -98,7 +135,7 @@ export class PageContent {
         this.receipts.delete(item.key);
         continue;
       }
-      if (!item.guard && !item.frozen)
+      if (!item.guards.length && !item.frozen)
         item.frozen = { ...block, start: block.start + first, end: block.end + first };
       blocks.push(block);
     }
