@@ -50,11 +50,13 @@ export function processTree(snapshot: Snapshot, tabs: readonly ProcessTab[]): Ro
     const row = group('session-' + runner.session, name, runner.processes.map(processRow), runner.complete);
     (runner.tab === null ? standby : visible).push(row);
   }
-  return group('hub', 'Agent Runner Hub', [
+  const hub = group('hub', 'Agent Runner Hub', [
     group('native', t('processManagement.native'), [processRow(snapshot.native)]),
     // Even a successful WebView2 inventory excludes Crashpad. WKWebView has no helper inventory.
     group('webview', 'WebView', snapshot.webview.processes.map(processRow), false),
-    ...visible,
+  ]);
+  return group('total', t('processManagement.observed'), [
+    hub, ...visible,
     group('pool', t('processManagement.pool'), standby, snapshot.runners !== null),
   ]);
 }

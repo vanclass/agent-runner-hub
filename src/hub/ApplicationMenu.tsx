@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type MutableRefObject, type PointerEvent, type RefObject } from 'react';
+import { useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type MutableRefObject, type PointerEvent, type ReactNode, type RefObject } from 'react';
 import { errorText, i18n, useHubTranslation, type HubText, type MessageKey } from './i18n';
 import { allocationOptions, domainOptions } from './applicationChoices';
 import { MenuItem, MenuPanel } from './MenuPanel';
@@ -217,7 +217,7 @@ export function ApplicationMenu({ workspace, projectStatus, videoDrop, onRestart
     } else goBack();
   }
 
-  function editorItem(id: Editor, label: MessageKey, icon: string, value?: string, title?: string) {
+  function editorItem(id: Editor, label: MessageKey, icon: ReactNode, value?: string, title?: string) {
     return <MenuItem id={id} label={t(label)} icon={icon} value={value} title={title} dialog
       onSelect={() => {
         setEditor({ kind: id, trigger: path!.trigger });
@@ -305,8 +305,12 @@ export function ApplicationMenu({ workspace, projectStatus, videoDrop, onRestart
         title={workloadsTitle} onSelect={openWorkloads} />
     </>,
     tools: () => <>
+      {editorItem('process-management', 'processManagement.title',
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+          <rect x="5" y="5" width="14" height="14" rx="2" />
+          <path d="M9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3M19 9h3m-3 6h3" />
+        </svg>)}
       {editorItem('video-editor', 'videoEditor.title', '▷')}
-      {editorItem('process-management', 'processManagement.title', '▥')}
     </>,
     view: () => <>
       {choiceItem('theme', 'preferences.theme', '◐', themes, props.theme)}

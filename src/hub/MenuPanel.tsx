@@ -17,7 +17,7 @@ export function MenuPanel({ label, focusItem, flyout = false, onPointerMove, chi
 }
 
 export function MenuItem({ id, label, value, title, icon, submenu, expanded, dialog, checked, radio, disabled, onSelect }: {
-  id: string; label: string; value?: string; title?: string; icon?: string; submenu?: boolean;
+  id: string; label: string; value?: string; title?: string; icon?: ReactNode; submenu?: boolean;
   expanded?: boolean; dialog?: boolean; checked?: boolean; radio?: boolean; disabled?: boolean;
   onSelect: (event: MouseEvent<HTMLButtonElement>) => void;
 }) {

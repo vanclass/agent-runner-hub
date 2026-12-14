@@ -1,7 +1,7 @@
 import { test, expect } from '../../.project-config/managed/web-app-testing/fixture.mjs';
-import { appTrigger, openAppEntry } from './application-menu.mjs';
+import { appItem, appTrigger, chooseAppPreference, openAppMenu } from './application-menu.mjs';
 
-test('on-demand process tree keeps partial values, promotion and exit distinct', async ({ page }) => {
+test('on-demand process tree keeps partial values, promotion and exit distinct', async ({ page }, info) => {
   await page.goto('/tests/fixtures/hub.html');
   await expect(appTrigger(page, 'tools')).toBeVisible();
   await page.evaluate(() => {
@@ -22,10 +22,21 @@ test('on-demand process tree keeps partial values, promotion and exit distinct',
       };
     };
   });
-  await openAppEntry(page, 'tools', 'process-management');
+  await openAppMenu(page, 'tools');
+  const item = appItem(page, 'process-management');
+  await expect(item.locator('svg')).toBeVisible();
+  await expect(item).toBeFocused();
+  await expect(page.locator('[data-menu-item="process-management"] + [data-menu-item="video-editor"]')).toBeVisible();
+  await page.locator('.application-menu-panel').screenshot({ path: info.outputPath('tools.png') });
+  await page.keyboard.press('Enter');
   const row = id => page.locator(`[data-process="${id}"]`);
-  await expect(row('hub')).toContainText('8.0%');
-  await expect(row('hub')).toContainText('4.0 MiB');
+  const dialog = page.locator('.process-management');
+  const total = dialog.locator('.process-summary dd');
+  await expect(total).toHaveText([/8\.0%/, /4\.0 MiB/]);
+  await expect(total.locator('small')).toHaveCount(2);
+  await expect(row('hub')).toContainText('0.0%');
+  await expect(row('hub')).toContainText('1.0 MiB');
+  await expect(row('session-one').locator('.memory-share span')).toHaveAttribute('style', /50%/);
   await expect(row('session-one')).toContainText('Plan the desktop shell');
   await expect(row('session-one')).toContainText(/Partial|일부/);
   await expect(row('webview')).toContainText(/Unavailable|확인 불가/);
@@ -34,24 +45,80 @@ test('on-demand process tree keeps partial values, promotion and exit distinct',
   await expect(row(12)).toContainText(/Unavailable|확인 불가/);
   await row('native').locator('button').click();
   await expect(row(10)).toContainText('0.0%');
+  await dialog.screenshot({ path: info.outputPath('expanded.png') });
   await row('hub').locator('button').click();
   await expect(row('native')).toHaveCount(0);
+  await expect(row('session-one')).toBeVisible();
   await row('hub').locator('button').click();
   expect(await page.evaluate(() => window.samples)).toBe(1);
   await page.locator('.process-actions button').click();
   await expect(row('session-two')).toContainText('A very long Runner name');
   await expect(row('pool')).toContainText('0.0 MiB');
   await expect(page.locator('.process-management p')).toContainText(/WebView2.*Crashpad/);
-  for (const [key, memory] of [['webview', '1'], ['hub', '5']]) {
+  await expect(total).toHaveText([/10\.0%/, /5\.0 MiB/]);
+  for (const [key, memory] of [['webview', '1'], ['hub', '2']]) {
     await expect(row(key).locator('small')).toHaveCount(2);
     await expect(row(key)).toContainText(memory + '.0 MiB');
   }
   await expect(row('webview')).toContainText('2.0%');
-  await expect(row('hub')).toContainText('10.0%');
+  await expect(row('hub')).toContainText('2.0%');
+  await dialog.screenshot({ path: info.outputPath('promoted.png') });
+  await page.setViewportSize({ width: 520, height: 600 });
+  const table = dialog.locator('.process-table');
+  await row('pool').scrollIntoViewIfNeeded();
+  expect(await table.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+  await expect(row('pool')).toBeInViewport();
+  await expect(table.locator('thead th').first()).toBeInViewport();
+  await dialog.screenshot({ path: info.outputPath('scrolled.png') });
   await page.locator('.process-actions button').click();
   await expect(row('session-two')).toHaveCount(0);
   await expect(row('hub')).toContainText('1.0 MiB');
   await page.keyboard.press('Escape');
   await expect(page.locator('.process-management')).toHaveCount(0);
   expect(await page.evaluate(() => window.samples)).toBe(3);
+});
+
+test('compact Tools keeps refresh status and missing readings distinct', async ({ page }, info) => {
+  await page.goto('/tests/fixtures/hub.html');
+  await chooseAppPreference(page, 'settings', 'language', 'ko');
+  await page.keyboard.press('Escape');
+  await chooseAppPreference(page, 'view', 'theme', 'black');
+  await page.keyboard.press('Escape');
+  await page.setViewportSize({ width: 510, height: 590 });
+  await expect(appTrigger(page, 'compact')).toBeVisible();
+  await page.evaluate(() => {
+    const bridge = window.__TAURI_INTERNALS__;
+    const invoke = bridge.invoke;
+    bridge.invoke = (command, args) => command !== 'hub_process_snapshot' ? invoke(command, args)
+      : new Promise((resolve, reject) => {
+        window.finish = () => resolve({
+          native: { pid: 10, name: 'hub.exe', cpu: null, memory: 0 },
+          webview: { processes: [], complete: false },
+          runners: null,
+        });
+        window.fail = () => reject(new Error('snapshot failed'));
+      });
+  });
+  await openAppMenu(page, 'tools');
+  await appItem(page, 'process-management').click();
+  const dialog = page.locator('.process-management');
+  const refresh = dialog.locator('.process-actions button');
+  await expect(dialog.locator('.process-busy')).toBeVisible();
+  await dialog.screenshot({ path: info.outputPath('loading.png') });
+  await page.evaluate(() => window.finish());
+  await expect(dialog.locator('dd')).toHaveText(['확인 불가', '일부 0.0 MiB']);
+  await expect(dialog.locator('.memory-share')).toHaveCount(0);
+  await expect(dialog.locator('[data-process="pool"]')).toContainText('확인 불가');
+  await dialog.screenshot({ path: info.outputPath('compact.png') });
+  const before = await dialog.locator('table').boundingBox();
+  await refresh.click();
+  await expect(refresh).toBeDisabled();
+  await expect(refresh.locator('.process-busy')).toBeVisible();
+  await expect(dialog.locator('table')).toBeVisible();
+  expect(await dialog.locator('table').boundingBox()).toEqual(before);
+  await page.evaluate(() => window.fail());
+  await expect(dialog.locator('.process-error')).toBeVisible();
+  await expect(refresh).toBeEnabled();
+  await dialog.locator('.settings-close').click();
+  await expect(dialog).toHaveCount(0);
 });

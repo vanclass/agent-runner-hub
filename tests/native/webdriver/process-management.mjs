@@ -16,10 +16,14 @@ async function inspect(hub, refresh = false) {
   await hub.browser.execute(() => {
     for (const button of document.querySelectorAll('.process-table [aria-expanded="false"]')) button.click();
   });
-  return hub.browser.execute(() => Array.from(document.querySelectorAll('.process-table tbody tr'), row => {
-    const [name, pid, cpu, memory] = Array.from(row.cells, c => c.textContent);
-    return { key: row.dataset.process, name, pid: Number(pid), cpu, memory };
-  })).then(rows => rows.map(row => ({
+  return hub.browser.execute(() => {
+    const [cpu, memory] = Array.from(document.querySelectorAll('.process-summary dd'), cell => cell.textContent);
+    const groups = Array.from(document.querySelectorAll('.process-table tbody tr'), row => {
+      const [name, pid, cpu, memory] = Array.from(row.cells, c => c.textContent);
+      return { key: row.dataset.process, name, pid: Number(pid), cpu, memory };
+    });
+    return [{ key: 'total', cpu, memory }, ...groups];
+  }).then(rows => rows.map(row => ({
     ...row, cpu: reading(row.cpu, '%'), memory: reading(row.memory, ' MiB'),
   })));
 }
@@ -40,7 +44,9 @@ function verifyGroups(rows, pool, metric) {
     const members = [];
     for (const row of rows.slice(index + 1)) {
       if (row.pid) members.push(row);
-      else if (index !== 0 && index !== pool) break;
+      else if (group.key === 'hub') {
+        if (!['native', 'webview'].includes(row.key)) break;
+      } else if (group.key !== 'total' && index !== pool) break;
     }
     const readings = members.map(row => row[metric]).filter(Boolean);
     const actual = group[metric];
@@ -69,7 +75,9 @@ function verify(rows) {
     assert.ok(rows.find(r => r.key === key)?.memory?.max > 0, key + ' memory');
   }
   for (const metric of ['cpu', 'memory']) {
-    assert.ok(rows[0][metric]?.partial, 'Missing Hub subtotal for ' + metric);
+    for (const key of ['total', 'hub']) {
+      assert.ok(rows.find(row => row.key === key)?.[metric]?.partial, 'Missing ' + key + ' subtotal for ' + metric);
+    }
     assert.ok(leaves.some(p => p[metric]), 'No readings for ' + metric);
     verifyGroups(rows, pool, metric);
   }

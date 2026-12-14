@@ -13,11 +13,12 @@ function reading(metric: Row['cpu'], unit: '%' | 'MiB') {
   return <>{metric.partial && <small>{t('processManagement.partial')} </small>}{amount}{unit === '%' ? '%' : ' MiB'}</>;
 }
 
-function ProcessRow({ row, depth = 0 }: { row: Row; depth?: number }) {
-  const [expanded, setExpanded] = useState(depth === 0 || row.key === 'pool');
+function ProcessRow({ row, totalMemory, depth = 0 }: { row: Row; totalMemory: number | null; depth?: number }) {
+  const [expanded, setExpanded] = useState(row.key === 'hub' || row.key === 'pool');
+  const share = depth === 0 && totalMemory && row.memory.value ? row.memory.value / totalMemory : 0;
   const branch = row.children.length > 0;
   return <>
-    <tr data-process={row.key} className={row.pid ? 'process-leaf' : 'process-group'}>
+    <tr data-process={row.key} className={depth === 0 ? 'process-peer' : row.pid ? 'process-leaf' : 'process-group'}>
       <th scope="row" style={{ paddingInlineStart: 8 + depth * 18 }}>
         {branch ? <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
           <span aria-hidden="true">{expanded ? '▾' : '▸'}</span>{row.label}
@@ -25,9 +26,15 @@ function ProcessRow({ row, depth = 0 }: { row: Row; depth?: number }) {
       </th>
       <td>{row.pid}</td>
       <td>{reading(row.cpu, '%')}</td>
-      <td>{reading(row.memory, 'MiB')}</td>
+      <td>
+        {reading(row.memory, 'MiB')}
+        {share > 0 && <span className="memory-share" aria-hidden="true">
+          <span style={{ width: `${share * 100}%` }} />
+        </span>}
+      </td>
     </tr>
-    {expanded && row.children.map(child => <ProcessRow key={child.key} row={child} depth={depth + 1} />)}
+    {expanded && row.children.map(child =>
+      <ProcessRow key={child.key} row={child} totalMemory={totalMemory} depth={depth + 1} />)}
   </>;
 }
 
@@ -49,21 +56,34 @@ export function ProcessManagement({ tabs, onClose }: { tabs: readonly ProcessTab
     return () => { active = false; };
   }, [request]);
 
+  const total = snapshot && processTree(snapshot, tabs);
+  const busy = status === 'loading';
   return <HubDialog className="process-management" title={t('processManagement.title')} onClose={onClose}>
     <div className="process-actions">
-      <span role="status">{status !== 'ready' && t(status === 'loading' ? 'processManagement.loading' : 'processManagement.error')}</span>
+      {total ? <dl className="process-summary" aria-label={total.label}>
+        <div><dt>{total.label} · {t('processManagement.cpu')}</dt><dd>{reading(total.cpu, '%')}</dd></div>
+        <div><dt>{total.label} · {t('processManagement.memory')}</dt><dd>{reading(total.memory, 'MiB')}</dd></div>
+      </dl> : <span role="status" className={busy ? 'process-busy' : 'process-error'}>
+        {t(busy ? 'processManagement.loading' : 'processManagement.error')}
+      </span>}
       <button type="button" disabled={status === 'loading'} onClick={() => {
         setStatus('loading');
         setRequest(n => n + 1);
-      }}>{t('processManagement.refresh')}</button>
+      }}>
+        <span className={busy && total ? 'process-busy' : undefined} role="status"
+          aria-label={busy && total ? t('processManagement.loading') : undefined}>
+          {t('processManagement.refresh')}
+        </span>
+      </button>
     </div>
-    <div className="process-table" aria-busy={status === 'loading'}>
-      {snapshot && <table>
+    <div className="process-table" aria-busy={busy}>
+      {total && <table>
         <thead><tr>
           <th>{t('processManagement.process')}</th><th>{t('processManagement.pid')}</th>
           <th>{t('processManagement.cpu')}</th><th>{t('processManagement.memory')}</th>
         </tr></thead>
-        <tbody><ProcessRow row={processTree(snapshot, tabs)} /></tbody>
+        <tbody>{total.children.map(row =>
+          <ProcessRow key={row.key} row={row} totalMemory={total.memory.value} />)}</tbody>
       </table>}
     </div>
     <p>{t('processManagement.note')}</p>

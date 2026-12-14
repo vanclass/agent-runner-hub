@@ -13,7 +13,8 @@
     "error": "Couldn’t load process usage. Try refreshing.",
     "unavailable": "Unavailable",
     "partial": "Partial",
-    "note": "CPU is a share of total processor capacity. Memory sums resident working sets and may include shared pages. On Windows, the WebView row includes only processes reported by WebView2. Views can share processes. Both WebView and Hub subtotals exclude Crashpad."
+    "observed": "Observed total",
+    "note": "CPU is a share of total capacity. Memory may count shared pages more than once. Bars show each group’s share of measured memory. WebView2 processes can be shared across views. On Windows, WebView, Hub and overall totals exclude Crashpad."
   },
   "avatar": {
     "title": "Account Avatar Settings",

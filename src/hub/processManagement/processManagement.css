@@ -1,8 +1,55 @@
 .hub-dialog.process-management {
   width: min(820px, calc(100vw - 32px));
-  padding: 24px;
+  padding: clamp(14px, 3vw, 24px);
+  font-variant-numeric: tabular-nums;
 }
+.process-summary {
+  display: flex;
+  flex: 1;
+  gap: 12px;
+  margin: 0;
+}
+.process-summary div {
+  flex: 1;
+  background: var(--toolbar);
+  border-radius: 8px;
+  padding: 10px 14px;
+}
+.process-summary dt { color: var(--muted); font-weight: 500; }
+.process-summary dd {
+  font-size: clamp(17px, 2.6vw, 22px);
+  font-weight: 650;
+  margin: 4px 0 0;
+}
+.process-summary small, .process-table small {
+  color: var(--attention);
+  font-size: 12px;
+  font-weight: 500;
+  margin-inline-end: 4px;
+}
+.process-busy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--accent);
+}
+.process-busy::before {
+  content: "";
+  width: 13px;
+  height: 13px;
+  border: 2px solid;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: process-spin 900ms linear infinite;
+}
+@keyframes process-spin { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) {
+  .process-busy::before { animation: none; }
+}
+.process-error { color: var(--termination); }
 .process-actions {
+  min-height: 72px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -11,15 +58,20 @@
   font-size: 13px;
 }
 .process-actions button {
-  background: var(--toolbar);
+  background: var(--surface);
+  width: 116px;
+  flex-shrink: 0;
+  min-height: 36px;
+  font: inherit;
+  cursor: pointer;
   border: 1px solid var(--border);
   padding: 6px 12px;
   border-radius: 6px;
   color: var(--text);
 }
 .process-table {
-  max-height: 55dvh;
-  min-height: 150px;
+  max-height: min(55dvh, max(150px, 100dvh - 330px));
+  scrollbar-gutter: stable;
   overflow: auto;
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -29,7 +81,7 @@
   width: 100%;
   border-spacing: 0;
   font-size: 13px;
-  font-variant-numeric: tabular-nums;
+  line-height: 1.45;
 }
 .process-table th, .process-table td {
   text-align: end;
@@ -37,8 +89,24 @@
   padding: 9px 12px;
   border-bottom: 1px solid var(--border);
 }
-.process-table th:first-child { text-align: start; width: 100%; min-width: 235px; white-space: normal; overflow-wrap: anywhere; }
-.process-table thead th { position: sticky; top: 0; background: var(--toolbar); color: var(--muted); }
+.process-table th:first-child {
+  text-align: start;
+  width: 100%;
+  min-width: 190px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.process-table thead th {
+  position: sticky;
+  top: 0;
+  background: var(--toolbar);
+  color: var(--muted);
+  font-weight: 500;
+  z-index: 1;
+}
+.process-table td:nth-child(2) { color: var(--muted); }
+.process-table td:nth-child(3) { min-width: 106px; }
+.process-table td:last-child { min-width: 144px; }
 .process-table th > span { padding-inline-start: 20px; }
 .process-table th button {
   display: flex;
@@ -53,7 +121,36 @@
 }
 .process-table th button span { flex: 0 0 20px; color: var(--muted); }
 .process-table .process-leaf th { font-weight: normal; user-select: text; }
-.process-group { font-weight: 600; }
-.process-table small { color: var(--muted); }
-.process-table tr[data-process="hub"] { background: var(--sidebar); }
+.process-group th { font-weight: 500; }
+.process-peer {
+  background: color-mix(in srgb, var(--accent) 7%, var(--surface));
+  font-weight: 600;
+  font-size: 14px;
+}
+.process-peer th, .process-peer td { padding-block: 13px; }
+.process-peer th button span { color: var(--accent); }
+.process-peer td:last-child { position: relative; }
+.memory-share {
+  position: absolute;
+  inset: auto 12px 6px;
+  height: 3px;
+  background: var(--border);
+  border-radius: 3px;
+  overflow: hidden;
+}
+.memory-share span { display: block; height: 100%; background: var(--accent); }
+.process-actions button:disabled { cursor: wait; }
+.process-table:empty { display: none; }
 .process-table tbody tr:hover, .process-actions button:enabled:hover { background: var(--hover); }
+@media (max-width: 680px) {
+  .process-actions { flex-wrap: wrap; gap: 8px; }
+  .process-summary { flex-basis: 100%; gap: 8px; }
+  .process-summary div { padding: 8px; }
+  .process-table small { display: block; margin: 0; }
+  .memory-share { inset-inline: 6px; }
+  .process-actions button { margin-inline-start: auto; }
+  .process-table th, .process-table td { padding-inline: 6px; }
+  .process-table th:first-child { min-width: 138px; }
+  .process-table td:nth-child(3), .process-table td:last-child { min-width: auto; }
+  .process-table { max-height: max(150px, 100dvh - 342px); }
+}
