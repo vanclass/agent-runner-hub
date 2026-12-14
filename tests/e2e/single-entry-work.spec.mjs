@@ -7,6 +7,64 @@ import { assignedEntry, entry } from './single-entry-fixture.mjs';
 
 useRunnerTestSettings();
 
+for (const persistent of [false, true]) test('Fresh Pure Direct continuation ' +
+  (persistent ? 'remains uncertain' : 'becomes available'), async ({ page }) => {
+  await ready(page, { quick: true, recoveryContexts: [] });
+  await chooseQuick(page, 'Run Mode', 'Pure Direct Run');
+  await page.locator('textarea[data-instruction]').fill('Check the new conversation');
+  await assign(page);
+  await expect(page.getByRole('main', { name: 'Runner workspace', exact: true })).toBeVisible();
+  const id = await page.evaluate(() => [...window.__nativeFixture.sessions]
+    .find(([, s]) => s.feature.work?.state === 'active' && s.feature.work.run_mode === 'pure-direct-run')?.[0]);
+  expect(id).toBeTruthy();
+  const code = 'DIRECT_CONTINUATION_UNVERIFIED';
+  const notices = page.locator('.runner-status-incident').filter({ hasText: code });
+  await page.evaluate(({ id, code }) => {
+    const f = window.__nativeFixture, s = f.sessions.get(id);
+    s.currentStatus = 'unverified';
+    s.currentCode = code;
+    f.notify(id, 'recovery.changed', f.connectedRecovery(s));
+    return f.publish(id);
+  }, { id, code });
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await expect(notices).toHaveCount(0);
+  expect(await page.evaluate(id => window.__nativeFixture.sessions.get(id).recoveries
+    .some(request => request.operation === 'recovery.recover'), id)).toBe(false);
+  const reference = { version: 1, family: 'direct-run', session_id: 'session', generation_id: 'generation',
+    thread_id: 'thread', resume_id: 'thread', source_exec_run_id: 'fixture-work' };
+  await page.evaluate(({ id, reference, persistent }) => {
+    const f = window.__nativeFixture, s = f.sessions.get(id), feature = s.feature;
+    if (!persistent) {
+      s.currentStatus = 'present';
+      s.connectedRecovery = { reference, runMode: 'pure-direct-run', disposition: 'in_use' };
+      const reply = f.connectedRecovery(s);
+      f.notify(id, 'recovery.changed', { ...reply, lifecycle: { ...reply.lifecycle, terminal: false, ownership: 'in_use' } });
+    }
+    Object.assign(feature.work, { state: 'succeeded', outcome: 'succeeded', terminal: true, event_id: feature.work.event_id + 1 });
+    feature.observations.set(feature.work.observation_id, feature.work);
+    f.notify(id, 'work.changed', { change: 'updated', work: feature.work });
+    return f.publish(id);
+  }, { id, reference, persistent });
+  if (persistent) {
+    await expect(notices.locator('.runner-status-title')).toHaveText('Conversation continuation unverified');
+    await expect(notices).toHaveAttribute('data-tone', 'warning');
+    await notices.locator('.runner-status-toggle').click();
+    await expect(notices.locator('.runner-status-detail')).toContainText(code);
+    await page.evaluate(({ id, reference }) => {
+      const f = window.__nativeFixture, session = f.sessions.get(id);
+      session.currentStatus = 'present';
+      session.connectedRecovery = { reference, runMode: 'pure-direct-run', disposition: 'in_use' };
+      const reply = f.connectedRecovery(session);
+      f.notify(id, 'recovery.changed', { ...reply, lifecycle: { ...reply.lifecycle, terminal: false, ownership: 'in_use' } });
+    }, { id, reference });
+    await expect(notices).toHaveCount(0);
+  } else {
+    await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1'))
+      .tabs[0].recovery)).toEqual({ state: 'eligible', runMode: 'pure-direct-run', reference });
+    await expect(notices).toHaveCount(0);
+  }
+});
+
 test('A reference-free unknown assignment holds settings through idle until the exact failed start', async ({ page }) => {
   await ready(page, { quick: true, workMode: 'dispatch' });
   await page.locator('textarea[data-instruction]').fill('Await original admission');

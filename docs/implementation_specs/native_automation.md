@@ -119,6 +119,8 @@ Each has a separate `-presentation` case for output and composer geometry. See
 [`runner-flow.mjs`](../../tests/native/webdriver/runner-flow.mjs) and
 [`semantic-work.mjs`](../../tests/native/webdriver/semantic-work.mjs).
 
+The background `single-entry-fresh-continuation` variant requires a new tab and checks its mounted status stack for a continuation incident during active Pure Direct work and after successful release.
+
 The explicitly selected [Single Entry role cases](../../tests/native/webdriver/subagent.mjs) use the installed Runner and a real Provider. `single-entry-role` checks a single matching dialogue submission. `single-entry-report` checks Versioning navigation and cancellation before submitting a later-page report. The retained Turn and accepted attempt establish execution identity independently of the current command list.
 
 Each case records its identity, invocation, host, architecture, presentation and

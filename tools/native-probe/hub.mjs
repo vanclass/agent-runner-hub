@@ -110,6 +110,7 @@ export async function runProbe(args, { smoke = false } = {}) {
     }
     cases.push(runnerToastCase(runnerRoot, root, 'background', 'claude', values.get('--direct-root')));
   }
+  cases.push(semanticWorkCase(runnerRoot, root, 'single-entry-fresh'));
   for (const surface of ['runner', 'single-entry']) {
     cases.push(semanticWorkCase(runnerRoot, root, surface));
     cases.push(semanticWorkCase(runnerRoot, root, surface, true));

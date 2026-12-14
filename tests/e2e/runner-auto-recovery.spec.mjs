@@ -825,6 +825,28 @@ test('Hub close preserves suspended, waiting and idle Direct recovery without re
   expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
 });
 
+test('Pure Direct capture clears only the obsolete connected observation after restart', async ({ page }) => {
+  const code = 'DIRECT_CONTINUATION_UNVERIFIED';
+  const observation = { id: 'a'.repeat(36), kind: 'recovery', text: { key: 'lifecycle.recovery',
+    values: { code, cause: { key: 'lifecycle.recoveryOutcome.unverified' } } } };
+  const reference = contexts[0].reference;
+  const history = { ...observation, id: 'b'.repeat(36), recoveryTarget: ['direct-run', reference.session_id,
+    reference.generation_id, reference.thread_id, reference.resume_id, reference.source_exec_run_id].join(':') };
+  const unrelated = { ...observation, id: 'c'.repeat(36), text: 'Other observation' };
+  await seed(page, [restoreRecords[0]], { recoveryContexts: contexts },
+    [{ incidents: [observation, history, unrelated] }]);
+  await page.locator('.runner-row .nav-row').click();
+  await expect.poll(async () => (await saved(page)).tabs[0].incidents.map(entry => entry.id))
+    .toEqual([history.id, unrelated.id]);
+  const incident = page.locator('.runner-status-incident').filter({ hasText: code });
+  await expect(incident).toContainText('Recovery could not be verified.');
+  await incident.locator('.runner-status-toggle').click();
+  await incident.locator('.runner-status-dismiss').click();
+  await expect(incident).toHaveCount(0);
+  expect((await saved(page)).tabs[0].recovery.reference).toEqual(reference);
+  expect(await operations(page)).toEqual(['recovery.recover']);
+});
+
 test('connected recovery preserves four exact contexts and replays only in their original tabs', async ({ page }) => {
   await seed(page, restoreRecords, { recoveryContexts: contexts });
   const initial = await saved(page);

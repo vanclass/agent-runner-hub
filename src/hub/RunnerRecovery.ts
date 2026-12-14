@@ -10,6 +10,16 @@ const isConnectedMode = (value: unknown): value is ConnectedRunMode =>
   connectedModes.some(mode => mode === value);
 const familyFor = (mode: ConnectedRunMode) => mode === 'pure-direct-run' ? 'direct-run' : mode;
 const unsupportedMode = 'RECOVERY_MODE_UNSUPPORTED';
+const continuationCode = 'DIRECT_CONTINUATION_UNVERIFIED';
+
+function obsoleteContinuation(incident: StatusIncident) {
+  const { text } = incident;
+  if (incident.kind !== 'recovery' || incident.recoveryTarget !== undefined
+    || typeof text === 'string' || text.key !== 'lifecycle.recovery') return false;
+  const cause = text.values?.cause;
+  return text.values?.code === continuationCode && typeof cause === 'object'
+    && cause.key === 'lifecycle.recoveryOutcome.unverified';
+}
 
 export type RecoveryReference = { version: 1; family: 'direct-run'; session_id: string; generation_id: string;
   thread_id: string; resume_id: string; source_exec_run_id: string }
@@ -146,7 +156,17 @@ export class RunnerRecovery {
   private replay?: { status: 'displayed' | 'incomplete' | 'unverified' };
   get history() { return this.replay?.status; }
 
-  presentNotices(notifications: RunnerStatusNotifications, connected: boolean) {
+  private continuationNotice?: object;
+
+  presentNotices(notifications: RunnerStatusNotifications, connected: boolean, executingPure = false) {
+    const pending = this.continuationNotice;
+    const captured = this.connectedRunMode === 'pure-direct-run';
+    notifications.reconcilePresentation(captured || pending ? obsoleteContinuation : undefined);
+    if (pending && connected && !executingPure) {
+      notifications.publish(pending, {
+        text: msg('lifecycle.continuationUnverified', { code: continuationCode }), tone: 'warning',
+      }, true, () => pending !== this.continuationNotice);
+    } else if (pending) notifications.remove(pending);
     const detail = recoveryDetail(this.failure);
     if (this.failure && detail && (connected || this.failure === this.migratedFailure)) {
       const target = this.failureTarget;
@@ -625,6 +645,13 @@ export class RunnerRecovery {
       }
     }
     if (!context) {
+      if (reply?.connected_version === 1 && reply.run_mode === 'pure-direct-run'
+        && reply.reference_status === 'unverified' && reply.code === continuationCode
+        && reply.reference == null && reply.lifecycle == null) {
+        this.continuationNotice ??= {};
+        this.changed();
+        return;
+      }
       if (!this.saved || this.protectRetainedReference || this.outcome === 'recovered') return;
       if (reply?.reference_status === 'unsupported' && reply.run_mode === 'subagent-run') return;
       this.fail(reply?.reference_status === 'identity_conflict' ? 'identity_conflict' : 'unverified',
@@ -633,6 +660,7 @@ export class RunnerRecovery {
       if (!same(context, this.saved) && this.outcome === 'recovered') this.outcome = undefined;
       const replacement = context.reference && detached && !same(context.reference, detached.reference);
       if (this.commit(context, replacement ? null : detached, !!replacement)) {
+        this.continuationNotice = undefined;
         this.verifiedContext = context;
         this.verifiedLifecycle = connected.lifecycle;
         this.protectRetainedReference = false;
@@ -765,6 +793,7 @@ export class RunnerRecovery {
       if (this.restoring) this.restorationResult = 'recovered';
       this.replay ??= { status: 'unverified' };
       this.outcome = 'recovered';
+      this.continuationNotice = undefined;
       this.restorationFailed = false;
       if (persisted) this.failure = this.code = undefined;
       this.verifiedContext = connected;
@@ -779,6 +808,7 @@ export class RunnerRecovery {
     if (this.busy) this.fail(this.restoring ? 'partial' : 'unverified', 'RECOVERY_CONNECTION_ENDED');
     this.epoch++;
     this.closed = true;
+    this.continuationNotice = undefined;
     this.explicitOperation = undefined;
     this.allocation = undefined;
     this.deferred = this.unmatchedConnected = undefined;

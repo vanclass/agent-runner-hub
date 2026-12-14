@@ -75,9 +75,9 @@ export class RunnerStatusNotifications {
     this.incidents.set(id, { ...notice, id, expanded: this.incidents.get(id)?.expanded ?? false, transient, redundant });
   }
 
-  reconcilePresentation() {
+  reconcilePresentation(resolved?: (incident: StatusIncident) => boolean) {
     for (const [id, entry] of this.incidents)
-      if (entry.redundant?.()) this.incidents.delete(id);
+      if (entry.redundant?.() || resolved?.(entry)) this.incidents.delete(id);
   }
 
   toggle(id: string) {

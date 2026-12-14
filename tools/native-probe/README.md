@@ -147,6 +147,11 @@ completed configuration receipt with work admission. The separately selected `se
 and `single-entry-work-presentation` repeat the corresponding work to check xterm
 output, instruction retention and composer layout.
 
+Select `single-entry-fresh-continuation` with the same installed Runner to submit
+one Pure Direct instruction in a new tab. It checks the mounted status stack
+during execution and after release. Missing the active interval leaves that
+observation unverified. Do not replay a submitted instruction to obtain it.
+
 `single-entry-catalog` exercises all seven controls in the isolated native Hub.
 It selects Reasoning and Target from the authenticated inventory, checks the
 original Runner settings, then reopens the menu after that Runner exits.

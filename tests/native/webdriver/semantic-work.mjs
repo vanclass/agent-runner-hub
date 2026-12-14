@@ -130,7 +130,8 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
   { primaryDisplayOnly = false, expectedOutcome = 'succeeded', preconfigured = false, snapshot: nativeSnapshot,
     followShape } = {}) {
   const { terminal } = hub;
-  const single = route === 'single-entry';
+  const fresh = route === 'single-entry-fresh';
+  const single = fresh || route === 'single-entry';
   const backgroundToast = popupMode === 'background';
   const quick = route === 'runner-quick';
   const surface = single ? 'single-entry' : 'runner';
@@ -160,7 +161,7 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
   }
   let entryEffort;
   if (single) {
-    await hub.settings.edit('allocationPolicy', 'reuse-idle');
+    await hub.settings.edit('allocationPolicy', fresh ? 'always-new' : 'reuse-idle');
     await hub.selectSingleEntry();
     await hub.selectEntrySetting('mode', 'pure-direct-run');
     const { account, model } = canonicalConfig.current;
@@ -241,6 +242,12 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
     await hub.selectSingleEntry();
   }
   let submitted, completed, instructionPublication, live;
+  let activeStatus;
+  const continuationStatus = () => browser.execute(() => ({
+    mounted: !!document.querySelector('.terminal-host'),
+    incident: [...document.querySelectorAll('.runner-status-incident')]
+      .some(row => row.textContent.includes('DIRECT_CONTINUATION_UNVERIFIED')),
+  }));
   const admissionDeadline = performance.now() + startupMs;
   await browser.waitUntil(async () => {
     const snapshot = await hub.observations.snapshot(connection);
@@ -259,6 +266,9 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
         if (mounted?.identity.session === connection.session) work = mounted.work;
       }
       if (work?.submission_request_id === submitted.id && work.terminal) completed = work;
+      if (fresh && work?.submission_request_id === submitted.id && work.started_event_id > 0
+        && work.run_mode === 'pure-direct-run' && !work.terminal && !activeStatus?.incident)
+        activeStatus = await continuationStatus();
     }
     if (presentation && !instructionPublication) {
       const buffer = await terminal.buffer();
@@ -324,7 +334,8 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
   assert.ok(completed.started_event_id > 0, 'Canonical work start must be observed');
   let entryApplyRequestId;
   if (single) {
-    assert.equal(connection.tab, originatingTab, 'Single Entry reused the eligible Runner');
+    if (fresh) assert.notEqual(connection.tab, originatingTab, 'Single Entry must allocate a new Runner');
+    else assert.equal(connection.tab, originatingTab, 'Single Entry reused the eligible Runner');
     const snapshot = await hub.observations.snapshot(connection);
     const configured = snapshot.features.results.find(result => result.operation === 'session_config.apply'
       && result.phase === 'completed' && result.reply?.apply_status === 'applied'
@@ -337,6 +348,12 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
     await hub.wait(async () => {
       return executionReleased(await hub.observations.snapshot(connection));
     }, 'Completed work did not release its owned execution');
+    if (fresh) {
+      const settledStatus = await continuationStatus();
+      if (!activeStatus) throw new UnverifiedObservation('No active Pure Direct observation before settlement');
+      result.continuation = { activeStatus, settledStatus };
+      for (const status of [activeStatus, settledStatus]) assert.deepEqual(status, { mounted: true, incident: false });
+    }
     if (single) await hub.selectSingleEntry();
     assert.equal((await hub.instructionState(surface)).value, '', 'Canonical start clears the originating draft');
     if (quickSettings) {
@@ -494,9 +511,10 @@ export function runnerToastCase(runnerRoot, workRoot, mode, provider, directRoot
 export function semanticWorkCase(runnerRoot, workRoot, route = 'runner', presentation = false, followShape) {
   const id = route === 'single-entry' ? 'single-entry-work' : route === 'runner-quick' ? 'quick-settings-work' : 'semantic-work';
   return defineNativeCase({
-    id: followShape ? 'runner-log-follow-' + followShape : presentation ? id + '-presentation' : id,
+    id: route === 'single-entry-fresh' ? 'single-entry-fresh-continuation'
+      : followShape ? 'runner-log-follow-' + followShape : presentation ? id + '-presentation' : id,
     presentation: presentation ? 'nonactivating' : 'background',
-    configuredRunnerProfile: route === 'single-entry',
+    configuredRunnerProfile: route === 'single-entry' || route === 'single-entry-fresh',
     ready: browser => readyInstalledHub(browser, runnerRoot),
     async run(browser) {
       const hub = new HubActions(browser);

@@ -148,8 +148,8 @@ export class RunnerSession {
     if (communication) notifications.publish(this.communicationNotice, { text: communication }, true);
     else notifications.remove(this.communicationNotice);
     this.control.typedRun.presentInitiations(notifications);
-    notifications.reconcilePresentation();
-    this.control.recovery.presentNotices(notifications, this.connected && !this.view.closing);
+    this.control.recovery.presentNotices(notifications, this.connected && !this.view.closing,
+      this.control.work.hasExecution('pure-direct-run'));
     this.process.presentTerminationIssue(notifications);
     this.geometry.presentSuspension(notifications, this.view.status === 'running');
     this.refreshProgress();

@@ -33,6 +33,32 @@ test('Direct successor retains the outstanding recovery receipt through startup'
     saved: { reference: observed.reference, runMode: 'pure-direct-run', state: 'eligible' } });
 });
 
+test('Pure Direct distinguishes the same code on current and recover', async ({ page }) => {
+  await page.goto('/');
+  const results = await page.evaluate(async () => {
+    const { RunnerRecovery } = await import('/src/hub/RunnerRecovery.ts');
+    const reference = { version: 1, family: 'direct-run', session_id: 's', generation_id: 'g',
+      thread_id: 't', resume_id: '', source_exec_run_id: 'exec' };
+    const code = 'DIRECT_CONTINUATION_UNVERIFIED', runMode = 'pure-direct-run';
+    const recovery = { version: 1, connected_version: 1, eligibility_version: 1, families: ['direct-run'],
+      connected_run_modes: [runMode], operations: ['recovery.current', 'recovery.recover'] };
+    return Promise.all([false, true].map(async restore => {
+      const owner = new RunnerRecovery({ runMode, reference, state: 'eligible' }, restore, {
+        completionMs: 1000, submit: async () => ({ state: 'submitted', generation: 1, id: 1 }),
+      }, () => true);
+      const result = { id: 1, feature: 'recovery', phase: 'completed', ...restore
+        ? { operation: 'recovery.recover', state: 'rejected',
+          reply: { reference, recovery_status: 'unverified', code, outcome_unknown: false } }
+        : { operation: 'recovery.current', state: 'accepted',
+          reply: { connected_version: 1, run_mode: runMode, reference_status: 'unverified', code } } };
+      owner.observe({ generation: 1, recovery, results: [result] }, true, true);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      return [owner.saved.state, owner.failure?.code ?? null, owner.saved.reference.source_exec_run_id];
+    }));
+  });
+  expect(results).toEqual([['eligible', null, 'exec'], ['unverified', 'DIRECT_CONTINUATION_UNVERIFIED', 'exec']]);
+});
+
 test('retiring the historical target fences a late successful recovery receipt', async ({ page }) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {
