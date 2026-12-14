@@ -37,6 +37,8 @@ export type RunnerObservation = {
   issue_run_user_action?: IssueRunUserAction | null;
   issue_run_activity_groups?: IssueRunActivityGroups;
   subagent_run?: { session_state: string; subagent_run_id: string;
+    selection?: { profile: string; model: string; reasoning_effort: string; service_tier: string;
+      target: { owner: string; project: string } | null; source: string } | null;
     input_ready?: boolean; active?: boolean;
     invocation_id: string; role_id?: string; workload_name?: string; runner_session_id?: string };
   issue_run_execution?: {

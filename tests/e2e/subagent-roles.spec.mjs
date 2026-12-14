@@ -285,6 +285,98 @@ for (const same of [true, false]) test('Single Entry retained role match ' + sam
   expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').run.requests)).toEqual([]);
 });
 
+for (const match of [true, false]) test('Single Entry pinned Target match ' + match, async ({ page }) => {
+  await entryRole(page, 0);
+  await create(page);
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture, s = f.sessions.get('pty-1');
+    s.feature.config.current.run_mode = 'subagent-run';
+    s.control.observation.subagent_run = { role_id: 'role-0', session_state: 'turn_completed',
+      input_ready: true, subagent_run_id: 'original', invocation_id: 'turn', active: false,
+      selection: { profile: 'first', model: 'm0', reasoning_effort: 'medium', service_tier: 'default',
+        target: { owner: 'Project', project: 'Exact' }, source: 'pinned' } };
+    await f.publish('pty-1');
+  });
+  await entry(page, 'Respect the pinned Project');
+  await page.locator('.quick-grid button[name="location"]').click();
+  await quickMenu(page).locator(match ? '[value="project:Exact"]' : '[value="workspace"]').click();
+  await roleInteraction(page, 'success');
+  await page.locator('textarea[data-instruction]').press('Enter');
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.deliveredSets.map(s => s.id)))
+    .toEqual([match ? 'pty-1' : expect.not.stringMatching(/^pty-1$/)]);
+  expect(await page.evaluate(() => {
+    const s = window.__nativeFixture.sessions.get('pty-1');
+    return [s.feature.config.current.target, s.control.observation.subagent_run.subagent_run_id, s.run.requests];
+  })).toEqual(['workspace', 'original', []]);
+});
+
+test('Single Entry compares retained execution at allocation and admission', async ({ page }) => {
+  await transport(page);
+  await page.goto('/');
+  const results = await page.evaluate(async roles => {
+    const { SingleEntry } = await import('/src/hub/singleEntry.ts');
+    const { RunnerRoleSelection } = await import('/src/hub/RunnerRoleSelection.ts');
+    const account = { agent_id: 'codex', profile_name: 'first' };
+    const pin = { profile: 'first', model: 'resolved', reasoning_effort: 'high', service_tier: 'fast',
+      source: 'pinned', target: null };
+    const request = { account, modelProvider: 'codex', model: 'resolved', reasoning: 'high', tier: 'fast', target: null };
+    async function attempt(execution, selection, late, effective = 'resolved') {
+      const live = { selection, role_id: 'role-2', input_ready: true, subagent_run_id: 'original', invocation_id: 'turn' };
+      const observation = { subagent_run: live, run_mode: 'subagent-run', selection: { agent_id: 'codex' } };
+      const config = { observedAgentId: 'codex', roles, requireRoles: async () => {},
+        settings: { target: 'workspace', model: { id: 'other' }, service_tier: 'default' },
+        capability: { latest_model_selection: true },
+        optionsFor: a => a.profile_name === 'first' && ({ options: { models: [
+          { id: 'Latest', agent_id: 'codex', effective_id: effective },
+        ] } }) };
+      let token, outcome = 'blocked';
+      const control = { config, authenticatedConnection: { session: 'one' }, observationFresh: true,
+        snapshot: { state: 'ready', observation, features: { interaction: true } },
+        fresh: async () => {}, when: async check => check(),
+        tabCommand: (_, owner) => ({ state: token === owner ? 'available' : 'blocked' }) };
+      const quick = { confirmation: { handoff: async check => {
+        if (late === 'formal') live.selection = { ...pin, profile: 'changed' };
+        if (check()) outcome = 'handoff';
+        return outcome === 'handoff';
+      } } };
+      const session = { control, quick, roles: new RunnerRoleSelection(control, quick),
+        view: { id: 'original', status: 'running' }, assignmentAvailable: true, actions: { reuse: () => true },
+        reserve: owner => !!(token = owner), ownsAssignment: owner => token === owner,
+        release: () => { token = undefined; }, showDiagnostic: () => {} };
+      const entry = new SingleEntry(() => [session], () => { throw Error('unexpected launch'); },
+        () => {}, { allocationPolicy: 'reuse-idle', roleId: 'role-2', runMode: 'subagent-run', execution },
+        () => {}, () => ({ roles }));
+      entry.setDraft('keep me');
+      if (late === 'work') {
+        entry.attachments.select(['/fixture/reference.txt']);
+        await entry.submit(undefined, () => { live.selection = { ...pin, model: 'changed' }; });
+        entry.restoreFailedDraft();
+        return [entry.runnerId, entry.draft, entry.attachments.checkpoint().map(item => item.path), !!token];
+      }
+      await entry.handoff(undefined, () => {});
+      return entry.runnerId ? outcome : 'excluded';
+    }
+    const latest = { ...request, model: 'Latest' };
+    const mismatches = [{ profile: 'second' }, { model: 'other' }, { reasoning_effort: 'low' },
+      { service_tier: 'default' }, { target: { owner: 'Project', project: 'Exact' } },
+      { target: { owner: 'Workspace', project: '' } }, { target: undefined }, { source: 'next' }];
+    return {
+      match: await attempt(request, pin),
+      omitted: await attempt({ tier: 'fast' }, { ...pin, profile: 'second', model: 'other' }),
+      mismatch: await Promise.all(mismatches.map(delta => attempt(request, { ...pin, ...delta }))),
+      absent: await attempt({ target: null }, undefined),
+      latest: await attempt(latest, pin),
+      changed: await attempt(latest, pin, undefined, 'new'),
+      unresolved: await attempt(latest, pin, undefined, ''),
+      formal: await attempt(request, pin, 'formal'),
+      work: await attempt(request, pin, 'work'),
+    };
+  }, roles);
+  expect(results).toEqual({ match: 'handoff', omitted: 'handoff', mismatch: Array(8).fill('excluded'),
+    absent: 'excluded', latest: 'handoff', changed: 'excluded', unresolved: 'excluded',
+    formal: 'blocked', work: ['original', 'keep me', ['/fixture/reference.txt'], false] });
+});
+
 async function roleInteraction(page, outcome) {
   await page.evaluate(({ roles, outcome }) => {
     const fixture = window.__nativeFixture, bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;

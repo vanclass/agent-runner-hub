@@ -640,13 +640,20 @@ fn subagent_workload_observation_preserves_connected_identity_and_legacy_attenti
     let mut value = observation();
     let exact = json!({
         "session_state": "interrupted_ready", "subagent_run_id": "run", "invocation_id": "turn",
-        "role_id": "reviewer", "workload_name": "Reviewer_3", "runner_session_id": "successor"
+        "role_id": "reviewer", "workload_name": "Reviewer_3", "runner_session_id": "successor",
+        "selection": {"profile":"first", "model":"m0", "reasoning_effort":"high",
+            "service_tier":"default", "target":null, "source":"pinned"}
     });
     value["subagent_run"] = exact.clone();
     let mut protocol = ready();
     Protocol::apply_observation(&mut protocol.snapshot, &mut protocol.observed_at, &value, false).unwrap();
     let public = serde_json::to_value(protocol.public_snapshot()).unwrap();
     assert_eq!(public["observation"]["subagent_run"], exact);
+
+    value["subagent_run"]["selection"]["target"] = json!({"owner":"Project","project":"Exact"});
+    Protocol::apply_observation(&mut protocol.snapshot, &mut protocol.observed_at, &value, false).unwrap();
+    let bound = serde_json::to_value(protocol.public_snapshot()).unwrap();
+    assert_eq!(bound["observation"]["subagent_run"], value["subagent_run"]);
 
     for role in ["registered", ""] {
         let idle = json!({"session_state": if role.is_empty() { "role_required" } else { "awaiting_input" },

@@ -9,7 +9,7 @@ import { FailedSubmissionDrafts, SubmissionQueue, submitInstruction, submissionO
 import { copy, isDirectRunMode, isSessionProvider, same, sameInstallation, type ConfigAccount, type ConfigDesired, type SessionProvider } from './runnerConfigContract';
 import { modelCapabilities, type EntryCatalog } from './RunnerOptionCatalogs';
 import type { QuickChange } from './QuickSettings';
-import { savedModelRequest, settingChanges } from './runnerConfigDefaults';
+import { configuredTarget, savedModelRequest, settingChanges } from './runnerConfigDefaults';
 import { confirmedSettings } from './RunnerConfigService';
 import { modeAssignmentMessages } from './RunnerQuickConfig';
 import { RunnerReferenceSelection } from './referenceSelection';
@@ -138,8 +138,9 @@ export class SingleEntry {
   }
   private compatibleRole(submission: EntrySubmission, session: RunnerSession) {
     const live = session.roles.live;
-    if (submission.defaults.execution?.target === null && session.control.config.settings?.target !== '') return false;
-    if (!live?.role_id) return !live?.subagent_run_id && !live?.invocation_id && !submission.retainedRun;
+    if (!live?.role_id) return !live?.selection && !live?.subagent_run_id && !live?.invocation_id
+      && !submission.retainedRun && (submission.defaults.execution?.target !== null
+        || session.control.config.settings?.target === '');
     if (live.role_id !== submission.roleId || !live.input_ready || live.active
       || submission.retainedRun !== undefined && submission.retainedRun !== live.subagent_run_id) return false;
     try { this.assertSettings(submission, session); }
@@ -310,7 +311,11 @@ export class SingleEntry {
         submission.retainedRun ??= session.roles.live?.subagent_run_id;
         this.verifyRole(submission, session);
         if (!submission.input) {
-          if (!await session.roles.handoff(assignment)) throw new HubError(msg('quick.reviewAgain'));
+          if (!await session.roles.handoff({ token, current: () => {
+            if (!current()) return false;
+            this.verifyRole(submission, session!);
+            return true;
+          } })) throw new HubError(msg('quick.reviewAgain'));
           this.detail = '';
           session.release(token);
           return;
@@ -341,6 +346,11 @@ export class SingleEntry {
     const mode = brief ? 'issue-run' : defaults.runMode;
     if (!provider && !mode && !Object.values(execution ?? {}).some(value => value !== undefined)) return;
     const mismatch = () => new HubError(msg('runtime.entry.selectionMismatch'));
+    const live = submission.roleId ? session.roles.live : undefined;
+    if (submission.retainedRun || live?.selection || live?.subagent_run_id || live?.invocation_id) {
+      if (!session.ownsAssignment(token) || !this.compatibleRole(submission, session)) throw mismatch();
+      return;
+    }
     if (provider && control.snapshot.observation?.selection.agent_id !== provider
       && !await quick.selectAssignedProvider(provider, token)) throw new HubError(quick.detail || msg('config.notSent'));
     if (!session.ownsAssignment(token) || config.uncertain
@@ -369,12 +379,43 @@ export class SingleEntry {
     this.assertSettings(submission, session);
   }
 
-  private assertSettings({ defaults, brief }: EntrySubmission, session: RunnerSession) {
+  private matchesPinned(execution: EntryExecution, session: RunnerSession) {
+    const { account, reasoning, tier, target, model, modelProvider } = execution;
+    if (!account && !model && !reasoning && !tier && target === undefined) return true;
+    const pinned = session.roles.live?.selection;
+    const { config } = session.control;
+    const agent = config.observedAgentId;
+    if (!pinned || pinned.source !== 'pinned'
+      || account && (account.agent_id !== agent || account.profile_name !== pinned.profile)
+      || reasoning && reasoning !== pinned.reasoning_effort
+      || tier && tier !== pinned.service_tier) return false;
+    if (target !== undefined) {
+      const actual = pinned.target === null ? null : configuredTarget({ ...pinned.target, binding_state: 'bound' });
+      if (target !== actual) return false;
+    }
+    if (!model) return true;
+    if (modelProvider && modelProvider !== agent) return false;
+    if (model !== 'Latest') return model === pinned.model;
+    if (!agent || !config.capability?.latest_model_selection) return false;
+    const catalog = config.optionsFor({ agent_id: agent, profile_name: pinned.profile });
+    const latest = catalog?.options.models.find(row => row.id === 'Latest' && row.agent_id === agent);
+    return !!latest?.effective_id && latest.effective_id === pinned.model;
+  }
+
+  private assertSettings({ defaults, brief, roleId }: EntrySubmission, session: RunnerSession) {
     const { execution } = defaults;
     const provider = providerFor(defaults), account = execution?.account;
     const mode = brief ? 'issue-run' : defaults.runMode;
     if (!provider && !mode && !Object.values(execution ?? {}).some(v => v !== undefined)) return;
     const { config, snapshot } = session.control;
+    const live = roleId ? session.roles.live : undefined;
+    if (live?.selection || live?.subagent_run_id || live?.invocation_id) {
+      if (config.uncertain || snapshot.observation?.run_mode !== mode
+        || provider && snapshot.observation?.selection.agent_id !== provider
+        || !this.matchesPinned(execution ?? {}, session))
+        throw new HubError(msg('runtime.entry.selectionMismatch'));
+      return;
+    }
     const settings = config.settings;
     if (config.uncertain || !settings
       || provider && (snapshot.observation?.selection.agent_id !== provider

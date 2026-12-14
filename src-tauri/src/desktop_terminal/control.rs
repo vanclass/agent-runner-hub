@@ -146,7 +146,21 @@ fn startup_provider<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Opti
     Ok(serde_json::from_value(Value::deserialize(decoder)?).ok())
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
+struct SubagentSelection {
+    profile: String,
+    model: String,
+    reasoning_effort: String,
+    service_tier: String,
+    target: Value,
+    source: String,
+}
+fn subagent_selection<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Option<SubagentSelection>, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(decoder)?).ok())
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct SubagentRunObservation {
+    #[serde(default, deserialize_with = "subagent_selection", skip_serializing_if = "Option::is_none")]
+    selection: Option<SubagentSelection>,
     #[serde(skip_serializing_if = "Option::is_none")] pub input_ready: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")] pub active: Option<bool>,
     pub session_state: String, pub subagent_run_id: String, pub invocation_id: String,
