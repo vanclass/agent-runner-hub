@@ -18,19 +18,60 @@ async function inspect(hub, refresh = false) {
   });
   return hub.browser.execute(() => Array.from(document.querySelectorAll('.process-table tbody tr'), row => {
     const [name, pid, cpu, memory] = Array.from(row.cells, c => c.textContent);
-    return { key: row.dataset.process, name, pid: Number(pid), cpu: parseFloat(cpu.replace('<', '')),
-      memory: parseFloat(memory.replace('<', '')) };
-  }));
+    return { key: row.dataset.process, name, pid: Number(pid), cpu, memory };
+  })).then(rows => rows.map(row => ({
+    ...row, cpu: reading(row.cpu, '%'), memory: reading(row.memory, ' MiB'),
+  })));
+}
+
+function reading(text, unit) {
+  if (['Unavailable', '확인 불가'].includes(text)) return null;
+  const match = /^(Partial |일부 )?(<0\.1|\d+\.\d)(%| MiB)$/.exec(text);
+  assert.ok(match && match[3] === unit, 'Invalid measurement: ' + text);
+  // Express rounding bounds in hundredths. The renderer reserves <0.1 for (0, 0.05).
+  const small = match[2] === '<0.1';
+  const value = small ? 0 : Math.round(Number(match[2]) * 100);
+  return { text, partial: !!match[1], min: Math.max(0, value - 5), max: small || value ? value + 5 : 0 };
+}
+
+function verifyGroups(rows, pool, metric) {
+  for (const [index, group] of rows.entries()) {
+    if (group.pid) continue;
+    const members = [];
+    for (const row of rows.slice(index + 1)) {
+      if (row.pid) members.push(row);
+      else if (index !== 0 && index !== pool) break;
+    }
+    const readings = members.map(row => row[metric]).filter(Boolean);
+    const actual = group[metric];
+    const label = group.key + ' ' + metric;
+    if (!readings.length) {
+      assert.equal(actual, null, label);
+      continue;
+    }
+    const min = readings.reduce((total, r) => total + r.min, 0);
+    const max = readings.reduce((total, r) => total + r.max, 0);
+    assert.ok(actual && (max === 0 ? actual.max === 0 : actual.min < max && actual.max > min),
+      label + ' expected ' + min / 100 + ' to ' + max / 100 + ', got ' + actual?.text);
+    if (group.key === 'webview' || readings.length < members.length) assert.ok(actual.partial, label);
+  }
 }
 
 function verify(rows) {
   const leaves = rows.filter(r => r.pid);
   assert.equal(new Set(leaves.map(p => p.pid)).size, leaves.length);
-  for (const key of ['native', 'webview', 'pool']) assert.ok(rows.some(r => r.key === key && r.memory > 0));
-  for (const p of leaves) assert.ok(p.name && p.cpu >= 0 && p.memory > 0);
-  for (const key of ['memory', 'cpu']) {
-    const sum = leaves.reduce((s, p) => s + p[key], 0);
-    assert.ok(Math.abs(sum - rows[0][key]) <= 0.1 * (leaves.length + 1));
+  for (const p of leaves) {
+    assert.ok(p.name && p.key === String(p.pid) && !p.cpu?.partial && !p.memory?.partial);
+  }
+  const pool = rows.findIndex(row => row.key === 'pool');
+  assert.ok(pool > 0 && rows[pool + 1]?.key.startsWith('session-'));
+  for (const key of ['native', 'webview', 'pool']) {
+    assert.ok(rows.find(r => r.key === key)?.memory?.max > 0, key + ' memory');
+  }
+  for (const metric of ['cpu', 'memory']) {
+    assert.ok(rows[0][metric]?.partial, 'Missing Hub subtotal for ' + metric);
+    assert.ok(leaves.some(p => p[metric]), 'No readings for ' + metric);
+    verifyGroups(rows, pool, metric);
   }
 }
 
@@ -66,11 +107,14 @@ export function processManagementCase(runnerRoot) {
         assert.equal(opened[promoted + 1].pid, sparePid);
         assert.equal(names.length, 2);
         for (const name of names) assert.ok(opened.some(r => r.name.endsWith(name)));
+        for (const session of [first.session, second.session]) {
+          assert.ok(opened.some(r => r.key === 'session-' + session && r.memory?.max > 0));
+        }
         const refreshed = await inspect(hub, true);
         verify(refreshed);
-        await close();
         await hub.wait(async () => (await hub.observations.snapshot(second)).results
           .some(r => r.command === '/help' && r.phase === 'completed'), 'Runner help did not complete');
+        await close();
         await hub.wait(async () => await mountedRunner(browser, 'removal-risk') === 'settled', 'Runner busy');
         await hub.tabs.requestRemoval(second.tab);
         await hub.tabs.confirmRemoval();

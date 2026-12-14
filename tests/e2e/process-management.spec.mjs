@@ -14,7 +14,7 @@ test('on-demand process tree keeps partial values, promotion and exit distinct',
       const leaf = (pid, cpu) => ({ pid, cpu, name: 'worker.exe', memory: 1048576 });
       return {
         native: leaf(10, 0),
-        webview: { complete: false, processes: [] },
+        webview: n === 2 ? { complete: true, processes: [leaf(14, 2)] } : { complete: false, processes: [] },
         runners: n > 2 ? [] : [
           { session: 'one', tab: 'first', complete: true, processes: [leaf(11, 5), leaf(12, null)] },
           { session: 'two', tab: n === 1 ? null : 'second', complete: true, processes: [leaf(13, 3)] },
@@ -41,6 +41,13 @@ test('on-demand process tree keeps partial values, promotion and exit distinct',
   await page.locator('.process-actions button').click();
   await expect(row('session-two')).toContainText('A very long Runner name');
   await expect(row('pool')).toContainText('0.0 MiB');
+  await expect(page.locator('.process-management p')).toContainText(/WebView2.*Crashpad/);
+  for (const [key, memory] of [['webview', '1'], ['hub', '5']]) {
+    await expect(row(key).locator('small')).toHaveCount(2);
+    await expect(row(key)).toContainText(memory + '.0 MiB');
+  }
+  await expect(row('webview')).toContainText('2.0%');
+  await expect(row('hub')).toContainText('10.0%');
   await page.locator('.process-actions button').click();
   await expect(row('session-two')).toHaveCount(0);
   await expect(row('hub')).toContainText('1.0 MiB');
