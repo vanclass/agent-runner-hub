@@ -79,6 +79,97 @@ async function setup(page, mounted = false) {
   }, mounted ? await activePty(page) : undefined);
 }
 
+test('direct xterm keeps live parser state while an open interval waits for binding', async ({ page }) => {
+  await setup(page);
+  await page.evaluate(async () => {
+    const { terminal, packet, send } = window.pagesTest;
+    const host = document.body.appendChild(document.createElement('div'));
+    host.id = 'direct';
+    terminal.open(host);
+    await send(packet('a', '\x1b[31mfirst', { end: false }));
+  });
+  const rows = page.locator('#direct .xterm-rows');
+  await expect(rows).toContainText('first');
+  const result = await page.evaluate(async () => {
+    const { pages, terminal, packet, send, bind, lines } = window.pagesTest;
+    const direct = !pages.displayTerminal && !pages.count;
+    await send(bind(1, 'a') + packet('a', 'end', { start: false }) + 'outside\r\n'
+      + bind(2, 'b') + packet('b', 'second', { end: false }));
+    pages.select(1);
+    const viewer = pages.projection.terminal;
+    await send('\x1b[3');
+    await send('2mgreen');
+    const history = await lines();
+    const color = term => term.buffer.normal.getLine(0).getCell(0).getFgColor();
+    const red = color(viewer);
+    pages.select(1);
+    return { direct, history, red, continuous: pages.isContinuous, live: await lines(terminal),
+      colors: [3, 4].map(y => terminal.buffer.normal.getLine(y).getCell(0).getFgColor()) };
+  });
+  expect(result).toEqual({ direct: true, history: ['first', 'end'], red: 1, continuous: true,
+    live: ['first', 'end', 'outside', 'second', 'green'], colors: [1, 2] });
+  await expect(rows).toContainText('green');
+});
+
+test('sealed cells survive eviction with no viewer until history is requested', async ({ page }) => {
+  await setup(page);
+  const result = await page.evaluate(async () => {
+    const { terminal, pages, send, lines } = window.pagesTest;
+    const { PageCells } = await import('/src/hub/runnerPageCells.ts');
+    const { RunnerPageProjection } = await import('/src/hub/RunnerPageProjection.ts');
+    terminal.options.scrollback = 3;
+    await send('outside:');
+    const cells = new PageCells(terminal, terminal.buffer.normal.cursorX);
+    await send('\x1b[31mfirst\r\n' + 'row\r\n'.repeat(20) + 'end');
+    cells.finish();
+    const text = cells.read().text;
+    cells.dispose();
+    await send('\r\n' + 'next\r\n'.repeat(20));
+    const direct = !pages.displayTerminal && !(await lines(terminal)).includes('first');
+    const viewer = new RunnerPageProjection(terminal);
+    viewer.render({}, text);
+    await send('live');
+    const history = await lines(viewer.terminal);
+    const color = viewer.terminal.buffer.normal.getLine(0).getCell(0).getFgColor();
+    viewer.terminal.dispose();
+    return { direct, history, color, latest: (await lines(terminal)).at(-1) };
+  });
+  expect(result).toEqual({ direct: true, history: ['first', ...Array(20).fill('row'), 'end'], color: 1, latest: 'live' });
+});
+
+test('xterm clear retains a partial row and loses continuous history and markers', async ({ page }) => {
+  await setup(page);
+  const result = await page.evaluate(async () => {
+    const { terminal, send, lines } = window.pagesTest;
+    await send('prior\r\n\x1b[31mprefix');
+    const marker = terminal.registerMarker();
+    terminal.clear();
+    await send('next');
+    return { content: await lines(), disposed: marker.isDisposed,
+      color: terminal.buffer.normal.getLine(0).getCell(6).getFgColor() };
+  });
+  expect(result).toEqual({ content: ['prefixnext'], disposed: true, color: 1 });
+});
+
+test('resuming A after B needs disjoint intervals in one page and intact continuous output', async ({ page }) => {
+  await setup(page);
+  const result = await page.evaluate(async () => {
+    const { pages, packet, send, bind, lines, terminal } = window.pagesTest;
+    await send(bind(1, 'a') + packet('a', 'first') + bind(2, 'b') + packet('b', 'other'));
+    const viewer = pages.displayTerminal;
+    await send('outside\r\n' + bind(1, 'resume') + packet('resume', 'again', { end: false }));
+    const resumed = await lines();
+    pages.select(0);
+    await send('later\r\n');
+    const other = await lines();
+    pages.follow();
+    return { resumed, other, followed: await lines(), count: pages.count, index: pages.index,
+      reused: pages.displayTerminal === viewer, continuous: await lines(terminal) };
+  });
+  expect(result).toEqual({ resumed: ['first', 'again'], other: ['other'], followed: ['first', 'again', 'later'],
+    count: 2, index: 1, reused: true, continuous: ['first', 'other', 'outside', 'again', 'later'] });
+});
+
 test('queued appends and mutable rows use the applied projection coordinates', async ({ page }) => {
   await setup(page);
   await page.evaluate(async () => {
