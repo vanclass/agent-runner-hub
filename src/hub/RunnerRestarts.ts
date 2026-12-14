@@ -71,11 +71,10 @@ export class RunnerRestarts {
         name, status: state, ...(detail !== undefined && { detail }), ...(globalRequest !== undefined && { globalRequest }),
       }))) };
   }
-  request(targets: readonly RestartTarget[], additionalOnly = false) {
+  request(targets: readonly RestartTarget[], global = false) {
     if (this.disposed || !targets.length) return false;
     const active = this.pending;
-    const seen = new Set(active ? this.items.filter(item => item.target
-      || additionalOnly && item.state !== 'cancelled').map(item => item.id) : []);
+    const seen = new Set(this.items.filter(item => item.target).map(item => item.id));
     const additions: RestartItem[] = [];
     for (const target of targets) {
       if (seen.has(target.id)) continue;
@@ -89,7 +88,7 @@ export class RunnerRestarts {
       }
     }
     if (!additions.length) return false;
-    if (additionalOnly) {
+    if (global) {
       const request = ++this.globalRequest;
       for (const item of additions) item.globalRequest = request;
     }

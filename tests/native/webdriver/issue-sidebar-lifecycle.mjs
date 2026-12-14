@@ -216,17 +216,57 @@ async function runFromTabMenu(browser, connection) {
   return { stagingId: stage.id, run };
 }
 
+async function restartDuringWork(browser, hub, installation, idle) {
+  const { tabs, observations } = hub;
+  let previous;
+  const progress = async () => {
+    const state = await tabs.inspectRestartProgress();
+    const current = JSON.stringify(state?.members);
+    if (current !== previous) {
+      previous = current;
+      observed('restart', { members: state?.members, progress: state?.progress,
+        outcomes: await browser.execute(() => Array.from(document.querySelectorAll('.operation-children .operation-outcome'),
+          node => node.textContent)) });
+    }
+    return state;
+  };
+  await tabs.restartAll();
+  let mixed;
+  await hub.wait(async () => {
+    mixed = await progress();
+    return mixed?.count === 1 && mixed.members.filter(s => s === 'pending').length === 1
+      && !mixed.members.includes('running') && await observations.exited(idle.session);
+  }, 'Expected one reservation alongside completed replacements');
+  const first = await visibleConnection(browser, installation);
+  assert.equal(first.tab, idle.tab);
+  assert.notEqual(first.session, idle.session);
+  assert.ok(await observations.exited(idle.session));
+  await tabs.restartAll();
+  await hub.wait(async () => (await progress())?.count === 2, 'Missing second restart group');
+  await hub.wait(async () => {
+    const state = await progress();
+    return state?.progress[0] === mixed.progress[0] && !state.members.includes('running')
+      && state.members.filter(s => s === 'pending').length === 1 && await observations.exited(first.session);
+  }, 'Second restart did not settle independently');
+  const second = await visibleConnection(browser, installation);
+  assert.equal(second.tab, idle.tab);
+  assert.notEqual(second.session, first.session);
+  return { tab: idle.tab, sessions: [idle.session, first.session, second.session],
+    initial: mixed.members, progress: mixed.progress, settled: (await progress()).members };
+}
+
 export function issueSidebarLifecycle(source, removalPresentation = false) {
   const soundOnly = removalPresentation === 'sound';
   const startupDefaults = removalPresentation === 'startup-defaults';
   const settingsReservation = startupDefaults || removalPresentation === 'settings-reservation';
   const tabRun = removalPresentation === 'tab-run';
   const domainContinuity = removalPresentation === 'domain-continuity';
-  const completion = tabRun || settingsReservation || soundOnly || removalPresentation === 'completion';
+  const repeatRestart = removalPresentation === 'restart-all-again';
+  const completion = repeatRestart || tabRun || settingsReservation || soundOnly || removalPresentation === 'completion';
   if (completion || domainContinuity) removalPresentation = false;
   let installation, producer, executableSha256, sound;
   return defineNativeCase({
-    id: startupDefaults ? 'startup-defaults' : tabRun ? 'issue-tab-run' : settingsReservation ? 'issue-settings-reservation' : soundOnly ? 'issue-completion-sound' : completion ? 'issue-completion-toast'
+    id: startupDefaults ? 'startup-defaults' : repeatRestart ? 'restart-all-again' : tabRun ? 'issue-tab-run' : settingsReservation ? 'issue-settings-reservation' : soundOnly ? 'issue-completion-sound' : completion ? 'issue-completion-toast'
       : domainContinuity ? 'domain-work-continuity'
         : removalPresentation ? 'runner-removal-presentation' : 'issue-sidebar-lifecycle',
     presentation: removalPresentation ? 'nonactivating' : 'background',
@@ -293,6 +333,25 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
         observed('before-work', { executableSha256, producer, isolation: ready, binding, idle });
 
         if (tabRun) return { executableSha256, producer, binding, ...await runFromTabMenu(browser, connection) };
+        if (repeatRestart) {
+          const hub = new HubActions(browser);
+          await tabs.add('runner');
+          const idleRunner = await visibleConnection(browser, installation);
+          await tabs.select(connection.tab);
+          await hub.draft('runner', 'Discuss the fixture goal.');
+          await hub.submit('runner');
+          const first = await waitSample(browser, connection, root, 'Live Interpretation', live, subagentCompletionMs);
+          await tabs.select(idleRunner.tab);
+          const repeated = await restartDuringWork(browser, hub, installation, idleRunner);
+          const current = await observeConnection(browser, connection);
+          assert.equal(current.observation.issue_run_execution.status, 'running');
+          assert.equal(current.observation.issue_run_execution.issue_run_id, first.execution.issue_run_id);
+          await tabs.openMenu(connection.tab);
+          await hub.dom.click('.hub-context-menu [data-context-item="pending"]');
+          await hub.wait(async () => !(await tabs.restartStatus()).pending, 'Reservation did not retire');
+          await releasePeer(ready);
+          return { executableSha256, producer, binding, repeated, issueRun: first.execution.issue_run_id };
+        }
         if (settingsReservation) {
           const hub = new HubActions(browser);
           await hub.draft('runner', 'Discuss the fixture goal.');

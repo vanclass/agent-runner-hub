@@ -396,7 +396,9 @@ Each item can wait, run, be cancelled or removed, or settle with a confirmed or 
 
 Individual and global requests recheck the captured session before replacement. When execution cannot be established, including a stale or disconnected observation, Restart remains available. Hub names the affected Runner and warns that restarting may interrupt Work. Cancelling leaves it intact. Other targets proceed independently. Confirmation rechecks ownership and active execution. [RunnerReplacement](../../src/hub/RunnerReplacement.ts) shares the exact process close, drain and swap path with crash recovery. Standby targets retain the pool's separate ownership and reuse checks.
 
-A scheduled restart waits for whole Work to settle, including any release or post-run action. Losing execution evidence does not authorize a scheduled interruption. Cancellation remains available while pending. Session changes drive revalidation, including settlement during verification. A later global request can add targets and recheck pending reservations. Runner's own `/restart` still requires a launch owner.
+A scheduled restart waits for whole Work to settle, including any release or post-run action. Losing execution evidence does not authorize a scheduled interruption. Cancellation remains available while pending. Session changes drive revalidation, including settlement during verification. Runner's own `/restart` still requires a launch owner.
+
+Every explicit global request evaluates the current visible and standby Runners, including new Runners and those with completed, failed, unconfirmed or cancelled attempts. Only a pending reservation or running replacement holds its target. The request rechecks pending reservations in place. A previously restarted Runner that has begun new Work receives a fresh reservation.
 
 Each replacement follows confirmed native exit and cleanup through the original process owner. Removal or shutdown can revoke replacement. Visible replacements retain tab identity, installation, recovery references, preferences, safe unsent drafts and staged attachments without submitting them. Runner owns exact context adoption. Standby replacements stay outside the sidebar until promotion.
 
@@ -406,7 +408,7 @@ Individual restart, global restart and crash recovery share the tab's process re
 
 ### Hub operation panel
 
-[Runner restart presentation](../../src/hub/RunnerRestartOperations.ts) consumes existing session updates. An individual restart has its own row. Each Restart all Runners invocation groups exactly the visible and standby members newly admitted by that invocation. Repeated commands that only reevaluate existing reservations add no group. The shared execution batch continues to own reservations, admission and release. Hub Log retains historical evidence.
+[Runner restart presentation](../../src/hub/RunnerRestartOperations.ts) consumes existing session updates. An individual restart has its own row. Each Restart all Runners invocation groups exactly the visible and standby members newly admitted by that invocation. Repeated commands that only reevaluate existing reservations add no group. Within an active batch, a new attempt for the same tab gets a new slot and counts toward its own request's progress. The earlier group's results and failure details remain intact. Hub Log retains historical evidence.
 
 The [operation panel](../../src/hub/HubOperationPanel.tsx) opens collapsed when it has rows or relevant Worker state. Its right-edge absolute overlay is 32 px collapsed and 240 px expanded. The header counts each independent operation or group once. Each group with a problem contributes one problem to the header. Panel interactions leave workspace and terminal geometry intact and generate no PTY resize requests.
 

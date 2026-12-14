@@ -346,7 +346,7 @@ test('global restart operation overlay preserves workspace geometry and retains 
       return result;
     };
     const request = RunnerRestarts.prototype.request;
-    RunnerRestarts.prototype.request = function (_targets, additionalOnly) {
+    RunnerRestarts.prototype.request = function (_targets, globalRequest) {
       window.__restartOwner = { restarts: this };
       const target = (id, name, restart, ready = () => true) => ({ id, name, restart, ready });
       window.__appendPending = (global, ...names) => request.call(this, names.map(name =>
@@ -360,7 +360,7 @@ test('global restart operation overlay preserves workspace geometry and retains 
         held,
         target('waiting', 'Awaiting restart for a Runner with a very long target name', async () => 'restarted', () => false),
         target('removed', 'Removed Runner', async () => 'removed'),
-      ], additionalOnly);
+      ], globalRequest);
     };
   });
   await create(page);
@@ -449,16 +449,17 @@ test('global restart operation overlay preserves workspace geometry and retains 
   const scrollTop = await list.evaluate(node => node.scrollTop);
   expect(scrollTop).toBeGreaterThan(0);
   const idsBeforeAppend = await rows.evaluateAll(nodes => nodes.map(row => row.dataset.operationId));
-  await page.evaluate(() => window.__appendPending(true, 'First appended target', 'Second appended target'));
+  await page.evaluate(() => window.__appendPending(true, 'problem', 'uncertain'));
   await expect(top).toHaveCount(2);
-  await expect(top.last().locator('.operation-children .operation-target')).toHaveText(['First appended target', 'Second appended target']);
+  await expect(top.last().locator('.operation-children .operation-target')).toHaveText(['problem', 'uncertain']);
+  await expect(top.locator('.operation-group-row .operation-target')).toHaveText(['3 / 5', '0 / 2']);
   expect(await rows.evaluateAll(nodes => nodes.map(row => row.dataset.operationId))).toEqual(idsBeforeAppend);
   await expect(toggle).toHaveAttribute('aria-expanded', 'true');
   await expect(pending).toBeFocused();
   expect(await list.evaluate(node => node.scrollTop)).toBe(scrollTop);
   await page.evaluate(() => {
-    window.__restartOwner.restarts.cancel('First appended target');
-    window.__restartOwner.restarts.cancel('Second appended target');
+    window.__restartOwner.restarts.cancel('problem');
+    window.__restartOwner.restarts.cancel('uncertain');
   });
   await list.evaluate(node => { node.style.maxHeight = ''; });
   await expect(page.locator('[data-sidebar-group="restart"]')).toHaveCount(0);
@@ -744,6 +745,7 @@ test('global restart admits all ready targets and isolates replacement failure a
     for (const [index, session] of window.__originals.entries()) {
       const verify = session.verifyRestart.bind(session);
       session.verifyRestart = async () => {
+        session.verifyRestart = verify;
         await new Promise(resolve => { window.__releases.push({ index, resolve }); });
         return verify();
       };
@@ -777,19 +779,59 @@ test('global restart admits all ready targets and isolates replacement failure a
       }
       return invoke(command, args);
     };
-    window.__restartOwner.restarts.restartAll();
     window.__releases[0].resolve();
   });
   await expect.poll(async () => (await snapshot(page)).items.map(item => item.status))
     .toEqual(['failed', 'running', 'running', 'restarted']);
-  await page.evaluate(() => {
-    window.__restartOwner.restarts.restartAll();
+  const failure = (await snapshot(page)).items[0];
+  expect(failure.detail).toEqual({ key: 'restart.cleanupFailed' });
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture, { restarts } = window.__restartOwner;
+    f.sessions.get('pty-5').control.observation.execution.owned_execution_alive = true;
+    await f.publish('pty-5');
+    restarts.restart(window.__additionalRunner);
+    restarts.restartAll();
     window.__releases.slice(1).forEach(item => item.resolve());
   });
+  await answerWarning(page, true);
   await expect.poll(async () => (await snapshot(page)).items.map(item => item.status))
-    .toEqual(['failed', 'restarted', 'restarted', 'restarted']);
+    .toEqual(['failed', 'restarted', 'restarted', 'restarted', 'pending', 'restarted']);
+  const { items } = await snapshot(page);
+  expect(items[0]).toEqual(failure);
+  expect(items.map(item => item.globalRequest)).toEqual([1, 1, 1, 2, undefined, 3]);
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture;
+    f.sessions.get('pty-5').control.observation.execution.owned_execution_alive = false;
+    await f.publish('pty-5');
+  });
+  await expect.poll(async () => (await snapshot(page)).restarted).toBe(5);
   expect(await page.evaluate(() => [window.__releases.map(item => item.index), [...window.__nativeFixture.closed].sort(),
-    window.__nativeFixture.count()])).toEqual([[0, 1, 2], ['pty-2', 'pty-3', 'pty-4'], 7]);
+    window.__nativeFixture.count()])).toEqual([[0, 1, 2], ['pty-1', 'pty-2', 'pty-3', 'pty-4', 'pty-5'], 9]);
+  await cleanup(page);
+});
+
+test('repeated global restart reserves new Work and readmits cancelled targets', async ({ page }) => {
+  await owner(page, 3);
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture;
+    for (const id of ['pty-2', 'pty-3']) {
+      f.sessions.get(id).control.observation.execution.owned_execution_alive = true;
+      await f.publish(id);
+    }
+    window.__restartOwner.restarts.restartAll();
+  });
+  const states = async () => (await snapshot(page)).items.map(item => item.status);
+  await expect.poll(states).toEqual(['restarted', 'pending', 'pending']);
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture, { restarts } = window.__restartOwner;
+    f.sessions.get('pty-4').control.observation.execution.owned_execution_alive = true;
+    await f.publish('pty-4');
+    restarts.cancel(window.__originals[2].view.id);
+    restarts.restartAll();
+    restarts.restartAll();
+  });
+  await expect.poll(states).toEqual(['restarted', 'pending', 'cancelled', 'pending', 'pending']);
+  expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-1']);
   await cleanup(page);
 });
 
@@ -1313,19 +1355,32 @@ for (const kind of ['individual', 'global']) {
   });
 }
 
-test('global restart unconfirmed exit keeps original log resources and never launches a replacement', async ({ page }) => {
-  await owner(page); await page.clock.install();
-  await page.evaluate(() => {
+test('global restart unconfirmed exit keeps original log resources until confirmed retry', async ({ page }) => {
+  await owner(page, 2); await page.clock.install();
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture;
+    f.sessions.get('pty-2').control.observation.execution.owned_execution_alive = true;
+    await f.publish('pty-2');
     const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
-    native.invoke = async (command, args) => command === 'pty_close' && args.id === 'pty-1' ? undefined : invoke(command, args);
+    native.invoke = async (command, args) => {
+      if (command !== 'pty_close' || args.id !== 'pty-1') return invoke(command, args);
+      native.invoke = invoke;
+    };
     window.__restartOwner.restarts.restartAll();
   });
   await expect.poll(() => page.evaluate(() => window.__originals[0].view.closing)).toBe(true);
   await page.clock.runFor(11000);
   await expect.poll(async () => (await snapshot(page)).unconfirmed).toBe(1);
-  expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(1);
+  expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(2);
   expect(await page.evaluate(() => window.__restartOwner.get(window.__originals[0].view.id) === window.__originals[0])).toBe(true);
-  await page.evaluate(() => window.__nativeFixture.exit('pty-1', 0)); await cleanup(page);
+  const original = (await snapshot(page)).items[0];
+  await page.evaluate(() => window.__restartOwner.restarts.restartAll());
+  await answerWarning(page, true);
+  await expect.poll(async () => (await snapshot(page)).items.map(item => item.status))
+    .toEqual(['unconfirmed', 'pending', 'restarted']);
+  expect((await snapshot(page)).items[0]).toEqual(original);
+  expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-1']);
+  await cleanup(page);
 });
 
 test('global restart observes replacement Target without restoring previous bindings', async ({ page }) => {
