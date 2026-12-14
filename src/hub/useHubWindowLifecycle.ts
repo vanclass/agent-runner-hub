@@ -8,12 +8,12 @@ import type { HubCloseBehavior, HubLanguage } from './preferences';
 import type { RunnerSessions } from './RunnerSessions';
 import { useHubExitConfirmation } from './useHubExitConfirmation';
 
-export function useHubWindowLifecycle(sessions: Pick<RunnerSessions, 'intentionalShutdown' | 'getRemovalTargets'>,
+export function useHubWindowLifecycle(sessions: Pick<RunnerSessions, 'intentionalShutdown' | 'getExitTargets'>,
   settleManagement: () => Promise<void>, language: HubLanguage, closeBehavior: HubCloseBehavior) {
   const [issue, setIssue] = useState<HubText>();
   const [trayReady, setTrayReady] = useState(false);
   const trayAvailable = isTauri() && navigator.userAgent.includes('Windows');
-  const { confirmExit, dialog } = useHubExitConfirmation(sessions.getRemovalTargets);
+  const { confirmExit, dialog } = useHubExitConfirmation(sessions.getExitTargets);
   useEffect(() => {
     const lifetime = new AbortController();
     let removed = false;

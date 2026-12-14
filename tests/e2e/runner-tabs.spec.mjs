@@ -533,6 +533,24 @@ test('runner tabs actual idle middle-click removes exact rows and selects next o
   expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-4').control.state)).toBe('ready');
 });
 
+for (const outcome of ['succeeded', 'failed']) {
+  test('idle Hub exit ignores terminal Work that ' + outcome, async ({ page }) => {
+    await ready(page, { tray: true });
+    await assign(page);
+    await page.evaluate(async outcome => {
+      const f = window.__nativeFixture, session = f.sessions.get('pty-1');
+      session.feature.mode = outcome;
+      session.control.activity = 'idle';
+      await f.publish('pty-1');
+    }, outcome);
+    await expect(row(page, 'Runner 1').locator('.status-dot.idle')).toBeVisible();
+    expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.work))
+      .toMatchObject({ terminal: true, outcome });
+    await closeButton(page);
+    await expect.poll(async () => (await tray(page)).commands).toEqual(['external_work_settle', 'destroy']);
+  });
+}
+
 for (const settled of ['idle with draft and attachment', 'terminal work']) {
   test(`runner tabs closes verified ${settled} immediately when confirmation is disabled`, async ({ page }) => {
     const terminal = settled === 'terminal work';

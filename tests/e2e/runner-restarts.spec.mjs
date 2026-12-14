@@ -90,6 +90,46 @@ async function owner(page, count = 1, options = {}, verified = false) {
 
 const snapshot = page => page.evaluate(() => window.__restartOwner.restarts.snapshot);
 
+for (const storage of ['persistent', 'transient', 'failed save']) {
+  test('suspended exit needs exact durable Work context in ' + storage, async ({ page }) => {
+    if (storage === 'transient') await page.addInitScript(() => { window.__HUB_TRANSIENT__ = true; });
+    await owner(page, 1, { recoveryContexts: [] }, true);
+    const result = await page.evaluate(async storage => {
+      const [s] = window.__originals, owner = window.__restartOwner;
+      const { terminalWork } = await import('/tests/fixtures/work.ts');
+      const work = terminalWork(1, 2, { run_mode: 'task-run', work_id: { kind: 'task', id: 'original' },
+        state: 'suspended', outcome: 'interrupted', owner: 'task_suspension' });
+      s.control.work.receive({ change: 'created', work });
+      const risk = () => owner.getExitTargets()[0]?.risk ?? 'safe';
+      const missing = risk();
+      const f = window.__nativeFixture, native = f.sessions.get(s.control.sessionId);
+      native.connectedRecovery = { runMode: 'task-run', disposition: 'suspended', reference: {
+        version: 1, family: 'task-run', repository_namespace: 'fixture', task_number: '1', task_workload_id: 'original' } };
+      f.notify(s.control.sessionId, 'recovery.changed', f.connectedRecovery(native));
+      if (storage === 'failed save') {
+        const write = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (key, value) {
+          if (key === 'agent-runner-hub.workspace.v1') throw new Error('quota');
+          return write.call(this, key, value);
+        };
+        try { s.rename('Unsaved change'); } finally { Storage.prototype.setItem = write; }
+      }
+      const result = [missing, s.tab.recovery?.reference?.task_workload_id, owner.workspace.hasFailedSave, risk()];
+      if (storage === 'persistent') {
+        s.control.work.receive({ change: 'updated', work: { ...work, event_id: 3, terminal: true, state: 'interrupted' } });
+        result.push(risk());
+        s.control.work.receive({ change: 'created', work: terminalWork(2, 4, { run_mode: 'task-run',
+          state: 'suspended', outcome: 'interrupted', work_id: { kind: 'task', id: 'other' } }) });
+        result.push(risk());
+      }
+      return result;
+    }, storage);
+    expect(result).toEqual(['active', 'original', storage === 'failed save',
+      ...storage === 'persistent' ? ['safe', 'safe', 'active'] : ['active']]);
+    await cleanup(page);
+  });
+}
+
 for (const kind of ['task', 'issue']) {
   test(`verified ${kind} detach releases only the original session ownership`, async ({ page }) => {
     await owner(page);

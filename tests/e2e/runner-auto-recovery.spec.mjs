@@ -762,6 +762,33 @@ test('Recover Last Workload is superseded by an allocation, after a draft and re
   await expect.poll(async () => (await saved(page)).tabs[0].detachedRecovery).toBeUndefined();
 });
 
+test('Hub close preserves suspended, waiting and idle Direct recovery without resuming', async ({ page }) => {
+  await seed(page, restoreRecords, { tray: true, recoveryContexts: contexts });
+  await expect.poll(() => calls(page)).toHaveLength(4);
+  await expect.poll(async () => (await saved(page)).tabs.map(tab => tab.recovery)).toEqual(restoreRecords);
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture;
+    const task = f.sessions.get('pty-3').control, issue = f.sessions.get('pty-4').control;
+    task.activity = 'suspended';
+    issue.activity = 'attention';
+    issue.observation.issue_run_user_action = { schema_version: 'issue-run-user-action-v1',
+      status: 'required', issue_run_id: 'issue-1', state_revision: 1,
+      requirements: [{ kind: 'clarification', request_key: '', request_version: '' }] };
+    const direct = f.connectedRecovery(f.sessions.get('pty-2'));
+    Object.assign(direct.lifecycle, { disposition: 'in_use', terminal: false, ownership: 'in_use',
+      evidence: { owner: 'direct_generation', state: 'completed', phase: 'exited', sealed: false } });
+    f.notify('pty-2', 'recovery.changed', direct);
+    await f.publish('pty-3');
+    await f.publish('pty-4');
+    f.closeButton();
+  });
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.tray.commands)).toEqual(['external_work_settle', 'destroy']);
+  await page.reload();
+  await expect.poll(() => calls(page)).toHaveLength(4);
+  await expect.poll(async () => (await saved(page)).tabs.map(tab => tab.recovery)).toEqual(restoreRecords);
+  expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
+});
+
 test('connected recovery preserves four exact contexts and replays only in their original tabs', async ({ page }) => {
   await seed(page, restoreRecords, { recoveryContexts: contexts });
   const initial = await saved(page);
@@ -817,6 +844,30 @@ test('connected recovery leaves an unavailable installation and its exact refere
   expect(await calls(page)).toEqual([]);
 });
 
+test('tray exit excludes idle history but preserves independent delivery and mixed group risks', async ({ page }) => {
+  const historical = { ...restoreRecords[2], state: 'partial', code: 'RECOVERY_IN_USE' };
+  const failed = { status: 'unverified', code: historical.code };
+  await seed(page, [historical, historical, restoreRecords[3]], { tray: true, recoveryContexts: contexts,
+    initialCurrent: { 'pty-1': failed, 'pty-2': failed } });
+  await expect.poll(() => calls(page)).toHaveLength(1);
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture;
+    f.sessions.get('pty-2').control.results.push({ id: 950, command: '/run', state: 'outcome-unknown' });
+    const issue = f.sessions.get('pty-3').control;
+    issue.activity = 'mixed';
+    issue.observation.issue_run_activity_groups = { active: 1, suspended: 1 };
+    await f.publish('pty-2');
+    await f.publish('pty-3');
+    f.nativeEvent('hub-exit-requested');
+  });
+  const dialog = page.locator('#hub-exit-targets');
+  await expect(dialog.locator('dt')).toHaveText(['Exact 2', 'Exact 3']);
+  await expect(dialog.locator('dd')).toHaveText(['Work status unknown', 'Active or unresolved work']);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  expect((await saved(page)).tabs[0].recovery).toEqual(historical);
+});
+
 test('connected recovery keeps in-use work after an uncertain attempt until explicit removal', async ({ page }) => {
   const unresolved = { ...restoreRecords[2], state: 'partial', code: 'RECOVERY_IN_USE' };
   await seed(page, [unresolved], { tray: true, recoveryContexts: contexts, initialCurrent: {
@@ -825,12 +876,21 @@ test('connected recovery keeps in-use work after an uncertain attempt until expl
   await page.locator('.runner-row .nav-row').click();
   await expect(page.locator('.runner-output-diagnostic')).toContainText('RECOVERY_IN_USE');
   await expect(page.locator('.runner-output-diagnostic')).not.toContainText('/recover');
+  await expect(page.locator('.runner-row .status-dot.idle')).toBeVisible();
   await expect(page.locator('.runner-composer textarea')).toBeEnabled();
   expect((await saved(page)).tabs[0].recovery).toEqual(unresolved);
   expect(await operations(page)).toEqual(['recovery.current']);
   await page.evaluate(() => window.__nativeFixture.nativeEvent('hub-exit-requested'));
-  await expect(page.getByRole('dialog', { name: 'Exit Agent Runner Hub?' }).locator('dd')).toHaveText('Work status unknown');
-  await page.keyboard.press('Escape');
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.tray.commands)).toEqual(['external_work_settle', 'destroy']);
+  await expect(page.locator('#hub-exit-targets')).toHaveCount(0);
+  expect((await saved(page)).tabs[0].recovery).toEqual(unresolved);
+  expect(await operations(page)).toEqual(['recovery.current']);
+  await page.reload();
+  await page.locator('.runner-row .nav-row').click();
+  await expect(page.locator('.runner-output-diagnostic')).toContainText('RECOVERY_IN_USE');
+  expect((await saved(page)).tabs[0].recovery).toEqual(unresolved);
+  expect(await operations(page)).toEqual(['recovery.current']);
+  expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
   await page.locator('.runner-row .nav-row').click({ button: 'middle' });
   await expect(page.locator('#tab-close-consequence')).toContainText('The current work state cannot be confirmed.', { timeout: 2500 });
   await page.getByRole('dialog').locator('.tab-close-confirm').click();

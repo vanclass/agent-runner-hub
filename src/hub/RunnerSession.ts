@@ -10,6 +10,7 @@ import { RunnerControl, type ControlSnapshot } from './runnerControl';
 import { isRunnerCommand } from './RunnerCommands';
 import { RunnerReferenceSelection } from './referenceSelection';
 import type { RunnerRemovalRisk, RunnerView } from './model';
+import { runnerExitRisk } from './runnerExit';
 import { idleReason } from './singleEntry';
 import type { WorkCompletionUrl } from './workCompletionUrl';
 import type { SubmissionReceipt } from './runnerSubmission';
@@ -449,6 +450,15 @@ export class RunnerSession {
       || control.pending || control.config.busy || control.config.uncertain || control.config.reservationPending || control.work.busy
       || control.work.blocked || !this.references.capable || this.references.prepared) return false;
     return !this.restartConfigurationUnsettled && !idleReason(this);
+  }
+  exitRisk(durable: boolean) {
+    const { control, submission } = this;
+    if (this.disposed || this.terminationIssue || !this.process.running || !this.pty
+      || this.view.status !== 'running' || this.recoveringCrash || control.detachments.unsettled) return 'unknown';
+    return runnerExitRisk(control, durable && !!this.tabRecord?.launchOnOpen,
+      submission.hasPendingWork || submission.inputs.uncertain || this.restoredAssignment
+      || control.commands.workUnresolved || control.brief.busy || control.brief.blocked
+      || control.typedRun.pending || control.typedRun.uncertain);
   }
   get removalRisk(): RunnerRemovalRisk {
     const { control } = this;

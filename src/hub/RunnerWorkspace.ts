@@ -1,5 +1,5 @@
 import { msg, errorText, HubError, type HubText } from './i18n';
-import { hubStorage } from './hubStorage';
+import { hubStorage, transientHub } from './hubStorage';
 import { emptyPresentation, type CustomDomain, type NavigationPresentation, type RunMode } from './RunnerNavigation';
 import { runModes } from './runnerWork';
 import { selector, type PageSelector } from './runnerPageStream';
@@ -127,6 +127,7 @@ export class RunnerWorkspace {
   issue: HubText = '';
   private saveFailed = false;
   get hasFailedSave() { return this.saveFailed; }
+  get durable() { return !transientHub && this.writable && !this.saveFailed && !!this.committed; }
   private writable = true;
   private committed?: string;
   load(): RunnerTabRecord[] {

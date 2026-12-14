@@ -141,10 +141,19 @@ export function taskRecoveryToast(source, restartTab = false) {
           ?.tabs.find(t => t.id === id), tab);
         return saved?.launchOnOpen && saved.recovery?.reference?.task_workload_id === original.workload;
       }, { timeout: startupMs, timeoutMsg: 'No retained Task reference' });
+      if (!restartTab) await browser.execute(() => {
+        const key = 'test.suspendedExit';
+        localStorage.setItem(key, 'watching');
+        new MutationObserver(() => {
+          if (document.querySelector('dialog[open] #hub-exit-targets')) localStorage.setItem(key, 'prompted');
+        }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['open'] });
+      });
       await signal('restart');
       return { producer: producer.revision, tab, tabName: saved.name, original };
     },
     async afterRestart(browser, { tab, tabName, original }) {
+      assert.equal(await browser.execute(() => localStorage.getItem('test.suspendedExit')), 'watching',
+        'Suspended Task triggered Hub exit confirmation');
       const recovered = await wait(browser, 'recovered');
       assert.equal(recovered.workload, original.workload);
       assert.notEqual(recovered.session, original.session);

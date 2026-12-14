@@ -2,6 +2,14 @@ import { errorText, msg, type HubText } from './i18n';
 import type { RunnerPool } from './RunnerPool';
 import type { RunnerReplacement } from './RunnerReplacement';
 import type { RunnerSession } from './RunnerSession';
+import type { RunnerActivity, RunnerObservation } from './runnerControl';
+
+export function executionActive(observation: RunnerObservation, activity?: RunnerActivity) {
+  const { execution, issue_run_execution, issue_run_activity_groups } = observation;
+  return execution.owned_execution_alive || activity === 'running'
+    || observation.run_mode === 'issue-run' && (issue_run_execution?.status === 'running'
+      || activity === 'mixed' && (issue_run_activity_groups?.active ?? 0) > 0);
+}
 
 export type RestartDecision = 'available' | 'deferred' | 'unverified' | 'blocked' | 'unavailable';
 
@@ -10,11 +18,8 @@ export function restartDecision(control: Pick<RunnerSession['control'],
   const { observation, deliveryIncomplete } = control.snapshot;
   if (!control.authenticatedConnection || !observation) return 'unverified';
   const evidence = control.work.restartEvidence;
-  const { execution, issue_run_execution, issue_run_activity_groups } = observation;
-  const { activity } = control.snapshot;
-  const active = execution.owned_execution_alive || activity === 'running'
-    || observation.run_mode === 'issue-run' && (issue_run_execution?.status === 'running'
-      || activity === 'mixed' && (issue_run_activity_groups?.active ?? 0) > 0);
+  const { execution } = observation;
+  const active = executionActive(observation, control.snapshot.activity);
   if (evidence === 'running' || control.observationFresh && active) return 'deferred';
   if (!control.observationFresh || deliveryIncomplete || evidence === 'unverified'
     || execution.lifecycle_state === 'UNKNOWN') return 'unverified';

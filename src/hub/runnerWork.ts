@@ -61,6 +61,16 @@ export function allocatedWork(work: WorkObservation) {
   }
 }
 
+export function matchesWorkReference(work: WorkObservation, reference: RecoveryReference) {
+  if (!work.work_id) return false;
+  const { kind, id } = work.work_id;
+  switch (reference.family) {
+    case 'direct-run': return kind === 'direct_turn' && (work.execution_id || id) === reference.source_exec_run_id;
+    case 'task-run': return kind === 'task' && id === reference.task_workload_id;
+    case 'issue-run': return kind === 'issue' && id === reference.issue_run_id;
+  }
+}
+
 function successfulWork(work?: WorkObservation) {
   return work?.terminal === true && work.state === 'succeeded' && work.outcome === 'succeeded';
 }
@@ -101,6 +111,16 @@ function detached(attempt: WorkAttempt) {
   return !attempt.uncertain && work?.owner === 'workload_detach' && !work.terminal
     && work.state !== 'unknown' && work.outcome !== 'unknown' && allocatedWork(work)
     && (work.run_mode === 'task-run' || work.run_mode === 'issue-run');
+}
+
+export function attemptExecution(attempt: WorkAttempt) {
+  if (attempt.notSent || rejectedBeforeWork(attempt.submission) || detached(attempt)) return 'settled';
+  const work = attempt.work;
+  if (attempt.uncertain || !work || work.state === 'unknown' || work.outcome === 'unknown'
+    || work.admission === 'unknown') return 'unverified';
+  if (work.terminal) return 'settled';
+  if (work.state === 'suspended' || work.state === 'incomplete') return 'attention';
+  return work.admission === 'admitted' && !isInputAttempt(attempt) ? 'running' : 'unverified';
 }
 
 function unresolved(attempt: WorkAttempt) {
@@ -277,12 +297,7 @@ export class RunnerWork {
     const work = attempt?.work;
     if (!attempt || attempt.notSent || attempt.uncertain || detached(attempt) || !same(attempt.identity, this.transport.identity())
       || !work?.work_id || work.run_mode !== mode) return false;
-    const { kind, id } = work.work_id;
-    switch (reference.family) {
-      case 'direct-run': return kind === 'direct_turn' && (work.execution_id || id) === reference.source_exec_run_id;
-      case 'task-run': return kind === 'task' && id === reference.task_workload_id;
-      case 'issue-run': return kind === 'issue' && id === reference.issue_run_id;
-    }
+    return matchesWorkReference(work, reference);
   }
   hasConfirmedStart(attempt: WorkAttempt) {
     return !attempt.notSent && this.confirmedStarts.has(attempt);
@@ -397,14 +412,10 @@ export class RunnerWork {
       || !this.discoverySupported || !this.coverage || !this.inventoryVerified;
     let attention = false;
     for (const attempt of this.attempts) {
-      if (attempt.notSent || rejectedBeforeWork(attempt.submission) || detached(attempt)) continue;
-      const work = attempt.work;
-      if (attempt.uncertain || !work || work.state === 'unknown' || work.outcome === 'unknown'
-        || work.admission === 'unknown') { uncertain = true; continue; }
-      if (work.terminal) continue;
-      if (work.state === 'suspended' || work.state === 'incomplete') attention = true;
-      else if (work.admission === 'admitted' && !isInputAttempt(attempt)) return 'running';
-      else uncertain = true;
+      const state = attemptExecution(attempt);
+      if (state === 'running') return state;
+      if (state === 'attention') attention = true;
+      if (state === 'unverified') uncertain = true;
     }
     if (uncertain) return 'unverified';
     return attention || this.activity === 'attention' ? 'attention' : 'settled';

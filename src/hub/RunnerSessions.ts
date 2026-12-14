@@ -131,11 +131,11 @@ export class RunnerSessions {
       id => this.navigation.snapshot.affinities[id], completionUrlSettings);
   }
   readonly getSnapshot = () => this.snapshot;
-  readonly getRemovalTargets = (): RunnerRemovalTarget[] => {
+  readonly getExitTargets = (): RunnerRemovalTarget[] => {
     const targets: RunnerRemovalTarget[] = [];
     for (const [id, session] of this.sessions) {
-      const risk = session.removalRisk;
-      if (risk !== 'settled') targets.push({ id, name: session.view.name, risk });
+      const risk = session.exitRisk(this.workspace.durable);
+      if (risk) targets.push({ id, name: session.view.name, risk });
     }
     return targets;
   };
