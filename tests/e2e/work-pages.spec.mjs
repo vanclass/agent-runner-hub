@@ -137,6 +137,70 @@ test('sealed cells survive eviction with no viewer until history is requested', 
   expect(result).toEqual({ direct: true, history: ['first', ...Array(20).fill('row'), 'end'], color: 1, latest: 'live' });
 });
 
+test('in-band erase separates styled output only at a known parser boundary', async ({ page }) => {
+  await setup(page);
+  const result = await page.evaluate(async () => {
+    const { terminal, send, lines } = window.pagesTest;
+    const erase = '\x1b[2J\x1b[3J\x1b[H';
+    await send('\x1b[?2004h\x1b[31m' + 'old\r\n'.repeat(15) + 'prefix' + erase + 'new\x1b[3');
+    await send('2mnext');
+    const row = terminal.buffer.normal.getLine(0);
+    return { output: await lines(terminal), paste: terminal.modes.bracketedPasteMode,
+      colors: [row.getCell(0).getFgColor(), row.getCell(3).getFgColor()] };
+  });
+  expect(result).toEqual({ output: ['newnext'], paste: true, colors: [1, 2] });
+});
+
+test('writing an erase from work_start runs after the rest of the PTY write', async ({ page }) => {
+  await setup(page);
+  const result = await page.evaluate(async () => {
+    const { terminal, pages, lines, send, packet, bind } = window.pagesTest;
+    let atStart;
+    const handler = terminal.parser.registerOscHandler(6975, body => {
+      if (JSON.parse(body).event === 'work_start') {
+        atStart = pages.count;
+        terminal.write('\x1b[2J\x1b[3J\x1b[H');
+      }
+      return false;
+    });
+    await send('prior' + bind(1, 'a') + packet('a', '\x1b[31mnew', { end: false }));
+    handler.dispose();
+    const erased = await lines(terminal);
+    await send('later');
+    return { atStart, count: pages.count, erased, after: await lines(terminal),
+      color: terminal.buffer.normal.getLine(0).getCell(0).getFgColor() };
+  });
+  expect(result).toEqual({ atStart: 0, count: 1, erased: [], after: ['later'], color: 1 });
+});
+
+test('delayed admission cannot infer a rewritten prefix from the committed xterm position', async ({ page }) => {
+  await setup(page);
+  const result = await page.evaluate(async () => {
+    const { terminal, pages, send, packet, bind } = window.pagesTest;
+    const samples = [];
+    for (const [id, body] of [['a', 'new'], ['b', '\r\x1b[2Kprevnew']]) {
+      await send('prev' + packet(id, body, { end: false }).slice(0, -1));
+      const beforeSlash = pages.count;
+      await send('\\');
+      const beforeBinding = pages.count;
+      await send(bind(id, id));
+      const cut = pages.open.start;
+      const row = terminal.buffer.normal.getLine(cut.marker.line);
+      samples.push({ beforeSlash, beforeBinding, column: cut.column,
+        row: row.translateToString(true), suffix: row.translateToString(true, cut.column) });
+    }
+    const isolated = [];
+    for (const body of ['new', '\r\x1b[2Kprevnew']) {
+      await send('prev\x1b[2J\x1b[3J\x1b[H' + body + '\r\n');
+      isolated.push(terminal.buffer.normal.getLine(0).translateToString(true));
+    }
+    return { samples, isolated };
+  });
+  expect(result.isolated).toEqual(['new', 'prevnew']);
+  expect(result.samples).toEqual([0, 1].map(count => ({ beforeSlash: count, beforeBinding: count,
+    column: 4, row: 'prevnew', suffix: 'new' })));
+});
+
 test('xterm clear retains a partial row and loses continuous history and markers', async ({ page }) => {
   await setup(page);
   const result = await page.evaluate(async () => {
