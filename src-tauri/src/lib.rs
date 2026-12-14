@@ -82,6 +82,8 @@ pub fn run() {
             use tauri::Manager;
             #[cfg(windows)]
             project_management::bind_notices(app.handle());
+            #[cfg(windows)]
+            work_completion_url::track_chrome_windows();
             let root = app.path().app_local_data_dir()?;
             let instance = hub_instance::Instance::new(&root)?;
             let persistent_root = (!instance.is_transient()).then_some(root.as_path());

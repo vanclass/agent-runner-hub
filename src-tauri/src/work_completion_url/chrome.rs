@@ -1,3 +1,6 @@
+mod primary;
+pub(crate) use primary::track_chrome_windows;
+
 use super::{conversation, web_url, BrowserActionOutcome, BrowserFailure, Interruption};
 use crate::window_activation::{self, ACTIVATION_WAIT};
 use std::{
@@ -17,6 +20,7 @@ use windows::{
         },
         UI::{
             Accessibility::*,
+            Input::KeyboardAndMouse::*,
             WindowsAndMessaging::{GetForegroundWindow, IsIconic, IsWindow, IsWindowVisible, ShowWindowAsync, SW_SHOWNOACTIVATE},
         },
     },
@@ -51,6 +55,28 @@ fn open(url: &Url) -> Result<(), BrowserFailure> {
     Command::new(path).arg(url.as_str()).spawn().map_err(|_| BrowserFailure::new(
         "WORK_POPUP_BROWSER_LAUNCH", "Windows could not start Chrome for the configured URL",
     ))?;
+    Ok(())
+}
+
+const OPEN_FAILED: BrowserFailure = BrowserFailure::new(
+    "WORK_POPUP_BROWSER_LAUNCH", "Could not open a new tab in the primary Chrome window",
+);
+
+fn chrome_keys(hwnd: HWND, keys: &[(VIRTUAL_KEY, KEYBD_EVENT_FLAGS)]) -> Result<(), BrowserFailure> {
+    let inputs: Vec<_> = keys.iter().map(|&(key, flags)| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: key, dwFlags: flags, ..Default::default() } },
+    }).collect();
+    unsafe {
+        if [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN].iter()
+            .any(|key| GetAsyncKeyState(key.0 as i32) < 0) {
+            return Err(OPEN_FAILED.with_detail("Release the modifier keys before opening a Chrome tab".into()));
+        }
+        if foreground_matches(hwnd) != Some(true) { return Err(ACTIVATE_FAILED); }
+        if SendInput(&inputs, size_of::<INPUT>() as i32) != inputs.len() as u32 {
+            return Err(OPEN_FAILED.with_detail("Windows did not deliver the Chrome shortcut".into()));
+        }
+    }
     Ok(())
 }
 
@@ -116,6 +142,13 @@ fn poll<T>(deadline: Instant, mut observe: impl FnMut() -> Option<T>) -> Option<
         thread::sleep(Duration::from_millis(140).min(deadline.saturating_duration_since(Instant::now())));
     }
     None
+}
+
+fn observation_deadline(now: Instant, deadline: Instant, remaining: usize) -> Instant {
+    // Reserve time for later tabs. Allow one selection interval each for
+    // selection and address propagation, even on a small tab strip.
+    let share = deadline.saturating_duration_since(now) / remaining as u32;
+    now + share.min(SELECTION_WAIT * 2)
 }
 
 fn activate_window(hwnd: HWND, deadline: Instant) -> Result<(), BrowserFailure> {
@@ -186,6 +219,30 @@ fn selected_address_matches(
     if displayed == Some(true) {
         return renderer_matches().filter(|matches| *matches);
     }
+    None
+}
+
+// Only discovery can infer a miss from an internal page alongside an
+// addressless UIA wrapper. Submission still requires its original evidence.
+fn discovery_address(address: &str, editing: bool, target: &Url,
+    documents: impl FnOnce() -> Option<Vec<Option<Url>>>) -> Option<bool> {
+    let root = matches!(address, "chatgpt.com" | "chatgpt.com/" | "https://chatgpt.com" | "https://chatgpt.com/");
+    let renderer = |urls: &[Option<Url>]| {
+        identify_renderer(urls.iter(), |url| (*url).clone(), target).address_matches()
+    };
+    if !address.is_empty() && (editing || !root || conversation(target).is_none()) {
+        return selected_address_matches(address, editing, target, || renderer(&documents()?));
+    }
+    let urls = documents()?;
+    // A temporarily elided conversation can still show the previous New Tab
+    // renderer. Require agreement before calling either special page a miss.
+    if renderer(&urls) == Some(true) && (root || editing) { return Some(true); }
+    let page = unique(urls.iter().flatten().filter(|url| url.as_str() != "chrome://find/"))?;
+    if address.is_empty() && matches!(page.as_str(), "chrome://new-tab-page/" | "chrome://newtab/") {
+        return Some(false);
+    }
+    if root && page.as_str() == "https://chatgpt.com/" { return Some(false); }
+    if root && conversation(page).is_some() { return renderer(&urls); }
     None
 }
 
@@ -269,7 +326,16 @@ enum TabSearch<T> {
     Incomplete,
 }
 
-type ChromeDestination = (HWND, IUIAutomationElement, ChromeTab);
+
+fn discover<T>(action: Option<super::BrowserAction>, scan: impl FnOnce() -> TabSearch<T>)
+    -> Result<Option<T>, BrowserFailure> {
+    if action == Some(super::BrowserAction::OpenNewTab) { return Ok(None); }
+    match scan() {
+        TabSearch::Found(tab) => Ok(Some(tab)),
+        TabSearch::Absent => Ok(None),
+        TabSearch::Incomplete => Err(TAB_UNAVAILABLE),
+    }
+}
 
 struct Apartment;
 impl Drop for Apartment {
@@ -351,40 +417,15 @@ impl Automation {
             let pid = u32::try_from(unsafe { window.CurrentProcessId().ok()? }).ok()?;
             if chrome_process(pid)? { windows.push((hwnd, window)); }
         }
-        let foreground = unsafe { GetForegroundWindow() };
-        windows.sort_by_key(|(hwnd, _)| *hwnd != foreground);
         Some(windows)
     }
 
-    fn matching_window(&self, url: &Url) -> Result<TabSearch<ChromeDestination>, BrowserFailure> {
-        let Some(windows) = self.chrome_windows() else { return Ok(TabSearch::Incomplete); };
-        let deadline = Instant::now() + DISCOVERY_WAIT;
-        for (hwnd, window) in &windows {
-            if Instant::now() >= deadline { return Ok(TabSearch::Incomplete); }
-            if let Some(tab) = self.selected_destination(window, url) {
-                activate_window(*hwnd, deadline.min(Instant::now() + ACTIVATION_WAIT))?;
-                return Ok(TabSearch::Found((*hwnd, window.clone(), tab)));
-            }
-        }
-        let mut complete = true;
-        let mut activation_failure = None;
-        for (hwnd, window) in windows {
-            if Instant::now() >= deadline { complete = false; break; }
-            if let Err(failure) = activate_window(hwnd, deadline.min(Instant::now() + ACTIVATION_WAIT)) {
-                activation_failure.get_or_insert(failure);
-                continue;
-            }
-            match self.scan_tabs(hwnd, &window, url, deadline) {
-                TabSearch::Found(tab) => {
-                    activate_window(hwnd, deadline.min(Instant::now() + ACTIVATION_WAIT))?;
-                    return Ok(TabSearch::Found((hwnd, window, tab)));
-                }
-                TabSearch::Absent => {}
-                TabSearch::Incomplete => complete = false,
-            }
-        }
-        if let Some(failure) = activation_failure { return Err(failure); }
-        Ok(if complete { TabSearch::Absent } else { TabSearch::Incomplete })
+    fn primary_window(&self) -> Result<Option<(HWND, IUIAutomationElement)>, BrowserFailure> {
+        let windows = self.chrome_windows().ok_or(TAB_UNAVAILABLE)?;
+        let handles: Vec<_> = windows.iter().map(|(h, _)| h.0 as usize).collect();
+        let Some(chosen) = primary::select(&handles) else { return Ok(None); };
+        windows.into_iter().find(|(hwnd, _)| hwnd.0 as usize == chosen)
+            .map(Some).ok_or(TAB_UNAVAILABLE)
     }
 
     fn visible_documents<'a>(&'a self, window: &'a IUIAutomationElement)
@@ -401,16 +442,52 @@ impl Automation {
         identify_renderer(documents, |document| value(document).and_then(|value| Url::parse(&value).ok()), target)
     }
 
-    fn omnibox(&self, window: &IUIAutomationElement) -> Option<(String, bool)> {
+    fn focused_bar(&self, window: &IUIAutomationElement) -> Option<IUIAutomationElement> {
+        let bar = self.address_bar(window)?;
+        unsafe { bar.CurrentHasKeyboardFocus().ok()?.as_bool().then_some(bar) }
+    }
+
+    fn open_tab(&self, hwnd: HWND, window: &IUIAutomationElement, url: &Url) -> Result<(), BrowserFailure> {
+        let down = KEYBD_EVENT_FLAGS::default();
+        chrome_keys(hwnd, &[(VK_CONTROL, down), (VK_T, down), (VK_T, KEYEVENTF_KEYUP),
+            (VK_CONTROL, KEYEVENTF_KEYUP)])?;
+        let bar = wait(Instant::now() + ACTIVATION_WAIT, || {
+            let bar = self.focused_bar(window)?;
+            (value(&bar)?.is_empty() && foreground_matches(hwnd)?).then_some(bar)
+        }).ok_or_else(|| OPEN_FAILED.with_detail("Chrome did not focus an empty address bar".into()))?;
+        // Direct the URL only to this native control. Never use the clipboard
+        // (it may contain the publication) or type into a web document.
+        let pattern = value_pattern(&bar).map_err(|_| OPEN_FAILED)?;
+        unsafe { pattern.SetValue(&BSTR::from(url.as_str())) }
+            .map_err(|_| OPEN_FAILED.with_detail("Chrome rejected address entry".into()))?;
+        if value(&bar).as_deref() != Some(url.as_str())
+            || !self.focused_bar(window).is_some_and(|active| self.same(&bar, &active)) {
+            return Err(OPEN_FAILED.with_detail("Could not confirm the URL in the focused address bar".into()));
+        }
+        chrome_keys(hwnd, &[(VK_RETURN, down), (VK_RETURN, KEYEVENTF_KEYUP)])?;
+        // Wait for the edit to commit before releasing the serialized action.
+        // Redirects are valid for ordinary opens. Submission verifies identity separately.
+        wait(Instant::now() + DISCOVERY_WAIT, || {
+            let (address, editing) = self.omnibox(window)?;
+            (!editing && !temporary_address(&address)).then_some(())
+        }).ok_or_else(|| OPEN_FAILED.with_detail("Chrome did not confirm navigation from the address bar".into()))
+    }
+
+    fn address_bar(&self, window: &IUIAutomationElement) -> Option<IUIAutomationElement> {
         let edits = self.controls_of_type(window, UIA_EditControlTypeId).ok()?;
-        let bar = unique(edits.into_iter().filter(|edit| self.native_branch(edit, window, true) == Some(true)))?;
+        unique(edits.into_iter().filter(|edit| self.native_branch(edit, window, true) == Some(true)))
+    }
+
+    fn omnibox(&self, window: &IUIAutomationElement) -> Option<(String, bool)> {
+        let bar = self.address_bar(window)?;
         Some((value(&bar)?, unsafe { bar.CurrentHasKeyboardFocus().ok()?.as_bool() }))
     }
 
     fn address_matches(&self, window: &IUIAutomationElement, target: &Url) -> Option<bool> {
         let (address, editing) = self.omnibox(window)?;
-        selected_address_matches(&address, editing, target, || {
-            self.renderer_document(window, target).address_matches()
+        discovery_address(&address, editing, target, || {
+            Some(self.visible_documents(window)?
+                .map(|doc| value(&doc).and_then(|text| Url::parse(&text).ok())).collect())
         })
     }
 
@@ -420,12 +497,6 @@ impl Automation {
             .then_some(tab)
     }
 
-    fn selected_window(&self, target: &Url) -> Option<ChromeDestination> {
-        self.chrome_windows()?.into_iter().find_map(|(hwnd, window)| {
-            let tab = self.selected_destination(&window, target)?;
-            Some((hwnd, window, tab))
-        })
-    }
 
     fn native_tab_controls(&self, window: &IUIAutomationElement, kind: UIA_CONTROLTYPE_ID)
         -> Option<Vec<IUIAutomationElement>> {
@@ -466,18 +537,26 @@ impl Automation {
             _ => return TabSearch::Incomplete,
         }
         let mut current = original;
-        for (was_selected, tab) in &tabs {
+        for (index, (was_selected, tab)) in tabs.iter().enumerate() {
             if *was_selected { continue; }
             if Instant::now() >= deadline { complete = false; break; }
             if self.tab_is_selected(window, current) != Some(true) { return TabSearch::Incomplete; }
-            if select_tab(&tab.selection).is_none() { return TabSearch::Incomplete; }
-            match self.observe_selected_tab(window, tab, target, deadline) {
+            if select_tab(&tab.selection).is_none() {
+                complete = false;
+                if self.tab_is_selected(window, current) == Some(true) { continue; }
+                return TabSearch::Incomplete;
+            }
+            let until = observation_deadline(Instant::now(), deadline, tabs.len() - index);
+            match self.observe_selected_tab(window, tab, target, until) {
                 TabSearch::Found(()) => return TabSearch::Found(tab.clone()),
                 TabSearch::Absent => current = tab,
                 TabSearch::Incomplete => {
                     complete = false;
-                    if self.tab_is_selected(window, tab) == Some(true) { current = tab; }
-                    else if Instant::now() < deadline && self.tab_is_selected(window, current) == Some(true) {
+                    if self.tab_is_selected(window, tab) == Some(true) {
+                        current = tab;
+                        continue;
+                    }
+                    if Instant::now() < deadline && self.tab_is_selected(window, current) == Some(true) {
                         continue;
                     }
                     break;
@@ -488,10 +567,10 @@ impl Automation {
         if !std::ptr::eq(current, original) && select_tab(&original.selection).is_none() {
             return TabSearch::Incomplete;
         }
-        // The initially selected tab can also be restoring. Give its unknown
-        // address the remaining discovery time before declaring the scan incomplete.
+        // Recheck the original after the other tabs have had a turn.
         if active_matches.is_none() {
-            match self.observe_selected_tab(window, original, target, deadline) {
+            let until = observation_deadline(Instant::now(), deadline, 1);
+            match self.observe_selected_tab(window, original, target, until) {
                 TabSearch::Found(()) => return TabSearch::Found(original.clone()),
                 TabSearch::Absent => {}
                 TabSearch::Incomplete => return TabSearch::Incomplete,
@@ -673,19 +752,37 @@ fn identify_renderer<T>(documents: impl Iterator<Item = T>, renderer_url: impl F
         .map_or(RendererDocument::Unavailable, RendererDocument::Matching)
 }
 
-pub(super) fn run(url: &Url, revision: Option<&str>)
+pub(super) fn run(url: &Url, action: Option<super::BrowserAction>, revision: Option<&str>)
     -> Result<BrowserActionOutcome, BrowserFailure> {
     let uia = Automation::connect().map_err(|_| UIA_FAILED)?;
-    let (hwnd, window, tab) = match uia.matching_window(url)? {
-        TabSearch::Found(existing) => existing,
-        TabSearch::Incomplete => return Err(TAB_UNAVAILABLE),
-        TabSearch::Absent => {
+    let primary = uia.primary_window()?;
+    let (hwnd, window, tab) = match primary {
+        Some((hwnd, window)) => {
+            activate_window(hwnd, Instant::now() + ACTIVATION_WAIT)?;
+            let deadline = Instant::now() + DISCOVERY_WAIT;
+            let existing = discover(action, || uia.scan_tabs(hwnd, &window, url, deadline))?;
+            match existing {
+                Some(tab) => {
+                    activate_window(hwnd, deadline.min(Instant::now() + ACTIVATION_WAIT))?;
+                    (hwnd, window, tab)
+                }
+                None => {
+                    uia.open_tab(hwnd, &window, url)?;
+                    if revision.is_none() { return Ok(BrowserActionOutcome::Completed); }
+                    let tab = wait(Instant::now() + DISCOVERY_WAIT, || uia.selected_destination(&window, url))
+                        .ok_or(TARGET_FAILED)?;
+                    (hwnd, window, tab)
+                }
+            }
+        }
+        None => {
             open(url)?;
             if revision.is_none() { return Ok(BrowserActionOutcome::Completed); }
-            let destination = wait(Instant::now() + DISCOVERY_WAIT, || uia.selected_window(url))
-                .ok_or(TARGET_FAILED)?;
-            activate_window(destination.0, Instant::now() + ACTIVATION_WAIT)?;
-            destination
+            let deadline = Instant::now() + DISCOVERY_WAIT;
+            let (hwnd, window) = wait(deadline, || uia.primary_window().ok().flatten()).ok_or(TARGET_FAILED)?;
+            let tab = wait(deadline, || uia.selected_destination(&window, url)).ok_or(TARGET_FAILED)?;
+            activate_window(hwnd, Instant::now() + ACTIVATION_WAIT)?;
+            (hwnd, window, tab)
         }
     };
     // The confirmed window and selected tab now belong to destination monitoring.
@@ -843,6 +940,48 @@ mod tests {
         selected_address_matches, submission_document, wait_for_submission, web_url, Duration, Instant, Url,
         BSTR, CONVERSATION_NOT_READY, DOCUMENT_NOT_READY, RESPONSE_GENERATING, SEND_NOT_READY, TARGET_FAILED,
     };
+
+    #[test]
+    fn discovery_requires_evidence_for_a_new_tab_or_new_chat() {
+        let target = web_url("https://chatgpt.com/c/target").unwrap();
+        let check = |address, editing, pages: &[&str]| {
+            super::discovery_address(address, editing, &target, || {
+                Some(pages.iter().map(|s| Url::parse(s).ok()).collect())
+            })
+        };
+        let new_tab = "chrome://new-tab-page/";
+        let home = "https://chatgpt.com/";
+        for focused in [false, true] {
+            assert_eq!(check("", focused, &["", new_tab]), Some(false));
+            assert_eq!(check("", focused, &[""]), None);
+        }
+        assert_eq!(check("chatgpt.com", false, &["", home]), Some(false));
+        assert_eq!(check("chatgpt.com", false, &[home, "chrome://find/"]), Some(false));
+        assert_eq!(check("chatgpt.com", false, &[new_tab]), None);
+        assert_eq!(check("chatgpt.com", false, &["about:blank"]), None);
+        assert_eq!(check("chatgpt.com", true, &[home]), None);
+        assert_eq!(check("chatgpt.com", false, &[target.as_str(), ""]), Some(true));
+        assert_eq!(check("", false, &[new_tab, target.as_str()]), None);
+    }
+
+    #[test]
+    fn direct_open_skips_discovery_and_only_popup_absence_allows_opening() {
+        use super::{discover, TabSearch};
+        let action = serde_json::from_str(r#""open_new_tab""#).unwrap();
+        assert!(matches!(discover::<()>(Some(action), || panic!("unexpected discovery")), Ok(None)));
+        assert!(matches!(discover(None, || TabSearch::Found(12)), Ok(Some(12))));
+        assert!(matches!(discover::<()>(None, || TabSearch::Absent), Ok(None)));
+        assert!(discover::<()>(None, || TabSearch::Incomplete).is_err());
+    }
+
+    #[test]
+    fn an_unknown_tab_cannot_spend_the_scan_budget() {
+        let now = Instant::now();
+        let deadline = now + super::DISCOVERY_WAIT;
+        assert!(super::observation_deadline(now, deadline, 2) < deadline);
+        let short = now + Duration::from_millis(300);
+        assert_eq!(super::observation_deadline(now, short, 3), now + Duration::from_millis(100));
+    }
 
     #[test]
     fn composer_actions_distinguish_idle_generation_and_a_loading_shell() {

@@ -79,7 +79,7 @@ export function WorkCompletionUrlSettings({ owner, lastTrigger, saveTrigger }: {
     const input = urlInput.current;
     setFeedback(undefined);
     try {
-      const result = await invoke<BrowserActionOutcome>('work_completion_url', { url });
+      const result = await invoke<BrowserActionOutcome>('work_completion_url', { url, action: 'open_new_tab' });
       if (result.outcome === 'interrupted' && urlInput.current === input) setFeedback('openInterrupted');
     } catch {
       if (urlInput.current === input) setFeedback('openFailed');

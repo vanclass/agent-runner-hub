@@ -1,4 +1,11 @@
 mod chrome;
+pub(crate) use chrome::track_chrome_windows;
+
+#[derive(Clone, Copy, Debug, serde::Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum BrowserAction {
+    OpenNewTab,
+}
 
 use std::borrow::Cow;
 use tauri::async_runtime::{spawn_blocking, Mutex};
@@ -48,6 +55,7 @@ pub async fn work_completion_url<R: Runtime>(
     window: WebviewWindow<R>,
     url: String,
     revision: Option<String>,
+    action: Option<BrowserAction>,
 ) -> Result<BrowserActionOutcome, BrowserFailure> {
     if window.label() != "main" {
         return Err(BrowserFailure::new("WORK_POPUP_BROWSER_ORIGIN", "Expected the Hub main window"));
@@ -56,6 +64,9 @@ pub async fn work_completion_url<R: Runtime>(
         "WORK_POPUP_BROWSER_URL", "Expected an HTTP or HTTPS URL without credentials",
     ))?;
     if let Some(revision) = &revision {
+        if action.is_some() {
+            return Err(BrowserFailure::new("WORK_POPUP_BROWSER_MESSAGE", "Open New Tab cannot submit a revision"));
+        }
         conversation(&url).ok_or(BrowserFailure::new(
             "WORK_POPUP_BROWSER_URL", "Expected a ChatGPT conversation URL",
         ))?;
@@ -63,7 +74,7 @@ pub async fn work_completion_url<R: Runtime>(
             return Err(BrowserFailure::new("WORK_POPUP_BROWSER_MESSAGE", "Invalid publication text"));
         }
     }
-    run_browser_action(move || chrome::run(&url, revision.as_deref())).await
+    run_browser_action(move || chrome::run(&url, action, revision.as_deref())).await
 }
 
 async fn run_browser_action(

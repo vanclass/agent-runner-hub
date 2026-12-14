@@ -294,7 +294,7 @@ test('completion URL draft actions preserve the full value and never save or sub
   await open.click();
   await expect.poll(actions).toEqual([
     ['plugin:clipboard-manager|write_text', { text: longUrl }],
-    ['work_completion_url', { url: longUrl }],
+    ['work_completion_url', { url: longUrl, action: 'open_new_tab' }],
   ]);
   await expect(trigger(page)).toHaveValue('send-revision');
   await expect(field(page)).toHaveValue(longUrl);
@@ -305,7 +305,7 @@ test('completion URL draft actions preserve the full value and never save or sub
   });
   await open.click();
   await expect(dialog(page).getByRole('status').filter({ hasText: 'Opening the page was interrupted.' })).toBeVisible();
-  expect((await actions()).at(-1)).toEqual(['work_completion_url', { url: longUrl }]);
+  expect((await actions()).at(-1)).toEqual(['work_completion_url', { url: longUrl, action: 'open_new_tab' }]);
   expect(await storedTabs(page)).toEqual(saved);
 
   await page.evaluate(() => {
