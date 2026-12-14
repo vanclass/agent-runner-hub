@@ -1,4 +1,20 @@
 {
+  "processManagement": {
+    "pid": "PID",
+    "cpu": "CPU",
+    "title": "Process Management",
+    "process": "Process",
+    "native": "Hub Native",
+    "pool": "Background Runner Pool",
+    "runner": "Runner",
+    "memory": "Memory",
+    "refresh": "Refresh",
+    "loading": "Measuring usage…",
+    "error": "Couldn’t load process usage. Try refreshing.",
+    "unavailable": "Unavailable",
+    "partial": "Partial",
+    "note": "CPU is a share of total processor capacity. Memory sums resident working sets and may include shared pages. WebView processes may serve multiple views."
+  },
   "avatar": {
     "title": "Account Avatar Settings",
     "edit": "Edit avatar for {{account}}",

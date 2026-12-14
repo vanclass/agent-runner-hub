@@ -1,0 +1,59 @@
+import { invoke } from '@tauri-apps/api/core';
+import { t } from '../i18n';
+
+export type ProcessTab = { id: string; name: string };
+type Usage = { cpu: number | null; memory: number | null };
+type Process = Usage & { pid: number; name: string | null };
+type Group = { session: string | null; tab: string | null; complete: boolean; processes: Process[] };
+type Snapshot = { native: Process; webview: Group; runners: Group[] | null };
+
+let pending: Promise<Snapshot> | undefined;
+export function inspectProcesses() {
+  return pending ??= invoke<Snapshot>('hub_process_snapshot').finally(() => { pending = undefined; });
+}
+
+type Metric = { value: number | null; partial: boolean };
+export type Row = {
+  key: string; label: string; pid?: number; children: Row[];
+  cpu: Metric; memory: Metric;
+};
+
+function processRow(process: Process): Row {
+  return {
+    key: String(process.pid), label: process.name ?? t('processManagement.unavailable'),
+    pid: process.pid, children: [],
+    cpu: { value: process.cpu, partial: false },
+    memory: { value: process.memory, partial: false },
+  };
+}
+
+function group(key: string, label: string, children: Row[], complete = true): Row {
+  function total(metric: keyof Usage): Metric {
+    let value: number | null = children.length === 0 && complete ? 0 : null;
+    let partial = !complete;
+    for (const child of children) {
+      const reading = child[metric];
+      if (reading.value !== null) value = (value ?? 0) + reading.value;
+      if (reading.partial || reading.value === null) partial = true;
+    }
+    return { value, partial };
+  }
+  return { key, label, children, cpu: total('cpu'), memory: total('memory') };
+}
+
+export function processTree(snapshot: Snapshot, tabs: readonly ProcessTab[]): Row {
+  const names = new Map(tabs.map(tab => [tab.id, tab.name]));
+  const visible: Row[] = [];
+  const standby: Row[] = [];
+  for (const runner of snapshot.runners ?? []) {
+    const name = (runner.tab && names.get(runner.tab)) || `${t('processManagement.runner')} ${runner.session}`;
+    const row = group('session-' + runner.session, name, runner.processes.map(processRow), runner.complete);
+    (runner.tab === null ? standby : visible).push(row);
+  }
+  return group('hub', 'Agent Runner Hub', [
+    group('native', t('processManagement.native'), [processRow(snapshot.native)]),
+    group('webview', 'WebView', snapshot.webview.processes.map(processRow), snapshot.webview.complete),
+    ...visible,
+    group('pool', t('processManagement.pool'), standby, snapshot.runners !== null),
+  ]);
+}

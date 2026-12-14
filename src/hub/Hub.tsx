@@ -272,6 +272,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     <header className="toolbar">
       {!setupRequired &&
         <ApplicationMenu {...appPreferences} workspace={workspace} projectStatus={projectStatus} videoDrop={fileDrop.videoDrop}
+          processTabs={allRunners}
           onRestart={() => sessions.restarts.restartAll()} />}
     </header>
     {preferences.issue && <p role="alert" className="runner-error preferences-error">{tr(preferences.issue)}</p>}

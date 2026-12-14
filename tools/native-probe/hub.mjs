@@ -24,6 +24,7 @@ import { domInteractions } from '../../tests/native/webdriver/dom-interactions.m
 import { attachmentTileCase, attachmentWorkCase, videoReferenceCase } from '../../tests/native/webdriver/attachment-work.mjs';
 import { backgroundWorkspace, restartOperationPanel } from '../../tests/native/webdriver/background-workspace.mjs';
 import { runnerPoolCase } from '../../tests/native/webdriver/runner-pool.mjs';
+import { processManagementCase } from '../../tests/native/webdriver/process-management.mjs';
 import { runnerTabMenu } from '../../tests/native/webdriver/runner-tab-menu.mjs';
 import { hubModalInteractions } from '../../tests/native/webdriver/hub-modal-interactions.mjs';
 import { controlledReplacementCase } from '../../tests/native/webdriver/controlled-replacement.mjs';
@@ -130,6 +131,7 @@ export async function runProbe(args, { smoke = false } = {}) {
   if (process.platform === 'win32') cases.push(attachmentTileCase(runnerRoot));
   cases.push(videoReferenceCase(runnerRoot, values.get('--attachment-video'), root));
   cases.push(backgroundWorkspace(runnerRoot), restartOperationPanel(runnerRoot), runnerPoolCase(runnerRoot), domainLocalAdd(runnerRoot));
+  if (process.platform === 'win32') cases.push(processManagementCase(runnerRoot));
   if (process.platform === 'win32') cases.push(issueSidebarLifecycle(values.get('--producer-source'), 'restart-all-again'));
   if (process.platform === 'win32') cases.push(customDomainDeletion(runnerRoot));
   cases.push(parallelRecoveryCase(runnerRoot, root));

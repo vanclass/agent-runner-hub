@@ -1,5 +1,6 @@
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 #[path = "process.rs"] mod process;
+#[path = "process_snapshot/mod.rs"] pub(super) mod process_snapshot;
 #[path = "startup.rs"] mod startup;
 #[path = "runner.rs"] pub(crate) mod runner;
 #[path = "control.rs"] pub(super) mod control;

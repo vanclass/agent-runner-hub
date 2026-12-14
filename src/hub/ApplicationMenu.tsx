@@ -3,6 +3,7 @@ import { errorText, i18n, useHubTranslation, type HubText, type MessageKey } fro
 import { allocationOptions, domainOptions } from './applicationChoices';
 import { MenuItem, MenuPanel } from './MenuPanel';
 import { InstallationDialog } from './InstallationDialog';
+import { ProcessManagement, type ProcessTab } from './processManagement/ProcessManagement';
 import { PreviewHelp } from './PreviewHelp';
 import { VideoEditor } from './videoEditor/VideoEditor';
 import type { VideoDropDestination } from './hubFileDrop';
@@ -48,7 +49,7 @@ const groupLabels = { runner: 'menu.runner', project: 'project.menu', work: 'men
 type Group = keyof typeof groupLabels;
 const groups = Object.keys(groupLabels) as Group[];
 type Trigger = Group | 'compact';
-type Editor = 'installation' | 'shortcuts' | 'preview' | 'video-editor';
+type Editor = 'installation' | 'shortcuts' | 'preview' | 'video-editor' | 'process-management';
 type Submenu = 'allocation' | 'theme' | 'terminal-theme' | 'domain' | 'language' | 'close-behavior' | 'retention'
   | 'page-retention' | 'external-runners' | 'notification-sounds' | 'desktop-notification-settings';
 const numericEditor = (id?: Submenu) => id === 'retention' || id === 'page-retention' || id === 'external-runners';
@@ -74,6 +75,7 @@ function isMouseClick(event: MouseEvent<HTMLButtonElement>) {
 
 export function ApplicationMenu({ workspace, projectStatus, videoDrop, onRestart, ...props }: ApplicationPreferences & {
   workspace: RefObject<HTMLDivElement>;
+  processTabs: readonly ProcessTab[];
   videoDrop: MutableRefObject<VideoDropDestination | undefined>;
   projectStatus: { active: number; attention: ProjectAttention[]; select: (identity: string) => Promise<void> };
   onRestart: () => void;
@@ -302,7 +304,10 @@ export function ApplicationMenu({ workspace, projectStatus, videoDrop, onRestart
       <MenuItem id="workloads" label={t('menu.workHistory')} disabled={!workloadsAvailable}
         title={workloadsTitle} onSelect={openWorkloads} />
     </>,
-    tools: () => editorItem('video-editor', 'videoEditor.title', '▷'),
+    tools: () => <>
+      {editorItem('video-editor', 'videoEditor.title', '▷')}
+      {editorItem('process-management', 'processManagement.title', '▥')}
+    </>,
     view: () => <>
       {choiceItem('theme', 'preferences.theme', '◐', themes, props.theme)}
       {choiceItem('terminal-theme', 'preferences.terminalTheme', '▣', terminalThemes, props.terminalTheme)}
@@ -392,5 +397,6 @@ export function ApplicationMenu({ workspace, projectStatus, videoDrop, onRestart
     {editor?.kind === 'shortcuts' && <ShortcutSettings value={props.shortcuts} onSave={props.onShortcutsSave} onClose={close} />}
     {editor?.kind === 'preview' && <PreviewHelp onClose={close} />}
     {editor?.kind === 'video-editor' && <VideoEditor installation={props.installation} videoDrop={videoDrop} onClose={close} />}
+    {editor?.kind === 'process-management' && <ProcessManagement tabs={props.processTabs} onClose={close} />}
   </nav>;
 }
