@@ -4,14 +4,14 @@ import { chooseQuick, quickField } from './quick-settings-actions.mjs';
 
 useRunnerTestSettings();
 
-async function setup(page, mounted = false, quick = false) {
+async function setup(page, mounted = false, quick = false, viewportFixture = false) {
   const workHistory = mounted ? Array.from({ length: 6 }, (_, i) => ({
     observation_id: 'terminal:' + (i + 1), origin: 'terminal', submission_request_id: null, run_mode: 'task-run',
     work_id: { kind: 'task', id: String(i + 1) }, execution_id: String(i + 1), event_id: i + 1, started_event_id: i + 1,
     admission: 'admitted', terminal: true, state: 'succeeded', outcome: 'succeeded', owner: 'task', owner_revision: 1, code: '',
   })) : [];
   await transport(page, undefined, { auto: true, work: true, workHistory, quick });
-  if (mounted) { await configure(page); await create(page); }
+  if (mounted || viewportFixture) { await configure(page); await create(page); }
   else await page.goto('/');
   await page.evaluate(async pty => {
     const { RunnerTerminalPresentation } = await import('/src/hub/RunnerTerminalPresentation.ts');
@@ -207,6 +207,74 @@ test('rotation keeps visible cells after the retained cursor moves back', async 
     return lines();
   });
   expect(result).toEqual(['one', 'two', 'three']);
+});
+
+test('mixed page keeps one ordered scroll surface across resize and navigation', async ({ page }) => {
+  await setup(page, false, false, true);
+  const expected = Array.from({ length: 60 }, (_, i) => 'terminal row ' + i);
+  expected[8] = expected[7];
+  expected[9] = '';
+  await page.evaluate(async rows => {
+    const { send, packet, bind, pages } = window.pagesTest;
+    const { mount } = await import('/tests/e2e/rich-page.jsx');
+    await send(bind(1, 'first') + packet('first', rows.join('\r\n')), true);
+    const key = pages.identity(0).key;
+    await send(bind(2, 'second') + packet('second', 'live only'));
+    pages.select(1);
+    mount(window.pagesTest, { key, after: 4, markdown:
+      'A **verified** result. ' + 'This description wraps with the reader. '.repeat(10) +
+      '\n\n| Check | State |\n| --- | --- |\n| Order | Ready |' });
+  }, expected);
+  const reader = page.locator('.mixed-reader');
+  const card = reader.locator('.preview-markdown');
+  const rows = reader.locator('[data-row]');
+  const nav = page.locator('.mixed-reader + .work-pages');
+  await expect(card.locator('td').last()).toHaveText('Ready');
+  const wide = await card.boundingBox();
+  await page.setViewportSize({ width: 820, height: 600 });
+  await expect.poll(async () => (await card.boundingBox()).height).toBeGreaterThan(wide.height);
+  const checkText = async () => {
+    await expect(rows.first()).toHaveText(expected[0]);
+    const source = await page.evaluate(() => {
+      const buffer = window.pagesTest.pages.viewer.terminal.buffer.normal;
+      return Array.from({ length: buffer.length }, (_, i) => buffer.getLine(i).translateToString(true));
+    });
+    expect(source.slice(0, expected.length)).toEqual(expected);
+    expect(source.slice(expected.length).every(line => !line)).toBe(true);
+    expect(await rows.allTextContents()).toEqual(source);
+  };
+  await checkText();
+  const selection = await reader.evaluate(el => {
+    const rows = el.querySelectorAll('[data-row]');
+    const range = document.createRange();
+    range.setStartBefore(rows[4]);
+    range.setEndAfter(rows[5]);
+    const selected = window.getSelection();
+    selected.removeAllRanges();
+    selected.addRange(range);
+    const text = selected.toString();
+    selected.removeAllRanges();
+    return text;
+  });
+  expect(selection).toMatch(/terminal row 4[\s\S]*verified[\s\S]*Ready[\s\S]*terminal row 5/);
+  const block = await card.boundingBox();
+  const prior = await rows.nth(4).boundingBox();
+  expect(prior.y + prior.height).toBeLessThanOrEqual(block.y);
+  expect((await rows.nth(5).boundingBox()).y).toBeGreaterThanOrEqual(block.y + block.height);
+  await card.hover();
+  await page.mouse.wheel(0, 160);
+  await expect.poll(() => reader.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+  expect((await card.boundingBox()).y).toBeLessThan(block.y);
+  await rows.nth(59).scrollIntoViewIfNeeded();
+  await expect(rows.nth(59)).toBeInViewport();
+  await expect(card).not.toBeInViewport();
+
+  await nav.getByText('1', { exact: true }).click();
+  await expect(rows.first()).toHaveText('live only');
+  await expect(card).toHaveCount(0);
+  await nav.getByText('2', { exact: true }).click();
+  await expect(card).toHaveCount(1);
+  await checkText();
 });
 
 test('historical soft wraps reflow at the reader width without replaying the PTY', async ({ page }) => {
