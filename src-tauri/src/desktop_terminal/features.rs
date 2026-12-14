@@ -3,36 +3,40 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use super::{account_usage, session_config, work, brief, run, interaction, recovery, workload_actions};
 use super::workload_detach;
+use super::startup_defaults;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "feature", content = "request", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Request { AccountUsage(account_usage::Request), Recovery(recovery::Request), SessionConfig(session_config::Request), Work(work::Request), Brief(brief::Request), Run(run::Request), Interaction(interaction::Request), WorkloadActions(workload_actions::Request), WorkloadDetach(workload_detach::Request) }
+pub enum Request { StartupDefaults(startup_defaults::Request), AccountUsage(account_usage::Request), Recovery(recovery::Request), SessionConfig(session_config::Request), Work(work::Request), Brief(brief::Request), Run(run::Request), Interaction(interaction::Request), WorkloadActions(workload_actions::Request), WorkloadDetach(workload_detach::Request) }
 impl Request {
     pub fn recovery_mutation(&self) -> Option<&recovery::Reference> {
         match self { Self::Recovery(request) => request.mutation_reference(), _ => None }
     }
-    pub fn name(&self) -> &'static str { match self { Self::AccountUsage(_) => "account_usage", Self::Recovery(_) => "recovery", Self::Interaction(_) => "interaction", Self::SessionConfig(_) => "session_config", Self::Work(_) => "work", Self::Brief(_) => "brief", Self::Run(_) => "run", Self::WorkloadActions(_) => "workload_actions", Self::WorkloadDetach(_) => "workload_detach" } }
+    pub fn name(&self) -> &'static str { match self { Self::StartupDefaults(_) => "startup_defaults", Self::AccountUsage(_) => "account_usage", Self::Recovery(_) => "recovery", Self::Interaction(_) => "interaction", Self::SessionConfig(_) => "session_config", Self::Work(_) => "work", Self::Brief(_) => "brief", Self::Run(_) => "run", Self::WorkloadActions(_) => "workload_actions", Self::WorkloadDetach(_) => "workload_detach" } }
     pub fn operation(&self) -> &'static str { match self {
         Self::AccountUsage(r) => r.operation(),
+        Self::StartupDefaults(r) => r.operation(),
         Self::Recovery(r) => r.operation(),
         Self::WorkloadActions(r) => r.operation(),
         Self::WorkloadDetach(r) => r.operation(),
         Self::Interaction(r) => r.operation(), Self::SessionConfig(r) => r.operation(), Self::Work(r) => r.operation(), Self::Brief(_) => "brief.stage", Self::Run(r) => r.operation() } }
     pub fn validate(&self) -> Result<(), &'static str> { match self {
         Self::AccountUsage(r) => r.validate(),
+        Self::StartupDefaults(r) => r.validate(),
         Self::Recovery(r) => r.validate(),
         Self::WorkloadActions(r) => r.validate(),
         Self::WorkloadDetach(r) => r.validate(),
         Self::Interaction(r) => r.validate(), Self::SessionConfig(r) => r.validate(), Self::Work(r) => r.validate(), Self::Brief(r) => r.validate(), Self::Run(r) => r.validate() } }
     pub fn fields(&self) -> Value { match self {
         Self::AccountUsage(r) => serde_json::to_value(r).unwrap(),
+        Self::StartupDefaults(r) => serde_json::to_value(r).unwrap(),
         Self::Recovery(r) => serde_json::to_value(r).unwrap(),
         Self::WorkloadActions(r) => serde_json::to_value(r).unwrap(),
         Self::WorkloadDetach(r) => serde_json::to_value(r).unwrap(),
         Self::Interaction(r) => serde_json::to_value(r).unwrap(), Self::SessionConfig(r) => serde_json::to_value(r).unwrap(), Self::Work(r) => serde_json::to_value(r).unwrap(),
         Self::Brief(r) => serde_json::to_value(r).unwrap(), Self::Run(r) => serde_json::to_value(r).unwrap() } }
     pub fn wait_limit(&self) -> std::time::Duration { match self {
-        Self::AccountUsage(_) | Self::Recovery(_) | Self::WorkloadActions(_) => super::COMPLETION_TIMEOUT,
+        Self::StartupDefaults(_) | Self::AccountUsage(_) | Self::Recovery(_) | Self::WorkloadActions(_) => super::COMPLETION_TIMEOUT,
         Self::WorkloadDetach(_) => super::COMPLETION_TIMEOUT,
         Self::Interaction(_) => super::COMPLETION_TIMEOUT, Self::SessionConfig(r) => r.wait_limit(), Self::Work(r) => r.wait_limit(), Self::Brief(_) | Self::Run(_) => super::COMPLETION_TIMEOUT } }
     pub fn response(&self, packet: &Value, id: u64) -> Result<Response, &'static str> {
@@ -42,6 +46,7 @@ impl Request {
             Self::Work(r) => r.response(packet, id).map(Response::Work), Self::Brief(r) => r.response(packet).map(Response::Brief),
             Self::Run(r) => r.response(packet, id).map(Response::Run),
             Self::AccountUsage(r) => r.response(packet).map(Response::AccountUsage),
+            Self::StartupDefaults(r) => r.response(packet).map(Response::StartupDefaults),
             Self::WorkloadDetach(r) => r.response(packet).map(Response::WorkloadDetach),
             Self::Recovery(_) | Self::WorkloadActions(_) => unreachable!() }
     }
@@ -96,7 +101,7 @@ impl Capability {
 }
 #[derive(Clone, Debug, Serialize)]
 #[serde(untagged)]
-pub enum Response { AccountUsage(account_usage::Response), Recovery(recovery::Response), SessionConfig(session_config::Response), Work(work::Response), Brief(brief::Response), Run(run::Response), Interaction(interaction::Response), WorkloadAction(Value), WorkloadDetach(Value) }
+pub enum Response { StartupDefaults(startup_defaults::Response), AccountUsage(account_usage::Response), Recovery(recovery::Response), SessionConfig(session_config::Response), Work(work::Response), Brief(brief::Response), Run(run::Response), Interaction(interaction::Response), WorkloadAction(Value), WorkloadDetach(Value) }
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResultView {
@@ -110,6 +115,7 @@ pub struct ResultView {
 #[serde(rename_all = "camelCase")]
 pub struct Features {
     pub account_usage: Option<account_usage::Capability>,
+    pub startup_defaults: Option<startup_defaults::Capability>,
     pub recovery: Option<recovery::Capability>,
     pub workload_actions: Option<workload_actions::Capability>,
     pub workload_detach: Option<workload_detach::Capability>,
@@ -122,6 +128,7 @@ pub struct Features {
 impl Features {
     pub fn discover(&mut self, packet: &Value) {
         self.account_usage = account_usage::Capability::read(&packet["account_usage"]);
+        self.startup_defaults = startup_defaults::Capability::read(&packet["startup_defaults"]);
         self.recovery = recovery::Capability::read(&packet["recovery"]);
         self.workload_actions = workload_actions::Capability::read(&packet["workload_actions"]);
         self.workload_detach = workload_detach::Capability::read(&packet["workload_detach"]);
@@ -145,6 +152,7 @@ impl Features {
                 }).is_some_and(|view| r.permitted(view)),
         },
         Request::SessionConfig(_) => self.session_config.as_ref().is_some_and(|cap| cap.supports(request)),
+        Request::StartupDefaults(r) => self.startup_defaults.as_ref().is_some_and(|cap| cap.supports(r)),
         Request::Work(r) => self.work.as_ref().is_some_and(|cap| cap.operations.iter().any(|op| op == r.operation())),
         Request::Brief(_) => self.brief.is_some(),
         Request::Run(r) => self.run.as_ref().is_some_and(|cap| cap.operations.iter().any(|op| op == r.operation())) && match r {
@@ -198,6 +206,12 @@ impl Features {
                         { "outcome-unknown" } else { "failure" }.into();
                     if result.code.is_none() { result.code = Some("DETACH_RECEIPT_UNVERIFIED".into()); }
                 }
+                Err(_) if matches!(request, Request::StartupDefaults(_)) => {
+                    result.state = if request.operation() == "startup_defaults.set" && result.admission != "rejected" {
+                        "outcome-unknown"
+                    } else { "failure" }.into();
+                    if result.code.is_none() { result.code = Some("STARTUP_DEFAULT_UNCONFIRMED".into()); }
+                }
                 Err(_) if matches!(request, Request::AccountUsage(_)) => {
                     result.state = if matches!(request, Request::AccountUsage(account_usage::Request::Consume { .. })) {
                         "outcome-unknown"
@@ -211,6 +225,7 @@ impl Features {
     }
     pub fn disconnect(&mut self, pending: impl Iterator<Item = (u64, bool)>) {
         self.account_usage = None;
+        self.startup_defaults = None;
         self.recovery = None;
         self.workload_actions = None;
         self.workload_detach = None;

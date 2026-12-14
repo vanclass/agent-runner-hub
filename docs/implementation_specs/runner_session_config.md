@@ -96,6 +96,16 @@ The browser cases in `tests/e2e/quick-settings-startup.spec.mjs`, `tests/e2e/qui
 
 ## UI and evidence destinations
 
+### Startup defaults in Quick Settings
+
+[StartupStars](../../src/hub/StartupStars.tsx) gives Runner tabs and Single Entry the same separate star button. The check and clock still describe the session or draft. A filled star describes the saved Runner preference. The Subagent Run star changes the base mode while its row opens the role list. Roles, locations and reservation actions have no star.
+
+[StartupDefaults](../../src/hub/startupDefaults.ts) shares completed reads by installation and setting. Provider and Base Run Mode are global. Account, Model, Reasoning and Fast use the Provider ID. Model choices follow the startup account, and the saved Model determines which efforts and tiers can be starred. A choice available only for startup has an inactive selection button. When Runner requires a different effort, the model row offers the returned choices before submitting the pair.
+
+The [native feature](../../src-tauri/src/desktop_terminal/startup_defaults.rs) uses authenticated Local Control. Each write carries its own inspection revision. A failed or uncertain write triggers inspection and leaves the next decision to the user. These requests bypass session changes, reservations and Hub selection persistence. Runner applies saved preferences on eligible starts under its existing launch and restoration rules.
+
+See [browser checks](../../tests/e2e/startup-defaults.spec.mjs) and the isolated [startup-defaults native case](../../tests/native/webdriver/issue-sidebar-lifecycle.mjs).
+
 ### Runner quick settings
 
 Both surfaces use [QuickSettings.tsx](../../src/hub/QuickSettings.tsx) for all seven menus, including choice composition, identity, order, status, keyboard interaction, and layout. A selected Provider scopes Accounts. The applicable Provider and Account scope Models. The shared menu shows each Provider-qualified Model once and displays each applicable Reasoning or Fast value once. With unspecified settings, the menus use applicable collected choices and remain independently openable.

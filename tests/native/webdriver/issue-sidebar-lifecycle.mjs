@@ -218,14 +218,15 @@ async function runFromTabMenu(browser, connection) {
 
 export function issueSidebarLifecycle(source, removalPresentation = false) {
   const soundOnly = removalPresentation === 'sound';
-  const settingsReservation = removalPresentation === 'settings-reservation';
+  const startupDefaults = removalPresentation === 'startup-defaults';
+  const settingsReservation = startupDefaults || removalPresentation === 'settings-reservation';
   const tabRun = removalPresentation === 'tab-run';
   const domainContinuity = removalPresentation === 'domain-continuity';
   const completion = tabRun || settingsReservation || soundOnly || removalPresentation === 'completion';
   if (completion || domainContinuity) removalPresentation = false;
   let installation, producer, executableSha256, sound;
   return defineNativeCase({
-    id: tabRun ? 'issue-tab-run' : settingsReservation ? 'issue-settings-reservation' : soundOnly ? 'issue-completion-sound' : completion ? 'issue-completion-toast'
+    id: startupDefaults ? 'startup-defaults' : tabRun ? 'issue-tab-run' : settingsReservation ? 'issue-settings-reservation' : soundOnly ? 'issue-completion-sound' : completion ? 'issue-completion-toast'
       : domainContinuity ? 'domain-work-continuity'
         : removalPresentation ? 'runner-removal-presentation' : 'issue-sidebar-lifecycle',
     presentation: removalPresentation ? 'nonactivating' : 'background',
@@ -299,6 +300,20 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
           const first = await waitSample(browser, connection, root, 'Live Interpretation', live, subagentCompletionMs);
           const { observation } = await hub.observations.snapshot(connection);
           assert.equal(observation.session_config.setting_application.target, 'reservation');
+          if (startupDefaults) {
+            await hub.dom.click('.quick-grid button[name="mode"]');
+            const row = '.quick-option[value="direct-run"] + .quick-star';
+            await hub.wait(() => browser.execute(selector =>
+              document.querySelector(selector)?.getAttribute('aria-disabled') === 'false', row), 'Startup mode unavailable');
+            await hub.dom.click(row);
+            await hub.wait(() => browser.execute(selector =>
+              document.querySelector(selector)?.getAttribute('aria-pressed') === 'true', row), 'Mode did not persist');
+            const current = (await hub.observations.snapshot(connection)).observation;
+            assert.equal(current.issue_run_execution.status, 'running');
+            assert.equal(current.run_mode, 'issue-run');
+            assert.deepEqual(current.session_config.pending_settings, observation.session_config.pending_settings);
+            await hub.dom.click('.quick-grid button[name="mode"]');
+          }
           await hub.dom.click('.quick-grid button[name="location"]');
           await hub.chooseQuickLabel('alpha');
           const reservation = await reservationReceipt(browser, hub, connection, step => step.setting === 'target');
@@ -320,6 +335,22 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
           }, 'IssueRun reservation did not settle after abort');
           assert.equal(action.run_phase, 'released');
           assert.equal(action.settlement.outcome, 'completed');
+          if (startupDefaults) {
+            const script = [
+              'import sys, uuid',
+              'from runner.cli import build_parser, build_inputs_from_args',
+              'from runner.lifecycle import Runner',
+              'args = build_parser(run_only=True).parse_args(["run", "--repo-root", sys.argv[1], "--session-id", uuid.uuid4().hex])',
+              'runner = Runner(build_inputs_from_args(args, require_instruction_path=False))',
+              'print(runner.inputs.startup_run_mode)',
+            ].join('\n');
+            const env = { ...process.env };
+            delete env.AGENT_RUNNER_CONFIG_PATH;
+            const fresh = await command(path.join(producer.envRoot, 'Scripts/python.exe'),
+              ['-I', '-c', script, ready.root], { cwd: ready.root, env, windowsHide: true, timeout: startupMs });
+            assert.equal(fresh.stdout.trim(), 'direct-run');
+            observed('fresh-startup', { mode: fresh.stdout.trim() });
+          }
           return { executableSha256, producer, binding, first, reservation, action };
         }
         if (completion) {

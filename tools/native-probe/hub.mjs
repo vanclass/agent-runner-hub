@@ -124,6 +124,7 @@ export async function runProbe(args, { smoke = false } = {}) {
   if (process.platform === 'win32') cases.push(issueSidebarLifecycle(values.get('--producer-source'), 'tab-run'));
   if (process.platform === 'win32') cases.push(issueSidebarLifecycle(values.get('--producer-source'), 'completion'));
   if (process.platform === 'win32') cases.push(issueSidebarLifecycle(values.get('--producer-source'), 'settings-reservation'));
+  if (process.platform === 'win32') cases.push(issueSidebarLifecycle(values.get('--producer-source'), 'startup-defaults'));
   if (process.platform === 'win32') cases.push(issueSidebarLifecycle(values.get('--producer-source'), 'sound'));
   cases.push(attachmentWorkCase(runnerRoot, root));
   if (process.platform === 'win32') cases.push(attachmentTileCase(runnerRoot));

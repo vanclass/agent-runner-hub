@@ -32,6 +32,21 @@
 }
 .quick-grid > button:focus-visible { outline-offset: -2px; }
 .quick-account-option { display: flex; align-items: center; gap: 3px; min-width: 0; }
+.quick-star-row { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; }
+.quick-star-row .quick-startup-note { box-sizing: border-box; flex: 0 0 100%; display: flex; gap: 5px; align-items: center; flex-wrap: wrap; }
+.quick-star-row .quick-option { min-width: 0; flex: 1; }
+.runner-quick-settings button.quick-star {
+  flex: none;
+  color: #929292;
+  background: transparent;
+  border: 0;
+  border-radius: 5px;
+  font: 21px/1 "Segoe UI Symbol", sans-serif;
+  padding: 5px;
+}
+.runner-quick-settings button.quick-star[aria-pressed="true"] { color: #ffcc19; text-shadow: 0 0 1px #855c00; }
+.quick-startup-note { overflow-wrap: anywhere; padding: 5px; font-size: 12px; }
+.quick-startup-note button { background: var(--inset); color: var(--text); border: 1px solid var(--border); padding: 5px; }
 .quick-option .provider-icon { margin-inline-end: 6px; }
 .runner-quick-settings button:not([aria-disabled='true']):not(:disabled):hover { background: var(--hover); }
 .runner-quick-settings button:is([aria-disabled='true'], :disabled) { color: var(--disabled); cursor: default; }

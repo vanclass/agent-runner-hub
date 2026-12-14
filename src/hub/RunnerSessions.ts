@@ -116,15 +116,17 @@ export class RunnerSessions {
       (provider, prepare) => {
         const root = this.pool.installation?.root;
         const catalog = this.entryCatalogs.quickSettings(root, provider);
-        if (catalog.roles) return catalog;
+        let startupControl: RunnerSession['control'] | undefined;
         let roleStatus: ReturnType<RunnerSession['control']['config']['entryRoleStatus']>;
         const collect = (session: RunnerSession) => {
-          if (session.installationRoot === root)
+          if (root && sameInstallation(session.installationRoot, root) && session.control.authenticatedConnection
+            && session.control.snapshot.features?.startupDefaults) startupControl ??= session.control;
+          if (!catalog.roles && session.installationRoot === root)
             roleStatus ||= session.control.config.entryRoleStatus(provider, prepare);
         };
         this.pool.forEachSession(collect);
         this.sessions.forEach(collect);
-        return { ...catalog, roleStatus };
+        return { ...catalog, roleStatus, startupControl };
       },
       id => this.navigation.snapshot.affinities[id], completionUrlSettings);
   }

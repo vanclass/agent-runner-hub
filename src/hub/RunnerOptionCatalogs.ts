@@ -15,6 +15,7 @@ export function roleSelector(agent_id?: string) {
 }
 
 export type EntryCatalog = Readonly<{
+  startupControl?: import('./startupDefaults').DefaultControl;
   roles?: SubagentRole[];
   roleStatus?: HubText;
   providers: readonly Readonly<Pick<ProviderOption, 'agent_id' | 'label'>>[];

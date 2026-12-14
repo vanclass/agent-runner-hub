@@ -1,0 +1,158 @@
+import { test, expect, useRunnerTestSettings } from './runner-test-setup.mjs';
+import { quickMenu } from './quick-settings-actions.mjs';
+import { chooseAppPreference } from './application-menu.mjs';
+import { restore, runner, preferences, evidence, effects } from './quick-settings-fixture.mjs';
+
+useRunnerTestSettings();
+
+async function prepare(page) {
+  await restore(page, [null, null], { destinationCatalogs: ['accounts', 'models', 'subagent_roles'],
+    roles: [{ id: 'test-role', label: 'Test role', description: 'Test', enabled: true,
+      dialogue: true, specialist: false, handoff: false, disabled_reason: '' }],
+    singleEntry: { provider: 'codex', runMode: 'task-run' } });
+  await runner(page, 0).click();
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture;
+    const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    const calls = window.defaultCalls = [];
+    const saved = { provider: 'claude', run_mode: 'task-run', account: 'first',
+      model: 'm0', reasoning_effort: 'medium', service_tier: 'default' };
+    bridge.invoke = async (command, args) => {
+      if (command !== 'runner_feature' || args.request.feature !== 'startup_defaults') return invoke(command, args);
+      const request = args.request.request;
+      const { setting, operation, value, agent_id, reasoning_effort } = request;
+      const id = 91000 + calls.push(request);
+      const features = f.sessions.get(args.id).feature.features;
+      const reply = { api_version: 1, session_id: args.id, setting, agent_id: agent_id ?? null,
+        status: 'accepted', revision: 'rev-' + setting };
+      if (value) {
+        if (value === 'm2' && !reasoning_effort) Object.assign(reply, { status: 'rejected',
+          code: 'REASONING_SELECTION_REQUIRED', reasoning_efforts: ['high'] });
+        else if (value === 'm3') Object.assign(reply, { status: 'rejected', code: 'STARTUP_DEFAULT_CONFLICT' });
+        else {
+          saved[setting] = value;
+          if (reasoning_effort) saved.reasoning_effort = reasoning_effort;
+          reply.changed = true;
+          if (value === 'm4') Object.assign(reply, { status: 'failure', outcome_unknown: true,
+            actual_result: 'Completion uncertain', recommended_next_action: 'Check saved preference' });
+        }
+      }
+      reply.saved = ['model', 'reasoning_effort'].includes(setting)
+        ? { model: saved.model, reasoning_effort: saved.reasoning_effort } : saved[setting];
+      features.results.push({ id, feature: 'startup_defaults', operation, state: reply.status, reply, phase: 'completed' });
+      await f.publish(args.id);
+      return { state: 'submitted', id, generation: features.generation };
+    };
+    for (const [id, session] of f.sessions) if (session.feature) {
+      session.feature.features.startupDefaults = { version: 1, operations: ['startup_defaults.inspect', 'startup_defaults.set'],
+        global_settings: ['provider', 'run_mode'], provider_settings: ['account', 'model', 'reasoning_effort', 'service_tier'],
+        run_modes: ['task-run', 'direct-run', 'issue-run', 'subagent-run'] };
+      await f.publish(id);
+    }
+  });
+}
+const trigger = (page, name) => page.locator('.quick-grid button[name="' + name + '"]');
+const star = (page, id) => quickMenu(page).locator('.quick-option[value="' + id + '"] ~ .quick-star');
+const writes = page => page.evaluate(() => window.defaultCalls.filter(r => r.value));
+
+test('six isolated stars, saved pair, explicit choice, conflict and shared updates', async ({ page }, info) => {
+  await prepare(page);
+  const menu = quickMenu(page);
+  await page.setViewportSize({ width: 608, height: 416 });
+  const before = await preferences(page);
+  for (const [field, value] of [['provider', 'codex'], ['mode', 'subagent-run'], ['model', 'm2'],
+    ['reasoning', 'medium'], ['fast', 'fast'], ['account', 'second']]) {
+    const button = trigger(page, field);
+    await button.click();
+    const target = field === 'account'
+      ? menu.locator('.quick-star-row').filter({ hasText: value }).locator('.quick-star') : star(page, value);
+    await expect(target).toBeEnabled();
+    const selected = await menu.locator('[aria-current=true]').allTextContents();
+    await target.click();
+    if (field === 'model') {
+      await expect(target).toHaveAttribute('aria-pressed', 'false');
+      await expect(menu.getByRole('group')).toBeVisible();
+      await info.attach('model-effort', { body: await menu.screenshot(), contentType: 'image/png' });
+      await menu.getByRole('group').getByText('high').click();
+    }
+    await expect(target).toHaveAttribute('aria-pressed', 'true');
+    expect(await target.evaluate(el => el.getBoundingClientRect().right <= innerWidth &&
+      el.getBoundingClientRect().left >= el.previousElementSibling.getBoundingClientRect().right)).toBe(true);
+    const count = (await writes(page)).length;
+    await target.click();
+    expect(await writes(page)).toHaveLength(count);
+    expect(await menu.locator('[aria-current=true]').allTextContents()).toEqual(selected);
+    if (field === 'model') {
+      await star(page, 'm3').click();
+      await expect(menu).toContainText('STARTUP_DEFAULT_CONFLICT');
+      await expect(target).toHaveAttribute('aria-pressed', 'true');
+      expect((await writes(page)).filter(r => r.value === 'm3')).toHaveLength(1);
+    }
+    await page.keyboard.press('Escape');
+    await expect(button).toBeFocused();
+  }
+  for (const r of await writes(page)) {
+    expect(r.revision).toBe('rev-' + r.setting);
+    expect(r.agent_id).toBe(['provider', 'run_mode'].includes(r.setting) ? undefined : 'codex');
+  }
+  await trigger(page, 'location').click();
+  await expect(menu.locator('.quick-star')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  expect((await preferences(page)).runnerSelections).toEqual(before.runnerSelections);
+  expect((await evidence(page)).flatMap(effects)).toEqual([]);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await runner(page, 1).click();
+  await trigger(page, 'mode').click();
+  await expect(star(page, 'subagent-run')).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
+  await trigger(page, 'mode').click();
+  await expect(star(page, 'subagent-run')).toHaveAttribute('aria-pressed', 'true');
+  await star(page, 'direct-run').click();
+  await expect(star(page, 'direct-run')).toHaveAttribute('aria-pressed', 'true');
+  expect((await preferences(page)).singleEntry).toEqual(before.singleEntry);
+});
+
+test('dark theme focus, role navigation and uncertain write reconciliation', async ({ page }, info) => {
+  await prepare(page);
+  await chooseAppPreference(page, 'view', 'theme', 'black');
+  await page.keyboard.press('Escape');
+  await trigger(page, 'mode').click();
+  const current = star(page, 'task-run');
+  await expect(current).toHaveCSS('color', 'rgb(255, 204, 25)');
+  await current.focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(star(page, 'issue-run')).toBeFocused();
+  await info.attach('dark-modes', { body: await quickMenu(page).screenshot(), contentType: 'image/png' });
+  await quickMenu(page).locator('[value="subagent-run"]').click();
+  await expect(quickMenu(page).locator('[value="test-role"]')).toBeVisible();
+  await expect(quickMenu(page).locator('.quick-star')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await trigger(page, 'model').click();
+  await star(page, 'm4').click();
+  await expect(quickMenu(page)).toContainText('Check saved preference');
+  await expect(star(page, 'm4')).toHaveAttribute('aria-pressed', 'true');
+  expect(await writes(page)).toHaveLength(1);
+  expect(await page.evaluate(() => window.defaultCalls.filter(row => row.setting === 'model'
+    && row.operation === 'startup_defaults.inspect'))).toHaveLength(2);
+});
+
+test('startup profile and saved model determine eligibility independently of session choices', async ({ page }) => {
+  await prepare(page);
+  const menu = quickMenu(page);
+  await trigger(page, 'account').click();
+  const second = menu.locator('.quick-star-row').filter({ hasText: 'second' }).locator('.quick-star');
+  await second.click();
+  await expect(second).toHaveAttribute('aria-pressed', 'true');
+  await trigger(page, 'model').click();
+  await expect(star(page, 'm2')).toBeDisabled();
+  await expect(menu.locator('.quick-option[value="m2"]')).toBeEnabled();
+  await expect(menu.locator('.quick-option[value="s1"]')).toBeDisabled();
+  await star(page, 's1').click();
+  await expect(star(page, 's1')).toHaveAttribute('aria-pressed', 'true');
+  await trigger(page, 'fast').click();
+  await expect(star(page, 'default')).toBeEnabled();
+  await expect(star(page, 'fast')).toBeDisabled();
+  await expect(menu.locator('.quick-option[value="fast"]')).toBeEnabled();
+  expect((await evidence(page)).flatMap(effects)).toEqual([]);
+});

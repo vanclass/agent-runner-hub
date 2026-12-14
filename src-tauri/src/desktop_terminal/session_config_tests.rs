@@ -10,6 +10,25 @@ fn configured() -> Protocol {
     protocol
 }
 #[test]
+fn startup_defaults_scoped_transport() {
+    let mut protocol = configured();
+    let req: features::Request = serde_json::from_value(json!({"feature":"startup_defaults",
+        "request":{"operation":"startup_defaults.set","api_version":1,"setting":"model",
+            "agent_id":"codex","revision":"opaque","value":"Latest"}})).unwrap();
+    assert!(!protocol.snapshot.features.supports(&req));
+    protocol.snapshot.features.discover(&json!({"startup_defaults":{"version":1,
+        "operations":["startup_defaults.inspect","startup_defaults.set"],
+        "global_settings":["provider"],"provider_settings":["model"],"run_modes":[]}}));
+    let wire: Value = serde_json::from_slice(&protocol.feature_request(req.clone(), "private").unwrap()).unwrap();
+    assert_eq!(wire["revision"], "opaque");
+    let mut packet = json!({"phase":"completed","session_id":"session","api_version":1,
+        "setting":"model","agent_id":"codex","status":"rejected","code":"REASONING_SELECTION_REQUIRED",
+        "reasoning_efforts":["high"]});
+    assert!(req.response(&packet, 1).is_ok());
+    packet["agent_id"] = json!("claude");
+    assert!(req.response(&packet, 1).is_err());
+}
+#[test]
 fn destination_catalog_selectors_capability_and_guarded_receipts() {
     let mut protocol = configured();
     let revision = "a".repeat(64);

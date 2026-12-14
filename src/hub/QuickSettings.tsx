@@ -9,6 +9,8 @@ import type { RunnerTabAppearance } from './RunnerTabAppearance';
 import { DirectRootForm } from './DirectoryInput';
 import type { SubagentRole } from './runnerConfigContract';
 import { modelCapabilities, type EntryCatalog } from './RunnerOptionCatalogs';
+import { useStartupStars } from './StartupStars';
+import type { DefaultControl } from './startupDefaults';
 import './runnerQuickSettings.css';
 
 const fields = {
@@ -53,7 +55,7 @@ function useQuickPopover() {
   return { open, close, toggle };
 }
 
-type QuickPanel = { contents: ReactNode; heading?: string };
+type QuickPanel = { contents: ReactNode; notice?: ReactNode; heading?: string };
 type FastSetting = SettingMarkers & { next?: string; tier?: string; blocked: boolean };
 
 function QuickSettingsView({ values, popover, panel, onOpen, fast, directRoot, labelWhenUnset, busy, feedback }: {
@@ -79,6 +81,7 @@ function QuickSettingsView({ values, popover, panel, onOpen, fast, directRoot, l
       </div>
     </div>
     {open && panel && <QuickPopover anchor={open.anchor} label={panel.heading ?? label(open.field)} onDismiss={close}>
+      {panel.notice}
       {panel.contents}
       <QuickOptionsStatus {...panel} />
     </QuickPopover>}
@@ -150,6 +153,7 @@ function QuickOption({ label, value, provider, selected, unavailable, reason, de
 export type QuickChange = { provider: string | undefined } | { desired: ConfigDesired; modelProvider?: string };
 
 type QuickSettingsProps = {
+  startupControl?: DefaultControl;
   roles?: { rows?: SubagentRole[]; committed?: SubagentRole;
     blocked: string; select: (row: SubagentRole, restart?: boolean) => void };
   catalog: EntryCatalog;
@@ -178,7 +182,7 @@ function quickModelOptions(catalog: EntryCatalog, provider?: string, account?: C
 const distinct = <T,>(values: readonly T[], key: (value: T) => string) =>
   [...new Map(values.map(value => [key(value), value])).values()];
 
-export function QuickSettings({ catalog, selection, onChange, installationRoot, avatarPreview, preconfigure,
+export function QuickSettings({ catalog, startupControl = catalog.startupControl, selection, onChange, installationRoot, avatarPreview, preconfigure,
   reserved = {}, effectiveTier, nextModel, locationLabel, unavailable, busy, blocked, releaseTarget, feedback, roles }: QuickSettingsProps) {
   useHubTranslation();
   const popover = useQuickPopover();
@@ -209,11 +213,16 @@ export function QuickSettings({ catalog, selection, onChange, installationRoot, 
   const apply = (desired: ConfigDesired, modelProvider?: string) => select({ desired, modelProvider });
 
   const field = open?.field;
+  const stars = useStartupStars(startupControl, installationRoot, catalog,
+    field && field !== 'location' && !(field === 'mode' && rolePage) ? settingKeys[field] : undefined,
+    scopeProvider ?? tuningAccount?.agent_id ?? modelProvider, open);
   const row = (key: string, label: string, selected: boolean, onSelect: () => void,
-    options: { description?: string; provider?: string; reserved?: boolean; action?: boolean; value?: string } = {},
+    options: { agent?: string; defaultOnly?: boolean; description?: string; provider?: string; reserved?: boolean; action?: boolean; value?: string } = {},
     setting: SettingKey | undefined = field && settingKeys[field]) =>
-    <QuickOption key={key} label={label} value={key} selected={selected} onSelect={onSelect}
-      reason={setting && blocked?.(setting)} {...options} />;
+    stars.wrap(key, label, field === 'account' ? label : options.value ?? key, options.agent,
+      <QuickOption key={key} label={label} value={key} selected={selected} onSelect={onSelect}
+        unavailable={options.defaultOnly} reason={setting && blocked?.(setting)} {...options} />,
+      !key || options.action);
   const unset = (value: unknown, onSelect: () => void) =>
     row('', t('quick.unset'), !value, onSelect);
   const cancel = (key: string, desired: ConfigDesired) =>
@@ -229,8 +238,8 @@ export function QuickSettings({ catalog, selection, onChange, installationRoot, 
     return [
       ...(preconfigure ? [unset(value, () => apply(desired(null)))]
         : pending ? [cancel('cancel', desired(null))] : []),
-      ...Array.from(values, choice => row(choice, reasoning ? choice : quickTierLabel(choice), choice === value,
-        () => apply(desired(choice)), { reserved: choice === pending })),
+      ...Array.from(new Set([...values, ...stars.tuning]), choice => row(choice, reasoning ? choice : quickTierLabel(choice), choice === value,
+        () => apply(desired(choice)), { defaultOnly: !values.has(choice), reserved: choice === pending })),
     ];
   }
 
@@ -248,6 +257,7 @@ export function QuickSettings({ catalog, selection, onChange, installationRoot, 
           const identity = { ...choice, installationRoot: installationRoot ?? '' };
           const key = accountAvatarKey(identity);
           const option = row(key, choice.profile_name, same(choice, account), () => apply({ account: choice }), {
+            agent: choice.agent_id,
             description: scopeProvider ? undefined : providerLabel(choice.agent_id), reserved: same(choice, reserved.account),
           });
           return !isAccountAvatarKey(key) ? option : <div key={key} className="quick-account-option">
@@ -258,10 +268,11 @@ export function QuickSettings({ catalog, selection, onChange, installationRoot, 
       case 'model': return [
         ...(preconfigure ? [unset(model?.id, () => apply({ model: { id: null } }))]
           : reserved.model?.id ? [cancel('cancel', { model: { id: null } })] : []),
-        ...distinct(models, choice => JSON.stringify([choice.account.agent_id, choice.id])).map(choice => {
+        ...distinct([...models, ...stars.models], choice => JSON.stringify([choice.account.agent_id, choice.id])).map(choice => {
           const agent = choice.account.agent_id, id = choice.id;
           const selected = id === model?.id && agent === (modelProvider ?? account?.agent_id ?? provider);
           return row(JSON.stringify([agent, id]), id, selected, () => apply({ model: { id } }, agent), {
+            agent, defaultOnly: !models.includes(choice),
             value: id, description: scopeProvider || tuningAccount ? undefined : providerLabel(agent), reserved: id === reserved.model?.id,
           });
         }),
@@ -289,8 +300,9 @@ export function QuickSettings({ catalog, selection, onChange, installationRoot, 
         return [
           ...(preconfigure ? [unset(run_mode, () => apply({ run_mode: null }))] : []),
           ...Array.from(new Set(catalog.modes), mode => mode === 'subagent-run' && roles
-            ? <QuickOption key={mode} value={mode} label={runModeLabel(mode)} selected={mode === run_mode}
-                reserved={mode === reserved.run_mode} onSelect={() => showRoles(true)} />
+            ? stars.wrap(mode, runModeLabel(mode), mode, undefined,
+              <QuickOption key={mode} value={mode} label={runModeLabel(mode)} selected={mode === run_mode}
+                reserved={mode === reserved.run_mode} onSelect={() => showRoles(true)} />)
             : row(mode, runModeLabel(mode), mode === run_mode,
                 () => apply({ run_mode: mode }), { reserved: mode === reserved.run_mode })),
         ];
@@ -323,7 +335,7 @@ export function QuickSettings({ catalog, selection, onChange, installationRoot, 
     ({ value: value ?? undefined, unavailable, reserved: pending ?? undefined });
   return <QuickSettingsView popover={popover} directRoot={direct} busy={busy} feedback={feedback}
     labelWhenUnset={preconfigure} onOpen={key => { if (key === 'location') setDirectory(direct ? reserved.root ?? root ?? '' : undefined); }}
-    panel={open ? { contents: choices(), heading: field === 'mode' && roles && rolePage
+    panel={open ? { notice: stars.notice, contents: choices(), heading: field === 'mode' && roles && rolePage
       ? runModeLabel('subagent-run') : undefined } : undefined}
     fast={{ tier: effectiveTier ?? service_tier ?? undefined, blocked: !!unavailable,
       reserved: reserved.service_tier ? quickTierLabel(reserved.service_tier) : undefined,
@@ -399,10 +411,11 @@ function QuickPopover({ anchor, label, onDismiss, children }: {
     }
     const popup = event.currentTarget;
     const target = event.target;
-    if (!(target instanceof HTMLElement) || (target !== popup && !target.matches('.quick-option'))) return;
+    if (!(target instanceof HTMLElement) || (target !== popup && !target.matches('.quick-option, .quick-star'))) return;
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
 
-    const options = Array.from(popup.querySelectorAll<HTMLButtonElement>('.quick-option[aria-disabled="false"]'));
+    const selector = target.matches('.quick-star') ? '.quick-star[aria-disabled="false"]' : '.quick-option[aria-disabled="false"]';
+    const options = Array.from(popup.querySelectorAll<HTMLButtonElement>(selector));
     if (!options.length) return;
     event.preventDefault();
     const index = options.indexOf(target as HTMLButtonElement);

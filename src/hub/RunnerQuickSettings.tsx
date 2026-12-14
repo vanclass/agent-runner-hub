@@ -20,7 +20,7 @@ export function RunnerQuickSettings({ session }: { session: RunnerSession }) {
   const reserved = { ...config.pendingSettings, account: config.reservedAccount, provider: config.reservedProvider };
   const locationLabel = isDirectRunMode(settings?.run_mode) && location?.kind === 'direct_root' ? location.path
     : location?.kind === 'target' && settings?.target !== '' ? location.label : undefined;
-  return <QuickSettings catalog={config.quickSettingsCatalog} installationRoot={session.installationRoot}
+  return <QuickSettings startupControl={control} catalog={config.quickSettingsCatalog} installationRoot={session.installationRoot}
     avatarPreview={session.tabView} selection={{ ...settings, provider: config.observedAgentId }}
     reserved={reserved} effectiveTier={observation?.selection.service_tier}
     nextModel={observation ? nextModel(observation) : config.actual?.next_execution?.model}

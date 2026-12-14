@@ -14,6 +14,8 @@ pub mod references;
 use references::{ReferenceRequest, References};
 #[path = "session_config.rs"]
 pub mod session_config;
+#[path = "startup_defaults.rs"]
+pub mod startup_defaults;
 #[path = "features.rs"]
 pub mod features;
 #[path = "work.rs"]
