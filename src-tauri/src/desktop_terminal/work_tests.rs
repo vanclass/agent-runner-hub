@@ -116,11 +116,17 @@ fn work_uses_original_identity_sequence_and_retains_submission_separately_from_s
     let status_wire:Value=serde_json::from_slice(&p.feature_request(status(2),"private").unwrap()).unwrap();
     assert_eq!(status_wire["request_id"],3); assert_eq!(status_wire["submission_request_id"],2);
     let mut reply=packet(3,"accepted","completed"); reply["work"]=evidence(2,"active",4,3);
+    reply["work"]["interruption_event_id"] = json!(0);
+    reply["work"]["operation_id"] = json!("");
+    reply["work"]["termination_action"] = json!("");
     p.response(reply).unwrap();
     assert_eq!(p.snapshot.features.results.len(),2);
     assert_eq!(p.snapshot.observation_serial,1);
     match p.snapshot.features.results[1].reply.as_ref().unwrap() {
-        features::Response::Work(r) => {let w=r.work.as_ref().unwrap(); assert_eq!(w.started_event_id,3); assert!(!w.terminal);},
+        features::Response::Work(r) => {let w=r.work.as_ref().unwrap(); assert_eq!(w.started_event_id,3); assert!(!w.terminal);
+            assert_eq!(w.interruption_event_id, Some(0));
+            assert_eq!(w.operation_id.as_deref(), Some(""));
+            assert_eq!(w.termination_action.as_deref(), Some(""));},
         _ => panic!("wrong feature"),
     }
     let public=serde_json::to_string(&p.public_snapshot()).unwrap();

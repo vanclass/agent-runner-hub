@@ -387,6 +387,34 @@ async function publish(page, first, id, published) {
   }, { first, id, published });
 }
 
+test('Send Revision isolates Task publication, Finalize and Settlement without a revision', async ({ page }) => {
+  await transport(page);
+  await configure(page);
+  await settings(page);
+  await appItem(page, 'notification-popups').click();
+  await appItem(page, 'work-completion-url').click();
+  await dismissMenu(page);
+  await create(page);
+  const id = await activeFixtureSession(page);
+  await configureUrl(page, conversation, 'send-revision');
+  await publish(page, id, 21, 'earlier');
+  await page.evaluate(id => {
+    for (const kind of ['finalize', 'settle']) window.__nativeFixture.notify(id, 'work.operation.changed', {
+      operation: { operation_id: kind, kind, outcome: 'succeeded', revision: 'candidate',
+        published_revision: kind === 'finalize' ? ' exact ' : undefined },
+    });
+  }, id);
+  await expect.poll(() => page.evaluate(() => window.exportFixture.cards.map(c => c.heading)))
+    .toEqual(['Task Published', 'Work Completed', 'Work Completed']);
+  await page.evaluate(() => window.exportFixture.cards.forEach(({ id }) => window.exportEvent(
+    'desktop-notification-clicked', { id, intent: 'execute', generation: window.exportFixture.settings.generation })));
+  await expect.poll(() => page.evaluate(() => window.exportFixture.actions)).toEqual([
+    ...['earlier', ' exact '].flatMap(revision => [['plugin:clipboard-manager|write_text', { label: undefined, text: revision }],
+      ['activate_hub', {}], ['work_completion_url', { url: conversation, revision }]]),
+    ['activate_hub', {}], ['work_completion_url', { url: conversation, revision: undefined }],
+  ]);
+});
+
 test('popup reservations isolate revisions and serialize both directions with Open Page', async ({ page }) => {
   await transport(page);
   await configure(page);

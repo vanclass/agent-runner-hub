@@ -124,7 +124,8 @@ fn event_control() -> Protocol {
     initial["observation"]["activity"] = json!("idle");
     initial["capabilities"]["event_delivery"] = json!({"version":1, "event_types":{
         "runner.observation.changed":{"kind":"runner","owner":"observation"},
-        "work.changed":{"kind":"runner","owner":"work"}
+        "work.changed":{"kind":"runner","owner":"work"},
+        "work.operation.changed":{"kind":"runner","owner":"work"}
     }});
     p.response(initial).unwrap();
     p
@@ -1057,6 +1058,32 @@ fn foreground_observations_wait_for_terminal_answers_without_timing_out() {
     protocol.response(packet(2, "pending-interaction", "awaiting_interaction")).unwrap();
     protocol.pending.get_mut(&2).unwrap().started = Instant::now() - Duration::from_secs(120);
     assert!(!protocol.expired());
+}
+
+#[test]
+fn task_operation_observations_and_final_command_receipts() {
+    let mut p = event_control();
+    let subscribe = follow_up(&mut p, Instant::now()).unwrap();
+    p.response(subscription_accepted(&subscribe)).unwrap();
+    let mut event = hello();
+    let op = json!({"kind":"finalize","operation_id":"one","outcome":"pending"});
+    event["subscription_id"] = subscribe["request_id"].clone();
+    event["source"] = json!({"kind":"runner","owner":"work"});
+    event["event_type"] = json!("work.operation.changed");
+    event["sequence"] = json!(1);
+    event["payload"] = json!({"operation":op});
+    assert!(p.notification(event).unwrap().is_some());
+    let mut p = ready();
+    p.request(Some("/finalize".into()), "private").unwrap();
+    let mut reply = packet(2, "accepted", "completed");
+    reply["observation"] = observation();
+    reply["observation"]["task_operations"] = json!([op]);
+    reply["task_operation"] = op;
+    reply["task_operation"]["outcome"] = json!("succeeded");
+    p.response(reply).unwrap();
+    let public = serde_json::to_value(p.snapshot).unwrap();
+    assert_eq!(public["results"][0]["task_operation"]["outcome"], "succeeded");
+    assert_eq!(public["observation"]["task_operations"][0]["operation_id"], "one");
 }
 
 #[test]

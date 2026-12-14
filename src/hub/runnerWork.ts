@@ -2,7 +2,7 @@ import { HubError, msg } from './i18n';
 import type { PageSelector } from './runnerPageStream';
 import { readHistory } from './runnerPageHistory';
 import { checkpoint, retained } from './hubAttachment';
-import type { RunnerObservation } from './runnerControl';
+import type { ControlSnapshot, RunnerObservation } from './runnerControl';
 import type { ConnectedRunMode, RecoveryReference } from './RunnerRecovery';
 import { copy, record, same, type ConfigIdentity, type FeatureAdmission, type FeatureResult, type FeatureSnapshot } from './runnerConfigContract';
 
@@ -14,6 +14,79 @@ export type WorkRequest = { operation: 'work.submit'; api_version: 1; instructio
   | { operation: 'work.list'; api_version: 1; after_event_id: number; limit: number }
   | { operation: 'work.history'; api_version: 1; page: PageSelector; cursor: string }
   | { operation: 'work.observe'; api_version: 1; observation_id: string };
+export type TaskOperation = {
+  operation_id: string; kind: 'finalize' | 'settle';
+  outcome: 'pending' | 'succeeded' | 'failed' | 'retained' | 'rejected' | 'cancelled' | 'unknown';
+  published_revision?: string; task_workload_id?: string; delegated_settlement?: boolean;
+  failure_code?: string; first_unproven_effect?: string;
+};
+
+export class TaskOperations {
+  private scope?: string;
+  private subscription?: number | null;
+  private connected = false;
+  private readonly observed = new Map<string, TaskOperation>();
+  private readonly returned = new Map<string, TaskOperation>();
+  private readonly outstanding = new Set<number>();
+
+  observe(session: string, snapshot: ControlSnapshot) {
+    const { runnerSessionId, features, subscription, observation } = snapshot;
+    if (snapshot.state !== 'ready' || !runnerSessionId || !features) {
+      this.connected = false;
+      return;
+    }
+    const scope = JSON.stringify([session, runnerSessionId, features.generation]);
+    if (scope !== this.scope) {
+      this.scope = scope;
+      this.connected = false;
+      this.observed.clear();
+      this.returned.clear();
+      this.outstanding.clear();
+    }
+    const baseline = !this.connected || this.subscription !== subscription;
+    this.connected = !snapshot.deliveryIncomplete && (!!snapshot.observationCurrent || !!snapshot.task_operations);
+    this.subscription = subscription;
+    for (const result of snapshot.results) {
+      const command = result.command.trim().split(/\s+/)[0];
+      if (command === '/finalize' || command === '/settle')
+        this.receipt(result, command.slice(1), result.task_operation, baseline);
+    }
+    for (const result of features.results)
+      if (result.feature === 'workload_actions' && result.operation === 'workload.settle')
+        this.receipt(result, 'settle', record(result.reply) ? result.reply.task_operation : undefined, baseline);
+    if (this.connected) {
+      for (const item of observation?.task_operations ?? snapshot.task_operations ?? []) this.receive(item, baseline);
+    }
+  }
+
+  private receipt(result: { id: number; phase?: string | null }, kind: string, operation: unknown, baseline: boolean) {
+    if (result.phase !== 'completed') {
+      if (result.phase === 'queued' || result.phase === 'awaiting_interaction') this.outstanding.add(result.id);
+      return;
+    }
+    const tracked = this.outstanding.delete(result.id);
+    if (record(operation) && operation.kind === kind) this.receive(operation, baseline && !tracked);
+  }
+
+  takeOutcomes() {
+    const results = [...this.returned];
+    this.returned.clear();
+    return results;
+  }
+  get processing() { return [...this.observed.values()].some(item => item.outcome === 'pending'); }
+
+  receive(value: unknown, historical = false) {
+    if (!this.scope || !record(value) || typeof value.operation_id !== 'string' || !value.operation_id.trim()
+      || value.kind !== 'finalize' && value.kind !== 'settle'
+      || !['pending', 'succeeded', 'failed', 'retained', 'rejected', 'cancelled', 'unknown'].includes(String(value.outcome))) return;
+    const item = value as TaskOperation;
+    const prior = this.observed.get(item.operation_id);
+    if (prior && (prior.kind !== item.kind || prior.outcome !== 'pending' || item.outcome === 'pending')) return;
+    this.observed.set(item.operation_id, item);
+    if (item.outcome !== 'pending' && (!historical || prior))
+      this.returned.set(JSON.stringify(['operation', this.scope, item.operation_id]), item);
+  }
+}
 export type WorkCapability = { version: 1; operations: string[]; run_modes: string[]; origins: string[]; max_page_size: number };
 export type WorkObservation = {
   presentation_disposition?: unknown;
@@ -24,6 +97,7 @@ export type WorkObservation = {
   admission: 'pending' | 'admitted' | 'rejected' | 'unknown';
   work_id: { kind: string; id: string; role_id?: string; workload_name?: string; original_session_id?: string } | null; execution_id: string;
   result?: unknown;
+  interruption_event_id?: number; termination_action?: string; operation_id?: string;
   event_id: number; started_event_id: number; terminal: boolean;
   outcome: 'pending' | 'succeeded' | 'failed' | 'interrupted' | 'incomplete' | 'unknown' | 'rejected';
   code: string; owner: string; owner_revision: number;
@@ -191,6 +265,10 @@ function validWork(value: unknown, original?: number, allowUnknown = false): val
   if (!record(value) || original !== undefined && value.submission_request_id !== original || !validIdentity(value)
     || !Number.isSafeInteger(value.event_id)
     || Number(value.event_id) < 1 || !Number.isSafeInteger(value.started_event_id) || Number(value.started_event_id) < 0
+    || value.interruption_event_id !== undefined && (!Number.isSafeInteger(value.interruption_event_id)
+      || Number(value.interruption_event_id) < 0 || Number(value.interruption_event_id) > Number(value.event_id))
+    || value.termination_action !== undefined && typeof value.termination_action !== 'string'
+    || value.operation_id !== undefined && typeof value.operation_id !== 'string'
     || Number(value.started_event_id) > Number(value.event_id) || !Number.isSafeInteger(value.owner_revision)
     || Number(value.owner_revision) < 0 || typeof value.run_mode !== 'string' || !value.run_mode
     || !allowUnknown && !runModes.includes(value.run_mode as typeof runModes[number])) return false;

@@ -135,6 +135,7 @@ export class RunnerSession {
     return recoveryDetail(this.control.recovery.failure);
   }
   private readonly communicationNotice = {};
+  private observationTimeout?: { key: string };
   private get connectionDiagnostic() {
     return this.control.connectionNotice(this.view.status === 'running' && !this.view.closing, this.installationRoot);
   }
@@ -142,11 +143,20 @@ export class RunnerSession {
     if (!this.view.id || this.presentationTransferred) return;
     const notifications = this.presentation.notifications;
     const connection = this.connectionDiagnostic;
-    if (connection) notifications.publish(connection.source, { text: connection.text });
-    const communication = this.view.status === 'running' && !this.view.closing && !connection
-      && this.control.observationDiagnostic;
-    if (communication) notifications.publish(this.communicationNotice, { text: communication }, true);
+    const timeout = this.control.snapshot.state === 'ready'
+      && this.control.snapshot.observationFailure?.code === 'CONTROL_COMPLETION_TIMEOUT';
+    if (connection && !timeout) notifications.publish(connection.source, { text: connection.text });
+    const communication = this.view.status === 'running' && !this.view.closing && (!connection || timeout)
+      && (connection?.text ?? this.control.observationDiagnostic);
+    const { features, observationFailure } = this.control.snapshot;
+    const key = timeout && communication ? JSON.stringify([features?.generation, observationFailure?.requestId]) : undefined;
+    if (this.observationTimeout && this.observationTimeout.key !== key) {
+      notifications.remove(this.observationTimeout);
+      this.observationTimeout = undefined;
+    }
+    if (communication && !timeout) notifications.publish(this.communicationNotice, { text: communication }, true);
     else notifications.remove(this.communicationNotice);
+    if (communication && key) notifications.publish(this.observationTimeout ??= { key }, { text: communication }, true);
     this.control.typedRun.presentInitiations(notifications);
     this.control.recovery.presentNotices(notifications, this.connected && !this.view.closing,
       this.control.work.hasExecution('pure-direct-run'));

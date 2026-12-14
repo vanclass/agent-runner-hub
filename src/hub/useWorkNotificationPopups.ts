@@ -23,7 +23,7 @@ export function useWorkNotificationPopups(dismiss: DesktopNotificationQueue['dis
   return useCallback((work: RunnerNotice): DesktopNotification => {
     const { tabId, eventId, tabName, runMode, project, revision, category } = work;
     const completion = category === 'workCompleted';
-    const { preparation } = work;
+    const { preparation, operation } = work;
     const notice: DesktopNotification = {
       id: JSON.stringify(['work', tabId, eventId]),
       source,
@@ -31,11 +31,15 @@ export function useWorkNotificationPopups(dismiss: DesktopNotificationQueue['dis
       completedAt: Date.now(),
       content: () => ({
         marker: completion ? 'idle' : 'attention',
-        heading: preparation ? t('notificationSounds.taskPreparationFailed')
+        heading: operation ? t(completion ? 'notificationSounds.workCompleted' : 'notificationSounds.operationFailed')
+          : preparation ? t('notificationSounds.taskPreparationFailed')
           : completion && runMode === 'task-run' ? t('notificationSounds.taskPublished') : t(`notificationSounds.${category}`),
         title: tabName,
         titleTooltip: tabName,
-        context: preparation
+        context: operation
+          ? [t(operation.kind === 'finalize' ? 'notificationSounds.finalize' : 'notificationSounds.settle'),
+            project, operation.failure_code].filter(Boolean).join(' · ')
+          : preparation
           ? [t(preparation.resumable ? 'notificationSounds.resumeRequired' : 'notificationSounds.taskEnded'),
             preparation.code].filter(Boolean).join(' · ')
           : [runModeLabel(runMode), project].filter(Boolean).join(' · '),

@@ -66,7 +66,7 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
   };
   const exit = (id, code = 0, control, result = {}) =>
     sessions.get(id).channel.onmessage({ type: 'exit', id, code, error: null, settled: true, control, ...result });
-  const topics = ['runner.observation.changed', 'work.changed', 'recovery.changed', 'generated_images.changed',
+  const topics = ['runner.observation.changed', 'work.changed', 'work.operation.changed', 'recovery.changed', 'generated_images.changed',
     'brief.changed', 'run.changed'];
   if (referenceOptions?.accountUsage) topics.push('account.usage.changed');
   const recoveryLifecycle = c => ({ reference: c.reference, run_mode: c.runMode, lifecycle_version: 1,

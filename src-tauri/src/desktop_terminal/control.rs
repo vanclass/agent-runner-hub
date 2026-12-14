@@ -183,6 +183,8 @@ fn subagent_workload<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Opt
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Observation {
+    #[serde(default, deserialize_with = "operations", skip_serializing_if = "Option::is_none")]
+    pub task_operations: Option<Vec<work::TaskOperation>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_exhaustion: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -212,6 +214,11 @@ pub struct IssueRunActivityGroups {
     pub suspended: u64,
 }
 
+fn operations<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Option<Vec<work::TaskOperation>>, D::Error> {
+    Ok(Value::deserialize(decoder)?.as_array().map(|items|
+        items.iter().filter_map(work::TaskOperation::read).collect()))
+}
+
 fn activity_groups<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Option<IssueRunActivityGroups>, D::Error> {
     // Keep malformed optional counts from invalidating the authenticated observation.
     Ok(serde_json::from_value(Value::deserialize(decoder)?).ok())
@@ -228,6 +235,8 @@ pub struct BriefStaging { pub revision: u64, pub count: u64 }
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandResult {
+    #[serde(rename = "task_operation", skip_serializing_if = "Option::is_none")]
+    pub task_operation: Option<work::TaskOperation>,
     #[serde(rename = "presentation_disposition", skip_serializing_if = "Option::is_none")]
     pub presentation_disposition: Option<Value>,
     pub id: u64, pub command: String, pub state: String, pub code: Option<String>,
@@ -260,6 +269,8 @@ impl Activity {
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     pub state: String, pub observation: Option<Observation>,
+    #[serde(rename = "task_operations", skip_serializing_if = "Option::is_none")]
+    pub unavailable_operations: Option<Vec<work::TaskOperation>>,
     pub runner_session_id: Option<String>,
     pub activity: Activity,
     pub observation_serial: u64, pub observation_age_ms: Option<u64>,
@@ -279,7 +290,7 @@ pub struct Snapshot {
 }
 impl Default for Snapshot {
     fn default() -> Self {
-        Self { state: "connecting".into(), observation: None, runner_session_id: None, activity: Activity::Unknown, observation_serial: 0,
+        Self { state: "connecting".into(), observation: None, unavailable_operations: None, runner_session_id: None, activity: Activity::Unknown, observation_serial: 0,
             observation_age_ms: None, results: Vec::new(), detail: None, observation_failure: None,
             observation_current: false, coverage: Vec::new(), subscription: None,
             delivery_incomplete: false,
@@ -427,7 +438,7 @@ impl Protocol {
         self.next = next;
         if let Some(text) = &command {
             self.snapshot.results.retain(|r| !matches!(r.state.as_str(), "accepted" | "rejected" | "failure"));
-            self.snapshot.results.push(CommandResult { id: self.next, command: text.clone(), state: "sending".into(), code: None, phase: None,
+            self.snapshot.results.push(CommandResult { task_operation: None, id: self.next, command: text.clone(), state: "sending".into(), code: None, phase: None,
                 owner_status: None, changed: None, settings_change_count: None, presentation_disposition: None });
         }
         if let Some(request) = &reference { self.snapshot.references.begin(self.next, request); }
@@ -616,6 +627,7 @@ impl Protocol {
             result.state = state.into();
             result.phase = phase.map(str::to_owned);
             if finished {
+                result.task_operation = work::TaskOperation::read(&packet["task_operation"]);
                 result.presentation_disposition = packet.get("presentation_disposition").cloned();
                 result.owner_status = packet["owner_status"].as_str().filter(|status|
                     !status.is_empty() && status.len() <= 100 && status.bytes().all(|b|
@@ -662,6 +674,9 @@ impl Protocol {
             Some(serde_json::from_value(value.clone()).map_err(|_| "Malformed canonical observation")?)
         };
         *observed_at = observation.as_ref().map(|_| Instant::now());
+        snapshot.unavailable_operations = if observation.is_none() {
+            value["task_operations"].as_array().map(|items| items.iter().filter_map(work::TaskOperation::read).collect())
+        } else { None };
         snapshot.observation = observation;
         snapshot.activity = Activity::read(value);
         Ok(())

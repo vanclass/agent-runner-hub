@@ -137,7 +137,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
   const workCard = useWorkNotificationPopups(desktopNotifications.dismiss, liveRunners, sessions, setSelectedId, preferences);
   const [dispatchNotification] = useState(() => createNotificationDispatcher(
     desktopNotifications.show, () => preferences.notificationSounds, sound => soundPlayer.notify(sound)));
-  const [workNotifications] = useState(() => new HubWorkNotifications(dispatchNotification, workCard));
+  const [workNotifications] = useState(() => new HubWorkNotifications(dispatchNotification, workCard, desktopNotifications.dismiss));
   useEffect(() => workNotifications.subscribe(sessions), [sessions, workNotifications]);
   const projectStatus = useHubProjectManagement(hubLog, dispatchNotification, desktopNotifications.dismiss,
     destination => installation ?

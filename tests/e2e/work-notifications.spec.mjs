@@ -772,8 +772,8 @@ test('Task Run requests require independent attention during merge and repair', 
   }, { id, lifecycle_state, attention, mode, request });
   const cards = () => page.evaluate(() => window.exportFixture.cards.map(card => card.heading));
   const sounds = () => page.evaluate(() => window.requestSounds);
-  const expectRequests = count => expect.poll(async () => [await cards(), await sounds()])
-    .toEqual([Array(count).fill('User Request'), Array(count).fill('request.wav')]);
+  const expectRequests = (count, active = 1) => expect.poll(async () => [await cards(), await sounds()])
+    .toEqual([Array(active).fill('User Request'), Array(count).fill('request.wav')]);
   await observe('PUBLICATION_CONVERGING');
   await observe('MERGE_REQUIRED', { foreground_interaction_active: true });
   await observe('MERGE_REQUIRED', { foreground_interaction_active: false });
@@ -806,13 +806,13 @@ test('Task Run requests require independent attention during merge and repair', 
   await observe('INTERACTIVE_READY', { account_setup_required: false }, 'issue-run', issueRequest);
   await expectRequests(4);
   await observe('INTERACTIVE_READY', { account_setup_required: true }, 'issue-run', issueRequest);
-  await expectRequests(5);
+  await expectRequests(5, 2);
   await observe('INTERACTIVE_READY', { account_setup_required: false }, 'issue-run', issueRequest);
   await expectRequests(5);
   await observe('AWAITING_RESTART_CONFIRMATION', {}, 'issue-run', issueRequest);
-  await expectRequests(6);
+  await expectRequests(6, 2);
   await observe('AWAITING_RESTART_CONFIRMATION', { restart_confirmation_required: true }, 'issue-run', issueRequest);
-  await expectRequests(6);
+  await expectRequests(6, 2);
   await observe('INTERACTIVE_READY', { restart_confirmation_required: false });
   await observe('INTERACTIVE_READY', { termination_confirmation_active: true });
   await expectRequests(7);
@@ -947,6 +947,153 @@ test('Task preparation failures notify once per confirmed attempt before executi
   await expect.poll(async () => (await cards()).map(c => c.context).sort()).toEqual([
     'Resume required · NEW_REASON', 'Resume required · NEW_REASON', 'Work ended · NEW_REASON',
   ]);
+});
+
+test('Finalize and independent Settlement use returned operations once across transports', async ({ page }) => {
+  await exportTransport(page, transport);
+  await configure(page);
+  await openAppEntry(page, 'work', 'desktop-notification-settings');
+  await appItem(page, 'notification-popups').click();
+  await appItem(page, 'work-copy-revision').click();
+  await page.keyboard.press('Tab');
+  await create(page);
+  const id = await activeFixtureSession(page);
+  const cards = () => page.evaluate(() => window.exportFixture.cards.map(card => card.heading));
+  const operation = (operation_id, kind, outcome, extra = {}) => ({ operation_id, kind, outcome, ...extra });
+  const push = operation => page.evaluate(({ id, operation }) =>
+    window.__nativeFixture.notify(id, 'work.operation.changed', { operation }), { id, operation });
+  const pending = operation('a', 'finalize', 'pending');
+  await push(pending);
+  const task = { run_mode: 'task-run', work_id: { kind: 'task', id: 'task' } };
+  await publishExportWork(page, id, 1, 'active', task);
+  await publishExportWork(page, id, 2, 'interrupted', { ...task, outcome: 'interrupted', terminal: true,
+    termination_action: 'finalize', operation_id: 'a', interruption_event_id: 0, owner: 'task_termination' });
+  const done = operation('a', 'finalize', 'succeeded', { delegated_settlement: true, published_revision: 'exact' });
+  await page.evaluate(async ({ id, pending, done }) => {
+    const f = window.__nativeFixture, c = f.sessions.get(id).control;
+    c.observation.task_operations = [pending];
+    c.observation.attention.restart_confirmation_required = true;
+    c.activity = 'running';
+    await f.publish(id);
+    c.observation.attention.restart_confirmation_required = false;
+    c.results = [{ id: 501, command: '/finalize', phase: 'completed', state: 'accepted', task_operation: done }];
+    await f.publish(id);
+    c.observation.task_operations = [done];
+    await f.publish(id);
+  }, { id, pending, done });
+  await push(done);
+  await push(pending);
+  await expect.poll(cards).toEqual(['Work Completed']);
+  await page.evaluate(() => window.exportEvent('desktop-notification-clicked', {
+    id: window.exportFixture.cards[0].id, generation: window.exportFixture.settings.generation, intent: 'execute',
+  }));
+  await expect.poll(cards).toEqual([]);
+  expect(await page.evaluate(() => window.exportFixture.actions[0][1].text)).toBe('exact');
+  await page.evaluate(async id => {
+    const f = window.__nativeFixture, s = f.sessions.get(id);
+    const result = { id: 502, operation: 'workload.settle', feature: 'workload_actions',
+      state: 'outcome-unknown', phase: 'queued', code: 'CONTROL_COMPLETION_TIMEOUT' };
+    s.control.features.results.push(result);
+    await f.publish(id);
+    Object.assign(result, { state: 'accepted', phase: 'completed', reply: {
+      task_operation: { kind: 'settle', operation_id: 'late', outcome: 'succeeded' } } });
+    await f.publish(id);
+    s.subscription = 2;
+    s.control.observation.task_operations = [{ kind: 'settle', operation_id: 'old', outcome: 'succeeded' }];
+    await f.publish(id);
+  }, id);
+  for (const outcome of ['cancelled', 'unknown', 'retained', 'failed', 'rejected'])
+    await push(operation(outcome, 'settle', outcome));
+  await push(operation('late', 'settle', 'succeeded'));
+  await expect.poll(cards).toEqual(['Work Completed', ...Array(3).fill('Work Needs Attention')]);
+});
+
+test('operation selectors require a response and ordinary cancellations stay silent', async ({ page }) => {
+  await exportTransport(page, transport);
+  await configure(page);
+  await openAppEntry(page, 'work', 'desktop-notification-settings');
+  await appItem(page, 'notification-popups').click();
+  await page.keyboard.press('Tab');
+  await create(page);
+  const id = await activeFixtureSession(page);
+  const cards = () => page.evaluate(() => window.exportFixture.cards.map(c => c.heading));
+  const cancelled = { run_mode: 'task-run', work_id: { kind: 'task', id: 'abort' },
+    owner: 'task_termination', terminal: true, outcome: 'interrupted', interruption_event_id: 0, termination_action: 'abort' };
+  await publishExportWork(page, id, 1, 'interrupted', { ...cancelled, started_event_id: 0 });
+  await publishExportWork(page, id, 3, 'interrupted', { ...cancelled, observation_id: 'terminal:2', started_event_id: 2 });
+  const observe = activity => page.evaluate(async ({ id, activity }) => {
+    const f = window.__nativeFixture, c = f.sessions.get(id).control;
+    c.observation.attention.foreground_interaction_active = true;
+    c.activity = activity;
+    c.observation.task_operations = [{ kind: 'settle', operation_id: 'selection', outcome: 'pending' }];
+    await f.publish(id);
+  }, { id, activity });
+  await observe('idle');
+  await observe('attention');
+  await expect.poll(cards).toEqual(['User Request']);
+  await observe('running');
+  await expect.poll(cards).toEqual([]);
+});
+
+test('resolution cancels a reserved Runner request and preserves the other incident', async ({ page }) => {
+  await exportTransport(page, transport);
+  await configure(page);
+  await openAppEntry(page, 'work', 'desktop-notification-settings');
+  await appItem(page, 'notification-popups').click();
+  await page.keyboard.press('Tab');
+  await create(page);
+  const id = await activeFixtureSession(page);
+  const observe = attention => page.evaluate(async ({ id, attention }) => {
+    const f = window.__nativeFixture, c = f.sessions.get(id).control;
+    Object.assign(c.observation.attention, attention);
+    await f.publish(id);
+  }, { id, attention });
+  const cards = () => page.evaluate(() => window.exportFixture.cards);
+  await observe({ account_setup_required: true });
+  await expect.poll(cards).toHaveLength(1);
+  await observe({ restart_confirmation_required: true });
+  await expect.poll(cards).toHaveLength(2);
+  const [first] = await cards();
+  await page.evaluate(() => {
+    const fixture = window.exportFixture;
+    fixture.holdAction = 'activate_hub';
+    for (const card of fixture.cards) window.exportEvent('desktop-notification-clicked', {
+      id: card.id, generation: fixture.settings.generation, intent: 'execute',
+    });
+  });
+  await expect.poll(async () => (await cards())[1]?.waiting).toBe(1);
+  await observe({ restart_confirmation_required: false });
+  await expect.poll(cards).toMatchObject([{ id: first.id }]);
+  await page.evaluate(() => window.exportFixture.finishAction());
+  await expect.poll(cards).toEqual([]);
+  expect(await page.evaluate(() => window.exportFixture.actions)).toHaveLength(1);
+});
+
+test('Work v1 interruption identities survive duplicate updates and Resume in every mode', async ({ page }) => {
+  await exportTransport(page, transport);
+  await configure(page);
+  await openAppEntry(page, 'work', 'desktop-notification-settings');
+  await appItem(page, 'notification-popups').click();
+  await page.keyboard.press('Tab');
+  await create(page);
+  const id = await activeFixtureSession(page);
+  const modes = ['task-run', 'issue-run', 'subagent-run', 'direct-run', 'pure-direct-run'];
+  for (const [index, run_mode] of modes.entries()) {
+    const start = 10 * index + 1;
+    const work_id = { kind: ['task', 'issue', 'subagent_turn'][index] ?? 'direct_turn', id: run_mode };
+    const send = (offset, state, outcome, incident = 0) => publishExportWork(page, id, start + offset, state, {
+      observation_id: 'terminal:' + (index + 1), started_event_id: start, run_mode, work_id, outcome,
+      interruption_event_id: incident, termination_action: '', operation_id: '',
+    });
+    await send(0, 'active', 'pending');
+    await send(1, 'suspended', 'pending');
+    await send(2, 'suspended', 'interrupted', start + 2);
+    await send(3, 'suspended', 'interrupted', start + 2);
+    await send(4, 'active', 'pending');
+    await send(5, 'interrupted', 'interrupted', start + 5);
+    await expect.poll(() => page.evaluate(() => window.exportFixture.cards.map(c => c.heading)))
+      .toEqual(Array((index + 1) * 2).fill('Work Interrupted'));
+  }
 });
 
 test('TaskRun interruption notification follows each suspension and keeps its own click action', async ({ page }) => {
@@ -1107,7 +1254,7 @@ test('SubagentRun notifications follow settled invocations and scoped attention'
   await attention('interrupted_ready', 'invocation-3');
   await update(3, 5, 6, settle);
   await update(3, 5, 6, settle);
-  await expect.poll(cards).toEqual(['User Request', 'Work Interrupted']);
+  await expect.poll(cards).toEqual(['Work Interrupted']);
   await expect.poll(sounds).toEqual(['request.wav', 'interrupt.wav']);
 
   await update(4, 7, 7);
@@ -1132,25 +1279,25 @@ test('SubagentRun notifications follow settled invocations and scoped attention'
     Object.assign(f.sessions.get(id), { subscription: 2, incomplete: false });
     await f.publish(id);
   }, id);
-  await expect.poll(cards).toEqual(['User Request', 'Work Interrupted', 'Work Interrupted']);
+  await expect.poll(cards).toEqual(['Work Interrupted', 'Work Interrupted']);
   await expect.poll(sounds).toEqual(['request.wav', 'interrupt.wav', 'interrupt.wav']);
   await update(4, 7, 8, settle);
 
   await update(5, 9, 10, { ...settle, state: 'failed', outcome: 'failed' });
   await expect.poll(sounds).toEqual(['request.wav', 'interrupt.wav', 'interrupt.wav', 'interrupt.wav']);
-  expect((await cards()).slice(1)).toEqual(Array(3).fill('Work Interrupted'));
+  expect(await cards()).toEqual(Array(3).fill('Work Interrupted'));
 
   await update(6, 11, 11);
   await attention('interrupted_ready', 'invocation-6');
-  expect((await cards()).slice(1)).toEqual(Array(3).fill('Work Interrupted'));
+  expect(await cards()).toEqual(Array(3).fill('Work Interrupted'));
   const exit = () => page.evaluate(id => window.__nativeFixture.exit(id, 7), id);
   await exit();
   const expectedSounds = ['request.wav', ...Array(4).fill('interrupt.wav')];
   await expect.poll(sounds).toEqual(expectedSounds);
-  await expect.poll(cards).toEqual(['User Request', ...Array(4).fill('Work Interrupted')]);
+  await expect.poll(cards).toEqual(Array(4).fill('Work Interrupted'));
   await exit();
   expect(await sounds()).toEqual(expectedSounds);
-  expect((await cards()).slice(1)).toEqual(Array(4).fill('Work Interrupted'));
+  expect(await cards()).toEqual(Array(4).fill('Work Interrupted'));
 
   for (const end of ['normal', 'settled', 'close']) {
     await create(page);
@@ -1174,7 +1321,7 @@ test('SubagentRun notifications follow settled invocations and scoped attention'
         { id: other, code: end === 'normal' ? 0 : 7 });
     }
     expect(await sounds()).toEqual(expectedSounds);
-    expect((await cards()).slice(1)).toEqual(Array(4).fill('Work Interrupted'));
+    expect(await cards()).toEqual(Array(4).fill('Work Interrupted'));
   }
 });
 

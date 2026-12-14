@@ -2,14 +2,14 @@ import { checkpoint, retained } from './hubAttachment';
 import type { RunnerObservation } from './runnerControl';
 import type { RunnerSession } from './RunnerSession';
 import type { RunnerSessions } from './RunnerSessions';
-import { issueUserAction, taskPreparationFailed, workKey, type WorkAttempt, type WorkSuccess } from './runnerWork';
+import { issueUserAction, taskPreparationFailed, workKey, type TaskOperation, type WorkAttempt, type WorkSuccess } from './runnerWork';
 import type { DesktopNotification } from './desktopNotifications';
 import type { DispatchNotification } from './notificationDispatch';
 
 type Outcome = 'workCompleted' | 'workInterrupted';
 type Request = { scope: string; keys: string[]; revision?: number };
 type TabState = { completed: Set<string>; interruptions: Set<string>; nextCard: number;
-  attention?: string[]; request?: Request };
+  attention?: string[]; request?: Request; cards?: { id: string; keys: string[] }[] };
 
 export type RunnerNotice = {
   tabId: string;
@@ -19,19 +19,28 @@ export type RunnerNotice = {
   runMode: string;
   project?: string;
   revision?: string;
+  operation?: TaskOperation;
   preparation?: { resumable: boolean; code: string };
 };
 
-function attentionRequests(observation: RunnerObservation): string[] {
+function attentionRequests(observation: RunnerObservation, control: RunnerSession['control']): string[] {
   const { attention, execution } = observation;
   const reason = attention.awaiting_user_command_reason;
   const keys: string[] = [];
   if (attention.account_setup_required) keys.push('account_setup');
-  if (attention.termination_confirmation_active) keys.push('termination_confirmation');
+  const response = control.snapshot.activity === 'attention';
+  const processing = control.operations.processing || control.snapshot.results.some(result =>
+    ['/finalize', '/settle'].includes(result.command) && result.phase !== 'completed'
+    && ['queued', 'sending', 'outcome-unknown'].includes(result.state));
+  if (attention.termination_confirmation_active && (!processing || response)) keys.push('termination_confirmation');
+  if (!response && (processing || observation.task_operations && control.snapshot.activity === 'running')) return keys;
   if ((attention.restart_confirmation_required || execution.lifecycle_state === 'AWAITING_RESTART_CONFIRMATION')
     && reason !== 'interrupt_exec_run_exited' && reason !== 'interrupt_exec_run_survived') keys.push('restart_confirmation');
   if (execution.lifecycle_state === 'AWAITING_USER_COMMAND'
     && ['authentication_recovery', 'model_recovery', 'capacity_exhausted'].includes(reason)) keys.push(reason);
+  if (response && attention.foreground_interaction_active && !keys.length
+    && observation.issue_run_user_action?.status !== 'required'
+    && observation.subagent_run?.session_state !== 'output_correction_required') keys.push('foreground');
   return keys;
 }
 
@@ -42,7 +51,7 @@ function workRequest(attempt: WorkAttempt | undefined, observation: RunnerObserv
     const bound = work?.run_mode === 'issue-run' && (!work.terminal || work.work_id?.id === signal?.issue_run_id);
     const status = issueUserAction(bound ? attempt : undefined, observation);
     if (status === 'unknown' || !signal) return;
-    if (status === 'required' && bound && work.terminal) return;
+    if (bound && work.terminal) return { scope: 'issue:' + signal.issue_run_id, keys: [] };
     return { scope: 'issue:' + signal.issue_run_id, revision: signal.state_revision ?? undefined,
       keys: status === 'required' ? signal.requirements.map(r => JSON.stringify([r.kind, r.request_key, r.request_version])) : [] };
   }
@@ -59,7 +68,8 @@ export class HubWorkNotifications {
   private readonly tabs = new Map<string, TabState>();
 
   constructor(private readonly dispatch: DispatchNotification,
-    private readonly card: (notice: RunnerNotice) => DesktopNotification) {}
+    private readonly card: (notice: RunnerNotice) => DesktopNotification,
+    private readonly dismiss: (matches: (notice: DesktopNotification) => boolean) => void) {}
 
   subscribe(sessions: Pick<RunnerSessions, 'subscribe' | 'subscribeWork' | 'getSnapshot' | 'get'>) {
     const unsubscribeWork = sessions.subscribeWork((session, attempt, success) => this.observeWork(session, attempt, success));
@@ -73,7 +83,16 @@ export class HubWorkNotifications {
         const { work, observationFresh, snapshot } = session.control;
         const observation = view.status === 'running' && observationFresh ? snapshot.observation : undefined;
         const current = work.current;
+        for (const [key, item] of session.control.operations.takeOutcomes()) {
+          if (item.outcome === 'succeeded') {
+            const revision = typeof item.published_revision === 'string' && item.published_revision.trim()
+              ? item.published_revision : undefined;
+            this.complete(session, 'task-run', key, revision, item);
+          } else if (['failed', 'retained', 'rejected'].includes(item.outcome))
+            this.interrupt(session, 'task-run', key, undefined, item);
+        }
         if (observation) this.observeRequests(session, current, observation);
+        else if (view.status === 'failed' || view.status === 'exited') this.retire(view.id, []);
         // Typed /run owns a separate committed lifecycle receipt, even when there is no Work entry.
         for (const run of session.control.typedRun.observedRuns) {
           if (!run.lifecycle_terminal || run.initiation_status !== 'started') continue;
@@ -81,13 +100,14 @@ export class HubWorkNotifications {
           if (run.lifecycle_status === 'finalized' && run.terminal_reason === 'issue_run_finalized') {
             this.complete(session, 'issue-run', key);
             work.observeIssueSuccess(key);
-          } else if (run.lifecycle_status === 'aborted') this.interrupt(session, 'issue-run', key);
+          } else if (run.lifecycle_status === 'aborted' && !snapshot.observation?.task_operations) this.interrupt(session, 'issue-run', key);
         }
         const evidence = current?.work;
         if (!current || !evidence || evidence.terminal || !work.isPresented(current)
           || !work.hasLiveObservation(current) || !work.hasConfirmedStart(current)) continue;
         const reason = observation?.attention.awaiting_user_command_reason;
-        const interrupted = evidence.run_mode !== 'subagent-run' && !current.uncertain
+        const interrupted = evidence.interruption_event_id === undefined && !evidence.termination_action
+          && evidence.run_mode !== 'subagent-run' && !current.uncertain
           && ['incomplete', 'suspended'].includes(evidence.state)
           && evidence.outcome === 'incomplete' && evidence.run_mode === observation?.run_mode
           && (reason === 'interrupt_exec_run_exited' || reason === 'interrupt_exec_run_survived');
@@ -127,7 +147,14 @@ export class HubWorkNotifications {
       }
       return;
     }
-    if (!control.work.hasConfirmedStart(attempt) || work.run_mode === 'subagent-run' && !work.terminal) return;
+    if (!control.work.hasConfirmedStart(attempt) || work.termination_action || work.operation_id) return;
+    if (work.interruption_event_id !== undefined) {
+      if (work.interruption_event_id > work.started_event_id && work.outcome === 'interrupted')
+        this.interrupt(session, work.run_mode, JSON.stringify(['interrupt', attempt.identity,
+          control.snapshot.runnerSessionId, work.observation_id, work.interruption_event_id]));
+      if (work.outcome === 'interrupted') return;
+    }
+    if (work.run_mode === 'subagent-run' && !work.terminal) return;
     const typedIssue = work.work_id?.kind === 'issue' ? control.typedRun.startedIssue(work.work_id.id) : undefined;
     if (work.outcome === 'pending' && ['execution_started', 'active'].includes(work.state) && !typedIssue?.lifecycle_terminal)
       this.tabs.get(view.id)?.interruptions.delete(key);
@@ -154,44 +181,67 @@ export class HubWorkNotifications {
     return state;
   }
 
-  private complete(session: RunnerSession, runMode: string, key: string, revision?: string) {
+  private complete(session: RunnerSession, runMode: string, key: string, revision?: string, operation?: TaskOperation) {
     const { completed } = this.tabState(session.view.id);
     if (completed.has(key)) return;
     completed.add(key);
-    this.deliver(session, runMode, 'workCompleted', { completionKey: key, revision });
+    this.deliver(session, runMode, 'workCompleted', { completionKey: key, revision, operation });
   }
 
-  private interrupt(session: RunnerSession, runMode: string, key: string, preparation?: RunnerNotice['preparation']) {
+  private interrupt(session: RunnerSession, runMode: string, key: string, preparation?: RunnerNotice['preparation'], operation?: TaskOperation) {
     const { interruptions } = this.tabState(session.view.id);
     if (interruptions.has(key)) return;
     interruptions.add(key);
-    this.deliver(session, runMode, 'workInterrupted', { preparation });
+    this.deliver(session, runMode, 'workInterrupted', { preparation, operation });
   }
 
   private deliver({ view, control }: RunnerSession, runMode: string, category: RunnerNotice['category'],
-    { completionKey, revision, preparation }: Pick<RunnerNotice, 'revision' | 'preparation'> & { completionKey?: string } = {}) {
+    { completionKey, revision, preparation, operation, keys }: Pick<RunnerNotice, 'revision' | 'preparation' | 'operation'>
+      & { completionKey?: string; keys?: string[] } = {}) {
     const observation = control.observationFresh ? control.snapshot.observation : undefined;
     const target = observation?.run_mode === runMode ? observation.target : undefined;
     const eventId = completionKey ?? ++this.tabState(view.id).nextCard;
     const popup = this.card({ tabId: view.id, eventId, tabName: view.name, runMode, category,
       project: target?.binding_state === 'bound' ? target.project || undefined : undefined,
-      revision, preparation });
-    void this.save(view.id, this.tabState(view.id)).then(() => this.dispatch({ popup, sound: category })).catch(console.error);
+      revision, preparation, operation });
+    const state = this.tabState(view.id);
+    if (keys) (state.cards ??= []).push({ id: popup.id, keys });
+    void this.save(view.id, state).then(() => {
+      if (this.tabs.get(view.id) === state && (!keys || state.cards?.some(item => item.id === popup.id)))
+        this.dispatch({ popup, sound: category });
+    }).catch(console.error);
+  }
+
+  private retire(id: string, active: string[]) {
+    const state = this.tabs.get(id);
+    if (!state?.cards) return;
+    state.cards = state.cards.filter(card => {
+      card.keys = card.keys.filter(key => active.includes(key));
+      if (card.keys.length) return true;
+      this.dismiss(notice => notice.id === card.id);
+      return false;
+    });
   }
 
   private observeRequests(session: RunnerSession, attempt: WorkAttempt | undefined, observation: RunnerObservation) {
     const state = this.tabState(session.view.id);
-    const attention = attentionRequests(observation);
-    const newAttention = attention.some(key => !state.attention?.includes(key));
-    state.attention = attention;
-
+    const attention = attentionRequests(observation, session.control);
     const request = workRequest(attempt, observation);
-    const previous = request?.scope === state.request?.scope ? state.request : undefined;
-    let newRequest = false;
-    if (request && !(previous?.revision !== undefined && request.revision !== undefined && request.revision < previous.revision)) {
-      state.request = request;
-      newRequest = request.keys.some(key => !previous?.keys.includes(key));
-    }
-    if (newAttention || newRequest) this.deliver(session, observation.run_mode, 'userRequest');
+    const previous = state.request;
+    const keys = (attention: string[], request?: Request) => [...attention,
+      ...(request?.keys.map(key => JSON.stringify([request.scope, key])) ?? [])];
+    const old = keys(state.attention ?? [], previous);
+    if (request) {
+      if (request.scope !== previous?.scope || previous.revision === undefined
+        || request.revision === undefined || request.revision >= previous.revision) state.request = request;
+    } else if (attempt?.work?.terminal && (previous?.scope === 'issue:' + attempt.work.work_id?.id
+        || previous?.scope === workKey(attempt, attempt.work))
+      || !['issue-run', 'subagent-run'].includes(observation.run_mode)
+      || previous?.scope.startsWith('issue:') !== (observation.run_mode === 'issue-run')) state.request = undefined;
+    state.attention = attention;
+    const active = keys(attention, state.request);
+    this.retire(session.view.id, active);
+    const added = active.filter(key => !old.includes(key));
+    if (added.length) this.deliver(session, observation.run_mode, 'userRequest', { keys: added });
   }
 }

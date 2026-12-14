@@ -4,7 +4,7 @@ import type { ReferenceSnapshot } from './referenceSelection';
 import { RunnerImages } from './runnerImages';
 import { RunnerConfigService } from './RunnerConfigService';
 import type { CatalogDestination } from './RunnerOptionCatalogs';
-import { RunnerWork, type WorkObservationListener } from './runnerWork';
+import { RunnerWork, TaskOperations, type TaskOperation, type WorkObservationListener } from './runnerWork';
 import { RunnerBrief } from './RunnerBrief';
 import { RunnerTypedRun } from './RunnerTypedRun';
 import type { RunRequest } from './runnerRunContract';
@@ -29,6 +29,7 @@ export type IssueRunUserAction = {
 };
 export type IssueRunActivityGroups = { active: number; suspended: number };
 export type RunnerObservation = {
+  task_operations?: TaskOperation[];
   account_exhaustion?: boolean | null;
   auto_resume?: { enabled?: boolean | null; phase?: string | null; mode?: string | null } | null;
   session_config?: ObservedConfig;
@@ -61,13 +62,13 @@ export type RunnerObservation = {
     suspension_status: string; suspension_reason: string };
   commands: RunnerCommand[];
 };
-export type ControlResult = { id: number; command: string; presentation_disposition?: unknown;
+export type ControlResult = { task_operation?: TaskOperation; id: number; command: string; presentation_disposition?: unknown;
   phase?: string | null;
   state: 'sending' | 'queued' | 'pending-interaction' | 'accepted' | 'rejected' | 'failure' | 'not-sent' | 'outcome-unknown'; code?: string;
   ownerStatus?: string | null; changed?: boolean | number | null; settingsChangeCount?: boolean | number | null };
 export type RunnerActivity = 'idle' | 'running' | 'attention' | 'suspended' | 'mixed' | 'unknown';
 
-export type ControlSnapshot = { state: 'connecting' | 'ready' | 'disconnected';
+export type ControlSnapshot = { task_operations?: TaskOperation[]; state: 'connecting' | 'ready' | 'disconnected';
   activity?: RunnerActivity;
   observation?: RunnerObservation; results: ControlResult[]; detail?: HubText;
   runnerSessionId?: string | null;
@@ -82,6 +83,7 @@ export class RunnerControl {
   readonly images: RunnerImages;
   readonly config: RunnerConfigService;
   readonly work: RunnerWork;
+  readonly operations = new TaskOperations();
   readonly brief: RunnerBrief;
   readonly typedRun: RunnerTypedRun;
   readonly recovery: RunnerRecovery;
@@ -311,6 +313,7 @@ export class RunnerControl {
     }
     const previous = this.snapshot;
     this.snapshot = snapshot;
+    this.operations.observe(this.id, snapshot);
     if (snapshot.observationSerial !== previous.observationSerial) this.refreshDiagnostic = '';
     const subscriptionChanged = (snapshot.subscription ?? null) !== (previous.subscription ?? null);
     if (subscriptionChanged || this.covers('recovery.changed') !== !!previous.coverage?.includes('recovery.changed')
@@ -357,6 +360,7 @@ export class RunnerControl {
     switch (topic) {
       case 'account.usage.changed': this.accountUsage.receive(payload); return;
       case 'work.changed': this.work.receive(payload); break;
+      case 'work.operation.changed': this.operations.receive(payload.operation); break;
       case 'recovery.changed': this.recovery.receive(payload); break;
       case 'generated_images.changed': this.images.receive(payload); break;
       case 'brief.changed': this.brief.receiveBrief(payload); break;

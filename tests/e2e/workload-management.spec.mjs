@@ -402,7 +402,8 @@ test('typed workload delivery uses the operation receipt without a slash-command
       const accepted = requests.length === 1;
       snapshot.features.results = [{ id: requests.length, feature: 'workload_actions', operation: 'workload.settle',
         phase: 'completed', state: accepted ? 'accepted' : 'rejected', code: accepted ? '' : 'OWNER_REJECTED',
-        reply: accepted ? { outcome: 'success', worktree_absent: true } : {} }];
+        reply: accepted ? { outcome: 'success', outcome_unknown: false, worktree_absent: true,
+          task_operation: { kind: 'settle', operation_id: 'selected', outcome: 'succeeded' } } : {} }];
       return { state: 'submitted', id: requests.length, generation: 3 };
     };
     const action = new RunnerWorkloadAction({ action: 'settle',
@@ -415,6 +416,7 @@ test('typed workload delivery uses the operation receipt without a slash-command
   expect(evidence.requests).toEqual(Array(2).fill({ id: 'owned-pty',
     request: { feature: 'workload_actions', request: { ...evidence.fields, operation: 'workload.settle' } } }));
   expect(evidence.accepted.outcome).toBe('settled');
+  expect(evidence.accepted.result.task_operation).toEqual({ kind: 'settle', operation_id: 'selected', outcome: 'succeeded' });
   expect(evidence.rejected).toMatchObject({ outcome: 'rejected', diagnostic: { failure_code: 'OWNER_REJECTED' } });
 });
 

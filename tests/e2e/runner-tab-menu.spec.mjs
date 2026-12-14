@@ -177,6 +177,34 @@ async function state(page, values) {
   }, values);
 }
 
+test('one timeout per observation and command while the original receipts remain open', async ({ page }) => {
+  const id = await setup(page);
+  await state(page, { resume: true });
+  await tabAction(row(page), 'resume');
+  await expect.poll(() => commandLog(page)).toEqual([{ id, command: '/resume' }]);
+  const warning = page.locator('.runner-output-diagnostic').filter({ hasText: 'CONTROL_COMPLETION_TIMEOUT' });
+  await state(page, { command: '/resume', receipt: null,
+    result: { state: 'outcome-unknown', phase: 'queued', code: 'CONTROL_COMPLETION_TIMEOUT' } });
+  await expect(warning).toHaveCount(1);
+  await page.evaluate(async id => {
+    const f = window.__nativeFixture, c = f.sessions.get(id).control, original = c.observation;
+    c.observationFailure = { requestId: 823, status: 'timeout', code: 'CONTROL_COMPLETION_TIMEOUT' };
+    c.observation = null;
+    await f.publish(id);
+    c.observation = original;
+    await f.publish(id);
+  }, id);
+  await expect(warning).toHaveCount(2);
+  await state(page, { command: '/resume', receipt: 'SUCCESS', result: { code: null } });
+  await expect(warning).toHaveCount(1);
+  await page.evaluate(async id => {
+    const f = window.__nativeFixture;
+    f.sessions.get(id).control.observationFailure = null;
+    await f.publish(id);
+  }, id);
+  await expect(warning).toHaveCount(0);
+});
+
 test('Suspended Task with recovery attention and Resume completion timeout restarts once', async ({ page }) => {
   const id = await setup(page, 2);
   await draft(page).fill('Keep this draft');

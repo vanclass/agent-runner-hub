@@ -72,9 +72,15 @@ impl Request {
             "worktree_absent", "first_unproven_effect", "message", "step", "operation",
             "actual_result", "recommended_next_action", "retained_reason", "worktree_name",
             "workspace_statuses", "diagnostics", "reissue_diagnostics", "diagnostics_omitted"];
-        Ok(Value::Object(allowed.into_iter()
+        let mut body = Value::Object(allowed.into_iter()
             .filter_map(|field| packet.get(field).map(|value| (field.to_owned(), value.clone())))
-            .collect::<Map<_, _>>()))
+            .collect::<Map<_, _>>());
+        if let Self::Settle { .. } = self {
+            if let Some(operation) = super::work::TaskOperation::read(&packet["task_operation"]) {
+                body["task_operation"] = serde_json::json!(operation);
+            }
+        }
+        Ok(body)
     }
 }
 

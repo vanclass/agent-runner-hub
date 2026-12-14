@@ -353,6 +353,7 @@ fn expired_settlement_wait_applies_only_the_original_late_receipt() {
     late["outcome"] = json!("success");
     late["worktree_absent"] = json!(true);
     late["task_number"] = json!("1");
+    late["task_operation"] = json!({"kind":"settle","operation_id":"one","outcome":"succeeded","published_revision":"exact"});
     late["selection"] = body["selection"].clone();
     // The first target's receipt addressed to the second request is a crossed selection.
     let mut crossed = late.clone();
@@ -360,6 +361,7 @@ fn expired_settlement_wait_applies_only_the_original_late_receipt() {
     p.response(late.clone()).unwrap();
     let results = &p.snapshot.features.results;
     let settled = results.iter().find(|r| r.id == original).unwrap();
+    assert_eq!(serde_json::to_value(&settled.reply).unwrap()["task_operation"]["published_revision"], "exact");
     assert_eq!((settled.state.as_str(), settled.phase.as_deref(), settled.code.as_deref()),
         ("accepted", Some("completed"), None));
     assert!(matches!(&settled.reply, Some(features::Response::WorkloadAction(reply))

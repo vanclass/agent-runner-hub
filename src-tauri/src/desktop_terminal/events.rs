@@ -20,6 +20,7 @@ pub(super) fn fatal_read_failure(packet: &Value) -> bool {
 const TOPICS: &[(&str, &str, &str)] = &[
     ("runner.observation.changed", "runner", "observation"),
     ("work.changed", "runner", "work"),
+    ("work.operation.changed", "runner", "work"),
     ("recovery.changed", "runner", "recovery"),
     ("generated_images.changed", "runner", "generated_images"),
     ("brief.changed", "runner", "brief"),
@@ -39,6 +40,9 @@ fn payload_for(topic: &str, payload: &Value) -> Option<Value> {
     match topic {
         account_usage::TOPIC => account_usage::project(payload),
         "recovery.changed" => super::recovery::Response::connected_event(payload),
+        "work.operation.changed" => Some(json!({
+            "operation": super::work::TaskOperation::read(&payload["operation"])?
+        })),
         "work.changed" => {
             let action = payload["change"].as_str()?;
             let work: super::work::Observation = serde_json::from_value(payload["work"].clone()).ok()?;

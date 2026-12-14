@@ -135,6 +135,13 @@ export async function runTabWork(session: RunnerSession, action: TabWorkAction) 
     const outcome = submissionOutcome(control, attempt, session.view.name);
     if (outcome.state !== 'delivered') {
       session.presentSubmission(attempt);
+      if (attempt.state === 'unknown' && attempt.result?.code === 'CONTROL_COMPLETION_TIMEOUT') {
+        void control.when(() => attempt.state !== 'unknown' ? true
+          : control.snapshot.state === 'disconnected' || control.snapshot.features?.generation !== generation
+            ? false : undefined).then(settled => {
+          if (settled) session.presentSubmission(attempt);
+        });
+      }
       return quick.feedback.showCommandDetail('');
     }
     if (action !== 'cancel') return quick.feedback.showCommandDetail('');

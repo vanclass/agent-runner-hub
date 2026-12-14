@@ -111,9 +111,34 @@ pub struct Observation {
     #[serde(deserialize_with = "nullable_submission")] pub submission_request_id: Option<u64>,
     pub run_mode: String, pub state: String, pub admission: String,
     pub work_id: Option<WorkIdentity>, pub execution_id: String, pub event_id: u64, pub started_event_id: u64,
+    #[serde(skip_serializing_if = "Option::is_none")] pub interruption_event_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub termination_action: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub operation_id: Option<String>,
     pub terminal: bool, pub outcome: String, pub code: String, pub owner: String, pub owner_revision: u64,
     #[serde(skip_serializing_if = "Option::is_none")] pub presentation_disposition: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")] pub result: Option<Value>,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct TaskOperation {
+    pub operation_id: String, pub kind: String, pub outcome: String,
+    #[serde(skip_serializing_if = "Option::is_none")] pub published_revision: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub task_workload_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub task_number: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub delegated_settlement: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub failure_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub task_closed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub task_status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub retained_task_release_proven: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub first_unproven_effect: Option<String>,
+}
+impl TaskOperation {
+    pub(super) fn read(value: &Value) -> Option<Self> {
+        let item: Self = serde_json::from_value(value.clone()).ok()?;
+        (!item.operation_id.is_empty() && identifier(&item.operation_id)
+            && matches!(item.kind.as_str(), "finalize" | "settle")
+            && matches!(item.outcome.as_str(), "pending" | "succeeded" | "failed" | "retained"
+                | "cancelled" | "unknown" | "rejected")).then_some(item)
+    }
 }
 fn identifier(value: &str) -> bool {
     value.len() <= 256 && !value.chars().any(char::is_control)
@@ -163,6 +188,9 @@ impl Observation {
                 "succeeded", "failed", "interrupted", "unknown", "rejected"].contains(&self.state.as_str())
         };
         identity && self.event_id > 0 && self.event_id <= MAX_EVENT && self.owner_revision <= MAX_EVENT
+            && self.interruption_event_id.is_none_or(|id| id <= self.event_id)
+            && self.termination_action.as_deref().is_none_or(identifier)
+            && self.operation_id.as_deref().is_none_or(identifier)
             && self.started_event_id <= self.event_id && !self.run_mode.is_empty() && identifier(&self.run_mode)
             && valid_state
             && ["pending", "admitted", "rejected", "unknown"].contains(&self.admission.as_str())
