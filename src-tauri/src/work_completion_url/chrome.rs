@@ -306,6 +306,10 @@ fn composer_action_ready(name: &BSTR, is_enabled: impl FnOnce() -> bool) -> Resu
     Ok(accepts_input && is_enabled())
 }
 
+fn is_new_tab<T>(before: &[T], mut matches_active: impl FnMut(&T) -> Option<bool>) -> bool {
+    !before.is_empty() && before.iter().all(|tab| matches_active(tab) == Some(false))
+}
+
 fn selected(tab: &IUIAutomationSelectionItemPattern) -> Option<bool> {
     unsafe { Some(tab.CurrentIsSelected().ok()?.as_bool()) }
 }
@@ -448,19 +452,27 @@ impl Automation {
     }
 
     fn open_tab(&self, hwnd: HWND, window: &IUIAutomationElement, url: &Url) -> Result<(), BrowserFailure> {
+        // A blank tab can already have a focused, empty omnibox before Ctrl+T.
+        let before = self.native_tab_controls(window, UIA_TabItemControlTypeId)
+            .filter(|tabs| !tabs.is_empty()).ok_or(OPEN_FAILED)?;
         let down = KEYBD_EVENT_FLAGS::default();
         chrome_keys(hwnd, &[(VK_CONTROL, down), (VK_T, down), (VK_T, KEYEVENTF_KEYUP),
             (VK_CONTROL, KEYEVENTF_KEYUP)])?;
-        let bar = wait(Instant::now() + ACTIVATION_WAIT, || {
+        let (tab, bar) = wait(Instant::now() + ACTIVATION_WAIT, || {
+            let tab = self.active_tab(window)?;
+            if !is_new_tab(&before, |old| unsafe {
+                self.client.CompareElements(old, &tab.element).ok().map(|same| same.as_bool())
+            }) { return None; }
             let bar = self.focused_bar(window)?;
-            (value(&bar)?.is_empty() && foreground_matches(hwnd)?).then_some(bar)
-        }).ok_or_else(|| OPEN_FAILED.with_detail("Chrome did not focus an empty address bar".into()))?;
+            (value(&bar)?.is_empty() && self.tab_is_active(window, &tab, hwnd)?).then_some((tab, bar))
+        }).ok_or_else(|| OPEN_FAILED.with_detail("Could not confirm a new Chrome tab with a focused empty address bar".into()))?;
         // Direct the URL only to this native control. Never use the clipboard
         // (it may contain the publication) or type into a web document.
         let pattern = value_pattern(&bar).map_err(|_| OPEN_FAILED)?;
         unsafe { pattern.SetValue(&BSTR::from(url.as_str())) }
             .map_err(|_| OPEN_FAILED.with_detail("Chrome rejected address entry".into()))?;
         if value(&bar).as_deref() != Some(url.as_str())
+            || self.tab_is_selected(window, &tab) != Some(true)
             || !self.focused_bar(window).is_some_and(|active| self.same(&bar, &active)) {
             return Err(OPEN_FAILED.with_detail("Could not confirm the URL in the focused address bar".into()));
         }
@@ -940,6 +952,18 @@ mod tests {
         selected_address_matches, submission_document, wait_for_submission, web_url, Duration, Instant, Url,
         BSTR, CONVERSATION_NOT_READY, DOCUMENT_NOT_READY, RESPONSE_GENERATING, SEND_NOT_READY, TARGET_FAILED,
     };
+
+    #[test]
+    fn new_tab_requires_positive_difference_from_every_existing_tab() {
+        let before = [1, 2];
+        for active in [1, 2] {
+            assert!(!super::is_new_tab(&before, |old| Some(*old == active)));
+        }
+        assert!(!super::is_new_tab(&before, |old| (*old == 1).then_some(false)));
+        assert!(!super::is_new_tab::<u8>(&[], |_| Some(false)));
+        assert!(super::is_new_tab(&before, |old| Some(*old == 3)));
+        assert!(!super::is_new_tab(&[1, 2, 3], |old| Some(*old == 3)));
+    }
 
     #[test]
     fn discovery_requires_evidence_for_a_new_tab_or_new_chat() {
