@@ -169,6 +169,10 @@ export class RunnerTabSubmission {
     if (briefRun && !text) return;
     const command = !briefRun && isRunnerCommand(text);
     const { observation, presentationGeneration, features } = this.control.snapshot;
+    if (!command && !observation && this.control.snapshot.state === 'ready') {
+      this.submissionBlocked(new HubError(msg('runtime.control.freshUnavailable')));
+      return;
+    }
     const destination = observation && !command
       ? copy(submissionDestination(observation)) : undefined;
     const generation = features?.generation || undefined;

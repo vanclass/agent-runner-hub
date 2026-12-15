@@ -179,8 +179,46 @@ def run(args, installation, signals, case):
             # Delay only the scripted peer's response. Runner owns Turn start, live control and release.
             lease = lifecycle_fixtures._ScriptedTaskAppServerLease
             receive = lease.next_notification
+            activity_probe = (signals / "activity").is_file()
+            if activity_probe or consent:
+                take = runner._local_events.take
+                def record_event():
+                    packet = take()
+                    if packet:
+                        event = json.loads(packet)
+                        if event["event_type"] == "runner.observation.changed":
+                            sample = event["payload"]["observation"]
+                            with (signals / (session + ".jsonl")).open("a", encoding="utf-8") as out:
+                                print(json.dumps(dict(sequence=event["sequence"], activity=sample.get("activity"),
+                                    workload=state.references.active_task_workload_id,
+                                    execution=state.execution.active_exec_run_id)), file=out)
+                    return packet
+                case.enterContext(patch.object(runner._local_events, "take", record_event))
+            if activity_probe:
+                # Hold only the scripted provider completion. Runner sends turn/interrupt.
+                publish = lease._publish_terminal
+                def hold(peer, thread, turn, status, error):
+                    if status == "completed":
+                        peer.held_completion = (thread, turn, status, error)
+                    else:
+                        peer.held_completion = None
+                        publish(peer, thread, turn, status, error)
+                case.enterContext(patch.object(lease, "_publish_terminal", hold))
             def delayed(peer, **kwargs):
                 nonlocal started
+                if activity_probe:
+                    if getattr(peer, "held_completion", None):
+                        if channel.closed or (signals / "release").exists():
+                            publish(peer, *peer.held_completion)
+                            peer.held_completion = None
+                        else:
+                            try:
+                                request = requests.get_nowait()
+                            except Empty:
+                                pass
+                            else:
+                                controller._consume_live_input_request(request)
+                    return receive(peer, **kwargs)
                 if not started:
                     started = True
                     deadline = time.monotonic() + (120 if continuity else 35)

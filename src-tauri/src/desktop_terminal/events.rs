@@ -80,6 +80,8 @@ pub(super) struct Delivery {
     subscription: Subscription,
     subscribe_delay: Duration,
     baseline_required: bool,
+    // A reply may have passed events still queued on the same subscription.
+    reply_activity: bool,
     baseline_delay: Duration,
     observe_at: Option<Instant>,
     observation_attempt: Option<u64>,
@@ -197,6 +199,11 @@ impl Protocol {
         }
     }
 
+    pub(super) fn accepted_reply(&mut self) {
+        self.events.reply_activity = self.snapshot.observation.is_some()
+            && matches!(self.events.subscription, Subscription::Active { .. });
+    }
+
     pub(super) fn refresh_unknown_observation(&mut self) {
         if self.snapshot.activity == Activity::Unknown
             && matches!(self.events.subscription, Subscription::Active { .. })
@@ -259,15 +266,35 @@ impl Protocol {
 
     fn apply_event(&mut self, topic: &str, payload: &Value) -> Option<Option<Notification>> {
         if topic == "runner.observation.changed" {
-            Self::apply_observation(&mut self.snapshot, &mut self.observed_at, &payload["observation"], false).ok()?;
-            self.snapshot.observation_serial += 1;
-            self.snapshot.observation_failure = None;
+            let value = &payload["observation"];
             // Already-transmitted requests may return a view sampled before the event.
             if let Some((&id, _)) = self.pending.iter().rev()
                 .find(|(_, request)| self.written_bytes > request.wire_start) {
                 self.observation_request_cutoff = self.observation_request_cutoff.max(id);
             }
+            // Event sequences order pushes only. Confirm a conflict using one
+            // read issued after the push, coalescing any queued transitions.
+            let activity = Activity::read(value);
+            let conflict = self.events.reply_activity && (self.events.baseline_required
+                || activity != self.snapshot.activity);
+            // A Turn or prompt can occupy the request consumer. Surface active
+            // work and requests for input while the confirming read is queued.
+            if conflict && !matches!(activity, Activity::Running | Activity::Attention | Activity::Mixed) {
+                if value["observation_unavailable"] != true {
+                    serde_json::from_value::<super::Observation>(value.clone()).ok()?;
+                }
+                self.events.baseline_required = true;
+                self.schedule_observation();
+                return Some(None);
+            }
+            Self::apply_observation(&mut self.snapshot, &mut self.observed_at, value, false).ok()?;
+            self.snapshot.observation_serial += 1;
+            self.snapshot.observation_failure = None;
             self.complete_observation();
+            if conflict {
+                self.events.baseline_required = true;
+                self.events.observe_at = Some(Instant::now());
+            }
             return Some(None);
         }
         #[cfg(windows)]
@@ -294,6 +321,7 @@ impl Protocol {
         self.observation_request_cutoff = self.next;
         self.snapshot.delivery_incomplete |= matches!(self.events.subscription, Subscription::Active { .. });
         self.events.subscription = Subscription::Idle;
+        self.events.reply_activity = false;
         self.events.baseline_required = false;
         self.events.baseline_delay = Duration::ZERO;
         self.events.observe_at = None;

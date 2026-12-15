@@ -918,7 +918,19 @@ test('inactive Runner keeps parsing behind one stable historical viewer', async 
     const { send, bind, packet } = window.pagesTest;
     await send(bind(3,'c') + packet('c','received off tab'));
   });
+  const markers = page.locator('.runner-row .status-dot');
+  for (const activity of ['running', 'suspended', 'running']) {
+    await page.evaluate(async activity => {
+      const fixture = window.__nativeFixture;
+      fixture.sessions.get('pty-1').control.activity = activity;
+      fixture.sessions.get('pty-2').control.activity = 'running';
+      await Promise.all(['pty-1', 'pty-2'].map(id => fixture.publish(id)));
+    }, activity);
+    await expect(markers.first()).toHaveClass('status-dot ' + activity);
+    await expect(markers.nth(1)).toHaveClass('status-dot running');
+  }
   await page.locator('.runner-row .nav-row').first().click();
+  await expect(markers.first()).toHaveClass('status-dot running');
   await expect(nav.locator('[aria-current]')).toHaveText('3');
   await expect(host.locator('.work-page-output')).toContainText('archived');
   await nav.getByText('1').click();

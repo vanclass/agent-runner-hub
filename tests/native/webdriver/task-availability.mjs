@@ -114,6 +114,13 @@ async function cancelConsent(hub, connection) {
   await hub.wait(() => hub.dom.state(panel), 'Missing Direct context release interaction');
   const buttons = await hub.browser.execute(() => [...document.querySelectorAll('.quick-interaction button')]
     .map(button => button.firstChild.textContent.trim()));
+  let activity;
+  await hub.wait(async () => {
+    const current = await mountedRunner(hub.browser, 'state');
+    activity = { marker: current.sidebar, generation: current.generation, serial: current.serial,
+      native: (await hub.observations.snapshot(connection)).activity };
+    return activity.marker === 'attention' && activity.native === 'attention';
+  }, 'Missing attention while awaiting confirmation');
   const index = buttons.indexOf('Cancel');
   assert.ok(index >= 0, JSON.stringify(buttons));
   await hub.browser.execute(index => document.querySelectorAll('.quick-interaction button')[index].click(), index);
@@ -127,7 +134,7 @@ async function cancelConsent(hub, connection) {
   assert.equal(receipt.reply.apply_status, 'cancelled');
   assert.ok(!await hub.dom.state(trigger + ' .quick-reserved'));
   assert.equal((await hub.observations.snapshot(connection)).observation.target.owner, 'Workspace');
-  return { buttons, cancelled: receipt.reply.code };
+  return { buttons, cancelled: receipt.reply.code, activity };
 }
 
 export function taskAvailability(source, consent = false, restartOnly = false) {
@@ -152,7 +159,13 @@ export function taskAvailability(source, consent = false, restartOnly = false) {
       try {
         const tab = await hub.tabs.add('runner');
         const original = await visibleConnection(browser, installation);
-        if (consent) return { producer, ...await cancelConsent(hub, original) };
+        if (consent) {
+          const result = await cancelConsent(hub, original);
+          const log = path.join(installation, 'signals', original.snapshot.runnerSessionId + '.jsonl');
+          const events = (await fs.readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+          assert.ok(events.some(event => event.activity === 'attention'));
+          return { producer, ...result, events };
+        }
         assert.equal(original.snapshot.observation.run_mode, 'task-run');
         await submit('Target\n- Owner: Project\n- Project: missing-project\n\nGoal\n- Reject mismatched Target.');
         let rejected;

@@ -255,9 +255,14 @@ for (const observation of ['fresh', 'unavailable', 'disconnected']) {
       if (observation === 'disconnected') s.control.state = 'disconnected';
       await window.__nativeFixture.publish('pty-1');
     }, observation);
-    await expect(marker).toHaveClass(`status-dot ${observation === 'fresh' ? 'idle' : 'unknown'}`);
-    await expect(marker).toHaveAttribute('aria-label', observation === 'fresh' ? 'Verified idle' : 'Status unknown');
-    await expect(marker).toHaveCSS('color', observation === 'fresh' ? 'rgb(34, 197, 94)' : 'rgb(156, 163, 175)');
+    const [state, label, color] = {
+      fresh: ['idle', 'Verified idle', 'rgb(34, 197, 94)'],
+      unavailable: ['unknown', 'Status unknown', 'rgb(156, 163, 175)'],
+      disconnected: ['failed', 'Failed', 'rgb(239, 68, 68)'],
+    }[observation];
+    await expect(marker).toHaveClass(`status-dot ${state}`);
+    await expect(marker).toHaveAttribute('aria-label', label);
+    await expect(marker).toHaveCSS('color', color);
     if (observation !== 'fresh') {
       const draft = page.locator('.runner-composer textarea');
       await draft.fill('must remain unsent'); await draft.press('Enter');
@@ -267,6 +272,28 @@ for (const observation of ['fresh', 'unavailable', 'disconnected']) {
       .filter(r => r.operation === 'work.submit').length)).toBe(1);
   });
 }
+
+test('inactive tab rejects obsolete control snapshots after successor hello', async ({ page }) => {
+  await ready(page); await assign(page); await home(page);
+  const marker = row(page, 'Runner 1').locator('.status-dot');
+  await page.evaluate(async () => {
+    const fixture = window.__nativeFixture, id = 'pty-1';
+    const { control, channel } = fixture.sessions.get(id);
+    const old = structuredClone(control);
+    control.presentationGeneration++;
+    control.runnerSessionId = 'successor';
+    control.activity = 'running';
+    await fixture.publish(id);
+    for (const snapshot of [{ ...old, state: 'disconnected' },
+      { ...control, observationSerial: 0 }, { ...control, runnerSessionId: old.runnerSessionId, observationSerial: 999 }]) {
+      snapshot.activity = 'suspended';
+      channel.onmessage({ type: 'control', id, update: { kind: 'snapshot', snapshot } });
+    }
+  });
+  await expect(marker).toHaveClass('status-dot running');
+  await row(page, 'Runner 1').click();
+  await expect(marker).toHaveClass('status-dot running');
+});
 
 test('runner tabs retain Running during refresh and individual observe failure', async ({ page }) => {
   await ready(page); await assign(page);

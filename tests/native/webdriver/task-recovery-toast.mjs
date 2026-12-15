@@ -141,6 +141,17 @@ export function taskRecoveryToast(source, restartTab = false) {
           ?.tabs.find(t => t.id === id), tab);
         return saved?.launchOnOpen && saved.recovery?.reference?.task_workload_id === original.workload;
       }, { timeout: startupMs, timeoutMsg: 'No retained Task reference' });
+      let observed;
+      await hub.wait(async () => {
+        const current = await mountedRunner(browser, 'state');
+        observed = { generation: current?.generation, serial: current?.serial,
+          sidebar: current?.sidebar, work: current?.work?.state, lifecycle: current?.connectedLifecycle?.disposition };
+        return current?.fresh && current.work?.work_id?.id === original.workload
+          && current.work.state === 'suspended' && current.sidebar === 'suspended';
+      }, 'Suspended workload has not reached the tab').catch(error => {
+        throw Error(error.message + ' ' + JSON.stringify(observed));
+      });
+      console.log('Suspended before restart', observed);
       if (!restartTab) await browser.execute(() => {
         const key = 'test.suspendedExit';
         localStorage.setItem(key, 'watching');
@@ -168,6 +179,13 @@ export function taskRecoveryToast(source, restartTab = false) {
       assert.equal(await hub.dom.state(unread), null);
       await browser.execute(observePlayback, false);
       await browser.execute(captureCopy);
+      const marker = (await hub.tabs.rowSelector(tab)) + ' .status-dot';
+      await browser.execute(selector => {
+        const node = document.querySelector(selector);
+        window.recoveryActivity = [node.className];
+        const observer = new MutationObserver(() => window.recoveryActivity.push(node.className));
+        observer.observe(node, { attributes: true, attributeFilter: ['class'] });
+      }, marker);
       await signal('renew');
       const published = await wait(browser, 'published');
       assert.equal(published.workload, original.workload);
@@ -193,7 +211,9 @@ export function taskRecoveryToast(source, restartTab = false) {
       assert.ok(await hub.dom.state(unread));
       await hub.tabs.select(tab);
       await browser.waitUntil(async () => !await hub.dom.state(unread));
-      return { recovered, first, published, logs, tab, card, copies, audio, unreadCleared: true };
+      const activity = await browser.execute(() => window.recoveryActivity);
+      assert.ok(activity.includes('status-dot running'), JSON.stringify(activity));
+      return { recovered, first, published, logs, tab, card, copies, audio, activity, unreadCleared: true };
     },
   });
   if (!restartTab) return recovery;

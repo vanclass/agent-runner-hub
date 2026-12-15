@@ -655,6 +655,9 @@ impl Protocol {
                 }
             }
         }
+        if (observing && finished && !superseded && state == "accepted") || operation_observation {
+            self.accepted_reply();
+        }
         if observing && finished {
             self.observation_finished(id, state == "accepted", superseded);
             if state == "accepted" && !(pending_expired && superseded) {

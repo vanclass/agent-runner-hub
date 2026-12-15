@@ -586,6 +586,57 @@ fn observation_events_publish_each_new_snapshot_and_keep_explicit_observe() {
     assert!(p.snapshot.observation_current && p.observed_at.is_some());
 }
 #[test]
+fn queued_activity_after_priority_reply_requires_current_observation() {
+    let mut p = event_control();
+    let subscribe = follow_up(&mut p, Instant::now()).unwrap();
+    p.response(subscription_accepted(&subscribe)).unwrap();
+    let baseline = follow_up(&mut p, Instant::now()).unwrap();
+    p.response(observed(baseline["request_id"].as_u64().unwrap(), "running")).unwrap();
+    let mut event = hello();
+    event["subscription_id"] = subscribe["request_id"].clone();
+    event["source"] = json!({"kind":"runner","owner":"observation"});
+    event["event_type"] = json!("runner.observation.changed");
+    event["payload"]["observation"] = observation();
+    event["payload"]["observation"]["activity"] = json!("suspended");
+    for (seq, current) in [(1, "running"), (2, "suspended")] {
+        event["sequence"] = json!(seq);
+        p.notification(event.clone()).unwrap();
+        assert_eq!(p.snapshot.activity, Activity::Running);
+        assert!(!p.snapshot.observation_current);
+        let read = follow_up(&mut p, Instant::now()).unwrap();
+        assert!(follow_up(&mut p, Instant::now()).is_none());
+        p.response(observed(read["request_id"].as_u64().unwrap(), current)).unwrap();
+        assert!(p.snapshot.observation_current);
+    }
+    assert_eq!(p.snapshot.activity, Activity::Suspended);
+}
+
+#[test]
+fn foreground_push_is_visible_before_the_blocked_observe_can_finish() {
+    let mut p = event_control();
+    let subscribe = follow_up(&mut p, Instant::now()).unwrap();
+    p.response(subscription_accepted(&subscribe)).unwrap();
+    let baseline = follow_up(&mut p, Instant::now()).unwrap();
+    p.response(observed(baseline["request_id"].as_u64().unwrap(), "suspended")).unwrap();
+    let mut event = hello();
+    event["subscription_id"] = subscribe["request_id"].clone();
+    event["source"] = json!({"kind":"runner","owner":"observation"});
+    event["event_type"] = json!("runner.observation.changed");
+    event["payload"]["observation"] = observation();
+    event["payload"]["observation"]["activity"] = json!("attention");
+    event["sequence"] = json!(1);
+    p.notification(event.clone()).unwrap();
+    assert_eq!(p.snapshot.activity, Activity::Attention);
+    let read = follow_up(&mut p, Instant::now()).unwrap();
+    p.written_bytes = p.queued_bytes;
+    event["payload"]["observation"]["activity"] = json!("running");
+    event["sequence"] = json!(2);
+    p.notification(event).unwrap();
+    p.response(observed(read["request_id"].as_u64().unwrap(), "suspended")).unwrap();
+    assert_eq!(p.snapshot.activity, Activity::Running);
+}
+
+#[test]
 fn fatal_event_read_failures_stop_recovery() {
     for code in ["AUTHENTICATION_FAILED", "SESSION_IDENTITY_MISMATCH", "UNSUPPORTED_VERSION", "INVALID_REQUEST"] {
         let mut p = event_control();

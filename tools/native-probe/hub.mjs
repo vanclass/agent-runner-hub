@@ -39,6 +39,7 @@ import { quickSettings, reasoningFit } from '../../tests/native/webdriver/quick-
 import { runnerIssueSubmission, taskTargetRelease } from '../../tests/native/webdriver/runner-issue-submission.mjs';
 import { taskDeferredRestart } from '../../tests/native/webdriver/task-deferred-restart.mjs';
 import { taskAvailability } from '../../tests/native/webdriver/task-availability.mjs';
+import { taskActivity } from '../../tests/native/webdriver/task-activity.mjs';
 import { taskInterruptCase } from '../../tests/native/webdriver/task-interrupt-resume.mjs';
 import { recoveredTaskCrossProjectExport, taskCrossProjectExport, verifyRecoveredDirectZip } from '../../tests/native/webdriver/task-cross-project-export.mjs';
 import { externalQueryDeletionCase, projectManagementCase } from '../../tests/native/webdriver/project-management.mjs';
@@ -145,6 +146,7 @@ export async function runProbe(args, { smoke = false } = {}) {
   cases.push(taskInterruptCase(runnerRoot, values.get('--task-target')));
   cases.push(taskTargetRelease(runnerRoot, values.get('--task-target'), values.get('--task-next-target')));
   if (process.platform === 'win32') cases.push(taskDeferredRestart(runnerRoot),
+    taskActivity(values.get('--producer-source')),
     taskAvailability(values.get('--producer-source'), false, true),
     taskAvailability(values.get('--producer-source')), taskAvailability(values.get('--producer-source'), true));
   cases.push(taskInterruptCase(runnerRoot, values.get('--task-target'), true));

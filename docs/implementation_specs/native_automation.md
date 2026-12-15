@@ -249,6 +249,8 @@ The Windows `desktop-work-toast-claude` case uses the configured Runner and Clau
 
 The case enables popups through Settings, submits one read-only instruction, and checks for successful Work settlement and a visible native popup with the originating tab's card. Select it with `--case desktop-work-toast-claude --runner-root <installed-root>`.
 
+The displayed Windows [task-activity case](../../tests/native/webdriver/task-activity.mjs) uses `--case task-activity --producer-source <local-Workspace-repository>`. It stages the producer's committed HEAD. The scripted App Server holds completion while Hub submits Task instructions and interruption and continuation commands. Runner owns interruption, state transitions, detach and observation publication. The probe compares the event feed, native activity and tray, WebView observation serial and sidebar, and records per-transition screenshots under `temp/native-probe`. It also operates a background tab from its context menu while a second Task runs. This setup uses disposable workloads and does not contact a live provider.
+
 The background Windows [`task-interrupt-resume` case](../../tests/native/webdriver/task-interrupt-resume.mjs)
 uses the normally installed Runner and an explicitly named disposable registered
 Project with local publication. It submits TaskRun work, interrupts it, and

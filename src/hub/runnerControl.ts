@@ -325,11 +325,19 @@ export class RunnerControl {
       return;
     }
     const { snapshot } = update;
+    const previous = this.snapshot;
+    // A successor hello rotates presentationGeneration even when feature
+    // receipts survive. Equal serials still carry independent control updates.
+    const generation = snapshot.presentationGeneration ?? 0;
+    const current = previous.presentationGeneration ?? 0;
+    if (generation < current || generation === current && (
+      snapshot.runnerSessionId && previous.runnerSessionId && snapshot.runnerSessionId !== previous.runnerSessionId
+      || (snapshot.observationSerial ?? 0) < (previous.observationSerial ?? 0)
+    )) return;
     if (snapshot.state === 'disconnected') {
       this.stop(snapshot.detail, snapshot);
       return;
     }
-    const previous = this.snapshot;
     this.snapshot = snapshot;
     if (this.taskTabAction?.settlement && !same(this.taskTabAction.settlement, this.authenticatedConnection))
       this.taskTabAction = undefined;
