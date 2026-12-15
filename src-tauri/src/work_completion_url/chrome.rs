@@ -405,15 +405,14 @@ impl Automation {
         active.ok_or("incomplete")
     }
 
-    fn selected_destination(&self, hwnd: HWND, url: &Url) -> Result<Destination, &'static str> {
+    fn selected_destination(&self, hwnd: HWND, url: &Url, ordinary_open: bool) -> Result<Destination, &'static str> {
         let pid = chrome_pid(hwnd).ok().flatten().ok_or("incomplete")?;
         let window = self.chrome_window(hwnd, pid).ok_or("incomplete")?;
         let tab = self.selected_tab(&window)?;
         let (address, editing) = self.omnibox(&window).ok_or("incomplete")?;
         let documents = self.visible_documents(&window).ok_or("incomplete")?;
-        destination_evidence(&address, editing, url, documents.iter().map(value))?;
+        let request_pending = destination_evidence(&address, editing, url, documents.iter().map(value), ordinary_open)?;
         require_match(selected(&tab.selection), "incomplete")?;
-        let request_pending = documents.is_empty();
         Ok(Destination { hwnd, window, tab, request_pending })
     }
 
@@ -633,7 +632,8 @@ fn wait_for_confirmation<T>(stage: &'static str, deadline: Instant,
     }
 }
 
-fn dispatch(uia: &Automation, url: &Url, route: &mut &'static str) -> Result<Destination, BrowserFailure> {
+fn dispatch(uia: &Automation, url: &Url, route: &mut &'static str, ordinary_open: bool)
+    -> Result<Destination, BrowserFailure> {
     *route = "none";
     open(url)?;
     *route = "dispatched";
@@ -641,7 +641,7 @@ fn dispatch(uia: &Automation, url: &Url, route: &mut &'static str) -> Result<Des
     wait_for_submission("destination", deadline, || {
         // Chrome may deliver the launch to a different window from the primary.
         let hwnd = unsafe { GetForegroundWindow() };
-        let destination = uia.selected_destination(hwnd, url)
+        let destination = uia.selected_destination(hwnd, url, ordinary_open)
             .map_err(|why| TARGET_FAILED.at("destination", why))?;
         if foreground_matches(hwnd) != Some(true) {
             return Err(TARGET_FAILED.at("destination", "incomplete"));
@@ -650,26 +650,30 @@ fn dispatch(uia: &Automation, url: &Url, route: &mut &'static str) -> Result<Des
     })
 }
 
-// A matching request may precede its renderer. Once a page is exposed, it
-// must corroborate the request, including when Chrome hides the path.
+// Return whether the selected tab has a verified request still awaiting its page.
+// Only ordinary navigation can carry a lone blank renderer through a redirect.
 fn destination_evidence(address: &str, editing: bool, target: &Url,
-    documents: impl Iterator<Item = Option<String>>) -> Result<(), &'static str> {
+    documents: impl ExactSizeIterator<Item = Option<String>>, ordinary_open: bool) -> Result<bool, &'static str> {
     if editing { return Err("editing"); }
     if temporary_address(address) { return Err("incomplete"); }
     if displayed_address_matches(address, target) == Some(false) {
         return Err("navigation_mismatch");
     }
+    let count = documents.len();
     let mut matched = false;
     for raw in documents {
         let raw = raw.ok_or("incomplete")?;
         if raw == "chrome://find/" { continue; }
+        if ordinary_open && count == 1 && raw == "about:blank" && bar_agrees(address, target) {
+            return Ok(true);
+        }
         if temporary_address(&raw) { return Err("incomplete"); }
         let page = web_url(&raw).ok_or("incomplete")?;
         if !is_target(&page, target) { return Err("navigation_mismatch"); }
         if matched { return Err("ambiguous"); }
         matched = true;
     }
-    if matched || bar_agrees(address, target) { Ok(()) } else { Err("incomplete") }
+    if matched || bar_agrees(address, target) { Ok(count == 0) } else { Err("incomplete") }
 }
 
 fn bar_agrees(address: &str, url: &Url) -> bool {
@@ -735,7 +739,7 @@ pub(super) fn run(url: &Url, action: Option<super::BrowserAction>, revision: Opt
     let result = reuse_or_open(action, primary.as_ref(), |(hwnd, window)| {
         let tab = uia.scan_tabs(window, url)?;
         Some(Destination { hwnd: *hwnd, window: window.clone(), tab, request_pending: false })
-    }, || dispatch(&uia, url, &mut route));
+    }, || dispatch(&uia, url, &mut route, revision.is_none()));
     result.and_then(|destination| {
         if let Some(revision) = revision {
             let target = SubmissionTarget { destination, url, document: None, editor: None };
@@ -921,17 +925,59 @@ mod tests {
     #[test]
     #[ignore = "read-only observation of a controlled Chrome loopback composer"]
     fn observe_native_composer() {
-        let url = web_url(&std::env::var("HUB_LOOPBACK_URL").unwrap()).unwrap();
+        let mut url = web_url(&std::env::var("HUB_LOOPBACK_URL").unwrap()).unwrap();
         assert_eq!(url.host_str(), Some("127.0.0.1"));
         let uia = super::Automation::connect().unwrap();
-        let destination = super::unique(super::chrome_handles().unwrap().into_iter()
-            .filter_map(|(hwnd, _)| uia.selected_destination(hwnd, &url).ok()))
-            .expect("one selected fixture destination");
-        let window = destination.window;
+        let destination = if std::env::var_os("HUB_LOOPBACK_FOREGROUND").is_some() {
+            let start = Instant::now();
+            let destination = super::wait(start + super::DISCOVERY_WAIT, || {
+                let hwnd = unsafe { super::GetForegroundWindow() };
+                let observed = uia.selected_destination(hwnd, &url, true);
+                match &observed {
+                    Ok(target) => eprintln!("selected pending={}", target.request_pending),
+                    Err(reason) => {
+                        let window = super::chrome_pid(hwnd).ok().flatten()
+                            .and_then(|pid| uia.chrome_window(hwnd, pid));
+                        if let Some(window) = window {
+                            let requested = uia.omnibox(&window)
+                                .is_some_and(|(bar, editing)| !editing && super::bar_agrees(&bar, &url));
+                            let docs = uia.visible_documents(&window);
+                            let empty = docs.as_ref().is_some_and(Vec::is_empty);
+                            let blank = docs.iter().flatten().any(|doc|
+                                super::value(doc).as_deref() == Some("about:blank"));
+                            eprintln!("requested={requested}, empty={empty}, blank={blank}");
+                        }
+                        eprintln!("selection waiting: {reason}");
+                    }
+                }
+                let destination = observed.ok()?;
+                destination.verify(&uia).ok()?;
+                Some(destination)
+            }).expect("selected foreground fixture");
+            eprintln!("acquired at {:?}, pending={}", start.elapsed(), destination.request_pending);
+            if destination.request_pending {
+                let docs = uia.visible_documents(&destination.window).unwrap();
+                eprintln!("empty={}, blank={}", docs.is_empty(), docs.iter().any(|doc|
+                    super::value(doc).as_deref() == Some("about:blank")));
+            }
+            super::confirm_open(&uia, &destination, &url).expect("foreground navigation");
+            eprintln!("confirmed at {:?}", start.elapsed());
+            if std::env::var_os("HUB_LOOPBACK_REDIRECT").is_some() {
+                assert!(destination.request_pending);
+                url.set_path("/final");
+            }
+            destination
+        } else {
+            super::unique(super::chrome_handles().unwrap().into_iter()
+                .filter_map(|(hwnd, _)| uia.selected_destination(hwnd, &url, false).ok()))
+                .expect("one selected fixture destination")
+        };
+        let window = destination.window.clone();
         let tab = uia.selected_tab(&window).expect("one selected native tab");
         assert_eq!(uia.compare(&destination.tab.element, &tab.element), Some(true));
         assert_eq!(super::selected(&tab.selection), Some(true));
-        let page = super::wait(Instant::now() + super::DISCOVERY_WAIT, || {
+        let deadline = Instant::now() + super::DISCOVERY_WAIT;
+        let page = super::wait(deadline, || {
             assert_eq!(super::selected(&tab.selection), Some(true));
             super::unique(uia.visible_documents(&window)?.into_iter().filter(|d|
                 super::value(d).as_deref() == Some(url.as_str())))
@@ -954,15 +1000,22 @@ mod tests {
             Ok("enabled") => assert_eq!(buttons.len(), 1),
             Ok(_) => panic!("unknown loopback case"),
             Err(_) => {
-                let (edit, _) = editor.expect("writable composer");
+                let (edit, _) = editor.or_else(|| super::wait(deadline, || {
+                    assert_eq!(super::selected(&tab.selection), Some(true));
+                    uia.composer(&page)
+                })).expect("writable composer");
                 assert_eq!(unsafe { edit.CurrentAutomationId().unwrap() }, "prompt-textarea");
-                assert!(buttons.is_empty());
+                uia.conversation_ready(&edit).expect("ready fixture composer");
+                assert!(uia.enabled_send(&page).unwrap().is_empty());
             }
         }
         assert_eq!(uia.address_matches(&window, &url), Some(true));
+        if std::env::var_os("HUB_LOOPBACK_FOREGROUND").is_some() {
+            destination.verify(&uia).expect("same selected foreground tab after readiness");
+        }
         let mut wrong = url.clone();
         wrong.set_path("/different-destination");
-        assert!(matches!(uia.selected_destination(destination.hwnd, &wrong), Err("navigation_mismatch")));
+        assert!(matches!(uia.selected_destination(destination.hwnd, &wrong, false), Err("navigation_mismatch")));
     }
 
     #[test]
@@ -970,14 +1023,15 @@ mod tests {
         let url = web_url("https://chatgpt.com/c/target").unwrap();
         let other = "https://chatgpt.com/c/other";
         let check = |address, editing, docs: &[Option<&str>]| {
-            super::destination_evidence(address, editing, &url, docs.iter().map(|v| v.map(str::to_owned)))
+            super::destination_evidence(address, editing, &url, docs.iter().map(|v| v.map(str::to_owned)), false)
         };
         let page = Some(url.as_str());
         assert_eq!(check(other, false, &[page]), Err("navigation_mismatch"));
         assert_eq!(check(url.as_str(), false, &[Some(other)]), Err("navigation_mismatch"));
         assert_eq!(check(url.as_str(), false, &[page, page]), Err("ambiguous"));
         assert_eq!(check(url.as_str(), true, &[page]), Err("editing"));
-        assert_eq!(check(url.as_str(), false, &[]), Ok(()));
+        assert_eq!(check(url.as_str(), false, &[]), Ok(true));
+        assert_eq!(check(url.as_str(), false, &[Some("about:blank")]), Err("incomplete"));
         let mut observations = [
             check(other, false, &[Some(other)]),
             check("about:blank", false, &[]),
@@ -1159,6 +1213,30 @@ mod tests {
         for unavailable in [&[][..], &[""], &[renderer, renderer], &[other, ancillary]] {
             assert_eq!(check("chatgpt.com", false, unavailable), None);
         }
+    }
+
+    #[test]
+    fn blank_renderer_preserves_the_request_through_redirect_confirmation() {
+        let url = web_url("https://example.org/request").unwrap();
+        let redirected = web_url("https://example.org/final").unwrap();
+        let acquire = |address, docs: &[&str]| {
+            super::destination_evidence(address, false, &url, docs.iter().map(|v| Some(v.to_string())), true)
+        };
+        let pending = acquire("example.org/request", &["about:blank"]).unwrap();
+        assert!(super::navigation_matches(&url, "example.org/final", &redirected, pending));
+        assert!(!super::navigation_matches(&url, "example.org/other", &redirected, pending));
+        let direct = acquire(url.as_str(), &[url.as_str()]).unwrap();
+        assert!(super::navigation_matches(&url, url.as_str(), &url, direct));
+        assert!(!super::navigation_matches(&url, redirected.as_str(), &redirected, direct));
+        assert_eq!(acquire("example.org", &["about:blank"]), Err("incomplete"));
+        assert_eq!(acquire(redirected.as_str(), &[redirected.as_str()]), Err("navigation_mismatch"));
+        assert_eq!(acquire(url.as_str(), &[url.as_str(), url.as_str()]), Err("ambiguous"));
+        assert!(acquire(url.as_str(), &["about:blank", redirected.as_str()]).is_err());
+
+        let stopped = super::wait_for_confirmation("navigation", Instant::now() + super::DISCOVERY_WAIT, || {
+            Some(super::require_match(Some(false), "departed"))
+        }).unwrap_err();
+        assert_eq!(stopped.diagnostic.condition, "departed");
     }
 
     #[test]
