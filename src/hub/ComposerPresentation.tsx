@@ -7,9 +7,14 @@ export function ComposerPresentation({ text, compact = false, className = '', ch
   const host = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
     const area = host.current!, workspace = area.closest('.workspace')!;
-    const input = area.querySelector('textarea')!;
     const references = area.querySelector<HTMLElement>('.composer-reference-content')!;
+    const runner = area.classList.contains('runner-composer');
+    const alignActions = () => {
+      const input = area.querySelector('textarea')!;
+      area.style.setProperty('--instruction-scrollbar-width', `${input.offsetWidth - input.clientWidth}px`);
+    };
     const fit = () => {
+      const input = area.querySelector('textarea')!;
       const style = getComputedStyle(input), output = workspace.querySelector<HTMLElement>('.output')!;
       const outputStyle = getComputedStyle(output);
       const line = parseFloat(style.lineHeight);
@@ -32,13 +37,19 @@ export function ComposerPresentation({ text, compact = false, className = '', ch
       references.style.maxHeight = `${Math.max(0, (budget - base) / 2)}px`;
       input.style.height = '0px';
       input.style.height = `${compact ? base : Math.min(Math.max(base, input.scrollHeight), budget - references.offsetHeight)}px`;
+      if (runner) alignActions();
     };
     fit();
     const resize = new ResizeObserver(fit);
     resize.observe(workspace);
     for (const element of workspace.querySelectorAll('.workspace-context, .hub-activity, .output, .composer-reference-content')) resize.observe(element);
-    const changes = new MutationObserver(fit);
-    changes.observe(references, { childList: true, subtree: true, characterData: true });
+    // Foreground replies replace the draft editor and own their text independently.
+    const changes = new MutationObserver(records => {
+      if (records.some(record => references.contains(record.target))) fit();
+      else if (runner) alignActions();
+    });
+    changes.observe(runner ? references.parentElement! : references,
+      { childList: true, subtree: true, characterData: true });
     references.addEventListener('load', fit, true);
     window.addEventListener('resize', fit);
     return () => {

@@ -1,7 +1,11 @@
+.workspace {
+  /* 빠른 설정 간격을 늘리면 위아래가 넓어지고 줄이면 좁아진다. */
+  --quick-settings-gap: 6px;
+}
 .runner-quick-settings {
   flex: 0 0 auto;
   min-width: 0;
-  margin: 0 var(--composer-inline-inset) 6px;
+  margin: 0 var(--composer-inline-inset) var(--quick-settings-gap);
 }
 .quick-scroll { overflow-x: auto; padding: 2px 0; }
 .quick-grid {

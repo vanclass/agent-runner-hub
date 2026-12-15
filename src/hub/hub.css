@@ -263,7 +263,10 @@
 .workspace:has(.runner-terminal) .output { flex: 1 1 0; overflow: hidden; }
 .workspace:has(.runner-terminal) .eyebrow { display: none; }
 .workspace:has(.runner-terminal) h1 { margin: 0; font-size: 18px; }
-.workspace:has(.runner-terminal) .output { padding-top: 8px; padding-bottom: 8px; }
+.workspace:has(.runner-terminal) .output {
+  --log-block-padding: 8px;
+  padding-block: var(--log-block-padding);
+}
 .workspace-context { flex: 0 1 auto; min-height: 0; max-height: 18%; overflow-y: auto; }
 .composer-area { flex-shrink: 0; }
 .setting { display: flex; flex-direction: column; gap: 7px; min-width: 0; font-size: 11px; color: var(--muted); }
@@ -377,6 +380,9 @@
   right: calc(18px + var(--instruction-action-inset));
   display: flex; gap: 4px; pointer-events: none;
 }
+.runner-composer .instruction-actions {
+  right: calc(var(--instruction-action-inset) + var(--instruction-scrollbar-width, 0px));
+}
 .instruction-actions button {
   display: grid; place-items: center; pointer-events: auto; padding: 0;
   width: var(--instruction-action-size); height: var(--instruction-action-size);
@@ -452,7 +458,7 @@
   .composer-note { margin-top: 6px; }
 }
 @media (max-height: 650px) {
-  .workspace:has(.runner-terminal) .output { padding: 4px 18px; }
+  .workspace:has(.runner-terminal) .output { --log-block-padding: 4px; padding-inline: 18px; }
   .workspace:has(.runner-terminal) .runner-terminal { margin-top: 4px; }
   .workspace:has(.runner-terminal) .workspace-context { max-height: 10%; }
   .workspace:has(.runner-terminal) .composer-note { margin-top: 4px; }

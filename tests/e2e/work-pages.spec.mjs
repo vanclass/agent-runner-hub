@@ -1501,6 +1501,68 @@ test('historical soft wraps reflow at the reader width without replaying the PTY
   expect(result.color).toBe(2);
 });
 
+const scrollbarTest = test.extend({ launchOptions: [{ ignoreDefaultArgs: ['--hide-scrollbars'] }, { scope: 'worker' }] });
+test.describe('Runner spacing', () => {
+
+  scrollbarTest('balances pagination and instruction actions', async ({ page }, info) => {
+    await setup(page, true, true, false, true, { generatedImages: [], clipboard: true });
+    await expect(page.locator('.workspace-context')).toBeEmpty();
+    await expect(page.locator('.work-pages')).toBeVisible();
+    const input = page.locator('.runner-composer textarea[data-instruction]');
+    for (const [width, height] of [[1252, 909], [820, 580], [1600, 1000]]) {
+      await page.setViewportSize({ width, height });
+      for (const draft of ['', 'short', 'first\nsecond', 'line\n'.repeat(100)]) {
+        await input.fill(draft);
+        await input.press('Control+End');
+        const metrics = await input.evaluate(el => {
+          const rect = selector => document.querySelector(selector).getBoundingClientRect();
+          const pages = rect('.work-pages'), settings = rect('.runner-quick-settings');
+          const editor = el.getBoundingClientRect(), send = rect('.instruction-send');
+          const log = rect('.runner-log-viewport');
+          const track = rect('.terminal-host .xterm-scrollable-element > .scrollbar.vertical');
+          return { above: settings.top - pages.bottom, below: rect('.composer').top - settings.bottom,
+            right: editor.right - send.right, bottom: editor.bottom - send.bottom,
+            gutter: el.offsetWidth - el.clientWidth, overflow: el.scrollHeight > el.clientHeight,
+            center: pages.left + pages.width / 2 - (log.left + track.left) / 2 };
+        });
+        if (!draft || metrics.overflow)
+          await page.screenshot({ path: info.outputPath(width + '-' + draft.length + '.png') });
+        expect(metrics.center).toBeCloseTo(0, 0);
+        expect(metrics.overflow).toBe(draft.length > 100);
+        expect(metrics.above).toBeCloseTo(metrics.below, 0);
+        expect(metrics.below).toBe(6);
+        expect(metrics.right - metrics.gutter).toBeCloseTo(metrics.bottom, 0);
+        expect(metrics.bottom).toBe(6);
+        if (metrics.overflow && metrics.gutter) {
+          const box = await input.boundingBox();
+          await page.mouse.click(box.x + box.width - metrics.gutter / 2, box.y + 24);
+          await expect.poll(() => input.evaluate(n => n.scrollTop + n.clientHeight < n.scrollHeight - 1)).toBe(true);
+        }
+      }
+    }
+    await input.press('Control+End');
+    await input.press('Shift+ArrowLeft');
+    await page.evaluate(() => {
+      const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+      native.invoke = async (command, args) => command === 'plugin:clipboard-manager|read_text'
+        ? 'paste' : invoke(command, args);
+    });
+    await page.locator('.instruction-actions button').first().click();
+    await expect(input).toHaveValue(/linepaste$/);
+    await page.locator('.instruction-send').click();
+    await expect(input).toHaveValue('');
+    await input.press('Control+z');
+    await expect(input).toHaveValue(/linepaste$/);
+    await input.press('Enter');
+    await expect(input).toHaveValue('');
+    await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
+    await expect(page.locator('.work-pages')).toBeHidden();
+    await expect(page.locator('.instruction-actions')).toHaveCSS('right', '24px');
+    await page.locator('.runner-row .nav-row').first().click();
+    await expect(page.locator('.work-pages')).toBeVisible();
+  });
+});
+
 test('explicit account and command input leave history while background output stays live', async ({ page }) => {
   await setup(page, true, true);
   const nav = page.locator('.work-pages');

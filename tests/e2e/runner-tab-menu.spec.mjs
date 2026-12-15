@@ -674,7 +674,8 @@ test('Runner tab menu Settle retries the exact restored detached Task and retire
   expect(await commandLog(page)).toEqual([]);
 });
 
-test('Runner tab menu Settle uses Workload Management selection and terminal cancellation preserves the detached Task', async ({ page }) => {
+const scrollbarTest = test.extend({ launchOptions: [{ ignoreDefaultArgs: ['--hide-scrollbars'] }, { scope: 'worker' }] });
+scrollbarTest('Runner tab menu Settle uses Workload Management selection and terminal cancellation preserves the detached Task', async ({ page }) => {
   const id = await setup(page);
   await installDetach(page, 'task-run');
   await advertiseTaskActions(page, true);
@@ -705,6 +706,12 @@ test('Runner tab menu Settle uses Workload Management selection and terminal can
   const reply = page.getByRole('textbox', { name: 'Send response', exact: true });
   await expect(page.locator('.hub-activity')).toContainText('Settlement needs your response');
   await expect(row(page).locator('.status-dot.attention')).toBeVisible();
+  await reply.fill('reply\n'.repeat(100));
+  await expect.poll(() => reply.evaluate(input => {
+    const send = document.querySelector('.instruction-send').getBoundingClientRect();
+    return input.getBoundingClientRect().left + input.clientWidth - send.right;
+  })).toBeCloseTo(6, 0);
+  await reply.fill('');
   await reply.press('Escape');
   await page.evaluate(async id => {
     const f = window.__nativeFixture, c = f.sessions.get(id).control;

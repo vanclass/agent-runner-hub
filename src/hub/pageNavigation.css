@@ -7,6 +7,14 @@
   width: max-content; max-width: calc(100% - 24px); margin-inline: auto;
   display: flex; flex-direction: column-reverse; align-items: center; gap: var(--bookmark-control-gap);
 }
+/* Extend the terminal clip into the existing output padding without moving the log. */
+.runner-terminal:has(.work-pages) {
+  padding-bottom: var(--log-block-padding);
+  margin-bottom: calc(-1 * var(--log-block-padding));
+}
+.runner-log-actions:has(> .work-pages) {
+  bottom: calc(var(--quick-settings-gap) - var(--log-block-padding));
+}
 .runner-log-actions .runner-log-latest { position: static; transform: none; flex: none; }
 .work-pages {
   display: flex; padding: 2px; min-width: 0; border-radius: 9px; border: 1px solid var(--border);
