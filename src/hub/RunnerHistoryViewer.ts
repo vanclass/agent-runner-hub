@@ -137,7 +137,7 @@ export class RunnerHistoryViewer {
       if (mixed) view.ready = true;
       else view.render(page, suffix);
     }
-    entry.view.mixed = mixed && warning ? { ...mixed, lines: [...mixed.lines, warning] } : mixed;
+    entry.view.mixed = mixed && warning ? { ...mixed, lines: [...page.cells!.lines, warning] } : mixed;
     this.recent.unshift(entry);
     this.current = entry;
   }

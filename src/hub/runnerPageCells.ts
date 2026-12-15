@@ -1,5 +1,6 @@
 import type { IBufferCell, Terminal } from '@xterm/xterm';
 import type { IMarker } from '@xterm/xterm';
+import { LiveLines } from './liveLines';
 
 // 러너 로그에서 화면 위에 보존할 최대 행 수
 export const logScrollback = 10000;
@@ -71,8 +72,10 @@ export class PageCells {
   private frozen: { hard: boolean; length: number }[] = [];
   private through = 0;
   private hard = 0;
-  private removed = 0;
-  private lines = [''];
+  private lines = new LiveLines();
+  private cached?: { lines: LiveLines; first: number; tail: string };
+
+  get first() { return this.lines.first; }
 
   // Count hard boundaries in the same coordinate system as the frozen ring.
   position() {
@@ -102,19 +105,15 @@ export class PageCells {
     let stop = buffer.baseY;
     while (stop > next.line && buffer.getLine(stop)?.isWrapped) stop--;
     if (stop === next.line) return;
+    this.cached = undefined;
     for (let y = next.line; y < stop; y++) {
       const part = rows(terminal, y, this.left, y, terminal.cols, this.through > 0);
       if (part === undefined) { this.dispose(); return; }
       const dropped = this.frozen[this.through % logScrollback];
-      if (dropped?.hard) {
-        this.removed++;
-        this.lines.shift();
-      }
-      if (dropped) this.lines[0] = this.lines[0].slice(dropped.length);
+      if (dropped) this.lines.trim(dropped.hard, dropped.length);
       const hard = part.startsWith('\r\n');
       const text = hard ? part.slice(2) : part;
-      if (hard) this.lines.push(text);
-      else this.lines[this.lines.length - 1] += text;
+      this.lines.append(text, hard);
       if (!buffer.getLine(y + 1)?.isWrapped) this.hard++;
       this.frozen[this.through++ % logScrollback] = { hard, length: text.length };
       this.left = 0;
@@ -132,17 +131,19 @@ export class PageCells {
   snapshot() {
     const tail = this.screen();
     if (tail === undefined) return;
-    const lines = this.lines.slice();
+    if (this.cached?.tail === tail) return this.cached;
+    const lines = this.lines.fork();
     const screen = tail.split('\r\n');
-    lines[lines.length - 1] += screen[0];
-    for (let i = 1; i < screen.length; i++) lines.push(screen[i]);
-    return { lines, first: this.removed };
+    for (let i = 0; i < screen.length; i++) lines.append(screen[i], i > 0);
+    return this.cached = { lines, first: lines.first, tail };
   }
 
   finish() {
     const snapshot = this.snapshot();
     this.dispose();
-    return snapshot;
+    if (!snapshot) return;
+    const { lines, first } = snapshot;
+    return { lines: Array.from({ length: lines.length }, (_, i) => lines.at(i)), first };
   }
 
   private screen() {
@@ -164,7 +165,8 @@ export class PageCells {
 
   dispose() {
     this.frozen = [];
-    this.lines = [];
+    this.lines = new LiveLines();
+    this.cached = undefined;
     this.next?.dispose();
     this.next = undefined;
     this.scroll.dispose();

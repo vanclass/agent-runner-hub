@@ -23,8 +23,11 @@ export function retainedPreview(content: object) {
   return placementsByContent.get(content)?.resource;
 }
 
-function releasePlacement(placement: Placement) {
-  return () => placement.release();
+function releasePlacement(content: object, placement: Placement) {
+  return () => {
+    if (placementsByContent.get(content) === placement) placementsByContent.delete(content);
+    placement.release();
+  };
 }
 const waitingForRead = new Set<() => void>();
 let reads = 0;
@@ -161,7 +164,7 @@ export class RunnerImages {
     this.placements.set(id, placements);
     if (this.selectedId === id) this.selectedId = this.items[0]?.imageId;
     this.schedule();
-    return releasePlacement(placement);
+    return releasePlacement(content, placement);
   }
 
   // Page pruning can occur during projection. Publish after that pass.
@@ -371,6 +374,12 @@ export class RunnerImages {
 
   stop() {
     this.invalidate(true);
+    // Verified resources transferred to their placements in clear(). An
+    // unresolved placement may outlive this session, but owns no resource.
+    for (const entries of this.placements.values()) {
+      for (const placement of entries) placement.release = () => {};
+    }
+    this.placements.clear();
     this.stopped = true; this.ready = false; this.active = false;
     this.discovery = 'unavailable'; this.diagnostic = msg('runtime.images.ownerEnded');
   }

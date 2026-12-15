@@ -1,5 +1,6 @@
 import { useHubTranslation, t, type MessageKey } from './i18n';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react';
+import { useHubDragCursor } from './useHubDragCursor';
 import { dropSettlement, navigationDragThreshold, settleNavigationDrop } from './sidebarDrag';
 import { SidebarGroupContainer, type SidebarGroupRegistration } from './SidebarGroup';
 import type { DomainCapture, RunnerDomain, RunnerDrop, RunnerPlacement } from './RunnerNavigation';
@@ -334,7 +335,10 @@ export function Sidebar({ managementGroups, domains, domainManagement, runners, 
     if (confirmRemoval || runner.removalRisk !== 'settled') setRemoving({ runner, invoker });
     else onRemove(runner.id);
   }
-  return <aside className="sidebar" data-tab-drag={drag ? placement ? 'move' : 'not-allowed' : undefined}
+  const cursor = drag ? (placement ? 'move' : 'not-allowed')
+    : domainDrag ? (domainIntent ? 'move' : 'not-allowed') : undefined;
+  const sidebar = useHubDragCursor<HTMLElement>('data-navigation-cursor', cursor);
+  return <aside ref={sidebar} className="sidebar" data-tab-drag={drag ? placement ? 'move' : 'not-allowed' : undefined}
     data-domain-drag={domainDrag ? domainIntent?.kind ?? 'not-allowed' : undefined}>
     <nav aria-label={t('sidebar.navigation')} onKeyDown={event => {
       if (!(event.target instanceof HTMLButtonElement) || !event.target.matches('.nav-row')) return;

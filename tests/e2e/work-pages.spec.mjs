@@ -116,8 +116,9 @@ test('attachment restores selected cells before Local Control without reviving a
     restored.select(2);
     const earlier = restored.viewer && await lines(restored.viewer.terminal);
     const live = await lines(attached.terminal);
+    const count = restored.count;
     attached.dispose();
-    return { count: restored.count, selected, earlier, live };
+    return { count, selected, earlier, live };
   });
   expect(result).toEqual({ count: 3, selected: ['body 3'], earlier: ['body 1'], live: ['body 4'] });
 });
@@ -396,6 +397,111 @@ const richPage = [
   ] } },
   { kind: 'design', data: { title: 'Mockup', sections: cards.data.items } },
 ];
+
+test('queued mixed updates cannot follow a new page or outlive a closed tab', async ({ page }) => {
+  await imagePage(page, richPage);
+  await expect(page.locator('.mixed-output h1')).toHaveText('Result');
+  await page.evaluate(() => {
+    const host = document.querySelector('.terminal-host');
+    let fiber = host[Object.keys(host).find(key => key.startsWith('__reactFiber$'))];
+    while (!fiber.memoizedProps?.session) fiber = fiber.return;
+    const { pages } = fiber.memoizedProps.session.presentation;
+    const { bind, send, packet } = window.pagesTest;
+    window.logPages = pages;
+    return send('line\r\n'.repeat(1200) + bind(2, 'next') + packet('next', 'new page'));
+  });
+  await expect(page.locator('.terminal-host .xterm-rows')).toContainText('new page');
+  const previous = page.locator('.work-pages').getByText('2', { exact: true });
+  await previous.click();
+  await expect(page.locator('.mixed-output h1')).toHaveText('Result');
+  await previous.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Delete Page', exact: true }).click();
+  await expect(page.locator('.mixed-output')).toHaveCount(0);
+  await tabAction(page.locator('.runner-row.active'), 'close');
+  const dialog = page.locator('.tab-close-dialog');
+  if (await dialog.isVisible()) await page.locator('.tab-close-actions button').last().click();
+  await expect(page.locator('.runner-row')).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => {
+    const pages = window.logPages;
+    return !pages.viewer && !pages.displayTerminal && !pages.capture && !pages.connection &&
+      !pages.listeners.size && pages.frame === undefined && !pages.records.length;
+  })).toBe(true);
+});
+
+test('mixed text selection crosses the viewport and survives an incoming progress write', async ({ page }) => {
+  await imagePage(page, [0, null]);
+  const root = page.locator('.mixed-output');
+  await expect(root.locator('h1')).toHaveText('Result');
+  await page.evaluate(() => window.pagesTest.send(
+    Array.from({ length: 250 }, (_, i) => 'line-' + i + '\r\n').join('') + 'progress'));
+  await expect(root.locator('.terminal-line').last()).toHaveText('progress');
+  const bounds = await root.boundingBox();
+  const x = bounds.x + 14;
+  await page.mouse.move(x, bounds.y + bounds.height - 85);
+  await page.mouse.down();
+  await page.mouse.move(x, bounds.y + 20, { steps: 8 });
+  const top = await root.evaluate(node => node.scrollTop);
+  await page.mouse.wheel(0, -bounds.height);
+  await expect.poll(() => root.evaluate(node => node.scrollTop)).toBeLessThan(top - 50);
+  await page.mouse.move(x + 35, bounds.y + 8, { steps: 3 });
+  await page.mouse.up();
+  const selected = () => page.evaluate(() => getSelection().toString());
+  const text = await selected();
+  expect(text.split('line-').length).toBeGreaterThan(20);
+  await page.evaluate(() => window.pagesTest.send('\rfinished'));
+  await expect(root.locator('.terminal-line').last()).toHaveText('finished');
+  expect(await selected()).toBe(text);
+});
+
+test('live chunks retain confirmed rows while progress and earlier screen cells change', async ({ page }) => {
+  await imagePage(page, richPage);
+  const mixed = page.locator('.mixed-output');
+  await expect(mixed.locator('h1')).toHaveText('Result');
+  await page.evaluate(() => window.pagesTest.send('prefix\r\n'.repeat(2100) + 'previous\r\nprogress'));
+  await expect(mixed.locator('.terminal-line').last()).toHaveText('progress');
+  await mixed.evaluate(root => {
+    const row = root.querySelector('.terminal-line');
+    const chart = root.querySelector('.rich-chart');
+    const selection = getSelection();
+    selection.selectAllChildren(row);
+    window.stable = { row, chart, text: selection.toString() };
+    root.scrollTop = 20;
+  });
+  await expect(page.locator('.runner-log-latest')).toBeVisible();
+  await page.evaluate(() => window.pagesTest.send('\x1b[A\rnew line\x1b[B\rcomplete'));
+  await expect(mixed.locator('.terminal-line').last()).toHaveText('complete');
+  await expect(mixed.locator('.terminal-line').nth(-2)).toHaveText('new line');
+  expect(await mixed.evaluate(root => {
+    const { row, chart, text } = window.stable;
+    return row.isConnected && chart.isConnected && text && getSelection().toString() === text && root.scrollTop === 20;
+  })).toBe(true);
+  const input = page.locator('textarea[data-instruction]');
+  await input.fill('continue the work');
+  await input.press('Enter');
+  await expect.poll(() => mixed.evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop)).toBeLessThan(2);
+});
+
+test('page capture shares confirmed ranges and trims on physical scrollback boundaries', async ({ page }) => {
+  await setup(page);
+  const result = await page.evaluate(async () => {
+    const { terminal, send } = window.pagesTest;
+    const { PageCells, logScrollback } = await import('/src/hub/runnerPageCells.ts');
+    const capture = new PageCells(terminal, 0);
+    const total = logScrollback + terminal.rows;
+    await send(Array.from({ length: total }, (_, i) => String(i)).join('\r\n'));
+    const before = capture.snapshot();
+    await send('\rnext');
+    const next = capture.snapshot();
+    await send('\rnext');
+    const same = capture.snapshot();
+    await send('\r\nnew'.repeat(1100));
+    const end = capture.finish();
+    return [before.lines.groups[0] === next.lines.groups[0], same === next,
+      before.lines.at(total - 1), end.first, end.lines[0], end.lines[1], end.lines.at(-1), end.lines.length];
+  });
+  // The ring evicts row data before the following hard separator.
+  expect(result).toEqual([true, true, '\x1b[0m10009', 1099, '', '\x1b[0m1100', '\x1b[0mnew', 10011]);
+});
 
 test('verified inline preview, table and chart survive process replacement in retained history', async ({ page }) => {
   const { pty, original } = await imagePage(page, richPage);

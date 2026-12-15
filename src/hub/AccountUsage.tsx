@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { useHubDragCursor } from './useHubDragCursor';
 import { type HubAccountUsage, type TrackedAccount, usageKey } from './HubAccountUsage';
 import type { AccountUsageOperations } from './AccountUsageOperations';
 import { type UsageQuota, usageQuotas } from './AccountQuotaResets';
@@ -170,7 +171,8 @@ function AccountUsage({ store, operations, expanded, restoreFocus, order, saveOr
     return () => window.clearInterval(timer);
   }, [expanded]);
 
-  return <><div className="usage-groups" {...ordering.events} data-moving={drag && (slot ? 'move' : 'invalid')}>
+  const host = useHubDragCursor<HTMLDivElement>('data-usage-cursor', drag ? (slot ? 'grabbing' : 'not-allowed') : undefined);
+  return <><div ref={host} className="usage-groups" {...ordering.events} data-moving={drag && (slot ? 'move' : 'invalid')}>
     {groups.map(([id, group], index) => <div key={id} className="account-usage-provider"
       data-provider={id} {...ordering.item(index)}>
       <h3 onPointerDown={event => ordering.start(event)}>

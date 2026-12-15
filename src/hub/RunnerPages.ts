@@ -72,6 +72,7 @@ export class RunnerPages {
   private revision = 0;
   private readonly history = new RunnerHistoryViewer();
   private pendingSelection = false;
+  private frame?: number;
   get liveCoverageLimited() { return !!this.live?.incomplete && !this.viewer; }
 
   constructor(private readonly source: Terminal, private readonly liveViewport: RunnerLogViewportState,
@@ -91,7 +92,10 @@ export class RunnerPages {
 
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
-    return () => { this.listeners.delete(listener); };
+    return () => {
+      this.listeners.delete(listener);
+      if (!this.listeners.size) this.cancelFrame();
+    };
   };
   snapshot = () => this.revision;
   // The idle xterm occupies page one without becoming a retained occurrence.
@@ -112,11 +116,14 @@ export class RunnerPages {
   }
 
   private disconnect() {
+    this.cancelFrame();
     this.connection?.dispose();
     this.connection = undefined;
     this.pending = [];
     this.open = undefined;
     for (const page of this.records) page.content?.disconnect();
+    this.history.trim();
+    if (this.viewer?.mixed) this.refresh();
   }
 
   // Exit banners can resize xterm before the next session is constructed.
@@ -247,6 +254,7 @@ export class RunnerPages {
   }
 
   begin(stream?: string) {
+    this.cancelFrame();
     this.ready = undefined;
     this.open = undefined;
     this.pending = [];
@@ -265,6 +273,10 @@ export class RunnerPages {
       return;
     }
     const restored = saved.pages.map(page => ({ ...page, links: [...page.links] }));
+    for (const page of this.records) page.content?.clear();
+    this.capture?.dispose();
+    this.capture = undefined;
+    this.live = this.continuation = undefined;
     this.history.dispose();
     this.records = restored.filter(page => page.key || page.history?.text.trim());
     this.openings = new Map(Object.entries(saved.openings));
@@ -473,7 +485,13 @@ export class RunnerPages {
     if (reader) for (const page of this.records) {
       if (page.incomplete) page.content?.clear(reader, true);
       else page.content?.resolve(reader, page.links, content =>
-        this.owner?.images.place(content, () => this.notify()));
+        this.owner?.images.place(content, () => {
+          page.content?.imagesChanged();
+          if (this.selected === page) {
+            this.refresh();
+            this.notify();
+          }
+        }));
     }
     this.settle();
     this.publish();
@@ -561,19 +579,34 @@ export class RunnerPages {
     this.notify();
   }
 
+  private cancelFrame() {
+    if (this.frame !== undefined) cancelAnimationFrame(this.frame);
+    this.frame = undefined;
+  }
+
+  private presentLive() {
+    if (this.frame !== undefined || !this.listeners.size || this.live !== this.selected) return;
+    const page = this.live;
+    this.frame = requestAnimationFrame(() => {
+      this.frame = undefined;
+      if (page === this.live && page === this.selected) this.notify();
+    });
+  }
+
   private notify() {
+    this.cancelFrame();
     this.revision++;
     this.listeners.forEach(listener => listener());
   }
 
   reflow() {
-    if (this.live?.content?.active) this.notify();
+    if (this.live?.content?.active) this.presentLive();
   }
 
   parsed() {
     const visible = this.live?.content?.active && this.selected === this.live;
-    if (this.capture) this.live?.content?.seal(this.capture.frozenThrough);
-    if (visible) this.notify();
+    if (this.capture) this.live?.content?.seal(this.capture.frozenThrough, this.capture.first);
+    if (visible) this.presentLive();
     if (this.ready && !this.needsRead) this.connection?.wake(this.ready.stream, this.ready.through);
     this.ready = undefined;
     if (this.needsRead) {
@@ -603,11 +636,18 @@ export class RunnerPages {
   }
 
   dispose() {
+    this.cancelFrame();
+    this.listeners.clear();
     for (const page of this.records) page.content?.clear(this.connection);
     this.owner = undefined;
     this.save = undefined;
     this.capture?.dispose();
     this.connection?.dispose();
+    this.capture = this.connection = undefined;
+    this.records = [];
+    this.selected = this.live = this.continuation = undefined;
+    this.pending = [];
+    this.open = undefined;
     this.pendingSelection = false;
     this.history.dispose();
     if (this.slot) void checkpoint(this.slot, undefined);

@@ -22,8 +22,8 @@
 .usage-preview {
   display: flex; align-items: center; gap: 5px; padding: 4px; border-radius: 5px; font-size: 12px; font-weight: 600;
 }
-.hub:has(.usage-groups[data-moving='invalid']) * { cursor: not-allowed !important; }
-.hub:has(.usage-groups[data-moving='move']) * { cursor: grabbing !important; }
+.hub[data-usage-cursor='not-allowed'] * { cursor: not-allowed !important; }
+.hub[data-usage-cursor='grabbing'] * { cursor: grabbing !important; }
 .usage-preview span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 @media (prefers-reduced-motion: reduce) {
   .usage-groups[data-moving] :is(.account-usage-provider, .account-usage-account) { transition: none; }

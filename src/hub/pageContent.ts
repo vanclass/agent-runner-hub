@@ -1,4 +1,5 @@
 import type { RunnerPageStream } from './runnerPageStream';
+import type { LiveLines } from './liveLines';
 import { address, type Anchor, type Content } from './runnerContent';
 import type { RangeValidity, SourceRange } from './runnerReplayRows';
 
@@ -13,17 +14,17 @@ function invalid(item: Receipt) {
 }
 type Link = { boundary: string; stream: string };
 export type PageSnapshot = { first: number; lines: string[] };
-export type Block = { start: number; end: number; content: Content };
+export type Block = { start: number; end: number; content: Content; fallback?: string[] };
 export const sgr = /\x1b\[[\d;]*m/g;
 
 // Body geometry is verified only inside the complete committed publication. Runner's
 // completed presenter removes inline delimiters but keeps fenced code literal.
-function body(lines: string[], start: number, end: number, content: Content): Block | undefined {
+function body(lines: string[] | LiveLines, start: number, end: number, content: Content): Block | undefined {
   if (start < 0 || end > lines.length) return;
   // Supplemental blocks keep the whole witnessed publication as readable text.
   if (content.kind === 'generated_image' || content.rich) return { start: end, end, content };
   if (content.kind !== 'agent_message' || !content.text) return;
-  const plain = (i: number) => lines[i].replace(sgr, '');
+  const plain = (i: number) => lines.at(i)!.replace(sgr, '');
   const expected = content.text.replaceAll('\r\n', '\n').split('\n');
   while (start < end && !plain(start)) start++;
   if (start < end && /^─{60}$/.test(plain(start))) {
@@ -47,11 +48,24 @@ function body(lines: string[], start: number, end: number, content: Content): Bl
 export class PageContent {
   private readonly receipts = new Map<string, Receipt>();
   private partial?: string;
+  private readonly guarded = new Set<Receipt>();
+  private resolved = 0;
+  private confirmed?: Block[];
+  private checking = new Map<Receipt, Block>();
+  private earliest = Infinity;
   scrollTop?: number;
 
   private drop(key: string) {
-    this.receipts.get(key)?.release?.();
+    const item = this.receipts.get(key);
+    if (!item) return;
+    if (item.content) {
+      this.resolved--;
+      this.confirmed = undefined;
+    }
+    this.guarded.delete(item);
+    this.checking.delete(item);
     this.receipts.delete(key);
+    item.release?.();
   }
 
   witness(anchor: Anchor, end: number, count: number, validity: RangeValidity, source: SourceRange) {
@@ -59,6 +73,8 @@ export class PageContent {
     const record: Receipt = { key, anchor, source, start: end - count, end, guards: [{ validity, end }] };
     this.drop(key);
     this.receipts.set(key, record);
+    this.guarded.add(record);
+    this.earliest = Math.min(this.earliest, record.start);
     if (this.receipts.size > 2048) this.drop(this.receipts.keys().next().value!);
     return (boundary: string) => this.commit(record, boundary);
   }
@@ -68,7 +84,7 @@ export class PageContent {
   private commit(item: Receipt, boundary: string) {
     const previous = this.partial && this.receipts.get(this.partial);
     this.partial = undefined;
-    if (previous) this.receipts.delete(previous.key);
+    if (previous) this.drop(previous.key);
     if (this.receipts.get(item.key) !== item) return false;
     const { source, anchor } = item;
     const prefix = previous && previous.boundary === boundary &&
@@ -77,11 +93,12 @@ export class PageContent {
       ? previous : undefined;
     if (invalid(item) || source.start !== (prefix?.source.end ?? 0) ||
       prefix && (invalid(prefix) || prefix.end !== item.start)) {
-      this.receipts.delete(item.key);
+      this.drop(item.key);
       return false;
     }
     if (prefix) {
       item.start = prefix.start;
+      this.earliest = Math.min(this.earliest, item.start);
       prefix.guards.push(...item.guards);
       item.guards = prefix.guards;
     }
@@ -90,11 +107,27 @@ export class PageContent {
     return source.final;
   }
 
-  seal(through = Infinity) {
-    for (const record of this.receipts.values()) {
+  seal(through = Infinity, first = 0) {
+    // Guards remain authoritative even for a visually identical rewrite.
+    for (const record of this.guarded) {
       if (invalid(record)) this.drop(record.key);
-      else if (record.guards.length) record.guards = record.guards.filter(guard => guard.end > through);
+      else {
+        if (record.guards[0]?.end <= through)
+          record.guards = record.guards.filter(guard => guard.end > through);
+        if (!record.guards.length) this.guarded.delete(record);
+      }
     }
+    if (first > this.earliest) {
+      this.earliest = Infinity;
+      for (const item of this.receipts.values()) {
+        if (item.start < first) this.drop(item.key);
+        else this.earliest = Math.min(this.earliest, item.start);
+      }
+    }
+  }
+
+  imagesChanged() {
+    this.confirmed = undefined;
   }
 
   disconnect() {
@@ -107,6 +140,9 @@ export class PageContent {
           item.release?.();
           item.release = undefined;
           item.content = { ...item.content, images: undefined };
+          item.frozen = undefined;
+          this.checking.delete(item);
+          this.confirmed = undefined;
         }
       }
     }
@@ -135,6 +171,8 @@ export class PageContent {
       if (content && content.sequence > binding.after &&
         Object.entries(binding.page).every(([name, value]) => item.source.page[name] === value)) {
         item.content = content;
+        this.resolved++;
+        this.confirmed = undefined;
         item.epoch = reader.content.epoch;
         item.release = retain?.(content);
       }
@@ -142,12 +180,31 @@ export class PageContent {
   }
 
   get active() {
-    for (const item of this.receipts.values()) if (item.content) return true;
-    return false;
+    return this.resolved > 0;
   }
 
-  project({ first, lines }: PageSnapshot) {
+  project({ first, lines }: { first: number; lines: string[] | LiveLines }) {
+    this.seal(0, first);
+    if (!this.active) return;
+    if (this.confirmed) {
+      // Recheck just the placements still crossing the screen boundary.
+      // An unchanged publication keeps the entire placement index stable.
+      for (const [item, block] of this.checking) {
+        const current = body(lines, item.start - first, item.end - first, block.content);
+        if (!current || current.start + first !== block.start || current.end + first !== block.end ||
+          block.fallback?.some((line, i) => line !== lines.at(block.start - first + i))) {
+          this.confirmed = undefined;
+          break;
+        }
+        if (!item.guards.length) {
+          item.frozen = block;
+          this.checking.delete(item);
+        }
+      }
+      if (this.confirmed) return { lines, blocks: this.confirmed, first, owner: this };
+    }
     const blocks: Block[] = [];
+    this.checking.clear();
     for (const item of this.receipts.values()) {
       if (invalid(item) || item.start < first) {
         this.drop(item.key);
@@ -156,17 +213,30 @@ export class PageContent {
       if (!item.content) continue;
       // Sealed lines can only move when the ring drops a prefix. Keep the
       // absolute cut, never a second copy of the resolved transcript.
-      const block = item.frozen
-        ? { start: item.frozen.start - first, end: item.frozen.end - first, content: item.content }
-        : body(lines, item.start - first, item.end - first, item.content);
+      let block = item.frozen;
+      if (!block) {
+        block = body(lines, item.start - first, item.end - first, item.content);
+        if (block) {
+          // Keep references only to the covered strings, never the snapshot.
+          if (!Array.isArray(lines) && block.end > block.start) {
+            const start = block.start;
+            block.fallback = Array.from({ length: block.end - start }, (_, i) => lines.at(start + i));
+          }
+          block.start += first;
+          block.end += first;
+        }
+      }
       if (!block || block.start < (blocks.at(-1)?.end ?? 0)) {
         this.drop(item.key);
         continue;
       }
-      if (!item.guards.length && !item.frozen)
-        item.frozen = { ...block, start: block.start + first, end: block.end + first };
+      if (!item.guards.length) item.frozen = block;
+      else this.checking.set(item, block);
       blocks.push(block);
     }
-    if (blocks.length) return { lines, blocks, first, owner: this };
+    if (blocks.length) {
+      this.confirmed = blocks;
+      return { lines, blocks, first, owner: this };
+    }
   }
 }

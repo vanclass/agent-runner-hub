@@ -1,6 +1,7 @@
-import { useLayoutEffect, type RefObject, type ReactNode } from 'react';
-import type { ITerminalOptions } from '@xterm/xterm';
-import type { PageContent } from './pageContent';
+import { memo, useLayoutEffect, useRef, type RefObject, type ReactNode } from 'react';
+import type { ITerminalOptions, ITheme } from '@xterm/xterm';
+import type { Block, PageContent } from './pageContent';
+import { chunkSize, groupSize, type LineGroup } from './liveLines';
 import type { RunnerLogViewportState } from './runnerLogViewportState';
 import { bindLogTextDrag } from './logTextDrag';
 import { logKeyAction } from './runnerLogKeys';
@@ -8,12 +9,71 @@ import { outputRenderers } from './outputRenderers';
 import { TerminalLine } from './TerminalLine';
 import './mixedOutput.css';
 
+function Fallback({ block, theme }: { block: Block; theme: ITheme }) {
+  return block.fallback?.map((line, i) => <TerminalLine key={i} line={line} theme={theme} />);
+}
+
+type RangeProps = {
+  blocks: Block[];
+  theme: ITheme;
+  copy: RunnerLogViewportState['copy'];
+  first: number;
+};
+
+const Chunk = memo(function Chunk({ start, lines, blocks, theme, copy, first }:
+  RangeProps & { start: number; lines: string[] }) {
+  const result: ReactNode[] = [];
+  const end = start + lines.length;
+  let cursor = first;
+  function append(stop: number) {
+    while (cursor < stop) {
+      result.push(<TerminalLine key={cursor} line={lines[cursor - start]} theme={theme} />);
+      cursor++;
+    }
+  }
+  let low = 0, high = blocks.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (blocks[mid].end < first) low = mid + 1;
+    else high = mid;
+  }
+  for (let i = low; i < blocks.length; i++) {
+    const block = blocks[i];
+    // Supplemental content belongs to the preceding publication even
+    // when the next line begins a new chunk.
+    const position = block.start === block.end ? block.start - 1 : block.start;
+    if (position >= end) break;
+    const Renderer = outputRenderers.get(block.content.kind);
+    if (!Renderer) continue;
+    if (position >= first) {
+      append(block.start);
+      result.push(<Renderer key={block.content.id} content={block.content} copy={copy}
+        fallback={<Fallback block={block} theme={theme} />} />);
+    }
+    cursor = Math.max(cursor, block.end);
+  }
+  append(end);
+  return result;
+});
+
+const Group = memo(function Group({ group, first, ...props }: RangeProps & { group: LineGroup }) {
+  return group.chunks.map((lines, index) => {
+    const start = group.start + index * chunkSize;
+    return <Chunk key={start} start={start} first={Math.max(first, start)} lines={lines} {...props} />;
+  });
+});
+
 type Projection = NonNullable<ReturnType<PageContent['project']>>;
 type Props = { page: Projection; historical: boolean; options: ITerminalOptions; viewport: RunnerLogViewportState;
   host: RefObject<HTMLDivElement>; onAway: (away: boolean) => void };
 
 function renderLines({ blocks, lines, first }: Projection, { theme }: ITerminalOptions,
   copy: RunnerLogViewportState['copy'], historical: boolean) {
+  if (!Array.isArray(lines)) {
+    return lines.groups.map(group => <Group key={Math.floor(group.start / groupSize)} group={group}
+      first={Math.max(first, group.start)} blocks={blocks} theme={theme!} copy={copy} />);
+  }
+  const history = lines;
   const result: ReactNode[] = [];
   let cursor = 0;
   function append(target: ReactNode[], end: number) {
@@ -22,20 +82,20 @@ function renderLines({ blocks, lines, first }: Projection, { theme }: ITerminalO
       // Keep normal-flow wrapping and selection. Plain, nonempty runs in a
       // frozen page need only one text node between rich or styled rows.
       if (historical) {
-        while (cursor < end && /^\x1b\[0m[^\x1b]+$/.test(lines[cursor])) cursor++;
+        while (cursor < end && /^\x1b\[0m[^\x1b]+$/.test(history[cursor])) cursor++;
       }
       const line = cursor > start
-        ? lines.slice(start, cursor).map(value => value.slice(4)).join('\n')
-        : lines[cursor++];
+        ? history.slice(start, cursor).map(value => value.slice(4)).join('\n')
+        : history[cursor++];
       target.push(<TerminalLine key={first + start} line={line} theme={theme!} />);
     }
   }
   for (const block of blocks) {
     const Renderer = outputRenderers.get(block.content.kind);
     if (!Renderer) continue;
-    append(result, block.start);
+    append(result, block.start - first);
     const fallback: ReactNode[] = [];
-    append(fallback, block.end);
+    append(fallback, block.end - first);
     result.push(<Renderer key={block.content.id} content={block.content} copy={copy} fallback={fallback} />);
   }
   append(result, lines.length);
@@ -45,9 +105,19 @@ function renderLines({ blocks, lines, first }: Projection, { theme }: ITerminalO
 export function MixedOutput({ page, historical, options, viewport, host, onAway }: Props) {
   const { owner } = page;
   const { copy, search } = viewport;
+  const latest = useRef<number>();
   useLayoutEffect(() => {
     const node = host.current!;
-    node.scrollTop = owner.scrollTop ?? node.scrollHeight;
+    const follow = () => {
+      if (owner.scrollTop !== undefined) return;
+      latest.current = node.scrollHeight - node.clientHeight;
+      if (node.scrollTop !== latest.current) node.scrollTop = latest.current;
+    };
+    if (owner.scrollTop === undefined) follow();
+    else {
+      latest.current = undefined;
+      node.scrollTop = owner.scrollTop;
+    }
     onAway(owner.scrollTop !== undefined);
     const detach = search.attach(node);
     const drag = bindLogTextDrag(node, event => {
@@ -58,24 +128,33 @@ export function MixedOutput({ page, historical, options, viewport, host, onAway 
         event.clientX >= rect.left && event.clientX < rect.right &&
         event.clientY >= rect.top && event.clientY < rect.bottom)) return { text: selection.toString() };
     });
-    const resize = new ResizeObserver(() => {
-      search.refresh();
-      if (owner.scrollTop === undefined) node.scrollTop = node.scrollHeight;
-    });
+    const resize = new ResizeObserver(follow);
+    // Highlights track layout automatically. Rebuild only on DOM edits,
+    // including late image statuses and renderer-owned interactions.
+    const changes = new MutationObserver(() => search.refresh());
+    changes.observe(node, { subtree: true, childList: true, characterData: true });
     resize.observe(node);
     resize.observe(node.firstElementChild!);
-    return () => { resize.disconnect(); detach(); drag(); };
+    return () => { changes.disconnect(); resize.disconnect(); detach(); drag(); };
   }, [owner, search, host, onAway]);
+  // A submission can resume following before a single new cell arrives.
   useLayoutEffect(() => {
+    if (owner.scrollTop !== undefined || latest.current !== undefined) return;
     const node = host.current!;
-    if (owner.scrollTop === undefined) node.scrollTop = node.scrollHeight;
-    search.refresh();
-  }, [page, host, owner, search]);
+    latest.current = node.scrollHeight - node.clientHeight;
+    node.scrollTop = latest.current;
+    onAway(false);
+  });
   return <div ref={host} className="mixed-output" tabIndex={0}
     style={{ backgroundColor: options.theme?.background, color: options.theme?.foreground,
       fontFamily: options.fontFamily, fontSize: options.fontSize }}
     onScroll={({ currentTarget: node }) => {
-      const away = node.scrollTop + node.clientHeight < node.scrollHeight - 1;
+      const bottom = node.scrollHeight - node.clientHeight;
+      const away = node.scrollTop < bottom - 1;
+      // An automatic scroll can arrive after an image has grown but before
+      // ResizeObserver sees the new bottom. Only moving back leaves follow.
+      if (away && latest.current !== undefined && node.scrollTop >= latest.current - 1) return;
+      latest.current = away ? undefined : bottom;
       owner.scrollTop = away ? node.scrollTop : undefined;
       onAway(away);
     }}
