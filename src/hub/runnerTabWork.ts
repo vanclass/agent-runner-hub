@@ -6,7 +6,7 @@ import { record, same } from './runnerConfigContract';
 import type { RunnerSession } from './RunnerSession';
 import { runnerOwnsPresentation, submissionOutcome } from './runnerSubmission';
 import type { WorkloadActionResult } from './RunnerWorkloadAction';
-import type { ExportSelection } from './workloadManagement';
+import { settlementCandidate, type ExportSelection } from './workloadManagement';
 
 const commands = {
   run: '/run',
@@ -38,7 +38,14 @@ export async function detachTabWork(session: RunnerSession, inspection: DetachIn
     reply?.failed_step ?? reply?.step, reply?.actual_result, reply?.recommended_next_action]
     .filter((value): value is string => typeof value === 'string' && !!value).join(' · ');
   const outcome = detachOutcome(delivery, selection);
-  if (outcome === 'detached' || 'recoveryFailure' in delivery && delivery.recoveryFailure) return;
+  if (outcome === 'detached') {
+    const detached = control.recovery.lastDetachedTask;
+    if (detached?.project && same(detached.reference, reference) && same(connection, control.authenticatedConnection)
+      && control.snapshot.features?.workloadActions?.operations.includes('workload.settle'))
+      void settlementCandidate(detached, connection, session.installationRoot);
+    return;
+  }
+  if ('recoveryFailure' in delivery && delivery.recoveryFailure) return;
   const notSent = !('result' in delivery) && delivery.state === 'not-sent';
   if (outcome === 'rejected') {
     return quick.feedback.showCommandDetail(detail ? msg('tabMenu.detachFailedDetail', { detail })

@@ -111,7 +111,7 @@ export class RunnerWorkloadAction {
   }
 
   async execute(control: RunnerControl, ownsTab: () => boolean, place: (mode: RunMode) => void,
-    foreground: 'structured' | 'terminal' = 'structured') {
+    terminalSubmitted?: (requestId: number) => void) {
     const { action, candidate } = this.start;
     const delivery = actionDelivery(action, candidate);
     if (!delivery) return { outcome: 'not_sent', diagnostic: { failure_code: 'WORKLOAD_CANDIDATE_UNAVAILABLE' } };
@@ -140,6 +140,7 @@ export class RunnerWorkloadAction {
       diagnostic: { actual_result: admission.detail } };
     if (admission.generation !== generation) return unknown;
     const requestId = admission.id;
+    terminalSubmitted?.(requestId);
     this.publish({ stage: 'running', requestId });
     const receipt = () => control.snapshot.features?.results.find(result =>
       result.id === requestId && result.feature === feature && result.operation === delivery.operation);
@@ -165,7 +166,7 @@ export class RunnerWorkloadAction {
     };
 
     try {
-      if (foreground === 'terminal') {
+      if (terminalSubmitted) {
         const final = await control.when(settled);
         return final ? finish(final) : unknown;
       }

@@ -5,7 +5,7 @@ import type { IssueRunActivityGroups } from './runnerControl';
 import { ProviderIcon } from './ProviderIcon';
 
 export type RunnerTabAppearance = Pick<RunnerView, 'provider' | 'name' | 'activity' | 'issueRunActivityGroups'
-  | 'issueUserActionRequired' | 'unreadCompletion' | 'synchronizing' | 'freshWorkBlock'>;
+  | 'issueUserActionRequired' | 'unreadCompletion' | 'synchronizing' | 'freshWorkBlock' | 'settlementActivity'>;
 
 type MarkerState = SidebarActivity | 'synchronizing';
 const statusLabel = (state: Exclude<MarkerState, 'mixed'>) => t(({ idle: 'tabs.states.idle', running: 'tabs.states.running',
@@ -43,9 +43,10 @@ export function StatusMarker({ state: activity, label, groups, tooltip = false, 
 
 export function RunnerTabMarker({ runner }: { runner: RunnerTabAppearance }) {
   return <StatusMarker state={runner.synchronizing ? 'synchronizing' : runner.activity ?? 'unknown'}
-    groups={runner.issueRunActivityGroups} tooltip={runner.synchronizing}
+    groups={runner.issueRunActivityGroups} tooltip={runner.synchronizing || !!runner.settlementActivity}
     description={runner.freshWorkBlock || undefined}
-    label={runner.issueUserActionRequired ? t('tabs.states.userAction') : undefined} />;
+    label={runner.settlementActivity ? t(runner.settlementActivity)
+      : runner.issueUserActionRequired ? t('tabs.states.userAction') : undefined} />;
 }
 
 export function RunnerTabContent({ runner, avatar }: { runner: RunnerTabAppearance; avatar?: ReactNode }) {

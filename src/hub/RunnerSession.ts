@@ -504,6 +504,7 @@ export class RunnerSession {
   get tabView(): RunnerView {
     let activity: NonNullable<RunnerView['activity']>;
     const { state, observation, deliveryIncomplete, activity: observedActivity } = this.control.snapshot;
+    const { settlementActivity } = this.control;
     if (this.terminationIssue || this.view.status === 'failed' || this.view.status === 'exited'
       && (!!this.view.detail || typeof this.view.exitCode === 'number' && this.view.exitCode !== 0)) activity = 'failed';
     else if (this.view.status === 'exited') activity = 'unknown';
@@ -511,6 +512,8 @@ export class RunnerSession {
       && !this.control.covers('runner.observation.changed') && (!observedActivity || observedActivity === 'unknown')))
       activity = 'failed';
     else if (this.view.status === 'starting' || state === 'connecting' || this.control.recovery.busy) activity = 'starting';
+    else if (settlementActivity === 'activity.settlementResponse') activity = 'attention';
+    else if (observedActivity === 'idle' && settlementActivity) activity = 'starting';
     else activity = observedActivity ?? 'unknown';
     const groups = activity === 'mixed' ? observation?.issue_run_activity_groups : undefined;
     const issueRunActivityGroups = groups && Number.isSafeInteger(groups.active) && groups.active > 0
@@ -520,6 +523,7 @@ export class RunnerSession {
     const synchronizing = activity === 'unknown' && this.view.status === 'running' && deliveryIncomplete === true;
     return { ...this.view, ...this.tabIdentity.display, activity, synchronizing, freshWorkBlock: this.actions.freshWork.reason,
       issueRunActivityGroups, issueUserActionRequired, removalRisk: this.removalRisk,
+      settlementActivity: activity === 'starting' ? settlementActivity : undefined,
       unreadCompletion: this.control.work.unread };
   }
   reserve(token: symbol) {

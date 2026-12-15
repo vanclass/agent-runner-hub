@@ -352,8 +352,8 @@ async function completeTaskDetach(page) {
 const detachedTask = page => page.evaluate(() =>
   JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).tabs[0].detachedRecovery);
 
-async function installSettlement(page) {
-  await page.evaluate(async () => {
+async function installSettlement(page, holdDiscovery = false) {
+  await page.evaluate(async holdDiscovery => {
     const f = window.__nativeFixture, id = window.__tabMenuTarget, c = f.sessions.get(id).control;
     const project = JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).tabs[0].detachedRecovery.project
       ?? { owner: 'Project', project: 'Original' };
@@ -375,7 +375,11 @@ async function installSettlement(page) {
         window.__settle.updates.push(args.payload);
       if (command === 'workload_management_submit') {
         window.__settle.reads.push({ method: args.method, params: args.params, root: args.root });
-        return { response: { outcome: 'success', result: { rows: [decoy, row], complete: true } } };
+        const rows = holdDiscovery ? await new Promise((resolve, reject) => {
+          window.__settle.release = result => result === 'error' ? reject(new Error('Discovery failed'))
+            : resolve(result === 'ambiguous' ? [row, structuredClone(row)] : [decoy, row]);
+        }) : [decoy, row];
+        return { response: { outcome: 'success', result: { rows, complete: true } } };
       }
       if (command !== 'runner_feature' || args.request.feature !== 'workload_actions') return invoke(command, args);
       const requestId = 6000 + window.__settle.requests.push(args);
@@ -386,10 +390,10 @@ async function installSettlement(page) {
       return { state: 'submitted', id: requestId, generation: target.features.generation };
     };
     await f.publish(id);
-  });
+  }, holdDiscovery);
 }
 
-test('Runner tab menu Settle retries the exact restored detached Task and retires it on success', async ({ page }) => {
+async function detachProjectTask(page, prepare = false) {
   await setup(page, 2);
   await installDetach(page, 'task-run');
   await page.evaluate(async () => {
@@ -403,9 +407,81 @@ test('Runner tab menu Settle retries the exact restored detached Task and retire
   await tabAction(row(page), 'detach');
   await page.getByRole('dialog').getByRole('button', { name: 'Detach Workload' }).click();
   await expect.poll(() => page.evaluate(() => window.__detach.calls.length)).toBe(2);
+  if (prepare) await installSettlement(page, true);
   await completeTaskDetach(page);
   await expect.poll(() => detachedTask(page)).toMatchObject({ state: 'detached' });
   await expect(page.locator('.quick-feedback')).toHaveCount(0);
+}
+
+test('Settle shares detach discovery, blocks repeated clicks and follows the originating Runner', async ({ page }) => {
+  await detachProjectTask(page, true);
+  const reads = () => page.evaluate(() => window.__settle.reads.length);
+  await expect.poll(reads).toBe(1);
+  await row(page, 1).locator('.nav-row').click();
+  await tabAction(row(page), 'settle');
+  const activity = page.locator('.hub-activity');
+  await expect(activity).toContainText('Preparing settlement');
+  await expect(row(page).locator('.status-dot.starting')).toBeVisible();
+  await expect((await openTabMenu(row(page))).locator('[data-context-item="settle"]')).toHaveCount(0);
+  await page.getByRole('menu').press('Escape');
+  await row(page, 1).locator('.nav-row').click();
+  await expect(activity).not.toContainText('Preparing settlement');
+  await page.evaluate(() => window.__settle.release());
+  await row(page).locator('.nav-row').click();
+  await expect(activity).toContainText('Settlement submitted');
+  expect(await reads()).toBe(1);
+  expect(await page.evaluate(() => window.__settle.requests.length)).toBe(1);
+  await state(page, { active: true });
+  await expect(activity).toContainText('Settling task');
+  await expect(row(page).locator('.status-dot.running')).toBeVisible();
+});
+
+test('Settle discards unavailable evidence and waits for a fresh explicit click', async ({ page }) => {
+  await detachProjectTask(page, true);
+  await expect.poll(() => page.evaluate(() => window.__settle.reads.length)).toBe(1);
+  await page.evaluate(() => window.__settle.release());
+  await tabAction(row(page), 'settle');
+  await expect(page.locator('.hub-activity')).toContainText('Settlement submitted');
+  await page.evaluate(async () => {
+    const id = window.__tabMenuTarget, f = window.__nativeFixture, c = f.sessions.get(id).control;
+    Object.assign(c.features.results.at(-1), { state: 'rejected', phase: 'completed',
+      code: 'TASK_SETTLEMENT_SELECTION_UNAVAILABLE' });
+    await f.publish(id);
+  });
+  await expect(page.locator('.runner-output-diagnostic')).toContainText('TASK_SETTLEMENT_SELECTION_UNAVAILABLE');
+  expect(await page.evaluate(() => window.__settle.reads.length)).toBe(1);
+  await tabAction(row(page), 'settle');
+  await expect(page.locator('.hub-activity')).toContainText('Preparing settlement');
+  expect(await page.evaluate(() => window.__settle.reads.length)).toBe(2);
+  await page.evaluate(() => window.__settle.release('ambiguous'));
+  await expect.poll(() => page.evaluate(() => window.__settle.openings.length)).toBe(1);
+  expect(await page.evaluate(() => window.__settle.requests.length)).toBe(1);
+});
+
+test('Settle retires preparation when its connection disappears during discovery', async ({ page }) => {
+  await detachProjectTask(page, true);
+  await tabAction(row(page), 'settle');
+  await expect(page.locator('.hub-activity')).toContainText('Preparing settlement');
+  await state(page, { connection: 'disconnected' });
+  await expect(page.locator('.hub-activity')).not.toContainText('Preparing settlement');
+  await page.evaluate(() => window.__settle.release());
+  await expect(row(page).locator('.status-dot.failed')).toBeVisible();
+  expect(await page.evaluate(() => window.__settle.requests)).toEqual([]);
+});
+
+for (const reason of ['ambiguous', 'error']) test('Settle stops preparation on ' + reason + ' discovery', async ({ page }) => {
+  await detachProjectTask(page, true);
+  await tabAction(row(page), 'settle');
+  await expect(page.locator('.hub-activity')).toContainText('Preparing settlement');
+  await page.evaluate(reason => window.__settle.release(reason), reason);
+  await expect.poll(() => page.evaluate(() => window.__settle.openings.length)).toBe(1);
+  await expect(page.locator('.hub-activity')).not.toContainText('Preparing settlement');
+  expect(await page.evaluate(() => window.__settle.requests)).toEqual([]);
+  expect(await detachedTask(page)).toMatchObject({ state: 'detached' });
+});
+
+test('Runner tab menu Settle retries the exact restored detached Task and retires it on success', async ({ page }) => {
+  await detachProjectTask(page);
   await page.reload();
   await row(page).locator('.nav-row').click();
   const id = await activeFixtureSession(page);
@@ -439,7 +515,7 @@ test('Runner tab menu Settle retries the exact restored detached Task and retire
     await tabAction(row(page), 'settle');
     await expect(row(page).locator('.nav-row')).toHaveAttribute('aria-current', 'page');
     const count = success ? 2 : 1;
-    await expect.poll(trace).toEqual({ requests: Array(count).fill(expected.request), reads: Array(count).fill(expected.discovery) });
+    await expect.poll(trace).toEqual({ requests: Array(count).fill(expected.request), reads: [expected.discovery] });
     if (success) {
       await page.evaluate(async () => {
         const id = window.__tabMenuTarget, f = window.__nativeFixture, c = f.sessions.get(id).control;
@@ -447,6 +523,7 @@ test('Runner tab menu Settle retries the exact restored detached Task and retire
         await f.publish(id);
       });
       await expect(timeoutNotice).toBeVisible();
+      await expect(page.locator('.hub-activity')).not.toContainText('Settlement submitted');
       await expect((await openTabMenu(row(page))).locator('[data-context-item="settle"]')).toHaveCount(0);
       await page.getByRole('menu').press('Escape');
     }
@@ -459,6 +536,7 @@ test('Runner tab menu Settle retries the exact restored detached Task and retire
       await f.publish(id);
     }, success);
     if (!success) await expect(page.locator('.runner-output-diagnostic')).toContainText('TASK_REJECTED');
+    await expect(page.locator('.hub-activity')).not.toContainText('Settlement submitted');
     await expect(draft(page)).toHaveValue('Keep the restored tab draft');
     await expect(page.locator('.pending-attachments')).toContainText('keep.txt');
   }
@@ -498,6 +576,8 @@ test('Runner tab menu Settle uses Workload Management selection and terminal can
     await f.publish(id);
   }, id);
   const reply = page.getByRole('textbox', { name: 'Send response', exact: true });
+  await expect(page.locator('.hub-activity')).toContainText('Settlement needs your response');
+  await expect(row(page).locator('.status-dot.attention')).toBeVisible();
   await reply.press('Escape');
   await page.evaluate(async id => {
     const f = window.__nativeFixture, c = f.sessions.get(id).control;
@@ -506,6 +586,7 @@ test('Runner tab menu Settle uses Workload Management selection and terminal can
     await f.publish(id);
   }, id);
   await expect(draft(page)).toHaveValue('Work after cancelling settlement');
+  await expect(page.locator('.hub-activity')).not.toContainText('Settlement needs your response');
   await expect((await openTabMenu(row(page))).locator('[data-context-item="settle"]')).toBeVisible();
   await page.getByRole('menu').press('Escape');
   expect(await commandLog(page)).toEqual([]);

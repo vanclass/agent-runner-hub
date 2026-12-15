@@ -9,7 +9,7 @@ import { RunnerBrief } from './RunnerBrief';
 import { RunnerTypedRun } from './RunnerTypedRun';
 import type { RunRequest } from './runnerRunContract';
 import { RunnerRecovery } from './RunnerRecovery';
-import type { FeatureSnapshot, ObservedConfig, QualifiedModel } from './runnerConfigContract';
+import { same, type FeatureSnapshot, type ObservedConfig, type QualifiedModel } from './runnerConfigContract';
 import { controlUpdate, type RunnerNotification } from './RunnerEvents';
 import { RunnerCommands } from './RunnerCommands';
 import { RunnerInteraction } from './RunnerInteraction';
@@ -66,6 +66,7 @@ export type ControlResult = { task_operation?: TaskOperation; id: number; comman
   phase?: string | null;
   state: 'sending' | 'queued' | 'pending-interaction' | 'accepted' | 'rejected' | 'failure' | 'not-sent' | 'outcome-unknown'; code?: string;
   ownerStatus?: string | null; changed?: boolean | number | null; settingsChangeCount?: boolean | number | null };
+type TaskTabAction = { settlement?: AuthenticatedRunnerConnection; requestId?: number };
 export type RunnerActivity = 'idle' | 'running' | 'attention' | 'suspended' | 'mixed' | 'unknown';
 
 export type ControlSnapshot = { task_operations?: TaskOperation[]; state: 'connecting' | 'ready' | 'disconnected';
@@ -123,17 +124,34 @@ export class RunnerControl {
   private syncing = false;
   private readonly listeners = new Set<() => void>();
   private stopped = false;
-  private taskTabAction?: object;
+  private taskTabAction?: TaskTabAction;
   get taskTabActionPending() { return !!this.taskTabAction; }
-  beginTaskTabAction() {
+  get settlementActivity() {
+    const action = this.taskTabAction;
+    if (!action?.settlement || !same(action.settlement, this.authenticatedConnection)) return;
+    if (action.requestId === undefined) return 'activity.preparingSettlement';
+    const { activity, features } = this.snapshot;
+    const receipt = features?.results.find(r => r.id === action.requestId
+      && r.feature === 'workload_actions' && r.operation === 'workload.settle');
+    if (receipt && !['sending', 'queued', 'pending-interaction'].includes(receipt.state)) return;
+    if (activity === 'attention' || receipt?.state === 'pending-interaction') return 'activity.settlementResponse';
+    if (activity === 'running') return 'activity.settling';
+    return 'activity.submittedSettlement';
+  }
+  beginTaskTabAction(settlement?: AuthenticatedRunnerConnection) {
     if (this.taskTabAction) return;
-    const action = this.taskTabAction = {};
+    const action: TaskTabAction = { settlement };
+    this.taskTabAction = action;
     this.changed();
-    return () => {
+    return Object.assign(() => {
       if (this.taskTabAction !== action) return;
       this.taskTabAction = undefined;
       this.changed();
-    };
+    }, { submitted: (requestId: number) => {
+      if (this.taskTabAction !== action) return;
+      action.requestId = requestId;
+      this.changed();
+    } });
   }
   readonly commands: RunnerCommands;
   readonly interactions: RunnerInteraction;
@@ -313,6 +331,8 @@ export class RunnerControl {
     }
     const previous = this.snapshot;
     this.snapshot = snapshot;
+    if (this.taskTabAction?.settlement && !same(this.taskTabAction.settlement, this.authenticatedConnection))
+      this.taskTabAction = undefined;
     this.operations.observe(this.id, snapshot);
     if (snapshot.observationSerial !== previous.observationSerial) this.refreshDiagnostic = '';
     const subscriptionChanged = (snapshot.subscription ?? null) !== (previous.subscription ?? null);
@@ -426,6 +446,7 @@ export class RunnerControl {
   }
   stop(detail: HubText = msg('runtime.control.processExited'), finalSnapshot?: ControlSnapshot) {
     this.stopped = true;
+    this.taskTabAction = undefined;
     this.images.stop();
     this.commands.stopSending();
     const final = finalSnapshot ?? this.snapshot;

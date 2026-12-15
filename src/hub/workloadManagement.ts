@@ -191,8 +191,43 @@ function resultOf<T>(response: WorkloadResponse<T>) {
 export async function workloadResult<T>(method: string, params: object = {}, root?: string, presentation?: ExternalWorkBinding) {
   return resultOf((await workloadRequest<T>(method, params, root, undefined, undefined, presentation)).response);
 }
-export const discoverWorkloadActions = (scope: Scope, action: Action, root?: string) =>
-  workloadResult<Candidates>('actions.discover', { scope, action }, root);
+const pendingSettlements = new Map<string, Promise<Candidates>>();
+
+export function discoverWorkloadActions(scope: Scope, action: Action, root?: string) {
+  const load = () => workloadResult<Candidates>('actions.discover', { scope, action }, root);
+  if (action !== 'settle' || !root) return load();
+  const key = JSON.stringify([root, scope.kind, scope.project?.owner, scope.project?.project, scope.role_id]);
+  const pending = pendingSettlements.get(key);
+  if (pending) return pending;
+  const request = load().finally(() => pendingSettlements.delete(key));
+  pendingSettlements.set(key, request);
+  return request;
+}
+
+// A selection belongs to this detached record, never just a Task number or Target.
+// Runner revalidates the complete evidence on every submission.
+const selections = new WeakMap<DetachedRecovery, {
+  root: string; connection: AuthenticatedRunnerConnection; candidate: Candidate;
+}>();
+
+export async function settlementCandidate(detached: DetachedRecovery, connection: AuthenticatedRunnerConnection, root: string) {
+  const { project } = detached;
+  if (!project) return;
+  const saved = selections.get(detached);
+  if (saved?.root === root && same(saved.connection, connection)
+    && matchesDetachedSettlement(saved.candidate, detached)) return saved.candidate;
+
+  const discovery = await discoverWorkloadActions({ kind: 'task-run', project }, 'settle', root).catch(() => undefined);
+  const matches = discovery?.rows.filter(row => matchesDetachedSettlement(row, detached));
+  if (!discovery?.complete || matches?.length !== 1) return;
+  const candidate = matches[0];
+  selections.set(detached, { root, connection, candidate });
+  return candidate;
+}
+
+export function forgetSettlement(detached: DetachedRecovery) {
+  selections.delete(detached);
+}
 
 let opening: Promise<WorkloadCatalog> | undefined;
 export function connectWorkloads() {

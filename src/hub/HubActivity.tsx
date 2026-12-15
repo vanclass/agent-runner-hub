@@ -10,11 +10,11 @@ export function hubActivityKey(config?: ConfigActivity, changeActive = false): M
   if (config?.loadingOptions) return 'activity.options';
 }
 
-export function HubActivity({ config, changeActive, entryStatus }: {
-  config?: ConfigActivity; changeActive?: boolean; entryStatus?: HubText;
+export function HubActivity({ config, changeActive, entryStatus, settlement }: {
+  config?: ConfigActivity; changeActive?: boolean; entryStatus?: HubText; settlement?: MessageKey;
 }) {
   useHubTranslation();
-  const key = hubActivityKey(config, changeActive);
+  const key = settlement ?? hubActivityKey(config, changeActive);
   return <div className="hub-activity" role="status" aria-live="polite" aria-atomic="true">
     {key ? <span className="hub-activity-message">{t('activity.label')} {t(key)}</span>
       : entryStatus && <span className="hub-activity-message" title={tr(entryStatus)}>{t('activity.label')} {tr(entryStatus)}</span>}

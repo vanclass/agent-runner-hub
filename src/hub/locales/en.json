@@ -676,6 +676,10 @@
     "invalidRetention": "Enter a whole number from 1 to 4,294,967,295."
   },
   "activity": {
+    "preparingSettlement": "Preparing settlement…",
+    "submittedSettlement": "Settlement submitted. Waiting for Runner…",
+    "settling": "Settling task…",
+    "settlementResponse": "Settlement needs your response",
     "label": "Hub",
     "options": "Loading execution options…",
     "changing": "Processing the settings change…"
