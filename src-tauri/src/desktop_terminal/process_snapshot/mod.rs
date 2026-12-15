@@ -1,9 +1,11 @@
+mod monitor;
+pub(crate) use monitor::Monitor;
+use monitor::Baseline;
 use super::Sessions;
 use serde::Serialize;
 use std::{
-    collections::HashMap,
     sync::Arc,
-    time::{Duration, Instant},
+    time::Instant,
 };
 use tauri::{Runtime, State, WebviewWindow};
 
@@ -16,6 +18,8 @@ mod platform;
 
 #[derive(Serialize)]
 pub(crate) struct Snapshot {
+    #[serde(rename = "memoryKind")]
+    memory_kind: &'static str,
     native: Process,
     webview: Group,
     runners: Option<Vec<Group>>,
@@ -63,8 +67,8 @@ impl Inventory {
         self.runners.iter_mut().flatten().chain(std::iter::once(&mut self.webview))
     }
 
-    fn collect<R: Runtime>(window: &WebviewWindow<R>, sessions: &Sessions) -> Self {
-        let mut inventory = platform::discover(window, sessions);
+    fn collect<R: Runtime>(window: &WebviewWindow<R>, sessions: &Sessions, monitor: &Monitor) -> Self {
+        let mut inventory = platform::discover(window, sessions, monitor);
         inventory.deduplicate();
         inventory
     }
@@ -84,36 +88,47 @@ impl Process {
 }
 
 #[tauri::command]
+pub fn hub_process_monitor<R: Runtime>(
+    window: WebviewWindow<R>, monitor: State<'_, Arc<Monitor>>, generation: String, active: bool,
+) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("Only the Hub can inspect its processes".into());
+    }
+    monitor.change(generation, active);
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn hub_process_snapshot<R: Runtime>(
     window: WebviewWindow<R>,
     state: State<'_, Arc<Sessions>>,
+    monitor: State<'_, Arc<Monitor>>,
+    generation: String,
 ) -> Result<Snapshot, String> {
     if window.label() != "main" {
         return Err("Only the Hub can inspect its processes".into());
     }
+    let monitor = monitor.inner().clone();
+    let (flight, before) = monitor.begin(&generation)?;
     let sessions = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let mut initial = Inventory::collect(&window, &sessions);
+        let _flight = flight;
         let mut native = Process::new(std::process::id());
-        let before: HashMap<_, _> = std::iter::once(&native)
-            .chain(initial.groups().flat_map(|group| &group.processes))
-            .filter_map(|p| platform::read(p.pid, None).map(|sample| (p.pid, sample)))
-            .collect();
-
-        // One shared interval amortizes timer granularity across all processes.
-        std::thread::sleep(Duration::from_millis(300));
-
-        let mut latest = Inventory::collect(&window, &sessions);
-        let processors = platform::processors();
+        let mut latest = Inventory::collect(&window, &sessions, &monitor);
+        let mut next = Baseline::new(platform::processors());
         for p in std::iter::once(&mut native)
             .chain(latest.groups().flat_map(|group| &mut group.processes))
         {
             let pid = p.pid;
             let after = platform::read(pid, Some(p));
-            p.cpu = after.and_then(|end| end.usage(before.get(&pid)?, processors));
+            next.observe(&before, p, after);
         }
-        Snapshot { native, webview: latest.webview, runners: latest.runners }
+        monitor.replace(&generation, next)?;
+        Ok(Snapshot {
+            memory_kind: platform::MEMORY_KIND,
+            native, webview: latest.webview, runners: latest.runners,
+        })
     })
     .await
-    .map_err(|error| error.to_string())
+    .map_err(|error| error.to_string())?
 }

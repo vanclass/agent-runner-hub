@@ -2,7 +2,9 @@ use super::{Counter, Inventory, Process, Sessions};
 use std::{mem::zeroed, time::Instant};
 use tauri::{Runtime, WebviewWindow};
 
-pub(super) fn discover<R: Runtime>(_: &WebviewWindow<R>, _: &Sessions) -> Inventory {
+pub(super) const MEMORY_KIND: &str = "resident";
+
+pub(super) fn discover<R: Runtime>(_: &WebviewWindow<R>, _: &Sessions, _: &super::Monitor) -> Inventory {
     Inventory::default()
 }
 

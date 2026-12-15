@@ -7,14 +7,16 @@
     "native": "Hub Native",
     "pool": "Background Runner Pool",
     "runner": "Runner",
-    "memory": "Memory",
+    "privateWorkingSet": "Private working set",
+    "resident": "Resident memory",
+    "residentNote": "CPU is a share of total capacity. Resident memory includes shared pages. Bars show each group’s share of measured memory.",
     "refresh": "Refresh",
     "loading": "Measuring usage…",
     "error": "Couldn’t load process usage. Try refreshing.",
     "unavailable": "Unavailable",
     "partial": "Partial",
     "observed": "Observed total",
-    "note": "CPU is a share of total capacity. Memory may count shared pages more than once. Bars show each group’s share of measured memory. WebView2 processes can be shared across views. On Windows, WebView, Hub and overall totals exclude Crashpad."
+    "note": "CPU is a share of total capacity. Private working set excludes shared pages. Bars show each group’s share of measured memory. WebView2 processes can be shared across views. On Windows, WebView, Hub and overall totals exclude Crashpad."
   },
   "avatar": {
     "title": "Account Avatar Settings",

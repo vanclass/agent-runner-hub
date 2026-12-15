@@ -43,9 +43,23 @@ fn members(job: HANDLE) -> Option<Vec<u32>> {
     None
 }
 
-fn webview<R: Runtime>(window: &WebviewWindow<R>) -> Option<Group> {
+pub(super) const MEMORY_KIND: &str = "privateWorkingSet";
+
+struct WebViewRequest {
+    _flight: super::monitor::Flight,
+    tx: mpsc::Sender<Group>,
+}
+
+fn webview(monitor: &super::Monitor, dispatch: impl FnOnce(WebViewRequest)) -> Option<Group> {
+    let flight = super::monitor::Flight::enter(&monitor.webview)?;
     let (tx, rx) = mpsc::channel();
-    window.with_webview(move |view| unsafe {
+    dispatch(WebViewRequest { _flight: flight, tx });
+    rx.recv_timeout(Duration::from_secs(1)).ok()
+}
+
+fn enumerate<R: Runtime>(window: &WebviewWindow<R>, request: WebViewRequest) {
+    let _ = window.with_webview(move |view| unsafe {
+        let request = request;
         let Ok(env) = view.environment().cast::<ICoreWebView2Environment8>() else { return };
         let Ok(infos) = env.GetProcessInfos() else { return };
         let mut count = 0;
@@ -61,13 +75,12 @@ fn webview<R: Runtime>(window: &WebviewWindow<R>) -> Option<Group> {
                 group.complete = false;
             }
         }
-        let _ = tx.send(group);
-    }).ok()?;
-    rx.recv_timeout(Duration::from_secs(1)).ok()
+        let _ = request.tx.send(group);
+    });
 }
 
-pub(super) fn discover<R: Runtime>(window: &WebviewWindow<R>, sessions: &Sessions) -> Inventory {
-    let webview = webview(window).unwrap_or_default();
+pub(super) fn discover<R: Runtime>(window: &WebviewWindow<R>, sessions: &Sessions, monitor: &super::Monitor) -> Inventory {
+    let webview = webview(monitor, |request| enumerate(window, request)).unwrap_or_default();
     Inventory { webview, runners: runners(sessions, window.label()) }
 }
 
@@ -110,6 +123,12 @@ fn ticks(time: FILETIME) -> u64 {
     (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)
 }
 
+fn private_bytes(ok: bool, counters: &PROCESS_MEMORY_COUNTERS_EX2) -> Option<u64> {
+    let end = offset_of!(PROCESS_MEMORY_COUNTERS_EX2, PrivateWorkingSetSize) + size_of::<usize>();
+    let value = counters.PrivateWorkingSetSize;
+    (ok && (counters.cb as usize) >= end && value != usize::MAX).then_some(value as u64)
+}
+
 pub(super) fn read(pid: u32, details: Option<&mut Process>) -> Option<Counter> {
     unsafe {
         let raw = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
@@ -131,12 +150,14 @@ pub(super) fn read(pid: u32, details: Option<&mut Process>) -> Option<Counter> {
                 let path = String::from_utf16_lossy(&path[..length as usize]);
                 p.name = std::path::Path::new(&path).file_name().map(|s| s.to_string_lossy().into_owned());
             }
-            let mut counters: PROCESS_MEMORY_COUNTERS = zeroed();
+            // Probe the API itself. A legacy provider can leave the extension untouched.
+            let mut counters = PROCESS_MEMORY_COUNTERS_EX2 {
+                PrivateWorkingSetSize: usize::MAX,
+                ..zeroed()
+            };
             let size = size_of_val(&counters) as u32;
-            counters.cb = size;
-            if GetProcessMemoryInfo(h, &mut counters, size) != 0 {
-                p.memory = Some(counters.WorkingSetSize as u64);
-            }
+            let ok = GetProcessMemoryInfo(h, (&raw mut counters).cast(), size) != 0;
+            p.memory = private_bytes(ok, &counters);
         }
         (timed != 0 && ticks(exit) == 0).then(|| Counter {
             identity: ticks(created),

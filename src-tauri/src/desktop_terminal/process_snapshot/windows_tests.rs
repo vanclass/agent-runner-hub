@@ -1,6 +1,51 @@
 use super::*;
 use crate::desktop_terminal::{job::Job, pty::{attachment::Binding, OpenRequest}};
 use std::sync::Arc;
+use super::super::{Baseline, Monitor};
+
+#[test]
+fn private_coverage_requires_supported_result() {
+    let mut counters: PROCESS_MEMORY_COUNTERS_EX2 = unsafe { zeroed() };
+    counters.WorkingSetSize = 4096;
+    counters.cb = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+    assert_eq!(private_bytes(true, &counters), None);
+    counters.cb = size_of_val(&counters) as u32;
+    assert_eq!(private_bytes(false, &counters), None);
+    assert_eq!(private_bytes(true, &counters), Some(0));
+    counters.PrivateWorkingSetSize = usize::MAX;
+    assert_eq!(private_bytes(true, &counters), None);
+}
+
+#[test]
+fn held_webview_outlives_timeout_and_monitor() {
+    let monitor = Arc::new(Monitor::default());
+    monitor.change("first".into(), true);
+    let (flight, before) = monitor.begin("first").unwrap();
+    let (queue, ui) = mpsc::channel();
+    let worker = monitor.clone();
+    let sampling = std::thread::spawn(move || {
+        let _flight = flight;
+        let start = Instant::now();
+        assert!(webview(&worker, |request| queue.send(request).unwrap()).is_none());
+        assert!(start.elapsed() >= Duration::from_secs(1));
+        assert!(worker.replace("first", before).is_err());
+    });
+    let late = ui.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(monitor.begin("first").is_err());
+    monitor.change("first".into(), false);
+    monitor.change("next".into(), true);
+    assert!(monitor.begin("next").is_err());
+    sampling.join().unwrap();
+    let (_next, _) = monitor.begin("next").unwrap();
+    for _ in 0..100 {
+        assert!(webview(&monitor, |_| panic!("duplicate dispatch")).is_none());
+    }
+    assert!(late.tx.send(Group::default()).is_err());
+    assert!(webview(&monitor, |_| panic!("callback still running")).is_none());
+    drop(late);
+    let fresh = webview(&monitor, |request| request.tx.send(Group::default()).unwrap());
+    assert!(fresh.is_some());
+}
 
 #[test]
 fn shared_process_counted_once() {
@@ -17,6 +62,58 @@ fn shared_process_counted_once() {
     let ids: Vec<_> = inventory.groups()
         .flat_map(|g| g.processes.iter().map(|p| p.pid)).collect();
     assert_eq!(ids, [1, 2, 5, 3]);
+}
+
+#[test]
+fn missing_counter_and_reopen_break_continuity() {
+    let monitor = Monitor::default();
+    let mut p = Process::new(17);
+    let start = Instant::now();
+    let mut observe = |id: &str, time, available: bool| {
+        let (_flight, previous) = monitor.begin(id).unwrap();
+        let mut next = Baseline::new(2);
+        let at = start + Duration::from_secs(time);
+        let sample = available.then_some(Counter { identity: 123, at, seconds: time as f64 });
+        next.observe(&previous, &mut p, sample);
+        monitor.replace(id, next).unwrap();
+        p.cpu
+    };
+    monitor.change("old".into(), true);
+    assert_eq!(observe("old", 1, true), None);
+    assert_eq!(observe("old", 2, true), Some(50.));
+    assert_eq!(observe("old", 3, false), None);
+    assert_eq!(observe("old", 4, true), None);
+    monitor.change("old".into(), false);
+    monitor.change("new".into(), true);
+    assert_eq!(observe("new", 5, true), None);
+    assert!(monitor.begin("old").is_err());
+    assert_eq!(observe("new", 6, true), Some(50.));
+}
+
+#[test]
+fn retained_rates_replace_history() {
+    let start = Instant::now();
+    let mut history = Baseline::default();
+    let mut step = |pid, id, ms, seconds, count| {
+        let mut next = Baseline::new(count);
+        let mut p = Process::new(pid);
+        p.memory = Some(0);
+        let at = start + Duration::from_millis(ms);
+        next.observe(&history, &mut p, Some(Counter { identity: id, seconds, at }));
+        history = next;
+        assert_eq!(p.memory, Some(0));
+        p.cpu
+    };
+    assert_eq!(step(1, 1, 0, 1., 2), None);
+    assert_eq!(step(1, 1, 500, 1.5, 2), Some(50.));
+    assert_eq!(step(1, 1, 500, 2., 2), None);
+    assert_eq!(step(1, 1, 400, 3., 2), None);
+    assert_eq!(step(1, 1, 600, 1., 2), None);
+    assert_eq!(step(1, 1, 700, 1., 2), Some(0.));
+    assert_eq!(step(1, 2, 800, 2., 2), None);
+    assert_eq!(step(1, 2, 900, 3., 4), None);
+    assert_eq!(step(2, 2, 1000, 4., 4), None);
+    assert_eq!(step(1, 2, 1100, 5., 4), None);
 }
 
 #[test]

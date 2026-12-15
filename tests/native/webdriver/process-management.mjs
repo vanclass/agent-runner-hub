@@ -28,6 +28,33 @@ async function inspect(hub, refresh = false) {
   })));
 }
 
+// Drive the manual control from the fixture so production has no periodic timer.
+async function oneSecondSamples(hub) {
+  const timings = [];
+  const start = performance.now();
+  for (let i = 0; i < 10; i++) {
+    const wait = start + i * 1000 - performance.now();
+    if (i && wait <= 0) continue;
+    if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
+    const elapsed = await hub.browser.executeAsync(done => {
+      const button = document.querySelector('.process-actions button');
+      const table = document.querySelector('.process-table');
+      if (!button || button.disabled) return done(null);
+      const began = performance.now();
+      const observer = new MutationObserver(() => {
+        if (table.getAttribute('aria-busy') !== 'false') return;
+        observer.disconnect();
+        done(table.querySelector('tbody') ? performance.now() - began : null);
+      });
+      observer.observe(table, { attributes: true, attributeFilter: ['aria-busy'] });
+      button.click();
+    });
+    assert.ok(Number.isFinite(elapsed));
+    timings.push(elapsed);
+  }
+  return timings;
+}
+
 function reading(text, unit) {
   if (['Unavailable', '확인 불가'].includes(text)) return null;
   const match = /^(Partial |일부 )?(<0\.1|\d+\.\d)(%| MiB)$/.exec(text);
@@ -110,6 +137,11 @@ export function processManagementCase(runnerRoot) {
         const names = await browser.execute(() => Array.from(document.querySelectorAll('.runner-row .nav-row'), n => n.title));
         const opened = await inspect(hub);
         verify(opened);
+        assert.ok(opened.find(row => row.key === 'native').cpu);
+        const heading = await browser.execute(() =>
+          document.querySelector('.process-table thead th:last-child').textContent);
+        assert.match(heading, /^(Private working set|전용 작업 집합)$/);
+        const timings = await oneSecondSamples(hub);
         const promoted = opened.findIndex(r => r.key === spare.key);
         assert.ok(promoted > 0 && promoted < opened.findIndex(r => r.key === 'pool'));
         assert.equal(opened[promoted + 1].pid, sparePid);
@@ -131,7 +163,7 @@ export function processManagementCase(runnerRoot) {
         assert.ok(!after.some(r => r.key === spare.key || r.pid === sparePid));
         assert.ok(after.some(r => r.key === 'session-' + first.session));
         await close();
-        return { sparePid, opened, refreshed, after };
+        return { sparePid, heading, timings, opened, refreshed, after };
       } finally {
         await stopWatching(browser);
       }

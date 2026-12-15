@@ -5,11 +5,41 @@ export type ProcessTab = { id: string; name: string };
 type Usage = { cpu: number | null; memory: number | null };
 type Process = Usage & { pid: number; name: string | null };
 type Group = { session: string | null; tab: string | null; complete: boolean; processes: Process[] };
-type Snapshot = { native: Process; webview: Group; runners: Group[] | null };
+export type Snapshot = {
+  memoryKind: 'privateWorkingSet' | 'resident';
+  native: Process; webview: Group; runners: Group[] | null;
+};
 
-let pending: Promise<Snapshot> | undefined;
-export function inspectProcesses() {
-  return pending ??= invoke<Snapshot>('hub_process_snapshot').finally(() => { pending = undefined; });
+let draining: Promise<void> | undefined;
+
+export function monitorProcesses() {
+  const generation = crypto.randomUUID();
+  const change = (active: boolean) => invoke<void>('hub_process_monitor', { generation, active });
+  let started = false;
+  let closed = false;
+  let pending: Promise<Snapshot | undefined> | undefined;
+
+  async function acquire() {
+    if (!started) {
+      await draining;
+      if (closed) return;
+      await change(true);
+      started = true;
+      if (closed) return void change(false).catch(() => {});
+    }
+    if (!closed) return invoke<Snapshot>('hub_process_snapshot', { generation });
+  }
+
+  return {
+    sample() {
+      return pending ??= acquire().finally(() => { pending = undefined; });
+    },
+    close() {
+      closed = true;
+      if (started) void change(false).catch(() => {});
+      if (pending) draining = pending.then(() => {}, () => {});
+    },
+  };
 }
 
 type Metric = { value: number | null; partial: boolean };
@@ -33,7 +63,10 @@ function group(key: string, label: string, children: Row[], complete = true): Ro
     let partial = !complete;
     for (const child of children) {
       const reading = child[metric];
-      if (reading.value !== null) value = (value ?? 0) + reading.value;
+      // An empty pool displays zero locally, but supplies no observed measurement.
+      if (reading.value !== null && (child.pid !== undefined || child.children.length > 0)) {
+        value = (value ?? 0) + reading.value;
+      }
       if (reading.partial || reading.value === null) partial = true;
     }
     return { value, partial };

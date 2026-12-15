@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { HubDialog } from '../HubDialog';
 import { t } from '../i18n';
-import { inspectProcesses, processTree, type ProcessTab, type Row } from './snapshot';
+import { monitorProcesses, processTree, type Snapshot, type ProcessTab, type Row } from './snapshot';
 import './processManagement.css';
 
 export type { ProcessTab };
@@ -39,37 +39,51 @@ function ProcessRow({ row, totalMemory, depth = 0 }: { row: Row; totalMemory: nu
 }
 
 export function ProcessManagement({ tabs, onClose }: { tabs: readonly ProcessTab[]; onClose: () => void }) {
-  const [request, setRequest] = useState(0);
-  const [snapshot, setSnapshot] = useState<Awaited<ReturnType<typeof inspectProcesses>>>();
+  const refresh = useRef<() => void>(() => {});
+  const [snapshot, setSnapshot] = useState<Snapshot>();
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   useEffect(() => {
+    const monitor = monitorProcesses();
     let active = true;
-    inspectProcesses().then(result => {
-      if (!active) return;
-      setSnapshot(result);
-      setStatus('ready');
-    }, () => {
-      if (!active) return;
-      setSnapshot(undefined);
-      setStatus('error');
-    });
-    return () => { active = false; };
-  }, [request]);
+    let timer: number | undefined;
+    function load(opening = false) {
+      setStatus('loading');
+      monitor.sample().then(result => {
+        if (!active || !result) return;
+        setSnapshot(result);
+        if (opening && result.native.cpu === null) {
+          timer = window.setTimeout(() => load(), 300);
+        } else {
+          setStatus('ready');
+        }
+      }, () => {
+        if (!active) return;
+        setSnapshot(undefined);
+        setStatus('error');
+      });
+    }
+    refresh.current = load;
+    load(true);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+      monitor.close();
+    };
+  }, []);
 
   const total = snapshot && processTree(snapshot, tabs);
+  const resident = snapshot?.memoryKind === 'resident';
+  const memoryLabel = t(resident ? 'processManagement.resident' : 'processManagement.privateWorkingSet');
   const busy = status === 'loading';
   return <HubDialog className="process-management" title={t('processManagement.title')} onClose={onClose}>
     <div className="process-actions">
       {total ? <dl className="process-summary" aria-label={total.label}>
         <div><dt>{total.label} · {t('processManagement.cpu')}</dt><dd>{reading(total.cpu, '%')}</dd></div>
-        <div><dt>{total.label} · {t('processManagement.memory')}</dt><dd>{reading(total.memory, 'MiB')}</dd></div>
+        <div><dt>{total.label} · {memoryLabel}</dt><dd>{reading(total.memory, 'MiB')}</dd></div>
       </dl> : <span role="status" className={busy ? 'process-busy' : 'process-error'}>
         {t(busy ? 'processManagement.loading' : 'processManagement.error')}
       </span>}
-      <button type="button" disabled={status === 'loading'} onClick={() => {
-        setStatus('loading');
-        setRequest(n => n + 1);
-      }}>
+      <button type="button" disabled={status === 'loading'} onClick={() => refresh.current()}>
         <span className={busy && total ? 'process-busy' : undefined} role="status"
           aria-label={busy && total ? t('processManagement.loading') : undefined}>
           {t('processManagement.refresh')}
@@ -80,12 +94,12 @@ export function ProcessManagement({ tabs, onClose }: { tabs: readonly ProcessTab
       {total && <table>
         <thead><tr>
           <th>{t('processManagement.process')}</th><th>{t('processManagement.pid')}</th>
-          <th>{t('processManagement.cpu')}</th><th>{t('processManagement.memory')}</th>
+          <th>{t('processManagement.cpu')}</th><th>{memoryLabel}</th>
         </tr></thead>
         <tbody>{total.children.map(row =>
           <ProcessRow key={row.key} row={row} totalMemory={total.memory.value} />)}</tbody>
       </table>}
     </div>
-    <p>{t('processManagement.note')}</p>
+    <p>{t(resident ? 'processManagement.residentNote' : 'processManagement.note')}</p>
   </HubDialog>;
 }

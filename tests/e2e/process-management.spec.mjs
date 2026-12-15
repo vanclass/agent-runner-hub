@@ -9,11 +9,13 @@ test('on-demand process tree keeps partial values, promotion and exit distinct',
     const original = bridge.invoke;
     window.samples = 0;
     bridge.invoke = async (command, args) => {
+      if (command === 'hub_process_monitor') return;
       if (command !== 'hub_process_snapshot') return original(command, args);
       const n = ++window.samples;
       const leaf = (pid, cpu) => ({ pid, cpu, name: 'worker.exe', memory: 1048576 });
       return {
-        native: leaf(10, 0),
+        memoryKind: 'privateWorkingSet',
+        native: n === 4 ? { ...leaf(10, 0), memory: null } : leaf(10, 0),
         webview: n === 2 ? { complete: true, processes: [leaf(14, 2)] } : { complete: false, processes: [] },
         runners: n > 2 ? [] : [
           { session: 'one', tab: 'first', complete: true, processes: [leaf(11, 5), leaf(12, null)] },
@@ -33,6 +35,7 @@ test('on-demand process tree keeps partial values, promotion and exit distinct',
   const dialog = page.locator('.process-management');
   const total = dialog.locator('.process-summary dd');
   await expect(total).toHaveText([/8\.0%/, /4\.0 MiB/]);
+  await expect(dialog.locator('thead th').last()).toHaveText(/Private working set|전용 작업 집합/);
   await expect(total.locator('small')).toHaveCount(2);
   await expect(row('hub')).toContainText('0.0%');
   await expect(row('hub')).toContainText('1.0 MiB');
@@ -73,9 +76,51 @@ test('on-demand process tree keeps partial values, promotion and exit distinct',
   await page.locator('.process-actions button').click();
   await expect(row('session-two')).toHaveCount(0);
   await expect(row('hub')).toContainText('1.0 MiB');
+  await page.locator('.process-actions button').click();
+  await expect(total.last()).toHaveText(/Unavailable|확인 불가/);
+  await expect(total.first()).toContainText('0.0%');
+  await expect(row('pool')).toContainText('0.0 MiB');
   await page.keyboard.press('Escape');
   await expect(page.locator('.process-management')).toHaveCount(0);
-  expect(await page.evaluate(() => window.samples)).toBe(3);
+  expect(await page.evaluate(() => window.samples)).toBe(4);
+});
+
+test('reopen drains the prior request without publishing it', async ({ page }) => {
+  await page.goto('/tests/fixtures/hub.html');
+  await expect(appTrigger(page, 'tools')).toBeVisible();
+  await page.evaluate(() => {
+    const bridge = window.__TAURI_INTERNALS__;
+    const invoke = bridge.invoke;
+    window.calls = [];
+    bridge.invoke = async (command, args) => {
+      if (command === 'hub_process_monitor') return;
+      if (command !== 'hub_process_snapshot') return invoke(command, args);
+      window.calls.push(args.generation);
+      if (window.calls.length === 1) await new Promise(resolve => { window.release = resolve; });
+      return {
+        memoryKind: 'privateWorkingSet',
+        native: { pid: 10, name: 'Hub', cpu: window.calls.length, memory: null },
+        webview: { processes: [], complete: false },
+        runners: [{ session: 'one', tab: 'first', complete: true, processes: [
+          { pid: 11, name: 'A', cpu: 0, memory: 1048576 },
+          { pid: 12, name: 'B', cpu: 0, memory: null },
+        ] }],
+      };
+    };
+  });
+  for (let opening = 0; opening < 2; opening++) {
+    await openAppMenu(page, 'tools');
+    await appItem(page, 'process-management').click();
+    await expect(page.locator('.process-busy')).toBeVisible();
+    await expect.poll(() => page.evaluate(() => window.calls.length)).toBe(1);
+    if (!opening) await page.keyboard.press('Escape');
+  }
+  await page.evaluate(() => window.release());
+  await expect(page.locator('.process-summary dd')).toHaveText([/2\.0%/, /1\.0 MiB/]);
+  const session = page.locator('[data-process="session-one"]');
+  await expect(session.locator('small')).toHaveCount(1);
+  await expect(session.locator('td').last()).toContainText(/Partial|일부/);
+  expect(await page.evaluate(() => new Set(window.calls).size)).toBe(2);
 });
 
 test('compact Tools keeps refresh status and missing readings distinct', async ({ page }, info) => {
@@ -89,9 +134,11 @@ test('compact Tools keeps refresh status and missing readings distinct', async (
   await page.evaluate(() => {
     const bridge = window.__TAURI_INTERNALS__;
     const invoke = bridge.invoke;
-    bridge.invoke = (command, args) => command !== 'hub_process_snapshot' ? invoke(command, args)
+    bridge.invoke = (command, args) => command === 'hub_process_monitor' ? Promise.resolve()
+      : command !== 'hub_process_snapshot' ? invoke(command, args)
       : new Promise((resolve, reject) => {
         window.finish = () => resolve({
+          memoryKind: 'resident',
           native: { pid: 10, name: 'hub.exe', cpu: null, memory: 0 },
           webview: { processes: [], complete: false },
           runners: null,
@@ -105,8 +152,13 @@ test('compact Tools keeps refresh status and missing readings distinct', async (
   const refresh = dialog.locator('.process-actions button');
   await expect(dialog.locator('.process-busy')).toBeVisible();
   await dialog.screenshot({ path: info.outputPath('loading.png') });
-  await page.evaluate(() => window.finish());
+  await page.evaluate(() => { window.first = window.finish; window.finish(); });
   await expect(dialog.locator('dd')).toHaveText(['확인 불가', '일부 0.0 MiB']);
+  await expect(dialog.locator('thead th').last()).toHaveText('상주 메모리');
+  await expect(refresh).toBeDisabled();
+  await expect.poll(() => page.evaluate(() => window.finish !== window.first)).toBe(true);
+  await page.evaluate(() => window.finish());
+  await expect(refresh).toBeEnabled();
   await expect(dialog.locator('.memory-share')).toHaveCount(0);
   await expect(dialog.locator('[data-process="pool"]')).toContainText('확인 불가');
   await dialog.screenshot({ path: info.outputPath('compact.png') });
