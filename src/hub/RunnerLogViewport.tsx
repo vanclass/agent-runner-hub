@@ -18,7 +18,7 @@ export function RunnerLogViewport({ session, bookmark }: { session: RunnerSessio
   const [scrolled, setScrolled] = useState(false);
   const terminal = pages.viewer?.terminal ?? session.terminal;
   useLayoutEffect(() => {
-    if (terminal === session.terminal) return;
+    if (terminal === session.terminal || pages.viewer?.mixed) return;
     const live = session.terminal.element!;
     live.style.visibility = 'hidden';
     if (!terminal.element) terminal.open(host.current!);
@@ -54,7 +54,7 @@ export function RunnerLogViewport({ session, bookmark }: { session: RunnerSessio
       event.stopPropagation();
       logViewport.scrollPage(event.clientY < thumb.top ? -1 : 1);
     }} />
-    {mixed && <MixedOutput page={mixed} options={terminal.options} viewport={logViewport}
+    {mixed && <MixedOutput page={mixed} historical={!!pages.viewer} options={terminal.options} viewport={logViewport}
       host={reader} onAway={setScrolled} />}
     {bookmark}
     <div className="runner-log-actions">

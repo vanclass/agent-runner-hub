@@ -103,7 +103,7 @@ async function observeMixed(browser, snapshot) {
   return { stages, retained: urls.length };
 }
 
-export function pageCase(source, coverage = false, mixed = false) {
+export function pageCase(source, coverage = false, mixed = false, latency = false) {
   let root, identity;
   const signal = name => writeFile(path.join(root, 'signals', name), '', { flag: 'wx' });
   const inspect = browser => browser.execute(() => {
@@ -113,7 +113,7 @@ export function pageCase(source, coverage = false, mixed = false) {
         el.checkVisibility({ visibilityProperty: true }))?.innerText };
   });
   return defineNativeCase({
-    id: mixed ? 'mixed-resize' : coverage ? 'runner-live-coverage' : 'runner-work-pages',
+    id: latency ? 'page-latency' : mixed ? 'mixed-resize' : coverage ? 'runner-live-coverage' : 'runner-work-pages',
     presentation: 'nonactivating', replaceView: true,
     async ready(browser, { profile }) {
       root = path.join(profile, 'pages');
@@ -151,6 +151,7 @@ export function pageCase(source, coverage = false, mixed = false) {
           await inspect(browser), await mountedRunner(browser, 'page-status'));
         throw e;
       }
+      if (latency) return { identity };
       if (coverage) {
         await hub.wait(async () => (await inspect(browser)).output?.includes('body 7'), 'Missing live page');
         assert.ok(await mountedRunner(browser, 'short-scrollback') < 190);
@@ -251,15 +252,29 @@ export function pageCase(source, coverage = false, mixed = false) {
       await click(4);
       await hub.wait(async () => (await inspect(browser)).output?.includes('body 5'), 'Resumed fifth');
       await signal('more');
+      await hub.wait(async () => await hub.terminal.find('continued seven') >= 0, 'Missing pre-recovery output');
+      assert.equal((await inspect(browser)).current, '3');
       const epoch = (await view.tray()).epoch;
       await view.tray('recover');
       await view.restored(epoch);
       await browser.switchToWindow('main');
-      await hub.wait(async () => (await inspect(browser)).output?.includes('body 5'), 'Restore fifth');
+      try {
+        await hub.wait(async () => (await inspect(browser)).output?.includes('body 5'), 'Restore fifth');
+      } catch (error) {
+        const status = await mountedRunner(browser, 'page-status');
+        const restored = await mountedRunner(browser, 'history-status');
+        const { current, labels, output } = await inspect(browser);
+        throw Error(error.message + JSON.stringify({ current, labels, output: output?.slice(-200),
+          records: status?.records, index: restored?.index, text: restored?.text?.slice(-200) }));
+      }
       assert.deepEqual(await mountedRunner(browser, 'identity'), identity);
       return { identity, first, status, initial, resized };
     },
     async observe(browser, snapshot) {
+      if (latency) {
+        const { measurePages } = await import('./page-latency.mjs');
+        return measurePages(browser, new HubActions(browser), identity, signal);
+      }
       if (mixed) return observeMixed(browser, snapshot);
       if (coverage) {
         const visible = () => browser.execute(() => {

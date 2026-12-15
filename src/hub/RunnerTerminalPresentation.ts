@@ -94,6 +94,7 @@ export class RunnerTerminalPresentation {
 
   resize(cols: number, rows: number) {
     this.resizePreservingSelection(this.terminal, cols, rows);
+    this.pages.trimHistory();
     const view = this.pages.displayTerminal;
     if (view) this.resizePreservingSelection(view, cols, rows);
   }
@@ -151,6 +152,7 @@ export class RunnerTerminalPresentation {
     observer.observe(container);
     return () => {
       observer.disconnect();
+      this.pages.trimHistory();
       if (this.host === container) this.host = undefined;
       if (this.terminal.element?.parentElement === container) this.terminal.element.remove();
     };

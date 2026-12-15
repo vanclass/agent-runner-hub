@@ -11,7 +11,7 @@ import type { RunnerControl } from './runnerControl';
 import { coversPage, latestPageAttempt, refersTo, settledForHistory, settledPage, type HistoryPage } from './runnerPageHistory';
 import { same } from './runnerConfigContract';
 import type { RecoveryReference, RecoveryRecord } from './RunnerRecovery';
-import { msg, t } from './i18n';
+import { msg } from './i18n';
 import type { RunnerStatusNotifications } from './RunnerStatusNotifications';
 import type { WorkAttempt } from './runnerWork';
 
@@ -70,9 +70,9 @@ export class RunnerPages {
   private capacity = Infinity;
   private listeners = new Set<() => void>();
   private revision = 0;
-  private display?: RunnerHistoryViewer;
-  private showing?: Page;
-  get liveCoverageLimited() { return !!this.live?.incomplete && !this.showing; }
+  private readonly history = new RunnerHistoryViewer();
+  private pendingSelection = false;
+  get liveCoverageLimited() { return !!this.live?.incomplete && !this.viewer; }
 
   constructor(private readonly source: Terminal, private readonly liveViewport: RunnerLogViewportState,
     private readonly notifications: RunnerStatusNotifications) {}
@@ -100,7 +100,7 @@ export class RunnerPages {
   private position(index: number) { return this.count - 1 - index; }
   selector(index: number) { return this.records[this.position(index)]?.selector; }
   get index() { return this.selected ? this.position(this.records.indexOf(this.selected)) : 0; }
-  get viewer() { return this.showing ? this.display : undefined; }
+  get viewer() { return this.history.active; }
   identity(index: number) { return index === 0 && !this.live ? this.source : this.records[this.position(index)]; }
 
   state(): RunnerPageState {
@@ -265,6 +265,7 @@ export class RunnerPages {
       return;
     }
     const restored = saved.pages.map(page => ({ ...page, links: [...page.links] }));
+    this.history.dispose();
     this.records = restored.filter(page => page.key || page.history?.text.trim());
     this.openings = new Map(Object.entries(saved.openings));
     this.replay = new Map(this.openings);
@@ -318,6 +319,10 @@ export class RunnerPages {
 
   opening(key: string, writer: string, batch: number, boundary: string) {
     if (this.seen.has(key)) return;
+    // An attached stream can replay before Local Control connects. Its
+    // checkpoint already identifies the admitted cuts. start also separates
+    // deleted occurrences without readmitting them.
+    if (batch <= (this.replay.get(writer) ?? 0)) return this.start(key, writer, batch);
     const page = this.live;
     const reader = this.connection;
     const recovery = this.owner?.recovery;
@@ -383,6 +388,7 @@ export class RunnerPages {
     }
     this.open = undefined;
     for (const page of this.records) if (page.incomplete) page.content?.clear(this.connection, true);
+    this.refresh();
     this.notify();
   }
 
@@ -484,6 +490,7 @@ export class RunnerPages {
 
   private remove(index: number) {
     const [page] = this.records.splice(index, 1);
+    this.history.remove(page);
     page.content?.clear(this.connection);
     if (this.open?.page === page) this.open = undefined;
     this.pending = this.pending.filter(span => span.page !== page);
@@ -499,8 +506,6 @@ export class RunnerPages {
     }
     if (!this.records.length) {
       this.following = true;
-      this.display?.terminal.dispose();
-      this.display = undefined;
     }
   }
 
@@ -514,10 +519,15 @@ export class RunnerPages {
 
   select(index: number) {
     const page = this.records[this.position(index)];
-    if (!page && index !== 0) return;
+    if ((!page && index !== 0) || page === this.selected && this.following === (page === this.live)) return;
     this.selected = page;
     this.following = page === this.live;
-    this.publish();
+    if (!this.source.element) return this.publish();
+    if (this.pendingSelection) return;
+    this.pendingSelection = true;
+    queueMicrotask(() => {
+      if (this.pendingSelection) this.publish();
+    });
   }
 
   follow() {
@@ -529,6 +539,7 @@ export class RunnerPages {
   }
 
   private publish() {
+    this.pendingSelection = false;
     if (!this.inventoryOwnsReference && this.fallback) {
       const saved = JSON.stringify(this.fallback);
       this.inventoryOwnsReference = this.records.some(page => JSON.stringify(page.selector) === saved);
@@ -573,39 +584,21 @@ export class RunnerPages {
   }
 
   private refresh() {
-    const { selected } = this;
-    if (!selected || selected === this.live) {
-      this.showing = undefined;
-      return;
-    }
-    if (this.showing === selected) return;
-    const { history, incomplete } = selected;
-    const text = selected.cells?.lines.join('\r\n');
-    if (!history && text === undefined) {
-      this.showing = undefined;
-      return;
-    }
-    const content = history ? history.text + (history.incomplete ? '\r\n' + t('lifecycle.historyCoverageIncomplete') : '')
-      : text + (incomplete ? '\r\n' + t('lifecycle.historyUnverified') : '');
-    this.display ??= new RunnerHistoryViewer(this.source);
-    this.display.render(content, selected.top);
-    this.showing = selected;
+    this.history.show(this.source, this.selected === this.live ? undefined : this.selected);
   }
 
   mixed() {
     const page = this.selected;
+    if (page !== this.live) return this.viewer?.mixed;
     if (!page?.content?.active) return;
-    const cells = page === this.live ? this.capture?.snapshot() : page.cells;
-    if (!cells) return;
-    const mixed = page.content.project(cells);
-    if (mixed && page.incomplete && page !== this.live)
-      return { ...mixed, lines: [...mixed.lines, t('lifecycle.historyUnverified')] };
-    return mixed;
+    const cells = this.capture?.snapshot();
+    return cells && page.content.project(cells);
   }
 
-  get displayTerminal() { return this.display?.terminal; }
+  get displayTerminal() { return this.history.terminal; }
+  trimHistory() { this.history.trim(); }
   theme() {
-    if (this.display) this.display.terminal.options.theme = this.source.options.theme;
+    this.history.theme(this.source);
     if (this.selected?.content?.active) this.notify();
   }
 
@@ -615,7 +608,8 @@ export class RunnerPages {
     this.save = undefined;
     this.capture?.dispose();
     this.connection?.dispose();
-    this.display?.terminal.dispose();
+    this.pendingSelection = false;
+    this.history.dispose();
     if (this.slot) void checkpoint(this.slot, undefined);
   }
 }

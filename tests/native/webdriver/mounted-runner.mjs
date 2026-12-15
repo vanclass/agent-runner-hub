@@ -17,6 +17,9 @@ export function mountedRunner(browser, operation, argument) {
       const identity = { tab, session: session.control.sessionId };
       switch (operation) {
         case 'identity': return identity;
+        case 'retain-terminal':
+          (window.historySessions ??= []).push(session);
+          return identity;
         case 'finalize-evidence': {
           const buffer = terminal.buffer.active, rows = [];
           for (let i = 0; i < buffer.length; i++) {

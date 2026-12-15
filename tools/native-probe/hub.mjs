@@ -175,6 +175,7 @@ export async function runProbe(args, { smoke = false } = {}) {
   cases.push(pageCase(values.get('--producer-source')), historyCase(values.get('--producer-source')));
   cases.push(pageCase(values.get('--producer-source'), true));
   if (process.platform === 'win32') cases.push(pageCase(values.get('--producer-source'), false, true));
+  if (process.platform === 'win32') cases.push(pageCase(values.get('--producer-source'), false, false, true));
   cases.push(providerSwitchCase(runnerRoot), providerNavigationCase(runnerRoot),
     providerNavigationCase(undefined, { source: values.get('--producer-source') }),
     providerNavigationCase(undefined, { source: values.get('--producer-source'), startupDefaults: true }));

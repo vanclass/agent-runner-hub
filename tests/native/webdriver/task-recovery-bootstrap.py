@@ -272,7 +272,7 @@ def run(args, installation, signals, case):
                 if pages and (signals / session).exists():
                     pages = False
                     page_fixture(runner, case, signals)
-                if (signals / "evict").exists() and not getattr(runner, "evicted", False):
+                if getattr(runner, "page_console", None) and (signals / "evict").exists() and not getattr(runner, "evicted", False):
                     runner.evicted = True
                     runner.page_console.raw_output("\n".join(f"scroll {i}" for i in range(200)))
                 for phase in ("visible_progress", "progress"):

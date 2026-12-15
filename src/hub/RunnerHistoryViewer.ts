@@ -1,8 +1,14 @@
 import { Terminal } from '@xterm/xterm';
 import { logScrollback } from './runnerPageCells';
 import { RunnerLogViewportState } from './runnerLogViewportState';
+import type { PageContent, PageSnapshot } from './pageContent';
+import type { HistoryPage } from './runnerPageHistory';
+import { t } from './i18n';
 
-export class RunnerHistoryViewer {
+type Page = { cells?: PageSnapshot; history?: HistoryPage; incomplete?: boolean; top?: number; content?: PageContent };
+type Mixed = ReturnType<PageContent['project']>;
+
+class HistoryView {
   readonly terminal: Terminal;
   readonly logViewport: RunnerLogViewportState;
 
@@ -13,11 +19,135 @@ export class RunnerHistoryViewer {
     this.logViewport = new RunnerLogViewportState(this.terminal);
   }
 
-  render(text: string, top?: number) {
-    if (this.logViewport.search.snapshot().open) this.logViewport.search.close();
-    this.terminal.clearSelection();
-    this.terminal.write('\x1bc\x1b[?25l' + text, () => {
-      if (top !== undefined) this.terminal.scrollToLine(top);
-    });
+  ready = false;
+  mixed?: Mixed;
+
+  leave(page: Page) {
+    const { terminal, logViewport } = this;
+    const { viewportY, baseY } = terminal.buffer.normal;
+    if (this.ready && !this.mixed) page.top = viewportY < baseY ? viewportY : undefined;
+    if (logViewport.search.snapshot().open) logViewport.search.close();
+    terminal.clearSelection();
+  }
+
+  render(page: Page, suffix: string) {
+    const host = this.terminal.element;
+    if (this.ready) {
+      // Recycle only a drained parser. Keep its previous rows off screen
+      // until xterm has painted this snapshot.
+      if (host) host.style.visibility = 'hidden';
+      this.terminal.reset();
+    }
+    this.ready = false;
+    const text = page.history?.text ?? page.cells!.lines.join('\r\n');
+    const finish = () => {
+      if (this.disposed) return;
+      if (page.top !== undefined) RunnerLogViewportState.scrollTo(this.terminal, page.top);
+      if (host) {
+        const painted = this.terminal.onRender(() => {
+          painted.dispose();
+          host.style.visibility = '';
+          this.ready = true;
+        });
+        this.terminal.refresh(0, this.terminal.rows - 1);
+      } else this.ready = true;
+    };
+    const prefix = '\x1b[?25l';
+    // Yield between parser batches. One pending slice bounds cancelled work.
+    // xterm keeps split Unicode and SGR state and paints the completed update.
+    // Dense styled snapshots contain many escape bytes per cell. Keep the
+    // slice close to two thousand rows without exceeding the input cap.
+    const batch = Math.min(512 * 1024, Math.max(256 * 1024,
+      Math.ceil(text.length * 2000 / (page.cells?.lines.length || logScrollback))));
+    if (text.length <= batch) return this.terminal.write(prefix + text + suffix, finish);
+    let offset = 0;
+    const next = () => {
+      if (this.disposed) return;
+      const start = offset;
+      offset += batch;
+      const part = (start ? '' : prefix + '\x1b[?2026h') + text.slice(start, offset);
+      if (offset < text.length) this.terminal.write(part, next);
+      else this.terminal.write(part + suffix + '\x1b[?2026l', finish);
+    };
+    next();
+  }
+
+  private disposed = false;
+  dispose() {
+    this.disposed = true;
+    this.terminal.dispose();
+  }
+}
+
+type Entry = { page: Page; snapshot: PageSnapshot | HistoryPage; suffix: string; view: HistoryView };
+
+// Only the attached reader keeps a previous terminal. Navigation never
+// transfers a pending parser or its viewport callback to another page.
+export class RunnerHistoryViewer {
+  private recent: Entry[] = [];
+  private current?: Entry;
+
+  get active() { return this.current?.view; }
+  get terminal() { return this.recent[0]?.view.terminal; }
+
+  show(source: Terminal, page?: Page) {
+    const snapshot = page?.history ?? page?.cells;
+    const warning = page?.history?.incomplete ? t('lifecycle.historyCoverageIncomplete')
+      : page?.incomplete ? t('lifecycle.historyUnverified') : '';
+    const suffix = warning ? '\r\n' + warning : '';
+    const mixed = page?.cells && page.content?.active ? page.content.project(page.cells) : undefined;
+    const previous = this.current;
+    const hit = this.recent.find(entry => entry.page === page && entry.snapshot === snapshot
+      && entry.suffix === suffix && !!entry.view.mixed === !!mixed);
+    if (previous && previous !== hit) {
+      previous.view.leave(previous.page);
+      if (!previous.view.ready) this.remove(previous.page);
+    }
+    this.current = undefined;
+    if (!page || !snapshot) return;
+
+    let entry = hit;
+    if (entry) {
+      this.recent.splice(this.recent.indexOf(entry), 1);
+    } else {
+      const obsolete = this.recent.findIndex(item => item.page === page);
+      const limit = source.element?.isConnected ? 2 : 1;
+      const recycled = obsolete >= 0 ? this.recent.splice(obsolete, 1)[0]
+        : this.recent.length >= limit ? this.recent.pop() : undefined;
+      let view: HistoryView;
+      if (recycled?.view.ready && !recycled.view.mixed && !mixed) {
+        view = recycled.view;
+      } else {
+        recycled?.view.dispose();
+        view = new HistoryView(source);
+      }
+      entry = { page, snapshot, suffix, view };
+      if (mixed) view.ready = true;
+      else view.render(page, suffix);
+    }
+    entry.view.mixed = mixed && warning ? { ...mixed, lines: [...mixed.lines, warning] } : mixed;
+    this.recent.unshift(entry);
+    this.current = entry;
+  }
+
+  remove(page: Page) {
+    const index = this.recent.findIndex(entry => entry.page === page);
+    if (index < 0) return;
+    const [entry] = this.recent.splice(index, 1);
+    if (this.current === entry) this.current = undefined;
+    entry.view.dispose();
+  }
+
+  trim() {
+    for (const entry of [...this.recent]) if (entry !== this.current) this.remove(entry.page);
+  }
+
+  theme(source: Terminal) {
+    for (const { view } of this.recent) view.terminal.options.theme = source.options.theme;
+  }
+
+  dispose() {
+    this.current = undefined;
+    this.trim();
   }
 }

@@ -9,27 +9,40 @@ import { TerminalLine } from './TerminalLine';
 import './mixedOutput.css';
 
 type Projection = NonNullable<ReturnType<PageContent['project']>>;
-type Props = { page: Projection; options: ITerminalOptions; viewport: RunnerLogViewportState;
+type Props = { page: Projection; historical: boolean; options: ITerminalOptions; viewport: RunnerLogViewportState;
   host: RefObject<HTMLDivElement>; onAway: (away: boolean) => void };
 
 function renderLines({ blocks, lines, first }: Projection, { theme }: ITerminalOptions,
-  copy: RunnerLogViewportState['copy']) {
+  copy: RunnerLogViewportState['copy'], historical: boolean) {
   const result: ReactNode[] = [];
-  const line = (i: number) => <TerminalLine key={i + first} line={lines[i]} theme={theme!} />;
   let cursor = 0;
+  function append(target: ReactNode[], end: number) {
+    while (cursor < end) {
+      const start = cursor;
+      // Keep normal-flow wrapping and selection. Plain, nonempty runs in a
+      // frozen page need only one text node between rich or styled rows.
+      if (historical) {
+        while (cursor < end && /^\x1b\[0m[^\x1b]+$/.test(lines[cursor])) cursor++;
+      }
+      const line = cursor > start
+        ? lines.slice(start, cursor).map(value => value.slice(4)).join('\n')
+        : lines[cursor++];
+      target.push(<TerminalLine key={first + start} line={line} theme={theme!} />);
+    }
+  }
   for (const block of blocks) {
     const Renderer = outputRenderers.get(block.content.kind);
     if (!Renderer) continue;
-    while (cursor < block.start) result.push(line(cursor++));
-    const fallback = [];
-    while (cursor < block.end) fallback.push(line(cursor++));
+    append(result, block.start);
+    const fallback: ReactNode[] = [];
+    append(fallback, block.end);
     result.push(<Renderer key={block.content.id} content={block.content} copy={copy} fallback={fallback} />);
   }
-  while (cursor < lines.length) result.push(line(cursor++));
+  append(result, lines.length);
   return result;
 }
 
-export function MixedOutput({ page, options, viewport, host, onAway }: Props) {
+export function MixedOutput({ page, historical, options, viewport, host, onAway }: Props) {
   const { owner } = page;
   const { copy, search } = viewport;
   useLayoutEffect(() => {
@@ -93,5 +106,5 @@ export function MixedOutput({ page, options, viewport, host, onAway }: Props) {
       }
       event.preventDefault();
       event.stopPropagation();
-    }}><div>{renderLines(page, options, copy)}</div></div>;
+    }}><div>{renderLines(page, options, copy, historical)}</div></div>;
 }

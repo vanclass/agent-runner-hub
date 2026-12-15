@@ -1,5 +1,6 @@
 import { test, expect, transport, configure, create, activePty, useRunnerTestSettings } from './runner-test-setup.mjs';
 import { generatedFixture } from './generated-image-fixture.mjs';
+import { tabAction } from './runner-tab-actions.mjs';
 import { PNG } from 'pngjs';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -95,6 +96,31 @@ async function setup(page, mounted = false, quick = false, viewportFixture = fal
     window.pagesTest = { events, frame, stream, pages, terminal, requests, presentation, packet, send, bind, settle, lines, control, restart };
   }, [mounted ? await activePty(page) : undefined, content]);
 }
+
+test('attachment restores selected cells before Local Control without reviving a deleted occurrence', async ({ page }) => {
+  await setup(page);
+  const result = await page.evaluate(async () => {
+    const { pages, control, bind, packet, send, settle, stream, lines } = window.pagesTest;
+    const bytes = [1, 2, 3, 4].map(i => bind(i, String(i)) + packet(String(i), 'body ' + i)).join('');
+    await send(bytes);
+    for (const id of [1, 2, 3]) settle(id);
+    pages.delete(2, false);
+    pages.select(1);
+    const { RunnerTerminalPresentation } = await import('/src/hub/RunnerTerminalPresentation.ts');
+    const attached = new RunnerTerminalPresentation();
+    attached.pages.bind(control, pages.latest, false, () => {});
+    attached.write(new TextEncoder().encode(bytes), () => {}, stream);
+    await attached.drained();
+    const restored = attached.pages;
+    const selected = restored.viewer && await lines(restored.viewer.terminal);
+    restored.select(2);
+    const earlier = restored.viewer && await lines(restored.viewer.terminal);
+    const live = await lines(attached.terminal);
+    attached.dispose();
+    return { count: restored.count, selected, earlier, live };
+  });
+  expect(result).toEqual({ count: 3, selected: ['body 3'], earlier: ['body 1'], live: ['body 4'] });
+});
 
 test('generation startup cuts without a turn keep cold replay on the main page', async ({ page }) => {
   await setup(page);
@@ -1319,6 +1345,126 @@ test('explicit account and command input leave history while background output s
   }
 });
 
+test('revisits reuse completed output and closing the tab releases every history terminal', async ({ page }) => {
+  await setup(page, true);
+  await page.evaluate(async () => {
+    const { send, bind, packet, terminal } = window.pagesTest;
+    const prototype = Object.getPrototypeOf(terminal);
+    const { write, dispose } = prototype;
+    const terminals = new Set();
+    const stats = window.historyStats = { terminals, released: [], writes: 0 };
+    prototype.write = function (data, callback) {
+      if (typeof data === 'string' && data.includes('retained row')) {
+        terminals.add(this);
+        stats.writes++;
+      }
+      return write.call(this, data, callback);
+    };
+    prototype.dispose = function () {
+      if (terminals.delete(this)) {
+        stats.released.push(new WeakRef(this));
+        if (this.element) stats.released.push(new WeakRef(this.element));
+      }
+      return dispose.call(this);
+    };
+    for (let i = 1; i <= 4; i++)
+      await send(bind(i, String(i)) + packet(String(i), 'retained row\r\n'.repeat(300) + 'tail' + i));
+  });
+  const open = async number => {
+    await page.locator('.work-pages').getByText(String(number)).click();
+    await expect(page.locator('.work-page-output')).toContainText('tail' + (5 - number));
+  };
+  await open(2);
+  await open(3);
+  const writes = await page.evaluate(() => window.historyStats.writes);
+  for (const n of [2, 3, 2, 3]) await open(n);
+  expect(await page.evaluate(() => window.historyStats.writes)).toBe(writes);
+  await open(4);
+  expect(await page.evaluate(() => window.historyStats.terminals.size)).toBeLessThanOrEqual(2);
+  const row = page.locator('.runner-row.active');
+  await tabAction(row, 'close');
+  const dialog = page.locator('.tab-close-dialog');
+  if (await dialog.isVisible()) await dialog.locator('.tab-close-actions button').last().click();
+  await expect(page.locator('.runner-row')).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => window.historyStats.terminals.size)).toBe(0);
+  await expect.poll(async () => {
+    await page.requestGC();
+    return page.evaluate(() => window.historyStats.released.filter(ref => ref.deref()).length);
+  }).toBe(0);
+});
+
+test('leaving an unfinished historical parse cannot scroll a later page', async ({ page }) => {
+  await setup(page, true);
+  await page.evaluate(async () => {
+    const { send, bind, packet } = window.pagesTest;
+    const line = '\x1b[32m' + '가😀abc'.repeat(10) + '\x1b[m\r\n';
+    await send(bind(1, 'one') + packet('one', line.repeat(4000) + 'older end'));
+    await send(bind(2, 'two') + packet('two', 'newer\r\n'.repeat(60) + 'newer end'));
+    await send(bind(3, 'three') + packet('three', 'live'));
+  });
+  const nav = page.locator('.work-pages');
+  await expect(nav.getByText('3')).toBeVisible();
+  await nav.evaluate(async node => {
+    node.querySelectorAll('button')[4].click();
+    await Promise.resolve();
+    node.querySelectorAll('button')[3].click();
+  });
+  const rows = page.locator('.work-page-output .xterm-rows');
+  await expect(rows).toContainText('newer end');
+  await nav.getByText('3').click();
+  await expect(rows).toContainText('older end');
+  await expect(rows).toContainText('가😀abc');
+  await nav.getByText('2').click();
+  await expect(rows).toContainText('newer end');
+});
+
+test('alternating completed pages restores each reader and supersedes rapid selections', async ({ page }) => {
+  await setup(page, true);
+  await page.evaluate(async () => {
+    const { send, bind, packet } = window.pagesTest;
+    for (let i = 1; i <= 4; i++) {
+      const body = Array.from({ length: 250 }, (_, n) => 'work' + i + ' line' + n).join('\r\n');
+      await send(bind(i, String(i)) + packet(String(i), body));
+    }
+  });
+  const nav = page.locator('.work-pages'), output = page.locator('.work-page-output');
+  await nav.getByText('2').click();
+  await expect(output).toContainText('work3 line249');
+  await output.locator('textarea').press('PageUp');
+  await expect(output).not.toContainText('work3 line249');
+  const top = await output.locator('.xterm-rows > div').first().textContent();
+  await page.evaluate(async () => {
+    const { RunnerLogViewportState: viewport } = await import('/src/hub/runnerLogViewportState.ts');
+    const scroll = viewport.scrollTo;
+    window.restores = [];
+    viewport.scrollTo = (terminal, line) => {
+      const start = performance.now();
+      scroll(terminal, line);
+      if (terminal.element?.classList.contains('work-page-output'))
+        window.restores.push({ line, elapsed: performance.now() - start });
+    };
+  });
+  await nav.getByText('3').click();
+  await expect(output).toContainText('work2 line249');
+  await nav.evaluate(node => {
+    for (const number of [4, 1, 3, 4, 2]) node.querySelectorAll('button')[number + 1].click();
+  });
+  await expect(output.locator('.xterm-rows > div').first()).toHaveText(top);
+  await expect(nav.locator('[aria-current]')).toHaveText('2');
+  expect(await page.evaluate(() => window.restores)).toEqual([]);
+  for (const n of [3, 4]) {
+    await nav.getByText(String(n)).click();
+    await expect(output).toContainText('work' + (5 - n) + ' line249');
+  }
+  await nav.getByText('2').click();
+  await expect(output.locator('.xterm-rows > div').first()).toHaveText(top);
+  const restores = await page.evaluate(() => window.restores);
+  expect(restores).toHaveLength(1);
+  console.log('Restored evicted history', restores);
+  await nav.getByText('1').click();
+  await expect(page.locator('.terminal-host .xterm-rows')).toContainText('work4 line249');
+});
+
 test('inactive Runner keeps parsing behind one stable historical viewer', async ({ page }) => {
   await setup(page, true);
   const host = page.locator('.terminal-host');
@@ -1480,8 +1626,14 @@ test('a split commit survives resize and independent work recovers after a prefi
     presentation.terminal.reset();
     await send(bind(2, 'later') + packet('later', 'independent'));
     const after = await lines();
+    // The reset left no captured rows. Rotation retires the empty page and
+    // publishes a diagnostic. Do not read live rows as the missing history.
     pages.select(1);
-    const missing = await lines();
+    if (pages.viewer || pages.count !== 1 || pages.index !== 0) throw Error('Empty page retained');
+    const warning = presentation.notifications.entries.find(entry => entry.text.key === 'lifecycle.historyUnverified');
+    if (!warning) throw Error('Missing history diagnostic');
+    const { tr } = await import('/src/hub/i18n.ts');
+    const missing = [tr(warning.text), warning.output ?? ''];
     window.pagesTest.settle(1);
     pages.delete(1, false);
     return { before, direct, count: pages.count, after, missing };

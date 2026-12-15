@@ -1,0 +1,51 @@
+# Session Report
+
+## 1. Task Info
+- Task Number: 754
+- Task Title: Faster navigation between completed Runner logs
+- Task Title (KR): 완료된 Runner 로그 페이지 이동 속도 개선
+- Summary: Measure Windows Hub navigation and reduce repeated historical rendering while preserving terminal interaction, mixed output and recovery.
+- Summary (KR): Windows Hub에서 페이지 이동 시간을 측정하고 터미널 조작, 혼합 출력 및 복구 동작을 유지하면서 과거 로그의 반복 렌더링을 줄인다.
+
+## 2. Work Plan
+- Trace selection, snapshot, terminal, mixed output, checkpoint and viewport ownership. Measure completed pages on first access, revisit and rapid switching with live traffic.
+- Use the baseline to remove redundant work with bounded resources and guard obsolete selections. Keep live output and recovery independent.
+- Repeat the desktop observations, check lifecycle and interaction regressions, and document results and limitations.
+
+## 3. Work Summary
+- RunnerPages remains the only owner of execution identity, immutable cells, selected record, retention and recovery checkpoints. It publishes the final mounted selection in a microtask and skips identical selections. Other publication and disposal paths supersede pending work.
+- RunnerHistoryViewer keeps up to two read-only views for the mounted reader. Snapshot identity, occurrence, coverage text and mixed availability determine reuse. A fit drops the spare and reflows the active xterm. Theme changes update cached terminals. Detach releases the spare, removal releases the affected view, and disposal and inventory restoration clear the cache. Leaving a page records its own viewport. The independent live terminal continues parsing.
+- Large cold replays use bounded sequential writes and xterm synchronized output. Disposing a pending view stops later batches and prevents late scroll restoration. One parser owns ordered Unicode and escape state. Parallel replay would compete on the WebView thread and process obsolete pages. No speculative replay runs at startup.
+- For historical rich output the existing PageContent projection feeds MixedOutput directly. The reader coalesces consecutive nonempty default-style rows into pre-wrapped text between styled rows, blank lines and verified blocks. Rich components, copy, selection and search retain their existing owners. Caching only joined strings would leave the dominant parsing cost. A custom virtual log would duplicate wrapping and interaction behavior.
+- Updated the existing Work pages section in docs/implementation_specs/runner_terminals.md and its links to src/hub/RunnerHistoryViewer.ts, RunnerLogViewport.tsx and tests/native/webdriver/page-latency.mjs. The existing IMPLEMENTATION_SPEC_INDEX.md route and tests/e2e/work-pages.spec.mjs remain applicable. The AgentRunnerHub policy index had no matching retrieval change. Runner protocol, history source, retention settings and recovery contracts are unchanged.
+
+## 4. Validation Evidence
+- Windows x64 Tauri WebView2, native probe page-latency, nonactivating displayed window, 80 × 24, two Runner tabs. The probe uses a controlled producer with completed work, substitutes synthetic immutable resolved snapshots and clicks the mounted Hub's actual page buttons through WebDriver. Time starts just before DOM click dispatch and ends at consecutive animation frames with the target end row inside the visible viewport, the correct page selected and measured writes drained. This includes presentation and layout, excludes hardware input and does not measure physical display scanout. Rich sampling additionally requires a rendered Markdown heading. First accesses use different snapshots, followed by eight alternating 2 ↔ 3 revisits. Busy trials inject 20 ms live and inactive terminal traffic, interleaving six single clicks and six eight-click bursts across pages 2, 3 and 4.
+- Baseline 9b65b989 in temp/native-probe. At 10,000 plain rows the repeat median was 127.5 ms, with 107.75 ms in xterm parsing including 0.6 ms reset, 0.7 ms joining 668,840 UTF-16 units, 1.4 ms total synchronous selection, 2.05 ms through the React commit microtask and 0.2 ms for the following forced layout. Styled rows used 2,258,682 units and 183.2 ms parser time. Mixed output cost 41.1 ms through commit (including layout effects), up to 0.1 ms projecting placements and 12.45 ms parsing a hidden duplicate. These intervals overlap. Checkpoint JSON preparation was at most 0.1 ms for individual repeats. Native acknowledgement is asynchronous. Snapshot serialization occurs at sealing, with zero calls required to revisit. Twenty live-tail snapshot calls averaged 0.12 ms.
+- Before optimization, all six styled bursts briefly lost the target after showing it. They submitted about 18 million UTF-16 units each. Background traffic alone changed the styled median from 220.35 to 221.3 ms. The first implementation (79b902db) cut burst median to 26.25 ms but 64 Ki-unit batches and fresh terminal setup raised first styled display to 635 ms. The revised reader reuses drained shells and uses larger cancellable batches.
+- Chromium fixture evidence is separate. Before the change four revisits raised complete writes from two to six and the reader returned to row 227 instead of 203. Afterward both first writes sufficed, no scroll adjustment was needed on a hit, and one forced eviction restored row 203 in 0.4 ms inside scrollTo, with displayed row equality checked separately. Weak references to disposed terminals and detached elements cleared after tab closure and requested GC.
+- The initial focused browser batch passed 84 checks with one failure. The prefix-gap test was reading the independent live terminal through a fallback after rotation dropped an empty page. It now checks the existing retirement, diagnostic and absence of a viewer. It passed alongside a new interrupted Unicode replay check. Revised-reader runs passed eight navigation, rich, search, disposal, cold and gap checks and nine attachment, restart, mixed, inactive and retention checks. Wider coverage included mouse drag-copy, keyboard copy, wrapping, blank lines, theme, resize, images, Markdown, charts, tables and diagrams.
+- Final Windows comparison (15e579ee). Times in ms. First columns list both samples in page order, with no tail estimate from two observations. Other columns give median / maximum as a small-sample tail. The burst ends after the eighth click's selected content stabilizes, measured from the first click.
+
+| Workload | First before | First after | Repeat before | Repeat after |
+| --- | --- | --- | --- | --- |
+| 300 ordinary rows | 183, 31.6 | 147.9, 165.5 | 27.1 / 29.6 | 16.7 / 24.6 |
+| 10,000 plain | 162.2, 149 | 167, 167.1 | 127.5 / 149.1 | 14.9 / 17.7 |
+| 10,000 styled with Unicode | 330, 216.1 | 393.9, 292.5 | 220.4 / 264.4 | 21.7 / 39 |
+| 1,000 mixed with Markdown | 228.6, 137.5 | 20.9, 14.1 | 136.3 / 190.2 | 14 / 20.9 |
+| Styled with both tabs writing | — | — | 221.3 / 248.5 | 24.3 / 31.2 |
+| Styled eight-click burst | — | — | 1716.7 / 1756.4 | 23.9 / 26.8 |
+
+- All 32 repeats and all six styled bursts sent zero historical bytes after warming. No stale target was observed. In a separate final run phase, controlled Runner progress crossed 20 mixed single/burst pairs (burst median 14 ms, max 21.3), and returning to live showed the final step. The same-task burst tests coalescing. The Chromium cancellation check also changes pages after dispatch.
+- First access to plain and styled text still pays xterm setup or reset, parsing and paint. The first two ordinary pages each opened a terminal, compared with one opening before. Cold styled parser median was 182.6 ms. Batching leaves room for other input and cancellation but adds inter-batch time. The 256–512 Ki UTF-16 unit range reduces scheduling overhead relative to the first iteration. Misses can still be slower than baseline. A third distinct page may evict a previous view. No active work is spent warming unrelated history.
+- WebView JS heap in decimal MB before / after implementation at start 35.9 / 30.2, ordinary 37.5 / 28.7, large 82.9 / 56.7, styled 142.3 / 62.0, after bursts 220.0 / 68.1, mixed 51.4 / 71.4, deletion and eviction 51.4 / 79.9. These are unforced GC samples, not retained heap or process RSS. Final post-deletion samples include the added real output trial. Mounted elements on mixed fell from 2251 to 184. The final cache held two views through repeated navigation, one after deletion and zero after retention eviction. Budget is one additional parsed scrollback for the attached tab. Browser disposal and weak-reference checks supplement the native profile teardown measurements.
+
+- The baseline and both intermediate native work-pages runs failed at Restore fifth. An idle fixture also consumed the active Runner’s eviction signal. Scoping the signal and checking live continuation before recovery isolated a restored inventory with no rebuilt historical cells. A focused attachment test reproduced this before Local Control connected. RunnerPages now recognizes replayed cuts through the checkpointed writer boundary, preserving the selection and skipping deleted occurrences. The new test and seven related cold, replacement and lifecycle checks passed.
+- Final Windows probe 15e579ee passed all four cases (runner-work-pages, page-latency, runner-page-history and runner-controlled-replacement) with the current Tauri build. The exploratory latency probe initially failed on a transient styled target. Comparable runs measured stable rendered content and captured intervening stale frames. Final Chromium batch e2834814 passed all 87 work-pages, page-history and log-viewport checks. Git diff whitespace checks passed.
+
+## 5. User Verification Message
+- Revisit pages 2 and 3 while live output continues. Windows median latency for 10,000 plain rows fell from 127.5 to 14.9 ms and eight rapid clicks from 1716.7 to 23.9 ms. Scroll up, switch pages and return to confirm the same reading position. Uncached styled pages can still take 293–394 ms on this host. The attached reader keeps a second view to avoid replay on nearby revisits.
+
+<!-- TASK_END_RUNTIME_METADATA_BEGIN -->
+artifact_ref_json: {"repository_namespace":"project-d095b183621fc82fa74029d3","task_number":"754","task_workload_id":"3af5d62a0e154312ae198cdacb0eb9a6"}
+<!-- TASK_END_RUNTIME_METADATA_END -->
