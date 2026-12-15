@@ -329,7 +329,17 @@ test('Runner tab menu Finalize selects its suspended Runner and preserves the dr
   await expect(reply).toHaveValue('');
   await reply.press('Escape');
   await expect.poll(() => page.evaluate(() => window.__nativeFixture.writes.length)).toBe(1);
-  await state(page, { foreground: false, receipt: 'CANCELLED', result: { state: 'rejected', code: 'CANCELLED' } });
+  const reads = () => page.evaluate(id => window.__nativeFixture.observationReads.filter(key => key === id).length, id);
+  const before = await reads();
+  await page.evaluate(id => {
+    window.__nativeFixture.sessions.get(id).control.observation.attention.termination_confirmation_active = true;
+  }, id);
+  await state(page, { foreground: false, receipt: 'CANCELLED', result: {
+    state: 'rejected', task_operation: { kind: 'finalize', operation_id: 'cancel-finalize', outcome: 'cancelled' },
+  } });
+  await expect(reply).toHaveCount(0);
+  await expect.poll(reads).toBe(before + 1);
+  await expect(page.locator('.runner-output-diagnostic')).toHaveCount(0);
   await expect(draft(page)).toHaveValue('Unsent Task instruction');
   await expect(page.locator('.pending-attachments')).toContainText('keep.txt');
 });
@@ -553,6 +563,7 @@ test('Runner tab menu Settle retries the exact restored detached Task and retire
         await f.publish(id);
       });
       await expect(timeoutNotice).toBeVisible();
+      await expect(timeoutNotice).toContainText('Delivery outcome unknown: CONTROL_COMPLETION_TIMEOUT');
       await expect(page.locator('.hub-activity')).not.toContainText('Settlement submitted');
       await expect((await openTabMenu(row(page))).locator('[data-context-item="settle"]')).toHaveCount(0);
       await page.getByRole('menu').press('Escape');

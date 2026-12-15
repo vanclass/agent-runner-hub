@@ -105,6 +105,8 @@ export function presentTabSettlement({ presentation, quick }: RunnerSession, sou
     return quick.feedback.showCommandDetail('');
   }
   const code = result.diagnostic?.failure_code ?? result.diagnostic?.actual_result;
+  if (result.outcome === 'outcome_unknown' && code === 'CONTROL_COMPLETION_TIMEOUT')
+    return quick.feedback.showCommandDetail(msg('runtime.session.deliveryFailure', { diagnostic: code }), source);
   quick.feedback.showCommandDetail(typeof code === 'string' ? msg('config.requestFailed', { code }) : msg('config.receiptUnknown'), source);
 }
 
@@ -132,6 +134,7 @@ export async function runTabWork(session: RunnerSession, action: TabWorkAction) 
       session.presentSubmission(attempt);
       return quick.feedback.showCommandDetail('');
     }
+    const origin = control.authenticatedConnection;
     const attempt = await control.commands.command(commands[action], () => action === 'finalize'
       ? session.actions.command(commands.finalize).state === 'available' : !!session.actions.work?.[action]);
     if (attempt.state === 'pending') {
@@ -141,12 +144,26 @@ export async function runTabWork(session: RunnerSession, action: TabWorkAction) 
     if (attempt.state === 'pending') return quick.feedback.showCommandDetail(msg('config.receiptUnknown'));
     const outcome = submissionOutcome(control, attempt, session.view.name);
     if (outcome.state !== 'delivered') {
-      session.presentSubmission(attempt);
+      const present = () => {
+        const result = attempt.result;
+        if (action === 'finalize' && result?.phase === 'completed' && result.ownerStatus === 'CANCELLED'
+          && result.task_operation?.kind === 'finalize' && result.task_operation.outcome === 'cancelled') {
+          session.presentation.notifications.remove(attempt);
+          // The cancellation receipt can precede Runner clearing its confirmation flag.
+          const attention = control.snapshot.observation?.attention;
+          if (origin && same(origin, control.authenticatedConnection)
+            && attention?.termination_confirmation_active && !attention.foreground_interaction_active)
+            void control.fresh().catch(() => {});
+          return;
+        }
+        session.presentSubmission(attempt);
+      };
+      present();
       if (attempt.state === 'unknown' && attempt.result?.code === 'CONTROL_COMPLETION_TIMEOUT') {
         void control.when(() => attempt.state !== 'unknown' ? true
           : control.snapshot.state === 'disconnected' || control.snapshot.features?.generation !== generation
             ? false : undefined).then(settled => {
-          if (settled) session.presentSubmission(attempt);
+          if (settled) present();
         });
       }
       return quick.feedback.showCommandDetail('');
