@@ -78,6 +78,15 @@
 .work-toast-heading time, .work-toast-processing-label, .work-toast-context { color: var(--muted); font-size: 12px; }
 .work-toast-processing-label { color: var(--accent); }
 .work-toast-name { font-size: 14px; }
+.hub .work-toast-card:has(.work-toast-details) {
+  grid-template-rows: 18px 18px 16px 16px;
+  gap: 2px;
+  padding-block: 6px;
+  line-height: 1.25;
+}
+.work-toast-details { display: flex; gap: 5px; min-width: 0; color: var(--muted); }
+.work-toast-details .work-toast-context { min-width: 28%; }
+.work-toast-details .work-toast-context + .work-toast-context::before { content: '· '; }
 .work-toast-name, .work-toast-context { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 @keyframes work-toast-enter {

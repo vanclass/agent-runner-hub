@@ -1,6 +1,7 @@
 import { useId, useReducer } from 'react';
 import { useHubTranslation } from './i18n';
 import type { RunnerStatusNotifications } from './RunnerStatusNotifications';
+import type { TaskUserAction } from './runnerControl';
 import { RetainedTerminationOutput } from './RunnerTerminationNotice';
 
 type Entry = RunnerStatusNotifications['entries'][number];
@@ -47,12 +48,20 @@ function StatusIncident({ entry, toggle, dismiss }: {
   </div>;
 }
 
-export function RunnerStatusStack({ notifications }: { notifications: RunnerStatusNotifications }) {
-  const { tr } = useHubTranslation();
+export function RunnerStatusStack({ notifications, action }: {
+  notifications: RunnerStatusNotifications; action?: TaskUserAction;
+}) {
+  const { tr, t } = useHubTranslation();
   const [, redraw] = useReducer(value => value + 1, 0);
   const { entries, progress } = notifications;
-  if (!entries.length && !progress) return null;
+  if (!entries.length && !progress && !action) return null;
   return <div className="runner-output-diagnostics">
+    {action && <details className="runner-output-status" key={action.exec_run_id}>
+      <summary><strong>{t('notificationSounds.taskAction')}</strong> · {action.user_action}</summary>
+      <div>{t('notificationSounds.blockingReason')} · {action.reason}</div>
+      <div>{t('notificationSounds.remainingWork')} · {action.requirement}</div>
+      <div>{t('notificationSounds.taskIdentity', { id: action.task_workload_id })} · {t('notificationSounds.executionIdentity', { id: action.exec_run_id })}</div>
+    </details>}
     {entries.map(entry => <StatusIncident key={entry.id} entry={entry}
       toggle={() => { notifications.toggle(entry.id); redraw(); }}
       dismiss={() => { notifications.dismiss(entry.id); redraw(); }} />)}

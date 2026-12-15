@@ -20,6 +20,8 @@ type NotificationContent = {
   heading: string;
   title: string;
   titleTooltip?: string;
+  identity?: string[];
+  remaining?: string;
   context?: string;
 };
 

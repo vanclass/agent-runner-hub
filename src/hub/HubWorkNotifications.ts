@@ -1,5 +1,6 @@
 import { checkpoint, retained } from './hubAttachment';
-import type { RunnerObservation } from './runnerControl';
+import type { RunnerObservation, TaskUserAction } from './runnerControl';
+import type { WorkObservation } from './runnerWork';
 import type { RunnerSession } from './RunnerSession';
 import type { RunnerSessions } from './RunnerSessions';
 import { issueUserAction, taskPreparationFailed, workKey, type TaskOperation, type WorkAttempt, type WorkSuccess } from './runnerWork';
@@ -9,7 +10,11 @@ import type { DispatchNotification } from './notificationDispatch';
 type Outcome = 'workCompleted' | 'workInterrupted';
 type Request = { scope: string; keys: string[]; revision?: number };
 type TabState = { completed: Set<string>; interruptions: Set<string>; nextCard: number;
-  attention?: string[]; request?: Request; cards?: { id: string; keys: string[] }[] };
+  attention?: string[]; request?: Request; taskActions?: string[]; cards?: { id: string; keys: string[] }[] };
+
+function actionKey(workload: string, execution: string) {
+  return JSON.stringify(['task-action', workload, execution]);
+}
 
 export type RunnerNotice = {
   tabId: string;
@@ -20,6 +25,7 @@ export type RunnerNotice = {
   project?: string;
   revision?: string;
   operation?: TaskOperation;
+  action?: TaskUserAction;
   preparation?: { resumable: boolean; code: string };
 };
 
@@ -39,7 +45,7 @@ function attentionRequests(observation: RunnerObservation, control: RunnerSessio
   if (execution.lifecycle_state === 'AWAITING_USER_COMMAND'
     && ['authentication_recovery', 'model_recovery', 'capacity_exhausted'].includes(reason)) keys.push(reason);
   if (response && attention.foreground_interaction_active && !keys.length
-    && observation.issue_run_user_action?.status !== 'required'
+    && !control.taskUserAction && observation.issue_run_user_action?.status !== 'required'
     && observation.subagent_run?.session_state !== 'output_correction_required') keys.push('foreground');
   return keys;
 }
@@ -115,7 +121,7 @@ export class HubWorkNotifications {
           && typeof view.exitCode === 'number' && view.exitCode !== 0;
         // Abnormal exit can justify a notification while authoritative Work is still pending.
         if (interrupted || abnormalExit && ['execution_started', 'active'].includes(evidence.state) && evidence.outcome === 'pending')
-          this.interrupt(session, evidence.run_mode, workKey(current, evidence));
+          this.interruptWork(session, evidence, workKey(current, evidence));
       }
       for (const [id, state] of this.tabs) {
         if (visible.has(id)) this.save(id, state);
@@ -150,7 +156,7 @@ export class HubWorkNotifications {
     if (!control.work.hasConfirmedStart(attempt) || work.termination_action || work.operation_id) return;
     if (work.interruption_event_id !== undefined) {
       if (work.interruption_event_id > work.started_event_id && work.outcome === 'interrupted')
-        this.interrupt(session, work.run_mode, JSON.stringify(['interrupt', attempt.identity,
+        this.interruptWork(session, work, JSON.stringify(['interrupt', attempt.identity,
           control.snapshot.runnerSessionId, work.observation_id, work.interruption_event_id]));
       if (work.outcome === 'interrupted') return;
     }
@@ -161,7 +167,29 @@ export class HubWorkNotifications {
     if (work.state === 'failed' && work.outcome === 'failed' && (work.terminal || work.owner === 'task_lifecycle')
       || work.outcome === 'interrupted' && (work.terminal && work.state === 'interrupted'
         || work.state === 'suspended' && ['task_suspension', 'issue_user_pause'].includes(work.owner)))
-      this.interrupt(session, work.run_mode, key);
+      this.interruptWork(session, work, key);
+  }
+
+  private interruptWork(session: RunnerSession, work: WorkObservation, key: string) {
+    if (work.run_mode !== 'task-run' || work.work_id?.kind !== 'task'
+      || !['suspended', 'incomplete'].includes(work.state)) return this.interrupt(session, work.run_mode, key);
+
+    const { control, view } = session;
+    const state = this.claimInterruption(view.id, key);
+    if (!state) return;
+    const workload = work.work_id.id;
+    const matches = () => {
+      const action = control.taskUserAction;
+      return action?.task_workload_id === workload && (!work.execution_id || work.execution_id === action.exec_run_id)
+        || !!work.execution_id && state.taskActions?.includes(actionKey(workload, work.execution_id));
+    };
+    if (matches()) return;
+    // Work can precede its observation. Join the control owner's ordered refresh before sounding.
+    const reconcile = () => {
+      if (this.tabs.get(view.id) === state && !view.closing && !control.tabClosing && !matches())
+        this.deliver(session, work.run_mode, 'workInterrupted');
+    };
+    void control.fresh().then(reconcile, reconcile);
   }
 
   private save(id: string, state: TabState) {
@@ -188,22 +216,27 @@ export class HubWorkNotifications {
     this.deliver(session, runMode, 'workCompleted', { completionKey: key, revision, operation });
   }
 
+  private claimInterruption(tab: string, key: string) {
+    const state = this.tabState(tab);
+    if (state.interruptions.has(key)) return;
+    state.interruptions.add(key);
+    return state;
+  }
+
   private interrupt(session: RunnerSession, runMode: string, key: string, preparation?: RunnerNotice['preparation'], operation?: TaskOperation) {
-    const { interruptions } = this.tabState(session.view.id);
-    if (interruptions.has(key)) return;
-    interruptions.add(key);
-    this.deliver(session, runMode, 'workInterrupted', { preparation, operation });
+    if (this.claimInterruption(session.view.id, key))
+      this.deliver(session, runMode, 'workInterrupted', { preparation, operation });
   }
 
   private deliver({ view, control }: RunnerSession, runMode: string, category: RunnerNotice['category'],
-    { completionKey, revision, preparation, operation, keys }: Pick<RunnerNotice, 'revision' | 'preparation' | 'operation'>
+    { completionKey, revision, preparation, operation, keys, action }: Pick<RunnerNotice, 'revision' | 'preparation' | 'operation' | 'action'>
       & { completionKey?: string; keys?: string[] } = {}) {
     const observation = control.observationFresh ? control.snapshot.observation : undefined;
     const target = observation?.run_mode === runMode ? observation.target : undefined;
     const eventId = completionKey ?? ++this.tabState(view.id).nextCard;
     const popup = this.card({ tabId: view.id, eventId, tabName: view.name, runMode, category,
       project: target?.binding_state === 'bound' ? target.project || undefined : undefined,
-      revision, preparation, operation });
+      revision, preparation, operation, action });
     const state = this.tabState(view.id);
     if (keys) (state.cards ??= []).push({ id: popup.id, keys });
     void this.save(view.id, state).then(() => {
@@ -240,8 +273,18 @@ export class HubWorkNotifications {
       || previous?.scope.startsWith('issue:') !== (observation.run_mode === 'issue-run')) state.request = undefined;
     state.attention = attention;
     const active = keys(attention, state.request);
-    this.retire(session.view.id, active);
     const added = active.filter(key => !old.includes(key));
+    const action = session.control.taskUserAction;
+    if (action) {
+      const key = actionKey(action.task_workload_id, action.exec_run_id);
+      active.push(key);
+      const seen = state.taskActions ??= [];
+      if (!seen.includes(key)) {
+        seen.push(key);
+        this.deliver(session, observation.run_mode, 'userRequest', { keys: [key], action });
+      }
+    }
+    this.retire(session.view.id, active);
     if (added.length) this.deliver(session, observation.run_mode, 'userRequest', { keys: added });
   }
 }

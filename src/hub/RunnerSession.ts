@@ -514,6 +514,7 @@ export class RunnerSession {
     else if (this.view.status === 'starting' || state === 'connecting' || this.control.recovery.busy) activity = 'starting';
     else if (settlementActivity === 'activity.settlementResponse') activity = 'attention';
     else if (observedActivity === 'idle' && settlementActivity) activity = 'starting';
+    else if (this.control.taskUserAction && observedActivity === 'suspended') activity = 'attention';
     else activity = observedActivity ?? 'unknown';
     const groups = activity === 'mixed' ? observation?.issue_run_activity_groups : undefined;
     const issueRunActivityGroups = groups && Number.isSafeInteger(groups.active) && groups.active > 0
@@ -522,6 +523,7 @@ export class RunnerSession {
       && issueUserAction(undefined, observation) === 'required';
     const synchronizing = activity === 'unknown' && this.view.status === 'running' && deliveryIncomplete === true;
     return { ...this.view, ...this.tabIdentity.display, activity, synchronizing, freshWorkBlock: this.actions.freshWork.reason,
+      taskUserActionRequired: activity === 'attention' && !settlementActivity && !!this.control.taskUserAction,
       issueRunActivityGroups, issueUserActionRequired, removalRisk: this.removalRisk,
       settlementActivity: activity === 'starting' ? settlementActivity : undefined,
       unreadCompletion: this.control.work.unread };

@@ -740,6 +740,172 @@ test('Project attention uses the desktop popup and exact operation destination',
   });
 });
 
+async function setupTaskAction(page, desktopWorkPopups = true, userRequest = 'request.wav') {
+  await exportTransport(page, transport);
+  await page.addInitScript(({ desktopWorkPopups, userRequest }) => {
+    localStorage.setItem('agent-runner-hub.preferences.v1', JSON.stringify({
+      version: 1, language: 'en', theme: 'light', singleEntry: {}, desktopWorkPopups,
+      desktopWorkCopyRevision: true, workCompletionUrlEnabled: true,
+      notificationSounds: { userRequest, workInterrupted: 'interrupt.wav', workCompleted: 'done.wav' },
+    }));
+  }, { desktopWorkPopups, userRequest });
+  await configure(page);
+  await page.evaluate(async () => {
+    const { NotificationSoundPlayer } = await import('/src/hub/notificationSoundPlayback.ts');
+    window.exportFixture.sounds = [];
+    NotificationSoundPlayer.prototype.notify = async sound => !!window.exportFixture.sounds.push(sound);
+  });
+  await create(page);
+  return activeFixtureSession(page);
+}
+
+async function taskAction(page, id, exec, activity = 'attention', incomplete = false) {
+  await page.evaluate(async ({ id, exec, activity, incomplete }) => {
+    const f = window.__nativeFixture, session = f.sessions.get(id);
+    const { observation } = session.control;
+    session.feature.config.current.run_mode = 'task-run';
+    session.feature.config.current.target = session.feature.config.targets.find(target => target.project)?.id ?? 'workspace';
+    session.incomplete = incomplete;
+    session.control.activity = activity;
+    observation.execution.lifecycle_state = activity === 'running' ? 'EXECUTING' : 'TASK_SUSPENDED';
+    Object.assign(observation.attention, {
+      suspension_status: activity === 'running' ? 'inactive' : 'active',
+      suspension_reason: 'TASK_OBJECTIVE_UNMET',
+      task_user_action: exec ? { task_workload_id: 'job-42', exec_run_id: exec,
+        user_action: '계정을 연결하세요', reason: '연결이 끊겼습니다', requirement: '배포 확인' } : null,
+    });
+    await f.publish(id);
+  }, { id, exec, activity, incomplete });
+}
+
+test('Task action wins over interruptions and follows the exact Runner and reporting execution', async ({ page }) => {
+  const first = await setupTaskAction(page);
+  await create(page);
+  const second = await activeFixtureSession(page);
+  await chooseAppPreference(page, 'settings', 'language', 'ko');
+  await page.keyboard.press('Tab');
+  const cards = () => page.evaluate(() => window.exportFixture.cards);
+  const sounds = () => page.evaluate(() => window.exportFixture.sounds);
+  const work = { run_mode: 'task-run', work_id: { kind: 'task', id: 'job-42' }, execution_id: 'one' };
+  await publishExportWork(page, first, 1, 'active', work);
+  await taskAction(page, first, 'one');
+  await expect.poll(cards).toMatchObject([{ heading: '사용자 조치 대기', title: '계정을 연결하세요',
+    context: '연결이 끊겼습니다', remaining: '배포 확인', identity: [expect.stringMatching(/1/), expect.any(String), '작업 job-42'] }]);
+  const incident = { ...work, owner: 'task_suspension', outcome: 'interrupted', interruption_event_id: 2 };
+  for (const event of [2, 2, 3]) await publishExportWork(page, first, event, 'suspended', incident);
+  await taskAction(page, first, null, 'unknown', true);
+  await expect.poll(cards).toHaveLength(1);
+  await taskAction(page, first, 'one');
+  await taskAction(page, first, 'one');
+  await taskAction(page, second, 'one', 'suspended');
+  await expect.poll(cards).toHaveLength(2);
+  await expect.poll(sounds).toEqual(['request.wav', 'request.wav']);
+  await expect(page.locator('.runner-row .status-dot.attention[aria-label="사용자 조치 대기"]')).toHaveCount(2);
+  await page.evaluate(id => window.exportEvent('desktop-notification-clicked', {
+    id, generation: window.exportFixture.settings.generation, intent: 'execute',
+  }), (await cards())[0].id);
+  await expect.poll(() => activeFixtureSession(page)).toBe(first);
+  await page.locator('.runner-output-status summary').click();
+  await expect(page.locator('details.runner-output-status[open]')).toContainText('실행 one');
+  const delayed = await page.evaluate(id => window.__TAURI_INTERNALS__.invoke('runner_observe', { id }), first);
+  expect(await page.evaluate(() => window.exportFixture.actions.map(([name]) => name))).toEqual(['activate_hub']);
+  await taskAction(page, first, 'two');
+  await page.evaluate(({ id, snapshot }) => window.__nativeFixture.sessions.get(id).channel.onmessage({
+    type: 'control', id, update: { kind: 'snapshot', snapshot },
+  }), { id: first, snapshot: delayed });
+  await expect(page.locator('details.runner-output-status')).toContainText('실행 two');
+  await expect.poll(sounds).toEqual(Array(3).fill('request.wav'));
+  await taskAction(page, second, null, 'suspended');
+  await expect.poll(cards).toHaveLength(1);
+  await taskAction(page, first, null, 'running');
+  await expect.poll(cards).toHaveLength(0);
+  await expect(page.locator('.runner-output-status summary')).toHaveCount(0);
+  expect(await sounds()).toEqual(Array(3).fill('request.wav'));
+  await publishExportWork(page, first, 4, 'active', { ...work, execution_id: 'three' });
+  await publishExportWork(page, first, 5, 'succeeded', { ...work, execution_id: 'three', terminal: true,
+    outcome: 'succeeded', result: { published_revision: 'revision-3' } });
+  await expect.poll(sounds).toEqual([...Array(3).fill('request.wav'), 'done.wav']);
+});
+
+for (const popup of [true, false]) test('Task action respects independent popup and sound choices ' + popup, async ({ page }) => {
+  const id = await setupTaskAction(page, popup, popup ? null : 'request.wav');
+  await taskAction(page, id, 'one');
+  await expect(page.locator('.runner-output-status summary')).toContainText('Waiting for user action');
+  await expect.poll(() => page.evaluate(() => [window.exportFixture.cards.length, window.exportFixture.sounds]))
+    .toEqual(popup ? [1, []] : [0, ['request.wav']]);
+});
+
+test('Task action checkpoint keeps a restored notification owner quiet while the wait is visible', async ({ page }) => {
+  const id = await setupTaskAction(page);
+  await taskAction(page, id, 'one');
+  await expect.poll(() => page.evaluate(() => window.exportFixture.cards.length)).toBe(1);
+  const replay = await page.evaluate(async id => {
+    const { HubWorkNotifications } = await import('/src/hub/HubWorkNotifications.ts');
+    const { retained } = await import('/src/hub/hubAttachment.ts');
+    const [, tab] = JSON.parse(window.exportFixture.cards[0].id);
+    const snapshot = await window.__TAURI_INTERNALS__.invoke('runner_observe', { id });
+    const action = snapshot.observation.attention.task_user_action;
+    const view = { id: tab, status: 'running' };
+    const control = { snapshot, observationFresh: true, taskUserAction: action, work: {},
+      operations: { takeOutcomes: () => [] }, typedRun: { observedRuns: [] } };
+    const deliveries = [];
+    const owner = new HubWorkNotifications(item => deliveries.push(item), () => ({ id: 'new' }), () => {});
+    const stop = owner.subscribe({ subscribe: () => () => {}, subscribeWork: () => () => {},
+      getSnapshot: () => [view], get: () => ({ view, control }) });
+    await Promise.resolve();
+    stop();
+    return { deliveries, saved: retained('notices:' + tab).taskActions };
+  }, id);
+  expect(replay).toEqual({ deliveries: [], saved: [JSON.stringify(['task-action', 'job-42', 'one'])] });
+  await expect(page.locator('.runner-output-status summary')).toBeVisible();
+});
+
+test('Task action popup renders the Korean request and task identity at desktop width', async ({ page }) => {
+  const id = await setupTaskAction(page);
+  await chooseAppPreference(page, 'settings', 'language', 'ko');
+  await taskAction(page, id, 'one');
+  await expect.poll(() => page.evaluate(() => window.exportFixture.cards.length)).toBe(1);
+  const cards = await page.evaluate(() => window.exportFixture.cards);
+  await page.setViewportSize({ width: 320, height: 480 });
+  await page.goto('/?desktop-notifications');
+  await expect(page.locator('.work-toast-stack')).toBeAttached();
+  await expect.poll(() => page.evaluate(cards => {
+    window.__nativeFixture.nativeEvent('desktop-notifications-state',
+      { theme: 'light', language: 'ko', cards, generation: 1, action: null }, 'desktop-notifications');
+    return document.querySelectorAll('.work-toast-card').length;
+  }, cards)).toBe(1);
+  const card = page.locator('.work-toast-card');
+  await expect(card.locator('.work-toast-heading')).toContainText('사용자 조치 대기');
+  await expect(card.locator('strong')).toHaveText('계정을 연결하세요');
+  await expect(card.locator('.work-toast-context')).toHaveText(['연결이 끊겼습니다', '배포 확인', ...cards[0].identity]);
+  expect(await card.evaluate(el => el.scrollHeight <= el.clientHeight && el.scrollWidth <= el.clientWidth)).toBe(true);
+});
+
+test('Task suspension arriving before its observation defers to the action and preserves ordinary interruptions', async ({ page }) => {
+  const id = await setupTaskAction(page);
+  const work = { run_mode: 'task-run', work_id: { kind: 'task', id: 'job-42' }, execution_id: 'one' };
+  await publishExportWork(page, id, 1, 'active', work);
+  await page.evaluate(() => {
+    const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+    native.invoke = (name, args) => name === 'runner_refresh_observation'
+      ? new Promise(resolve => { window.releaseObservation = resolve; }) : invoke(name, args);
+  });
+  const interruption = { ...work, owner: 'task_suspension', outcome: 'interrupted', code: 'TASK_OBJECTIVE_UNMET' };
+  await publishExportWork(page, id, 2, 'suspended', { ...interruption, interruption_event_id: 2 });
+  await expect.poll(() => page.evaluate(() => !!window.releaseObservation)).toBe(true);
+  await taskAction(page, id, 'one');
+  await page.evaluate(() => { window.releaseObservation(); delete window.releaseObservation; });
+  await taskAction(page, id, null, 'running');
+  await publishExportWork(page, id, 3, 'active', { ...work, execution_id: 'two' });
+  await publishExportWork(page, id, 4, 'suspended', { ...interruption, execution_id: 'two', interruption_event_id: 4 });
+  await expect.poll(() => page.evaluate(() => !!window.releaseObservation)).toBe(true);
+  await taskAction(page, id, null, 'suspended');
+  await page.evaluate(() => window.releaseObservation());
+  await expect.poll(() => page.evaluate(() => window.exportFixture.sounds)).toEqual(['request.wav', 'interrupt.wav']);
+  await expect.poll(() => page.evaluate(() => window.exportFixture.cards.map(c => c.heading))).toEqual(['Work Interrupted']);
+  await expect(page.locator('.runner-row.active .status-dot.suspended')).toBeVisible();
+});
+
 test('Task Run requests require independent attention during merge and repair', async ({ page }) => {
   await exportTransport(page, transport);
   await page.addInitScript(audio => {
