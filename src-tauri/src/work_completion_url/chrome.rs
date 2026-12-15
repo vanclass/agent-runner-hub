@@ -833,6 +833,16 @@ fn check_focus(edit: &IUIAutomationElement) -> Result<(), BrowserFailure> {
     require_match(focused(edit), "lost").map_err(|why| BrowserFailure::interrupt("focus", why))
 }
 
+fn focus_composer(edit: &IUIAutomationElement, requested: &mut bool) -> Result<(), BrowserFailure> {
+    unsafe { edit.SetFocus() }.map_err(|_| FOCUS_REJECTED)?;
+    *requested = true;
+    match focused(edit) {
+        Some(true) => Ok(()),
+        Some(false) => Err(FOCUS_NOT_ACQUIRED),
+        None => Err(BrowserFailure::interrupt("focus", "incomplete")),
+    }
+}
+
 fn submit(uia: &Automation, mut target: SubmissionTarget<'_>, revision: &str)
     -> Result<BrowserActionOutcome, BrowserFailure> {
     let mut focus_requested = false;
@@ -845,13 +855,7 @@ fn submit(uia: &Automation, mut target: SubmissionTarget<'_>, revision: &str)
             if focus_requested { return Err(FOCUS_NOT_ACQUIRED); }
             target.composer(uia)?;
             if Instant::now() >= deadline { return Err(BrowserFailure::interrupt("focus", "timeout")); }
-            unsafe { edit.SetFocus() }.map_err(|_| FOCUS_REJECTED)?;
-            focus_requested = true;
-            match focused(&edit) {
-                Some(true) => (),
-                Some(false) => return Err(FOCUS_NOT_ACQUIRED),
-                None => return Err(BrowserFailure::interrupt("focus", "incomplete")),
-            }
+            focus_composer(&edit, &mut focus_requested)?;
         }
         let (document, edit, pattern) = target.composer(uia)?;
         uia.conversation_ready(&edit)?;
@@ -864,11 +868,16 @@ fn submit(uia: &Automation, mut target: SubmissionTarget<'_>, revision: &str)
         Ok((pattern, has_draft))
     })?;
 
+    enter_revision(&pattern, has_draft, revision)?;
+    invoke_send(uia, &mut target).map_err(BrowserFailure::after_entry)
+}
+
+fn enter_revision(pattern: &IUIAutomationValuePattern, has_draft: bool, revision: &str)
+    -> Result<(), BrowserFailure> {
     if has_draft { return Err(HAS_DRAFT); }
     unsafe { pattern.SetValue(&BSTR::from(revision)) }.map_err(|_| BrowserFailure::new(
         "WORK_POPUP_BROWSER_INPUT", "Chrome rejected the revision input",
-    ).at("revision_entry", "rejected").after_entry())?;
-    invoke_send(uia, &mut target).map_err(BrowserFailure::after_entry)
+    ).at("revision_entry", "rejected").after_entry())
 }
 
 fn composer_has_content(edit: &IUIAutomationElement, pattern: &IUIAutomationValuePattern)
@@ -914,6 +923,10 @@ fn invoke_send(uia: &Automation, target: &mut SubmissionTarget<'_>)
         target.destination.active().map_err(|why| BrowserFailure::interrupt("send", why))?;
         Ok(Ok(invoke))
     })??;
+    activate_send(&send)
+}
+
+fn activate_send(send: &IUIAutomationInvokePattern) -> Result<BrowserActionOutcome, BrowserFailure> {
     unsafe { send.Invoke() }.map_err(|_| BrowserFailure::new(
         "WORK_POPUP_BROWSER_SUBMIT", "Chrome did not confirm Send invocation",
     ).at("send", "unconfirmed"))?;
@@ -927,6 +940,110 @@ mod tests {
         selected_address_matches, submission_document, wait_for_submission, web_url, Duration, Instant,
         BSTR, CONVERSATION_NOT_READY, DOCUMENT_NOT_READY, RESPONSE_GENERATING, SEND_NOT_READY,
     };
+
+    #[test]
+    #[ignore = "requires an owned foreground Chrome window with a one-use loopback editor"]
+    fn exercise_native_composer() {
+        use super::*;
+        let nonce = std::env::var("HUB_LOOPBACK_NONCE").unwrap();
+        assert!(nonce.len() == 32 && nonce.bytes().all(|c| c.is_ascii_hexdigit()));
+        let port: u16 = std::env::var("HUB_LOOPBACK_PORT").unwrap().parse().unwrap();
+        let url = web_url(&format!("http://127.0.0.1:{port}/{nonce}")).unwrap();
+        let panel = match std::env::var("HUB_LOOPBACK_PANEL").unwrap().as_str() {
+            "open" => true, "closed" => false, _ => panic!("expected panel state"),
+        };
+        let uia = Automation::connect().unwrap();
+        let deadline = Instant::now() + DISCOVERY_WAIT;
+        let destination = wait(deadline, || {
+            let hwnd = unsafe { GetForegroundWindow() };
+            let target = uia.selected_destination(hwnd, &url, false).ok()?;
+            (!target.request_pending).then_some(target)
+        }).expect("owned foreground fixture");
+        let window = &destination.window;
+        let documents = || {
+            destination.verify(&uia).unwrap();
+            let docs = uia.visible_documents(window).unwrap();
+            let open = docs.iter().any(|d| value(d).as_deref() == Some("chrome://read-later.top-chrome/"));
+            let page = unique(docs.iter().filter(|d| value(d).as_deref() == Some(url.as_str()))).unwrap();
+            assert_eq!(docs.len(), 1 + usize::from(open));
+            (page.clone(), open)
+        };
+        let (page, _) = documents();
+        wait(deadline, || (documents().1 == panel).then_some(())).expect("panel state");
+        let case = std::env::var("HUB_LOOPBACK_CASE").unwrap_or_default();
+        assert!(matches!(case.as_str(), "" | "draft" | "reuse" | "departure"));
+        if case == "reuse" {
+            let tab = reuse_or_open(None, Some(window), |w| uia.scan_tabs(w, &url),
+                || panic!("fixture must not launch Chrome")).unwrap();
+            assert_eq!(uia.compare(&destination.tab.element, &tab.element), Some(true));
+        }
+        let (edit, pattern) = uia.composer(&page).unwrap();
+        let verify = || {
+            let (current, open) = documents();
+            assert_eq!(open, panel);
+            assert_eq!(uia.compare(&page, &current), Some(true));
+            assert_eq!(uia.compare(&edit, &uia.composer(&current).unwrap().0), Some(true));
+            assert_eq!(unsafe { edit.CurrentAutomationId().unwrap() }, "prompt-textarea");
+            assert_eq!(unsafe { edit.CurrentName().unwrap() }, nonce.as_str());
+            uia.conversation_ready(&edit).unwrap();
+            destination.active().unwrap();
+        };
+        if case == "departure" {
+            verify();
+            wait(deadline, || matches!(uia.selected_destination(destination.hwnd, &url, false),
+                Err("navigation_mismatch")).then_some(())).expect("fixture navigated away");
+            destination.verify(&uia).unwrap();
+            assert!(uia.address_matches(window, &url) == Some(false));
+            return;
+        }
+        let mut requested = false;
+        let focus_deadline = Instant::now() + Duration::from_secs(30);
+        let draft = wait_for_submission("composer", focus_deadline, || {
+            verify();
+            let has_focus = focused(&edit).unwrap();
+            eprintln!("panel={panel} keyboard focus={has_focus} requested={requested}");
+            if !has_focus {
+                if requested { return Err(FOCUS_NOT_ACQUIRED); }
+                verify();
+                focus_composer(&edit, &mut requested)?;
+            }
+            verify();
+            let draft = composer_has_content(&edit, &pattern)? || !uia.enabled_send(&page)?.is_empty();
+            check_focus(&edit)?;
+            destination.active().unwrap();
+            Ok(draft)
+        }).unwrap();
+        eprintln!("SetFocus={requested} keyboard focus=true draft={draft}");
+        destination.active().unwrap();
+        const REVISION: &str = "revision-772-0123456789abcdef";
+        if case == "draft" {
+            assert!(draft);
+            let error = enter_revision(&pattern, draft, REVISION).unwrap_err();
+            assert_eq!(error.code, "WORK_POPUP_BROWSER_DRAFT");
+            assert!(!error.submission_uncertain);
+            verify();
+            assert_eq!(value(&edit).as_deref(), Some("existing draft"));
+            return;
+        }
+        enter_revision(&pattern, draft, REVISION).unwrap();
+        let button = wait(Instant::now() + Duration::from_secs(25), || {
+            verify();
+            check_focus(&edit).unwrap();
+            let buttons = uia.enabled_send(&page).unwrap();
+            assert!(buttons.len() <= 1);
+            buttons.into_iter().next()
+        }).expect("one enabled Send");
+        let send = unsafe { button.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) }.unwrap();
+        assert!(composer_has_content(&edit, &pattern).unwrap());
+        assert_eq!(value(&edit).as_deref(), Some(REVISION));
+        verify();
+        assert!(enabled(&button));
+        check_focus(&edit).unwrap();
+        destination.active().unwrap();
+        activate_send(&send).unwrap();
+        assert_eq!(documents().1, panel);
+        eprintln!("exact value and Invoke complete panel={panel}");
+    }
 
     #[test]
     #[ignore = "read-only observation of a controlled Chrome loopback composer"]
