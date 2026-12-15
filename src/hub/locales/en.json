@@ -903,6 +903,7 @@
     "interrupt": "Interrupt",
     "resume": "Resume Work",
     "finalize": "Finalize",
+    "finalizeConsequence": "End the Task and publish changes now. This cannot be undone.",
     "settle": "Settle",
     "autoResume": "Auto Resume",
     "cancelAutoResume": "Cancel Auto Resume",

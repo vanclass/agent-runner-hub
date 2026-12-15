@@ -475,6 +475,10 @@ impl Protocol {
     fn feature_request(&mut self, request: features::Request, key: &str) -> Result<Vec<u8>, &'static str> {
         request.validate()?;
         // The native hello generation rotates even when a recovery handoff retains feature results.
+        if matches!(&request, features::Request::WorkloadActions(action)
+            if !action.matches_connection(self.snapshot.presentation_generation, &self.session)) {
+            return Err("FINALIZE_CONNECTION_CHANGED");
+        }
         if matches!(&request, features::Request::WorkloadDetach(detach)
             if detach.connection_generation() != self.snapshot.presentation_generation) {
             return Err("DETACH_CONNECTION_CHANGED");

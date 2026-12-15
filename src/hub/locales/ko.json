@@ -903,6 +903,7 @@
     "interrupt": "작업 중단",
     "resume": "작업 재개",
     "finalize": "최종 처리",
+    "finalizeConsequence": "지금 작업을 종료하고 변경 사항을 게시합니다. 되돌릴 수 없습니다.",
     "settle": "정산",
     "autoResume": "자동 재개",
     "cancelAutoResume": "자동 재개 취소",

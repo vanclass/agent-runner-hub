@@ -836,15 +836,15 @@ test('Project attention uses the desktop popup and exact operation destination',
   });
 });
 
-async function setupTaskAction(page, desktopWorkPopups = true, userRequest = 'request.wav') {
+async function setupTaskAction(page, desktopWorkPopups = true, userRequest = 'request.wav', workCompleted = 'done.wav') {
   await exportTransport(page, transport);
-  await page.addInitScript(({ desktopWorkPopups, userRequest }) => {
+  await page.addInitScript(({ desktopWorkPopups, userRequest, workCompleted }) => {
     localStorage.setItem('agent-runner-hub.preferences.v1', JSON.stringify({
       version: 1, language: 'en', theme: 'light', singleEntry: {}, desktopWorkPopups,
       desktopWorkCopyRevision: true, workCompletionUrlEnabled: true,
-      notificationSounds: { userRequest, workInterrupted: 'interrupt.wav', workCompleted: 'done.wav' },
+      notificationSounds: { userRequest, workInterrupted: 'interrupt.wav', workCompleted },
     }));
-  }, { desktopWorkPopups, userRequest });
+  }, { desktopWorkPopups, userRequest, workCompleted });
   await configure(page);
   await page.evaluate(async () => {
     const { NotificationSoundPlayer } = await import('/src/hub/notificationSoundPlayback.ts');
@@ -1336,6 +1336,65 @@ test('Task preparation failures notify once per confirmed attempt before executi
   ]);
 });
 
+test('Finalize shows a silent popup when publication follows the terminal response', async ({ page }) => {
+  const id = await setupTaskAction(page, true, 'request.wav', null);
+  await page.evaluate(async id => {
+    const f = window.__nativeFixture, c = f.sessions.get(id).control;
+    c.features.work.pending_publication_revision = true;
+    const op = { operation_id: 'response-first', kind: 'finalize', outcome: 'succeeded' };
+    c.features.results.push({ id: 78, operation: 'workload.finalize', feature: 'workload_actions',
+      state: 'accepted', phase: 'completed', reply: { task_operation: op } });
+    await f.publish(id);
+    f.notify(id, 'work.operation.changed', { operation: { ...op, outcome: 'pending', published_revision: 'exact' } });
+  }, id);
+  await expect.poll(() => page.evaluate(() => window.exportFixture.cards.length)).toBe(1);
+  expect(await page.evaluate(() => window.exportFixture.sounds)).toEqual([]);
+  await page.evaluate(() => window.exportEvent('desktop-notification-clicked', {
+    id: window.exportFixture.cards[0].id, generation: window.exportFixture.settings.generation, intent: 'execute',
+  }));
+  await expect.poll(() => page.evaluate(() => window.exportFixture.actions[0]?.[1].text)).toBe('exact');
+});
+
+test('Finalize publication survives reconnect and isolates equal operation IDs across Runners', async ({ page }) => {
+  const first = await setupTaskAction(page);
+  await create(page);
+  const second = await activeFixtureSession(page);
+  expect(second).not.toBe(first);
+  await page.evaluate(async ([first, second]) => {
+    const f = window.__nativeFixture;
+    const pending = { operation_id: 'same', kind: 'finalize', outcome: 'pending' };
+    f.notify(first, 'work.operation.changed', { operation: pending });
+    const session = f.sessions.get(first);
+    session.subscription = 2;
+    const publication = { ...pending, published_revision: 'published' };
+    session.control.observation.task_operations = [publication, { ...publication, operation_id: 'historical' }];
+    await f.publish(first);
+    f.notify(second, 'work.operation.changed', { operation: publication });
+    f.notify(first, 'work.operation.changed', { operation: { ...pending, outcome: 'succeeded' } });
+    f.notify(second, 'work.operation.changed', { operation: { ...publication, outcome: 'succeeded' } });
+  }, [first, second]);
+  await expect.poll(() => page.evaluate(() => window.exportFixture.sounds)).toEqual(['done.wav', 'done.wav']);
+  await expect.poll(() => page.evaluate(() => window.exportFixture.cards.length)).toBe(2);
+  await expect(page.locator('.unread-completion')).toHaveCount(1);
+});
+
+test('Finalize pending publication plays sound with popups off and survives late response failure', async ({ page }) => {
+  const id = await setupTaskAction(page, false);
+  await page.evaluate(async id => {
+    const f = window.__nativeFixture, c = f.sessions.get(id).control;
+    const op = { operation_id: 'resumed', kind: 'finalize', outcome: 'pending', published_revision: 'published' };
+    c.features.results.push({ id: 77, operation: 'workload.finalize', feature: 'workload_actions',
+      state: 'outcome-unknown', phase: 'queued' });
+    await f.publish(id);
+    f.notify(id, 'work.operation.changed', { operation: op });
+    Object.assign(c.features.results.find(r => r.id === 77), { state: 'failure', phase: 'completed',
+      reply: { task_operation: { ...op, outcome: 'failed', published_revision: undefined } } });
+    await f.publish(id);
+  }, id);
+  await expect.poll(() => page.evaluate(() => window.exportFixture.sounds)).toEqual(['done.wav', 'interrupt.wav']);
+  expect(await page.evaluate(() => window.exportFixture.cards)).toEqual([]);
+});
+
 test('Finalize and independent Settlement use returned operations once across transports', async ({ page }) => {
   await exportTransport(page, transport);
   await configure(page);
@@ -1355,6 +1414,10 @@ test('Finalize and independent Settlement use returned operations once across tr
   await publishExportWork(page, id, 1, 'active', task);
   await publishExportWork(page, id, 2, 'interrupted', { ...task, outcome: 'interrupted', terminal: true,
     termination_action: 'finalize', operation_id: 'a', interruption_event_id: 0, owner: 'task_termination' });
+  const publication = { ...pending, published_revision: 'exact', delegated_settlement: true };
+  await push(publication);
+  await push(publication);
+  await expect.poll(cards).toEqual(['Work Completed']);
   const done = operation('a', 'finalize', 'succeeded', { delegated_settlement: true, published_revision: 'exact' });
   await page.evaluate(async ({ id, pending, done }) => {
     const f = window.__nativeFixture, c = f.sessions.get(id).control;
@@ -1393,6 +1456,12 @@ test('Finalize and independent Settlement use returned operations once across tr
     await push(operation(outcome, 'settle', outcome));
   await push(operation('late', 'settle', 'succeeded'));
   await expect.poll(cards).toEqual(['Work Completed', ...Array(3).fill('Work Needs Attention')]);
+  await push(operation('cleanup', 'settle', 'pending'));
+  await push(operation('cleanup', 'settle', 'pending', { published_revision: 'second' }));
+  await expect.poll(cards).toHaveLength(5);
+  await push(operation('cleanup', 'settle', 'failed'));
+  await push(operation('cleanup', 'settle', 'pending', { published_revision: 'second' }));
+  await expect.poll(async () => (await cards()).slice(4)).toEqual(['Work Completed', 'Work Needs Attention']);
 });
 
 test('operation selectors require a response and ordinary cancellations stay silent', async ({ page }) => {

@@ -1,6 +1,7 @@
 import { errorText, msg } from './i18n';
 import { autoResumeOff } from './runnerControl';
-import { controlTiming, type AuthenticatedRunnerConnection } from './runnerControlTransport';
+import { controlTiming, submitRunnerFeature, type AuthenticatedRunnerConnection } from './runnerControlTransport';
+import type { FinalizeRequest } from './runnerConfigContract';
 import { detachOutcome, type DetachInspection } from './RunnerDetach';
 import { record, same } from './runnerConfigContract';
 import type { RunnerSession } from './RunnerSession';
@@ -69,17 +70,25 @@ export async function detachTabWork(session: RunnerSession, inspection: DetachIn
   }), notice);
 }
 
+function approvalAvailable(control: Pick<RunnerSession['control'], 'snapshot' | 'recovery'>) {
+  const capability = control.snapshot.features?.workloadActions;
+  return capability?.version === 1 && capability.operations.includes('workload.finalize.inspect')
+    && capability.operations.includes('workload.finalize')
+    && control.snapshot.coverage?.includes('work.operation.changed')
+    && control.recovery.connectedReference?.family === 'task-run';
+}
+
 export function projectTabWork(control: Pick<RunnerSession['control'], 'snapshot' | 'authenticatedConnection'
-  | 'commands' | 'taskTabActionPending' | 'recovery'>,
+  | 'commands' | 'taskTabActionPending' | 'recovery' | 'operations'>,
   command: RunnerSession['control']['tabCommand'], submitting: boolean, recoveryIdle: boolean, autoResumeInteraction: boolean) {
   const { observation } = control.snapshot;
   const enabled = (action: TabWorkAction) => command(commands[action]).state === 'available';
-  const taskFree = !control.taskTabActionPending && !submitting;
+  const taskFree = !control.taskTabActionPending && !control.operations.processing && !submitting;
   return {
     run: !!control.authenticatedConnection && control.commands.canRunTyped && enabled('run'),
     interrupt: enabled('interrupt'),
     resume: enabled('resume'),
-    finalize: !!control.authenticatedConnection && taskFree && enabled('finalize'),
+    finalize: !!control.authenticatedConnection && taskFree && enabled('finalize') && approvalAvailable(control),
     settle: taskFree && recoveryIdle && control.snapshot.features?.workloadActions?.operations.includes('workload.settle')
       ? control.recovery.lastDetachedTask : undefined,
     configure: enabled('configure') && observation?.account_exhaustion === true && autoResumeOff(observation)
@@ -110,18 +119,80 @@ export function presentTabSettlement({ presentation, quick }: RunnerSession, sou
   quick.feedback.showCommandDetail(typeof code === 'string' ? msg('config.requestFailed', { code }) : msg('config.receiptUnknown'), source);
 }
 
+async function finalizeReceipt(control: RunnerSession['control'], connection: AuthenticatedRunnerConnection,
+  request: FinalizeRequest) {
+  // The control stream is already subscribed. Its retained results include responses
+  // that reached the renderer before the native admission promise resolved.
+  const admission = await submitRunnerFeature(connection.id, 'workload_actions', request);
+  if (admission.state !== 'submitted' || admission.generation !== connection.generation) return;
+  return control.when(() => {
+    if (!same(connection, control.authenticatedConnection)) return false;
+    const result = control.snapshot.features?.results.find(r => r.id === admission.id
+      && r.feature === 'workload_actions' && r.operation === request.operation);
+    if (result && !['sending', 'queued', 'pending-interaction'].includes(result.state)) return result;
+  }, controlTiming.completionMs);
+}
+
 export async function runTabFinalize(session: RunnerSession, connection: AuthenticatedRunnerConnection, ownsTab: () => boolean) {
   const { control } = session;
   if (!ownsTab() || !same(connection, control.authenticatedConnection) || !session.actions.work?.finalize) return;
+  const reference = control.recovery.connectedReference;
+  if (reference?.family !== 'task-run') return;
+  const current = () => ownsTab() && same(connection, control.authenticatedConnection);
   const finish = control.beginTaskTabAction();
   if (!finish) return;
+  session.presentation.pages.follow();
+  const fields = { api_version: 1, connection_generation: connection.connectionGeneration } as const;
+  const feedback = session.quick.feedback;
+  const fail = (code?: string | null) => feedback.showCommandDetail(code
+    ? msg('config.requestFailed', { code }) : msg('runtime.references.receiptUnknown'));
   try {
-    await runTabWork(session, 'finalize');
+    const inspection = await finalizeReceipt(control, connection, { ...fields, operation: 'workload.finalize.inspect' });
+    if (!current()) return;
+    if (!inspection) return fail();
+    if (inspection.state !== 'accepted' || inspection.phase !== 'completed') return fail(inspection.code);
+    const selection = record(inspection.reply) && inspection.reply.selection;
+    if (!record(selection) || Object.keys(selection).length !== 4 || selection.session_id !== connection.runnerSessionId
+      || selection.task_number !== reference.task_number || selection.task_workload_id !== reference.task_workload_id
+      || typeof selection.evidence !== 'string' || !selection.evidence.trim()
+      || !same(reference, control.recovery.connectedReference) || !approvalAvailable(control)
+      || control.operations.processing || session.view.submitting
+      || session.actions.command(commands.finalize).state !== 'available') return fail('FINALIZE_SELECTION_CHANGED');
+    const result = await finalizeReceipt(control, connection, { ...fields, operation: 'workload.finalize',
+      approved: true, selection: { session_id: selection.session_id, task_number: selection.task_number,
+        task_workload_id: selection.task_workload_id, evidence: selection.evidence } });
+    if (!current()) return;
+    if (!result || result.state === 'outcome-unknown') {
+      // A local timeout can precede both publication and the final receipt. Keep
+      // observing the original request without flagging confirmed work as unsent.
+      const notice = {};
+      if (!control.operations.processing)
+        feedback.showCommandDetail(msg('runtime.references.receiptUnknown'), notice);
+      if (result && result.phase === 'queued') {
+        void control.when(() => {
+          if (!current()) return false;
+          const late = control.snapshot.features?.results.find(r => r.id === result.id
+            && r.feature === result.feature && r.operation === result.operation);
+          if (!late) return false;
+          if (late.phase === 'completed') return late;
+        }).then(late => {
+          if (!late || !current() || late.state === 'outcome-unknown') return;
+          session.presentation.notifications.remove(notice);
+          if (late.state !== 'accepted') fail(late.code || 'FINALIZE_REJECTED');
+        });
+      }
+      await control.fresh().catch(() => {});
+    } else if (result.state !== 'accepted') fail(result.code || 'FINALIZE_REJECTED');
+  } catch {
+    if (current()) {
+      fail();
+      await control.fresh().catch(() => {});
+    }
   } finally { finish(); }
 }
 
-export async function runTabWork(session: RunnerSession, action: TabWorkAction) {
-  if (action !== 'finalize' && !session.actions.work?.[action]) return;
+export async function runTabWork(session: RunnerSession, action: Exclude<TabWorkAction, 'finalize'>) {
+  if (!session.actions.work?.[action]) return;
   session.presentation.pages.follow();
   if (action === 'configure') return session.quick.confirmation.configureAutoResume();
   const { control, quick } = session;
@@ -134,30 +205,14 @@ export async function runTabWork(session: RunnerSession, action: TabWorkAction) 
       session.presentSubmission(attempt);
       return quick.feedback.showCommandDetail('');
     }
-    const origin = control.authenticatedConnection;
-    const attempt = await control.commands.command(commands[action], () => action === 'finalize'
-      ? session.actions.command(commands.finalize).state === 'available' : !!session.actions.work?.[action]);
+    const attempt = await control.commands.command(commands[action], () => !!session.actions.work?.[action]);
     if (attempt.state === 'pending') {
-      const timeout = action === 'finalize' ? undefined : controlTiming.completionMs;
-      await control.when(() => attempt.state !== 'pending' || undefined, timeout);
+      await control.when(() => attempt.state !== 'pending' || undefined, controlTiming.completionMs);
     }
     if (attempt.state === 'pending') return quick.feedback.showCommandDetail(msg('config.receiptUnknown'));
     const outcome = submissionOutcome(control, attempt, session.view.name);
     if (outcome.state !== 'delivered') {
-      const present = () => {
-        const result = attempt.result;
-        if (action === 'finalize' && result?.phase === 'completed' && result.ownerStatus === 'CANCELLED'
-          && result.task_operation?.kind === 'finalize' && result.task_operation.outcome === 'cancelled') {
-          session.presentation.notifications.remove(attempt);
-          // The cancellation receipt can precede Runner clearing its confirmation flag.
-          const attention = control.snapshot.observation?.attention;
-          if (origin && same(origin, control.authenticatedConnection)
-            && attention?.termination_confirmation_active && !attention.foreground_interaction_active)
-            void control.fresh().catch(() => {});
-          return;
-        }
-        session.presentSubmission(attempt);
-      };
+      const present = () => session.presentSubmission(attempt);
       present();
       if (attempt.state === 'unknown' && attempt.result?.code === 'CONTROL_COMPLETION_TIMEOUT') {
         void control.when(() => attempt.state !== 'unknown' ? true

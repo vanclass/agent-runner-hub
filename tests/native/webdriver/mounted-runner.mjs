@@ -17,6 +17,39 @@ export function mountedRunner(browser, operation, argument) {
       const identity = { tab, session: session.control.sessionId };
       switch (operation) {
         case 'identity': return identity;
+        case 'finalize-evidence': {
+          const buffer = terminal.buffer.active, rows = [];
+          for (let i = 0; i < buffer.length; i++) {
+            const line = buffer.getLine(i), text = line.translateToString(true);
+            if (!/finaliz|최종|마무리/i.test(text) && !rows.length) continue;
+            const colors = new Set();
+            for (let x = 0; x < line.length; x++) {
+              const cell = line.getCell(x);
+              if (cell.getChars().trim()) colors.add(cell.getFgColor().toString(16));
+            }
+            rows.push({ text: text.slice(0, 110), colors: [...colors], wrap: line.isWrapped });
+          }
+          return { cols: terminal.cols, rows: rows.slice(0, 24) };
+        }
+        case 'watch-task-operation': {
+          const control = session.control;
+          const trace = window.operationTrace = [];
+          void control.when(() => {
+            const snapshot = control.snapshot;
+            const item = [...control.operations.observed.values()].find(op => op.kind === argument);
+            const stage = item?.outcome ?? 'waiting';
+            const revision = item?.published_revision;
+            const attention = snapshot.observation?.attention;
+            const prompt = !!(attention?.termination_confirmation_active || attention?.foreground_interaction_active);
+            const last = trace.at(-1);
+            if (!last || last.stage !== stage || last.revision !== revision || last.prompt !== prompt)
+              trace.push({ stage, revision, prompt, failure: item?.failure_code, effect: item?.first_unproven_effect,
+                activity: snapshot.activity, time: performance.now(),
+                sounds: window.notificationProbe.starts });
+            if (item && stage !== 'pending') return true;
+          }, 120000);
+          return identity;
+        }
         case 'trace-settlement': {
           const times = window.settlementTimes;
           const mark = name => { times[name] ??= performance.now(); };

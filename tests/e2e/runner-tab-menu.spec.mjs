@@ -313,35 +313,121 @@ async function advertiseTaskActions(page, suspended) {
   }, suspended);
 }
 
-test('Runner tab menu Finalize selects its suspended Runner and preserves the draft through foreground input', async ({ page }) => {
+async function approveFixture(page, override = {}) {
+  await page.evaluate(async override => {
+    const f = window.__nativeFixture, id = window.__tabMenuTarget, c = f.sessions.get(id).control;
+    const operations = ['workload.finalize.inspect', 'workload.finalize'];
+    c.features.workloadActions = { version: 1, operations };
+    const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    const calls = window.finalizeCalls = [];
+    bridge.invoke = async (op, args) => {
+      if (op !== 'runner_feature' || args.id !== id || args.request.feature !== 'workload_actions') return invoke(op, args);
+      const request = args.request.request;
+      calls.push(request);
+      const selection = { session_id: c.runnerSessionId, task_number: '7', task_workload_id: 'workload-1',
+        evidence: 'one-time', ...override };
+      if (calls.length === 1 && window.replaceDuringInspection) {
+        c.presentationGeneration++;
+        c.runnerSessionId = 'replacement';
+      }
+      const result = { id: 8000 + calls.length, feature: 'workload_actions', operation: request.operation,
+        ...(request.operation === operations[0] ? { phase: 'completed', state: 'accepted', reply: { selection } }
+          : { phase: 'queued', state: 'queued' }) };
+      c.features.results.push(result);
+      await f.publish(id);
+      return { state: 'submitted', id: result.id, generation: c.features.generation };
+    };
+    await f.publish(id);
+  }, override);
+}
+
+test('Runner tab menu Finalize approves once and preserves the suspended Runner draft', async ({ page }) => {
   const id = await setup(page, 2), target = row(page);
   await installDetach(page, 'task-run');
   await advertiseTaskActions(page, true);
+  await approveFixture(page);
   await draft(page).fill('Unsent Task instruction');
   await drop(page, ['/fixture/keep.txt']);
   await row(page, 1).locator('.nav-row').click();
   await tabAction(target, 'finalize');
   await expect(target.locator('.nav-row')).toHaveAttribute('aria-current', 'page');
-  await expect.poll(() => commandLog(page)).toEqual([{ id, command: '/finalize' }]);
-  await state(page, { foreground: true });
-  const reply = page.getByRole('textbox', { name: 'Send response', exact: true });
-  await expect(reply).toBeFocused();
-  await expect(reply).toHaveValue('');
-  await reply.press('Escape');
-  await expect.poll(() => page.evaluate(() => window.__nativeFixture.writes.length)).toBe(1);
-  const reads = () => page.evaluate(id => window.__nativeFixture.observationReads.filter(key => key === id).length, id);
-  const before = await reads();
-  await page.evaluate(id => {
-    window.__nativeFixture.sessions.get(id).control.observation.attention.termination_confirmation_active = true;
-  }, id);
-  await state(page, { foreground: false, receipt: 'CANCELLED', result: {
-    state: 'rejected', task_operation: { kind: 'finalize', operation_id: 'cancel-finalize', outcome: 'cancelled' },
-  } });
-  await expect(reply).toHaveCount(0);
-  await expect.poll(reads).toBe(before + 1);
+  const fields = { api_version: 1, connection_generation: 123 };
+  await expect.poll(() => page.evaluate(() => window.finalizeCalls)).toEqual([
+    { ...fields, operation: 'workload.finalize.inspect' },
+    { ...fields, operation: 'workload.finalize', approved: true, selection: { session_id: 'runner-detach',
+      task_number: '7', task_workload_id: 'workload-1', evidence: 'one-time' } },
+  ]);
+  const menu = await openTabMenu(target);
+  await expect(menu.locator('[data-context-item="finalize"]')).toHaveCount(0);
+  expect(await commandLog(page)).toEqual([]);
+  await expect(page.getByRole('textbox', { name: 'Send response', exact: true })).toHaveCount(0);
   await expect(page.locator('.runner-output-diagnostic')).toHaveCount(0);
   await expect(draft(page)).toHaveValue('Unsent Task instruction');
   await expect(page.locator('.pending-attachments')).toContainText('keep.txt');
+});
+
+test('Finalize stale approval requires a new action and uncertain delivery only refreshes', async ({ page }) => {
+  const id = await setup(page, 1);
+  await installDetach(page, 'task-run');
+  await advertiseTaskActions(page, true);
+  await approveFixture(page);
+  const settle = changes => page.evaluate(async ({ id, changes }) => {
+    const f = window.__nativeFixture;
+    const receipt = f.sessions.get(id).control.features.results.filter(r => r.operation === 'workload.finalize').at(-1);
+    Object.assign(receipt, changes);
+    await f.publish(id);
+  }, { id, changes });
+  const calls = () => page.evaluate(() => window.finalizeCalls.map(r => r.operation));
+  await tabAction(row(page), 'finalize');
+  const pair = ['workload.finalize.inspect', 'workload.finalize'];
+  await expect.poll(calls).toEqual(pair);
+  await settle({ phase: 'completed', state: 'rejected', code: 'TASK_TERMINATION_APPROVAL_STALE' });
+  const menu = await openTabMenu(row(page));
+  await expect(menu.locator('[data-context-item="finalize"]')).toBeVisible();
+  expect(await calls()).toEqual(pair);
+  await menu.locator('[data-context-item="finalize"]').click();
+  await expect.poll(calls).toEqual([...pair, ...pair]);
+  const reads = () => page.evaluate(() => window.__nativeFixture.observationReads.length);
+  const before = await reads();
+  await settle({ state: 'outcome-unknown', code: 'CONTROL_COMPLETION_TIMEOUT' });
+  await expect.poll(reads).toBeGreaterThan(before);
+  const unknown = page.getByText(/Runner receipt unavailable/);
+  await expect(unknown.first()).toBeVisible();
+  await settle({ phase: 'completed', state: 'accepted', reply: { task_operation: {
+    kind: 'finalize', operation_id: 'late', outcome: 'succeeded', published_revision: 'late-publication',
+  } } });
+  await expect(unknown).toHaveCount(0);
+  await expect(page.locator('.runner-output-diagnostic')).toContainText('TASK_TERMINATION_APPROVAL_STALE');
+  expect(await calls()).toEqual([...pair, ...pair]);
+});
+
+test('Finalize never executes an inspection from a replaced connection', async ({ page }) => {
+  await setup(page, 1);
+  await installDetach(page, 'task-run');
+  await advertiseTaskActions(page, true);
+  await approveFixture(page);
+  await page.evaluate(() => { window.replaceDuringInspection = true; });
+  await tabAction(row(page), 'finalize');
+  await expect.poll(() => page.evaluate(() => window.finalizeCalls.length)).toBe(1);
+  await expect(await openTabMenu(row(page))).toBeVisible();
+  expect(await page.evaluate(() => window.finalizeCalls.length)).toBe(1);
+  expect(await commandLog(page)).toEqual([]);
+});
+
+test('Finalize requires both capabilities and rejects mismatched inspection', async ({ page }) => {
+  await setup(page, 1);
+  await installDetach(page, 'task-run');
+  await advertiseTaskActions(page, true);
+  const menu = await openTabMenu(row(page));
+  await expect(menu.locator('[data-context-item="finalize"]')).toHaveCount(0);
+  await approveFixture(page, { task_number: '8' });
+  const item = menu.locator('[data-context-item="finalize"]');
+  await expect(item).toContainText('cannot be undone');
+  await item.click();
+  await expect.poll(() => page.evaluate(() => window.finalizeCalls.length)).toBe(1);
+  await expect((await openTabMenu(row(page))).locator('[data-context-item="finalize"]')).toBeVisible();
+  expect(await page.evaluate(() => window.finalizeCalls.length)).toBe(1);
+  expect(await commandLog(page)).toEqual([]);
 });
 
 async function completeTaskDetach(page) {

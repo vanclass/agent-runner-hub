@@ -47,12 +47,38 @@ def registration(root, project, source, *, remove=False):
         dump_json(path, registry)
 
 
+def completed_fixture_turn(store, workload, payload, profile):
+    """Model the completed prior Turn of a disposable suspended Task."""
+    from runner.agents.codex.evidence import CodexExecRunEvidence
+    from runner.agents.codex.state import CodexEvidenceService, codex_target_session_envelope
+    from runner.state import ExecRunRecord, utc_now
+    from runner.state.exec_run_store import ExecRunStore
+
+    thread = "fixture-" + workload.task_workload_id
+    execution = "fixture-main"
+    now = utc_now()
+    workload.target.agent_session = codex_target_session_envelope(
+        thread_id=thread, resume_id=thread, source_exec_run_id=execution, profile_name=profile)
+    workload.execution.exec_run_ids = [execution]
+    workload.recovery.suspension.prior_exec_run_id = execution
+    ExecRunStore(store.paths, task_workload_id=workload.task_workload_id).save(ExecRunRecord(
+        exec_run_id=execution, session_id=payload["session_id"], task_workload_id=workload.task_workload_id,
+        workflow_kind="task", cwd=payload["worktree_path"], per_turn_process_owned=False,
+        state="exited", turn_status="completed", task_turn_operation_kind="main",
+        task_turn_delivery_state="terminal_accepted", task_turn_terminal_accepted_at=now,
+        task_turn_reconciliation_status="live_terminal", finished_at=now,
+        agent_evidence=CodexEvidenceService().exec_run_envelope(CodexExecRunEvidence(
+            execution_backend="app_server_thread_turn", profile_name=profile, thread_id=thread,
+            resume_id=thread, app_server_turn_id="fixture-turn", app_server_instance_id="fixture-app",
+            app_server_generation=1))))
+
+
 def seed_task_recovery(closed, payload, source, account):
     from runner.agents.codex.provider import CodexAgentProvider
     from runner.state.model import TaskStartLifecycleCommands, TaskSuspensionContext
     from runner.task.preparation_progress import canonical_digest
 
-    [name] = account
+    name = account[0]
     profile = CodexAgentProvider().profiles.resolve(closed.native.runtime_root, name)
     if profile.name != name:
         raise ValueError("Expected the owned Runner's observed Codex profile")
@@ -75,6 +101,8 @@ def seed_task_recovery(closed, payload, source, account):
         target_identity_sha256=canonical_digest(workload.target.target),
         worktree_path=payload["worktree_path"], report_path=payload["worktree_report_path"],
     )
+    if account[1:] == ["completed-turn"]:
+        completed_fixture_turn(store, workload, payload, name)
     store.save(workload, expected_revision=workload.persistence.revision)
     store.release(workload, reason="fixture_bound_for_recovery")
 
@@ -316,7 +344,7 @@ def run(root, identity, operation, args):
         print(json.dumps(seed(root, identity, include_settlement=False, project_only=True)))
         return
     if operation == "paused-task":
-        if len(args) != 1:
+        if len(args) != 1 and args[1:] != ["completed-turn"]:
             raise ValueError("Expected the owned Runner's observed Codex profile")
         print(json.dumps(seed(root, identity, include_settlement=False, recovery_account=args)))
         return

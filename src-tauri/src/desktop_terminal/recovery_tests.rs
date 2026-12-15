@@ -308,6 +308,27 @@ fn recovery_validates_selectors_and_preserves_all_owner_outcomes() {
 }
 
 #[test]
+fn workload_finalize_approval_contract() {
+    let selection = json!({"session_id":"s","task_number":"7","task_workload_id":"w","evidence":"opaque"});
+    let read = |approved| serde_json::from_value::<workload_actions::Request>(json!({
+        "operation":"workload.finalize","api_version":1,"connection_generation":5,"approved":approved,
+        "selection":selection})).unwrap();
+    assert!(read(false).validate().is_err());
+    let request = read(true);
+    assert!(request.validate().is_ok());
+    assert!(request.matches_connection(5, "s"));
+    assert!(!request.matches_connection(4, "s"));
+    assert!(!request.matches_connection(5, "other"));
+    assert_eq!(serde_json::to_value(&request).unwrap(), json!({"operation":"workload.finalize",
+        "api_version":1,"approved":true,"selection":selection}));
+    let mut result = json!({"phase":"completed","owner_status":"SUCCESS","task_operation":{
+        "kind":"finalize","operation_id":"id","outcome":"succeeded","published_revision":"exact"}});
+    assert_eq!(request.response(&result).unwrap()["task_operation"]["published_revision"], "exact");
+    result["task_operation"]["task_workload_id"] = json!("other");
+    assert!(request.response(&result).is_err());
+}
+
+#[test]
 fn selected_workload_receipts_require_the_exact_selection() {
     for (operation, key) in [("workload.reissue", "issue_run_id"), ("workload.settle", "candidate_id")] {
         let mut body = json!({"operation": operation, "api_version":1, "selection":{"evidence":"a".repeat(64)}});

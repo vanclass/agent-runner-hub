@@ -82,6 +82,7 @@ impl Request {
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Capability {
+    #[serde(default)] pub pending_publication_revision: bool,
     pub version: u32, pub operations: Vec<String>, pub run_modes: Vec<String>,
     pub origins: Vec<String>,
     pub max_page_size: u32,

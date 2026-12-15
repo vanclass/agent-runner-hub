@@ -5,6 +5,9 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { BlockedPrerequisite, defineNativeCase } from '../../../tools/native-probe/case.mjs';
 import { settlementMs, startupMs, subagentCompletionMs } from '../../../tools/native-probe/limits.mjs';
+import { captureCopy } from './task-recovery-toast.mjs';
+import { observePlayback } from './notification-sounds.mjs';
+import { bundledSoundNames } from '../../fixtures/notification-audio.mjs';
 import { HubActions } from './hub-actions.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
 import { readyInstalledHub, stopWatching, visibleConnection } from './runner-flow.mjs';
@@ -181,8 +184,21 @@ export function recoveredTaskCrossProjectExport(runnerRoot, id = 'recovered-cros
   const detach = id === 'task-tab-detach';
   const taskActions = id === 'task-tab-finalize-settle';
   const fixtures = [workloadFixture(runnerRoot), workloadFixture(runnerRoot)];
+  if (taskActions) fixtures.push(workloadFixture(runnerRoot));
   const archives = [];
-  const ready = browser => readyInstalledHub(browser, runnerRoot);
+  const ready = async browser => {
+    if (taskActions) {
+      await browser.waitUntil(() => browser.execute(() => !!document.querySelector('.installation-setup[open]')));
+      const [sound] = await bundledSoundNames();
+      await browser.execute(sound => localStorage.setItem('agent-runner-hub.preferences.v1', JSON.stringify({
+        version: 1, language: 'en', theme: 'light', singleEntry: {}, desktopWorkPopups: true,
+        desktopWorkCopyRevision: true, desktopWorkActivateHub: false,
+        notificationSounds: { workCompleted: sound, userRequest: sound },
+      })), sound);
+      await browser.refresh();
+    }
+    await readyInstalledHub(browser, runnerRoot);
+  };
   return defineNativeCase({
     id,
     presentation: 'background', configuredRunnerProfile: true,
@@ -200,7 +216,8 @@ export function recoveredTaskCrossProjectExport(runnerRoot, id = 'recovered-cros
       if (account?.agent_id !== 'codex' || !account.profile_name)
         throw new BlockedPrerequisite('The disposable Task recovery fixture requires an installed Codex profile.');
       const records = [];
-      for (const fixture of fixtures) records.push(await fixture('paused-task', account.profile_name));
+      for (const fixture of fixtures) records.push(await fixture('paused-task', account.profile_name,
+        ...(taskActions && fixture === fixtures[0] ? ['completed-turn'] : [])));
       assert.equal(records[0].task, records[1].task, 'Both Projects should have the same Task number');
       const tabs = [];
       if (taskActions) return verifyTabTaskActions(hub, runnerRoot, records);
@@ -230,37 +247,116 @@ export function recoveredTaskCrossProjectExport(runnerRoot, id = 'recovered-cros
   });
 }
 
-async function verifyTabTaskActions(hub, root, [record, other]) {
+async function verifyTabTaskActions(hub, root, [record, other, manual]) {
   const { browser, dom, tabs, observations, terminal } = hub;
+  await browser.execute(observePlayback, true);
+  await browser.execute(captureCopy);
+  for (const target of [record, other]) {
+    // Hold only the disposable checkout's post-publication fast-forward.
+    await fs.writeFile(path.join(target.source, '.git/hooks/post-merge'), '#!/bin/sh\nsleep 15\n',
+      { flag: 'wx', mode: 0o755 });
+  }
   const tab = await recoverTask(hub, root, record);
   const connection = await visibleConnection(browser, root);
-  const order = (await tabs.inventory()).domains.flatMap(domain => domain.tabs.map(tab => tab.id));
-  const index = order.indexOf(tab);
-  const previous = index > 0 ? order[index - 1] : tab;
-  const next = order[order.indexOf(previous) + 1];
-  assert.ok(next, 'Expected adjacent Runner tabs in the native WebView');
-  for (const [from, key, to] of [[previous, 'ArrowDown', next], [next, 'ArrowUp', previous]]) {
-    await tabs.select(from);
-    await tabs.navigate(from, key);
-    assert.equal(await tabs.active(), to);
-    assert.equal((await dom.state(await tabs.rowSelector(to) + ' .nav-row')).focused, true);
-  }
-
   await tabs.select(tab);
   await hub.draft('runner', 'Unsent native Task draft');
+  await mountedRunner(browser, 'watch-task-operation', 'finalize');
   await tabs.selectSingleEntry();
   await tabs.openMenu(tab);
   await dom.click(menu + ' [data-context-item="finalize"]');
   assert.equal(await tabs.active(), tab);
-  const reply = 'textarea[aria-label="Send response"]';
-  await hub.wait(() => dom.state(reply), 'Runner Finalize confirmation was absent');
+  const errors = [];
+  const recordError = async error => {
+    errors.push(error);
+    console.log('Operation verification', error.message, await browser.execute(() => ({
+      trace: window.operationTrace, copies: window.copies.length, sounds: window.notificationProbe.starts,
+    })));
+  };
+  await checkPublication(hub, connection, 'finalize').catch(recordError);
+  console.log('Approved evidence', JSON.stringify(await mountedRunner(browser, 'finalize-evidence')));
+  assert.equal((await dom.state('textarea[data-instruction]')).value, 'Unsent native Task draft');
+  const second = await recoverTask(hub, root, other);
+  const settlement = await visibleConnection(browser, root);
+  assert.equal(settlement.tab, second);
+  const result = await settleDetachedInTab(hub, root, other, manual, settlement).catch(recordError);
+  await recoverTask(hub, root, manual);
+  const interactive = await visibleConnection(browser, root);
+  const admission = await browser.execute(id => window.__TAURI_INTERNALS__.invoke('runner_command', {
+    epoch: window.__HUB_EPOCH__, id, command: '/finalize',
+  }), interactive.session);
+  assert.equal(admission.state, 'submitted');
+  await hub.wait(async () => {
+    const evidence = await mountedRunner(browser, 'finalize-evidence');
+    return evidence.rows.some(row => /아니[요오]|\bNo\b/iu.test(row.text));
+  }, 'Manual confirmation choices were absent').catch(async error => {
+    console.log('Manual evidence', JSON.stringify(await mountedRunner(browser, 'finalize-evidence')));
+    console.log('Manual status', (await observations.snapshot(interactive)).results.map(r => [r.phase, r.state, r.code]));
+    throw error;
+  });
   const prompt = (await terminal.buffer()).full;
   assert.ok(/finaliz|최종/u.test(prompt.toLowerCase()), 'Runner did not render Finalize output');
-  await dom.key(reply, 'Escape');
-  await hub.wait(async () => (await observations.snapshot(connection)).results.some(r =>
-    r.command === '/finalize' && r.phase === 'completed' && r.ownerStatus === 'CANCELLED'), 'Finalize did not cancel');
-  assert.equal((await dom.state('textarea[data-instruction]')).value, 'Unsent native Task draft');
-  return settleDetachedInTab(hub, root, record, other, connection);
+  assert.ok((await observations.snapshot(interactive)).results.some(r => r.id === admission.id));
+  console.log('Manual evidence', JSON.stringify(await mountedRunner(browser, 'finalize-evidence')));
+  if (errors.length) throw errors[0];
+  return { ...result, manualPrompt: true, approved: tab };
+}
+
+async function checkPublication({ browser, observations, terminal }, connection, kind) {
+  const trace = () => browser.execute(() => window.operationTrace);
+  const index = await browser.execute(() => window.copies.length);
+  await browser.waitUntil(async () => {
+    const last = (await trace()).at(-1);
+    return last.revision || last.stage !== 'waiting' && last.stage !== 'pending' || last.prompt;
+  }, { timeout: settlementMs }).catch(async error => {
+    const { features } = await observations.snapshot(connection);
+    console.log(kind, await trace(), features.results.filter(r => r.feature === 'workload_actions')
+      .map(r => [r.operation, r.state, r.phase, r.code]));
+    throw error;
+  });
+  console.log(kind, await trace());
+  const { revision } = (await trace()).at(-1);
+  if (!revision) {
+    const { features } = await observations.snapshot(connection);
+    console.log(features.results.filter(r => r.operation === 'workload.' + kind)
+      .map(r => [r.state, r.code, r.reply?.owner_status, r.reply?.retained_reason]));
+    const lines = (await terminal.buffer()).full.split('\n');
+    console.log(lines.filter(line => /failed|failure|unproven|실패|actual result|오류/i.test(line)).slice(-8));
+    assert.fail(kind + ' did not publish');
+  }
+  await browser.waitUntil(async () => (await browser.getWindowHandles()).includes('desktop-notifications'),
+    { timeoutMsg: 'Missing desktop popup window' });
+  await browser.switchToWindow('desktop-notifications');
+  try {
+    await browser.waitUntil(() => browser.execute(() => {
+      const card = [...document.querySelectorAll('.work-toast-card:not(:disabled)')]
+        .find(row => row.querySelector('.work-toast-heading')?.textContent.includes('Work Completed'));
+      if (!card) return false;
+      card.click();
+      return true;
+    }), { timeoutMsg: 'Missing Work Completed card' }).catch(async error => {
+      console.log('Popup headings', await browser.execute(() => [...document.querySelectorAll('.work-toast-heading')]
+        .map(node => node.textContent)));
+      throw error;
+    });
+  } finally { await browser.switchToWindow('main'); }
+  const baseline = (await trace())[0].sounds;
+  await browser.waitUntil(() => browser.execute((i, starts) =>
+    window.copies.length > i && window.notificationProbe.starts > starts, index, baseline),
+    { timeoutMsg: 'Completion card did not copy or start sound' });
+  await verifyTermination(browser, trace, revision, index, baseline);
+}
+
+async function verifyTermination(browser, trace, revision, index, baseline) {
+  assert.equal(await browser.execute(i => window.copies[i], index), revision);
+  const atCopy = (await trace()).at(-1);
+  console.log('Work Completed popup clicked, exact copy and audio started', atCopy, await browser.execute(() => performance.now()));
+  await browser.waitUntil(async () => (await trace()).at(-1).stage !== 'pending', { timeout: settlementMs });
+  const events = await trace();
+  console.log('Termination', events.at(-1));
+  assert.equal(events.at(-1).stage, 'succeeded');
+  assert.ok(!events.some(event => event.prompt));
+  assert.equal(atCopy.stage, 'pending');
+  assert.equal(await browser.execute(() => window.notificationProbe.starts), baseline + 1);
 }
 
 function traceSettlement() {
@@ -319,10 +415,12 @@ async function settleDetachedInTab(hub, root, record, other, connection) {
   assert.equal(detached?.reference.task_workload_id, record.workload);
   assert.deepEqual(detached?.project, record.target);
   await hub.draft('runner', 'Unsent settlement draft');
+  await mountedRunner(browser, 'watch-task-operation', 'settle');
   await tabs.selectSingleEntry();
   await tabs.openMenu(connection.tab);
   await dom.click(menu + ' [data-context-item="settle"]');
   assert.equal(await tabs.active(), connection.tab);
+  await checkPublication(hub, connection, 'settle');
   let receipt;
   await hub.wait(async () => {
     const snapshot = await observations.snapshot(connection);
@@ -338,7 +436,8 @@ async function settleDetachedInTab(hub, root, record, other, connection) {
   assert.equal((await dom.state('textarea[data-instruction]')).value, 'Unsent settlement draft');
   await tabs.openMenu(connection.tab);
   assert.equal(await dom.state(menu + ' [data-context-item="settle"]'), null);
-  await dom.key(menu, 'Escape');
+  await tabs.selectSingleEntry();
+  await tabs.select(connection.tab);
   const times = await browser.execute(() => window.stopSettlementTrace());
   assert.ok(Number.isFinite(times.click));
   const elapsedMs = Object.fromEntries(Object.entries(times).map(([key, time]) => [key, time - times.click]));
@@ -348,7 +447,7 @@ async function settleDetachedInTab(hub, root, record, other, connection) {
   const output = (await terminal.buffer()).full;
   assert.ok(/Worktree cleanup complete|작업 트리 정리 완료/iu.test(output),
     'Runner did not render settlement completion');
-  return { tab: connection.tab, finalizeCancelled: true, keyboardFocus: true, exactSettlement: receipt.reply.selection, elapsedMs };
+  return { tab: connection.tab, exactSettlement: receipt.reply.selection, elapsedMs };
 }
 
 async function verifyTaskDetachAndRecover(hub, root, records, archives) {

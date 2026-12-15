@@ -13,7 +13,7 @@ import { bundledSoundNames } from '../../fixtures/notification-audio.mjs';
 import { Dom } from '../../../tools/native-probe/dom.mjs';
 
 // Stop at the clipboard IPC boundary so the desktop clipboard remains untouched.
-function captureCopy() {
+export function captureCopy() {
   const bridge = window.chrome.webview, send = bridge.postMessage, fetch = window.fetch;
   window.copies = [];
   const capture = (cmd, payload) => {

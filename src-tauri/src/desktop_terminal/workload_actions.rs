@@ -22,6 +22,11 @@ impl Target {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "operation", deny_unknown_fields)]
 pub enum Request {
+    #[serde(rename = "workload.finalize.inspect")]
+    InspectFinalize { api_version: u32, #[serde(skip_serializing)] connection_generation: u64 },
+    #[serde(rename = "workload.finalize")]
+    Finalize { api_version: u32, #[serde(skip_serializing)] connection_generation: u64,
+        approved: bool, selection: FinalizeSelection },
     #[serde(rename = "workload.reissue")]
     Reissue { api_version: u32, selection: IssueSelection },
     #[serde(rename = "workload.settle")]
@@ -36,13 +41,45 @@ pub struct IssueSelection { issue_run_id: String, evidence: String }
 #[serde(deny_unknown_fields)]
 pub struct SettlementSelection { candidate_id: String, evidence: String }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FinalizeSelection {
+    session_id: String, task_number: String, task_workload_id: String, evidence: String,
+}
+
+impl FinalizeSelection {
+    fn valid(&self) -> bool {
+        [&self.session_id, &self.task_number, &self.task_workload_id, &self.evidence]
+            .into_iter().all(|s| !s.trim().is_empty())
+    }
+}
+
 impl Request {
+    pub fn matches_connection(&self, generation: u64, session: &str) -> bool {
+        match self {
+            Self::InspectFinalize { connection_generation, .. } => *connection_generation == generation,
+            Self::Finalize { connection_generation, selection, .. } =>
+                *connection_generation == generation && selection.session_id == session,
+            _ => true,
+        }
+    }
+
     pub fn operation(&self) -> &'static str {
-        match self { Self::Reissue { .. } => "workload.reissue", Self::Settle { .. } => "workload.settle" }
+        match self {
+            Self::InspectFinalize { .. } => "workload.finalize.inspect",
+            Self::Finalize { .. } => "workload.finalize",
+            Self::Reissue { .. } => "workload.reissue",
+            Self::Settle { .. } => "workload.settle",
+        }
     }
 
     pub fn validate(&self) -> Result<(), &'static str> {
         let (version, evidence, identity_valid) = match self {
+            Self::InspectFinalize { api_version, .. } => return (*api_version == 1)
+                .then_some(()).ok_or("INVALID_FINALIZE_INSPECTION"),
+            Self::Finalize { api_version, approved, selection, .. } =>
+                return (*api_version == 1 && *approved && selection.valid())
+                    .then_some(()).ok_or("INVALID_FINALIZE_APPROVAL"),
             Self::Reissue { api_version, selection } => (api_version, &selection.evidence,
                 selection.issue_run_id.strip_prefix("ir-").is_some_and(|n|
                     !n.is_empty() && !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit()))),
@@ -60,6 +97,24 @@ impl Request {
     pub fn response(&self, packet: &Value) -> Result<Value, &'static str> {
         if packet["phase"] != "completed" && packet["status"] == "rejected" {
             return Ok(Value::Null);
+        }
+        if matches!(self, Self::InspectFinalize { .. } | Self::Finalize { .. }) {
+            if packet["status"] == "rejected" && packet.get("task_operation").is_none() {
+                return Ok(Value::Null);
+            }
+            if packet["phase"] != "completed" { return Err("Incomplete Finalize receipt"); }
+            if let Self::Finalize { selection, .. } = self {
+                let item = super::work::TaskOperation::read(&packet["task_operation"])
+                    .filter(|op| op.kind == "finalize"
+                        && op.task_number.as_ref().is_none_or(|n| n == &selection.task_number)
+                        && op.task_workload_id.as_ref().is_none_or(|id| id == &selection.task_workload_id))
+                    .ok_or("Unverified Finalize receipt")?;
+                return Ok(serde_json::json!({"task_operation": item, "owner_status": packet["owner_status"]}));
+            }
+            let selection: FinalizeSelection = serde_json::from_value(packet["selection"].clone())
+                .map_err(|_| "Invalid Finalize selection")?;
+            if !selection.valid() { return Err("Empty Finalize selection"); }
+            return Ok(serde_json::json!({"selection": selection}));
         }
         let fields = serde_json::to_value(self).map_err(|_| "Unverified workload request")?;
         if packet["phase"] != "completed" || packet["selection"] != fields["selection"]
@@ -90,7 +145,8 @@ pub struct Capability { pub version: u32, pub operations: Vec<String> }
 impl Capability {
     pub fn read(value: &Value) -> Option<Self> {
         let mut cap: Self = serde_json::from_value(value.clone()).ok()?;
-        cap.operations.retain(|op| matches!(op.as_str(), "workload.reissue" | "workload.settle"));
+        cap.operations.retain(|op| matches!(op.as_str(), "workload.reissue" | "workload.settle"
+            | "workload.finalize.inspect" | "workload.finalize"));
         (cap.version == 1 && !cap.operations.is_empty()).then_some(cap)
     }
 }

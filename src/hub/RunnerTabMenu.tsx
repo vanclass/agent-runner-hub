@@ -124,8 +124,11 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
         onSelect();
         action();
       };
-      if (work.finalize) workItems.push(item('finalize', 'tabMenu.finalize', () => selectTaskAction(() =>
-        void runTabFinalize(session, authenticated, ownsTab))));
+      if (work.finalize) workItems.push({
+        ...item('finalize', 'tabMenu.finalize', () => selectTaskAction(() =>
+          void runTabFinalize(session, authenticated, ownsTab))),
+        secondaryText: t('tabMenu.finalizeConsequence'),
+      });
       const detached = work.settle;
       if (detached) workload.push(item('settle', 'tabMenu.settle', () => selectTaskAction(() =>
         onSettle({ tab: id, connection: authenticated, detached }))));

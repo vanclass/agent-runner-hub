@@ -98,12 +98,12 @@ export class HubWorkNotifications {
         const { work, observationFresh, snapshot } = session.control;
         const observation = view.status === 'running' && observationFresh ? snapshot.observation : undefined;
         const current = work.current;
-        for (const [key, item] of session.control.operations.takeOutcomes()) {
-          if (item.outcome === 'succeeded') {
-            const revision = typeof item.published_revision === 'string' && item.published_revision.trim()
-              ? item.published_revision : undefined;
-            this.complete(session, 'task-run', key, revision, item);
-          } else if (['failed', 'retained', 'rejected'].includes(item.outcome))
+        for (const { key, item, completion } of session.control.operations.takeOutcomes()) {
+          if (completion) {
+            this.complete(session, 'task-run', key, item.published_revision, item);
+            work.observeCompletion(key);
+          } else if (['failed', 'retained', 'rejected'].includes(item.outcome)
+            || item.published_revision && item.outcome === 'unknown')
             this.interrupt(session, 'task-run', key, undefined, item);
         }
         if (observation) this.observeRequests(session, current, observation);
@@ -114,7 +114,7 @@ export class HubWorkNotifications {
           const key = JSON.stringify(['issue', run.issue_run_id, '']);
           if (run.lifecycle_status === 'finalized' && run.terminal_reason === 'issue_run_finalized') {
             this.complete(session, 'issue-run', key);
-            work.observeIssueSuccess(key);
+            work.observeCompletion(key);
           } else if (run.lifecycle_status === 'aborted' && !snapshot.observation?.task_operations) this.interrupt(session, 'issue-run', key);
         }
         const evidence = current?.work;

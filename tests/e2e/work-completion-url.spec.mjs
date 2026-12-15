@@ -400,7 +400,7 @@ test('Send Revision isolates Task publication, Finalize and Settlement without a
   await publish(page, id, 21, 'earlier');
   await page.evaluate(id => {
     for (const kind of ['finalize', 'settle']) window.__nativeFixture.notify(id, 'work.operation.changed', {
-      operation: { operation_id: kind, kind, outcome: 'succeeded', revision: 'candidate',
+      operation: { operation_id: kind, kind, outcome: kind === 'finalize' ? 'pending' : 'succeeded', revision: 'candidate',
         published_revision: kind === 'finalize' ? ' exact ' : undefined },
     });
   }, id);

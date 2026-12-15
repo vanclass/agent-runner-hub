@@ -2,7 +2,13 @@ import type { RunnerObservation } from './runnerControl';
 import type { WorkCapability, WorkRequest } from './runnerWork';
 import type { RecoveryCapability, RecoveryRequest } from './RunnerRecovery';
 import type { RunCapability, RunRequest } from './runnerRunContract';
-import type { WorkloadOperation } from './workloadManagement';
+import type { WorkloadOperation as InventoryOperation } from './workloadManagement';
+
+export type FinalizeRequest = { api_version: 1; connection_generation: number } & (
+  { operation: 'workload.finalize.inspect' }
+  | { operation: 'workload.finalize'; approved: true;
+    selection: { session_id: string; task_number: string; task_workload_id: string; evidence: string } });
+type WorkloadOperation = InventoryOperation | FinalizeRequest['operation'];
 type InteractionCapability = { version: 1; operations: string[]; dispatch_boundary: 'foreground_input'; automatic_replay: false; lifetime: 'current_owner' };
 export type InteractionAction = { action: 'confirm' | 'select'; choice_id: string }
   | { action: 'back' | 'cancel' } | { action: 'text'; text: string };

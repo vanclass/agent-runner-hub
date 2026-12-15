@@ -17,6 +17,7 @@ export type WorkRequest = { operation: 'work.submit'; api_version: 1; instructio
 export type TaskOperation = {
   operation_id: string; kind: 'finalize' | 'settle';
   outcome: 'pending' | 'succeeded' | 'failed' | 'retained' | 'rejected' | 'cancelled' | 'unknown';
+  task_number?: string;
   published_revision?: string; task_workload_id?: string; delegated_settlement?: boolean;
   failure_code?: string; first_unproven_effect?: string;
 };
@@ -26,7 +27,9 @@ export class TaskOperations {
   private subscription?: number | null;
   private connected = false;
   private readonly observed = new Map<string, TaskOperation>();
-  private readonly returned = new Map<string, TaskOperation>();
+  private generation?: number;
+  private publicationSupported = false;
+  private readonly returned: { key: string; item: TaskOperation; completion: boolean }[] = [];
   private readonly outstanding = new Set<number>();
 
   observe(session: string, snapshot: ControlSnapshot) {
@@ -35,12 +38,18 @@ export class TaskOperations {
       this.connected = false;
       return;
     }
-    const scope = JSON.stringify([session, runnerSessionId, features.generation]);
+    const scope = JSON.stringify([session, runnerSessionId]);
+    this.publicationSupported = features.work?.pending_publication_revision === true;
     if (scope !== this.scope) {
       this.scope = scope;
       this.connected = false;
       this.observed.clear();
-      this.returned.clear();
+      this.returned.length = 0;
+      this.generation = undefined;
+    }
+    if (features.generation !== this.generation) {
+      this.generation = features.generation;
+      this.connected = false;
       this.outstanding.clear();
     }
     const baseline = !this.connected || this.subscription !== subscription;
@@ -52,8 +61,10 @@ export class TaskOperations {
         this.receipt(result, command.slice(1), result.task_operation, baseline);
     }
     for (const result of features.results)
-      if (result.feature === 'workload_actions' && result.operation === 'workload.settle')
-        this.receipt(result, 'settle', record(result.reply) ? result.reply.task_operation : undefined, baseline);
+      if (result.feature === 'workload_actions'
+        && (result.operation === 'workload.settle' || result.operation === 'workload.finalize'))
+        this.receipt(result, result.operation.slice('workload.'.length),
+          record(result.reply) ? result.reply.task_operation : undefined, baseline);
     if (this.connected) {
       for (const item of observation?.task_operations ?? snapshot.task_operations ?? []) this.receive(item, baseline);
     }
@@ -69,9 +80,7 @@ export class TaskOperations {
   }
 
   takeOutcomes() {
-    const results = [...this.returned];
-    this.returned.clear();
-    return results;
+    return this.returned.splice(0);
   }
   get processing() { return [...this.observed.values()].some(item => item.outcome === 'pending'); }
 
@@ -81,13 +90,28 @@ export class TaskOperations {
       || !['pending', 'succeeded', 'failed', 'retained', 'rejected', 'cancelled', 'unknown'].includes(String(value.outcome))) return;
     const item = value as TaskOperation;
     const prior = this.observed.get(item.operation_id);
-    if (prior && (prior.kind !== item.kind || prior.outcome !== 'pending' || item.outcome === 'pending')) return;
-    this.observed.set(item.operation_id, item);
-    if (item.outcome !== 'pending' && (!historical || prior))
-      this.returned.set(JSON.stringify(['operation', this.scope, item.operation_id]), item);
+    if (prior && (prior.kind !== item.kind
+      || prior.task_number && item.task_number && prior.task_number !== item.task_number
+      || prior.task_workload_id && item.task_workload_id && prior.task_workload_id !== item.task_workload_id)) return;
+    const terminal = prior && prior.outcome !== 'pending';
+    const revision = prior?.published_revision || (typeof item.published_revision === 'string'
+      && item.published_revision.trim() ? item.published_revision : undefined);
+    const merged = terminal ? { ...item, ...prior, published_revision: revision }
+      : { ...prior, ...item, published_revision: revision };
+    this.observed.set(item.operation_id, merged);
+    if (historical && prior?.outcome !== 'pending') return;
+
+    const key = JSON.stringify(['operation', this.scope, item.operation_id]);
+    // A single receipt can both prove publication and report a later cleanup failure.
+    if (revision && !prior?.published_revision)
+      this.returned.push({ key, item: merged, completion: true });
+    if (terminal || item.outcome === 'pending') return;
+    if (item.outcome !== 'succeeded' || !revision && !this.publicationSupported)
+      this.returned.push({ key, item: merged, completion: item.outcome === 'succeeded' });
   }
 }
-export type WorkCapability = { version: 1; operations: string[]; run_modes: string[]; origins: string[]; max_page_size: number };
+export type WorkCapability = { version: 1; operations: string[]; run_modes: string[]; origins: string[];
+  max_page_size: number; pending_publication_revision?: boolean };
 export type WorkObservation = {
   presentation_disposition?: unknown;
   observation_id: string; origin: 'api' | 'terminal'; submission_request_id: number | null; run_mode: string;
@@ -703,7 +727,7 @@ export class RunnerWork {
     return revision === undefined ? { workId } : { workId, revision };
   }
 
-  observeIssueSuccess(workId: string) {
+  observeCompletion(workId: string) {
     if (this.recordSuccess(workId)) this.changed();
   }
 
