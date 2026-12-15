@@ -90,7 +90,7 @@ export function taskPreparationToast(source) {
   });
 }
 
-export function taskRecoveryToast(source, restartTab = false) {
+export function taskRecoveryToast(source, restartTab = false, coldTask = false) {
   let installation, signals, producer;
   const signal = name => fs.writeFile(path.join(signals, name), '', { flag: 'wx' });
   const read = async name => {
@@ -116,6 +116,7 @@ export function taskRecoveryToast(source, restartTab = false) {
       signals = path.join(installation, 'signals');
       producer = await stageProducer(source, installation, true, './task-recovery-bootstrap.py');
       if (restartTab) await signal('restart-pages');
+      if (coldTask) await signal('cold-task');
       await browser.waitUntil(() => browser.execute(() => !!document.querySelector('.installation-setup[open]')));
       const [sound] = await bundledSoundNames();
       assert.ok(sound);
@@ -215,6 +216,39 @@ export function taskRecoveryToast(source, restartTab = false) {
       const activity = await browser.execute(() => window.recoveryActivity);
       assert.ok(activity.includes('status-dot running'), JSON.stringify(activity));
       return { recovered, first, published, logs, tab, card, copies, audio, activity, unreadCleared: true };
+    },
+  });
+  if (coldTask) return defineNativeCase({
+    id: 'task-suspended-cold', presentation: 'nonactivating', ready: recovery.ready, run: recovery.run,
+    async afterRestart(browser, { tab, original }) {
+      const recovered = await wait(browser, 'recovered');
+      assert.equal(recovered.workload, original.workload);
+      assert.notEqual(recovered.session, original.session);
+      await new HubActions(browser).tabs.select(tab);
+      return recovered;
+    },
+    async observe(browser) {
+      const hub = new HubActions(browser);
+      await hub.wait(async () => (await hub.terminal.buffer()).full.includes('Suspended until capacity resets.'),
+        'Suspension guidance');
+      const { full } = await hub.terminal.buffer();
+      assert.match(full, /Execution output[\s\S]+hit your usage limit[\s\S]+Suspended until capacity resets/);
+      assert.equal(full.split('Execution output').length, 2);
+      const status = await mountedRunner(browser, 'page-status');
+      assert.equal(status.count, 1);
+      assert.equal(status.replay, 'uncorrelated');
+      for (const phrase of ['Execution output', 'hit your usage limit', 'Suspended until capacity resets.']) {
+        await hub.wait(async () => {
+          const buffer = await hub.terminal.buffer();
+          const line = buffer.full.split('\n').findIndex(row => row.includes(phrase));
+          if (line < 0) return false;
+          if (!buffer.visible.includes(phrase)) await hub.terminal.scroll(line - buffer.viewportY);
+          const rows = await mountedRunner(browser, 'displayed-rows',
+            { ...buffer.identity, generation: buffer.generation });
+          return rows?.some(row => row.text.includes(phrase));
+        }, 'Visible recovered Task output ' + phrase);
+      }
+      return status;
     },
   });
   if (!restartTab) return recovery;

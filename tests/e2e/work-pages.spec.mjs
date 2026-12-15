@@ -96,6 +96,32 @@ async function setup(page, mounted = false, quick = false, viewportFixture = fal
   }, [mounted ? await activePty(page) : undefined, content]);
 }
 
+test('generation startup cuts without a turn keep cold replay on the main page', async ({ page }) => {
+  await setup(page);
+  const result = await page.evaluate(async () => {
+    const { pages, control, bind, send, packet, lines } = window.pagesTest;
+    const reference = { family: 'direct-run', session_id: 'prior', generation_id: 'gen' };
+    const recovery = control.recovery = { saved: { reference }, busy: true };
+    pages.bind(control, undefined, true, () => {});
+    await send(packet('initial', 'Startup', { end: false }));
+    recovery.pageReplay(reference);
+    await send('First turn\r\nSecond turn\r\n' + packet('generation', 'Ready', { end: false }));
+    Object.assign(recovery, { history: 'uncorrelated', outcome: 'recovered', busy: false,
+      connectedReference: reference, connectedRunMode: 'direct-run' });
+    pages.observe(control);
+    const cold = [pages.count, pages.index, await lines(), recovery.pageReplay(reference)];
+    await send(bind(1, 'new', { run_mode: 'direct-run', session_id: 'prior', direct_generation_id: 'gen',
+      direct_turn_id: 'new' }) + packet('new', 'Next turn'));
+    const next = await lines();
+    pages.select(1);
+    return { cold, next, count: pages.count, previous: await lines() };
+  });
+  expect(result.cold).toEqual([1, 0, ['Startup', 'First turn', 'Second turn', 'Ready'], { intact: true }]);
+  expect(result.next).toEqual(['Next turn']);
+  expect(result.count).toBe(2);
+  expect(result.previous).toEqual(['First turn', 'Second turn', 'Ready']);
+});
+
 for (const mode of ['task-run', 'issue-run', 'direct-run', 'pure-direct-run']) {
   test('replacement keeps exact interrupted work for ' + mode, async ({ page }) => {
     await setup(page);
@@ -1365,7 +1391,7 @@ test('workspace persists only the latest surviving selector and clears the last 
     workspace.load();
     const tab = { id: crypto.randomUUID(), name: 'Runner', createdOrder: 1, installationRoot: '/runner', launchOnOpen: true };
     const saved = [];
-    pages.bind({}, undefined, false, () => {
+    pages.bind(window.pagesTest.control, undefined, false, () => {
       if (!workspace.save([{ ...tab, lastPage: pages.latest }])) throw Error('save failed');
       saved.push(new RunnerWorkspace().load()[0].lastPage?.task_number ?? null);
     });

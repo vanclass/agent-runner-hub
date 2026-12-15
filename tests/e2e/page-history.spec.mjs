@@ -42,13 +42,30 @@ test('one history cursor chain uses the original mode without touching work prog
     requests: [['work.history', '', 'two'], ['work.history', 'second', 'two']] });
 });
 
+test('only usable work history survives a broken cursor chain', async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const { readHistory } = await import('/src/hub/runnerPageHistory.ts');
+    const read = async text => {
+      try {
+        return await readHistory({ run_mode: 'issue-run', issue_run_id: 'exact' }, async cursor => {
+          if (cursor) throw Error('Unreadable continuation');
+          return { state: 'accepted', phase: 'completed', reply: { coverage: 'observed', next_cursor: 'more',
+            items: [{ kind: 'reporter', sequence: 1, final_fragment: true, terminate_line: true, style: '', text }] } };
+        });
+      } catch { return null; }
+    };
+    return [await read('Report'), await read(' \t\n\x00'), await read(null)];
+  });
+  expect(result).toEqual([{ text: 'Report\r\n', incomplete: true }, null, null]);
+});
+
 test('cold recovery gate, unsupported and unavailable history and late admission', async ({ page }) => {
   const results = await page.evaluate(async () => {
     const { RunnerTerminalPresentation } = await import('/src/hub/RunnerTerminalPresentation.ts');
     const selector = { run_mode: 'issue-run', issue_run_id: 'exact' };
     const results = {};
     for (const scenario of ['live', 'empty', 'interrupted', 'unresolved', 'idle', 'unsupported', 'unavailable',
-      'new', 'replaced', 'partial', 'aborted', 'paused']) {
+      'new', 'replaced', 'partial', 'aborted', 'paused', 'closed', 'stream', 'target', 'blank', 'overlap', 'independent']) {
       const presentation = new RunnerTerminalPresentation();
       const { pages } = presentation;
       let resolve, calls = 0;
@@ -71,6 +88,11 @@ test('cold recovery gate, unsupported and unavailable history and late admission
           activity: partial || paused ? 'attention' : 'interrupted',
           restartEvidence: partial || paused ? 'attention' : 'settled' });
       }
+      if (scenario === 'overlap' || scenario === 'independent') {
+        control.recovery.outcome = 'recovered';
+        control.recovery.saved = { reference: { family: 'issue-run', issue_run_id: scenario === 'overlap' ? 'exact' : 'other' } };
+        control.recovery.connectedLifecycle = { terminal: false };
+      }
       pages.bind(control, scenario === 'empty' ? undefined : selector, scenario !== 'live', () => {});
       pages.observe(control);
       pages.observe(control);
@@ -79,8 +101,13 @@ test('cold recovery gate, unsupported and unavailable history and late admission
       await new Promise(done => presentation.terminal.write('before restore', done));
       if (scenario === 'new') control.work.latestLiveAllocation = {};
       if (scenario === 'replaced') pages.bind({ ...control }, selector, false, () => {});
-      resolve?.(scenario === 'unavailable' ? undefined : { text: 'exact', incomplete: false });
+      if (scenario === 'closed') control.tabClosing = true;
+      if (scenario === 'stream') pages.begin('next');
+      if (scenario === 'target') control.recovery.saved = { reference: { family: 'issue-run', issue_run_id: 'other' } };
+      resolve?.(scenario === 'unavailable' ? undefined : { text: scenario === 'blank' ? ' ' : 'exact', incomplete: false });
       await Promise.resolve();
+      if (['blank', 'unavailable', 'unsupported'].includes(scenario)
+        && (pages.count !== 1 || presentation.notifications.entries.length !== 1)) throw Error('Unexpected history diagnostic');
       if (pages.viewer || pages.index !== 0 || pages.removable(0) || pages.selector(0)
         || presentation.terminal.buffer.normal.getLine(0).translateToString(true) !== 'before restore')
         throw Error('Idle live page lost');
@@ -110,6 +137,7 @@ test('cold recovery gate, unsupported and unavailable history and late admission
   for (const name of ['new', 'replaced']) expect(results[name]).toEqual([1, 'none', 1, true]);
   for (const name of ['idle', 'partial', 'aborted']) expect(results[name]).toEqual([1, 'exact', 1, false]);
   expect(results.paused).toEqual([0, 'none', 1, true]);
-  expect(results.unsupported).toEqual([0, 'diagnostic', 1, false]);
-  expect(results.unavailable).toEqual([1, 'diagnostic', 1, false]);
+  expect(results.independent).toEqual([1, 'exact', 1, false]);
+  for (const name of ['overlap', 'unsupported']) expect(results[name]).toEqual([0, 'none', 1, true]);
+  for (const name of ['closed', 'target', 'stream', 'blank', 'unavailable']) expect(results[name]).toEqual([1, 'none', 1, true]);
 });

@@ -38,17 +38,20 @@ export class RunnerLogViewportState {
   };
 
   jumpToLatest = () => {
-    const terminal = this.terminal;
+    RunnerLogViewportState.scrollTo(this.terminal, this.terminal.buffer.active.baseY);
+  };
+
+  static scrollTo(terminal: Terminal, line: number) {
     const viewport = (terminal as unknown as { _core?: { _viewport?: XtermViewport } })._core?._viewport;
     if (typeof viewport?._sync !== 'function' || typeof viewport.scrollToLine !== 'function') {
-      terminal.scrollToBottom();
+      terminal.scrollToLine(line);
       return;
     }
     // xterm 6's public jump applies a buffer-relative delta to the scrollbar.
     // A fit can move those positions apart until the viewport syncs.
     viewport._sync();
-    viewport.scrollToLine(terminal.buffer.active.baseY, true);
-  };
+    viewport.scrollToLine(line, true);
+  }
 
   scrollPage(direction: -1 | 1) {
     this.terminal.scrollLines(direction * this.terminal.rows);

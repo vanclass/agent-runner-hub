@@ -19,15 +19,20 @@ function matches(page: PageSelector, work: WorkObservation) {
   }
 }
 
-export function refersTo(page: PageSelector, ref: RecoveryReference | undefined, work: WorkObservation) {
+export function coversPage(page: PageSelector, ref?: RecoveryReference) {
   if (!ref) return false;
   switch (ref.family) {
-    case 'task-run': return ref.task_workload_id === page.task_workload_id
+    case 'task-run': return page.run_mode === ref.family && ref.task_workload_id === page.task_workload_id
       && ref.repository_namespace === page.repository_namespace && ref.task_number === page.task_number;
-    case 'issue-run': return ref.issue_run_id === page.issue_run_id;
-    case 'direct-run': return ref.session_id === page.session_id && ref.generation_id === page.direct_generation_id
-      && matches(page, work) && ref.source_exec_run_id === (work.execution_id || work.work_id?.id);
+    case 'issue-run': return page.run_mode === ref.family && ref.issue_run_id === page.issue_run_id;
+    case 'direct-run': return (page.run_mode === 'direct-run' || page.run_mode === 'pure-direct-run')
+      && ref.session_id === page.session_id && ref.generation_id === page.direct_generation_id;
   }
+}
+
+export function refersTo(page: PageSelector, ref: RecoveryReference | undefined, work: WorkObservation) {
+  return coversPage(page, ref) && (ref?.family !== 'direct-run'
+    || matches(page, work) && ref.source_exec_run_id === (work.execution_id || work.work_id?.id));
 }
 
 export function latestPageAttempt(page: PageSelector, attempts: readonly WorkAttempt[]) {
@@ -78,12 +83,16 @@ export function settledPage(page: PageSelector, attempt: WorkAttempt, control?: 
 export function settledForHistory(control: RunnerControl, page: PageSelector) {
   const { recovery, work, snapshot: { observation, deliveryIncomplete, state } } = control;
   if (state !== 'ready' || !control.observationFresh || deliveryIncomplete || !observation
-    || recovery.busy || recovery.failure || recovery.adoptionUnresolved || recovery.lastDetached
-    || work.latestLiveAllocation || work.writing
-    || observation.execution.owned_execution_alive || observation.attention.suspension_status !== 'inactive'
-    || observation.attention.foreground_interaction_active) return false;
+    || recovery.busy || recovery.adoptionUnresolved || work.writing
+    || coversPage(page, recovery.lastDetached?.reference)) return false;
   const latest = latestPageAttempt(page, work.presentedAttempts);
   if (latest && !settledPage(page, latest, control)) return false;
+  const target = recovery.saved?.reference;
+  if (target && recovery.outcome === 'recovered') return !coversPage(page, target);
+  if (recovery.failure && recovery.outcome !== 'absent' || recovery.lastDetached
+    || work.latestLiveAllocation || observation.execution.owned_execution_alive
+    || observation.attention.suspension_status !== 'inactive'
+    || observation.attention.foreground_interaction_active) return false;
   const evidence = work.restartEvidence;
   if (evidence !== 'settled' || work.activity === 'interrupted') {
     if (evidence !== 'attention' && evidence !== 'settled' || !latest || latest !== work.current
@@ -117,18 +126,25 @@ export async function readHistory(page: PageSelector, request: (cursor: string) 
   if (page.run_mode === 'task-run') allowed.add('published_revision');
   const cursors = new Set<string>();
   let cursor = '', text = '', incomplete = false, sequence = -1, fragment = '', completed = false;
+  let visible = false;
+  const partial = () => {
+    if (!visible) throw Error('No displayable work history');
+    return { text, incomplete: true };
+  };
   do {
-    const { state, phase, reply } = await request(cursor);
+    const result = await request(cursor).catch(() => undefined);
+    if (!result) return partial();
+    const { state, phase, reply } = result;
     if (state !== 'accepted' || phase !== 'completed' || !record(reply) || !Array.isArray(reply.items)
       || typeof reply.next_cursor !== 'string' || cursors.has(reply.next_cursor)
-      || reply.coverage !== 'observed' && reply.coverage !== 'incomplete') throw Error('Invalid work history');
+      || reply.coverage !== 'observed' && reply.coverage !== 'incomplete') return partial();
     incomplete ||= reply.coverage === 'incomplete';
     for (const item of reply.items) {
-      if (completed || !allowed.has(item.kind) || !Number.isSafeInteger(item.sequence) || item.sequence < sequence
+      if (completed || !item || !allowed.has(item.kind) || !Number.isSafeInteger(item.sequence) || item.sequence < sequence
         || fragment && (item.kind !== fragment || sequence !== item.sequence)
         || typeof item.text !== 'string' || typeof item.style !== 'string' || typeof item.final_fragment !== 'boolean'
         || typeof item.terminate_line !== 'boolean' || item.terminate_line && !item.final_fragment)
-        throw Error('Invalid history fragment');
+        return partial();
       sequence = item.sequence;
       fragment = item.final_fragment ? '' : item.kind;
       completed = item.kind === 'completion' && item.final_fragment;
@@ -136,11 +152,11 @@ export async function readHistory(page: PageSelector, request: (cursor: string) 
       const sgr = Object.hasOwn(styles, style) ? styles[style] : '';
       // Only the renderer can emit terminal controls. Authored text is never a PTY stream.
       const body = item.text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '').replaceAll('\n', '\r\n');
+      visible ||= !!body.trim();
       text += (sgr ? '\x1b[' + sgr + 'm' + body + '\x1b[0m' : body) + (item.terminate_line ? '\r\n' : '');
     }
     cursor = reply.next_cursor;
     cursors.add(cursor);
   } while (cursor);
-  if (!completed) throw Error('Missing history completion');
-  return { text, incomplete };
+  return completed && visible ? { text, incomplete } : partial();
 }

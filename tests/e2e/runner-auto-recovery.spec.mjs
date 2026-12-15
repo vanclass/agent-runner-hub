@@ -64,10 +64,36 @@ const terminationDetail = page => page.locator('.runner-status-detail:visible');
 
 const restoreRecords = contexts.map(({ runMode, reference }) => ({ runMode, reference, state: 'eligible' }));
 
+test('cold recovery owns the workload or whole Direct generation across tabs and reloads', async ({ page }) => {
+  const metadata = contexts.map(({ runMode, reference: ref }) => {
+    const { family, version, ...fields } = ref;
+    const identity = family === 'direct-run' ? { session_id: ref.session_id, direct_generation_id: ref.generation_id,
+      direct_turn_id: 'previous-semantic-turn' } : family === 'issue-run' ? { issue_run_id: ref.issue_run_id } : fields;
+    return { lastPage: { run_mode: runMode, ...identity } };
+  });
+  await seed(page, restoreRecords, { recoveryContexts: contexts,
+    workOperations: ['work.list', 'work.submit', 'work.status', 'work.observe', 'work.history'] }, metadata);
+  for (const pass of [1, 2]) {
+    if (pass === 2) await page.reload();
+    await expect.poll(() => calls(page)).toHaveLength(4);
+    for (const [index, { runMode }] of contexts.entries()) {
+      await page.locator('.runner-row .nav-row').nth(index).click();
+      await expect.poll(async () => (await terminal(page))?.full).toContain(runMode + ' second');
+      expect((await terminal(page)).full.split(runMode + ' first')).toHaveLength(2);
+      expect((await mounted(page, 'page-status')).count).toBe(1);
+    }
+    expect(await page.evaluate(() => [...window.__nativeFixture.sessions.values()]
+      .flatMap(session => session.feature.requests.filter(request => request.operation === 'work.history')))).toEqual([]);
+    expect((await saved(page)).tabs.map(tab => tab.recovery?.reference)).toEqual(contexts.map(c => c.reference));
+  }
+});
+
 for (const action of ['account', '/status', '/help']) {
   test('cold idle tab returns from history for ' + action, async ({ page }) => {
     const { version, family, ...work } = reference(1);
-    await seed(page, [undefined], { quick: true, recoveryContexts: [] }, [{ lastPage: { run_mode: family, ...work } }]);
+    await seed(page, [undefined], { quick: true, recoveryContexts: [],
+      workOperations: ['work.list', 'work.submit', 'work.status', 'work.observe', 'work.history'] },
+      [{ lastPage: { run_mode: family, ...work } }]);
     await page.locator('.runner-row .nav-row').click();
     const nav = page.locator('.work-pages');
     await expect(nav.getByText('2')).toBeVisible();
@@ -75,6 +101,7 @@ for (const action of ['account', '/status', '/help']) {
     const live = page.locator('.terminal-host > .xterm:not(.work-page-output)');
     await expect(live).toContainText('pty-1:');
     await nav.getByText('2').click();
+    await expect(page.locator('.work-page-output')).toContainText('Previous instruction');
     await expect(live).toBeHidden();
     await page.evaluate(async () => {
       const fixture = window.__nativeFixture;
@@ -901,6 +928,23 @@ test('connected recovery preserves four exact contexts and replays only in their
   await verify(2);
   await page.reload();
   await verify(1, 3);
+});
+
+test('an independent completed Task survives active Issue recovery and retired Task discovery', async ({ page }) => {
+  const { version, family, ...fields } = reference(1);
+  const lastPage = { run_mode: family, ...fields };
+  const finished = { ...contexts[2], disposition: 'completed', ineligible: true };
+  await seed(page, [restoreRecords[3], restoreRecords[2]], { recoveryContexts: [contexts[3], finished],
+    workOperations: ['work.list', 'work.submit', 'work.status', 'work.observe', 'work.history'] },
+    [{ lastPage }, { lastPage }]);
+  for (const i of [0, 1]) {
+    await page.locator('.runner-row .nav-row').nth(i).click();
+    await expect.poll(async () => (await mounted(page, 'page-status'))?.count).toBe(2);
+    if (!i) expect((await terminal(page)).full).toContain('issue-run second');
+    await page.locator('.work-pages').getByText('2').click();
+    await expect(page.locator('.work-page-output')).toContainText('Previous instruction');
+  }
+  expect((await saved(page)).tabs[0].recovery.reference).toEqual(issue);
 });
 
 test('connected recovery leaves startup mode alone for retired work and mode-only records', async ({ page }) => {

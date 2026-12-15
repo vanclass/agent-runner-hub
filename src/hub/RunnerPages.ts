@@ -8,17 +8,19 @@ import type { RunnerLogViewportState } from './runnerLogViewportState';
 import { PageCells } from './runnerPageCells';
 import { boundaryLimit, RunnerPageStream, type PageSelector } from './runnerPageStream';
 import type { RunnerControl } from './runnerControl';
-import { latestPageAttempt, refersTo, settledForHistory, settledPage, type HistoryPage } from './runnerPageHistory';
+import { coversPage, latestPageAttempt, refersTo, settledForHistory, settledPage, type HistoryPage } from './runnerPageHistory';
 import { same } from './runnerConfigContract';
 import type { RecoveryReference, RecoveryRecord } from './RunnerRecovery';
-import { t } from './i18n';
+import { msg, t } from './i18n';
+import type { RunnerStatusNotifications } from './RunnerStatusNotifications';
 import type { WorkAttempt } from './runnerWork';
 
 type Link = { boundary: string; writer: string; batch: number; stream: string; divider?: string };
 export type Cut = { boundary: string; index: number; divider?: string; key?: string };
 type RecordState = { key?: string; selector?: PageSelector; completed: boolean; links: Link[];
   history?: HistoryPage; incomplete?: boolean };
-type Page = RecordState & { reference?: RecoveryReference; top?: number; content?: PageContent; cells?: PageSnapshot };
+type Page = RecordState & { reference?: RecoveryReference; replayMode?: string;
+  top?: number; content?: PageContent; cells?: PageSnapshot };
 type Span = { writer: string; batch: number; start: Cut; end?: Cut; page: Page };
 export type RunnerPageState = { pages: RecordState[]; selected: number; following: boolean;
   stream?: string; through: number; openings: Record<string, number> };
@@ -57,7 +59,7 @@ export class RunnerPages {
   private replay = new Map<string, number>();
   private following = true;
   private through = 0;
-  private cold?: PageSelector;
+  private cold?: { selector: PageSelector; current?: () => boolean };
   private fallback?: PageSelector;
   private inventoryOwnsReference = false;
   private continuation?: Page;
@@ -72,14 +74,15 @@ export class RunnerPages {
   private showing?: Page;
   get liveCoverageLimited() { return !!this.live?.incomplete && !this.showing; }
 
-  constructor(private readonly source: Terminal, private readonly liveViewport: RunnerLogViewportState) {}
+  constructor(private readonly source: Terminal, private readonly liveViewport: RunnerLogViewportState,
+    private readonly notifications: RunnerStatusNotifications) {}
 
   bind(control: RunnerControl, saved: PageSelector | undefined, cold: boolean, save: () => void) {
     this.owner = control;
     if (control.recovery) control.recovery.pageReplay = reference => this.preference(reference);
     this.save = save;
     this.fallback = saved;
-    this.cold = cold ? saved : undefined;
+    this.cold = cold && saved ? { selector: saved } : undefined;
   }
 
   get latest() {
@@ -130,9 +133,13 @@ export class RunnerPages {
     this.needsRead = false;
     this.attempts = [];
     this.continuation = undefined;
-    if (!this.live) return;
+    if (!this.live) {
+      this.capture?.dispose();
+      this.capture = undefined;
+      return;
+    }
     if (saved?.reference && same(this.live.reference, saved.reference)
-      && (!saved.runMode || saved.runMode === this.live.selector?.run_mode)) {
+      && (!saved.runMode || saved.runMode === (this.live.selector?.run_mode ?? this.live.replayMode))) {
       this.continuation = this.live;
       return;
     }
@@ -158,28 +165,75 @@ export class RunnerPages {
       this.connection = new RunnerPageStream(id, generation, () => this.reconcile(), control.snapshot.presentationContent);
       if (this.slot) this.connection.wake();
     }
+    if (this.capture && !this.live && !control.recovery.busy) {
+      const { history, outcome, connectedRunMode } = control.recovery;
+      if (reference && connectedRunMode && outcome === 'recovered'
+        && (history === 'displayed' || history === 'uncorrelated' || history === 'incomplete')) {
+        this.live = { reference, replayMode: connectedRunMode, links: [], completed: false,
+          incomplete: history === 'incomplete' };
+        this.records.push(this.live);
+        if (this.following) this.selected = this.live;
+        this.publish();
+      } else {
+        this.capture.dispose();
+        this.capture = undefined;
+      }
+    }
     if (this.settle(control)) this.publish();
-    const selector = this.cold;
-    if (!selector || this.owner !== control) return;
-    if (this.records.length || control.work.latestLiveAllocation) { this.cold = undefined; return; }
-    if (!settledForHistory(control, selector) || !control.work.historyReady) return;
+    const cold = this.cold;
+    if (!cold || this.owner !== control) return;
+    if (cold.current) {
+      if (!cold.current()) this.cold = undefined;
+      return;
+    }
+    if (control.tabClosing || work || this.records.some(page => !page.replayMode)
+      || control.recovery.outcome === 'recovered' && coversPage(cold.selector, control.recovery.saved?.reference)) {
+      this.cold = undefined;
+      return;
+    }
+    if (control.work.historyReady && settledForHistory(control, cold.selector))
+      void this.restoreHistory(control, cold);
+  }
+
+  private async restoreHistory(control: RunnerControl, cold: NonNullable<RunnerPages['cold']>) {
+    const { selector } = cold;
+    const { sessionId, recovery, work } = control;
+    const generation = control.snapshot.features?.generation;
+    const reference = recovery.saved?.reference;
+    const current = () => this.cold === cold && this.owner === control && this.latest === selector
+      && control.sessionId === sessionId && control.snapshot.features?.generation === generation
+      && same(recovery.saved?.reference, reference) && !control.tabClosing && !work.latestLiveAllocation
+      && control.snapshot.state === 'ready' && !recovery.busy && !work.writing;
+    cold.current = current;
+    const supported = work.supports('work.history', selector.run_mode);
+    let history: HistoryPage | undefined;
+    let diagnostic = supported ? msg('lifecycle.historyUnverified') : msg('lifecycle.historyUnavailable');
+    try {
+      if (supported) history = await work.history(selector, current);
+    } catch {
+      diagnostic = msg('lifecycle.historyFailed');
+    }
+    if (!current()) return;
     this.cold = undefined;
-    const workGeneration = control.snapshot.features?.generation;
-    const current = () => this.owner === control && this.latest === selector && !this.records.length
-      && control.sessionId === id && control.snapshot.features?.generation === workGeneration
-      && !control.work.latestLiveAllocation && control.snapshot.state === 'ready';
-    const restore = (history?: HistoryPage) => {
-      if (!current() || !settledForHistory(control, selector)) return;
-      this.records.push({ selector, history, completed: true, links: [] });
-      this.publish();
-    };
-    if (!control.work.supports('work.history', selector.run_mode)) restore();
-    else void control.work.history(selector, current).then(restore, () => restore());
+    if (!history?.text.trim()) {
+      this.notifications.publish(cold, { tone: 'warning', text: diagnostic }, true);
+      this.save?.();
+      return;
+    }
+    this.records.unshift({ selector, history, completed: true, links: [] });
+    this.publish();
   }
 
   private settle(control = this.owner) {
     let changed = false;
     for (const page of this.records) {
+      if (page.replayMode && !page.selector && page === this.live) {
+        const lifecycle = control?.recovery?.connectedLifecycle;
+        if (lifecycle && same(page.reference, lifecycle.reference)) {
+          const completed = lifecycle.terminal || !!lifecycle.idleConversation;
+          if (page.completed !== completed) { page.completed = completed; changed = true; }
+        }
+      }
       if (!page.selector) continue;
       const latest = latestPageAttempt(page.selector, this.attempts);
       if (!latest) continue;
@@ -202,7 +256,7 @@ export class RunnerPages {
     this.writer = undefined;
     this.batch = this.through = 0;
     if (this.slot) void checkpoint(this.slot, undefined);
-    if (!stream) this.cold = undefined;
+    if (!stream || this.cold?.current) this.cold = undefined;
     this.slot = stream && 'pages:' + stream;
     if (this.slot) this.connection?.wake();
     const saved = this.slot && retained<RunnerPageState>(this.slot);
@@ -210,12 +264,13 @@ export class RunnerPages {
       if (this.slot && this.records.length) this.publish();
       return;
     }
-    this.records = saved.pages.map(page => ({ ...page, links: [...page.links] }));
+    const restored = saved.pages.map(page => ({ ...page, links: [...page.links] }));
+    this.records = restored.filter(page => page.key || page.history?.text.trim());
     this.openings = new Map(Object.entries(saved.openings));
     this.replay = new Map(this.openings);
     this.inventoryOwnsReference = true;
-    this.selected = saved.following ? undefined : this.records[saved.selected];
-    this.following = saved.following;
+    this.selected = saved.following ? undefined : this.records.find(page => page === restored[saved.selected]);
+    this.following = !this.selected;
     this.restoredStream = saved.stream;
     this.through = saved.through;
     this.settle();
@@ -224,6 +279,9 @@ export class RunnerPages {
 
   private preference(reference: RecoveryReference) {
     const page = this.live;
+    if (!page) this.capture ??= new PageCells(this.source, this.source.buffer.normal.cursorX);
+    if (page?.replayMode && same(page.reference, reference) && !page.incomplete && this.capture?.intact)
+      return { intact: true };
     if (page?.selector && same(page.reference, reference)) {
       const intact = !page.incomplete && page.links.length > 0 && this.capture?.intact;
       if (intact) return { intact };
@@ -244,15 +302,15 @@ export class RunnerPages {
     if (this.live && this.capture) {
       this.live.content?.seal();
       this.live.cells = this.capture.finish();
-      if (!this.live.cells) {
-        this.live.incomplete = true;
-        this.live.content?.clear(this.connection);
-      }
-      if (this.following && (this.live.content?.scrollTop !== undefined || this.liveViewport.awayFromLatest())) {
+      if (!this.live.cells?.lines.some(line => line.replace(/\x1b\[[\d;]*m/g, '').trim())) {
+        const empty = this.live;
+        this.remove(this.records.indexOf(empty));
+        this.notifications.publish(empty, { tone: 'warning', text: msg('lifecycle.historyUnverified') });
+      } else if (this.following && (this.live.content?.scrollTop !== undefined || this.liveViewport.awayFromLatest())) {
         this.live.top = this.source.buffer.normal.viewportY;
         this.following = false;
       }
-    }
+    } else this.capture?.dispose();
     this.capture = undefined;
     this.live = undefined;
     if (this.following) this.selected = undefined;
@@ -262,11 +320,24 @@ export class RunnerPages {
     if (this.seen.has(key)) return;
     const page = this.live;
     const reader = this.connection;
-    if (!reader || !page?.selector || page !== this.continuation && (page.completed || !page.reference))
+    const recovery = this.owner?.recovery;
+    const startup = !this.owner?.work?.latestLiveAllocation && (this.cold || recovery?.busy
+      || this.continuation || page?.replayMode || !page && (recovery?.saved?.reference || this.fallback));
+    if (!reader && startup) return;
+    if (!reader || !startup && (!page || !page.selector && !page.replayMode
+      || page !== this.continuation && (page.completed || !page.reference)))
       return this.start(key, writer, batch);
     return reader.opening(boundary).then(selector => {
-      if (reader !== this.connection || this.live !== page) return;
-      if (!same(selector, page.selector)) return this.start(key, writer, batch);
+      if (reader !== this.connection) return;
+      // A Direct generation can emit startup output before any turn is bound.
+      if (startup && !selector && !this.owner?.work?.latestLiveAllocation) return;
+      if (!page) return this.start(key, writer, batch);
+      if (this.live !== page) return;
+      if (selector && page.replayMode && page.reference?.family !== 'direct-run' && coversPage(selector, page.reference)) {
+        page.selector = selector;
+        page.content ??= new PageContent();
+      }
+      if (!selector || !same(selector, page.selector)) return this.start(key, writer, batch);
       this.seen.add(key);
       this.openings.set(writer, Math.max(batch, this.openings.get(writer) ?? 0));
       page.key = key;
@@ -276,6 +347,7 @@ export class RunnerPages {
 
   start(key: string, writer: string, batch: number) {
     if (this.seen.has(key)) return;
+    this.cold = undefined;
     this.seen.add(key);
     const prior = this.records.find(page => page.key === key);
     this.seal();
@@ -467,7 +539,7 @@ export class RunnerPages {
       this.remove(index);
     }
     let last: PageSelector | undefined;
-    for (const page of this.records) if (page.completed) last = page.selector;
+    for (const page of this.records) if (page.completed && page.selector) last = page.selector;
     this.inventoryOwnsReference ||= !!last;
     if (this.inventoryOwnsReference && last !== this.fallback) {
       this.fallback = last;
@@ -509,9 +581,12 @@ export class RunnerPages {
     if (this.showing === selected) return;
     const { history, incomplete } = selected;
     const text = selected.cells?.lines.join('\r\n');
+    if (!history && text === undefined) {
+      this.showing = undefined;
+      return;
+    }
     const content = history ? history.text + (history.incomplete ? '\r\n' + t('lifecycle.historyCoverageIncomplete') : '')
-      : text === undefined ? t('lifecycle.historyUnverified')
-      : incomplete ? text + '\r\n' + t('lifecycle.historyUnverified') : text;
+      : text + (incomplete ? '\r\n' + t('lifecycle.historyUnverified') : '');
     this.display ??= new RunnerHistoryViewer(this.source);
     this.display.render(content, selected.top);
     this.showing = selected;

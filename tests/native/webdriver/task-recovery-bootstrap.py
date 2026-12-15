@@ -122,6 +122,7 @@ def run(args, installation, signals, case):
     os.environ.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_ALLOW_PROTOCOL="file",
                       GIT_TERMINAL_PROMPT="0", PATH=str(Path(toolchain["git"]).parent) + os.pathsep + os.environ["PATH"])
     restart = (signals / "restart").exists()
+    cold_task = (signals / "cold-task").exists()
     retained = json.loads((signals / "waiting.json").read_bytes()) if restart else None
     root = installation / "children" / (retained["session"] if restart else session)
     root.mkdir(parents=True, exist_ok=True)
@@ -135,6 +136,8 @@ def run(args, installation, signals, case):
         runner, state, target = availability(case, root, session, mixed=args.hub_presentation)
     else:
         runner, state, target = (successor(case, root, session, retained) if restart else create(case, root, session))
+    if cold_task:
+        runner.console.stdout = sys.stdout
     preparation_failure = (signals / "preparation-failure").is_file()
     if preparation_failure:
         from runner.errors import RunnerError
@@ -245,7 +248,7 @@ def run(args, installation, signals, case):
                 return receive(peer, **kwargs)
             case.enterContext(patch.object(lease, "next_notification", delayed))
         restart_pages = (signals / "restart-pages").exists()
-        if continuity or restart_pages:
+        if continuity or restart_pages or cold_task:
             import ctypes
             kernel = ctypes.windll.kernel32
             output = kernel.GetStdHandle(-11)
@@ -257,6 +260,7 @@ def run(args, installation, signals, case):
         cold = (signals / "cold").exists()
         if cold:
             from runner import page_history_fixture
+            runner._commit_startup_runtime_snapshot(state)
             runner._commit_runner_state(state)
             page_history_fixture.connect(runner, signals, case)
         runner.attach_local_control(channel)
@@ -335,6 +339,12 @@ def run(args, installation, signals, case):
                     if not path.exists():
                         work, = runner._local_work_evidence.discover(0, 100)["works"]
                         assert work["state"] == "suspended" and work["outcome"] == "pending"
+                        if cold_task and not restart:
+                            from runner.recovery.replay import source_for_recovered_state
+                            source = source_for_recovered_state(runner._state_store.storage, state)
+                            body = "Execution output\n" + LIMIT + "\nSuspended until capacity resets.\n"
+                            (source.root / "terminal_history.txt").write_text(body, encoding="utf-8")
+                            print(body, flush=True)
                         if restart_pages:
                             from tests.test_recovery_replay import MainBufferTerminalSurface, RecordingScope, _control
                             surface = MainBufferTerminalSurface(output=sys.stdout, terminal_control_owner=_control(),

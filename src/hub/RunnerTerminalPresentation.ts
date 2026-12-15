@@ -24,7 +24,7 @@ export class RunnerTerminalPresentation {
     theme: terminalPalettes.light,
   });
   readonly logViewport = new RunnerLogViewportState(this.terminal);
-  readonly pages = new RunnerPages(this.terminal, this.logViewport);
+  readonly pages = new RunnerPages(this.terminal, this.logViewport, this.notifications);
   private readonly provenance = new RunnerPtyProvenance(this.terminal, this.pages);
   private readonly fit = new FitAddon();
   private host?: HTMLElement;
@@ -109,8 +109,7 @@ export class RunnerTerminalPresentation {
     try {
       if (terminal === this.terminal) this.provenance.resize(cols, rows);
       else terminal.resize(cols, rows);
-      if (reading && !reading.isDisposed && buffer.viewportY !== reading.line)
-        terminal.scrollToLine(reading.line);
+      if (reading && !reading.isDisposed) RunnerLogViewportState.scrollTo(terminal, reading.line);
       const first = start?.position(), last = end?.position();
       if (first && last) {
         const length = (last.y - first.y) * cols + last.x - first.x;

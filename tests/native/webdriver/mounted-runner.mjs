@@ -102,6 +102,7 @@ export function mountedRunner(browser, operation, argument) {
           const pages = session.presentation.pages;
           return { identity, count: pages.count, batch: pages.batch, pending: pages.pending.length,
             replay: session.control.recovery.history, reason: session.control.recovery.replay?.reason,
+            recovered: session.control.recovery.outcome, target: session.control.recovery.connectedReference,
             stream: pages.connection?.stream, bindings: pages.connection?.bindings.size,
             work: session.control.work.presentedAttempts.map(a => a.work?.state),
             records: pages.records.map((p, i) => [p.selector?.run_mode, p.completed, pages.removable(pages.count - 1 - i)]),

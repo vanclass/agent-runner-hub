@@ -89,6 +89,16 @@ export class WorkFixture {
       }
   }
   private respond(request: Exclude<WorkRequest, { operation: 'work.submit' }>, result: FeatureResult) {
+      if (request.operation === 'work.history') {
+        result.state = 'accepted';
+        result.phase = 'completed';
+        const item = { style: '', final_fragment: true, terminate_line: true };
+        result.reply = { coverage: 'observed', next_cursor: '', items: [
+          { ...item, sequence: 1, kind: 'instruction', text: 'Previous instruction' },
+          { ...item, sequence: 2, kind: 'completion', text: 'Finished' },
+        ] };
+        return;
+      }
       if (request.operation === 'work.status' || request.operation === 'work.observe'
         && request.observation_id === this.work?.observation_id) {
         const original = this.work?.submission_request_id;

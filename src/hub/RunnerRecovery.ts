@@ -53,7 +53,7 @@ export function detachedRecovery(value: unknown): DetachedRecovery | undefined {
         ? { project: { owner: value.project.owner, project: value.project.project } } : {}) };
 }
 type ReplayOptions = { replay_history?: boolean; direct_turn_id?: string };
-type ReplayResult = { status: 'displayed' | 'skipped' | 'incomplete' | 'unavailable' | 'failed' | 'unverified';
+type ReplayResult = { status: 'displayed' | 'uncorrelated' | 'skipped' | 'incomplete' | 'unavailable' | 'failed' | 'unverified';
   reason?: string };
 export type RecoveryCapability = { version: 1; operations: string[]; lifecycle_version?: number | null;
   replay_history?: boolean; direct_turn_id?: boolean;
@@ -161,8 +161,8 @@ export class RunnerRecovery {
   pageReplay?: (reference: RecoveryReference) => { intact?: boolean; turn?: string; unscoped?: boolean };
 
   replayOptions(reference: RecoveryReference, cap?: RecoveryCapability | null): ReplayOptions {
-    if (cap?.replay_history !== true) return {};
     const retained = this.pageReplay?.(reference);
+    if (cap?.replay_history !== true) return {};
     if (retained?.intact || retained?.unscoped) return { replay_history: false };
     if (retained?.turn) return cap.direct_turn_id === true
       ? { replay_history: true, direct_turn_id: retained.turn } : { replay_history: false };
@@ -183,12 +183,15 @@ export class RunnerRecovery {
     } else if (status === 'displayed') {
       const scope = reference.family === 'task-run' ? 'numbered_task' : reference.family === 'issue-run'
         ? 'issue_run' : options.direct_turn_id ? 'direct_turn' : 'direct_generation';
-      if (options.replay_history === undefined && value.disposition == null
-        || options.replay_history !== false && value.scope === scope
+      if (options.replay_history === undefined && value.disposition == null) this.replay = { status };
+      else if (options.replay_history !== false && value.scope === scope
         && (!options.direct_turn_id || value.direct_turn_id === options.direct_turn_id)
         && (value.source === 'journal' || value.source === 'terminal_history')
-        && value.provenance_coverage === 'observed' && Array.isArray(value.diagnostics) && !value.diagnostics.length)
-        this.replay = { status };
+        && Array.isArray(value.diagnostics) && !value.diagnostics.length) {
+        if (value.provenance_coverage === 'observed') this.replay = { status };
+        else if (value.provenance_coverage === 'uncorrelated' && value.source === 'terminal_history')
+          this.replay = { status: 'uncorrelated' };
+      }
     }
   }
 
@@ -197,7 +200,10 @@ export class RunnerRecovery {
   presentNotices(notifications: RunnerStatusNotifications, connected: boolean, executingPure = false) {
     const pending = this.continuationNotice;
     const captured = this.connectedRunMode === 'pure-direct-run';
-    notifications.reconcilePresentation(captured || pending ? obsoleteContinuation : undefined);
+    const reconciled = this.outcome === 'recovered' && this.restorationResult !== 'recovered'
+      && this.restorationResult?.outcome === 'partial' && this.failureTarget === referenceKey(this.connectedReference);
+    notifications.reconcilePresentation(incident => !!(captured || pending) && obsoleteContinuation(incident)
+      || reconciled && incident.id === this.failureIncident);
     if (pending && connected && !executingPure) {
       notifications.publish(pending, {
         text: msg('lifecycle.continuationUnverified', { code: continuationCode }), tone: 'warning',

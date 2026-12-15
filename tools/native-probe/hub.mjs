@@ -29,6 +29,7 @@ import { runnerTabMenu } from '../../tests/native/webdriver/runner-tab-menu.mjs'
 import { hubModalInteractions } from '../../tests/native/webdriver/hub-modal-interactions.mjs';
 import { controlledReplacementCase } from '../../tests/native/webdriver/controlled-replacement.mjs';
 import { pageCase } from '../../tests/native/webdriver/work-pages.mjs';
+import { directRecovery } from '../../tests/native/webdriver/direct-recovery.mjs';
 import { historyCase } from '../../tests/native/webdriver/page-history.mjs';
 import { replacementCase } from '../../tests/native/webdriver/replacement.mjs';
 import { providerNavigationCase, providerReservationCase, providerSwitchCase, providerWorkCase } from '../../tests/native/webdriver/provider-switch.mjs';
@@ -121,6 +122,7 @@ export async function runProbe(args, { smoke = false } = {}) {
   cases.push(issueSidebarLifecycle(values.get('--producer-source')));
   if (process.platform === 'win32') cases.push(taskRecoveryToast(values.get('--producer-source')),
     taskRecoveryToast(values.get('--producer-source'), true),
+    taskRecoveryToast(values.get('--producer-source'), false, true),
     taskPreparationToast(values.get('--producer-source')));
   if (process.platform === 'win32') cases.push(issueSidebarLifecycle(values.get('--producer-source'), 'domain-continuity'));
   cases.push(issueSidebarLifecycle(values.get('--producer-source'), true));
@@ -168,6 +170,8 @@ export async function runProbe(args, { smoke = false } = {}) {
   cases.push(semanticWorkCase(runnerRoot, root, 'runner-quick'));
   cases.push(replacementCase(values.get('--producer-source')));
   cases.push(controlledReplacementCase(values.get('--producer-source')));
+  if (process.platform === 'win32') for (const mode of ['direct-run', 'pure-direct-run'])
+    cases.push(directRecovery(values.get('--producer-source'), mode));
   cases.push(pageCase(values.get('--producer-source')), historyCase(values.get('--producer-source')));
   cases.push(pageCase(values.get('--producer-source'), true));
   if (process.platform === 'win32') cases.push(pageCase(values.get('--producer-source'), false, true));
