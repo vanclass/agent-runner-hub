@@ -6,7 +6,7 @@ import type { ControlSnapshot, RunnerObservation } from './runnerControl';
 import type { ConnectedRunMode, RecoveryReference } from './RunnerRecovery';
 import { copy, record, same, type ConfigIdentity, type FeatureAdmission, type FeatureResult, type FeatureSnapshot } from './runnerConfigContract';
 
-export const runModes = ['pure-direct-run', 'direct-run', 'task-run', 'issue-run', 'subagent-run'] as const;
+export const runModes = ['pure-direct-run', 'direct-run', 'task-run', 'issue-run', 'subagent-run', 'design-run'] as const;
 // Hub delivery/start grace beyond the native FIFO deadline; all work waits share it.
 const deliveryTimeoutMs = 90000;
 export type WorkRequest = { operation: 'work.submit'; api_version: 1; instruction: string }
@@ -154,6 +154,7 @@ export function allocatedWork(work: WorkObservation) {
     case 'issue-run': return id.kind === 'issue';
     case 'direct-run':
     case 'pure-direct-run': return id.kind === 'direct_turn';
+    case 'design-run': return id.kind === 'subagent_turn' && id.role_id === 'design_advisor' && !!id.workload_name?.trim();
     case 'subagent-run': return id.kind === 'subagent_turn' && !!id.role_id?.trim() && !!id.workload_name?.trim();
     default: return false;
   }
@@ -649,7 +650,7 @@ export class RunnerWork {
     const previous = attempt.work;
     const bindingSubagent = previous?.owner === 'subagent_turn' && previous.state === 'instruction_admitted'
       && previous.work_id?.kind === 'subagent_turn' && !previous.work_id.role_id && !previous.started_event_id
-      && work.run_mode === 'subagent-run' && work.work_id?.kind === 'subagent_turn'
+      && ['subagent-run', 'design-run'].includes(work.run_mode) && work.run_mode === previous.run_mode && work.work_id?.kind === 'subagent_turn'
       && !!work.work_id.role_id && !!work.work_id.original_session_id
       && (!work.execution_id || work.execution_id === previous.work_id.id);
     if (previous && work.event_id < previous.event_id) return;
@@ -740,7 +741,7 @@ export class RunnerWork {
 
   private request(request: WorkRequest, attempt?: WorkAttempt, attachmentLease?: symbol, ticket?: string): Promise<FeatureResult> {
     const identity = this.transport.identity();
-    const mode = request.operation === 'work.submit' ? null
+    const mode = request.operation === 'work.submit' && this.runMode !== 'design-run' ? null
       : request.operation === 'work.history' ? request.page.run_mode : this.runMode;
     const slot = request.operation === 'work.submit' ? 'delivery' : request.operation === 'work.history' ? 'history' : 'query';
     if (!this.supports(request.operation, mode) || !identity || !same(identity, this.identity)

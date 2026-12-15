@@ -362,7 +362,7 @@ export class RunnerRecovery {
     this.settleRequest();
     if (this.closed || !ready || !snapshot || this.waiting || this.restoring || this.explicitOperation) return;
     if (this.pending) {
-      if (runMode === 'subagent-run') {
+      if ((runMode === 'subagent-run' || runMode === 'design-run')) {
         this.protectRetainedReference = true;
         const saved = this.saved!;
         const outcome = recoveryOutcomes.find(value => value === saved.state);
@@ -458,7 +458,7 @@ export class RunnerRecovery {
     return !this.closed && this.epoch === epoch && this.snapshot?.generation === generation;
   }
   refreshConnected(): Promise<void> {
-    if (this.currentMode === 'subagent-run') return Promise.resolve();
+    if ((this.currentMode === 'subagent-run' || this.currentMode === 'design-run')) return Promise.resolve();
     if (this.capturing) return this.capturing;
     const capture = this.captureConnected().finally(() => {
       if (this.capturing === capture) {
@@ -699,7 +699,7 @@ export class RunnerRecovery {
         return;
       }
       if (!this.saved || this.protectRetainedReference || this.outcome === 'recovered') return;
-      if (reply?.reference_status === 'unsupported' && reply.run_mode === 'subagent-run') return;
+      if (reply?.reference_status === 'unsupported' && (reply.run_mode === 'subagent-run' || reply.run_mode === 'design-run')) return;
       this.fail(reply?.reference_status === 'identity_conflict' ? 'identity_conflict' : 'unverified',
         this.failureCode(reply, 'RECOVERY_CURRENT_UNVERIFIED'));
     } else {

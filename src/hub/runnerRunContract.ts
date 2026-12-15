@@ -3,7 +3,13 @@ import { isDigest, record } from './runnerConfigContract';
 export type RunCapability = { version: 1; operations: string[]; run_modes?: string[] };
 export type RunRequest = { operation: 'run.invoke'; api_version: 1; text?: string }
   | { operation: 'run.status'; api_version: 1; invocation_request_id: number };
+export type DesignObservation = {
+  target: { project: string; generation: string } | null;
+  domain: string; registered: boolean; concept: string | null; revision: string | null;
+  reference_integrity: { path: string; purpose: string; expected: string; observed: string | null; status: string }[];
+};
 export type RunObservation = {
+  design?: DesignObservation; publication_revision?: string;
   role_id?: string; session_state?: string;
   presentation_disposition?: unknown;
   revision?: number;
@@ -31,6 +37,17 @@ export function isRunObservation(v: unknown, original: number): v is RunObservat
     || v.session_state !== undefined && typeof v.session_state !== 'string'
     || v.code !== undefined && typeof v.code !== 'string'
     || v.revision !== undefined && (!Number.isSafeInteger(v.revision) || Number(v.revision) < 1)) return false;
+  if (v.design != null && (!record(v.design) || typeof v.design.domain !== 'string'
+    || typeof v.design.registered !== 'boolean' || !Array.isArray(v.design.reference_integrity))) return false;
+  if (v.initiation_status === 'started' && record(v.design)) {
+    return v.dispatch_status === 'returned' && !v.outcome_unknown && v.owner_status === 'SUCCESS'
+      && v.issue_run_id === '' && v.authority_digest === '' && v.state_revision === 0
+      && v.lifecycle_status === '' && !v.lifecycle_terminal
+      && (v.outcome === 'published' || v.outcome === 'unchanged')
+      && typeof v.publication_revision === 'string' && !!v.publication_revision
+      && v.design.registered === true && !!v.design.domain && record(v.design.target)
+      && typeof v.design.concept === 'string' && !!v.design.concept;
+  }
   if (v.initiation_status === 'started') return !!v.issue_run_id && String(v.issue_run_id).length <= 256
     && !/[\x00-\x1f\x7f]/.test(String(v.issue_run_id)) && isDigest(v.authority_digest)
     && Number.isSafeInteger(v.state_revision) && Number(v.state_revision) > 0 && !!v.lifecycle_status;

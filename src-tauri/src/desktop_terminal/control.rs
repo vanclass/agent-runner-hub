@@ -203,6 +203,8 @@ pub struct Observation {
     pub issue_run_activity_groups: Option<IssueRunActivityGroups>,
     #[serde(default, deserialize_with = "subagent_workload", skip_serializing_if = "Option::is_none")]
     pub subagent_run: Option<SubagentRunObservation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub design_run: Option<run::Design>,
     pub run_mode: String, pub target: Target, pub selection: Selection,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_location: Option<ContextLocation>,
@@ -235,6 +237,10 @@ pub struct BriefStaging { pub revision: u64, pub count: u64 }
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandResult {
+    #[serde(skip_serializing_if = "Option::is_none")] pub domains: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub publication_revision: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub outcome: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub user_input_required: Option<bool>,
     #[serde(rename = "task_operation", skip_serializing_if = "Option::is_none")]
     pub task_operation: Option<work::TaskOperation>,
     #[serde(rename = "presentation_disposition", skip_serializing_if = "Option::is_none")]
@@ -439,6 +445,7 @@ impl Protocol {
         if let Some(text) = &command {
             self.snapshot.results.retain(|r| !matches!(r.state.as_str(), "accepted" | "rejected" | "failure"));
             self.snapshot.results.push(CommandResult { task_operation: None, id: self.next, command: text.clone(), state: "sending".into(), code: None, phase: None,
+                domains: None, publication_revision: None, outcome: None, user_input_required: None,
                 owner_status: None, changed: None, settings_change_count: None, presentation_disposition: None });
         }
         if let Some(request) = &reference { self.snapshot.references.begin(self.next, request); }
@@ -638,6 +645,12 @@ impl Protocol {
                         b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')).map(str::to_owned);
                 let acknowledgement = |field: &str| packet.get(field).filter(|value|
                     value.is_boolean() || value.as_i64().is_some()).cloned();
+                if state == "accepted" && result.owner_status.as_deref() == Some("SUCCESS") {
+                    result.domains = serde_json::from_value(packet["domains"].clone()).ok();
+                    result.publication_revision = packet["publication_revision"].as_str().map(str::to_owned);
+                    result.outcome = packet["outcome"].as_str().map(str::to_owned);
+                    result.user_input_required = packet["user_input_required"].as_bool();
+                }
                 result.changed = acknowledgement("changed");
                 result.settings_change_count = acknowledgement("settings_change_count");
             }

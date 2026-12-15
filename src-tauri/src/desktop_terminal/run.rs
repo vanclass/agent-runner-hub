@@ -1,4 +1,4 @@
-//! Independent Run initiation evidence; IssueRun remains the execution authority.
+//! Independent invocation receipts and mode-specific initiation evidence.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -46,14 +46,30 @@ impl Capability {
     pub fn read(value: &Value) -> Option<Self> {
         let cap: Self = serde_json::from_value(value.clone()).ok()?;
         (cap.version == 1 && cap.operations.iter().any(|op| matches!(op.as_str(), "run.invoke" | "run.status"))
-            && cap.run_modes.iter().any(|mode| mode == "issue-run")
+            && cap.run_modes.iter().any(|mode| matches!(mode.as_str(), "issue-run" | "design-run" | "subagent-run"))
             && value["observation_lifetime"] == "process_session" && value["automatic_retry"] == false
             && value["receipt"] == "request_accepted").then_some(cap)
     }
 }
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct DesignTarget {
+    project: String, generation: Option<String>,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ReferenceIntegrity {
+    path: String, purpose: String, expected: String, observed: Option<String>, status: String,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Design {
+    target: Option<DesignTarget>, domain: String, registered: bool, concept: Option<String>,
+    revision: Option<String>, reference_integrity: Vec<ReferenceIntegrity>,
+}
+
 const MAX_SAFE: u64 = 9_007_199_254_740_991;
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Observation {
+    #[serde(skip_serializing_if = "Option::is_none")] pub design: Option<Design>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub publication_revision: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub presentation_disposition: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub revision: Option<u64>,
     pub invocation_request_id: u64, pub request_status: String, pub initiation_status: String,
@@ -75,6 +91,16 @@ impl Observation {
             && self.invocation_request_id > 0 && self.invocation_request_id <= MAX_SAFE && self.request_status == "accepted"
             && matches!(self.dispatch_status.as_str(), "dispatching" | "returned" | "unknown")
             && match self.initiation_status.as_str() {
+                "started" if self.design.is_some() => {
+                    let design = self.design.as_ref().unwrap();
+                    self.dispatch_status == "returned" && self.owner_status == "SUCCESS" && !self.outcome_unknown
+                        && self.issue_run_id.is_empty() && self.authority_digest.is_empty() && self.state_revision == 0
+                        && self.lifecycle_status.is_empty() && !self.lifecycle_terminal
+                        && matches!(self.outcome.as_str(), "published" | "unchanged")
+                        && self.publication_revision.as_ref().is_some_and(|id| !id.is_empty())
+                        && design.registered && !design.domain.is_empty() && design.target.is_some()
+                        && design.concept.as_ref().is_some_and(|path| !path.is_empty())
+                },
                 "started" => authority,
                 "pending" | "not_started" | "unknown" => self.issue_run_id.is_empty() && self.authority_digest.is_empty()
                     && self.state_revision == 0 && self.lifecycle_status.is_empty() && !self.lifecycle_terminal
@@ -89,6 +115,7 @@ impl Observation {
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Response {
+    #[serde(skip_serializing_if = "Option::is_none")] pub reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub presentation_disposition: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")] pub receipt: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub run: Option<Observation>,

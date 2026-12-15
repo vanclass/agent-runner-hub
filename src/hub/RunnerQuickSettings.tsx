@@ -4,6 +4,7 @@ import { isDirectRunMode } from './runnerConfigContract';
 import type { RunnerSession } from './RunnerSession';
 import type { RunnerConfigConfirmation } from './RunnerConfigConfirmation';
 import { nextModel } from './runnerConfigDefaults';
+import { useDesignSelection } from './DesignSelection';
 import { QuickSettings } from './QuickSettings';
 
 
@@ -18,6 +19,7 @@ export function RunnerQuickSettings({ session }: { session: RunnerSession }) {
   const settings = config.settings;
   const location = observation?.context_location;
   const pending = config.busy || quick.changeActive || confirmation.interactionBusy;
+  const design = useDesignSelection(control, follow, pending);
   const reserved = { ...config.pendingSettings, account: config.reservedAccount, provider: config.reservedProvider };
   const locationLabel = isDirectRunMode(settings?.run_mode) && location?.kind === 'direct_root' ? location.path
     : location?.kind === 'target' && settings?.target !== '' ? location.label : undefined;
@@ -30,7 +32,7 @@ export function RunnerQuickSettings({ session }: { session: RunnerSession }) {
         follow();
         void session.roles.select(row, restart);
       } } : undefined}
-    locationLabel={locationLabel}
+    design={design} locationLabel={locationLabel}
     busy={pending || session.roles.pending} unavailable={!session.actions.quickSettings || session.roles.pending}
     blocked={key => tr(session.actions.setting(key).reason) || undefined}
     onChange={change => {

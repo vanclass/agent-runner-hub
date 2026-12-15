@@ -74,6 +74,10 @@ node --test tests/native/wg3.test.mjs tests/native/lifecycle.test.mjs tests/nati
 
 ## Actual Hub cases and explicit selection
 
+Use `--case design-selection --runner-root "<installed Runner root>" --task-target "<registered Project>"` to verify Design Run mode, project selection, domain discovery and binding. The case needs configured DKL services. It stops before Advisor execution or publication.
+
+Select `design-advisor` separately for live Provider usage. It sends one consultation and requests a brief on the selected Project without registering a concept.
+
 Select `subagent-run` with an installed Runner to inspect role selection, the Run Mode button and composer guidance in the native window. It selects Design Advisor without submitting input.
 
 Select `subagent-input` separately for live Provider work. It requires an unbound Target and submits one Design Advisor question, one Balance Analyst consultation and one Researcher investigation. These create real Subagent workloads and consume Provider usage.

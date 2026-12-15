@@ -3,6 +3,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { defineNativeCase, BlockedPrerequisite } from '../../../tools/native-probe/case.mjs';
 import { isInspection, sameInstallation } from './config-contract.mjs';
 import { HubActions } from './hub-actions.mjs';
+import { subagentCompletionMs } from '../../../tools/native-probe/limits.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
 import { directPreference } from './provider-switch.mjs';
 import { workloadFixture } from './workload-management.mjs';
@@ -314,6 +315,63 @@ async function observeAccountChange(hub, snapshot, current, destination, select,
   assert.equal(quickFeedback, '');
   assert.equal(await hub.dom.state('.runner-output-diagnostic'), null);
   return { id: receipt.id, presentation: step.presentation_disposition, activityCleared: true };
+}
+
+export function designSelection(runnerRoot, project = 'AgentRunnerHub', discuss = false) {
+  return defineNativeCase({
+    id: discuss ? 'design-advisor' : 'design-selection', presentation: 'background',
+    ready: browser => readyInstalledHub(browser, runnerRoot),
+    async run(browser) {
+      const hub = new HubActions(browser);
+      try {
+        await ownedConnection(browser, runnerRoot);
+        await hub.addRunner();
+        const tab = await visibleConnection(browser, runnerRoot);
+        const snapshot = () => hub.observations.snapshot(tab);
+        await hub.edit('mode', 'design-run');
+        await hub.wait(async () => (await snapshot()).observation?.run_mode === 'design-run', 'Design mode');
+        await hub.edit('target', { binding_state: 'bound', owner: 'Project', project });
+        await hub.wait(async () => (await snapshot()).observation?.target.project === project, 'Design target');
+        await hub.wait(() => browser.execute(() => document.querySelector('.runner-quick-settings')
+          ?.getAttribute('aria-busy') === 'false'), 'Project selection is still pending');
+        await hub.dom.click('.quick-grid [name="design"]');
+        const result = await hub.wait(async () => (await snapshot()).results.find(item =>
+          item.command === '/domain' && item.phase === 'completed'), 'Domain discovery').catch(async error => {
+          const state = await snapshot();
+          const command = state.observation.commands.find(item => item.text === '/domain');
+          const ui = await browser.execute(() => document.querySelector('.quick-design')?.textContent);
+          throw new Error(JSON.stringify({ error: error.message, command, ui,
+            result: state.results.find(item => item.command === '/domain') }));
+        });
+        assert.equal(result.state, 'accepted', result.code);
+        assert.ok(result.domains.length);
+        await hub.chooseQuickLabel(result.domains[0]);
+        const design = await hub.wait(async () => (await snapshot()).observation?.design_run?.domain && (await snapshot()).observation.design_run, 'Domain binding');
+        assert.equal(design.target.project, project);
+        if (discuss) {
+          const instruction = 'For a back navigation control, give a concise English label. Start your reply with the word Navigation followed by a colon. Consultation only.';
+          await hub.draft('runner', instruction);
+          await hub.submit('runner');
+          const work = await hub.wait(async () => {
+            const state = await mountedRunner(browser, 'submission-state', { session: tab.session, instruction });
+            const attempt = state?.work.find(item => item.matchesInstruction);
+            if (attempt?.notSent) throw new Error(attempt.receiptState);
+            return attempt?.evidence?.terminal && attempt.evidence;
+          }, 'Design Advisor work', subagentCompletionMs);
+          assert.equal(work.outcome, 'succeeded', work.code);
+          assert.equal(work.work_id?.role_id, 'design_advisor');
+          await hub.wait(() => browser.execute(() => document.querySelector('.xterm-rows')
+            ?.textContent.includes('Navigation:')), 'Advisor response in terminal');
+          await hub.draft('runner', '/brief');
+          await hub.submit('runner');
+          const brief = await hub.wait(async () => (await snapshot()).results.find(item =>
+            item.command === '/brief' && item.phase === 'completed'), 'Design brief', subagentCompletionMs);
+          assert.equal(brief.ownerStatus, 'SUCCESS', brief.code);
+        }
+        return { project, domain: design.domain, registered: design.registered, discuss };
+      } finally { await stopWatching(browser); }
+    }
+  });
 }
 
 export function configurationSelection(runnerRoot) {

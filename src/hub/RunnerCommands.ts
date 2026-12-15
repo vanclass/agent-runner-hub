@@ -40,6 +40,18 @@ export function commandNamed(snapshot: ControlSnapshot, text: string) {
 
 export class RunnerCommands {
   private dispatching = false;
+  private designKey?: string;
+  private designEpoch = 0;
+  private designRequest?: { attempt?: CommandAttempt };
+  private resumeAttempt?: CommandAttempt;
+  get resumeResult() { return this.resumeAttempt?.result; }
+  domains?: string[];
+  get designResult() { return this.designRequest?.attempt?.result; }
+  get designBusy() {
+    const request = this.designRequest;
+    return !!request && (!request.attempt || ['pending', 'unknown'].includes(request.attempt.state))
+      || this.typedRun.designPending;
+  }
   get sending() { return this.dispatching; }
 
   stopSending() { this.dispatching = false; }
@@ -97,10 +109,17 @@ export class RunnerCommands {
     if (!id) throw new HubError(msg('runtime.control.unavailable'));
     return id;
   }
-  get canRunTyped() { return supportsRun(this.connection.snapshot.features?.run); }
+  get canRunTyped() {
+    const { features, observation } = this.connection.snapshot;
+    const cap = features?.run;
+    return supportsRun(cap) && (observation?.run_mode !== 'design-run'
+      || !!cap?.run_modes?.includes('design-run') && supportsRun(cap, 'run.status') && !this.designBusy);
+  }
   submitCommand(text: string, ticket?: string) {
     const run = typedRunArguments(text);
-    return run !== undefined && this.connection.snapshot.observation?.run_mode === 'issue-run' && this.canRunTyped
+    const mode = this.connection.snapshot.observation?.run_mode;
+    if (mode === 'design-run' && run !== undefined) return this.runTyped(run, ticket);
+    return run !== undefined && mode === 'issue-run' && this.canRunTyped
       ? this.runTyped(run, ticket) : this.command(text, undefined, ticket);
   }
   runTyped(text: string, ticket?: string) {
@@ -108,18 +127,32 @@ export class RunnerCommands {
     const features = this.connection.snapshot.features;
     if (!features || !this.canRunTyped)
       throw new HubError(msg('runtime.control.unavailable'));
-    // Runner applies the live Run gate, including its fresh IssueRun text admission.
+    if (this.connection.snapshot.observation?.run_mode === 'design-run') this.resumeAttempt = this.designRequest = undefined;
     return this.typedRun.submit({ session, generation: features.generation }, text, ticket);
   }
   async command(text: string, stillAvailable?: () => boolean, ticket?: string) {
     const id = this.commandSession();
     const generation = this.connection.snapshot.features?.generation;
     const connection = this.connection.snapshot.presentationGeneration;
-    return this.commandAdmissions.enqueue(() => {
+    const epoch = this.designEpoch;
+    const design = this.connection.snapshot.observation?.run_mode === 'design-run';
+    return this.commandAdmissions.enqueue(async () => {
       if (this.commandSession() !== id || generation !== this.connection.snapshot.features?.generation
         || connection !== this.connection.snapshot.presentationGeneration || stillAvailable && !stillAvailable())
         throw new HubError(msg('runtime.session.ownershipChanged'));
-      return this.admitCommand(id, generation, text, ticket);
+      if (!design) return this.admitCommand(id, generation, text, ticket);
+      if (epoch !== this.designEpoch) throw new HubError(msg('runtime.session.ownershipChanged'));
+      const name = text.trimStart().split(/\s/, 1)[0];
+      if (!['/domain', '/resume', '/settings'].includes(name)) return this.admitCommand(id, generation, text, ticket);
+      if (this.designBusy) throw new HubError(msg('runtime.control.unavailable'));
+      const request: { attempt?: CommandAttempt } = {};
+      this.designRequest = request;
+      if (name !== '/resume') this.domains = undefined;
+      request.attempt = await this.admitCommand(id, generation, text, ticket);
+      if (epoch === this.designEpoch && name === '/resume') this.resumeAttempt = request.attempt;
+      this.updateDomains();
+      this.changed();
+      return request.attempt;
     });
   }
   private async admitCommand(id: string, generation: number | undefined, text: string, ticket?: string) {
@@ -153,7 +186,23 @@ export class RunnerCommands {
       this.changed();
     }
   }
+  private updateDomains() {
+    const result = this.designResult;
+    if (result?.state === 'accepted' && result.phase === 'completed' && result.domains
+      && result.domains.every(id => typeof id === 'string' && !!id && !/\s/.test(id)))
+      this.domains = result.domains;
+  }
+
   observe() {
+    const { runnerSessionId, features, observation, presentationGeneration, state } = this.connection.snapshot;
+    const key = state === 'ready' && observation?.run_mode === 'design-run'
+      ? JSON.stringify([runnerSessionId, features?.generation, presentationGeneration, observation.target,
+        observation.design_run?.target, observation.design_run?.domain || '']) : undefined;
+    if (this.designKey !== key) {
+      this.designKey = key;
+      this.designEpoch++;
+      this.resumeAttempt = this.domains = this.designRequest = undefined;
+    }
     for (const [id, attempt] of this.commandAttempts) {
       if (attempt.admission.state !== 'submitted' || attempt.admission.generation !== this.connection.snapshot.features?.generation) {
         attempt.state = 'unknown';
@@ -172,5 +221,6 @@ export class RunnerCommands {
         this.commandAttempts.delete(id);
       } else if (result?.state === 'outcome-unknown' || this.connection.snapshot.state === 'disconnected') attempt.state = 'unknown';
     }
+    this.updateDomains();
   }
 }

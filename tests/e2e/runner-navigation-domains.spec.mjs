@@ -24,7 +24,7 @@ test('navigation confirmed unknown outcome creates domain and current affinity r
   const heading = domain(page, 'issue-run').locator('.sidebar-label');
   await expect(heading).toHaveText('Issue Run');
   const entryBox = await page.locator('.single-entry').boundingBox();
-  expect((await heading.boundingBox()).y - entryBox.y - entryBox.height).toBe(24);
+  expect((await heading.boundingBox()).y - entryBox.y - entryBox.height).toBe(12);
   const presentation = await page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).presentation);
   expect(presentation.executedModes).toEqual(['task-run', 'issue-run']);
   expect(presentation.affinities[id]).toBe('issue-run');
@@ -86,6 +86,7 @@ test('navigation Runner mode edit immediately moves the same session before subm
   await editDraft(moved, 'move this', ' existing Runner');
   const before = await page.evaluate(() => ({ native: [...window.__nativeFixture.sessions.keys()], closed: window.__nativeFixture.closed }));
   await chooseQuick(page, 'Run Mode', 'Direct Run');
+  await quickField(page, 'Direct / Pure Direct Root').click();
   await setQuickRoot(page, 'C:/navigation-root');
   await expect(domain(page, 'direct-run').locator('.runner-row.active')).toHaveAttribute('data-runner-id', id);
   await expect(page.locator(`[data-runner-id="${id}"]`)).toHaveCount(1);
@@ -113,7 +114,7 @@ test('navigation Runner mode edit immediately moves the same session before subm
   await expect(editor).toHaveValue('Single Entry draft');
   await page.locator(`[data-runner-id="${other}"] .nav-row`).click();
   await expect(editor).toHaveValue('Peer Runner draft');
-  expect(await deliveryCounts()).toEqual({ ...beforeEdits, apply: beforeEdits.apply + 1 });
+  expect(await deliveryCounts()).toEqual({ ...beforeEdits, apply: beforeEdits.apply + 2 });
   await moved.click();
   await expect(page.locator('.xterm-rows')).toContainText('pty-1: 안녕 🌍');
   expect(await page.evaluate(() => ({ native: [...window.__nativeFixture.sessions.keys()], closed: window.__nativeFixture.closed }))).toEqual(before);

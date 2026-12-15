@@ -48,6 +48,7 @@ export type RunnerObservation = {
     interpreter: { invocation_id: string; launch_generation: number; thread_id: string;
       turn_id: string; instance_id: string } | null;
   };
+  design_run?: import('./runnerRunContract').DesignObservation | null;
   run_mode: string;
   target: { binding_state: string; owner: string; project: string };
   context_location?: { kind: 'direct_root'; path: string }
@@ -62,7 +63,9 @@ export type RunnerObservation = {
     suspension_status: string; suspension_reason: string };
   commands: RunnerCommand[];
 };
-export type ControlResult = { task_operation?: TaskOperation; id: number; command: string; presentation_disposition?: unknown;
+export type ControlResult = {
+  domains?: string[]; publicationRevision?: string; outcome?: string; userInputRequired?: boolean;
+  task_operation?: TaskOperation; id: number; command: string; presentation_disposition?: unknown;
   phase?: string | null;
   state: 'sending' | 'queued' | 'pending-interaction' | 'accepted' | 'rejected' | 'failure' | 'not-sent' | 'outcome-unknown'; code?: string;
   ownerStatus?: string | null; changed?: boolean | number | null; settingsChangeCount?: boolean | number | null };

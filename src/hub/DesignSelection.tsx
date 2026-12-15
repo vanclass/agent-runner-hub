@@ -1,0 +1,64 @@
+import { useState } from 'react';
+import { errorText, t, tr } from './i18n';
+import type { RunnerControl } from './runnerControl';
+
+export type DesignSelection = NonNullable<ReturnType<typeof useDesignSelection>>;
+
+export function useDesignSelection(control: RunnerControl, follow: () => void, pending: boolean) {
+  const [failure, setFailure] = useState<{ key: string; detail: string }>();
+  const { snapshot, commands, typedRun } = control;
+  const { observation } = snapshot;
+  if (snapshot.state !== 'ready' || observation?.run_mode !== 'design-run') return;
+  const { target, design_run: design } = observation;
+  const current = design?.domain;
+  const key = JSON.stringify([snapshot.presentationGeneration, target, current]);
+  const command = control.tabCommand('/domain');
+  const reason = target.owner !== 'Project' || target.binding_state !== 'bound' ? t('quick.designTarget')
+    : command.state === 'blocked' ? command.reason
+    : command.state === 'unavailable' ? t('assignment.unavailable') : undefined;
+  const busy = pending || commands.designBusy || command.state !== 'available';
+  const drift = design?.reference_integrity.filter(item => item.status !== 'approved') ?? [];
+  const result = commands.designResult;
+  const resumed = commands.resumeResult;
+  const run = !resumed && current && typedRun.designRun?.design?.domain === current
+    && typedRun.designRun?.design?.target?.project === design?.target?.project
+    && typedRun.designRun?.design?.target?.generation === design?.target?.generation ? typedRun.designRun : undefined;
+  const revision = resumed ? resumed.publicationRevision : run?.publication_revision;
+  const outcome = resumed ? resumed.outcome : run?.outcome;
+  const decision = resumed ? resumed.userInputRequired : run?.user_input_required;
+  const status = typedRun.designPending ? t('quick.registering') : decision ? t('quick.designDecision')
+    : revision && outcome === 'published' ? t('quick.published')
+    : revision && outcome === 'unchanged' ? t('quick.unchanged')
+    : run?.initiation_status === 'not_started' ? run.code || run.owner_status : undefined;
+  const value = current && [drift.length ? '⚠' : '', current,
+    design.registered ? t('quick.existingDesign') : t('quick.newDesign')].filter(Boolean).join(' · ');
+  const diagnostic = failure?.key === key ? failure.detail
+    : resumed && ['failure', 'rejected', 'not-sent'].includes(resumed.state)
+      ? resumed.code || resumed.ownerStatus
+    : result && ['failure', 'rejected', 'not-sent'].includes(result.state)
+      ? [result.code || result.ownerStatus, t('quick.designFailed')].filter(Boolean).join(' · ') : undefined;
+
+  function send(id?: string) {
+    if (busy || reason) return;
+    setFailure(undefined);
+    follow();
+    void commands.command(id ? '/domain ' + id : '/domain',
+      () => control.tabCommand('/domain').state === 'available')
+      .catch(error => setFailure({ key, detail: tr(errorText(error)) }));
+  }
+
+  const details = <div className="quick-design" role="status">
+    {current && <p>{design.target?.project} · {value}{'\n'}{design.concept}</p>}
+    {status && <p>{resumed && revision && t('quick.resumed') + ' · '}{status}{'\n'}{revision}</p>}
+    {reason || diagnostic || (busy && !status ? t('quick.designLoading') : null)}
+    {!!drift.length && <>
+      <strong>{t('quick.referenceChanges')}</strong>
+      {drift.map(item => <p key={item.path}>{item.path} · {item.purpose}{'\n'}
+        {t('quick.approvedDigest')} · {item.expected}{'\n'}
+        {t('quick.observedDigest')} · {item.observed ?? (item.status === 'missing'
+          ? t('quick.missingReference') : t('quick.unsupportedReference'))}</p>)}
+      <p>{t('quick.repairDesign')}</p>
+    </>}
+  </div>;
+  return { key, current, value, domains: commands.domains, send, details, busy, reason };
+}

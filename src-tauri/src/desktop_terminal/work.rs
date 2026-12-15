@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::Duration;
 
-pub const RUN_MODES: [&str; 5] = ["pure-direct-run", "direct-run", "task-run", "issue-run", "subagent-run"];
+pub const RUN_MODES: [&str; 6] = ["pure-direct-run", "direct-run", "task-run", "issue-run", "subagent-run", "design-run"];
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "operation", deny_unknown_fields)]
 pub enum Request {

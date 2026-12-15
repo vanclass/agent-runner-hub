@@ -123,6 +123,8 @@ export class SingleEntry {
       if (provider && control.config.observedAgentId !== provider || mode && control.snapshot.observation?.run_mode !== mode)
         continue;
       if (submission.roleId && !this.compatibleRole(submission, candidate)) continue;
+      if (!command && control.snapshot.observation?.run_mode === 'design-run'
+        && control.snapshot.observation.design_run?.domain) continue;
       if (!candidate.actions.reuse(command)) {
         if (!command) blocked ||= candidate.actions.freshWork.reason;
         continue;
@@ -320,6 +322,20 @@ export class SingleEntry {
           session.release(token);
           return;
         }
+      }
+      if (!submission.command && verifiedMode === 'design-run' && !control.snapshot.observation?.design_run?.domain) {
+        if (!session.ownsAssignment(token) || !connection || !same(connection, control.authenticatedConnection)
+          || session.view.draft || session.references.prepared || session.foregroundInteraction)
+          throw new HubError(msg('runtime.entry.inputUnsettled'));
+        session.references.takeFrom(submission.selection!);
+        session.setDraft(submission.text);
+        if (submission.completionUrl) session.setWorkCompletionUrl(submission.completionUrl);
+        this.inputs.finish(submission.input!);
+        submission.selection!.dispose();
+        session.release(token);
+        this.detail = msg('quick.designDraft');
+        session.showDiagnostic(this.detail);
+        return;
       }
       submission.input!.connection = connection;
       await this.checkpoint();

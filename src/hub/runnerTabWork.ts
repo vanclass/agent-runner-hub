@@ -83,11 +83,13 @@ export function projectTabWork(control: Pick<RunnerSession['control'], 'snapshot
   command: RunnerSession['control']['tabCommand'], submitting: boolean, recoveryIdle: boolean, autoResumeInteraction: boolean) {
   const { observation } = control.snapshot;
   const enabled = (action: TabWorkAction) => command(commands[action]).state === 'available';
+  const designBusy = observation?.run_mode === 'design-run'
+    && (submitting || control.commands.designBusy || control.commands.workUnresolved);
   const taskFree = !control.taskTabActionPending && !control.operations.processing && !submitting;
   return {
-    run: !!control.authenticatedConnection && control.commands.canRunTyped && enabled('run'),
+    run: !designBusy && !!control.authenticatedConnection && control.commands.canRunTyped && enabled('run'),
     interrupt: enabled('interrupt'),
-    resume: enabled('resume'),
+    resume: !designBusy && enabled('resume'),
     finalize: !!control.authenticatedConnection && taskFree && enabled('finalize') && approvalAvailable(control),
     settle: taskFree && recoveryIdle && control.snapshot.features?.workloadActions?.operations.includes('workload.settle')
       ? control.recovery.lastDetachedTask : undefined,

@@ -5,8 +5,8 @@ import { restore, runner, preferences, evidence, effects } from './quick-setting
 
 useRunnerTestSettings();
 
-async function prepare(page, startupConfig) {
-  await restore(page, [null, null], { startupConfig, destinationCatalogs: ['accounts', 'models', 'subagent_roles'],
+async function prepare(page, startupConfig, options = {}) {
+  await restore(page, [null, null], { ...options, startupConfig, destinationCatalogs: ['accounts', 'models', 'subagent_roles'],
     roles: [{ id: 'test-role', label: 'Test role', description: 'Test', enabled: true,
       dialogue: true, specialist: false, handoff: false, disabled_reason: '' }],
     singleEntry: { provider: 'codex', runMode: 'task-run' } });
@@ -46,7 +46,7 @@ async function prepare(page, startupConfig) {
     for (const [id, session] of f.sessions) if (session.feature) {
       session.feature.features.startupDefaults = { version: 1, operations: ['startup_defaults.inspect', 'startup_defaults.set'],
         global_settings: ['provider', 'run_mode'], provider_settings: ['account', 'model', 'reasoning_effort', 'service_tier'],
-        run_modes: ['task-run', 'direct-run', 'issue-run', 'subagent-run'] };
+        run_modes: ['task-run', 'direct-run', 'issue-run', 'subagent-run', 'design-run'] };
       await f.publish(id);
     }
   });
@@ -54,6 +54,19 @@ async function prepare(page, startupConfig) {
 const trigger = (page, name) => page.locator('.quick-grid button[name="' + name + '"]');
 const star = (page, id) => quickMenu(page).locator('.quick-option[value="' + id + '"] ~ .quick-star');
 const writes = page => page.evaluate(() => window.defaultCalls.filter(r => r.value));
+
+test('Design Run star updates the global mode across tabs without choosing a domain', async ({ page }) => {
+  await prepare(page, undefined, { brief: true, design: {} });
+  await trigger(page, 'mode').click();
+  await star(page, 'design-run').click();
+  await expect(star(page, 'design-run')).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('Escape');
+  await runner(page, 1).click();
+  await trigger(page, 'mode').click();
+  await expect(star(page, 'design-run')).toHaveAttribute('aria-pressed', 'true');
+  expect(await writes(page)).toMatchObject([{ setting: 'run_mode', value: 'design-run' }]);
+  expect((await evidence(page)).flatMap(effects)).toEqual([]);
+});
 
 test('authenticated startup Provider changes refresh an open list once', async ({ page }) => {
   await prepare(page);

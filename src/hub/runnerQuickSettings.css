@@ -11,6 +11,11 @@
   gap: 5px;
   min-width: 460px;
 }
+.quick-grid:has(> [name="design"]) {
+  /* 마지막 열을 넓히면 디자인 상태가 더 보이고 나머지 선택 영역은 좁아진다. */
+  grid-template-columns: 12fr 16fr 15fr 11fr 30px 17fr 21fr 24fr;
+}
+.quick-design { overflow-wrap: anywhere; white-space: pre-wrap; }
 .quick-grid > button,
 .runner-quick-settings button.quick-option, .quick-interaction button,
 .quick-popover form > button, .quick-feedback button, .runner-quick-settings > button {

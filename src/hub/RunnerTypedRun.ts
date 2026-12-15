@@ -10,6 +10,9 @@ type Settlement =
   | { state: 'not-sent' | 'rejected' | 'unknown'; detail: HubText };
 
 type Attempt = {
+  design?: boolean;
+  reconciled?: boolean;
+  returned?: RunObservation;
   settlement?: Settlement;
   presentationDisposition?: unknown;
   identity: ConfigIdentity;
@@ -44,9 +47,25 @@ export class RunnerTypedRun {
     const previous = this.observations.get(id);
     if (previous?.revision !== undefined && previous.revision >= (value.revision ?? 0)) return;
     this.observations.set(id, value);
+    const attempt = this.latest;
+    if (attempt?.design && attempt.admission?.id === id && value.dispatch_status === 'returned'
+      && attempt.identity.generation === this.current().snapshot.features?.generation)
+      attempt.returned = value;
   }
   private readonly attempts = new Set<Attempt>();
   private latest?: Attempt;
+  get designRun() {
+    const attempt = this.latest;
+    if (!attempt?.design || !attempt.admission || attempt.identity.generation !== this.current().snapshot.features?.generation) return;
+    return attempt.returned ?? this.observation(attempt.admission.id);
+  }
+  get designPending() {
+    const attempt = this.latest;
+    if (!attempt?.design || attempt.settlement?.state === 'not-sent' || attempt.settlement?.state === 'rejected') return false;
+    if (attempt.returned && !attempt.returned.outcome_unknown) return false;
+    const run = this.designRun;
+    return !run || run.dispatch_status !== 'returned' || run.outcome_unknown;
+  }
   get settlement() { return this.latest?.settlement; }
   get pending() { return [...this.attempts].some(attempt => !attempt.settlement); }
   get uncertain() { return [...this.attempts].some(attempt => attempt.settlement?.state === 'unknown'); }
@@ -59,7 +78,7 @@ export class RunnerTypedRun {
   ) {}
 
   async submit(identity: ConfigIdentity, text: string, ticket?: string) {
-    const attempt: Attempt = { identity };
+    const attempt: Attempt = { identity, design: this.current().snapshot.observation?.run_mode === 'design-run' };
     this.latest = attempt;
     this.attempts.add(attempt);
     attempt.timer = setTimeout(() => this.unknown(attempt), this.completionMs);
@@ -85,6 +104,7 @@ export class RunnerTypedRun {
     const { session, snapshot, closing } = this.current();
     if (this.connection !== snapshot.presentationGeneration) {
       this.connection = snapshot.presentationGeneration;
+      if (this.latest?.design) this.latest.reconciled = false;
       this.observations.clear();
       this.runSubscription = undefined;
       this.needsReconciliation = false;
@@ -94,14 +114,17 @@ export class RunnerTypedRun {
         && (result.operation === 'run.status' || isRunReceipt(result.reply, result.id))) this.receive(result.reply.run, false);
     const subscription = !snapshot.deliveryIncomplete && snapshot.coverage?.includes('run.changed')
       ? snapshot.subscription ?? undefined : undefined;
-    if (this.runSubscription !== undefined && subscription !== this.runSubscription) this.needsReconciliation = true;
+    if (this.runSubscription !== undefined && subscription !== this.runSubscription) {
+      this.needsReconciliation = true;
+      if (this.latest?.design) this.latest.reconciled = false;
+    }
     this.runSubscription = subscription;
     if (this.needsReconciliation && !closing && subscription !== undefined && session
       && supportsRun(snapshot.features?.run, 'run.status')) {
       this.needsReconciliation = false;
       // Reconcile only outstanding invocation identities when authenticated event coverage returns.
       for (const run of this.observations.values()) {
-        if (run.initiation_status !== 'started' || run.lifecycle_terminal) continue;
+        if (run.initiation_status !== 'started' || run.lifecycle_terminal || run.design) continue;
         void this.invoke(session, { operation: 'run.status', api_version: 1,
           invocation_request_id: run.invocation_request_id }).catch(() => {});
       }
@@ -112,6 +135,11 @@ export class RunnerTypedRun {
         continue;
       }
       this.observeAttempt(attempt, snapshot);
+      if (attempt.design && attempt.admission && attempt === this.latest && !closing && snapshot.state === 'ready'
+        && !this.needsReconciliation && !snapshot.deliveryIncomplete && attempt.settlement && this.designPending && !attempt.reconciled) {
+        attempt.reconciled = true;
+        void this.reconcile(attempt.admission.id).catch(() => {});
+      }
     }
   }
 
@@ -122,11 +150,13 @@ export class RunnerTypedRun {
       const connected = attempt.identity.generation === snapshot.features?.generation;
       const id = attempt.admission?.id;
       const run = connected && id !== undefined ? this.observation(id) : undefined;
+      if (attempt.design && connected && (!run || run.initiation_status === 'pending')) continue;
+      if (attempt.design && run?.dispatch_status === 'returned') attempt.returned = run;
       if (connected && snapshot.state !== 'disconnected' && (!run || run.initiation_status === 'pending')) continue;
       this.attempts.delete(attempt);
       if (!run || run.initiation_status === 'pending' || run.outcome_unknown) {
         notifications.publish({}, { text: msg('runtime.session.runStartUnconfirmed'), tone: 'warning' });
-      } else if (run.initiation_status === 'not_started' && !(run.owner_status === 'SUCCESS' && run.role_id && run.session_state)
+      } else if (run.initiation_status === 'not_started' && !(attempt.design && run.user_input_required) && !(run.owner_status === 'SUCCESS' && run.role_id && run.session_state)
         && !runnerOwnsPresentation(run.presentation_disposition)) {
         notifications.publish({}, {
           text: msg('runtime.session.runNotStarted'), status: run.code || run.owner_status,
@@ -155,7 +185,7 @@ export class RunnerTypedRun {
     } else if ((result?.state === 'rejected' || result?.state === 'failure')
       && record(result.reply) && result.reply.outcome_unknown === false) {
       attempt.presentationDisposition = result.presentation_disposition;
-      this.finish(attempt, { state: 'rejected', detail: msg('work.rejected', { code: result.code || '' }) });
+      this.finish(attempt, { state: 'rejected', detail: msg('work.rejected', { code: [result.code, result.reply.reason].filter(Boolean).join(' · ') }) });
     } else if (snapshot.state === 'disconnected' || result?.state === 'outcome-unknown'
       || result?.phase === 'completed') {
       this.unknown(attempt);

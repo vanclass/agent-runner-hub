@@ -13,8 +13,9 @@ import type { RunnerView } from './model';
 import { FailedSubmissionDrafts, presentSubmission, retainsRejectedDraft, SubmissionQueue, submitInstruction, submissionOutcome,
   type SubmissionReceipt } from './runnerSubmission';
 
-function submissionDestination({ run_mode, target, context_location, subagent_run }: RunnerObservation) {
+function submissionDestination({ design_run, run_mode, target, context_location, subagent_run }: RunnerObservation) {
   return { run_mode, target, root: context_location?.kind === 'direct_root' ? context_location.path : undefined,
+    ...(run_mode === 'design-run' && { domain: design_run?.domain, binding: design_run?.target }),
     ...(run_mode === 'subagent-run' && { role: subagent_run?.role_id, session: subagent_run?.subagent_run_id }) };
 }
 type SubmissionDestination = ReturnType<typeof submissionDestination>;
@@ -173,7 +174,16 @@ export class RunnerTabSubmission {
       this.submissionBlocked(new HubError(msg('runtime.control.freshUnavailable')));
       return;
     }
-    const destination = observation && !command
+    if (!command && observation?.run_mode === 'design-run' && !observation.design_run?.domain) {
+      this.submissionBlocked(new HubError(msg('quick.designDraft')));
+      return;
+    }
+    if (observation?.run_mode === 'design-run' && isWorkDeliveryCommand(text)
+      && (this.hasPendingWork || this.control.commands.designBusy || this.control.commands.workUnresolved)) {
+      this.submissionBlocked(new HubError(msg('quick.registering')));
+      return;
+    }
+    const destination = observation && (!command || observation.run_mode === 'design-run')
       ? copy(submissionDestination(observation)) : undefined;
     const generation = features?.generation || undefined;
     const duringStartup = !this.host.read().connected;
@@ -242,6 +252,9 @@ export class RunnerTabSubmission {
     const { control } = this;
     let receipt: SubmissionReceipt;
     if (!selection) {
+      const latest = control.snapshot.observation;
+      if (destination && (!latest || !same(destination, submissionDestination(latest))))
+        throw new HubError(msg('runtime.session.ownershipChanged'));
       receipt = await control.commands.submitCommand(text, input.ticket);
     } else {
       const { observation } = control.snapshot;

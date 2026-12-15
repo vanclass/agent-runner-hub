@@ -96,6 +96,8 @@ The browser cases in `tests/e2e/quick-settings-startup.spec.mjs`, `tests/e2e/qui
 
 ## UI and evidence destinations
 
+A committed Design Run exposes the [Design control](runner_terminals.md#design-run) next to Project / Target in the Runner tab. Repository targeting and mode defaults use the normal Session Config options. The domain is discussion state and is excluded from saved defaults and startup stars. Single Entry transfers an ordinary Design message into an unbound tab as a draft. Select the domain there and send the draft to begin discussion.
+
 ### Startup defaults in Quick Settings
 
 [StartupStars](../../src/hub/StartupStars.tsx) gives Runner tabs and Single Entry the same separate star button. The check and clock still describe the session or draft. A filled star describes the saved Runner preference. The Subagent Run star changes the base mode while its row opens the role list. Roles, locations and reservation actions have no star.
@@ -112,9 +114,9 @@ See [browser checks](../../tests/e2e/startup-defaults.spec.mjs), the [terminal-s
 
 ### Runner quick settings
 
-Both surfaces use [QuickSettings.tsx](../../src/hub/QuickSettings.tsx) for all seven menus, including choice composition, identity, order, status, keyboard interaction, and layout. A selected Provider scopes Accounts. The applicable Provider and Account scope Models. The shared menu shows each Provider-qualified Model once and displays each applicable Reasoning or Fast value once. With unspecified settings, the menus use applicable collected choices and remain independently openable.
+Both surfaces use [QuickSettings.tsx](../../src/hub/QuickSettings.tsx) for the seven shared menus, including choice composition, identity, order, status, keyboard interaction, and layout. A selected Provider scopes Accounts. The applicable Provider and Account scope Models. The shared menu shows each Provider-qualified Model once and displays each applicable Reasoning or Fast value once. With unspecified settings, the menus use applicable collected choices and remain independently openable.
 
-[RunnerQuickSettings.tsx](../../src/hub/RunnerQuickSettings.tsx) binds all seven controls to the observed session and delegates explicit changes to [RunnerQuickConfig.ts](../../src/hub/RunnerQuickConfig.ts) and confirmation to [RunnerConfigConfirmation.ts](../../src/hub/RunnerConfigConfirmation.ts). The [shared row](../../src/hub/runnerQuickSettings.css) divides the space left after gaps and the fixed Fast button among six proportional controls. It scrolls at narrow widths. The Windows `reasoning-fit` case in [quick-settings.mjs](../../tests/native/webdriver/quick-settings.mjs) displays a saved `persistent` preference at the default window width and compares its rendered width with the padded button's content area.
+[RunnerQuickSettings.tsx](../../src/hub/RunnerQuickSettings.tsx) binds the shared controls to the observed session and delegates explicit changes to [RunnerQuickConfig.ts](../../src/hub/RunnerQuickConfig.ts) and confirmation to [RunnerConfigConfirmation.ts](../../src/hub/RunnerConfigConfirmation.ts). The [shared row](../../src/hub/runnerQuickSettings.css) divides the space left after gaps and the fixed Fast button among six proportional controls and, in Design Run, the additional Design button. It scrolls at narrow widths. The Windows `reasoning-fit` case in [quick-settings.mjs](../../tests/native/webdriver/quick-settings.mjs) displays a saved `persistent` preference at the default window width and compares its rendered width with the padded button's content area.
 
 [SingleEntryQuickSettings.tsx](../../src/hub/SingleEntryQuickSettings.tsx) binds the shared controls to [Single Entry preferences](hub_preferences.md#single-entry-boundary-and-reuse) and offers actions to clear its own preconfigured values.
 

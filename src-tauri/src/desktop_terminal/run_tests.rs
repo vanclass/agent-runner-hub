@@ -43,6 +43,26 @@ fn subagent_selection_result_roundtrips_without_issue_initiation() {
     let public = serde_json::to_value(request.response(&reply, 7).unwrap()).unwrap();
     assert_eq!(public["run"], reply["run"]);
 }
+#[test]
+fn design_registration_has_publication_without_issue_authority() {
+    let mut reply = response(7, 2, false);
+    let run = &mut reply["run"];
+    run["initiation_status"] = json!("started");
+    run["dispatch_status"] = json!("returned");
+    run["owner_status"] = json!("SUCCESS");
+    run["revision"] = json!(3);
+    run["publication_revision"] = json!("project-rev");
+    run["outcome"] = json!("published");
+    run["design"] = json!({"target":{"project":"App","generation":"g"},"domain":"web-app-ui",
+        "registered":true,"concept":"design-concepts/web-app-ui.json","revision":"project-rev",
+        "reference_integrity":[]});
+    let request = run::Request::Status { api_version: 1, invocation_request_id: 2 };
+    let public = serde_json::to_value(request.response(&reply, 7).unwrap()).unwrap();
+    assert_eq!(public["run"], reply["run"]);
+    reply["run"]["publication_revision"] = Value::Null;
+    assert!(request.response(&reply, 7).is_err());
+}
+
 fn run_ready() -> Protocol {
     let mut p = ready(); p.snapshot.features.discover(&json!({"run":capability()})); p
 }

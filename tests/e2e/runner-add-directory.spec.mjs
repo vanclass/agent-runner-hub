@@ -116,14 +116,15 @@ test('add directory: a pending fresh launch admits another click and retains its
   await expect(page.locator('.xterm-rows')).toContainText('pty-2: 안녕 🌍');
   await page.evaluate(() => window.__releaseFailedAdd());
   await page.locator('.runner-row .nav-row').first().click();
-  await expect(page.getByRole('alert').filter({ hasText: 'fixture process launch failed' })).toBeVisible();
+  await page.getByRole('button', { name: /^Runner launch failed/ }).click();
+  await expect(page.getByText(/fixture process launch failed/).first()).toBeVisible();
   expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(3);
   await expect(page.locator('.runner-domain .add-runner')).toBeVisible();
 });
 
 for (const language of ['en', 'ko']) for (const theme of ['light', 'black']) {
   test(`add directory: row-aligned accessible plus and directory fields ${language} ${theme}`, async ({ page }, info) => {
-    await transport(page, undefined, { auto: true, work: true }); await page.goto('/');
+    await transport(page, undefined, { auto: true, work: true, quick: true }); await page.goto('/');
     await expect(add(page)).toBeVisible(); await expect(add(page)).toBeDisabled();
     await page.getByLabel('AgentRunner location', { exact: true }).fill('/fixture/install');
     await page.getByRole('button', { name: 'Verify and Start', exact: true }).click();
@@ -131,6 +132,7 @@ for (const language of ['en', 'ko']) for (const theme of ['light', 'black']) {
     await add(page).click();
     await expectQuickChoice(page, 'Model', 'm0');
     await chooseQuick(page, 'Run Mode', 'Direct Run');
+    await quickField(page, 'Direct / Pure Direct Root').click();
     await setQuickRoot(page, '/fixture/original');
     await picker(page);
     await chooseAppPreference(page, 'settings', 'language', language);
@@ -159,6 +161,7 @@ for (const language of ['en', 'ko']) for (const theme of ['light', 'black']) {
     const row = await page.locator('.runner-row').boundingBox(), plus = await add(page).boundingBox();
     expect({ x: plus.x, width: plus.width, height: plus.height }).toEqual({ x: row.x, width: row.width, height: row.height });
     await chooseQuick(page, language === 'en' ? 'Run Mode' : '실행 모드', 'Pure Direct Run');
+    await quickField(page, rootLabel).click();
     await root(page).locator('button').click();
     await expect(quickField(page, language === 'en' ? 'Run Mode' : '실행 모드')).toHaveText('Pure Direct Run');
     await info.attach(`directory-fields-${language}-${theme}`, { body: await page.screenshot(), contentType: 'image/png' });

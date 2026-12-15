@@ -244,6 +244,10 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
             const { RunFixture } = await import('/tests/fixtures/run.ts');
             sessions.get(id).run = new RunFixture(fixture.features, referenceOptions.runResult,
               run => notify(id, 'run.changed', { run }));
+            if (referenceOptions.design) {
+              const { installDesign } = await import('/tests/fixtures/design.mjs');
+              installDesign(sessions.get(id), text => emit(id, text + '\r\n'), referenceOptions.design);
+            }
             if (referenceOptions.roles) fixture.features.run.run_modes = ['issue-run', 'subagent-run'];
           }
         }
@@ -302,7 +306,7 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
           if (referenceOptions.quick) session.control.observation.context_location =
             ['pure-direct-run', 'direct-run'].includes(current.run_mode)
               ? { kind: 'direct_root', path: current.root } : { kind: 'target', ...session.control.observation.target,
-                label: current.target === 'workspace' ? 'Workspace' : 'Exact · A long registered Target label for truncation at narrow widths' };
+                label: session.design ? target.project : current.target === 'workspace' ? 'Workspace' : 'Exact · A long registered Target label for truncation at narrow widths' };
         }
         observed.set(args.id, JSON.stringify(sessions.get(args.id).control));
         const connecting = session.control.state === 'connecting';
@@ -336,6 +340,7 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
         commands.push({ id: args.id, command: args.command });
         const control = sessions.get(args.id).control;
         control.results = [{ id: commands.length, command: args.command, state: 'queued', changed: true }];
+        sessions.get(args.id).design?.command(control.results[0]);
         if (referenceOptions?.quickConfirm && ['/provider', '/queue', '/clear', '/handoff'].includes(args.command)) {
           control.results[0].state = 'pending-interaction';
           control.observation.attention.foreground_interaction_active = true;

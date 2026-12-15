@@ -21,13 +21,14 @@ const fields = {
   fast: 'quick.fastMode',
   mode: 'fields.runMode',
   location: 'fields.target',
+  design: 'quick.design',
 } as const;
 
 type QuickField = keyof typeof fields;
 const settingKeys = {
   provider: 'provider', account: 'account', model: 'model', reasoning: 'reasoning_effort',
-  fast: 'service_tier', mode: 'run_mode', location: 'target',
-} as const satisfies Record<QuickField, SettingKey>;
+  fast: 'service_tier', mode: 'run_mode', location: 'target', design: undefined,
+} as const satisfies Record<QuickField, SettingKey | undefined>;
 type SettingMarkers = { reserved?: string };
 type FieldView = SettingMarkers & { value?: string; unavailable?: boolean; reason?: string };
 
@@ -153,6 +154,7 @@ function QuickOption({ label, value, provider, selected, unavailable, reason, de
 export type QuickChange = { provider: string | undefined } | { desired: ConfigDesired; modelProvider?: string };
 
 type QuickSettingsProps = {
+  design?: import('./DesignSelection').DesignSelection;
   startupControl?: DefaultControl;
   roles?: { rows?: SubagentRole[]; committed?: SubagentRole;
     blocked: string; select: (row: SubagentRole, restart?: boolean) => void };
@@ -183,7 +185,7 @@ const distinct = <T,>(values: readonly T[], key: (value: T) => string) =>
   [...new Map(values.map(value => [key(value), value])).values()];
 
 export function QuickSettings({ catalog, startupControl = catalog.startupControl, selection, onChange, installationRoot, avatarPreview, preconfigure,
-  reserved = {}, effectiveTier, nextModel, locationLabel, unavailable, busy, blocked, releaseTarget, feedback, roles }: QuickSettingsProps) {
+  reserved = {}, effectiveTier, nextModel, locationLabel, unavailable, busy, blocked, releaseTarget, feedback, roles, design }: QuickSettingsProps) {
   useHubTranslation();
   const popover = useQuickPopover();
   const { open, close } = popover;
@@ -213,6 +215,14 @@ export function QuickSettings({ catalog, startupControl = catalog.startupControl
   const apply = (desired: ConfigDesired, modelProvider?: string) => select({ desired, modelProvider });
 
   const field = open?.field;
+  const discovery = useRef<string>();
+  useLayoutEffect(() => {
+    if (field !== 'design') { discovery.current = undefined; return; }
+    if (!design) { close(); return; }
+    if (discovery.current === design.key || design.busy || design.reason) return;
+    discovery.current = design.key;
+    if (!design.domains) design.send();
+  }, [field, design, close]);
   const stars = useStartupStars(startupControl, installationRoot, catalog,
     field && field !== 'location' && !(field === 'mode' && rolePage) ? settingKeys[field] : undefined,
     scopeProvider ?? tuningAccount?.agent_id ?? modelProvider, open);
@@ -245,6 +255,15 @@ export function QuickSettings({ catalog, startupControl = catalog.startupControl
 
   function choices() {
     switch (field) {
+      case 'design':
+        return design && <>
+          {design.details}
+          {design.domains?.map(id => <QuickOption key={id} value={id} label={id}
+            selected={id === design.current} unavailable={design.busy || !!design.reason}
+            onSelect={() => { close(true); design.send(id); }} />)}
+          {!design.busy && !design.reason && <QuickOption action label={t('quick.refreshDesign')}
+            selected={false} onSelect={() => design.send()} />}
+        </>;
       case 'provider': return [
         ...(preconfigure ? [unset(provider, () => select({ provider: undefined }))] : []),
         ...providers.map(choice => row(choice.agent_id, choice.label, choice.agent_id === provider,
@@ -334,7 +353,9 @@ export function QuickSettings({ catalog, startupControl = catalog.startupControl
   const view = (value?: string | null, pending?: string | null) =>
     ({ value: value ?? undefined, unavailable, reserved: pending ?? undefined });
   return <QuickSettingsView popover={popover} directRoot={direct} busy={busy} feedback={feedback}
-    labelWhenUnset={preconfigure} onOpen={key => { if (key === 'location') setDirectory(direct ? reserved.root ?? root ?? '' : undefined); }}
+    labelWhenUnset={preconfigure} onOpen={key => {
+      if (key === 'location') setDirectory(direct ? reserved.root ?? root ?? '' : undefined);
+    }}
     panel={open ? { notice: stars.notice, contents: choices(), heading: field === 'mode' && roles && rolePage
       ? runModeLabel('subagent-run') : undefined } : undefined}
     fast={{ tier: effectiveTier ?? service_tier ?? undefined, blocked: !!unavailable,
@@ -347,6 +368,7 @@ export function QuickSettings({ catalog, startupControl = catalog.startupControl
       reasoning: view(preconfigure ? model?.reasoning_effort : nextModel?.reasoning_effort, reserved.model?.reasoning_effort),
       mode: { ...view(roles?.committed?.label || run_mode && runModeLabel(run_mode), reserved.run_mode && runModeLabel(reserved.run_mode)),
         reason: roles?.committed && [runModeLabel('subagent-run'), roles.committed.id].join(' · ') },
+      design: design && { ...view(design.value), reason: design.reason },
       location: view(locationLabel ?? ((direct ? root : labelTarget(target)) || root || labelTarget(target)),
         [labelTarget(reserved.target), reserved.root].filter(Boolean).join(' · ')),
     }} />;

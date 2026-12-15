@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { nativeSuite } from './suite.mjs';
 import { installationEntry } from '../../tests/native/webdriver/installation.mjs';
-import { accountReservationPresentation, configurationSelection, configurationPresentation, configurationActivity } from '../../tests/native/webdriver/configuration.mjs';
+import { accountReservationPresentation, configurationSelection, designSelection, configurationPresentation, configurationActivity } from '../../tests/native/webdriver/configuration.mjs';
 import { accountUsageReadOnly, customDomainDeletion, domainLocalAdd, runnerReadOnly } from '../../tests/native/webdriver/runner-read-only.mjs';
 import { rendererProbe } from '../../tests/native/webdriver/probe.mjs';
 import { languageCase } from '../../tests/native/webdriver/language.mjs';
@@ -72,6 +72,7 @@ export async function runProbe(args, { smoke = false } = {}) {
     subagentRun(runnerRoot, 'single-entry-report', values.get('--task-target')),
     subagentRun(runnerRoot, 'single-entry-role'), subagentRun(runnerRoot, 'subagent-input'), subagentRun(runnerRoot, 'subagent-handoff', values.get('--task-target')),
     terminalCommands(runnerRoot), terminalCommands(runnerRoot, true),
+    designSelection(runnerRoot, values.get('--task-target')), designSelection(runnerRoot, values.get('--task-target'), true),
     configurationPresentation(runnerRoot), domInteractions, notificationSoundsCase, notificationSoundEventsCase(runnerRoot)];
   if (process.platform === 'win32') {
     cases.push(pageRetentionCase(runnerRoot));
