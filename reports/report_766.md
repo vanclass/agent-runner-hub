@@ -1,0 +1,105 @@
+# Session Report
+
+## 1. Task Info
+- Task Number: 766
+- Task Title: Verify Windows Hub renderer performance and log interactions
+- Task Title (KR): Windows Hub 렌더러 성능 및 로그 상호작용 검증
+- Summary: Measure displayed WebView2 CPU and memory independently and check integrated log and drag behavior in isolation.
+- Summary (KR): 격리된 환경에서 화면에 표시된 WebView2의 CPU와 메모리를 각각 측정하고 로그 및 드래그 동작을 확인한다.
+
+## 2. Work Plan
+- Reuse Task 761 controls and trace disposable profile, workload and process ownership.
+- Exercise sustained output and repeated page lifecycles in one visible fixture, correlate renderer samples with retained resources and test interactions.
+- Investigate reproducible failures at their owner, limit fixes to the approved scope and recheck affected native and Chromium cases. Record remaining limits separately.
+
+## 3. Work Summary
+- Extended focused regression tests for the existing cursor implementation on Runner tabs, custom domains and account usage. They now exercise valid and invalid targets and restoration alongside existing ordering checks.
+- Fixed a reproducible loss of automatic following when an earlier preview shrinks and a later one grows before resize observation. MixedOutput now distinguishes geometry changes from wheel and keyboard requests, active pointer interaction and search. Kept PageContent as the owner of the saved reading position. Added a focused regression covering both continued following and historical reading.
+- Used temporary extensions of the existing isolated native fixture to observe the integrated log, process lifetime and physical input. Preserved production capture, attribution, retention, rendering structure and Runner behavior. Added no production diagnostics.
+- The original high CPU did not recur in the measured workload. The original memory symptom remains unresolved despite direct evidence of cleanup on the tested path.
+
+## 4. Validation Evidence
+### Windows workload and CPU before the additional geometry correction
+- Used this checkout's nativeSuite and mixed-resize case on Windows with a staged Tauri debug build, real ConPTY and WebView2, nonactivating rear placement, disposable profile and isolated producer archived from Workspace ee53e5372. No real accounts, work or Provider calls. Standby pool enabled, one assigned Runner at a time. The standalone mixed-resize probe e7e22e74 passed with six decoded placements and stable rich content at 92×25, 99×28, maximized 151×30 and restored 86×25. Owned exit and listener release succeeded.
+- Extended that case temporarily for measurement 874f97ed. The producer emitted Markdown, Unicode, tables, lists, three verified 2×2 PNGs inline and three shared completion previews. The mounted presentation.write path added 3,970 seven-run ANSI rows and CR/erase progress every 50 ms. Total 3,990 terminal rows, 27,811 spans. The timer models rendering load independently of upstream PTY throughput. Task 761 used similar content hidden with a different producer revision. This is a comparison across runs, not a controlled estimate of visibility cost.
+- Each Windows sample followed Hub PID 10108 through WebView2 browser 31300 to its sole renderer 30272, creation FILETIME 134418274862952396. No other renderer sampled or CPU attributed exclusively to one tab. The process includes shared Hub UI and history. Measured Get-Process cumulative CPU and PrivateMemorySize64 via parent-filtered CIM, with WebDriver counters immediately afterward. Wall intervals include command overhead and sampling jitter.
+- Main busy interval from update 27 to 3,618 lasted 179.631 s, with 62.750 renderer CPU seconds on 16 logical processors, **2.18%** machine CPU and 19.99 updates/s. All 3,618 writes plus initial rows acknowledged at stop. After 4.98 s settling, zero measured CPU delta over 9.989 s. Sampled bottom gap stayed within one pixel. Task 761 original hidden 6.46% (104 updates / 18.21 s), optimized 2.65% (392 / 19.96 s), idle 0.016 CPU s / 9.37 s. Its selector control restored 6.41%. Above 6% did not recur over this displayed interval. This supports the earlier CSS fix for this workload. No direct attribution of the original user's activity.
+
+### Memory by lifecycle
+- Over 432.423 s between initial and last sample in that one renderer (visible HWND 17176244), initial mixed commit was 99.04 MiB. Each new Runner loaded seven completed records and one live rich page. Output arrived while Single Entry was selected and the background marker appeared on return. Completion followed by a separate active work brought each tab to nine records, eight completed. Navigating back, forward and back again showed Row 3969 on both historical visits and no mixed view on the new work. Deleting the eligible completed rich page restored eight records. Closed the tab and repeated with separate session/stream identities (Hub session slots 1, 0, 2). Only one heavy page at a time.
+- Sampled renderer private commit in MiB. Busy sampling was approximately every 11–12 s including lookup. Brief peaks between reads are unknown.
+
+| Cycle | Styled load | Active max | Idle | New work | History visits | Deleted | Closed | Closed idle |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 200.71 | 200.79 | 194.59 | 194.61 | 267.61 / 170.57 | 179.02 | 82.05 | 82.30 |
+| 2 | 168.55 | 186.20 | 140.46 | 156.48 | 240.23 / 265.10 | 265.70 | 265.59 | 86.81 |
+| 3 | 160.73 | 211.38 | 142.05 | 160.98 | 240.88 / 243.43 | 246.04 | 240.90 | 93.55 |
+
+- First run at 251 / 1,584 / 2,722 / 3,618 updates measured 168.01 / 190.48 / 187.48 / 194.62 MiB with reported JS heap 40 / 40 / 42 / 39 MiB. Task 761 optimized hidden load / peak / idle were 204 / 222 / 171 MiB. Shorter repeats reached 299 and 260 updates. Their bracketed busy samples used 5.94 CPU seconds over 11.91 s and 6.19 over 11.82 s (3.11% and 3.27%). Idle used 0 over 10.18 s and 0.36 over 10.52 s.
+- About 4,091 normal buffer rows, captured history, three image resources and three placement keys were expected while live. RunnerPages.remove clears page content. Placement keys fell to zero on deletion. Three inventory entries remained with one separately selected preview URL, consistent with RunnerImages.register/retire and selection. URL creation/revocation tracking reached zero after every close. WeakRefs to each session, rich page and mixed root were all clear by each settled sample, without forcing collection. JS heap then read approximately 12 / 13 / 14 MiB. Native owner exited normally and released its listener.
+- Commit fell by 179 and 147 MiB during the last two post-close waits (9.68 and 10.17 s). This supports temporary allocation and reuse. The 11.25 MiB rise across three settled observations is unresolved. No accumulating tracked owner was demonstrated. Sparse samples and coarse heap estimates cannot exclude other retained allocations. **1.60 GiB was not reproduced. Neither its cause nor resolution was established.** Seven minutes with repeated synthetic history and tiny images cannot establish nine-hour stability.
+
+### Temporal and interaction observations
+- While reading at the top, 490 further timer updates coincided with 3,225 animation callbacks, maximum observed interval 20.9 ms. No scroll movements, image reload events, lost decoded nodes, Markdown image syntax, missing Red cell or watched article child/text/src mutations. Compared the visible article region across 14 WebView screenshots byte for byte (decoded pixels). All matched, including heading, table, first image and surrounding text. Opened an inline image during updates and observed a decoded modal. This samples rendering, not every OS-composited frame or large real images.
+- After stopping the timer, Enter on /help through the native fixture's Runner composer cleared the draft. First sampled cleared frame at 67 ms from observation start had 0.20 px remaining versus 79,601 px before. Displayed text and write counts were unchanged through 216 ms. This confirms the submission-specific follow transition before additional displayed output. A delayed image height perturbation ended at zero gap. It exercises geometry independently of network or real decode latency.
+
+### Physical input in Windows
+- Focus-required probe 9c3d3e14 used Computer Use with verified Hub PID 35100, HWND 25564516 at 120 DPI. Observed the mixed log in the same WebView with 3,990 terminal lines. Physical mouse selection extended outside its 476 CSS px viewport. A downward drag from search position 21,856 moved the viewport to 22,949 and produced a range 58,148 px high, starting around Row 990. A second, shorter selection exercise covered nine rows.
+- Native Ctrl+C and direct Windows clipboard readback matched the cross-viewport selection (116,276 characters, 2,980 styled rows), short selection (361, nine) and Ctrl+A selection (155,082, all 3,970 styled rows plus rich text). Compared normalized lengths, counts and fixture markers, without retaining clipboard text. The attempted bridge observer produced no hash comparison. Clipboard now contains synthetic text from the test.
+- Physical Ctrl+F and typing Row 100 found 11 matches. Enter twice and Shift+Enter changed the index from 1 to 2 to 3 to 2, moving the log from 4,306 to 21,856 px. Escape closed search. Released desktop input and verified native settlement. The overall case failed afterward because the temporary cursor helper lacked a wait import. Native owner confirmed normal exit and listener release. Corrected the helper for separate nonactivating validation.
+
+### WebView2 rich controls and cursors
+- Nonactivating rerun c13e678d passed. Added synthetic cards, comparison and chart content through the mounted content consumer and corresponding terminal range frames, alongside the staged producer's live Markdown and previews. The producer declares agent_message and generated_image. Extra types exercise the actual Hub presentation and parser only, without claiming upstream support. At updates 10 and 141 the view had 3,994 terminal lines, six images and three additional blocks. North and Team stayed selected, scrollTop stayed at 2,642.4 px and chart points remained 40,110 and 120,10. Collapsing and reopening the cards restored the North selection.
+- In the same WebView used scripted pointer events and the probe's pointer capture stub, with two disposable tabs, custom domains and synthetic usage observations. Measured computed cursor on a peer. Tab and domain sequences went pointer → not-allowed → move → pointer on Escape. Account rows went grab → not-allowed → grabbing → grab. All orders were unchanged by cancellation. A second valid release reversed the tabs, merged Other into Default Domain and reversed One and Two. Normal cursor values returned. This verifies handler and style behavior. Scripted WebView events cannot prove Windows hardware cursor shape or native capture. Physical mouse evidence applies to text selection.
+- Active work correctly offered deferred restart. This run did not replace that Runner.
+
+### Focused Chromium
+- Five more focused cases passed in f51ab7e7 for rich control state, search and keyboard copy, delayed placement and retirement, historical background output, repeated history use and disposal, and wheel scrolling through submission.
+- In checkout 51105ebd, npm run test:e2e with one worker timed out globally at 120 s during the native build. Eighteen passed including retained chunks, submission follow, queue disposal, selection, clipboard and search, replacement with table/chart, resize, navigation and account ordering. The two unrun cases (WG5 bounds and replacement retains) both passed separately. The aggregate timeout remains recorded.
+- After adding direct cursor checks, usage drag, custom domain move/merge via drag and navigation production domains all passed in the two-worker run 8ee054ae. Computed cursors changed for valid and invalid destinations, recovered after cancellation, and reorder/merge assertions passed. Synthetic accounts only. git diff --check passed.
+- Checked AgentRunnerHub PROJECT_POLICY_INDEX.md. No retrieval or Runner request change activated its conditional policy. The native automation and terminal responsibilities are unchanged.
+
+### Replacement investigation and follow correction
+- Allowed the disposable producer to finish the last item via its normal evidence and completion boundary without starting another. With eight terminal records the UI offered immediate restart. In 8ee83911 the tab survived a PTY and stream change. An incorrect helper assertion expected six decoded images afterward and failed at three. Runner terminals specification and PageContent.disconnect require Markdown associations to end with their stream. Three focused Chromium checks confirmed this (e003150a). With a corrected assertion cf5d9bd6 passed, including two revisits showing Results, Row 3969, 3,992 rows, three decoded completion previews and literal Markdown references after retirement.
+- In the first restart attempt the large page stayed near its initial 2,180 px scroll position without a deliberate scroll. A traced repeat followed correctly. It showed transient upward movement as image sizes changed. This prompted a separate reproduction. No trace ties the first occurrence conclusively to this cause.
+- A simultaneous preview change passed three times. Resolving layout between a shrink (900 to 750 px) and growth (330 px final height) reliably left a 307 px gap in all three Chromium runs dd8ed4cd. The browser clamps the offset during shrink. The queued scroll then sees the later growth before ResizeObserver. Previously any retreat below the last automatic target saved a historical position and stopped following.
+- With the correction the 11 focused Chromium checks in 472ba2b1 passed, including mixed selection, changing geometry, history, search, rich controls, image retirement and submission. The new regression passed three additional times in 03ee925a. Scripted preview box changes isolate timing from image transfer. Initial native physical copy and drag observations predate the correction. The fix changes mixed scroll handling, without changing copying, keyboard search commands or sidebar drag handlers.
+
+### Final integrated Windows measurements
+- Native run e407f704 used the same sampling method and workload on the corrected frontend. HWND 95949504, Hub 27952, WebView2 browser 5432, sole renderer 28404 (creation FILETIME 134418298971373471) across all 385.942 s of samples. No identity changes or stitching between invocations. Fresh profile, visible nonactivating placement. The integrated build and ordinary library check succeeded.
+- **CPU** was 71.484 s over 179.375 s or **2.49%** across 16 processors. Counter 22 to 3,609 gives 3,587 updates at 20.0/s, with all writes acknowledged at stop. First 22.256 s gave 444 updates and 2.68%. After 5.25 s to settle, 0.016 CPU seconds over 10.145 s idle (0.01%). Short repeats reached 244 and 239 updates, with busy brackets 4.719 / 11.071 s and 4.344 / 11.002 s and idle 0.141 / 10.037 s and 0 / 9.878 s. This is consistent with Task 761 optimized CPU and much faster progress than the original. It does not establish CPU for every real session.
+- **Memory** began at 102.36 MiB. At updates 243 / 1,569 / 2,706 / 3,609 private commit was 170.64 / 194.72 / 194.38 / 200.67 MiB and reported heap 42 / 42 / 42 / 44 MiB. Late readings clustered near 194–202 MiB after initial allocation. The final three cycles used the same 8 → 9 → 8 page pattern, with successful background output, both revisits, placement counts 3 → 0 on deletion, image URLs 3 → 1 → 0, and cleared sampled weak references after close.
+
+| Cycle | Styled load | Active max | Idle | New work | History visits | Deleted | Closed | Closed idle |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 203.32 | 203.79 | 200.64 | 212.99 | 272.08 / 291.28 | 296.32 | 302.09 | 83.78 |
+| 2 | 160.67 | 201.89 | 139.83 | 160.99 | 172.13 / 227.96 | 224.25 | 99.57 | 88.47 |
+| 3 | 165.44 | 201.08 | 146.71 | 161.84 | 171.18 / 228.97 | 227.39 | 103.69 | 94.14 |
+
+- **Interaction** passed the four resize stages and six previews. The staggered geometry check ended at zero gap. Home stayed at zero through further resizing and End returned within 1.2 px. Bottom error during the main updates stayed below 1 px. Another 495 updates yielded 3,229 observed animation callbacks (21 ms maximum interval), 14 equal screenshot regions, zero recorded image reloads, watched mutations, fallback failures or scroll jumps. Image opening worked. Submission at 4,127 updates reduced 79,601 px to 0.20 px at the first sampled cleared draft (43 ms from observation start), with unchanged text and write counts through 126 ms.
+- The aggregate case failed at the very end because I mistakenly reused the earlier six-image assertion after replacement. Session 3 → 5 on the same tab retained three decoded images and the last styled row across two revisits. Exit and listener release succeeded. The preceding measurements remain valid. This does not count as a passing aggregate.
+
+### Follow-up on rising post-close samples
+- Repeated six short cycles (70 updates each, same 3,990 rows, same page counts and history actions) over 268.674 s of samples on the corrected build in 12f73c75. Hub PID 24248, browser 22628, renderer 22460, creation FILETIME 134418307011122754, alone throughout. This separate process began at 142.45 MiB. The staggered image geometry and manual reading checks again held.
+
+| Cycle | Loaded MiB | After deletion | Closed | Settled after 12–13 s | Approx. JS heap | Document elements |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 218.80 | 360.04 | 361.53 | 119.45 | 55 | 210 |
+| 2 | 210.87 | 370.52 | 134.25 | 124.87 | 57 | 350 |
+| 3 | 206.93 | 359.24 | 360.79 | 135.66 | 58 | 490 |
+| 4 | 206.34 | 371.59 | 372.93 | 125.04 | 36 | 630 |
+| 5 | 178.91 | 287.69 | 305.42 | 107.23 | 16 | 770 |
+| 6 | 169.70 | 323.32 | 325.09 | 104.76 | 16 | 874 |
+
+- Each settled sample cleared every tracked weak reference across all prior cycles. Extended tracking included presentation, terminal, pages, capture, page content, control, image owner, resources, image node and historical viewer terminal where available. Outstanding image URLs were zero, bridge callbacks 14 and observed session keys one. After another 20.081 s the renderer remained at 105.02 MiB, heap 16 MiB with zero measured CPU delta. No forced GC.
+- The closed view returns to Single Entry and its HubLogView. The +140 elements per cycle followed by +104 is consistent with 35 four-element event rows per cycle reaching the 200-row initial display limit. HubLog retains event history by design. Counts alone cannot assign bytes to it. The upward trend in short runs did not continue monotonically in the longer sequence. This supports reuse and temporary allocations, with no demonstrated leak in the tracked owners. Other native allocations and the original nine-hour symptom remain unresolved. The maximum sampled commit across the final runs was 372.93 MiB.
+- After all six cycles an extra replacement phase stopped before restart because the helper requested a trace variable absent from that case. The combined run failed. The owner exited normally and released its listener.
+
+## 5. User Verification Message
+- The corrected native replacement check passed separately in adc2fb01. Same tab, sessions 1 → 2 and distinct streams. Live and completed gaps stayed below one pixel. Both revisits showed 3,992 terminal rows, the last styled row, Results, literal Markdown references, zero stream-bound article images and three decoded completion previews. Isolated teardown succeeded. Restored the disposable finish-only fixture change and removed temporary helpers. Final git diff --check passed.
+- The follow correction and focused regression checks are complete. The original renderer CPU above 6% did not recur. No nine-hour stability or original memory resolution claim is supported. The final build was observed for minutes per renderer with generated data, sampled frames and a disposable workload. The isolated source and ordinary supported instrumentation cannot reconstruct the original session or attribute private commit to individual native allocators. A longer isolated trace with realistic preview sizes and allocator attribution would be needed to close that gap.
+- Physical selection, clipboard and search were exercised before the resize correction. Post-fix mixed interaction rechecks used Chromium and nonactivating native input, including manual scrolling and submission. The controlled physical session had ended, so simultaneous physical selection during staggered resize and OS drag cursor shapes remain unverified. The computed WebView cursor and operation results are narrower evidence. No user session or real history was accessed.
+
+<!-- TASK_END_RUNTIME_METADATA_BEGIN -->
+artifact_ref_json: {"repository_namespace":"project-d095b183621fc82fa74029d3","task_number":"766","task_workload_id":"63523121db46477881eaa842ecada580"}
+<!-- TASK_END_RUNTIME_METADATA_END -->

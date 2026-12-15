@@ -915,6 +915,34 @@ test('WG5 shares refresh behind a held inline read and drains remaining images',
   }, pty)).toEqual([1, 3, 3, 1]);
 });
 
+test('mixed output keeps following as earlier and later previews change height together', async ({ page }) => {
+  await imagePage(page, [0, 1, 2]);
+  const mixed = page.locator('.mixed-output');
+  await expect(mixed.locator('figure img')).toHaveCount(3);
+  const gap = () => mixed.evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop);
+  await mixed.evaluate(node => {
+    node.querySelector('figure').style.height = '900px';
+  });
+  await expect.poll(gap).toBeLessThan(2);
+  await mixed.evaluate(node => {
+    const figures = node.querySelectorAll('figure');
+    figures[0].style.height = '750px';
+    // Resolve the first change before the second preview is ready in the same frame.
+    void node.scrollHeight;
+    figures[2].style.height = '330px';
+  });
+  await expect.poll(gap).toBeLessThan(2);
+  await page.evaluate(() => window.pagesTest.send('continued progress\r\n'.repeat(30)));
+  await expect(mixed).toContainText('continued progress');
+  await expect.poll(gap).toBeLessThan(2);
+  await mixed.press('Home');
+  await expect(page.locator('.runner-log-latest')).toBeVisible();
+  await mixed.evaluate(node => node.querySelector('figure').style.removeProperty('height'));
+  await page.evaluate(() => window.pagesTest.send('while reading history\r\n'));
+  await expect(mixed).toContainText('while reading history');
+  expect(await mixed.evaluate(node => node.scrollTop)).toBe(0);
+});
+
 test('WG5 bounds reads and cache, follows output and discards retired URLs', async ({ page }) => {
   await page.addInitScript(() => {
     const revoke = URL.revokeObjectURL.bind(URL);

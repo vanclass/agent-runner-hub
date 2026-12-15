@@ -345,6 +345,16 @@ test('navigation production domains observe starts, persist, add and reorder wit
     await hoverDrop(page, rows.last(), rows.first(), false);
     await expect(page.locator('.runner-drop-space')).toHaveCount(1);
   };
+  const cursorTarget = rows.first().locator('.nav-row');
+  const normalCursor = await cursorTarget.evaluate(node => getComputedStyle(node).cursor);
+  await startHover();
+  await expect(cursorTarget).toHaveCSS('cursor', 'move');
+  await page.mouse.move(page.viewportSize().width - 10, 50);
+  await expect(cursorTarget).toHaveCSS('cursor', 'not-allowed');
+  await page.keyboard.press('Escape');
+  await expect(cursorTarget).toHaveCSS('cursor', normalCursor);
+  await page.mouse.up();
+  await expectDragCleared(page);
   const savedOrder = (await presentation(page)).runModeOrder;
   const settledRows = await rows.evaluateAll(items => items.map(row => row.getBoundingClientRect().y));
   await startHover();

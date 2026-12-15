@@ -106,8 +106,10 @@ export function MixedOutput({ page, historical, options, viewport, host, onAway 
   const { owner } = page;
   const { copy, search } = viewport;
   const latest = useRef<number>();
+  const scrollRequested = useRef(false);
   useLayoutEffect(() => {
     const node = host.current!;
+    scrollRequested.current = false;
     const follow = () => {
       if (owner.scrollTop !== undefined) return;
       latest.current = node.scrollHeight - node.clientHeight;
@@ -148,12 +150,18 @@ export function MixedOutput({ page, historical, options, viewport, host, onAway 
   return <div ref={host} className="mixed-output" tabIndex={0}
     style={{ backgroundColor: options.theme?.background, color: options.theme?.foreground,
       fontFamily: options.fontFamily, fontSize: options.fontSize }}
+    onWheel={event => { scrollRequested.current = event.deltaY < 0; }}
     onScroll={({ currentTarget: node }) => {
       const bottom = node.scrollHeight - node.clientHeight;
       const away = node.scrollTop < bottom - 1;
-      // An automatic scroll can arrive after an image has grown but before
-      // ResizeObserver sees the new bottom. Only moving back leaves follow.
-      if (away && latest.current !== undefined && node.scrollTop >= latest.current - 1) return;
+      const requested = scrollRequested.current;
+      scrollRequested.current = false;
+      // Between two preview resizes the browser can clamp scrollTop to a
+      // shorter page, then deliver scroll before ResizeObserver sees the growth.
+      if (away && latest.current !== undefined) {
+        if (node.scrollTop >= latest.current - 1) return;
+        if (latest.current !== bottom && !requested && !node.matches(':active') && !search.snapshot().open) return;
+      }
       latest.current = away ? undefined : bottom;
       owner.scrollTop = away ? node.scrollTop : undefined;
       onAway(away);
@@ -163,7 +171,9 @@ export function MixedOutput({ page, historical, options, viewport, host, onAway 
       if (event.target instanceof Element && event.target.closest('dialog')) return;
       if (event.target instanceof HTMLButtonElement && event.key === 'Enter') return;
       const selection = window.getSelection();
-      switch (logKeyAction(event.nativeEvent, 'terminal')) {
+      const action = logKeyAction(event.nativeEvent, 'terminal');
+      if (action === 'top' || action === 'lineUp' || action === 'pageUp') scrollRequested.current = true;
+      switch (action) {
         case 'top': node.scrollTop = 0; break;
         case 'latest': node.scrollTop = node.scrollHeight; break;
         case 'lineUp': node.scrollTop -= parseFloat(getComputedStyle(node).lineHeight); break;

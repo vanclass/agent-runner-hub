@@ -229,6 +229,15 @@ for (const interaction of ['menu', 'drag']) test('navigation Custom domain move 
     await page.keyboard.press('Enter');
     await expect(first).toBeFocused();
   } else {
+    const normalCursor = await destination.evaluate(node => getComputedStyle(node).cursor);
+    await dragTo(page, first, destination);
+    await expect(destination).toHaveCSS('cursor', 'move');
+    await page.mouse.move(page.viewportSize().width - 10, 50);
+    await expect(destination).toHaveCSS('cursor', 'not-allowed');
+    await page.keyboard.press('Escape');
+    await expect(destination).toHaveCSS('cursor', normalCursor);
+    await page.mouse.up();
+    await expect(titles(page)).toHaveText(['Default Domain', 'Destination', 'Empty']);
     const peerTop = (await targetSection.boundingBox()).y;
     await dragTo(page, first, page.locator('.runner-domains'), 'end');
     await expect(page.locator('.domain-drag-preview')).toHaveText('Default Domain');

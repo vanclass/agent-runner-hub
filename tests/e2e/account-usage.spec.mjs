@@ -97,9 +97,12 @@ test('usage drag keeps Provider boundaries, exact targets and saved slots across
     await page.mouse.move(end.x + 30, end.y + end.height / 2, { steps: 7 });
     await expect(usage.locator('.usage-preview')).toBeVisible();
     await expect(usage.locator('.runner-drop-space')).toHaveCount(outcome === 'invalid' ? 0 : 1);
+    await expect(to).toHaveCSS('cursor', outcome === 'invalid' ? 'not-allowed' : 'grabbing');
     if (outcome === 'cancel') await page.keyboard.press('Escape');
     await page.mouse.up();
     await expect(usage.locator('.usage-preview')).toHaveCount(0);
+    await expect(page.locator('.hub')).not.toHaveAttribute('data-usage-cursor');
+    await expect(to).toHaveCSS('cursor', 'grab');
   };
   await drag(headings.first(), headings.last(), 'cancel');
   await drag(rows.first(), rows.last(), 'invalid');
