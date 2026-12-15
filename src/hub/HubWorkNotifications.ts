@@ -9,7 +9,12 @@ import type { DispatchNotification } from './notificationDispatch';
 
 type Outcome = 'workCompleted' | 'workInterrupted';
 type Request = { scope: string; keys: string[]; revision?: number };
+type PendingSuspension = {
+  key: string; workload: string; execution: string; observationId: string;
+  runner?: string | null; generation?: number; serial: number;
+};
 type TabState = { completed: Set<string>; interruptions: Set<string>; nextCard: number;
+  pendingSuspensions?: PendingSuspension[];
   attention?: string[]; request?: Request; taskActions?: string[]; cards?: { id: string; keys: string[] }[] };
 
 function actionKey(workload: string, execution: string) {
@@ -29,6 +34,10 @@ export type RunnerNotice = {
   preparation?: { resumable: boolean; code: string };
 };
 
+function interruptionReason(reason?: string) {
+  return reason === 'interrupt_exec_run_exited' || reason === 'interrupt_exec_run_survived';
+}
+
 function attentionRequests(observation: RunnerObservation, control: RunnerSession['control']): string[] {
   const { attention, execution } = observation;
   const reason = attention.awaiting_user_command_reason;
@@ -41,7 +50,7 @@ function attentionRequests(observation: RunnerObservation, control: RunnerSessio
   if (attention.termination_confirmation_active && (!processing || response)) keys.push('termination_confirmation');
   if (!response && (processing || observation.task_operations && control.snapshot.activity === 'running')) return keys;
   if ((attention.restart_confirmation_required || execution.lifecycle_state === 'AWAITING_RESTART_CONFIRMATION')
-    && reason !== 'interrupt_exec_run_exited' && reason !== 'interrupt_exec_run_survived') keys.push('restart_confirmation');
+    && !interruptionReason(reason)) keys.push('restart_confirmation');
   if (execution.lifecycle_state === 'AWAITING_USER_COMMAND'
     && ['authentication_recovery', 'model_recovery', 'capacity_exhausted'].includes(reason)) keys.push(reason);
   if (response && attention.foreground_interaction_active && !keys.length
@@ -116,7 +125,7 @@ export class HubWorkNotifications {
           && evidence.run_mode !== 'subagent-run' && !current.uncertain
           && ['incomplete', 'suspended'].includes(evidence.state)
           && evidence.outcome === 'incomplete' && evidence.run_mode === observation?.run_mode
-          && (reason === 'interrupt_exec_run_exited' || reason === 'interrupt_exec_run_survived');
+          && interruptionReason(reason);
         const abnormalExit = (view.status === 'failed' || view.status === 'exited')
           && typeof view.exitCode === 'number' && view.exitCode !== 0;
         // Abnormal exit can justify a notification while authoritative Work is still pending.
@@ -143,6 +152,17 @@ export class HubWorkNotifications {
     const key = workKey(attempt, work);
     if (success) this.complete(session, work.run_mode, success.workId, success.revision);
     if (attempt.uncertain) return;
+    if (work.run_mode === 'task-run') {
+      const state = this.tabState(view.id);
+      // A resumed or replaced attempt cannot be resolved by a later execution's suspension.
+      if (state.pendingSuspensions?.length) {
+        state.pendingSuspensions = state.pendingSuspensions.filter(item => {
+          if (item.observationId !== work.observation_id) return true;
+          return !work.terminal && !work.termination_action && item.execution === work.execution_id
+            && ['suspended', 'incomplete'].includes(work.state);
+        });
+      }
+    }
     if (work.run_mode === 'task-run' && work.admission === 'admitted' && !work.started_event_id) {
       // The observation survives allocation even when the Task identity changes from null.
       const preparationKey = JSON.stringify(['preparation', attempt.identity, work.observation_id]);
@@ -175,21 +195,43 @@ export class HubWorkNotifications {
       || !['suspended', 'incomplete'].includes(work.state)) return this.interrupt(session, work.run_mode, key);
 
     const { control, view } = session;
-    const state = this.claimInterruption(view.id, key);
-    if (!state) return;
-    const workload = work.work_id.id;
-    const matches = () => {
-      const action = control.taskUserAction;
-      return action?.task_workload_id === workload && (!work.execution_id || work.execution_id === action.exec_run_id)
-        || !!work.execution_id && state.taskActions?.includes(actionKey(workload, work.execution_id));
-    };
-    if (matches()) return;
-    // Work can precede its observation. Join the control owner's ordered refresh before sounding.
-    const reconcile = () => {
-      if (this.tabs.get(view.id) === state && !view.closing && !control.tabClosing && !matches())
-        this.deliver(session, work.run_mode, 'workInterrupted');
-    };
-    void control.fresh().then(reconcile, reconcile);
+    const state = this.tabState(view.id);
+    if (state.interruptions.has(key) || state.pendingSuspensions?.some(item => item.key === key)) return;
+    const { runnerSessionId, presentationGeneration, observationSerial } = control.snapshot;
+    const item = { key, workload: work.work_id.id, execution: work.execution_id, observationId: work.observation_id,
+      runner: runnerSessionId, generation: presentationGeneration, serial: observationSerial ?? 0 };
+    if (this.matchesAction(item, state, control.taskUserAction)) {
+      state.interruptions.add(key);
+      return;
+    }
+    (state.pendingSuspensions ??= []).push(item);
+    void this.save(view.id, state);
+    // Only observed evidence resolves the incident. A failed read leaves it pending for the next update.
+    void control.fresh().catch(() => {});
+  }
+
+  private matchesAction(item: PendingSuspension, state: TabState, action?: TaskUserAction) {
+    return action?.task_workload_id === item.workload && (!item.execution || item.execution === action.exec_run_id)
+      || !!item.execution && state.taskActions?.includes(actionKey(item.workload, item.execution));
+  }
+
+  private reconcileSuspensions(session: RunnerSession, state: TabState, observation: RunnerObservation) {
+    const { snapshot, taskUserAction } = session.control;
+    if (!state.pendingSuspensions?.length || snapshot.deliveryIncomplete || !snapshot.runnerSessionId) return;
+    const { attention } = observation;
+    const ordinary = !snapshot.observationFailure && observation.run_mode === 'task-run'
+      && attention.task_user_action === null && (attention.suspension_status === 'active'
+        || interruptionReason(attention.awaiting_user_command_reason));
+    const ready: string[] = [];
+    state.pendingSuspensions = state.pendingSuspensions.filter(item => {
+      if (item.runner && item.runner !== snapshot.runnerSessionId) return false;
+      if (this.matchesAction(item, state, taskUserAction)) state.interruptions.add(item.key);
+      else if (ordinary && ((snapshot.presentationGeneration ?? 0) > (item.generation ?? 0)
+        || (snapshot.observationSerial ?? 0) > item.serial)) ready.push(item.key);
+      else return true;
+      return false;
+    });
+    for (const key of ready) this.interrupt(session, 'task-run', key);
   }
 
   private save(id: string, state: TabState) {
@@ -258,6 +300,7 @@ export class HubWorkNotifications {
 
   private observeRequests(session: RunnerSession, attempt: WorkAttempt | undefined, observation: RunnerObservation) {
     const state = this.tabState(session.view.id);
+    this.reconcileSuspensions(session, state, observation);
     const attention = attentionRequests(observation, session.control);
     const request = workRequest(attempt, observation);
     const previous = state.request;
