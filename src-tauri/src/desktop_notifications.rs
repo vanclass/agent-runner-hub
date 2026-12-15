@@ -35,7 +35,6 @@ const MARGIN: f64 = 12.0;
 #[derive(Clone, Default, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct PopupSettings {
-    enabled: bool,
     display: Option<u32>,
     display_name: Option<String>,
     generation: u32,
@@ -265,7 +264,7 @@ fn update_position<R: Runtime>(app: &AppHandle<R>, reset: bool) {
         return;
     };
     succeeded(app, "update-window");
-    if reset || !settings.enabled {
+    if reset {
         apply_shape(app, hwnd.0, Vec::new(), settings.display);
     } else if unsafe { IsWindowVisible(hwnd.0) } != 0 {
         position(app, &settings, hwnd.0);
@@ -345,7 +344,7 @@ pub fn desktop_notifications_region<R: Runtime>(window: Window<R>, regions: Vec<
     let toast = window.clone();
     window.run_on_main_thread(move || {
         let settings = settings(&toast);
-        if !settings.enabled || settings.generation != generation { return; }
+        if settings.generation != generation { return; }
         let app = toast.app_handle();
         let Ok(hwnd) = toast.hwnd() else {
             failed(app, "apply-region", "WORK_POPUP_HWND_UNAVAILABLE", "Toast window handle unavailable");
@@ -458,7 +457,7 @@ pub fn desktop_notifications_click<R: Runtime>(
     let toast = window.clone();
     window.run_on_main_thread(move || {
         let settings = settings(&toast);
-        if !settings.enabled || settings.generation != generation { return; }
+        if settings.generation != generation { return; }
         let app = toast.app_handle();
         let Some(main) = app.get_webview_window(MAIN) else { return };
         let click = serde_json::json!({ "id": id, "generation": generation, "intent": intent });

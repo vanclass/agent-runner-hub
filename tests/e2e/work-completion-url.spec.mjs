@@ -570,9 +570,15 @@ test('completion URL popup uses click-time originating tab and captured publicat
   }, intent);
   const [running] = await cards();
   const expected = [copy(revision), activate, browser(conversation, revision)];
+  async function togglePopups() {
+    await settings(page);
+    await appItem(page, 'notification-popups').click();
+    await dismissMenu(page);
+  }
   await click();
   await expect.poll(actions).toEqual(expected);
   await expect.poll(() => page.evaluate(() => window.exportFixture.action)).toEqual({ cardId: running.id });
+  await togglePopups();
   await click();
   await click('dismiss');
   expect(await cards()).toEqual([running]);
@@ -604,6 +610,7 @@ test('completion URL popup uses click-time originating tab and captured publicat
     fixture.activationRejected = { cause: 'SetForegroundWindow returned 0 (a different window still foreground)' };
   });
   await clickAndCheck([copy(revision), activate, browser(projectConversation, revision)]);
+  await togglePopups();
   await expect.poll(() => page.evaluate(() => window.__nativeFixture.logRecords.some(
     record => record.code === 'WORK_POPUP_ACTIVATE_FAILED' && record.actual.includes('SetForegroundWindow returned 0')))).toBe(true);
   await configureUrl(page, conversation, 'send-revision');

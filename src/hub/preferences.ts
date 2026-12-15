@@ -22,6 +22,7 @@ export type HubPreferencesValue = { version: 1; language: HubLanguage; theme: Hu
   closeBehavior?: HubCloseBehavior; externalRunnerCount?: number;
   runnerSelections?: Record<string, EntryDefaults>; confirmRunnerRemoval: boolean; shortcuts?: ShortcutMap; domainDisplay?: DomainDisplay;
   hubLogRetentionDays?: number; notificationSounds?: NotificationSoundSelections;
+  notificationSoundsEnabled?: boolean;
   runnerPageRetentionCount?: number;
   accountAvatars?: Record<string, AccountAvatarAppearance>;
   desktopWorkPopups?: boolean; desktopWorkDisplay?: number | null; desktopWorkDisplayName?: string | null;
@@ -184,6 +185,7 @@ export class HubPreferences {
       if (raw === null) return;
       const value: unknown = JSON.parse(raw);
       if (!object(value) || !keys(value, ['version', 'language', 'theme', 'terminalTheme', 'singleEntry', 'runnerSelections', 'confirmRunnerRemoval', 'shortcuts', 'domainDisplay', 'hubLogRetentionDays', 'notificationSounds',
+        'notificationSoundsEnabled',
         'desktopWorkPopups', 'desktopWorkDisplay', 'desktopWorkDisplayName', 'desktopWorkCopyRevision', 'desktopWorkActivateHub',
         'workCompletionUrlEnabled', 'workCompletionLastTrigger', 'singleEntryCompletionUrl', 'accountAvatars', 'accountUsageOrder', 'closeBehavior',
         'externalRunnerCount', 'runnerPageRetentionCount', 'sidebarWidth']) || value.version !== 1
@@ -193,6 +195,7 @@ export class HubPreferences {
         || (value.closeBehavior !== undefined && !validCloseBehavior(value.closeBehavior))
         || (value.externalRunnerCount !== undefined && !validExternalRunnerCount(value.externalRunnerCount))
         || (value.runnerPageRetentionCount !== undefined && !validRunnerPageRetentionCount(value.runnerPageRetentionCount))
+        || (value.notificationSoundsEnabled !== undefined && typeof value.notificationSoundsEnabled !== 'boolean')
         || (value.desktopWorkPopups !== undefined && typeof value.desktopWorkPopups !== 'boolean')
         || (value.desktopWorkCopyRevision !== undefined && typeof value.desktopWorkCopyRevision !== 'boolean')
         || (value.desktopWorkActivateHub !== undefined && typeof value.desktopWorkActivateHub !== 'boolean')
@@ -224,6 +227,7 @@ export class HubPreferences {
         ...(value.terminalTheme !== undefined ? { terminalTheme: value.terminalTheme } : {}),
         ...(value.hubLogRetentionDays !== undefined ? { hubLogRetentionDays: value.hubLogRetentionDays as number } : {}),
         notificationSounds: restoreNotificationSounds(value.notificationSounds),
+        ...(typeof value.notificationSoundsEnabled === 'boolean' ? { notificationSoundsEnabled: value.notificationSoundsEnabled } : {}),
         ...(typeof value.desktopWorkPopups === 'boolean' ? { desktopWorkPopups: value.desktopWorkPopups } : {}),
         ...(validDesktopWorkDisplay(value.desktopWorkDisplay) ? { desktopWorkDisplay: value.desktopWorkDisplay } : {}),
         ...(validDesktopWorkDisplayName(value.desktopWorkDisplayName) ? { desktopWorkDisplayName: value.desktopWorkDisplayName } : {}),
@@ -272,6 +276,7 @@ export class HubPreferences {
   get externalRunnerCount() { return this.value.externalRunnerCount ?? defaultExternalRunnerCount; }
   get terminalTheme() { return this.value.terminalTheme ?? 'follow'; }
   get notificationSounds() { return this.value.notificationSounds ?? restoreNotificationSounds(undefined); }
+  get notificationSoundsEnabled() { return this.value.notificationSoundsEnabled ?? true; }
   get desktopNotificationPopups() { return this.value.desktopWorkPopups ?? false; }
   get desktopNotificationDisplay() { return this.value.desktopWorkDisplay ?? null; }
   get desktopNotificationDisplayName() { return this.value.desktopWorkDisplayName ?? null; }
@@ -292,6 +297,7 @@ export class HubPreferences {
     if ('externalRunnerCount' in change && !validExternalRunnerCount(change.externalRunnerCount)) return;
     if ('runnerPageRetentionCount' in change && !validRunnerPageRetentionCount(change.runnerPageRetentionCount)) return;
     if ('closeBehavior' in change && !validCloseBehavior(change.closeBehavior)) return;
+    if ('notificationSoundsEnabled' in change && typeof change.notificationSoundsEnabled !== 'boolean') return;
     if ('desktopWorkPopups' in change && typeof change.desktopWorkPopups !== 'boolean') return;
     if ('desktopWorkDisplay' in change && !validDesktopWorkDisplay(change.desktopWorkDisplay)) return;
     if ('desktopWorkDisplayName' in change && !validDesktopWorkDisplayName(change.desktopWorkDisplayName)) return;

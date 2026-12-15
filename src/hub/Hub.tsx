@@ -138,7 +138,8 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
   const desktopNotifications = useDesktopNotifications(theme, language, preferences, hubLog);
   const workCard = useWorkNotificationPopups(desktopNotifications.dismiss, liveRunners, sessions, setSelectedId, preferences);
   const [dispatchNotification] = useState(() => createNotificationDispatcher(
-    desktopNotifications.show, () => preferences.notificationSounds, sound => soundPlayer.notify(sound)));
+    desktopNotifications.show, () => preferences.notificationSoundsEnabled ? preferences.notificationSounds : null,
+    sound => soundPlayer.notify(sound)));
   const [workNotifications] = useState(() => new HubWorkNotifications(dispatchNotification, workCard, desktopNotifications.dismiss));
   useEffect(() => workNotifications.subscribe(sessions), [sessions, workNotifications]);
   const projectStatus = useHubProjectManagement(hubLog, dispatchNotification, desktopNotifications.dismiss,
@@ -230,7 +231,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
         preferences.update({ workCompletionUrlEnabled: enabled });
         refreshPreferences(revision => revision + 1);
       } },
-    notificationSounds: { selections: soundSelections, player: soundPlayer, onSave: (category, sound) => {
+    notificationSounds: { preferences, selections: soundSelections, player: soundPlayer, onSave: (category, sound) => {
         preferences.saveNotificationSound(category, sound);
         setSoundSelections(preferences.notificationSounds);
       } },

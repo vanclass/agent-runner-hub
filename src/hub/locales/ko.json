@@ -639,6 +639,9 @@
     "missing": "{{display}}을(를) 사용할 수 없어 주 디스플레이에 표시합니다."
   },
   "notificationSounds": {
+    "toggle": "알림음",
+    "enabled": "사용",
+    "disabled": "사용 안 함",
     "title": "알림음",
     "runner": "Runner",
     "userRequest": "사용자 요청",

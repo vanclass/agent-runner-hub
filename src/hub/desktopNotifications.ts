@@ -94,8 +94,9 @@ export function useDesktopNotifications(theme: DesktopToastState['theme'], langu
   const [opened, setOpened] = useState(false);
   const opening = useRef(false);
   const readyTimer = useRef<number>();
+  const [enabled, setPopupEnabled] = useState(preferences.desktopNotificationPopups);
   const [settings, setSettings] = useState(() => ({
-    enabled: preferences.desktopNotificationPopups, display: preferences.desktopNotificationDisplay,
+    display: preferences.desktopNotificationDisplay,
     displayName: preferences.desktopNotificationDisplayName, generation: 0,
   }));
   const applied = useRef<Promise<boolean>>();
@@ -181,8 +182,7 @@ export function useDesktopNotifications(theme: DesktopToastState['theme'], langu
         setReady(true);
       }, main),
       listen<ToastClick>(toastClicked, ({ payload }) => {
-        const isCurrent = () => active && currentSettings.current.enabled
-          && payload.generation === currentSettings.current.generation;
+        const isCurrent = () => active && payload.generation === currentSettings.current.generation;
         const { cards, actions } = currentQueue.current;
         if (!isCurrent()) return;
         const card = cards.find(item => item.notice.id === payload.id);
@@ -237,11 +237,11 @@ export function useDesktopNotifications(theme: DesktopToastState['theme'], langu
         void emitTo({ kind: 'WebviewWindow', label: toastWindow }, toastState, state).then(() => {
           failures.current.delete('send-cards');
         }, () => report({ operation: 'send-cards', code: 'WORK_POPUP_SEND_FAILED', cause: 'Toast state event rejected' }));
-      } else if (settings.enabled && cards.length && !opening.current) {
+      } else if (cards.length && !opening.current) {
         opening.current = true;
         readyTimer.current = window.setTimeout(() => {
           readyTimer.current = undefined;
-          if (preferences.desktopNotificationPopups && currentQueue.current.cards.length) report({
+          if (currentQueue.current.cards.length) report({
             operation: 'await-ready', code: 'WORK_POPUP_NOT_READY', cause: 'Toast renderer did not acknowledge readiness',
           });
         }, readyDeadlineMs);
@@ -257,7 +257,7 @@ export function useDesktopNotifications(theme: DesktopToastState['theme'], langu
       }
     });
     return () => { active = false; };
-  }, [cards, actions, theme, language, listening, opened, ready, settings, preferences, report]);
+  }, [cards, actions, theme, language, listening, opened, ready, settings, report]);
 
   const show = useCallback<DesktopNotificationQueue['show']>(notice => {
     if (desktopNotificationsAvailable() && preferences.desktopNotificationPopups) {
@@ -266,7 +266,7 @@ export function useDesktopNotifications(theme: DesktopToastState['theme'], langu
     }
   }, [preferences, updateQueue]);
   return {
-    show, dismiss, settings,
+    show, dismiss, settings, enabled,
     scheduleOpenPage<T>(open: () => Promise<T>) {
       return new Promise<T>((resolve, reject) => {
         enqueue({ card: null, async execute() {
@@ -278,15 +278,7 @@ export function useDesktopNotifications(theme: DesktopToastState['theme'], langu
     setEnabled(enabled: boolean) {
       if (enabled === preferences.desktopNotificationPopups) return;
       preferences.setDesktopNotificationPopups(enabled);
-      if (!enabled) {
-        const actions = currentQueue.current.actions.filter((action, index) => !index || !action.card);
-        updateQueue({ cards: [], actions });
-      }
-      const current = currentSettings.current;
-      currentSettings.current = {
-        ...current, enabled: preferences.desktopNotificationPopups, generation: current.generation + (enabled ? 0 : 1),
-      };
-      setSettings(currentSettings.current);
+      setPopupEnabled(preferences.desktopNotificationPopups);
     },
     setDisplay(display: DesktopDisplay | null) {
       preferences.setDesktopNotificationDisplay(display?.number ?? null, display?.name ?? null);

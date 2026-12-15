@@ -405,6 +405,8 @@ export const desktopWorkToastsCase = defineNativeCase({
     const unavailableFallback = await placement(browser, primary);
     await configure(browser, secondaryDisplay.number, true, 0, 'DISPLAY4294967295');
     await placement(browser, primary);
+    await configure(browser, unavailable, false);
+    assert.equal(await command(browser, 'plugin:window|is_visible', { label: toast }), true);
     await configure(browser, unavailable, false, 1);
     assert.equal(await command(browser, 'plugin:window|is_visible', { label: toast }), false);
     await configure(browser, unavailable, true, 1);
@@ -453,7 +455,7 @@ export const desktopWorkToastsCase = defineNativeCase({
     }, { timeout: commandMs });
     assert.equal(await hubMonitor(), primary.name);
     return { primaryDisplay, secondaryDisplay, shownOnSecondary, movedToPrimary, unavailable, unavailableFallback,
-      hubMonitor: primary.name, hiddenWhenDisabled: true };
+      hubMonitor: primary.name, hiddenAfterGenerationChange: true };
   },
 });
 
@@ -669,6 +671,11 @@ export const desktopWorkToastZOrderCase = defineNativeCase({
       unchanged(steps.added, foreground);
       assert.deepEqual(steps.added.rect, hidden.rect, 'Added card changed popup geometry');
 
+      // A legacy settings payload with delivery off must not hide or invalidate this generation.
+      await configure(browser, null, false);
+      steps.retained = await fixture.request('observe ' + toastHwnd);
+      assert.ok(covered(steps.retained, 'topmost'));
+      unchanged(steps.retained, foreground);
       const pair = [card('first', 'Initial display'), card('second', 'Added card')];
       await sendCards(browser, pair, { cardId: 'first' });
       await browser.switchToWindow(toast);
@@ -696,6 +703,7 @@ export const desktopWorkToastZOrderCase = defineNativeCase({
       // Hide, let the competitor take the top of the band again, then reuse the same window.
       await sendCards(browser, []);
       await nativeState(fixture, toastHwnd, state => !state.visible, 'Popup did not hide without cards');
+      await configure(browser, null);
       await fixture.request('activate topmost 0');
       foreground = (await fixture.request('observe ' + toastHwnd)).foreground;
       await sendCards(browser, [card('third', 'Shown again')]);

@@ -168,6 +168,16 @@ test('notification dispatch isolates delivery settings and errors', async ({ pag
 test('notification sound discovery, fixed geometry and category persistence through Work', async ({ page }) => {
   await installSoundTransport(page);
   await openSettings(page);
+  const toggle = appItem(page, 'notification-sounds-enabled');
+  await expect(toggle).toHaveRole('menuitemcheckbox');
+  await expect(toggle).toHaveAttribute('aria-checked', 'true');
+  await expect(toggle).toHaveText('✓Notification SoundsEnabled');
+  expect(await toggle.evaluate(row => row.closest('[role=menu]').querySelector('[data-menu-item]') === row)).toBe(true);
+  await toggle.click();
+  await expect(toggle).toBeFocused();
+  await expect(toggle).toHaveAttribute('aria-checked', 'false');
+  await expect(toggle).toContainText('Disabled');
+  const saved = await selections(page);
   const rows = page.locator(categories.map(id => `[data-menu-item="${id}"]`).join(', '));
   await expect(rows).toHaveText(['User RequestSilent', 'Work CompletedSilent', 'Work InterruptedSilent']);
   const projectRows = ['projectRequest', 'projectCompleted', 'projectFailed'];
@@ -199,7 +209,7 @@ test('notification sound discovery, fixed geometry and category persistence thro
   await list.getByRole('option', { name: 'Silent' }).click();
   await dialog.getByRole('button', { name: 'Cancel' }).click();
   expect(await positions()).toEqual(originalRows);
-  expect(await selections(page)).toBeUndefined();
+  expect(await selections(page)).toEqual(saved);
 
   await page.evaluate(() => window.soundFiles.push('My chime.WAV', 'Broken.wav',
     ...Array.from({ length: 12 }, (_, index) => 'Extra ' + index + '.wav')));
@@ -240,6 +250,7 @@ test('notification sound discovery, fixed geometry and category persistence thro
   await openSettings(page);
   await expect(appItem(page, 'userRequest')).toContainText('Silent');
   await expect(appItem(page, 'workCompleted')).toContainText('My chime.WAV');
+  await expect(toggle).toHaveAttribute('aria-checked', 'false');
   await expect(appItem(page, 'projectCompleted')).toContainText('Second.wav');
   await expect(appItem(page, 'workInterrupted')).toContainText('Silent');
 });
@@ -253,6 +264,13 @@ test('Korean notification rows keep labels and sound filenames on one line', asy
   }, { key: preferenceKey, filename });
   await page.reload();
   await openSettings(page);
+
+  const toggle = appItem(page, 'notification-sounds-enabled');
+  await expect(toggle).toHaveAccessibleName('알림음');
+  await expect(toggle.locator('.menu-value')).toHaveText('사용');
+  await toggle.click();
+  await expect(toggle.locator('.menu-value')).toHaveText('사용 안 함');
+  expect(await selections(page)).toMatchObject({ userRequest: filename, projectRequest: filename });
 
   for (const [index, label] of ['사용자 요청', '작업 완료', '작업 중단'].entries()) {
     const row = appItem(page, categories[index]);

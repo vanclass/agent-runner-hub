@@ -8,7 +8,7 @@ export type DispatchNotification = (delivery: Delivery) => void;
 
 export function createNotificationDispatcher(
   show: (popup: DesktopNotification) => void,
-  selections: () => NotificationSoundSelections,
+  selections: () => NotificationSoundSelections | null,
   play: (sound: NotificationSound) => Promise<boolean>,
 ): DispatchNotification {
   return ({ popup, sound }) => {
@@ -18,7 +18,9 @@ export function createNotificationDispatcher(
     }
     if (sound) {
       try {
-        const selected = selectedNotificationSound(selections(), sound);
+        const current = selections();
+        if (!current) return;
+        const selected = selectedNotificationSound(current, sound);
         if (selected !== null) void play(selected).catch(() => {});
       } catch { /* Playback must never escape into the feature that produced the event. */ }
     }

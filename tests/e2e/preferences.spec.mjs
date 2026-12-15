@@ -266,41 +266,45 @@ test('desktop notification popup settings restore and default within version 1 p
     const { HubPreferences } = await import('/src/hub/preferences.ts');
     const preferences = new HubPreferences();
     const snapshot = store => ({ enabled: store.desktopNotificationPopups, display: store.desktopNotificationDisplay,
+      sound: store.notificationSoundsEnabled,
       copyRevision: store.desktopWorkCopyRevision, activateHub: store.desktopWorkActivateHub, issue: store.issue });
     const before = snapshot(preferences);
     preferences.setDesktopNotificationPopups(false);
-    preferences.update({ desktopWorkDisplay: 2 });
+    preferences.update({ desktopWorkDisplay: 2, notificationSoundsEnabled: false });
     preferences.update({ desktopWorkCopyRevision: true });
     const copyOnly = snapshot(new HubPreferences());
     preferences.update({ desktopWorkActivateHub: false });
     const persisted = JSON.parse(localStorage.getItem(key));
     const restored = snapshot(new HubPreferences());
-    preferences.update({ desktopWorkCopyRevision: 'false', desktopWorkActivateHub: 1 });
+    preferences.update({ desktopWorkCopyRevision: 'false', desktopWorkActivateHub: 1, notificationSoundsEnabled: 'true' });
     const rejected = snapshot(preferences);
-    preferences.update({ desktopWorkPopups: true, desktopWorkDisplay: null,
+    preferences.update({ desktopWorkPopups: true, desktopWorkDisplay: null, notificationSoundsEnabled: true,
       desktopWorkCopyRevision: false, desktopWorkActivateHub: true });
     const reset = snapshot(new HubPreferences());
     preferences.saveNotificationSound('workInterrupted', 'Runner.wav');
     preferences.saveNotificationSound('workloadFailed', null);
     const independentSounds = new HubPreferences().notificationSounds;
-    const malformed = ['desktopWorkCopyRevision', 'desktopWorkActivateHub'].map(field => {
+    localStorage.removeItem(key);
+    const fresh = snapshot(new HubPreferences());
+    const malformed = ['desktopWorkCopyRevision', 'desktopWorkActivateHub', 'notificationSoundsEnabled'].map(field => {
       localStorage.setItem(key, JSON.stringify({ ...persisted, [field]: null }));
       return !!new HubPreferences().issue;
     });
-    return { before, copyOnly, persisted, restored, rejected, reset, malformed, independentSounds };
+    return { fresh, before, copyOnly, persisted, restored, rejected, reset, malformed, independentSounds };
   }, key);
-  expect(result.before).toEqual({ enabled: false, display: null, copyRevision: false, activateHub: true, issue: '' });
-  expect(result.copyOnly).toEqual({ ...result.before, enabled: false, display: 2, copyRevision: true });
-  expect(result.persisted).toEqual({ ...legacy, desktopWorkPopups: false, desktopWorkDisplay: 2,
+  expect(result.before).toEqual({ enabled: false, sound: true, display: null, copyRevision: false, activateHub: true, issue: '' });
+  expect(result.fresh).toEqual(result.before);
+  expect(result.copyOnly).toEqual({ ...result.before, enabled: false, sound: false, display: 2, copyRevision: true });
+  expect(result.persisted).toEqual({ ...legacy, desktopWorkPopups: false, desktopWorkDisplay: 2, notificationSoundsEnabled: false,
     notificationSounds: { ...legacy.notificationSounds, workloadCompleted: 'Chime.wav',
-      workloadFailed: 'Alert.wav', projectRequest: null, projectFailed: 'Alert.wav' },
+      workloadFailed: 'Alert.wav', projectCompleted: 'Chime.wav', projectRequest: null, projectFailed: 'Alert.wav' },
     desktopWorkCopyRevision: true, desktopWorkActivateHub: false });
   expect(result.restored).toEqual({ ...result.copyOnly, activateHub: false });
   expect(result.rejected).toEqual(result.restored);
   expect(result.reset).toEqual({ ...result.before, enabled: true });
-  expect(result.malformed).toEqual([true, true]);
+  expect(result.malformed).toEqual([true, true, true]);
   expect(result.independentSounds).toEqual({ workCompleted: 'Chime.wav', userRequest: null, workInterrupted: 'Runner.wav',
-    workloadCompleted: 'Chime.wav', workloadFailed: null, projectRequest: null, projectFailed: 'Alert.wav' });
+    workloadCompleted: 'Chime.wav', workloadFailed: null, projectCompleted: 'Chime.wav', projectRequest: null, projectFailed: 'Alert.wav' });
 });
 test('saved Korean is ready for the first rendered shell and survives a new page', async ({ page, context }, testInfo) => {
   await seed(page, JSON.stringify({ ...defaults, language: 'ko', theme: 'black' }));
@@ -478,6 +482,7 @@ test('application menu retains compact pointer and keyboard navigation', async (
   await appItem(page, 'work').click();
   await expect(appItem(page, 'workloads')).toHaveAttribute('aria-disabled', 'true');
   await appItem(page, 'notification-sounds').press('ArrowRight');
+  await expect(appItem(page, 'notification-sounds-enabled')).toBeFocused();
   await expect(appItem(page, 'userRequest')).toBeVisible();
   await expect(appItem(page, 'back')).toHaveCount(0);
   await page.keyboard.press('Escape');

@@ -32,7 +32,7 @@ async function checkExportNotification(page, row, notice, expect) {
   await send(later);
   await expect.poll(cards).toMatchObject([{ heading: 'Workload Export Complete', title: 'exact (2).zip',
     context: 'Runner 1 · Click to show in File Explorer' }]);
-  await expect.poll(() => page.evaluate(() => window.exportFixture.settings)).toMatchObject({ enabled: true, display: 2 });
+  await expect.poll(() => page.evaluate(() => window.exportFixture.settings)).toMatchObject({ display: 2 });
   await tabAction(row, 'close');
   const dialog = page.locator('.tab-close-dialog');
   if (await dialog.isVisible()) await dialog.locator('.tab-close-actions button').last().click();
@@ -45,6 +45,103 @@ async function checkExportNotification(page, row, notice, expect) {
     .toEqual([['workload_management_select_archive', { path: notice.archive }]]);
   await expect.poll(cards).toEqual([]);
 }
+
+test('delivery preferences apply independently at admission and survive reload', async ({ page }) => {
+  await exportTransport(page, transport);
+  await page.addInitScript(() => {
+    const key = 'agent-runner-hub.preferences.v1';
+    if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify({
+      version: 1, language: 'en', theme: 'light', singleEntry: {}, desktopWorkPopups: true,
+      notificationSounds: { workloadCompleted: 'archive.wav', projectFailed: 'project.wav' },
+    }));
+  });
+  await configure(page);
+  await page.evaluate(audio => {
+    const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+    window.reads = [];
+    native.invoke = async (command, args) => {
+      if (command === 'desktop_notifications_open') await new Promise(resolve => { window.readyPopup = resolve; });
+      if (command === 'list_notification_sounds') return ['archive.wav', 'updated.wav'];
+      if (command === 'read_notification_sound') {
+        window.reads.push(args.name);
+        return Uint8Array.from(audio).buffer;
+      }
+      return invoke(command, args);
+    };
+  }, [...fixtureWav(24000)]);
+  await page.evaluate(() => {
+    const { start, stop } = AudioBufferSourceNode.prototype;
+    window.playback = [];
+    AudioBufferSourceNode.prototype.start = function () {
+      this.disconnect();
+      const mute = this.context.createGain();
+      mute.gain.value = 0;
+      this.connect(mute).connect(this.context.destination);
+      this.addEventListener('ended', () => window.playback.push('ended'));
+      start.call(this);
+      window.playback.push('start');
+    };
+    AudioBufferSourceNode.prototype.stop = function () {
+      window.playback.push('stop');
+      stop.call(this);
+    };
+  });
+  const send = id => page.evaluate(operationId => window.exportEvent('workload-management-result', {
+    method: 'export.start', outcome: 'success', operationId, requestId: 'matrix', archive: operationId + '.zip',
+  }), id);
+  const toggle = async sound => {
+    await openAppEntry(page, 'work', sound ? 'notification-sounds' : 'desktop-notification-settings');
+    await appItem(page, sound ? 'notification-sounds-enabled' : 'notification-popups').click();
+    await page.locator('.application-menu-shield').click({ position: { x: 1200, y: 620 } });
+  };
+  const titles = () => page.evaluate(() => window.exportFixture.cards.map(card => card.title));
+  const reads = () => page.evaluate(() => window.reads);
+  const playback = () => page.evaluate(() => window.playback);
+  await send('both');
+  await expect.poll(playback).toEqual(['start']);
+  await toggle(true);
+  expect(await playback()).toEqual(['start']);
+  await send('popup');
+  await toggle(false);
+  await send('neither');
+  await page.evaluate(() => window.readyPopup());
+  await expect.poll(titles).toEqual(['both.zip', 'popup.zip']);
+  expect(await reads()).toEqual(['archive.wav']);
+  await expect.poll(playback, { timeout: 8000 }).toEqual(['start', 'ended']);
+  await openAppEntry(page, 'work', 'notification-sounds');
+  await appItem(page, 'workloadCompleted').click();
+  const selector = page.locator('.notification-sound-selector[open]');
+  await selector.getByRole('option', { name: 'updated.wav' }).click();
+  await expect.poll(playback).toEqual(['start', 'ended', 'start']);
+  await selector.getByRole('button', { name: 'Select' }).click();
+  await page.keyboard.press('Tab');
+  await toggle(true);
+  await send('sound');
+  const expectedReads = ['archive.wav', 'updated.wav', 'updated.wav'];
+  await expect.poll(reads).toEqual(expectedReads);
+  await toggle(false);
+  for (const id of ['both', 'popup', 'neither', 'sound']) await send(id);
+  await send('restored');
+  await expect.poll(titles).toEqual(['both.zip', 'popup.zip', 'restored.zip']);
+  expectedReads.push('updated.wav');
+  await expect.poll(reads).toEqual(expectedReads);
+  await toggle(true);
+  await page.evaluate(() => window.exportEvent('project-management-update', {
+    active: 0, requests: [], requestFailures: [], jobs: [],
+    results: [{ operationId: 'quiet-project', effect: 'settings', project: 'Game', outcome: 'partial' }],
+  }));
+  await expect.poll(titles).toHaveLength(4);
+  expect(await reads()).toEqual(expectedReads);
+  await toggle(false);
+  await page.reload();
+  await openAppEntry(page, 'work', 'notification-sounds');
+  await expect(appItem(page, 'notification-sounds-enabled')).toHaveAttribute('aria-checked', 'false');
+  await expect(appItem(page, 'workloadCompleted')).toContainText('updated.wav');
+  await page.keyboard.press('Tab');
+  await openAppEntry(page, 'work', 'desktop-notification-settings');
+  await expect(appItem(page, 'notification-popups')).toHaveAttribute('aria-checked', 'false');
+  expect(await titles()).toEqual([]);
+});
 
 test('desktop popup actions serialize sources and release ownership after failure', async ({ page }) => {
   await exportTransport(page, transport);
@@ -168,20 +265,19 @@ test('desktop popup actions serialize sources and release ownership after failur
   await expect.poll(() => waiting(pending)).toBe(1);
   await openAppEntry(page, 'work', 'desktop-notification-settings');
   await appItem(page, 'notification-popups').click();
-  await expect.poll(async () => (await snapshot()).ids).toEqual([]);
-  await appItem(page, 'notification-popups').click();
-  const laterArchive = JSON.stringify(['workload-export', 'later', 'popup-request']);
-  await emit('workload-management-result', { method: 'export.start', outcome: 'success',
-    operationId: 'later', requestId: 'popup-request', archive: 'C:\\exports\\later.zip' });
   const commands = [...projectCalls, 'workload_management_select_archive', 'workload_management_select_archive',
     'activate_hub', 'workload_management_select_archive'];
-  await expect.poll(snapshot).toEqual({ action: { cardId: null }, ids: [laterArchive], commands });
-  await clicks(laterArchive);
-  await expect.poll(() => waiting(laterArchive)).toBe(1);
-  expect(await snapshot()).toEqual({ action: { cardId: null }, ids: [laterArchive], commands });
-  await finish('Explorer rejected after disabling');
+  const retained = { action: { cardId: activeArchive }, ids: [activeArchive, pending], commands };
+  await expect.poll(snapshot).toEqual(retained);
+  await appItem(page, 'notification-popups').click();
+  await appItem(page, 'notification-popups').click();
+  await emit('workload-management-result', { method: 'export.start', outcome: 'success',
+    operationId: 'suppressed', requestId: 'popup-request', archive: 'C:\\exports\\suppressed.zip' });
+  expect(await snapshot()).toEqual(retained);
+  expect(await waiting(pending)).toBe(1);
+  await finish(null);
   commands.push('workload_management_select_archive');
-  await expect.poll(snapshot).toEqual({ action: { cardId: laterArchive }, ids: [laterArchive], commands });
+  await expect.poll(snapshot).toEqual({ action: { cardId: pending }, ids: [pending], commands });
   await finish(null);
   await expect.poll(snapshot).toEqual({ action: null, ids: [], commands });
 });
@@ -827,8 +923,17 @@ test('Task action wins over interruptions and follows the exact Runner and repor
   await expect.poll(sounds).toEqual([...Array(3).fill('request.wav'), 'done.wav']);
 });
 
-for (const popup of [true, false]) test('Task action respects independent popup and sound choices ' + popup, async ({ page }) => {
-  const id = await setupTaskAction(page, popup, popup ? null : 'request.wav');
+for (const { popup, sound, silent } of [
+  { popup: true, sound: true, silent: true },
+  { popup: false, sound: true, silent: false },
+  { popup: true, sound: false, silent: false },
+]) test(`Task action respects popup=${popup} sound=${sound} silent=${silent}`, async ({ page }) => {
+  const id = await setupTaskAction(page, popup, silent ? null : 'request.wav');
+  if (!sound) {
+    await openAppEntry(page, 'work', 'notification-sounds');
+    await appItem(page, 'notification-sounds-enabled').click();
+    await page.keyboard.press('Tab');
+  }
   await taskAction(page, id, null, 'running');
   const work = { run_mode: 'task-run', work_id: { kind: 'task', id: 'job-42' }, execution_id: 'one' };
   await publishExportWork(page, id, 1, 'active', work);
@@ -840,7 +945,7 @@ for (const popup of [true, false]) test('Task action respects independent popup 
   await taskAction(page, id, 'one');
   await expect(page.locator('.runner-output-status summary')).toContainText('Waiting for user action');
   await expect.poll(() => page.evaluate(() => [window.exportFixture.cards.length, window.exportFixture.sounds]))
-    .toEqual(popup ? [1, []] : [0, ['request.wav']]);
+    .toEqual([popup ? 1 : 0, sound && !silent ? ['request.wav'] : []]);
 });
 
 test('Task action checkpoint keeps a restored notification owner quiet while the wait is visible', async ({ page }) => {
@@ -1946,7 +2051,12 @@ test('work notifications follow live authoritative events across inactive tabs a
   await popup.click();
   await expect(popup).toContainText('Do not show');
   await expect(appItem(page, 'work-display-primary')).toBeDisabled();
-  await expect.poll(toastCards).toEqual([]);
+  const retained = await page.evaluate(() => window.toastCards.map(card => card.id));
+  expect(retained.length).toBeGreaterThan(1);
+  expect((await toastCards()).map(card => card.id)).toEqual(secondCards.slice(1).map(card => card.id));
+  await page.evaluate(ids => Promise.all(ids.map(id => window.toastEvent('desktop-notification-clicked',
+    { id, generation: window.toastState.generation, intent: 'dismiss' }))), retained);
+  await expect.poll(() => page.evaluate(() => window.toastCards)).toEqual([]);
   const soundCount = await started();
   await page.keyboard.press('Tab');
   await home.click();
@@ -1993,7 +2103,7 @@ test('work notifications follow live authoritative events across inactive tabs a
   expect(await page.evaluate(() => window.toastOpens)).toBe(1);
   await expect.poll(started).toBe(soundCount + 2);
   const survivingCard = (await toastCards())[0];
-  await click(survivingCard, 0);
+  await click(survivingCard, 999);
   expect(await toastCards()).toEqual([survivingCard]);
   expect(await clickActions()).toEqual([...Array(5).fill('activate'), revision]);
   await page.evaluate(() => { window.failToastSend = true; });

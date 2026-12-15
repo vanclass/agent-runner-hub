@@ -639,6 +639,9 @@
     "missing": "{{display}} is unavailable. Using the primary display."
   },
   "notificationSounds": {
+    "toggle": "Notification Sounds",
+    "enabled": "Enabled",
+    "disabled": "Disabled",
     "title": "Notification Sounds",
     "runner": "Runner",
     "userRequest": "User Request",
