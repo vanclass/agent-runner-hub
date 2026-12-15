@@ -200,11 +200,16 @@ impl Images {
             if !alive() { return Err(Failure::unavailable()); }
             Ok(Inventory { images, incomplete })
         })();
+        let expired = result.is_err() && !alive();
         let mut catalog = self.catalog.lock().unwrap();
         if catalog.revision != revision {
             return catalog.inventory.clone().ok_or_else(Failure::unavailable);
         }
-        catalog.inventory = result.as_ref().ok().cloned();
+        if let Ok(inventory) = &result {
+            catalog.inventory = Some(inventory.clone());
+        } else if expired {
+            catalog.inventory = None;
+        }
         result
     }
     pub fn read(&self, id: &str, mut send: impl FnMut(Request) -> Result<Reply>, alive: impl Fn() -> bool) -> Result<Verified> {
@@ -226,6 +231,10 @@ impl Images {
         }
         verify(&image, &bytes)?;
         if !alive() { return Err(Failure::unavailable()); }
+        let catalog = self.catalog.lock().unwrap();
+        if !catalog.inventory.as_ref().is_some_and(|inventory| inventory.images.contains(&image)) {
+            return Err(Failure::unavailable());
+        }
         Ok(Verified { image, bytes })
     }
 }

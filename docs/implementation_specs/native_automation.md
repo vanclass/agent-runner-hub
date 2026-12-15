@@ -154,6 +154,8 @@ require additional isolation. No frontend WDIO extension, `withGlobalTauri`,
 plugin's default permission set is empty; HTTP script execution is unauthenticated
 and is secured here by test-only compilation and local runtime isolation, not ACLs.
 
+The Windows [mixed-resize case](../../tests/native/webdriver/work-pages.mjs) uses the isolated work-page producer with `--producer-source`. Its [fixture](../../tests/native/webdriver/task-recovery-bootstrap.py) publishes synthetic Markdown and PNG completions with journal-backed placement. The displayed WebView2 check compares decoded image URLs, rich elements and scroll position across fitted ConPTY sizes, including OS maximize and restore. This covers the consumer and native retrieval path. Live Provider provenance requires separate evidence.
+
 ## Windows file-drop acceptance boundary
 
 The debug WebDriver build has no OLE source plugin or source-startup command.

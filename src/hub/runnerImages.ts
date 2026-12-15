@@ -66,10 +66,9 @@ export class RunnerImages {
   private supported = false;
   private ready = false;
   private blocked = false;
-  private working = false;
-  private listing?: Promise<void>;
+  private operation?: 'list' | Resource;
+  private listing?: { promise: Promise<void>; finish: () => void; manual: boolean };
   private dirty = true;
-  private inventoryRevision = 0;
   constructor(private readonly changed: () => void) {}
   start(id: string) { this.id = id; }
 
@@ -97,14 +96,19 @@ export class RunnerImages {
   }
 
   invalidate(retainPlaced = false) {
-    this.inventoryRevision++;
+    this.cancelListing();
     this.dirty = true;
     this.clear(retainPlaced);
   }
 
+  private cancelListing() {
+    this.listing?.finish();
+    this.listing = undefined;
+  }
+
   receive(payload: Record<string, unknown>) {
     if (this.stopped || !this.ready || !this.supported || !Array.isArray(payload.images)) return;
-    this.inventoryRevision++;
+    this.cancelListing();
     this.applyInventory(payload as Inventory);
     this.tick();
   }
@@ -112,12 +116,12 @@ export class RunnerImages {
   get items() {
     return [...this.resources.values()].map(item => item.image).filter(image => !this.placements.has(image.imageId));
   }
-  get discovering() { return this.working; }
+  get discovering() { return !!this.listing; }
   get placed() { return this.placements.size > 0; }
   get selected() { return this.selectedId ? this.resources.get(this.selectedId) : undefined; }
   get preview() { return this.selected?.url ? this.selected : undefined; }
-  get busy() { return this.working || this.selected?.state === 'reading'; }
-  get canRefresh() { return this.ready && this.supported && !this.busy; }
+  get busy() { return !!this.operation; }
+  get canRefresh() { return this.ready && this.supported && !this.discovering && this.selected?.state !== 'reading'; }
   get state(): State {
     const item = this.selected;
     if (this.discovery !== 'available' || !item) return this.discovery;
@@ -188,7 +192,11 @@ export class RunnerImages {
     this.active = true;
     if (this.selected?.state === 'evicted') this.selected.state = 'idle';
     this.tick();
-    return () => { this.active = false; waitingForRead.delete(this.tick); };
+    return () => {
+      this.active = false;
+      waitingForRead.delete(this.tick);
+      if (this.operation !== 'list') this.cancelListing();
+    };
   }
   observe(supported: boolean, ready: boolean, blocked: boolean) {
     this.supported = supported; this.ready = ready; this.blocked = blocked;
@@ -203,8 +211,12 @@ export class RunnerImages {
 
   private readonly tick = () => {
     waitingForRead.delete(this.tick);
-    if (this.stopped || !this.active || !this.id || !this.ready || !this.supported || this.blocked || this.working) return;
-    if (this.dirty) { void this.refresh(); return; }
+    if (this.stopped || !this.active || !this.id || !this.ready || !this.supported || this.blocked || this.operation) return;
+    if (this.listing || this.dirty) {
+      this.operation = 'list';
+      void this.discover(this.id, this.listing ?? this.requestList(false)).finally(this.complete);
+      return;
+    }
     for (const id of [this.selectedId, ...this.visible]) {
       if (!id || id !== this.selectedId && !this.placements.has(id)) continue;
       const item = this.resources.get(id);
@@ -213,8 +225,25 @@ export class RunnerImages {
         waitingForRead.add(this.tick);
         return;
       }
-      void this.load(this.id, item);
+      this.operation = item;
+      reads++;
+      void this.load(this.id, item).finally(this.complete);
+      return;
     }
+  };
+
+  private readonly complete = () => {
+    const read = this.operation !== 'list';
+    this.operation = undefined;
+    if (read) {
+      reads--;
+      for (const resume of [...waitingForRead]) {
+        if (reads >= imagePolicy.concurrentReads) break;
+        resume();
+      }
+    }
+    this.tick();
+    if (!this.stopped) this.changed();
   };
 
   select(id: string) {
@@ -226,7 +255,8 @@ export class RunnerImages {
   retry(id: string) {
     const item = this.resource(id);
     if (!item) { void this.refresh(); return; }
-    if (item.state !== 'reading') {
+    if (item.state !== 'reading' && this.operation !== item) {
+      if (!this.discovering) this.discovery = 'available';
       item.state = 'idle';
       item.detail = undefined;
       this.tick();
@@ -235,37 +265,36 @@ export class RunnerImages {
   }
 
   refresh(manual = false) {
-    if (this.listing) return this.listing;
-    if (this.working) return Promise.resolve();
-    return this.listing = this.discover(manual).finally(() => {
-      this.listing = undefined;
-      this.tick();
-      this.changed();
-    });
+    if (!this.active || !this.id || !this.ready || !this.supported || this.stopped) return Promise.resolve();
+    const request = this.listing ?? this.requestList(manual);
+    this.tick();
+    return request.promise;
   }
-  private async discover(manual: boolean) {
-    const id = this.id;
-    const revision = this.inventoryRevision;
-    if (this.stopped || !id || !this.ready || !this.supported || this.working) return;
+
+  private requestList(manual: boolean) {
+    let finish!: () => void;
+    const promise = new Promise<void>(resolve => { finish = resolve; });
+    return this.listing = { promise, finish, manual };
+  }
+
+  private async discover(id: string, request: NonNullable<RunnerImages['listing']>) {
     this.dirty = false;
-    this.working = true; this.discovery = 'loading'; this.diagnostic = msg('runtime.images.discovering');
+    this.discovery = 'loading';
+    this.diagnostic = msg('runtime.images.discovering');
     this.changed();
-    let applied = false;
     try {
       const inventory = await invoke<Inventory>('runner_images_list', { id });
-      if (!this.stopped && this.id === id && this.ready && this.supported
-        && revision === this.inventoryRevision) {
-        this.applyInventory(inventory);
-        applied = true;
-      }
+      if (this.listing !== request) return;
+      this.applyInventory(inventory);
+      if (request.manual && this.selected) this.selected.state = 'idle';
     } catch (reason) {
-      if (revision === this.inventoryRevision) {
-        this.clear();
+      if (this.listing === request) {
         this.discovery = (reason as { state?: string })?.state === 'unavailable' ? 'unavailable' : 'failed';
         this.diagnostic = this.failureDetail(reason);
       }
-    } finally { this.working = false; }
-    if (applied && manual && this.selected && this.selected.state !== 'reading') this.selected.state = 'idle';
+    } finally {
+      if (this.listing === request) this.cancelListing();
+    }
   }
   private applyInventory(inventory: Inventory) {
     this.dirty = false;
@@ -296,10 +325,9 @@ export class RunnerImages {
     const selected = item.image;
     item.state = 'reading';
     item.detail = msg('runtime.images.retrieving');
-    reads++;
     try {
       const verified = await invoke<Verified>('runner_image_read', { id, imageId: selected.imageId });
-      if (this.resource(selected.imageId) !== item || this.id !== id) return;
+      if (this.resource(selected.imageId) !== item || this.id !== id || item.state !== 'reading') return;
       if (!same(verified.image, selected) || verified.bytes.length !== selected.byteLength
         || !['image/png', 'image/gif'].includes(selected.mimeType))
         throw { state: 'failed', detail: msg('runtime.images.mismatch') };
@@ -307,17 +335,9 @@ export class RunnerImages {
       retain(item, url);
       item.detail = undefined;
     } catch (reason) {
-      if (this.resource(selected.imageId) === item) {
-        release(item);
+      if (this.resource(selected.imageId) === item && item.state === 'reading') {
         item.state = (reason as { state?: string })?.state === 'unavailable' ? 'unavailable' : 'failed';
         item.detail = this.failureDetail(reason);
-      }
-    } finally {
-      reads--;
-      if (!this.stopped) this.changed();
-      for (const resume of [...waitingForRead]) {
-        if (reads >= imagePolicy.concurrentReads) break;
-        resume();
       }
     }
   }

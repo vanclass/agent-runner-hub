@@ -64,7 +64,7 @@ def successor(case, root, session, retained):
     return runner, state, None
 
 
-def availability(case, root, session):
+def availability(case, root, session, *, mixed=False):
     inputs = runner_inputs.make_inputs
     from tests.support import model_fixtures, recovery_scope_fixtures
     catalog_entry = model_fixtures.catalog_entry
@@ -75,7 +75,12 @@ def availability(case, root, session):
         return replace(entry, supported_reasoning_entries=efforts)
 
     case.enterContext(patch.object(model_fixtures, "catalog_entry", extended))
-    with patch.object(runner_inputs, "make_inputs", lambda root, **kw: inputs(root, session_id=session)):
+
+    def fixture_inputs(root, **kw):
+        configured = inputs(root, session_id=session)
+        return replace(configured, hub_presentation=True) if mixed else configured
+
+    with patch.object(runner_inputs, "make_inputs", fixture_inputs):
         runner, target, _, _ = lifecycle_fixtures.make_working_runner(case, root, validation_results=[0])
     recovery_scope_fixtures.register_projects(runner._state_store.storage, "alpha", "beta")
     missing = root / "missing-direct-root"
@@ -126,7 +131,10 @@ def run(args, installation, signals, case):
     probe = (signals / "availability").is_file()
     continuity = probe and (signals / "continuity").is_file()
     create = availability if probe else fresh
-    runner, state, target = (successor(case, root, session, retained) if restart else create(case, root, session))
+    if probe and (signals / "mixed").is_file():
+        runner, state, target = availability(case, root, session, mixed=args.hub_presentation)
+    else:
+        runner, state, target = (successor(case, root, session, retained) if restart else create(case, root, session))
     preparation_failure = (signals / "preparation-failure").is_file()
     if preparation_failure:
         from runner.errors import RunnerError
@@ -362,14 +370,46 @@ def run(args, installation, signals, case):
             supervisor.stop_and_join("fixture_cleanup")
 
 
+def publish_mixed(runner, encoded):
+    from runner.presentation.presentation_batch import PresentationContent
+    from runner.presentation.realtime_pipeline import agent_message
+
+    def publish(content, body, sequence):
+        batch = agent_message(content.execution_id, body)
+        append, = batch.history_appends
+        publication = replace(append, content=content, sequence=sequence)
+        runner.console.emit_presentation_batch(replace(batch, history_appends=(publication,)))
+
+    markdown = "# Results\n\n**Verified** samples\n\n| Sample | Count |\n| --- | --- |\n| Red | 2 |\n\n"
+    markdown += "\n".join(f"- result {n}" for n in range(60))
+    publish(PresentationContent("agent_message", "summary", "task-7", "turn", markdown), markdown, 0)
+    observe = runner._generated_images.observer(runtime_version="fixture", instance_id="fixture", launch_generation=1)
+    for index in (1, 2):
+        item = dict(type="imageGeneration", id=f"sample-{index}", status="completed", result=encoded)
+        params = dict(threadId="thread", turnId="turn", completedAtMs=index, item=item)
+        image_id = observe(dict(method="item/completed", params=params), index)
+        assert image_id
+        publish(PresentationContent("generated_image", image_id, "task-7", "turn"), f"Completed sample {index}", index)
+
+
 def page_fixture(runner, case, signals):
     import sys
     from types import SimpleNamespace as State
     coverage = (signals / "coverage").exists()
+    mixed = (signals / "mixed").is_file()
+    from runner.presentation.presentation_journal import JOURNAL_NAME
     from tests.test_recovery_replay import MainBufferTerminalSurface, RecordingScope, _control
     from runner.interactive.command_presentation import submitted_input_card_batch
+    from runner.platform.terminal import CURRENT_TERMINAL_PLATFORM
 
-    surface = MainBufferTerminalSurface(output=sys.stdout, terminal_control_owner=_control(), hub_presentation=True)
+    def geometry():
+        return CURRENT_TERMINAL_PLATFORM.exclusive_console_size(sys.stdout)
+
+    surface = MainBufferTerminalSurface(output=sys.stdout, terminal_control_owner=_control(), hub_presentation=True,
+                                        geometry_probe=geometry if mixed else None)
+    if mixed:
+        assert runner.inputs.hub_presentation and geometry(), "Missing Hub presentation or exclusive console geometry"
+        runner._interactive_controller.backend.terminal_geometry_control = surface.terminal_geometry_control
     case.addCleanup(surface.close)
     console = runner.console
     console.set_output_sink(surface)
@@ -399,6 +439,11 @@ def page_fixture(runner, case, signals):
             binding = dict(invocation_id=identity)
             kind = "subagent_turn"
         def bind():
+            if mixed and index == 7:
+                # Live content needs journal-backed source ranges for placement.
+                history.bind(RecordingScope("session", signals / "terminal_history.txt", signals / JOURNAL_NAME,
+                                            tuple(owner.items()), tuple(binding.items()), record_plain=False))
+                return
             history.bind(RecordingScope("session", Path("unused"), owner=tuple(owner.items()),
                                         binding=tuple(binding.items()), record_plain=False))
         bind()
@@ -444,6 +489,8 @@ def page_fixture(runner, case, signals):
             if index != 7:
                 console.emit_completion_boundary("done", "1s")
                 history.retire()
+    if mixed:
+        publish_mixed(runner, (signals / "mixed").read_text(encoding="ascii"))
     surface.start()
     assert surface.wait_until_first_render()
     runner.page_console = console

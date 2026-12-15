@@ -566,6 +566,36 @@ test('WG5 missing receipt leaves completion text and separate image access', asy
 });
 
 
+test('WG5 shares refresh behind a held inline read and drains remaining images', async ({ page }) => {
+  const { pty } = await imagePage(page, [0, 1, 2, 3], { delayed: true });
+  await page.evaluate(id => {
+    const session = window.__nativeFixture.sessions.get(id);
+    session.imageReadGate = new Promise(resolve => { session.releaseImage = resolve; });
+    const probe = window.pagesTest;
+    probe.lists = session.imageLists;
+    return probe.send(probe.publishImages());
+  }, pty);
+  await expect.poll(() => page.evaluate(() => window.pagesTest.reads.length)).toBe(1);
+  const result = await page.evaluate(id => {
+    const host = document.querySelector('.terminal-host');
+    let fiber = host[Object.keys(host).find(key => key.startsWith('__reactFiber$'))];
+    while (fiber && !fiber.memoizedProps?.session) fiber = fiber.return;
+    const { images } = fiber.memoizedProps.session.control;
+    const session = window.__nativeFixture.sessions.get(id);
+    const first = images.refresh(true);
+    const shared = first === images.refresh(true);
+    const queued = session.imageLists === window.pagesTest.lists;
+    session.releaseImage();
+    return { shared, queued };
+  }, pty);
+  expect(result).toEqual({ shared: true, queued: true });
+  await expect(page.locator('.mixed-output figure img')).toHaveCount(4);
+  expect(await page.evaluate(id => {
+    const { reads, peak, lists } = window.pagesTest;
+    return [peak, reads.length, new Set(reads).size, window.__nativeFixture.sessions.get(id).imageLists - lists];
+  }, pty)).toEqual([1, 3, 3, 1]);
+});
+
 test('WG5 bounds reads and cache, follows output and discards retired URLs', async ({ page }) => {
   await page.addInitScript(() => {
     const revoke = URL.revokeObjectURL.bind(URL);
@@ -577,7 +607,7 @@ test('WG5 bounds reads and cache, follows output and discards retired URLs', asy
   await expect(mixed.locator('img')).toHaveCount(8);
   await expect(mixed.getByText('Image released from memory', { exact: false })).toHaveCount(2);
   expect(await page.evaluate(() => window.pagesTest.reads.length)).toBe(9);
-  expect(await page.evaluate(() => window.pagesTest.peak)).toBe(2);
+  expect(await page.evaluate(() => window.pagesTest.peak)).toBe(1);
   expect(await page.evaluate(url => window.revoked.includes(url), original)).toBe(true);
   const urls = await mixed.locator('img').evaluateAll(imgs => imgs.map(img => img.src));
   const bottom = () => mixed.evaluate(node => node.scrollHeight - node.scrollTop - node.clientHeight);

@@ -254,6 +254,22 @@ fn malformed_independent_metadata_does_not_hide_valid_images_but_pagination_stay
 }
 
 #[test]
+fn live_list_failure_preserves_catalog_but_replacement_fences_a_read() {
+    let (image, bytes) = fixture();
+    let images = Images::default();
+    catalog(&images, &image);
+    assert!(images.list(|_| Err(Failure::unavailable()), || true).is_err());
+    let chunk = || Ok(Reply::Chunk { bytes: bytes.clone(), next: None });
+    assert_eq!(images.read(&image.image_id, |_| chunk(), || true).unwrap().bytes, bytes);
+    let mut replacement = image.clone();
+    replacement.source_sequence += 1;
+    assert!(images.read(&image.image_id, |_| {
+        images.publish(Inventory { images: vec![replacement.clone()], incomplete: None });
+        chunk()
+    }, || true).is_err());
+}
+
+#[test]
 fn corrupt_png_is_rejected_even_when_transport_digest_matches() {
     let (mut image, mut bytes) = fixture();
     bytes[29] ^= 1; // IHDR checksum, independently of transport SHA-256.

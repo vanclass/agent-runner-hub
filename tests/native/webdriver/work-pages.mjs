@@ -6,6 +6,7 @@ import { HubActions } from './hub-actions.mjs';
 import { stageProducer } from './issue-sidebar-lifecycle.mjs';
 import { readyInstalledHub } from './runner-flow.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
+import { generatedFixture } from '../../e2e/generated-image-fixture.mjs';
 
 async function checkControls(browser, hub) {
   const layout = () => browser.execute(() => {
@@ -30,7 +31,73 @@ async function checkControls(browser, hub) {
   return away;
 }
 
-export function pageCase(source, coverage = false) {
+async function observeMixed(browser, snapshot) {
+  const hub = new HubActions(browser);
+  const sample = () => browser.execute(() => {
+    const root = document.querySelector('.mixed-output');
+    if (!root) return null;
+    const photos = [...root.querySelectorAll('figure img')];
+    return {
+      urls: photos.map(photo => photo.src),
+      decoded: photos.filter(photo => photo.naturalWidth === 2 && photo.checkVisibility()).length,
+      rich: ['h1', 'strong', 'td', 'li:last-child'].map(selector => root.querySelector(selector)?.textContent),
+      top: root.scrollTop, bottom: root.scrollHeight - root.clientHeight - root.scrollTop,
+    };
+  });
+  const original = await snapshot();
+  const rect = await browser.getWindowRect();
+  const stages = [];
+  await hub.wait(async () => (await sample())?.decoded === 2, 'Missing decoded inline previews');
+  const { urls } = await sample();
+  assert.equal(new Set(urls).size, 2);
+  // Verify each fitted viewport against the original resources.
+  async function check(stage, maximized, edge) {
+    await hub.wait(async () => {
+      const os = await snapshot();
+      assert.equal(os.hwnd, original.hwnd);
+      assert.equal(os.pid, original.pid);
+      const g = await mountedRunner(browser, 'geometry-state');
+      if (!os.visible || os.maximized !== maximized || !g?.usesConPty || g.fitting || g.suspended ||
+        g.cols !== g.fit?.cols || g.rows !== g.fit?.rows) return false;
+      const last = stages.at(-1);
+      if (last && last.cols === g.cols && last.rows === g.rows) return false;
+      const state = await sample();
+      if (!state || state[edge] > 2 || state.top + state.bottom < 100) return false;
+      assert.deepEqual(state.urls, urls);
+      assert.equal(state.decoded, 2);
+      assert.deepEqual(state.rich, ['Results', 'Verified', 'Red', 'result 59']);
+      stages.push({ stage, cols: g.cols, rows: g.rows, edge, decoded: state.decoded, rich: state.rich });
+      return true;
+    }, stage + ' mixed viewport did not settle').catch(async error => {
+      const state = await sample();
+      console.log(stage, stages, await mountedRunner(browser, 'geometry-state'),
+        state && { ...state, urls: state.urls.length }, await snapshot());
+      throw error;
+    });
+  }
+  // Trigger a fit now that the controlled surface is bound to Local Control.
+  await browser.execute(() => window.__TAURI_INTERNALS__.invoke('plugin:window|show', { label: 'main' }));
+  await browser.setWindowRect(rect.x, rect.y, rect.width + 50, rect.height);
+  await check('initial', false, 'bottom');
+  const scroll = async edge => {
+    await browser.execute(edge => {
+      const root = document.querySelector('.mixed-output');
+      root.scrollTop = edge === 'top' ? 0 : root.scrollHeight;
+    }, edge);
+    await hub.wait(async () => (await sample())?.[edge] < 2, 'Cannot scroll to ' + edge);
+  };
+  await scroll('top');
+  await browser.setWindowRect(rect.x, rect.y, rect.width + 110, rect.height + 60);
+  await check('resize', false, 'top');
+  await browser.maximizeWindow();
+  await check('maximize', true, 'top');
+  await scroll('bottom');
+  await browser.setWindowRect(rect.x, rect.y, rect.width, rect.height);
+  await check('restore', false, 'bottom');
+  return { stages, retained: urls.length };
+}
+
+export function pageCase(source, coverage = false, mixed = false) {
   let root, identity;
   const signal = name => writeFile(path.join(root, 'signals', name), '', { flag: 'wx' });
   const inspect = browser => browser.execute(() => {
@@ -40,12 +107,14 @@ export function pageCase(source, coverage = false) {
         el.checkVisibility({ visibilityProperty: true }))?.innerText };
   });
   return defineNativeCase({
-    id: coverage ? 'runner-live-coverage' : 'runner-work-pages', presentation: 'nonactivating', replaceView: true,
+    id: mixed ? 'mixed-resize' : coverage ? 'runner-live-coverage' : 'runner-work-pages',
+    presentation: 'nonactivating', replaceView: true,
     async ready(browser, { profile }) {
       root = path.join(profile, 'pages');
       await stageProducer(source, root, true, './task-recovery-bootstrap.py');
       for (const name of ['availability', 'continuity', 'pages']) await signal(name);
       if (coverage) await signal('coverage');
+      if (mixed) await writeFile(path.join(root, 'signals/mixed'), Buffer.from(generatedFixture().generatedPng).toString('base64'));
       await readyInstalledHub(browser, root);
     },
     async run(browser, view) {
@@ -56,6 +125,18 @@ export function pageCase(source, coverage = false) {
       identity = await mountedRunner(browser, 'identity');
       const assigned = (await view.activity()).find(row => row.tab === identity.tab);
       await signal(assigned.runner);
+      if (mixed) {
+        await hub.wait(async () => {
+          const error = await readFile(path.join(root, 'signals/error'), 'utf8').catch(() => '');
+          if (error) throw new Error(error);
+          return browser.execute(() => document.querySelectorAll('.mixed-output figure img').length === 2);
+        }, 'Missing mixed image placements', 60000).catch(async error => {
+          console.log(await mountedRunner(browser, 'page-status'), await browser.execute(() =>
+            document.querySelector('.mixed-output')?.innerText.slice(-250) ?? document.querySelector('.generated-images')?.innerText));
+          throw error;
+        });
+        return { identity, synthetic: true };
+      }
       try {
         await hub.wait(async () => (await inspect(browser)).current === '1' &&
           (await inspect(browser)).output?.includes('body 7'), 'No seventh work', 60000);
@@ -172,7 +253,8 @@ export function pageCase(source, coverage = false) {
       assert.deepEqual(await mountedRunner(browser, 'identity'), identity);
       return { identity, first, status, initial, resized };
     },
-    async observe(browser) {
+    async observe(browser, snapshot) {
+      if (mixed) return observeMixed(browser, snapshot);
       if (coverage) {
         const visible = () => browser.execute(() => {
           const rows = document.querySelector('.terminal-host > .xterm .xterm-rows');

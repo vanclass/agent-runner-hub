@@ -107,6 +107,75 @@ for (const mode of ['populated', 'gif', 'empty', 'no-input']) {
   });
 }
 
+test('generated preview survives a held refresh, transport failure and rejected replacement', async ({ page }) => {
+  await transport(page, undefined, generatedFixture()); await configure(page); await create(page);
+  const preview = page.locator('.generated-image-preview img');
+  await expect(preview).toBeVisible();
+  const url = await preview.getAttribute('src');
+  const refresh = page.getByRole('button', { name: 'Refresh images' });
+  await page.evaluate(() => {
+    const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    let reads = 0;
+    bridge.invoke = async (command, args) => {
+      const reply = await invoke(command, args);
+      if (command !== 'runner_image_read') return reply;
+      if (++reads === 1) {
+        await new Promise(resolve => { window.releaseRefresh = resolve; });
+        throw { state: 'unavailable', detail: 'Temporary failure' };
+      }
+      if (reads === 2) reply.bytes = [];
+      return reply;
+    };
+  });
+  await refresh.click();
+  await page.waitForFunction(() => !!window.releaseRefresh);
+  await expect(preview).toHaveAttribute('src', url);
+  await page.evaluate(() => window.releaseRefresh());
+  await expect(page.locator('.generated-images')).toContainText('Temporary failure');
+  await expect(preview).toHaveAttribute('src', url);
+  await refresh.click();
+  await expect(page.locator('.generated-images')).toHaveAttribute('data-state', 'failed');
+  await expect(preview).toHaveAttribute('src', url);
+  await refresh.click();
+  await expect(preview).not.toHaveAttribute('src', url);
+  await expect(preview).toHaveJSProperty('naturalWidth', 2);
+});
+
+test('a pushed inventory fences a held list and a read for reused image IDs', async ({ page }) => {
+  await transport(page, undefined, generatedFixture()); await configure(page); await create(page);
+  const preview = page.locator('.generated-image-preview img');
+  await expect(preview).toBeVisible();
+  const refresh = page.getByRole('button', { name: 'Refresh images' });
+  await page.evaluate(() => {
+    const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    const fixture = window.__nativeFixture, session = fixture.sessions.get('pty-1');
+    window.replaceImage = () => {
+      const image = session.images[0];
+      session.images = [{ ...image, sourceSequence: image.sourceSequence + 10 }];
+      fixture.notify('pty-1', 'generated_images.changed', { images: session.images, incomplete: null });
+    };
+    window.issued = [];
+    bridge.invoke = async (command, args) => {
+      const result = await invoke(command, args);
+      if (command === 'runner_images_list' || command === 'runner_image_read') {
+        window.issued.push(result.image?.sourceSequence ?? 'list');
+        if (window.issued.length <= 2) await new Promise(resolve => { window.releaseHeld = resolve; });
+      }
+      return result;
+    };
+  });
+  await refresh.click();
+  for (const expected of [['list'], ['list', 11]]) {
+    await expect.poll(() => page.evaluate(() => window.issued)).toEqual(expected);
+    await page.evaluate(() => window.replaceImage());
+    await expect(preview).toHaveCount(0);
+    await expect(page.locator('.generated-images option')).toHaveCount(1);
+    await page.evaluate(() => window.releaseHeld());
+  }
+  await expect(preview).toHaveJSProperty('naturalWidth', 2);
+  expect(await page.evaluate(() => window.issued)).toEqual(['list', 11, 21]);
+});
+
 test('generated image partial collection keeps an automatic preview and independent warning', async ({ page }, info) => {
   await transport(page, undefined, generatedFixture()); await configure(page); await create(page);
   const image = page.getByRole('img', { name: 'Verified generated image', exact: true });
@@ -197,17 +266,21 @@ test('generated image resources revoke on selection and owned exit without affec
   await expect.poll(() => page.evaluate(url => window.__revokedImages.includes(url), second)).toBe(true);
 });
 
-test('generated image states reject unavailable sources and discard late reads after Runner exit', async ({ page }) => {
+test('generated image list failures retain verified resources until removal or Runner exit', async ({ page }) => {
   await transport(page, undefined, generatedFixture()); await configure(page); await create(page);
   await expect(page.getByRole('img', { name: 'Verified generated image', exact: true })).toBeVisible();
+  const preview = page.locator('.generated-image-preview img');
+  const url = await preview.getAttribute('src');
   await page.evaluate(() => { const a = window.__nativeFixture.sessions.get('pty-1');
     a.imageFailure = { state: 'unavailable', detail: 'Fixture image expired' }; });
   await page.getByRole('button', { name: 'Refresh images' }).click();
   await expect(page.locator('.generated-images')).toHaveAttribute('data-state', 'unavailable');
-  await expect(page.locator('.generated-image-preview')).toHaveCount(0);
+  await expect(preview).toHaveAttribute('src', url);
+  await expect(page.locator('.generated-images option')).toHaveCount(2);
   await page.evaluate(() => { const a = window.__nativeFixture.sessions.get('pty-1'); a.imageFailure = undefined; a.images = []; });
   await page.getByRole('button', { name: 'Refresh images' }).click();
   await expect(page.locator('.generated-images')).toHaveAttribute('data-state', 'empty');
+  await expect(preview).toHaveCount(0);
   await create(page); await expect(page.getByRole('img', { name: 'Verified generated image', exact: true })).toBeVisible();
   await page.evaluate(() => { const a = window.__nativeFixture.sessions.get('pty-2');
     a.imageReadGate = new Promise(resolve => { a.releaseImage = resolve; }); });
