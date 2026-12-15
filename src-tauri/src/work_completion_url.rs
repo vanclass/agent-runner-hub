@@ -240,7 +240,7 @@ mod tests {
             let payload = second.clone();
             let mut second_action = pin!(run_browser_action(move || {
                 processed.send(payload).unwrap();
-                BrowserFailure::interrupt("initial_inventory", "incomplete").finish("none")
+                BrowserFailure::interrupt("navigation", "departed").finish("dispatched")
             }));
             poll_fn(|cx| {
                 assert!(second_action.as_mut().poll(cx).is_pending());

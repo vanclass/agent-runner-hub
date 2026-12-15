@@ -21,7 +21,8 @@ fn event(code: &str) -> Event {
 fn work_completion_url_diagnostics_survive_native_storage() {
     let fixture = Fixture::new();
     for (operation, actual) in [
-        ("work-completion-url/open-page", "settings initial_inventory/incomplete route/none"),
+        ("work-completion-url/open-page", "settings navigation/departed route/dispatched"),
+        ("desktop-work-popup/completion-url", "revision destination/incomplete route/dispatched"),
         ("desktop-work-popup/completion-url", "revision focus/lost route/reused check_conversation"),
     ] {
         let entry = Event { component: "system".into(), operation: operation.into(), runner: String::new(),
@@ -30,7 +31,7 @@ fn work_completion_url_diagnostics_survive_native_storage() {
         fixture.call(1, Some(entry), 100).unwrap();
     }
     let history = fixture.call(1, None, 101).unwrap();
-    assert_eq!(history.records.len(), 2);
+    assert_eq!(history.records.len(), 3);
 }
 
 #[test]

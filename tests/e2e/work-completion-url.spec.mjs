@@ -305,7 +305,7 @@ test('completion URL draft actions preserve the full value and never save or sub
 
   await page.evaluate(() => {
     window.exportFixture.browserOutcome = { outcome: 'interrupted', reason: 'departed',
-      diagnostic: { stage: 'initial_inventory', condition: 'incomplete', route: 'none', timeout: false } };
+      diagnostic: { stage: 'navigation', condition: 'departed', route: 'dispatched', timeout: false } };
   });
   await open.click();
   await expect(dialog(page).getByRole('status').filter({ hasText: 'Opening the page was interrupted.' })).toBeVisible();
@@ -325,7 +325,7 @@ test('completion URL draft actions preserve the full value and never save or sub
   await expect(dialog(page).getByRole('alert')).toHaveText('Could not open the URL in Chrome.');
   await expect.poll(() => browserLogs(page)).toMatchObject([
     { operation: 'work-completion-url/open-page', code: 'WORK_POPUP_BROWSER_INTERRUPTED',
-      actual: 'settings initial_inventory/incomplete route/none' },
+      actual: 'settings navigation/departed route/dispatched' },
     { operation: 'work-completion-url/open-page', code: 'WORK_POPUP_BROWSER_FAILED',
       actual: 'settings navigation/unknown route/dispatched' },
   ]);
@@ -355,7 +355,7 @@ test('completion URL draft actions preserve the full value and never save or sub
   await page.keyboard.press('Escape');
   await page.setViewportSize({ width: 1280, height: 800 });
   await home(page);
-  await expect(page.locator('.hub-log-message.warning').filter({ hasText: 'initial_inventory/incomplete' }))
+  await expect(page.locator('.hub-log-message.warning').filter({ hasText: 'navigation/departed' }))
     .toContainText('Open Page');
   await expect(page.locator('.hub-log-message.failure').filter({ hasText: 'navigation/unknown' }))
     .toContainText('Open Page');
@@ -699,6 +699,17 @@ test('completion URL popup uses click-time originating tab and captured publicat
     .map(record => record.actual)).toEqual(Array(2).fill('revision direct_launch/rejected route/none'));
   await page.evaluate(() => {
     window.exportFixture.browserFailure = {
+      code: 'WORK_POPUP_BROWSER_TARGET', cause: 'private-address',
+      diagnostic: { stage: 'destination', condition: 'incomplete', route: 'dispatched', timeout: true },
+    };
+  });
+  await click();
+  await expect.poll(actions).toEqual([...failed, ...failed, ...failed]);
+  await expect.poll(cards).toEqual([failedCard]);
+  await expect.poll(async () => (await browserLogs(page)).filter(record => record.code === 'WORK_POPUP_BROWSER_TARGET')
+    .map(record => record.actual)).toEqual(['revision destination/incomplete route/dispatched timeout']);
+  await page.evaluate(() => {
+    window.exportFixture.browserFailure = {
       code: 'WORK_POPUP_BROWSER_SEND_READY', cause: 'private-message', submission_uncertain: true,
       diagnostic: { stage: 'send', condition: 'not_ready', route: 'dispatched', timeout: true },
     };
@@ -708,16 +719,16 @@ test('completion URL popup uses click-time originating tab and captured publicat
   await page.evaluate(() => {
     window.exportFixture.browserFailure = null;
     window.exportFixture.browserOutcome = { outcome: 'interrupted', reason: 'departed',
-      diagnostic: { stage: 'destination', condition: 'competing_additions', route: 'dispatched' } };
+      diagnostic: { stage: 'renderer', condition: 'ambiguous', route: 'dispatched' } };
   });
   await click();
   await expect.poll(cards).toMatchObject([{ id: failedCard.id, result: { outcome: 'interrupted', reason: 'browserDeparted' } }]);
   await expect.poll(() => page.evaluate(() => window.exportFixture.action)).toBeNull();
-  expect(await actions()).toEqual([...failed, ...failed, ...failed, ...failed]);
+  expect(await actions()).toEqual(Array(5).fill(failed).flat());
   await page.evaluate(() => { window.exportFixture.browserOutcome = { outcome: 'completed' }; });
   await click();
   await expect.poll(cards).toEqual([]);
-  expect(await actions()).toEqual([...failed, ...failed, ...failed, ...failed, ...failed]);
+  expect(await actions()).toEqual(Array(6).fill(failed).flat());
   await page.evaluate(() => {
     window.exportFixture.actions = [];
     window.exportFixture.activationRejected = true;
@@ -749,11 +760,11 @@ test('completion URL popup uses click-time originating tab and captured publicat
   await click();
   await expect.poll(cards).toMatchObject([{ result: { outcome: 'interrupted', reason: 'browserDeparted' } }]);
   await expect.poll(actions).toEqual([activate, browser(ordinary)]);
-  await expect.poll(() => browserLogs(page)).toHaveLength(7);
+  await expect.poll(() => browserLogs(page)).toHaveLength(8);
   const logs = await browserLogs(page);
   expect(logs.slice(-3).map(record => record.actual)).toEqual([
     'revision send/not_ready route/dispatched timeout check_conversation',
-    'revision destination/competing_additions route/dispatched',
+    'revision renderer/ambiguous route/dispatched',
     'url navigation/identity_mismatch route/reused',
   ]);
   for (const secret of [conversation, projectConversation, ordinary, revision, 'target-unavailable', 'private-']) {

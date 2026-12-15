@@ -2,10 +2,10 @@ export type WorkCompletionTrigger = 'none' | 'send-revision';
 export type BrowserActionOutcome = { outcome: 'completed' }
   | { outcome: 'interrupted'; reason: 'departed' | 'check_conversation'; diagnostic?: unknown };
 
-const stages = ['request', 'worker', 'automation', 'initial_inventory', 'reuse', 'direct_launch',
+const stages = ['request', 'worker', 'automation', 'direct_launch',
   'destination', 'navigation', 'renderer', 'composer', 'focus', 'revision_entry', 'send'];
 const conditions = ['incomplete', 'rejected', 'unavailable', 'not_found', 'timeout', 'departed',
-  'window_missing', 'identity_mismatch', 'unselected_addition', 'competing_additions', 'unexpected_addition',
+  'identity_mismatch',
   'editing', 'missing', 'ambiguous', 'navigation_mismatch', 'not_ready', 'action_unavailable', 'generating',
   'not_acquired', 'lost', 'draft', 'not_observed', 'empty', 'not_enabled', 'unconfirmed'];
 const browserCodes = ['ORIGIN', 'URL', 'MESSAGE', 'UIA', 'LAUNCH', 'TARGET', 'DOCUMENT', 'READY',

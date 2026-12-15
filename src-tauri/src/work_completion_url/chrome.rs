@@ -197,7 +197,7 @@ const UIA_FAILED: BrowserFailure = BrowserFailure::new(
     "WORK_POPUP_BROWSER_UIA", "Windows UI Automation could not be initialized",
 ).at("automation", "unavailable");
 const TARGET_FAILED: BrowserFailure = BrowserFailure::new(
-    "WORK_POPUP_BROWSER_TARGET", "Could not verify the active Chrome conversation",
+    "WORK_POPUP_BROWSER_TARGET", "Could not verify the active Chrome destination",
 );
 const DOCUMENT_NOT_READY: BrowserFailure = BrowserFailure::new(
     "WORK_POPUP_BROWSER_DOCUMENT", "Chrome did not expose the active conversation document",
@@ -243,76 +243,32 @@ fn composer_action_ready(name: &BSTR, is_enabled: impl FnOnce() -> bool) -> Resu
     Ok(accepts_input && is_enabled())
 }
 
-// One complete observation. Selection is local to a window, identity is not an index.
-struct Window<T> {
-    id: (HWND, u32),
-    element: T,
-    tabs: Vec<T>,
-    selected: usize,
-}
-
-type Desktop = Vec<Window<IUIAutomationElement>>;
-
-// Every old element must survive exactly once, in the same window. An error
-// comparing two elements is neither evidence of continuity nor of a new tab.
-fn addition<T>(before: &[Window<T>], now: &[Window<T>],
-    same: impl Fn(&T, &T) -> Option<bool>) -> Result<Option<usize>, &'static str> {
-    let mut added = None;
-    for old in before {
-        if !now.iter().any(|w| w.id == old.id) { return Err("window_missing"); }
+fn chrome_pid(hwnd: HWND) -> Result<Option<u32>, ()> {
+    use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetWindowThreadProcessId};
+    unsafe {
+        if !IsWindowVisible(hwnd).as_bool() { return Ok(None); }
+        let mut class = [0; 256];
+        let length = GetClassNameW(hwnd, &mut class);
+        if length == 0 { return Err(()); }
+        if !class[..length as usize].iter().copied().eq("Chrome_WidgetWin_1".encode_utf16()) {
+            return Ok(None);
+        }
+        let mut pid = 0;
+        if GetWindowThreadProcessId(hwnd, Some(&mut pid)) == 0 { return Err(()); }
+        Ok(chrome_process(pid).ok_or(())?.then_some(pid))
     }
-    for (index, window) in now.iter().enumerate() {
-        if window.selected >= window.tabs.len() { return Err("incomplete"); }
-        for old in before {
-            if same(&old.element, &window.element).ok_or("incomplete")? != (old.id == window.id) {
-                return Err("identity_mismatch");
-            }
-        }
-        let mut retained = 0;
-        for (position, tab) in window.tabs.iter().enumerate() {
-            let mut found = false;
-            for old in before {
-                for previous in &old.tabs {
-                    if same(previous, tab).ok_or("incomplete")? {
-                        if found || old.id != window.id { return Err("identity_mismatch"); }
-                        found = true;
-                    }
-                }
-            }
-            if found {
-                retained += 1;
-            } else if position != window.selected {
-                return Err(if added.is_some() { "competing_additions" } else { "unselected_addition" });
-            } else if added.replace(index).is_some() {
-                return Err("competing_additions");
-            }
-        }
-        if retained != before.iter().find(|w| w.id == window.id).map_or(0, |w| w.tabs.len()) {
-            return Err("identity_mismatch");
-        }
-    }
-    Ok(added)
 }
 
 fn chrome_handles() -> Option<Vec<(HWND, u32)>> {
     use windows::Win32::Foundation::LPARAM;
-    use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetClassNameW, GetWindowThreadProcessId};
+    use windows::Win32::UI::WindowsAndMessaging::EnumWindows;
 
     unsafe extern "system" fn collect(hwnd: HWND, data: LPARAM) -> windows::core::BOOL {
         let handles = &mut *(data.0 as *mut Vec<(HWND, u32)>);
-        if IsWindowVisible(hwnd).as_bool() {
-            let mut class = [0; 256];
-            let length = GetClassNameW(hwnd, &mut class);
-            if length == 0 { return false.into(); }
-            if class[..length as usize].iter().copied().eq("Chrome_WidgetWin_1".encode_utf16()) {
-                let mut pid = 0;
-                if GetWindowThreadProcessId(hwnd, Some(&mut pid)) == 0 { return false.into(); }
-                match chrome_process(pid) {
-                    Some(true) => handles.push((hwnd, pid)),
-                    Some(false) => (),
-                    None => return false.into(),
-                }
-            }
+        match chrome_pid(hwnd) {
+            Ok(Some(pid)) => handles.push((hwnd, pid)),
+            Ok(None) => (),
+            Err(()) => return false.into(),
         }
         true.into()
     }
@@ -415,42 +371,50 @@ impl Automation {
         self.find(root, TreeScope_Descendants, UIA_ControlTypePropertyId, VARIANT::from(kind.0))
     }
 
-    fn chrome_windows(&self) -> Option<Vec<(HWND, IUIAutomationElement)>> {
-        let mut windows = Vec::new();
-        for (hwnd, pid) in chrome_handles()? {
-            let window = unsafe { self.client.ElementFromHandle(hwnd).ok()? };
-            if unsafe { window.CurrentNativeWindowHandle().ok()? } != hwnd
-                || unsafe { window.CurrentProcessId().ok()? } as u32 != pid {
-                return None;
-            }
-            windows.push((hwnd, window));
+    fn chrome_window(&self, hwnd: HWND, pid: u32) -> Option<IUIAutomationElement> {
+        let window = unsafe { self.client.ElementFromHandle(hwnd).ok()? };
+        if unsafe { window.CurrentNativeWindowHandle().ok()? } != hwnd
+            || unsafe { window.CurrentProcessId().ok()? } as u32 != pid {
+            return None;
         }
-        Some(windows)
+        Some(window)
     }
 
-    fn desktop(&self) -> Option<Desktop> {
-        let mut desktop = Desktop::new();
-        for (hwnd, window) in self.chrome_windows()? {
-            let mut tabs = Vec::new();
-            let mut active = None;
-            for tab in self.controls_of_type(&window, UIA_TabItemControlTypeId).ok()? {
-                if !self.native_branch(&tab, &window, false)? { continue; }
-                let selection = unsafe { tab.GetCurrentPatternAs(UIA_SelectionItemPatternId).ok()? };
-                if selected(&selection)? && active.replace(tabs.len()).is_some() { return None; }
-                for previous in &tabs {
-                    if self.compare(previous, &tab)? { return None; }
-                }
-                for other in &desktop {
-                    for previous in &other.tabs {
-                        if self.compare(previous, &tab)? { return None; }
-                    }
-                }
-                tabs.push(tab);
-            }
-            let id = (hwnd, unsafe { window.CurrentProcessId().ok()? } as u32);
-            desktop.push(Window { id, element: window, tabs, selected: active? });
+    fn chrome_windows(&self) -> Option<Vec<(HWND, IUIAutomationElement)>> {
+        chrome_handles()?.into_iter().map(|(hwnd, pid)| {
+            Some((hwnd, self.chrome_window(hwnd, pid)?))
+        }).collect()
+    }
+
+    fn selected_tab(&self, window: &IUIAutomationElement) -> Result<ChromeTab, &'static str> {
+        let elements = unsafe {
+            let tabs = self.client.CreatePropertyCondition(UIA_ControlTypePropertyId,
+                &VARIANT::from(UIA_TabItemControlTypeId.0)).map_err(|_| "incomplete")?;
+            let active = self.client.CreatePropertyCondition(UIA_SelectionItemIsSelectedPropertyId,
+                &VARIANT::from(true)).map_err(|_| "incomplete")?;
+            let condition = self.client.CreateAndCondition(&tabs, &active).map_err(|_| "incomplete")?;
+            self.elements(window, TreeScope_Descendants, &condition).map_err(|_| "incomplete")?
+        };
+        let mut active = None;
+        for element in elements {
+            if !self.native_branch(&element, window, false).ok_or("incomplete")? { continue; }
+            let selection = unsafe { element.GetCurrentPatternAs(UIA_SelectionItemPatternId) }
+                .map_err(|_| "incomplete")?;
+            if active.replace(ChromeTab { element, selection }).is_some() { return Err("ambiguous"); }
         }
-        chrome_handles()?.into_iter().eq(desktop.iter().map(|w| w.id)).then_some(desktop)
+        active.ok_or("incomplete")
+    }
+
+    fn selected_destination(&self, hwnd: HWND, url: &Url) -> Result<Destination, &'static str> {
+        let pid = chrome_pid(hwnd).ok().flatten().ok_or("incomplete")?;
+        let window = self.chrome_window(hwnd, pid).ok_or("incomplete")?;
+        let tab = self.selected_tab(&window)?;
+        let (address, editing) = self.omnibox(&window).ok_or("incomplete")?;
+        let documents = self.visible_documents(&window).ok_or("incomplete")?;
+        destination_evidence(&address, editing, url, documents.iter().map(value))?;
+        require_match(selected(&tab.selection), "incomplete")?;
+        let request_pending = documents.is_empty();
+        Ok(Destination { hwnd, window, tab, request_pending })
     }
 
     fn primary_window(&self) -> Option<(HWND, IUIAutomationElement)> {
@@ -606,6 +570,7 @@ fn submission_document<T>(address: &str, editing: bool, target: &Url,
     let mut matching = None;
     for document in documents {
         let loaded = renderer_url(&document).ok_or("incomplete")?;
+        if temporary_address(loaded.as_str()) { return Err("incomplete"); }
         if loaded.as_str() == "chrome://find/" { continue; }
         if !loaded.username().is_empty() || loaded.password().is_some()
             || !is_target(&loaded, target) { return Err("identity_mismatch"); }
@@ -635,39 +600,25 @@ fn require_match(observation: Option<bool>, mismatch: &'static str) -> Result<()
     }
 }
 
-fn still_selected<T>(before: &[Window<T>], now: &[Window<T>], receiver: usize,
-    foreground: Option<bool>, same: impl Fn(&T, &T) -> Option<bool>) -> Result<(), &'static str> {
-    require_match(foreground, "departed")?;
-    if addition(before, now, &same)?.is_some() { return Err("unexpected_addition"); }
-    let pinned = &before[receiver];
-    let current = now.iter().find(|w| w.id == pinned.id).ok_or("window_missing")?;
-    require_match(same(&pinned.tabs[pinned.selected], &current.tabs[current.selected]), "departed")
-}
-
 struct Destination {
-    desktop: Desktop,
-    receiver: usize,
+    hwnd: HWND,
+    window: IUIAutomationElement,
+    tab: ChromeTab,
+    request_pending: bool,
 }
 
 impl Destination {
-    fn window(&self) -> &Window<IUIAutomationElement> {
-        &self.desktop[self.receiver]
-    }
-
     fn active(&self) -> Result<(), &'static str> {
-        let window = self.window();
-        let selection = unsafe {
-            window.tabs[window.selected].GetCurrentPatternAs(UIA_SelectionItemPatternId).map_err(|_| "incomplete")?
-        };
-        require_match(selected(&selection), "departed")?;
-        require_match(foreground_matches(window.id.0), "departed")
+        require_match(foreground_matches(self.hwnd), "departed")?;
+        require_match(selected(&self.tab.selection), "departed")
     }
 
     fn verify(&self, uia: &Automation) -> Result<(), &'static str> {
         self.active()?;
-        let now = uia.desktop().ok_or("incomplete")?;
-        still_selected(&self.desktop, &now, self.receiver, foreground_matches(self.window().id.0),
-            |a, b| uia.compare(a, b))?;
+        let current = unsafe { uia.client.ElementFromHandle(self.hwnd) }.map_err(|_| "incomplete")?;
+        require_match(uia.compare(&self.window, &current), "identity_mismatch")?;
+        let tab = uia.selected_tab(&current)?;
+        require_match(uia.compare(&self.tab.element, &tab.element), "departed")?;
         self.active()
     }
 }
@@ -684,18 +635,41 @@ fn wait_for_confirmation<T>(stage: &'static str, deadline: Instant,
 
 fn dispatch(uia: &Automation, url: &Url, route: &mut &'static str) -> Result<Destination, BrowserFailure> {
     *route = "none";
-    let before = uia.desktop().ok_or_else(|| BrowserFailure::interrupt("initial_inventory", "incomplete"))?;
     open(url)?;
     *route = "dispatched";
     let deadline = Instant::now() + DISCOVERY_WAIT;
-    wait_for_confirmation("destination", deadline, || {
-        let Some(desktop) = uia.desktop() else { return Some(Err("incomplete")); };
-        match addition(&before, &desktop, |a, b| uia.compare(a, b)) {
-            Ok(None) => None,
-            Ok(Some(receiver)) => Some(Ok(Destination { desktop, receiver })),
-            Err(condition) => Some(Err(condition)),
+    wait_for_submission("destination", deadline, || {
+        // Chrome may deliver the launch to a different window from the primary.
+        let hwnd = unsafe { GetForegroundWindow() };
+        let destination = uia.selected_destination(hwnd, url)
+            .map_err(|why| TARGET_FAILED.at("destination", why))?;
+        if foreground_matches(hwnd) != Some(true) {
+            return Err(TARGET_FAILED.at("destination", "incomplete"));
         }
+        Ok(destination)
     })
+}
+
+// A matching request may precede its renderer. Once a page is exposed, it
+// must corroborate the request, including when Chrome hides the path.
+fn destination_evidence(address: &str, editing: bool, target: &Url,
+    documents: impl Iterator<Item = Option<String>>) -> Result<(), &'static str> {
+    if editing { return Err("editing"); }
+    if temporary_address(address) { return Err("incomplete"); }
+    if displayed_address_matches(address, target) == Some(false) {
+        return Err("navigation_mismatch");
+    }
+    let mut matched = false;
+    for raw in documents {
+        let raw = raw.ok_or("incomplete")?;
+        if raw == "chrome://find/" { continue; }
+        if temporary_address(&raw) { return Err("incomplete"); }
+        let page = web_url(&raw).ok_or("incomplete")?;
+        if !is_target(&page, target) { return Err("navigation_mismatch"); }
+        if matched { return Err("ambiguous"); }
+        matched = true;
+    }
+    if matched || bar_agrees(address, target) { Ok(()) } else { Err("incomplete") }
 }
 
 fn bar_agrees(address: &str, url: &Url) -> bool {
@@ -716,17 +690,21 @@ fn navigation_matches(target: &Url, address: &str, page: &Url, saw_request: bool
 // The bar may show the request before a redirect commits. A final URL alone
 // cannot link an unrelated page to this navigation.
 fn confirm_open(uia: &Automation, destination: &Destination, url: &Url) -> Result<(), BrowserFailure> {
-    let window = &destination.window().element;
-    let mut requested = false;
+    let window = &destination.window;
+    let mut requested = destination.request_pending;
     let mut loaded = None;
     wait_for_confirmation("navigation", Instant::now() + DISCOVERY_WAIT, || {
-        if let Err(condition) = destination.verify(uia) { return Some(Err(condition)); }
-        let Some((address, editing)) = uia.omnibox(window) else { return Some(Err("incomplete")); };
+        match destination.verify(uia) {
+            Ok(()) => (),
+            Err("incomplete") => return None,
+            Err(condition) => return Some(Err(condition)),
+        }
+        let (address, editing) = uia.omnibox(window)?;
         if editing { return Some(Err("editing")); }
-        let Some(documents) = uia.visible_documents(window) else { return Some(Err("incomplete")); };
+        let documents = uia.visible_documents(window)?;
         let mut page = None;
         for document in documents {
-            let Some(raw) = value(&document) else { return Some(Err("incomplete")); };
+            let raw = value(&document)?;
             if raw.starts_with("chrome://") { continue; }
             if temporary_address(&raw) && loaded.is_none() { continue; }
             let Some(url) = web_url(&raw) else { return Some(Err("incomplete")); };
@@ -756,16 +734,9 @@ pub(super) fn run(url: &Url, action: Option<super::BrowserAction>, revision: Opt
     let mut route = "reused";
     let result = reuse_or_open(action, primary.as_ref(), |(hwnd, window)| {
         let tab = uia.scan_tabs(window, url)?;
-        Some((|| {
-            let desktop = uia.desktop().ok_or("incomplete")?;
-            let receiver = desktop.iter().position(|w| w.id.0 == *hwnd).ok_or("window_missing")?;
-            let current = &desktop[receiver];
-            require_match(uia.compare(window, &current.element), "identity_mismatch")?;
-            require_match(uia.compare(&tab.element, &current.tabs[current.selected]), "identity_mismatch")?;
-            Ok(Destination { desktop, receiver })
-        })().map_err(|condition| BrowserFailure::interrupt("reuse", condition)))
-    }, || dispatch(&uia, url, &mut route).map(Ok));
-    result.flatten().and_then(|destination| {
+        Some(Destination { hwnd: *hwnd, window: window.clone(), tab, request_pending: false })
+    }, || dispatch(&uia, url, &mut route));
+    result.and_then(|destination| {
         if let Some(revision) = revision {
             let target = SubmissionTarget { destination, url, document: None, editor: None };
             submit(&uia, target, revision)
@@ -818,14 +789,18 @@ type Composer = (IUIAutomationElement, IUIAutomationElement, IUIAutomationValueP
 
 impl SubmissionTarget<'_> {
     fn composer(&mut self, uia: &Automation) -> Result<Composer, BrowserFailure> {
-        let renderer = |why| BrowserFailure::interrupt("renderer", why);
+        let renderer = |why| match why {
+            "incomplete" => DOCUMENT_NOT_READY.at("renderer", why),
+            _ => BrowserFailure::interrupt("renderer", why),
+        };
         let composer = |why| BrowserFailure::interrupt("composer", why);
         self.destination.verify(uia).map_err(renderer)?;
-        let window = &self.destination.window().element;
+        let window = &self.destination.window;
         let (address, editing) = uia.omnibox(window).ok_or_else(|| renderer("incomplete"))?;
         let documents = uia.visible_documents(window).ok_or_else(|| renderer("incomplete"))?;
-        if self.document.is_none() && documents.is_empty() && !editing
-            && (temporary_address(&address) || displayed_address_matches(&address, self.url) != Some(false)) {
+        if self.document.is_none() && !editing
+            && (temporary_address(&address) || (documents.is_empty()
+                && displayed_address_matches(&address, self.url) != Some(false))) {
             return Err(DOCUMENT_NOT_READY);
         }
         let document = submission_document(&address, editing, self.url, documents.into_iter(),
@@ -944,75 +919,75 @@ mod tests {
     };
 
     #[test]
-    #[ignore = "read-only observation of an owned loopback page with a writable editor"]
+    #[ignore = "read-only observation of a controlled Chrome loopback composer"]
     fn observe_native_composer() {
         let url = web_url(&std::env::var("HUB_LOOPBACK_URL").unwrap()).unwrap();
         assert_eq!(url.host_str(), Some("127.0.0.1"));
         let uia = super::Automation::connect().unwrap();
-        let desktop = uia.desktop().expect("complete native inventory");
-        let window = super::unique(desktop.iter().filter(|w| {
-            uia.omnibox(&w.element).is_some_and(|(bar, editing)| !editing && super::bar_agrees(&bar, &url))
-        })).expect("one selected fixture address");
-        let documents = uia.visible_documents(&window.element).expect("visible documents");
-        let page = super::unique(documents.iter().filter(|d|
-            super::value(d).as_deref() == Some(url.as_str()))).expect("unique renderer URL");
+        let destination = super::unique(super::chrome_handles().unwrap().into_iter()
+            .filter_map(|(hwnd, _)| uia.selected_destination(hwnd, &url).ok()))
+            .expect("one selected fixture destination");
+        let window = destination.window;
+        let tab = uia.selected_tab(&window).expect("one selected native tab");
+        assert_eq!(uia.compare(&destination.tab.element, &tab.element), Some(true));
+        assert_eq!(super::selected(&tab.selection), Some(true));
+        let page = super::wait(Instant::now() + super::DISCOVERY_WAIT, || {
+            assert_eq!(super::selected(&tab.selection), Some(true));
+            super::unique(uia.visible_documents(&window)?.into_iter().filter(|d|
+                super::value(d).as_deref() == Some(url.as_str())))
+        }).expect("unique renderer URL");
         assert_eq!(unsafe { page.CurrentAutomationId().unwrap() }, "RootWebArea");
-        let (editor, _) = uia.composer(page).expect("writable composer");
-        assert_eq!(unsafe { editor.CurrentAutomationId().unwrap() }, "prompt-textarea");
-        assert_eq!(uia.address_matches(&window.element, &url), Some(true));
-    }
-
-    #[test]
-    #[ignore = "requires Windows Chrome and an independently opened new tab"]
-    fn observe_native_addition() {
-        let uia = super::Automation::connect().unwrap();
-        let before = uia.desktop().expect("complete native inventory");
-        println!("baseline windows={} tabs={}", before.len(), before.iter().map(|w| w.tabs.len()).sum::<usize>());
-        let acquired = super::wait(Instant::now() + Duration::from_secs(45), || {
-            let now = uia.desktop().expect("complete follow-up");
-            let index = super::addition(&before, &now, |a,b| uia.compare(a,b)).expect("continuity")?;
-            println!("windows={} receiver={} tabs={}", now.len(), index, now[index].tabs.len());
-            Some(super::Destination { desktop: now, receiver: index })
-        });
-        let destination = acquired.expect("no addition");
-        let current = uia.desktop().expect("stable follow-up");
-        assert!(matches!(super::addition(&destination.desktop, &current,
-            |a, b| uia.compare(a, b)), Ok(None)));
-        let pinned = destination.window();
-        let receiver = current.iter().find(|w| w.id == pinned.id).unwrap();
-        assert_eq!(uia.compare(&pinned.tabs[pinned.selected], &receiver.tabs[receiver.selected]), Some(true));
-    }
-
-    #[test]
-    fn addition_requires_complete_continuity_and_one_selected_receiver() {
-        let window = |pid, tabs: &[i32], selected| super::Window {
-            id: (super::HWND::default(), pid), element: pid as i32, tabs: tabs.to_vec(), selected,
-        };
-        let same = |a: &i32, b: &i32| Some(a == b);
-        let first = || window(1, &[11, 12], 0);
-        let second = || window(2, &[21], 0);
-        let before = [first(), second()];
-        assert_eq!(super::addition(&[], &[first()], same), Err("competing_additions"));
-        assert_eq!(super::addition(&before, &[first(), window(2, &[21, 22], 0)], same),
-            Err("unselected_addition"));
-        assert_eq!(super::addition(&[], &[second()], same), Ok(Some(0)));
-        assert_eq!(super::addition(&before, &[second(), first()], same), Ok(None));
-        let warm = [first(), window(2, &[21, 22], 1)];
-        assert_eq!(super::addition(&before, &warm, same), Ok(Some(1)));
-        assert_eq!(super::addition(&before, &warm, |a, b| {
-            if *a == 11 && *b == 22 { None } else { same(a, b) }
-        }), Err("incomplete"));
-        let competing = [window(1, &[11, 12, 13], 2), window(2, &[21, 22], 1)];
-        assert_eq!(super::addition(&before, &competing, same), Err("competing_additions"));
-        for conflict in [
-            vec![first()], vec![first(), window(2, &[22], 0)],
-            vec![first(), window(2, &[21, 22], 0)],
-            vec![first(), window(2, &[21, 22, 23], 2)],
-            vec![window(1, &[11, 12, 13], 2), window(2, &[21, 22], 1)],
-            vec![window(1, &[11], 0), window(2, &[21, 12], 1)],
-        ] {
-            assert!(super::addition(&before, &conflict, same).is_err());
+        let buttons = uia.enabled_send(&page).unwrap();
+        let editor = uia.composer(&page);
+        match std::env::var("HUB_LOOPBACK_CASE").as_deref() {
+            Ok("unavailable") => assert!(editor.is_none()),
+            Ok("generating") => {
+                let (edit, _) = editor.expect("generating composer");
+                let failure = uia.conversation_ready(&edit).unwrap_err();
+                assert_eq!(failure.diagnostic.condition, "generating");
+            }
+            Ok("draft") => {
+                let (edit, pattern) = editor.expect("existing draft");
+                assert!(super::composer_has_content(&edit, &pattern).unwrap());
+            }
+            Ok("ambiguous") => assert_eq!(buttons.len(), 2),
+            Ok("enabled") => assert_eq!(buttons.len(), 1),
+            Ok(_) => panic!("unknown loopback case"),
+            Err(_) => {
+                let (edit, _) = editor.expect("writable composer");
+                assert_eq!(unsafe { edit.CurrentAutomationId().unwrap() }, "prompt-textarea");
+                assert!(buttons.is_empty());
+            }
         }
+        assert_eq!(uia.address_matches(&window, &url), Some(true));
+        let mut wrong = url.clone();
+        wrong.set_path("/different-destination");
+        assert!(matches!(uia.selected_destination(destination.hwnd, &wrong), Err("navigation_mismatch")));
+    }
+
+    #[test]
+    fn dispatch_waits_for_the_selected_destination_without_a_tab_history() {
+        let url = web_url("https://chatgpt.com/c/target").unwrap();
+        let other = "https://chatgpt.com/c/other";
+        let check = |address, editing, docs: &[Option<&str>]| {
+            super::destination_evidence(address, editing, &url, docs.iter().map(|v| v.map(str::to_owned)))
+        };
+        let page = Some(url.as_str());
+        assert_eq!(check(other, false, &[page]), Err("navigation_mismatch"));
+        assert_eq!(check(url.as_str(), false, &[Some(other)]), Err("navigation_mismatch"));
+        assert_eq!(check(url.as_str(), false, &[page, page]), Err("ambiguous"));
+        assert_eq!(check(url.as_str(), true, &[page]), Err("editing"));
+        assert_eq!(check(url.as_str(), false, &[]), Ok(()));
+        let mut observations = [
+            check(other, false, &[Some(other)]),
+            check("about:blank", false, &[]),
+            check("chatgpt.com", false, &[None]),
+            check("chatgpt.com", false, &[Some("chrome://find/"), page]),
+        ].into_iter();
+        super::wait_for_submission("destination", Instant::now() + super::DISCOVERY_WAIT, || {
+            observations.next().unwrap().map_err(|why| super::TARGET_FAILED.at("destination", why))
+        }).unwrap();
+        assert!(observations.next().is_none());
     }
 
     #[test]
@@ -1096,7 +1071,7 @@ mod tests {
 
     #[test]
     fn confirmation_reports_only_the_terminal_observation() {
-        for (stage, condition) in [("destination", "competing_additions"), ("navigation", "departed")] {
+        for (stage, condition) in [("renderer", "ambiguous"), ("navigation", "departed")] {
             let failure = super::wait_for_confirmation::<()>(stage, Instant::now() + Duration::from_secs(1),
                 || Some(Err(condition))).unwrap_err();
             let outcome = failure.finish("dispatched").unwrap();
@@ -1115,6 +1090,7 @@ mod tests {
     #[test]
     fn terminal_readiness_diagnostics_preserve_the_observed_boundary() {
         for (failure, stage, condition) in [
+            (super::TARGET_FAILED.at("destination", "incomplete"), "destination", "incomplete"),
             (DOCUMENT_NOT_READY, "renderer", "not_ready"),
             (CONVERSATION_NOT_READY, "composer", "action_unavailable"),
             (super::FOCUS_REJECTED, "focus", "rejected"),
@@ -1195,22 +1171,6 @@ mod tests {
         assert!(super::navigation_matches(&from, "example.org/final", &to, seen));
         assert!(!super::navigation_matches(&from, "example.org/final", &to, false));
         assert!(!super::navigation_matches(&from, "example.org/request", &to, seen));
-    }
-
-    #[test]
-    fn selection_requires_foreground_identity_and_an_unchanged_inventory() {
-        let window = |tabs, selected| super::Window {
-            id: (super::HWND::default(), 1), element: 10, tabs, selected,
-        };
-        let before = [window(vec![1, 2], 1)];
-        let same = |a: &i32, b: &i32| Some(a == b);
-        assert!(super::still_selected(&before, &before, 0, Some(true), same).is_ok());
-        assert_eq!(super::still_selected(&before, &before, 0, None, same), Err("incomplete"));
-        assert_eq!(super::still_selected(&before, &before, 0, Some(false), same), Err("departed"));
-        for changed in [window(vec![1, 2], 0), window(vec![1, 2, 3], 2)] {
-            assert!(super::still_selected(&before, &[changed], 0, Some(true), same).is_err());
-        }
-        assert!(super::still_selected(&before, &before, 0, Some(true), |_, _| None).is_err());
     }
 
     #[test]
