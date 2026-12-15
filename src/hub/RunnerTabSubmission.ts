@@ -1,7 +1,7 @@
 import { PendingInputs } from './pendingInputs';
 import { errorText, HubError, msg } from './i18n';
 import type { RunnerControl, RunnerObservation } from './runnerControl';
-import { isRunnerCommand, isWorkDeliveryCommand } from './RunnerCommands';
+import { isRunnerCommand, isWorkDeliveryCommand, runnerCommandName } from './RunnerCommands';
 import { RunnerReferenceSelection } from './referenceSelection';
 import { copy, same } from './runnerConfigContract';
 import { foregroundInteraction, type RunnerInput } from './runnerInput';
@@ -129,6 +129,7 @@ export class RunnerTabSubmission {
         }
         continue;
       }
+      if (this.control.typedRun.holdsDesign(submission.input.ticket)) continue;
       this.inputs.finish(submission.input);
       this.receipts.delete(receipt);
       this.host.patch({ detail });
@@ -179,8 +180,11 @@ export class RunnerTabSubmission {
       return;
     }
     if (observation?.run_mode === 'design-run' && isWorkDeliveryCommand(text)
-      && (this.hasPendingWork || this.control.commands.designBusy || this.control.commands.workUnresolved)) {
-      this.submissionBlocked(new HubError(msg('quick.registering')));
+      && (this.hasPendingWork || this.control.commands.designCommandPending || this.control.commands.designWorkPending
+        || runnerCommandName(text) !== '/resume' && (this.control.typedRun.designBlocked || this.control.commands.workUnresolved))) {
+      const { typedRun, commands } = this.control;
+      if (runnerCommandName(text) === '/run' && typedRun.designBlocked) void typedRun.checkDesign();
+      this.submissionBlocked(new HubError(typedRun.designDiagnostic || commands.diagnostic || msg('quick.registering')));
       return;
     }
     const destination = observation && (!command || observation.run_mode === 'design-run')
@@ -224,6 +228,8 @@ export class RunnerTabSubmission {
           || this.foregroundInteraction)
           throw new HubError(msg('runtime.session.ownershipChanged'));
         input.connection = this.control.authenticatedConnection;
+        if (command && runnerCommandName(text) === '/run')
+          input.designBinding = this.control.typedRun.currentDesignBinding;
         retaining = true;
         await this.host.checkpoint();
         retaining = false;

@@ -1234,6 +1234,7 @@
     "resumed": "재개됨",
     "designDecision": "사용자 결정 필요",
     "registering": "등록 진행 중",
+    "designUnknown": "등록 결과 미확인. Runner를 확인하거나 /resume을 사용하세요. {{reason}} {{status}}",
     "referenceChanges": "참조 변경",
     "approvedDigest": "승인됨",
     "observedDigest": "현재",

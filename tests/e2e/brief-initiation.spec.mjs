@@ -6,12 +6,13 @@ test('Brief initiation Run-text-only deadline retains pending evidence and preve
   await page.evaluate(async () => {
     const { RunnerBrief } = await import('/src/hub/RunnerBrief.ts');
     const { RunFixture } = await import('/tests/fixtures/run.ts');
-    const { controlTiming } = await import('/src/hub/runnerControl.ts');
+    const { controlTiming } = await import('/src/hub/runnerControlTransport.ts');
     const features = { generation: 42, brief: { version: 1, operations: ['brief.stage'] }, results: [] };
     const fixture = new RunFixture(features, 'pending');
     const snapshot = { state: 'ready', features, results: [], observation: { run_mode: 'issue-run' } };
     const brief = new RunnerBrief({ identity: () => ({ session: 'original', generation: features.generation }),
-      available: () => true, completionMs: controlTiming.completionMs, pollMs: controlTiming.pollMs,
+      available: () => true, completionMs: controlTiming.completionMs,
+      runCoverage: () => undefined, observation: () => fixture.run, when: async read => read(),
       stage: async (session, body) => {
         features.results.push({ id: 7000, feature: 'brief', operation: 'brief.stage', state: 'accepted', phase: 'completed',
           reply: { staging_status: 'staged', owner: 'brief_staging', count: 1, outcome_unknown: false } });
@@ -25,7 +26,10 @@ test('Brief initiation Run-text-only deadline retains pending evidence and preve
   await page.clock.runFor(66000);
   const result = await page.evaluate(async () => {
     const { brief, fixture, promise } = window.__brief;
-    const result = await promise; await brief.submit('must not replay');
+    const result = await promise;
+    await brief.submit('must not replay').then(() => { throw Error('Unexpected replay'); }, error => {
+      if (error.text?.key !== 'brief.unavailable') throw error;
+    });
     return { result, blocked: brief.blocked, requests: fixture.requests };
   });
   expect(result.result).toMatchObject({ staged: false, status: 'unknown', outcome: 'pending',
@@ -53,8 +57,8 @@ for (const capability of ['invoke-only', 'status-only']) for (const body of ['',
       const retry = await brief.submit(body, undefined, 'retained Run');
       return { result, retry, blocked: brief.blocked, busy: brief.busy, staged, requests: fixture.requests };
     }, { capability, body });
-    expect(observed).toMatchObject({ result: { status: 'rejected', staged: false },
-      retry: { status: 'rejected', staged: false }, blocked: false, busy: false, staged: 0, requests: [] });
+    expect(observed).toMatchObject({ result: { status: 'not-sent', staged: false },
+      retry: { status: 'not-sent', staged: false }, blocked: false, busy: false, staged: 0, requests: [] });
     expect(observed.result.stagingRequest).toBeUndefined();
     expect(observed.result.runRequest).toBeUndefined();
   });
@@ -76,10 +80,12 @@ test('Brief receipt retains committed staging when Run status disappears before 
         return { state: 'submitted', id: 7, generation: 1 };
       }, run: (session, request) => fixture.submit(request) }, () => {});
     brief.observe({ state: 'ready', features, results: [], observation: { run_mode: 'issue-run' } });
-    const result = await brief.submit('committed Brief'); await brief.submit('must not restage');
-    return { result, blocked: brief.blocked, staged, requests: fixture.requests };
+    const result = await brief.submit('committed Brief');
+    const retry = await brief.submit('must not restage');
+    return { result, retry, staged, requests: fixture.requests };
   });
-  expect(observed).toMatchObject({ result: { status: 'rejected', staged: true }, blocked: true, staged: 1, requests: [] });
+  expect(observed).toMatchObject({ result: { status: 'rejected', staged: true },
+    retry: { status: 'not-sent', staged: false }, staged: 1, requests: [] });
   expect(observed.result.stagingRequest).toMatchObject({ state: 'submitted', id: 7, generation: 1 });
   expect(observed.result.runRequest).toBeUndefined();
 });
@@ -95,7 +101,8 @@ for (const fault of ['disconnected', 'generation', 'capability', 'lost-completio
       const fixture = new RunFixture(features, 'pending');
       const snapshot = { state: 'ready', features, results: [], observation: { run_mode: 'issue-run' } };
       const brief = new RunnerBrief({ identity: () => ({ session: 'original', generation: features.generation }),
-        available: () => true, completionMs: 65000, pollMs: 500,
+        available: () => true, completionMs: 65000,
+        runCoverage: () => undefined, observation: () => fixture.run, when: async read => read(),
         stage: async () => {
           features.results.push({ id: 7, feature: 'brief', operation: 'brief.stage', state: 'accepted', phase: 'completed',
             reply: { staging_status: 'staged', owner: 'brief_staging', count: 1, outcome_unknown: false } });
@@ -116,7 +123,9 @@ for (const fault of ['disconnected', 'generation', 'capability', 'lost-completio
     await page.clock.runFor(66000);
     const result = await page.evaluate(async fault => {
       const { brief, fixture, promise } = window.__brief; const result = await promise;
-      await brief.submit('duplicate');
+      await brief.submit('duplicate').then(() => { throw Error('Unexpected replay'); }, error => {
+        if (error.text?.key !== 'brief.unavailable') throw error;
+      });
       const before = fixture.requests.length;
       if (fault === 'generation') {
         fixture.mode = 'started';
@@ -126,6 +135,7 @@ for (const fault of ['disconnected', 'generation', 'capability', 'lost-completio
     }, fault);
     expect(result.result.status).toBe('unknown'); expect(result.blocked).toBe(true);
     expect(result.requests).toHaveLength(result.before);
+    expect(result.requests.filter(r => r.operation === 'run.status')).toHaveLength(1);
     expect(result.requests.filter(r => r.operation === 'run.invoke')).toHaveLength(1);
   });
 }

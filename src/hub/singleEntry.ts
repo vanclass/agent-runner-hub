@@ -4,7 +4,7 @@ import { msg, errorText, HubError, type HubText } from './i18n';
 import { projectSingleEntryDefaults } from './preferences';
 import type { RunnerSession } from './RunnerSession';
 import type { RunnerObservation } from './runnerControl';
-import { commandNamed, isRunnerCommand, isWorkDeliveryCommand } from './RunnerCommands';
+import { commandNamed, isRunnerCommand, isWorkDeliveryCommand, runnerCommandName } from './RunnerCommands';
 import { FailedSubmissionDrafts, SubmissionQueue, submitInstruction, submissionOutcome, type SubmissionReceipt } from './runnerSubmission';
 import { copy, isDirectRunMode, isSessionProvider, same, sameInstallation, type ConfigAccount, type ConfigDesired, type SessionProvider } from './runnerConfigContract';
 import { modelCapabilities, type EntryCatalog } from './RunnerOptionCatalogs';
@@ -338,6 +338,8 @@ export class SingleEntry {
         return;
       }
       submission.input!.connection = connection;
+      if (submission.command && runnerCommandName(submission.text) === '/run')
+        submission.input!.designBinding = control.typedRun.currentDesignBinding;
       await this.checkpoint();
       const receipt = await this.dispatch(submission, session, assigned.reused, connection);
       this.receipts.set(receipt, { submission, session });
@@ -529,6 +531,7 @@ export class SingleEntry {
       if (this.reported === submission.token) this.detail = detail;
       session.presentSubmission(receipt);
       if (state === 'pending' || state === 'unknown') continue;
+      if (submission.input && session.control.typedRun.holdsDesign(submission.input.ticket)) continue;
       this.receipts.delete(receipt);
       this.settle(submission, session, state === 'delivered', !('brief' in receipt && receipt.staged), state === 'not-sent');
     }

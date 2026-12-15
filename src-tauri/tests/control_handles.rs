@@ -299,7 +299,8 @@ fn authenticated_roundtrip(observation_failure: bool) {
         "version":1,"family":"direct-run","session_id":"retained-pipe","generation_id":"generation-1",
         "thread_id":"thread-1","resume_id":"","source_exec_run_id":"exec-1"})).unwrap();
     let recovery = client.feature(control::features::Request::Recovery(control::recovery::Request::Recover {
-        api_version:1, reference:exact.clone() }));
+        api_version:1, reference:exact.clone(), connection_generation: Some(ready.presentation_generation),
+        replay_history: None, direct_turn_id: None }));
     let control::features::Admission::Submitted { id: recovery_id, .. } = recovery else { panic!("{recovery:?}") };
     loop {
         let snapshot = client.snapshot();

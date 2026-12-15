@@ -270,7 +270,11 @@ The session's [Design selection](../../src/hub/DesignSelection.tsx) uses [Quick 
 
 Advisor messages use advertised Work submission. The design_advisor turn belongs to Design Run even when its work identity is a subagent turn. Read responses and questions in Runner output. Repeated `/brief` commands do not stage Issue Run work. Run or `/run` invokes registration directly, preserving inline instructions including `reference accept`, `reference remove`, `reference replace` and pre-admission `restart`.
 
-[Typed Run](../../src/hub/RunnerTypedRun.ts) correlates the receipt with status and run.changed by invocation ID. The [native adapter](../../src-tauri/src/desktop_terminal/run.rs) accepts published and unchanged registration evidence without Issue Run authority. A decision request leaves registration open. Never infer publication from receipt acceptance or the numeric observation revision. After interruption use `/resume` in the original discussion or an empty one with the same Project and domain. This command returns publication_revision through [command completion](../../src-tauri/src/desktop_terminal/control.rs). Runner owns the journal and all concept writes.
+[Typed Run](../../src/hub/RunnerTypedRun.ts) correlates the invocation receipt, `run.changed` and `run.status` within the authenticated tab and generation. Registration in progress and an unconfirmed outcome both prevent another `/run`. Lost admission, `RUN_DISPATCH_UNKNOWN` and failed status checks leave explicit recovery available. A missing admission ID cannot be inferred from another receipt. A replacement Runner retires the prior session's authority.
+
+Only one status check can be outstanding for the registration. Coverage restoration or an explicit attempt can request fresh evidence. Checking never replays registration. A missed publication found during recovery ends the check without sending another command. The [native adapter](../../src-tauri/src/desktop_terminal/run.rs) accepts published and unchanged registration evidence without Issue Run authority. Only `publication_revision` identifies the published revision. A decision request leaves registration open.
+
+After interruption use `/resume` in the original discussion or an empty one with the same Project and domain. [Command admission](../../src/hub/RunnerCommands.ts) checks the current selection and Runner availability before uncertain recovery. [Command completion](../../src-tauri/src/desktop_terminal/control.rs) carries the recovery outcome. Runner owns the journal, discussion ownership checks, rejection reasons and concept writes. See the [mounted recovery checks](../../tests/e2e/design-run.spec.mjs) and [native protocol tests](../../src-tauri/src/desktop_terminal/run_tests.rs).
 
 See [mounted interaction fixtures](../../tests/e2e/design-run.spec.mjs), [native receipts](../../src-tauri/src/desktop_terminal/run_tests.rs) and the [installed Runner probe](../../tests/native/webdriver/configuration.mjs).
 
@@ -302,7 +306,7 @@ Command delivery advances on native request admission. Typed Run keeps the match
 
 Enter delivers ordinary instruction text unchanged through Runner's Work API. IssueRun sends Discussion to its Interpreter. IssueRun Ctrl+Enter stages the exact draft as Brief, including text beginning with `/run`. Empty input, repeated keys, IME composition, disabled inputs and open dialogs retain their existing submission behavior.
 
-The Runner-tab composer binds work to the originating session and retains destination and reference ownership checks for attached work. Authenticated slash commands send the original draft without a Hub command-availability check. Foreground input goes directly to the session PTY. Navigation never retargets a submission.
+The Runner-tab composer binds work to the originating session and retains destination and reference ownership checks for attached work. Authenticated slash commands send the original draft. Runner handles availability, with an additional check for [uncertain Design Run recovery](#design-run). Foreground input goes directly to the session PTY. Navigation never retargets a submission.
 
 Single Entry option loading and destination allocation can overlap editing. Work delivery still needs the applicable captured settings and their configuration receipts.
 

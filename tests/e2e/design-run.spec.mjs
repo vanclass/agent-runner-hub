@@ -118,6 +118,10 @@ test('Design Run rejects duplicate registration and permits correction after int
   await outcome(page, id, 'pending');
   await send(page, '/run restart');
   await expect.poll(async () => (await requests(page, id)).some(r => r.operation === 'run.status')).toBe(true);
+  await send(page, '/resume');
+  await expect.poll(async () => (await requests(page, id)).filter(r => r.operation === 'run.status')).toHaveLength(2);
+  await expect(input(page)).toHaveValue('');
+  expect(await page.evaluate(() => window.__nativeFixture.commands.some(c => c.command === '/resume'))).toBe(false);
   await send(page, '/run restart');
   await expect(input(page)).toHaveValue('/run restart');
   expect((await requests(page, id)).filter(r => r.operation === 'run.invoke')).toHaveLength(1);
@@ -192,6 +196,268 @@ test('An empty reselected discussion can resume without invoking registration', 
   await quickField(page, 'Design').click();
   await expect(quickMenu(page)).toContainText('resumed-rev');
   expect(await requests(page, id)).toEqual([]);
+});
+
+for (const failure of ['RUN_DISPATCH_UNKNOWN', 'Run admission receipt lost']) {
+  test('Design recovery without replay after ' + failure, async ({ page }) => {
+    const id = await open(page);
+    await bind(page);
+    await page.evaluate(({ id, failure }) => {
+      const { run } = window.__nativeFixture.sessions.get(id);
+      if (failure === 'Run admission receipt lost') run.mode = 'lost-admission';
+      else {
+        const project = run.project.bind(run);
+        run.project = () => ({ ...project(), dispatch_status: 'unknown', initiation_status: 'unknown',
+          outcome_unknown: true, code: failure });
+      }
+    }, { id, failure });
+    await outcome(page, id, 'pending');
+    await send(page, '/run');
+    await quickField(page, 'Design').click();
+    await expect(quickMenu(page)).toContainText(failure);
+    await page.keyboard.press('Escape');
+    await send(page, '/run');
+    await expect(input(page)).toHaveValue('/run');
+    await send(page, '/resume');
+    await expect(input(page)).toHaveValue('');
+    await quickField(page, 'Design').click();
+    await expect(quickMenu(page)).toContainText('resumed-rev');
+    await expect(quickMenu(page)).not.toContainText(failure);
+    expect((await requests(page, id)).filter(r => r.operation === 'run.invoke')).toHaveLength(1);
+  });
+}
+
+for (const failure of ['RUN_NOT_OBSERVED', 'status transport lost']) {
+  test('Explicit recovery checks again after ' + failure, async ({ page }) => {
+    const id = await open(page);
+    await bind(page);
+    await outcome(page, id, 'pending');
+    await page.evaluate(({ id, failure }) => {
+      const { run, feature } = window.__nativeFixture.sessions.get(id);
+      const submit = run.submit.bind(run);
+      run.submit = async request => {
+        const admission = await submit(request);
+        if (request.operation === 'run.status' && run.requests.length === 2) {
+          if (failure === 'status transport lost') throw new Error(failure);
+          Object.assign(feature.features.results.at(-1), { state: 'rejected', code: failure,
+            reply: { outcome_unknown: true, reason: 'Missing observation' } });
+        }
+        return admission;
+      };
+    }, { id, failure });
+    await send(page, '/run');
+    await quickField(page, 'Design').click();
+    await expect(quickMenu(page)).toContainText(failure);
+    await page.keyboard.press('Escape');
+    await verifyMissedPublication(page, id);
+  });
+}
+
+async function verifyMissedPublication(page, id) {
+  await outcome(page, id, 'published');
+  await send(page, '/resume');
+  await expect.poll(async () => (await requests(page, id)).map(r => r.operation))
+    .toEqual(['run.invoke', 'run.status', 'run.status']);
+  await quickField(page, 'Design').click();
+  await expect(quickMenu(page)).toContainText('project-rev');
+  expect(await page.evaluate(() => window.__nativeFixture.commands.some(c => c.command === '/resume'))).toBe(false);
+}
+
+test('A rejected resume preserves Runner feedback and the duplicate guard', async ({ page }) => {
+  const id = await open(page);
+  await bind(page);
+  await page.evaluate(id => {
+    const f = window.__nativeFixture;
+    const { run, design } = f.sessions.get(id);
+    run.mode = 'lost-admission';
+    const command = design.command;
+    design.command = result => {
+      if (result.command !== '/resume') return command(result);
+      Object.assign(result, { phase: 'completed', state: 'rejected', code: 'DESIGN_RUN_REJECTED',
+        ownerStatus: 'REJECTED', presentation_disposition: 'runner_published' });
+      f.emit(id, 'No matching registration. Restore the confirmed repository, project and domain.');
+    };
+  }, id);
+  await send(page, '/run');
+  await expect.poll(() => requests(page, id)).toHaveLength(1);
+  await send(page, '/resume');
+  await expect(page.locator('.xterm-rows')).toContainText('No matching registration');
+  await send(page, '/run');
+  await expect(input(page)).toHaveValue('/run');
+  expect(await requests(page, id)).toHaveLength(1);
+});
+
+test('Design generation change keeps duplicate protection until Runner replacement', async ({ page }) => {
+  const id = await open(page);
+  await bind(page);
+  await page.evaluate(id => { window.__nativeFixture.sessions.get(id).run.mode = 'lost-admission'; }, id);
+  await send(page, '/run');
+  await expect.poll(() => requests(page, id)).toHaveLength(1);
+  await page.evaluate(async id => {
+    const f = window.__nativeFixture;
+    const { control } = f.sessions.get(id);
+    control.features.generation++;
+    control.presentationGeneration++;
+    await f.publish(id);
+  }, id);
+  await send(page, '/run');
+  await expect(input(page)).toHaveValue('/run');
+  await replaceRunner(page, id);
+  await send(page, '/run');
+  await expect(quickField(page, 'Design')).toContainText('Existing');
+  expect((await requests(page, id)).map(r => r.operation)).toEqual(['run.invoke', 'run.invoke']);
+});
+
+async function replaceRunner(page, id) {
+  await page.evaluate(async id => {
+    const f = window.__nativeFixture;
+    const { control, run } = f.sessions.get(id);
+    control.runnerSessionId = 'successor';
+    control.presentationGeneration++;
+    control.features.generation++;
+    run.mode = 'pending';
+    await f.publish(id);
+  }, id);
+}
+
+test('An unanswered status is shared, expires and cannot overwrite a later publication', async ({ page }) => {
+  const id = await open(page);
+  await bind(page);
+  const evidence = await page.evaluate(async id => {
+    const { RunnerTypedRun } = await import('/src/hub/RunnerTypedRun.ts');
+    const { tr } = await import('/src/hub/i18n.ts');
+    const { control: snapshot, run, design } = window.__nativeFixture.sessions.get(id);
+    const session = id;
+    const { generation } = snapshot.features;
+    design.outcome = 'pending';
+    const typed = new RunnerTypedRun(() => ({ session, snapshot }), async (_, request) => {
+      const admission = await run.submit(request);
+      if (run.requests.length === 2) snapshot.features.results.pop();
+      return admission;
+    }, 25, () => {});
+    await typed.submit({ session, generation }, '');
+    return exercise();
+
+    async function exercise() {
+      const pending = typed.checkDesign();
+      const shared = pending === typed.checkDesign();
+      await pending;
+      const diagnostic = tr(typed.designDiagnostic);
+      const blocked = typed.designBlocked;
+      const active = typed.designPending;
+
+      const stale = run.project();
+      design.outcome = 'published';
+      await typed.checkDesign();
+      typed.receive(stale);
+      return { shared, diagnostic, blocked, active, revision: typed.designRun?.publication_revision,
+        requests: run.requests.map(item => item.operation) };
+    }
+  }, id);
+  expect(evidence).toMatchObject({ shared: true, blocked: true, active: false, revision: 'project-rev',
+    requests: ['run.invoke', 'run.status', 'run.status'] });
+  expect(evidence.diagnostic).toContain('CONTROL_COMPLETION_TIMEOUT');
+});
+
+test('A delayed admission cannot claim a replacement Runner or another tab', async ({ page }) => {
+  const id = await open(page, {}, ['Second']);
+  await bind(page);
+  await page.evaluate(id => {
+    const { run } = window.__nativeFixture.sessions.get(id);
+    const submit = run.submit.bind(run);
+    run.submit = request => {
+      run.requests.push(request);
+      run.submit = submit;
+      return new Promise(resolve => { run.release = resolve; });
+    };
+  }, id);
+  await send(page, '/run');
+  await expect.poll(() => requests(page, id)).toHaveLength(1);
+  await display(page, 'run-mode');
+  const group = domain(page, 'design-run');
+  const first = await group.locator('.runner-row').getAttribute('data-runner-id');
+  await group.locator('.add-runner').click();
+  await chooseQuick(page, 'Run Mode', 'Design Run');
+  await bind(page, 'Second', 'editor-layout');
+  await send(page, '/resume');
+  await expect(page.locator('.xterm-rows')).toContainText('Resumed registration');
+  await group.locator('[data-runner-id="' + first + '"] .nav-row').first().click();
+  await replaceRunner(page, id);
+
+  await page.evaluate(id => window.__nativeFixture.sessions.get(id).run.release(
+    { state: 'submitted', generation: 1, id: 8001 }), id);
+  await send(page, '/run');
+  await expect(quickField(page, 'Design')).toContainText('Existing');
+  expect((await requests(page, id)).map(r => r.operation)).toEqual(['run.invoke', 'run.invoke']);
+});
+
+test('A lost resume acknowledgement still permits explicit command recovery', async ({ page }) => {
+  const id = await open(page);
+  await bind(page);
+  await page.evaluate(() => window.__nativeFixture.failWrite());
+  await send(page, '/resume');
+  const attempts = () => page.evaluate(() => window.__nativeFixture.commands.filter(c => c.command === '/resume').length);
+  await expect.poll(attempts).toBe(1);
+  await send(page, '/run');
+  await expect(input(page)).toHaveValue('/run');
+  await send(page, '/resume');
+  await expect.poll(attempts).toBe(2);
+  await quickField(page, 'Design').click();
+  await expect(quickMenu(page)).toContainText('resumed-rev');
+  expect(await requests(page, id)).toEqual([]);
+});
+
+test('Restored Design input guards only its owner and never dispatches', async ({ page }) => {
+  const id = await open(page);
+  await bind(page);
+  const evidence = await page.evaluate(async id => {
+    const { RunnerTypedRun } = await import('/src/hub/RunnerTypedRun.ts');
+    const { PendingInputs } = await import('/src/hub/pendingInputs.ts');
+    const { control: snapshot, run } = window.__nativeFixture.sessions.get(id);
+    const typedRun = new RunnerTypedRun(() => ({ session: id, snapshot }), (_, request) => run.submit(request), 25, () => {});
+    const authenticatedConnection = { id, runnerSessionId: snapshot.runnerSessionId, generation: snapshot.features.generation,
+      connectionGeneration: snapshot.presentationGeneration };
+    const control = { authenticatedConnection, snapshot, typedRun, commands: {} };
+    const inputs = new PendingInputs();
+    inputs.hydrate([{ text: '/run', ticket: 'retained', connection: { ...authenticatedConnection },
+      designBinding: typedRun.currentDesignBinding }]);
+    inputs.reconcile(null, null, () => control);
+    const guard = typedRun.designBlocked && !typedRun.designPending;
+    snapshot.runnerSessionId = authenticatedConnection.runnerSessionId = 'new';
+    typedRun.observe();
+    inputs.reconcile(null, null, () => control);
+    return [guard, typedRun.designBlocked, inputs.uncertain, run.requests];
+  }, id);
+  expect(evidence).toEqual([true, false, false, []]);
+});
+
+test('Unknown delivery allows dialogue, settings, clearing and exact reselection', async ({ page }) => {
+  const id = await open(page);
+  await bind(page);
+  await page.evaluate(id => {
+    const { run, design, feature, control } = window.__nativeFixture.sessions.get(id);
+    run.mode = 'lost-admission';
+    const command = design.command;
+    design.command = result => {
+      command(result);
+      if (result.command === '/clear') {
+        feature.config.current.target = '';
+        control.observation.design_run = null;
+      }
+    };
+  }, id);
+  await send(page, '/run');
+  await expect.poll(() => requests(page, id)).toHaveLength(1);
+  await send(page, 'Describe the layout');
+  await expect(page.locator('.xterm-rows')).toContainText('Advisor response');
+  await send(page, '/settings');
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.commands.at(-1)?.command)).toBe('/settings');
+  await send(page, '/clear');
+  await expect(quickField(page, 'Design')).toHaveText('—');
+  await bind(page);
+  await send(page, '/resume');
+  await expect(page.locator('.xterm-rows')).toContainText('Resumed registration');
+  expect(await requests(page, id)).toHaveLength(1);
 });
 
 test('Design Run reconciles a missed completion without replaying the invocation', async ({ page }) => {

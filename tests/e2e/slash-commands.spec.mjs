@@ -40,7 +40,7 @@ test('active work forwards ordered commands while earlier command receipts are p
   await input.fill('/status\nsecond line');
   await input.press('Enter');
   await expect.poll(() => page.evaluate(() => window.__nativeFixture.commands.at(-1)))
-    .toEqual({ id: owner, command: '/status\nsecond line' });
+    .toEqual({ id: owner, command: '/status\nsecond line', epoch: expect.any(Number), ticket: expect.any(String) });
   await expect(input).toHaveValue('');
   await input.press('Control+z');
   await expect(input).toHaveValue('/status\nsecond line');

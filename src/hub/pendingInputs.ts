@@ -10,17 +10,28 @@ type Input = {
   items: ReturnType<RunnerReferenceSelection['checkpoint']> | undefined;
   connection?: RunnerControl['authenticatedConnection'];
   tab?: string;
+  designBinding?: string;
 };
 
 function outcome(input: Input, control: RunnerControl) {
   const current = control.authenticatedConnection;
   const source = input.connection;
+  if (input.designBinding && source && current && source.id === current.id
+    && source.runnerSessionId !== current.runnerSessionId) return 'retired';
   if (!source || !current || source.id !== current.id || source.runnerSessionId !== current.runnerSessionId
     || source.connectionGeneration !== current.connectionGeneration || source.generation !== current.generation) return;
   // A Brief can have both staging and invocation receipts. Staging never proves a Run.
   const admissions = inventory().find(member => member.id === source.id)?.receipts;
   const receipt = admissions?.filter(item => item.ticket === input.ticket).at(-1);
-  if (!receipt || receipt.connection !== current.connectionGeneration || receipt.generation !== current.generation) return;
+  if (receipt && (receipt.connection !== current.connectionGeneration || receipt.generation !== current.generation)) return;
+  if (input.designBinding && (!receipt || receipt.operation === 'run.invoke') && receipt?.outcome !== 'not-sent') {
+    const run = control.typedRun;
+    if (run.currentDesignBinding !== input.designBinding) return;
+    if (!control.commands.resumeResult?.publicationRevision)
+      run.restoreDesign(input.designBinding, input.ticket, receipt?.id);
+    if (!run.holdsDesign(input.ticket)) return 'retired';
+  }
+  if (!receipt) return;
   const { id, operation } = receipt;
   if (operation === 'command') {
     const result = control.snapshot.results.find(item => item.id === id);
@@ -50,6 +61,7 @@ export class PendingInputs {
   private readonly active = new Set<Input>();
   private restored: Input[] = [];
   get uncertain() { return this.restored.length > 0; }
+  get blocksInstruction() { return this.restored.some(input => !input.designBinding); }
   begin(text: string, selection?: RunnerReferenceSelection) {
     const input: Input = { text, ticket: crypto.randomUUID(), items: selection?.checkpoint() };
     this.active.add(input);
@@ -64,7 +76,7 @@ export class PendingInputs {
       const control = lookup(input.tab);
       const state = !input.connection ? 'rejected' : control && outcome(input, control);
       if (state === 'rejected') failed.hydrate([input], origin);
-      return state !== 'delivered' && state !== 'rejected';
+      return state !== 'delivered' && state !== 'rejected' && state !== 'retired';
     });
   }
   holds(tab: string) { return this.restored.some(input => input.tab === tab); }

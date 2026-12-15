@@ -19,22 +19,26 @@ export function useDesignSelection(control: RunnerControl, follow: () => void, p
   const busy = pending || commands.designBusy || command.state !== 'available';
   const drift = design?.reference_integrity.filter(item => item.status !== 'approved') ?? [];
   const result = commands.designResult;
-  const resumed = commands.resumeResult;
+  const recovery = commands.resumeResult;
+  const resumed = recovery?.state === 'accepted' && recovery.phase === 'completed'
+    && recovery.ownerStatus === 'SUCCESS' && (recovery.publicationRevision || recovery.userInputRequired)
+    ? recovery : undefined;
   const run = !resumed && current && typedRun.designRun?.design?.domain === current
     && typedRun.designRun?.design?.target?.project === design?.target?.project
     && typedRun.designRun?.design?.target?.generation === design?.target?.generation ? typedRun.designRun : undefined;
   const revision = resumed ? resumed.publicationRevision : run?.publication_revision;
   const outcome = resumed ? resumed.outcome : run?.outcome;
   const decision = resumed ? resumed.userInputRequired : run?.user_input_required;
-  const status = typedRun.designPending ? t('quick.registering') : decision ? t('quick.designDecision')
+  const status = typedRun.designDiagnostic ? tr(typedRun.designDiagnostic)
+    : typedRun.designPending ? t('quick.registering') : decision ? t('quick.designDecision')
     : revision && outcome === 'published' ? t('quick.published')
     : revision && outcome === 'unchanged' ? t('quick.unchanged')
     : run?.initiation_status === 'not_started' ? run.code || run.owner_status : undefined;
   const value = current && [drift.length ? '⚠' : '', current,
     design.registered ? t('quick.existingDesign') : t('quick.newDesign')].filter(Boolean).join(' · ');
   const diagnostic = failure?.key === key ? failure.detail
-    : resumed && ['failure', 'rejected', 'not-sent'].includes(resumed.state)
-      ? resumed.code || resumed.ownerStatus
+    : recovery && ['failure', 'rejected', 'not-sent'].includes(recovery.state)
+      ? recovery.code || recovery.ownerStatus
     : result && ['failure', 'rejected', 'not-sent'].includes(result.state)
       ? [result.code || result.ownerStatus, t('quick.designFailed')].filter(Boolean).join(' · ') : undefined;
 

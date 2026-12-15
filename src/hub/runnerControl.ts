@@ -198,7 +198,7 @@ export class RunnerControl {
       matchesAdmittedWork: (mode, reference) => this.work.matchesAdmittedWork(mode, reference),
       submit: request => submitRunnerFeature(this.id, 'recovery', request),
     }, changed);
-    this.commands = new RunnerCommands(connection, this.typedRun, changed);
+    this.commands = new RunnerCommands(connection, this.typedRun, changed, () => this.fresh());
     this.detachments = new RunnerDetach(connection, this.recovery);
     this.brief = new RunnerBrief({
       identity: () => this.id && this.snapshot.features
@@ -451,7 +451,8 @@ export class RunnerControl {
   }
   private otherControlBusyWithoutRecovery(tabCommand?: string) {
     return this.observationFresh && !!this.snapshot.observation?.attention.foreground_interaction_active
-      || this.commands.sending || this.commands.blocks(tabCommand) || this.typedRun.pending || this.typedRun.uncertain || this.attachments.busy
+      || this.commands.sending || this.commands.blocks(tabCommand) || this.typedRun.pending || this.typedRun.deliveryBlocked
+      || this.attachments.busy
       || this.snapshot.results.some(result => result.state === 'sending' || result.state === 'pending-interaction'
         || (result.state === 'queued' && (tabCommand === undefined || result.command === tabCommand)));
   }

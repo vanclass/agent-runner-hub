@@ -1234,6 +1234,7 @@
     "resumed": "Resumed",
     "designDecision": "Decision required",
     "registering": "Registration pending",
+    "designUnknown": "Registration unconfirmed. Check Runner or use /resume. {{reason}} {{status}}",
     "referenceChanges": "Reference changes",
     "approvedDigest": "Approved",
     "observedDigest": "Observed",

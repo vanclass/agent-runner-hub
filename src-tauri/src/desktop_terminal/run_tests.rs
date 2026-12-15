@@ -117,6 +117,28 @@ fn run_acceptance_is_not_start_and_status_is_independent_of_execution() {
     assert_eq!(p.snapshot.features.results.iter().filter(|r| r.operation == "run.invoke").count(), 1);
 }
 #[test]
+fn unknown_dispatch_survives_status_without_becoming_a_publication() {
+    let mut p = run_ready();
+    p.feature_request(invoke(), "key").unwrap();
+    p.response(response(2, 2, false)).unwrap();
+    p.feature_request(status(2), "key").unwrap();
+    let mut reply = response(p.next, 2, false);
+    reply.as_object_mut().unwrap().remove("receipt");
+    let run = &mut reply["run"];
+    run["initiation_status"] = json!("unknown");
+    run["dispatch_status"] = json!("unknown");
+    run["outcome_unknown"] = json!(true);
+    run["code"] = json!("RUN_DISPATCH_UNKNOWN");
+    run["revision"] = json!(2);
+    p.response(reply).unwrap();
+    let result = p.snapshot.features.results.iter().find(|r| r.operation == "run.status").unwrap();
+    let observed = &serde_json::to_value(&result.reply).unwrap()["run"];
+    assert_eq!(observed["code"], "RUN_DISPATCH_UNKNOWN");
+    assert_eq!(observed["outcome_unknown"], true);
+    assert!(observed.get("publication_revision").is_none_or(Value::is_null));
+}
+
+#[test]
 fn run_correlation_malformed_authority_and_transport_loss_fail_closed() {
     for field in ["process_id", "session_id", "connection_id", "request_id", "invocation_request_id", "authority_digest", "state_revision"] {
         let mut p = run_ready(); p.feature_request(invoke(), "key").unwrap(); p.response(response(2, 2, false)).unwrap();

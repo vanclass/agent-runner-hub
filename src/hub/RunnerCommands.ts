@@ -21,14 +21,18 @@ function typedRunArguments(text: string) {
   if (candidate === '/run') return '';
   if (candidate.length > 4 && candidate.startsWith('/run') && runnerWhitespace.test(candidate[4])) return candidate.slice(5);
 }
-export function isWorkDeliveryCommand(text: string) {
+export function runnerCommandName(text: string) {
   const candidate = runnerCommandCandidate(text);
   const separator = candidate.search(runnerWhitespace);
-  const command = separator < 0 ? candidate : candidate.slice(0, separator);
+  return separator < 0 ? candidate : candidate.slice(0, separator);
+}
+export function isWorkDeliveryCommand(text: string) {
+  const command = runnerCommandName(text);
   return command === '/run' || command === '/resume' || command === '/recover' || command === '/reissue';
 }
 
 export type CommandAttempt = { admission: FeatureAdmission; result?: ControlResult; workDelivery: boolean;
+  designEpoch?: number; retired?: boolean;
   state: 'pending' | 'completed' | 'not-sent' | 'unknown' };
 
 export function flattenCommands(commands: RunnerCommand[]): RunnerCommand[] {
@@ -47,10 +51,12 @@ export class RunnerCommands {
   get resumeResult() { return this.resumeAttempt?.result; }
   domains?: string[];
   get designResult() { return this.designRequest?.attempt?.result; }
-  get designBusy() {
+  get designCommandPending() {
     const request = this.designRequest;
-    return !!request && (!request.attempt || ['pending', 'unknown'].includes(request.attempt.state))
-      || this.typedRun.designPending;
+    return !!request && (!request.attempt || request.attempt.state === 'pending');
+  }
+  get designBusy() {
+    return this.designCommandPending || this.typedRun.designPending;
   }
   get sending() { return this.dispatching; }
 
@@ -63,7 +69,8 @@ export class RunnerCommands {
   private workCommandsSending = 0;
 
   constructor(private readonly connection: Pick<RunnerControlConnection, 'snapshot' | 'sessionId' | 'availableSession'>,
-    private readonly typedRun: RunnerTypedRun, private readonly changed: () => void) {}
+    private readonly typedRun: RunnerTypedRun, private readonly changed: () => void,
+    private readonly fresh: () => Promise<ControlSnapshot>) {}
 
   get diagnostic(): HubText | undefined {
     const command = this.commandAttempt;
@@ -75,15 +82,28 @@ export class RunnerCommands {
   }
 
   get unresolved() {
-    return this.unidentifiedCommand || this.commandAttempts.size > 0;
+    return this.unidentifiedCommand || this.commandAttempts.size > 0 || this.resumeAttempt?.state === 'unknown';
+  }
+  get designWorkPending() {
+    return this.workCommandsSending > 0 || this.unidentifiedWorkCommand
+      || [...this.commandAttempts.values()].some(item => item.workDelivery
+        && (item.designEpoch === undefined || item.state !== 'unknown'))
+      || this.connection.snapshot.results.some(item => isWorkDeliveryCommand(item.command)
+        && ['sending', 'queued', 'pending-interaction'].includes(item.state));
   }
   get workUnresolved() {
-    return this.workCommandsSending > 0 || this.unidentifiedWorkCommand
+    return this.workCommandsSending > 0 || this.unidentifiedWorkCommand || this.resumeAttempt?.state === 'unknown'
       || [...this.commandAttempts.values()].some(attempt => attempt.workDelivery)
       || this.connection.snapshot.results.some(result => isWorkDeliveryCommand(result.command)
-        && ['sending', 'queued', 'pending-interaction', 'outcome-unknown'].includes(result.state));
+        && (['sending', 'queued', 'pending-interaction'].includes(result.state)
+          || result.state === 'outcome-unknown' && !(this.resumeResult?.publicationRevision
+            && result.id < this.resumeResult.id && runnerCommandName(result.command) === '/resume')));
   }
   blocks(tabCommand?: string) {
+    if (this.connection.snapshot.observation?.run_mode === 'design-run'
+      && (tabCommand === '/resume' || tabCommand === '/domain' || tabCommand === '/settings' || tabCommand === '/clear'))
+      return this.unidentifiedCommand || [...this.commandAttempts.values()].some(item =>
+        item.designEpoch === undefined || item.state !== 'unknown');
     return tabCommand === undefined ? this.unresolved
       : this.unidentifiedCommand || [...this.commandAttempts.values()].some(({ state, result }) => {
         if (!result || result.command === tabCommand) return true;
@@ -113,7 +133,8 @@ export class RunnerCommands {
     const { features, observation } = this.connection.snapshot;
     const cap = features?.run;
     return supportsRun(cap) && (observation?.run_mode !== 'design-run'
-      || !!cap?.run_modes?.includes('design-run') && supportsRun(cap, 'run.status') && !this.designBusy);
+      || !!cap?.run_modes?.includes('design-run') && supportsRun(cap, 'run.status')
+        && !this.designCommandPending && !this.typedRun.designBlocked && !this.workUnresolved);
   }
   submitCommand(text: string, ticket?: string) {
     const run = typedRunArguments(text);
@@ -142,48 +163,91 @@ export class RunnerCommands {
         throw new HubError(msg('runtime.session.ownershipChanged'));
       if (!design) return this.admitCommand(id, generation, text, ticket);
       if (epoch !== this.designEpoch) throw new HubError(msg('runtime.session.ownershipChanged'));
-      const name = text.trimStart().split(/\s/, 1)[0];
-      if (!['/domain', '/resume', '/settings'].includes(name)) return this.admitCommand(id, generation, text, ticket);
-      if (this.designBusy) throw new HubError(msg('runtime.control.unavailable'));
+      const name = runnerCommandName(text);
+      if (!['/domain', '/resume', '/settings', '/clear'].includes(name))
+        return this.admitCommand(id, generation, text, ticket);
+      if (name === '/resume' && (this.typedRun.designBlocked || this.workUnresolved)) {
+        const checking = this.typedRun.designBlocked;
+        if (checking) await this.typedRun.checkDesign();
+        if (!this.typedRun.designPending && (this.typedRun.designBlocked || this.workUnresolved)) await this.fresh();
+        if (this.commandSession() !== id || epoch !== this.designEpoch || stillAvailable && !stillAvailable()
+          || !this.typedRun.designMatches)
+          throw new HubError(msg('runtime.session.ownershipChanged'));
+        if (checking && this.typedRun.designRun?.initiation_status === 'started')
+          throw new HubError(msg(this.typedRun.designRun.outcome === 'unchanged' ? 'quick.unchanged' : 'quick.published'));
+        const command = this.tabCommand(name);
+        if (!command?.enabled || this.connection.snapshot.deliveryIncomplete)
+          throw new HubError(command?.disabled_reason || msg('runtime.control.freshUnavailable'));
+      }
+      if (this.designBusy || name === '/resume' && this.designWorkPending)
+        throw new HubError(this.typedRun.designPending ? msg('quick.registering')
+          : this.diagnostic || msg('runtime.control.unavailable'));
       const request: { attempt?: CommandAttempt } = {};
       this.designRequest = request;
       if (name !== '/resume') this.domains = undefined;
-      request.attempt = await this.admitCommand(id, generation, text, ticket);
-      if (epoch === this.designEpoch && name === '/resume') this.resumeAttempt = request.attempt;
+      request.attempt = await this.admitCommand(id, generation, text, ticket, epoch);
+      if (epoch === this.designEpoch && name === '/resume') {
+        if (this.resumeAttempt?.state === 'unknown' && this.resumeAttempt.admission.state !== 'submitted')
+          this.resumeAttempt.retired = true;
+        this.resumeAttempt = request.attempt;
+        this.settleResume();
+      }
       this.updateDomains();
       this.changed();
       return request.attempt;
     });
   }
-  private async admitCommand(id: string, generation: number | undefined, text: string, ticket?: string) {
+  private async admitCommand(id: string, generation: number | undefined, text: string, ticket?: string, designEpoch?: number) {
     const workDelivery = isWorkDeliveryCommand(text);
     if (workDelivery) this.workCommandsSending++;
     this.dispatching = true; this.changed();
     try {
       const admission = await invoke<FeatureAdmission>('runner_command', { id, command: text, ticket });
-      const attempt: CommandAttempt = { admission, workDelivery, state: admission.state === 'submitted' ? 'pending'
+      const attempt: CommandAttempt = { admission, workDelivery, designEpoch, state: admission.state === 'submitted' ? 'pending'
         : admission.state === 'not-sent' ? 'not-sent' : 'unknown' };
+      if (designEpoch !== undefined && designEpoch !== this.designEpoch && workDelivery) {
+        attempt.state = 'unknown';
+        attempt.retired = true;
+        return attempt;
+      }
       this.commandAttempt = attempt;
-      this.dispatching = false;
       if (admission.state === 'submitted') {
         if (this.connection.sessionId === id && generation === admission.generation && generation === this.connection.snapshot.features?.generation)
           this.commandAttempts.set(admission.id, attempt);
-        else { attempt.state = 'unknown'; this.unidentifiedCommand = true; }
-      } else if (admission.state === 'outcome-unknown') this.unidentifiedCommand = true;
-      if (workDelivery && attempt.state === 'unknown') this.unidentifiedWorkCommand = true;
+        else attempt.state = 'unknown';
+      }
+      if (attempt.state === 'unknown' && designEpoch === undefined) {
+        this.unidentifiedCommand = true;
+        this.unidentifiedWorkCommand ||= workDelivery;
+      }
       this.observe();
       return attempt;
     }
     catch (reason) {
-      const attempt: CommandAttempt = { admission: { state: 'outcome-unknown', detail: String(reason) }, workDelivery, state: 'unknown' };
+      const attempt: CommandAttempt = { admission: { state: 'outcome-unknown', detail: String(reason) },
+        workDelivery, state: 'unknown', designEpoch };
       this.commandAttempt = attempt;
-      this.unidentifiedCommand = true;
-      this.unidentifiedWorkCommand ||= workDelivery;
-      this.dispatching = false;
+      if (designEpoch === undefined) {
+        this.unidentifiedCommand = true;
+        this.unidentifiedWorkCommand ||= workDelivery;
+      }
       return attempt;
     } finally {
+      this.dispatching = false;
       if (workDelivery) this.workCommandsSending--;
       this.changed();
+    }
+  }
+  private settleResume() {
+    const result = this.resumeResult;
+    if (result?.state === 'accepted' && result.phase === 'completed' && result.ownerStatus === 'SUCCESS'
+      && (result.userInputRequired || result.publicationRevision && ['published', 'unchanged'].includes(result.outcome || ''))) {
+      this.typedRun.retireDesign();
+      for (const [id, attempt] of this.commandAttempts) {
+        if (attempt.designEpoch !== this.designEpoch || !attempt.workDelivery || attempt.state !== 'unknown') continue;
+        attempt.retired = true;
+        this.commandAttempts.delete(id);
+      }
     }
   }
   private updateDomains() {
@@ -201,9 +265,16 @@ export class RunnerCommands {
     if (this.designKey !== key) {
       this.designKey = key;
       this.designEpoch++;
+      if (this.resumeAttempt?.state === 'unknown') this.resumeAttempt.retired = true;
       this.resumeAttempt = this.domains = this.designRequest = undefined;
     }
     for (const [id, attempt] of this.commandAttempts) {
+      if (attempt.designEpoch !== undefined && attempt.workDelivery && attempt.designEpoch !== this.designEpoch) {
+        attempt.state = 'unknown';
+        attempt.retired = true;
+        this.commandAttempts.delete(id);
+        continue;
+      }
       if (attempt.admission.state !== 'submitted' || attempt.admission.generation !== this.connection.snapshot.features?.generation) {
         attempt.state = 'unknown';
         this.unidentifiedWorkCommand ||= attempt.workDelivery;
@@ -221,6 +292,7 @@ export class RunnerCommands {
         this.commandAttempts.delete(id);
       } else if (result?.state === 'outcome-unknown' || this.connection.snapshot.state === 'disconnected') attempt.state = 'unknown';
     }
+    this.settleResume();
     this.updateDomains();
   }
 }

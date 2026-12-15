@@ -106,6 +106,7 @@ export function submissionOutcome(control: RunnerControl, receipt: SubmissionRec
         : msg('work.retained', { state: state === 'unknown' ? state : receipt.work?.state || 'pending' }) };
   }
   if ('state' in receipt) {
+    if (receipt.retired) return { state: 'delivered' as const, detail: '' };
     const rejected = receipt.state === 'completed' && receipt.result?.state !== 'accepted';
     return { state: rejected ? 'rejected' as const
       : receipt.state === 'completed' ? 'delivered' as const : receipt.state,
@@ -116,6 +117,7 @@ export function submissionOutcome(control: RunnerControl, receipt: SubmissionRec
           diagnostic: receipt.result?.code || (receipt.admission.state === 'outcome-unknown' ? receipt.admission.detail : ''),
         }) : msg('interaction.commandSubmitted') };
   }
+  if (receipt.design?.retired) return { state: 'delivered' as const, detail: '' };
   const result = receipt.settlement;
   return { state: !result ? 'pending' as const : result.state === 'accepted' ? 'delivered' as const : result.state,
   detail: !result ? msg('brief.runRequesting') : result.state === 'accepted'

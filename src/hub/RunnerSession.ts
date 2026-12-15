@@ -244,7 +244,8 @@ export class RunnerSession {
         if (session.initializingMode) return 'blocked' as const;
         if (session.roles.pending || instruction && session.roles.inputBlocked) return 'blocked' as const;
         if (!session.canCompose || control.snapshot.state === 'disconnected') return 'unavailable' as const;
-        if (session.foregroundInteraction || instruction && (session.assignmentReserved || session.submission.inputs.uncertain || control.config.uncertain))
+        if (session.foregroundInteraction || instruction && (session.assignmentReserved
+          || session.submission.inputs.blocksInstruction || control.config.uncertain))
           return 'blocked' as const;
         if (session.view.status !== 'running' || !control.sessionId || control.snapshot.state !== 'ready'
           || instruction && control.assignmentLocked) return 'pending' as const;

@@ -9,22 +9,41 @@ type Settlement =
   | { state: 'accepted' }
   | { state: 'not-sent' | 'rejected' | 'unknown'; detail: HubText };
 
+type StatusCheck = { id?: number; done: Promise<void>; finish: (failure?: HubText) => void };
+
 type Attempt = {
-  design?: boolean;
-  reconciled?: boolean;
-  returned?: RunObservation;
+  design?: {
+    runner?: string | null;
+    connection?: number;
+    binding: string;
+    ticket?: string;
+    check?: StatusCheck;
+    checkDue: boolean;
+    failure?: HubText;
+    retired?: boolean;
+  };
   settlement?: Settlement;
   presentationDisposition?: unknown;
   identity: ConfigIdentity;
   admission?: Extract<FeatureAdmission, { state: 'submitted' }>;
   timer?: ReturnType<typeof setTimeout>;
+  release?: () => void;
 };
+
+function designBinding(snapshot: ControlSnapshot) {
+  const { target, design_run, run_mode } = snapshot.observation ?? {};
+  return JSON.stringify([run_mode, target?.owner, target?.project, target?.binding_state,
+    design_run?.target?.project, design_run?.target?.generation, design_run?.domain || '']);
+}
 
 export class RunnerTypedRun {
   private readonly observations = new Map<number, RunObservation>();
   private connection?: number;
+  private generation?: number;
+  private ready = false;
   private runSubscription?: number;
   private needsReconciliation = false;
+  private statusError?: HubText;
   observation(id: number) { return this.observations.get(id); }
   async reconcile(id: number) {
     const { session, snapshot, closing } = this.current();
@@ -46,29 +65,88 @@ export class RunnerTypedRun {
     const id = value.invocation_request_id;
     const previous = this.observations.get(id);
     if (previous?.revision !== undefined && previous.revision >= (value.revision ?? 0)) return;
-    this.observations.set(id, value);
     const attempt = this.latest;
-    if (attempt?.design && attempt.admission?.id === id && value.dispatch_status === 'returned'
-      && attempt.identity.generation === this.current().snapshot.features?.generation)
-      attempt.returned = value;
+    const design = attempt?.design && attempt.admission?.id === id ? attempt : undefined;
+    if (design && (!this.ownsDesign(design) || !this.matchesRegistration(value)
+      || previous?.dispatch_status === 'returned' && !previous.outcome_unknown
+      || previous?.outcome_unknown && value.initiation_status === 'pending')) return;
+    this.observations.set(id, value);
+    if (design && attempt?.design && value.initiation_status !== 'pending') {
+      if (!attempt.settlement || attempt.settlement.state === 'unknown') this.finish(attempt, { state: 'accepted' });
+      if (!value.outcome_unknown) attempt.design.failure = undefined;
+      attempt.design.check?.finish();
+    }
   }
   private readonly attempts = new Set<Attempt>();
   private latest?: Attempt;
+  private matchesRegistration(run: RunObservation) {
+    if (run.initiation_status === 'started' && !run.design) return false;
+    if (!run.design) return true;
+    const snapshot = this.current().snapshot;
+    const selected = snapshot.observation?.design_run;
+    return this.designMatches && run.design.domain === selected?.domain
+      && run.design.target?.project === selected.target?.project
+      && run.design.target?.generation === selected.target?.generation;
+  }
   get designRun() {
     const attempt = this.latest;
-    if (!attempt?.design || !attempt.admission || attempt.identity.generation !== this.current().snapshot.features?.generation) return;
-    return attempt.returned ?? this.observation(attempt.admission.id);
+    if (!attempt?.design || !attempt.admission || !this.ownsDesign(attempt)) return;
+    const run = this.observation(attempt.admission.id);
+    return run && this.matchesRegistration(run) ? run : undefined;
   }
-  get designPending() {
+  private ownsDesign(attempt: Attempt) {
+    const { session, snapshot } = this.current();
+    return attempt === this.latest && attempt.identity.session === session
+      && attempt.identity.generation === snapshot.features?.generation
+      && attempt.design?.runner === snapshot.runnerSessionId
+      && attempt.design?.connection === snapshot.presentationGeneration;
+  }
+  get currentDesignBinding() {
+    const { snapshot } = this.current();
+    if (snapshot.observation?.run_mode === 'design-run') return designBinding(snapshot);
+  }
+
+  restoreDesign(binding: string, ticket: string, id?: number) {
+    const { session, snapshot } = this.current();
+    if (this.latest || !session || !snapshot.features || this.currentDesignBinding !== binding) return;
+    const generation = snapshot.features.generation;
+    const attempt: Attempt = {
+      identity: { session, generation },
+      admission: id ? { state: 'submitted', id, generation } : undefined,
+      settlement: { state: 'unknown', detail: msg('runtime.session.deliveryUnknown') },
+      design: { binding, ticket, runner: snapshot.runnerSessionId,
+        connection: snapshot.presentationGeneration, checkDue: true },
+    };
+    this.latest = attempt;
+    this.attempts.add(attempt);
+    this.observe();
+  }
+
+  holdsDesign(ticket: string) {
+    return this.latest?.design?.ticket === ticket && this.designBlocked;
+  }
+
+  get designMatches() {
+    return !this.latest?.design || this.latest.design.binding === designBinding(this.current().snapshot);
+  }
+  get designBlocked() {
     const attempt = this.latest;
-    if (!attempt?.design || attempt.settlement?.state === 'not-sent' || attempt.settlement?.state === 'rejected') return false;
-    if (attempt.returned && !attempt.returned.outcome_unknown) return false;
+    if (!attempt?.design || !this.attempts.has(attempt)) return false;
     const run = this.designRun;
     return !run || run.dispatch_status !== 'returned' || run.outcome_unknown;
   }
+  get designPending() {
+    return this.designBlocked && (!this.latest?.settlement
+      || this.designRun?.dispatch_status === 'dispatching' && !this.latest.design?.failure);
+  }
   get settlement() { return this.latest?.settlement; }
   get pending() { return [...this.attempts].some(attempt => !attempt.settlement); }
-  get uncertain() { return [...this.attempts].some(attempt => attempt.settlement?.state === 'unknown'); }
+  get uncertain() {
+    return this.designBlocked || [...this.attempts].some(attempt => attempt.settlement?.state === 'unknown');
+  }
+  get deliveryBlocked() {
+    return [...this.attempts].some(attempt => !attempt.design && attempt.settlement?.state === 'unknown');
+  }
 
   constructor(
     private readonly current: () => { session?: string; snapshot: ControlSnapshot; closing?: boolean },
@@ -78,46 +156,161 @@ export class RunnerTypedRun {
   ) {}
 
   async submit(identity: ConfigIdentity, text: string, ticket?: string) {
-    const attempt: Attempt = { identity, design: this.current().snapshot.observation?.run_mode === 'design-run' };
+    const { snapshot } = this.current();
+    const attempt: Attempt = { identity };
+    if (snapshot.observation?.run_mode === 'design-run') {
+      attempt.design = { runner: snapshot.runnerSessionId, connection: snapshot.presentationGeneration,
+        binding: designBinding(snapshot), ticket, checkDue: true };
+    }
     this.latest = attempt;
     this.attempts.add(attempt);
-    attempt.timer = setTimeout(() => this.unknown(attempt), this.completionMs);
+    const deadline = new Promise<void>(resolve => {
+      attempt.timer = setTimeout(() => {
+        this.unknown(attempt, 'run.invoke · CONTROL_COMPLETION_TIMEOUT');
+        if (attempt.design && this.ownsDesign(attempt)) void this.checkDesign();
+      }, this.completionMs);
+      attempt.release = resolve;
+    });
     this.changed();
+    const delivery = this.deliver(attempt, text, ticket);
+    await (attempt.design ? Promise.race([delivery, deadline]) : delivery);
+    return attempt;
+  }
+
+  private async deliver(attempt: Attempt, text: string, ticket?: string) {
+    const { identity } = attempt;
     try {
       const admission = await this.invoke(identity.session,
         { operation: 'run.invoke', api_version: 1, ...(text.length ? { text } : {}) }, ticket);
+      if (attempt.design && !this.ownsDesign(attempt)) return;
       if (admission.state === 'not-sent') {
         this.finish(attempt, { state: 'not-sent', detail: msg('runtime.entry.unsent', { reason: admission.detail }) });
       } else if (admission.state !== 'submitted' || admission.generation !== identity.generation) {
-        this.unknown(attempt);
+        this.unknown(attempt, admission.state === 'submitted' ? msg('runtime.session.ownershipChanged') : admission.detail);
       } else {
         attempt.admission = admission;
         this.observe();
       }
-    } catch {
-      this.unknown(attempt);
+    } catch (error) {
+      this.unknown(attempt, String(error));
     }
-    return attempt;
+  }
+
+  get designDiagnostic(): HubText | undefined {
+    const attempt = this.latest;
+    if (!attempt?.design || !this.designBlocked) return;
+    const run = this.designRun;
+    const reason = run?.code || (attempt.settlement?.state === 'unknown' ? attempt.settlement.detail : '');
+    if (this.designPending && !reason) return;
+    return msg('quick.designUnknown', { reason, status: attempt.design.failure || '' });
+  }
+
+  retireDesign() {
+    const attempt = this.latest;
+    if (!attempt?.design) return;
+    this.latest = undefined;
+    this.attempts.delete(attempt);
+    attempt.design.retired = true;
+    attempt.design.check?.finish();
+    this.unknown(attempt, msg('runtime.session.ownershipChanged'));
+  }
+
+  checkDesign() {
+    const attempt = this.latest;
+    const { snapshot, closing } = this.current();
+    if (!attempt?.design || !attempt.admission || !this.designBlocked || !this.ownsDesign(attempt)
+      || closing || snapshot.state !== 'ready') return;
+    const design = attempt.design;
+    if (design.check) return design.check.done;
+    design.checkDue = false;
+    if (!supportsRun(snapshot.features?.run, 'run.status')) {
+      design.failure = msg('runtime.control.unavailable');
+      return;
+    }
+    let resolve!: () => void;
+    const done = new Promise<void>(complete => { resolve = complete; });
+    const finish = (failure?: HubText) => {
+      if (design.check?.done !== done) return;
+      clearTimeout(timer);
+      design.check = undefined;
+      design.failure = failure;
+      resolve();
+      this.changed();
+    };
+    const timer = setTimeout(() => finish('run.status · CONTROL_COMPLETION_TIMEOUT'), this.completionMs);
+    design.check = { done, finish };
+    this.requestStatus(attempt, attempt.admission.id, design.check);
+    return done;
+  }
+
+  private async requestStatus(attempt: Attempt, id: number, check: StatusCheck) {
+    try {
+      const admission = await this.invoke(attempt.identity.session,
+        { operation: 'run.status', api_version: 1, invocation_request_id: id });
+      if (attempt.design?.check !== check) return;
+      if (admission.state !== 'submitted') return check.finish(admission.detail);
+      if (admission.generation !== attempt.identity.generation || !this.ownsDesign(attempt))
+        return check.finish(msg('runtime.session.ownershipChanged'));
+      check.id = admission.id;
+      this.readStatus(attempt, this.current().snapshot);
+    } catch (error) {
+      check.finish(String(error));
+    }
+  }
+
+  private readStatus(attempt: Attempt, snapshot: ControlSnapshot) {
+    const check = attempt.design?.check;
+    if (!check?.id || !attempt.admission) return;
+    const result = snapshot.features?.results.find(item => item.id === check.id
+      && item.feature === 'run' && item.operation === 'run.status');
+    if (!result || ['sending', 'queued', 'pending-interaction'].includes(result.state)) return;
+    const reply = record(result.reply) ? result.reply : undefined;
+    if (result.state === 'accepted' && result.phase === 'completed'
+      && isRunObservation(reply?.run, attempt.admission.id) && this.matchesRegistration(reply.run)) {
+      const previous = this.designRun;
+      if (previous?.revision && previous.revision > (reply.run.revision ?? 0))
+        return check.finish(msg('runtime.control.freshUnavailable'));
+      this.receive(reply.run, false);
+      check.finish();
+    } else {
+      const code = result.code || reply?.code || (result.state === 'accepted' ? 'INVALID_RUN_STATUS' : result.state);
+      check.finish(['run.status', code, reply?.reason].filter(Boolean).join(' · '));
+    }
   }
 
   observe() {
     const { session, snapshot, closing } = this.current();
-    if (this.connection !== snapshot.presentationGeneration) {
+    const ready = snapshot.state === 'ready' && !snapshot.deliveryIncomplete && !!session && !closing;
+    const latest = this.latest;
+    if (latest?.design && ready && snapshot.runnerSessionId
+      && (latest.design.runner !== snapshot.runnerSessionId || latest.identity.session !== session))
+      this.retireDesign();
+    if (this.connection !== snapshot.presentationGeneration || this.generation !== snapshot.features?.generation) {
       this.connection = snapshot.presentationGeneration;
-      if (this.latest?.design) this.latest.reconciled = false;
+      this.generation = snapshot.features?.generation;
+      this.statusError = undefined;
+      this.latest?.design?.check?.finish(msg('runtime.session.ownershipChanged'));
       this.observations.clear();
       this.runSubscription = undefined;
       this.needsReconciliation = false;
     }
+    if (this.latest?.design && !this.ready && ready) this.latest.design.checkDue = true;
+    this.ready = ready;
     for (const result of snapshot.features?.results ?? [])
       if (result.feature === 'run' && result.state === 'accepted' && result.phase === 'completed' && record(result.reply)
-        && (result.operation === 'run.status' || isRunReceipt(result.reply, result.id))) this.receive(result.reply.run, false);
+        && (result.operation === 'run.status' ? snapshot.observation?.run_mode !== 'design-run'
+          : isRunReceipt(result.reply, result.id))) this.receive(result.reply.run, false);
     const subscription = !snapshot.deliveryIncomplete && snapshot.coverage?.includes('run.changed')
       ? snapshot.subscription ?? undefined : undefined;
     if (this.runSubscription !== undefined && subscription !== this.runSubscription) {
       this.needsReconciliation = true;
-      if (this.latest?.design) this.latest.reconciled = false;
+      if (this.latest?.design) {
+        this.latest.design.checkDue = true;
+        if (subscription === undefined) this.latest.design.check?.finish(msg('runtime.control.freshUnavailable'));
+      }
     }
+    if (this.runSubscription === undefined && subscription !== undefined && this.latest?.design
+      && this.latest.settlement && this.designBlocked) this.latest.design.checkDue = true;
     this.runSubscription = subscription;
     if (this.needsReconciliation && !closing && subscription !== undefined && session
       && supportsRun(snapshot.features?.run, 'run.status')) {
@@ -125,33 +318,47 @@ export class RunnerTypedRun {
       // Reconcile only outstanding invocation identities when authenticated event coverage returns.
       for (const run of this.observations.values()) {
         if (run.initiation_status !== 'started' || run.lifecycle_terminal || run.design) continue;
-        void this.invoke(session, { operation: 'run.status', api_version: 1,
-          invocation_request_id: run.invocation_request_id }).catch(() => {});
+        const connection = this.connection;
+        void this.reconcile(run.invocation_request_id).catch(error => {
+          if (this.connection !== connection || this.observation(run.invocation_request_id)?.lifecycle_terminal) return;
+          this.statusError = msg('runtime.session.deliveryFailure', { diagnostic: 'run.status · ' + String(error) });
+          this.changed();
+        });
       }
     }
     for (const attempt of this.attempts) {
-      if (session !== attempt.identity.session || snapshot.features?.generation !== attempt.identity.generation) {
-        this.unknown(attempt);
+      if (session !== attempt.identity.session || snapshot.features?.generation !== attempt.identity.generation
+        || attempt.design && !this.ownsDesign(attempt)) {
+        this.unknown(attempt, msg('runtime.session.ownershipChanged'));
+        if (attempt.design) attempt.design.failure = msg('runtime.session.ownershipChanged');
         continue;
       }
       this.observeAttempt(attempt, snapshot);
-      if (attempt.design && attempt.admission && attempt === this.latest && !closing && snapshot.state === 'ready'
-        && !this.needsReconciliation && !snapshot.deliveryIncomplete && attempt.settlement && this.designPending && !attempt.reconciled) {
-        attempt.reconciled = true;
-        void this.reconcile(attempt.admission.id).catch(() => {});
+      if (!attempt.design) continue;
+      if (!ready) attempt.design.check?.finish(snapshot.detail || msg('runtime.control.unavailable'));
+      else {
+        this.readStatus(attempt, snapshot);
+        if (attempt.design.checkDue && attempt.settlement && !this.needsReconciliation) void this.checkDesign();
       }
     }
   }
 
   presentInitiations(notifications: RunnerStatusNotifications) {
     const { snapshot } = this.current();
+    if (this.statusError) {
+      notifications.publish({}, { text: this.statusError, tone: 'warning' });
+      this.statusError = undefined;
+    }
+    const diagnostic = this.designDiagnostic;
+    if (diagnostic && this.latest?.settlement?.state === 'accepted')
+      notifications.publish(this, { text: diagnostic, tone: 'warning' }, true);
+    else notifications.remove(this);
     for (const attempt of this.attempts) {
       if (attempt.settlement?.state !== 'accepted') continue;
       const connected = attempt.identity.generation === snapshot.features?.generation;
       const id = attempt.admission?.id;
       const run = connected && id !== undefined ? this.observation(id) : undefined;
-      if (attempt.design && connected && (!run || run.initiation_status === 'pending')) continue;
-      if (attempt.design && run?.dispatch_status === 'returned') attempt.returned = run;
+      if (attempt.design && (this.designBlocked || attempt.design.retired)) continue;
       if (connected && snapshot.state !== 'disconnected' && (!run || run.initiation_status === 'pending')) continue;
       this.attempts.delete(attempt);
       if (!run || run.initiation_status === 'pending' || run.outcome_unknown) {
@@ -172,7 +379,7 @@ export class RunnerTypedRun {
 
   private observeAttempt(attempt: Attempt, snapshot: ControlSnapshot) {
     if (attempt.settlement?.state === 'accepted') return;
-    if (attempt.settlement?.state === 'unknown' && attempt.admission && this.observation(attempt.admission.id)) {
+    if ((attempt.design || attempt.settlement?.state === 'unknown') && attempt.admission && this.observation(attempt.admission.id)) {
       this.finish(attempt, { state: 'accepted' });
       return;
     }
@@ -188,16 +395,19 @@ export class RunnerTypedRun {
       this.finish(attempt, { state: 'rejected', detail: msg('work.rejected', { code: [result.code, result.reply.reason].filter(Boolean).join(' · ') }) });
     } else if (snapshot.state === 'disconnected' || result?.state === 'outcome-unknown'
       || result?.phase === 'completed') {
-      this.unknown(attempt);
+      const reply = record(result?.reply) ? result.reply : undefined;
+      this.unknown(attempt, [result?.code || reply?.code, reply?.reason].filter(Boolean).join(' · ') || snapshot.detail);
     }
   }
 
-  private unknown(attempt: Attempt) {
-    if (!attempt.settlement) this.finish(attempt, { state: 'unknown', detail: msg('runtime.session.deliveryUnknown') });
+  private unknown(attempt: Attempt, reason?: HubText) {
+    if (!attempt.settlement) this.finish(attempt, { state: 'unknown', detail: attempt.design && reason
+      ? msg('runtime.session.deliveryFailure', { diagnostic: reason }) : msg('runtime.session.deliveryUnknown') });
   }
 
   private finish(attempt: Attempt, settlement: Settlement) {
     clearTimeout(attempt.timer);
+    attempt.release?.();
     attempt.settlement = settlement;
     if (settlement.state !== 'unknown' && settlement.state !== 'accepted') this.attempts.delete(attempt);
     this.changed();
