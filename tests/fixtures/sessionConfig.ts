@@ -20,6 +20,7 @@ export class ConfigFixture {
   reservationAvailable = false;
   modelReservation?: ConfigDesired;
   targetReservation?: string;
+  rootReservation?: ConfigDesired;
   reservedProvider: string | null = null;
   providerReservationAvailable = false;
   availability = { provider: true, target: true, account: true, model: true, service_tier: true, run_mode: true, root: true };
@@ -113,7 +114,9 @@ export class ConfigFixture {
     const reservations = this.modelReservation && desired.model
       ? { model: desired.model.id ? { model: { id: desired.model.id } } : {} }
       : this.targetReservation !== undefined && 'target' in desired
-        ? { target: desired.target ? { target: desired.target } : {} } : undefined;
+        ? { target: desired.target ? { target: desired.target } : {} }
+        : this.rootReservation && 'root' in desired
+          ? { run_mode: desired.root == null ? {} : { root: desired.root } } : undefined;
     const steps = ['account', 'model', 'service_tier', 'run_mode', 'target'].filter(k => k in changes || k === 'run_mode' && 'root' in changes);
     if (reservations?.model && !steps.includes('model')) steps.push('model');
     const errors = this.planStatus === 'invalid' ? ['CONFIG_MODEL_INVALID'] : [];
@@ -245,6 +248,11 @@ export class ConfigFixture {
             ? this.applyOutcome === 'partial' ? 'failed' : this.applyOutcome : undefined;
           const stopped = this.applyOutcome && index > (this.applyOutcome === 'partial' ? 1 : 0);
           if (outcome || stopped) return { setting, outcome: stopped ? 'not_attempted' : outcome };
+          if (setting === 'run_mode' && plan.reservations?.run_mode) {
+            const reserved = this.rootReservation = plan.reservations.run_mode;
+            return { setting, outcome: 'success', status: 'SUCCESS', reserved, committed: null,
+              reservation_outcome: 'root' in reserved ? 'registered' : 'cancelled', run_id: 'run', action_id: 'root' };
+          }
           if (setting === 'target' && plan.reservations?.target) {
             const reserved = plan.reservations.target;
             this.targetReservation = reserved.target ?? '';

@@ -2,7 +2,7 @@ import { useCallback, useLayoutEffect, useRef, useState, type ButtonHTMLAttribut
 import { t, useHubTranslation } from './i18n';
 import { ProviderIcon, providerName } from './ProviderIcon';
 import { runModeLabel } from './runModeLabel';
-import { isDirectRunMode, isSessionProvider, same, type ConfigAccount, type ConfigDesired, type ConfigModel, type SettingKey } from './runnerConfigContract';
+import { locationFields, isSessionProvider, same, type ConfigAccount, type ConfigDesired, type ConfigModel, type SettingKey } from './runnerConfigContract';
 import { EditAccountAvatarButton } from './AccountAvatar';
 import { accountAvatarKey, isAccountAvatarKey } from './accountAvatars';
 import type { RunnerTabAppearance } from './RunnerTabAppearance';
@@ -81,7 +81,8 @@ function QuickSettingsView({ values, popover, panel, onOpen, fast, directRoot, l
         })}
       </div>
     </div>
-    {open && panel && <QuickPopover anchor={open.anchor} label={panel.heading ?? label(open.field)} onDismiss={close}>
+    {open && panel && <QuickPopover anchor={open.anchor} label={panel.heading ?? label(open.field)}
+      showHeading={open.field !== 'location' || !directRoot} onDismiss={close}>
       {panel.notice}
       {panel.contents}
       <QuickOptionsStatus {...panel} />
@@ -194,7 +195,13 @@ export function QuickSettings({ catalog, startupControl = catalog.startupControl
   const [directory, setDirectory] = useState<string>();
   useLayoutEffect(() => { if (unavailable) close(); }, [close, unavailable]);
   const { provider, account, model, modelProvider, run_mode, target, root, service_tier } = selection;
-  const direct = isDirectRunMode(run_mode ?? undefined);
+  const location = locationFields(run_mode);
+  const direct = !location.target;
+  const previousMode = useRef(run_mode);
+  useLayoutEffect(() => {
+    if (previousMode.current !== run_mode && open?.field === 'location') close(true);
+    previousMode.current = run_mode;
+  }, [run_mode, open, close]);
   const providers = distinct(catalog.providers.filter(choice => !preconfigure || isSessionProvider(choice.agent_id)),
     choice => choice.agent_id);
   const providerLabel = (id?: string | null) => providers.find(choice => choice.agent_id === id)?.label
@@ -332,17 +339,30 @@ export function QuickSettings({ catalog, startupControl = catalog.startupControl
 
   function locationOptions() {
     return <>
+      {location.root && directoryOptions()}
+      {location.target && targetOptions()}
+    </>;
+  }
+
+  function directoryOptions() {
+    return <>
       {reserved.root != null && cancel('cancel-root', { root: null })}
       {directory !== undefined
         ? <DirectRootForm value={directory} disabled={!!blocked?.('root')} scope={open} allowClear={!preconfigure && !!root}
           onApply={value => apply({ root: value })} onChange={setDirectory} />
         : row('direct-root', t('config.root'), false, () => setDirectory(reserved.root ?? root ?? ''), {}, 'root')}
-      {preconfigure && root && row('unset-root', t('quick.unsetRoot'), false, () => apply({ root: null }), { action: true }, 'root')}
+      {root && (preconfigure || direct) && row('unset-root', t('quick.unsetRoot'), false,
+        () => apply({ root: preconfigure ? null : '' }), { action: true }, 'root')}
+    </>;
+  }
+
+  function targetOptions() {
+    return <>
       {preconfigure || (releaseTarget?.selected && reserved.target)
         ? unset(preconfigure ? target : undefined, () => apply({ target: null }))
         : releaseTarget &&
         <QuickOption label={t('quick.unset')} selected={releaseTarget.selected} action reason={releaseTarget.reason}
-          description={releaseTarget.selected ? undefined : t('quick.releaseContext')}
+          description={run_mode === 'design-run' && !releaseTarget.selected ? t('quick.releaseContext') : undefined}
           onSelect={() => { close(true); releaseTarget.run(); }} />}
       {distinct(catalog.targets, choice => choice.id).map(choice => row(choice.id, choice.project || choice.id,
         choice.id === target, () => apply({ target: choice.id }), { reserved: choice.id === reserved.target }))}
@@ -369,13 +389,14 @@ export function QuickSettings({ catalog, startupControl = catalog.startupControl
       mode: { ...view(roles?.committed?.label || run_mode && runModeLabel(run_mode), reserved.run_mode && runModeLabel(reserved.run_mode)),
         reason: roles?.committed && [runModeLabel('subagent-run'), roles.committed.id].join(' · ') },
       design: design && { ...view(design.value), reason: design.reason },
-      location: view(locationLabel ?? (direct ? root || (preconfigure ? labelTarget(target) : undefined) : labelTarget(target) || root),
-        [labelTarget(reserved.target), reserved.root].filter(Boolean).join(' · ')),
+      location: view(direct ? root : locationLabel ?? (labelTarget(target) || (location.root ? root : undefined)),
+        [location.target && labelTarget(reserved.target), location.root &&
+          (direct && reserved.root === '' ? t('quick.unsetRoot') : reserved.root)].filter(Boolean).join(' · ')),
     }} />;
 }
 
-function QuickPopover({ anchor, label, onDismiss, children }: {
-  anchor: HTMLButtonElement; label: string;
+function QuickPopover({ anchor, label, showHeading, onDismiss, children }: {
+  anchor: HTMLButtonElement; label: string; showHeading: boolean;
   onDismiss: (restoreFocus: boolean) => void; children: ReactNode;
 }) {
   const panel = useRef<HTMLDivElement>(null);
@@ -449,7 +470,7 @@ function QuickPopover({ anchor, label, onDismiss, children }: {
 
   return <div className="quick-popover" role="dialog" aria-label={label} tabIndex={-1} ref={panel}
     onFocusCapture={event => { focused.current = event.target; }} onKeyDown={handleKey}>
-    <div className="quick-heading">{label}</div>
+    {showHeading && <div className="quick-heading">{label}</div>}
     {children}
   </div>;
 }

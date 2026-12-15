@@ -153,6 +153,9 @@ for (const language of ['en', 'ko']) for (const theme of ['light', 'black']) {
     await page.keyboard.press('Escape');
     const rootLabel = language === 'en' ? 'Direct / Pure Direct Root' : 'Direct / Pure Direct 작업 경로';
     await quickField(page, rootLabel).click();
+    await expect(page.locator('.quick-popover .quick-option-label')).toHaveText([
+      language === 'en' ? 'Clear Direct Root' : 'Direct 루트 지우기',
+    ]);
     await root(page).locator('button').click();
     await expect(quickField(page, rootLabel)).toHaveText('/fixture/chosen folder');
     expect(await page.evaluate(() => window.__directoryPicker.resolves)).toBe(0);
@@ -198,6 +201,23 @@ test('add directory: Quick Settings discard picker results after edits, tab swit
   await setQuickRoot(page, '/runner original');
   const runnerTab = page.locator('.runner-row .nav-row');
   await expect(rootField).toHaveText('/runner original');
+  await rootField.click();
+  await page.evaluate(() => { window.__directoryPicker.mode = 'cancel'; });
+  await root(page).locator('button').click();
+  await expect(root(page).locator('input')).toHaveValue('/runner original');
+  await delayed(page, root(page));
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture;
+    f.sessions.get('pty-1').feature.config.current.run_mode = 'task-run';
+    await f.publish('pty-1', true);
+  });
+  await expect(quickField(page, 'Project / Target')).toBeVisible();
+  await expect(page.locator('.quick-popover')).toHaveCount(0);
+  await page.evaluate(() => window.__directoryPicker.finish('/stale mode'));
+  await chooseQuick(page, 'Run Mode', 'Direct Run');
+  await expect(rootField).toHaveText('/runner original');
+  expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.config.requests
+    .some(r => r.desired?.root === '/stale mode'))).toBe(false);
   await rootField.click();
   await delayed(page, root(page));
   await root(page).locator('input').fill('/newer draft');

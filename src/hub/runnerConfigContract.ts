@@ -107,6 +107,12 @@ export type ConfigPlan = { api_version: 1; revision: string; desired: ConfigDesi
 export type ConfigStep = 'account' | 'model' | 'service_tier' | 'run_mode' | 'target';
 export const isDirectRunMode = (mode?: string) => mode === 'direct-run' || mode === 'pure-direct-run';
 
+export function locationFields(mode?: string | null) {
+  const direct = isDirectRunMode(mode ?? undefined);
+  const both = !mode || mode === 'design-run';
+  return { target: !direct, root: direct || both };
+}
+
 export type ConfigReceipt = { setting: ConfigStep; outcome: 'success' | 'rejected' | 'cancelled' | 'failed' | 'unknown' | 'not_attempted';
   presentation_disposition?: unknown;
   reserved_account?: ConfigAccount | null; reservation_changed?: boolean | null;

@@ -245,6 +245,10 @@ test('Runner Quick Settings expose localized fields', async ({ page }) => {
     await chooseAppPreference(page, 'settings', 'language', locale);
     await page.keyboard.press('Escape');
     await expectQuickChoice(page, field, 'm0');
+    await quickField(page, locale === 'en' ? 'Project / Target' : '프로젝트 / 대상').click();
+    await expect(quickMenu(page)).not.toContainText(/\/clear|Direct/);
+    await expect(quickMenu(page).getByRole('button', { name: '—', exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
     await expect(page.locator('.task-panel')).toHaveCount(0);
   }
 });

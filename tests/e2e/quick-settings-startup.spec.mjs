@@ -22,6 +22,7 @@ test('same-account tabs keep separate inventories when one runtime reconnects', 
     await f.publish('pty-2', true);
     session.feature.config.models = () => models;
     session.control.state = 'ready';
+    session.control.presentationGeneration++;
     await f.publish('pty-2', true);
   }, updatedModels);
   await expectQuickChoice(page, 'Model', 'added');
@@ -55,7 +56,7 @@ test('Runner restart replaces visible models on both surfaces without restarting
     await expect(quickField(page, 'Model')).toHaveText('m0');
     for (const [field, kept, removed] of [['Reasoning effort', 'medium', 'high'], ['Fast Mode', 'Default', 'Fast on']]) {
       await quickField(page, field).click();
-      await expect(quickMenu(page).getByRole('button', { name: kept })).toBeVisible();
+      await expect(quickMenu(page).getByRole('button', { name: kept, exact: true })).toBeVisible();
       await expect(quickMenu(page).getByRole('button', { name: removed })).toHaveCount(0);
       await page.keyboard.press('Escape');
     }
@@ -391,6 +392,7 @@ test('Runner reconnect observes current state without replaying startup configur
     await f.publish('pty-1', true);
     session.feature.config.current.model = { id: 'm0', reasoning_effort: 'medium' };
     session.control.state = 'ready';
+    session.control.presentationGeneration++;
     await f.publish('pty-1', true);
   });
   await expect(quickField(page, 'Model')).toHaveText('m0');

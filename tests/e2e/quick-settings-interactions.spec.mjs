@@ -62,7 +62,9 @@ for (const confirm of [false, true]) test(`Runner Quick Settings ${confirm ? 'co
   await field.click();
   const unset = quickMenu(page).getByRole('button', { name: '—', exact: true });
   await expect(unset).toHaveAttribute('aria-current', 'false');
-  await expect(unset).toHaveAccessibleDescription('Release the current context and Target with /clear');
+  await expect(unset).not.toHaveAttribute('aria-description');
+  await expect(unset.locator('small')).toHaveCount(0);
+  await expect(quickMenu(page)).not.toContainText('/clear');
   await unset.click();
   const keep = page.getByRole('button', { name: 'Keep context' });
   await expect(keep).toBeVisible();
@@ -77,6 +79,10 @@ for (const confirm of [false, true]) test(`Runner Quick Settings ${confirm ? 'co
   expect(Object.values((await preferences(page))?.runnerSelections ?? {}).every(value => !value.target)).toBe(true);
   expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([{ id, command: '/clear' }]);
   expect(effects((await evidence(page)).find(entry => entry.id === id))).toEqual(before);
+  if (confirm) {
+    await chooseQuick(page, 'Project / Target', 'Exact');
+    await expect(field).toHaveText(/Exact/);
+  }
 });
 
 test('selecting a cold Provider in Single Entry leaves pooled Runners unchanged', async ({ page }) => {

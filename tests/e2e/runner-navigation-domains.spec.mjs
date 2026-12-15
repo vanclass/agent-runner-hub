@@ -179,6 +179,11 @@ for (const mode of ['task-run', 'issue-run', 'direct-run', 'pure-direct-run', 's
       }
       await expect(field).toHaveText(label);
       await expect(group.locator('.runner-row.active')).toHaveAttribute('data-runner-id', tab);
+      expect(await page.evaluate(({ id, tab }) => {
+        const { presentation } = JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1'));
+        const { feature } = window.__nativeFixture.sessions.get(id);
+        return [presentation.affinities[tab], presentation.executedModes, feature.observations.size];
+      }, { id, tab })).toEqual([mode, [mode], 0]);
       const input = page.locator('.composer textarea');
       await input.fill('first instruction');
       await input.press('Enter');

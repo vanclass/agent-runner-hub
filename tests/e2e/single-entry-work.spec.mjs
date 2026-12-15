@@ -446,9 +446,19 @@ test('Single Entry retains the instruction after partial configuration without r
 
 test('Single Entry preserves independently configured Direct Root and Target across mode changes', async ({ page }) => {
   await ready(page);
+  const target = quickField(page, 'Project / Target');
+  await expect(quickField(page, 'Run Mode')).toHaveText('Run Mode · —');
+  await target.click();
+  await expect(quickMenu(page).locator('[value="workspace"]')).toBeVisible();
+  await expect(quickMenu(page).locator('[value="project:Exact"]')).toBeVisible();
+  await chooseQuick(page, 'Project / Target', 'Direct / Pure Direct Root');
+  await setQuickRoot(page, '/early');
+  await chooseQuick(page, 'Project / Target', 'Exact');
   await chooseQuick(page, 'Run Mode', 'Direct Run');
   const root = quickField(page, 'Direct / Pure Direct Root');
+  await expect(root).toHaveText('/early');
   await root.click();
+  await expect(quickMenu(page).locator('[value="workspace"],[value="project:Exact"]')).toHaveCount(0);
   await setQuickRoot(page, 'D:/chosen directory');
   await expect(root).toHaveText('D:/chosen directory');
   await page.reload();
@@ -459,7 +469,17 @@ test('Single Entry preserves independently configured Direct Root and Target acr
   await chooseQuick(page, 'Run Mode', 'Direct Run');
   await expect(root).toHaveText('D:/chosen directory');
   await chooseQuick(page, 'Run Mode', 'Task Run');
-  await expect(quickField(page, 'Project / Target')).toHaveText('Exact');
+  await expect(target).toHaveText('Exact');
+  await chooseQuick(page, 'Run Mode', 'Issue Run');
+  await target.click();
+  await expect(quickMenu(page)).not.toContainText('Direct');
+  await page.keyboard.press('Escape');
+  await chooseQuick(page, 'Run Mode', 'Pure Direct Run');
+  await expect(root).toHaveText('D:/chosen directory');
+  await chooseQuick(page, 'Direct / Pure Direct Root', 'Clear Direct Root');
+  await expect(root).toHaveText('Direct / Pure Direct Root · —');
+  await chooseQuick(page, 'Run Mode', 'Task Run');
+  await expect(target).toHaveText('Exact');
 });
 
 test('work Single Entry settles matching Discussion before the Work start marker', async ({ page }) => {

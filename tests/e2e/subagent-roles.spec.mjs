@@ -253,6 +253,9 @@ test('Single Entry restores specialist preselection without Run and opens formal
 test('Explicitly unbound Single Entry refuses the bound fixture before selecting any role', async ({ page }) => {
   const mode = await entryRole(page, 0);
   await page.locator('.quick-grid button[name="location"]').click();
+  await expect(quickMenu(page)).not.toContainText('Direct / Pure Direct');
+  await expect(quickMenu(page).locator('form')).toHaveCount(0);
+  await expect(quickMenu(page).locator('[value="project:Exact"]')).toBeVisible();
   await quickMenu(page).locator('.quick-option[value=""]').click();
   await page.reload();
   await expect(mode).toHaveText('Choice 0');

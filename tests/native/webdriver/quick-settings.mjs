@@ -313,16 +313,18 @@ export function quickSettings(runnerRoot, entryOnly = false, latestOnly = false)
         await observe(o => o.run_mode === (mode.value === 'Issue Run' ? 'issue-run' : 'task-run'));
         await click(7);
         const targets = await choices();
-        const target = targets.find(o => !o.isAction && !o.selected && o.enabled && o.value !== 'Direct / Pure Direct Root');
+        assert.ok(!targets.some(o => o.value === 'Direct / Pure Direct Root'));
+        assert.ok(!await hub.dom.state('.quick-popover form'));
+        const target = targets.find(o => !o.isAction && !o.selected && o.enabled);
         assert.ok(target, 'No enabled alternate Target (' + targets.length + ' choices, '
           + targets.filter(o => o.enabled).length + ' enabled)');
         await choose(targets, target);
         await observe(o => o.context_location?.kind === 'target');
+        await click(6);
+        await hub.chooseQuickLabel('Direct Run');
+        const direct = await observe(o => o.run_mode === 'direct-run');
         await click(7);
-        const locationChoices = await choices();
-        const directRoot = locationChoices.find(o => o.enabled && o.value === 'Direct / Pure Direct Root');
-        assert.ok(directRoot, 'Direct Root is independently selectable in a Target-based mode');
-        await choose(locationChoices, directRoot);
+        assert.ok(!await hub.dom.state('.quick-popover button[value="workspace"]'));
         await hub.dom.changeValue('.quick-popover input', 'hub-relative-root-validation');
         await hub.dom.click('.quick-popover button[type="submit"]');
         let rejectedRoot;
@@ -335,7 +337,12 @@ export function quickSettings(runnerRoot, entryOnly = false, latestOnly = false)
           return disposition === 'runner_published' || disposition === 'silent'
             || browser.execute(() => !!document.querySelector('.runner-output-diagnostic'));
         }, 'Runner did not present its invalid-root rejection');
-        assert.equal(rejectedRoot.observation.context_location.kind, 'target');
+        assert.equal(rejectedRoot.observation.run_mode, 'direct-run');
+        assert.deepEqual(rejectedRoot.observation.context_location, direct.context_location);
+        await click(6);
+        await hub.chooseQuickLabel(mode.value);
+        await observe(o => o.run_mode === (mode.value === 'Issue Run' ? 'issue-run' : 'task-run')
+          && o.context_location?.kind === 'target');
         assert.ok(rejectedRoot.features.results.some(r => r.operation === 'session_config.plan' && r.state === 'rejected'
           && r.reply?.plan_status === 'invalid'), 'Runner must reject the invalid directory through its plan owner');
         await waitForCatalogs();

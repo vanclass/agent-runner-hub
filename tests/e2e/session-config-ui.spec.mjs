@@ -236,9 +236,11 @@ test('Quick Settings wait for the original reservation receipt and observe settl
     await f.publish('pty-1', true);
   });
   await expect(trigger).toHaveAttribute('aria-description', 'Reserved: Issue Run');
-  await expect(quickField(page, 'Project / Target')).toHaveAttribute('aria-description', 'Reserved: C:/reserved');
+  await expect(quickField(page, 'Project / Target')).not.toHaveAttribute('aria-description');
   await quickField(page, 'Project / Target').click();
-  await expect(quickMenu(page).getByText('Cancel reservation')).toHaveCount(1);
+  await expect(quickMenu(page).getByText('Cancel reservation')).toHaveCount(0);
+  await expect(quickMenu(page).locator('form')).toHaveCount(0);
+  await expect(quickMenu(page).locator('[value="workspace"]')).toHaveAttribute('aria-disabled', 'true');
   await page.keyboard.press('Escape');
   await expect(page.locator('.runner-quick-settings')).toHaveAttribute('aria-busy', 'false');
   expect(await page.evaluate(() => window.__nativeFixture.observationReads)).toEqual([]);
@@ -507,11 +509,15 @@ for (const [state, diagnostic] of [
 
 for (const fault of ['invalid', 'confirmation_required', 'unknown-config', 'root', 'unsupported']) {
   test('Runner Quick Settings keep the draft and surface ' + fault, async ({ page }) => {
-    await open(page);
+    await open(page, { quick: fault === 'root' });
     await page.evaluate(async fault => {
       const config = window.__nativeFixture.sessions.get('pty-1').feature.config;
       if (['invalid', 'confirmation_required'].includes(fault)) config.planStatus = fault;
-      if (fault === 'root') config.planStatus = 'invalid';
+      if (fault === 'root') {
+        Object.assign(config.current, { run_mode: 'direct-run', root: '/original' });
+        config.planStatus = 'invalid';
+        await window.__nativeFixture.publish('pty-1', true);
+      }
       if (fault === 'unknown-config') config.applyOutcome = 'unknown';
       if (fault === 'unsupported') {
         config.features.sessionConfig.operations = config.features.sessionConfig.operations.filter(op => op !== 'session_config.inspect');
@@ -520,10 +526,13 @@ for (const fault of ['invalid', 'confirmation_required', 'unknown-config', 'root
     }, fault);
     await composer(page).fill('keep me');
     if (fault === 'root') {
-      await quickField(page, 'Project / Target').click();
-      await quickMenu(page).getByRole('button', { name: 'Direct / Pure Direct Root', exact: true }).click();
+      const field = quickField(page, 'Direct / Pure Direct Root');
+      await field.click();
       await setQuickRoot(page, 'relative');
-      await expect(quickField(page, 'Run Mode')).toHaveText('Task Run');
+      await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.config.requests
+        .findLast(r => r.operation.endsWith('.plan'))?.desired)).toEqual({ root: 'relative' });
+      await expect(quickField(page, 'Run Mode')).toHaveText('Direct Run');
+      await expect(field).toHaveText('/original');
     } else if (fault === 'unsupported') {
       await expect(quickField(page, 'Model')).toBeEnabled();
       await quickField(page, 'Model').click();

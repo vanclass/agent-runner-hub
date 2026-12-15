@@ -5,7 +5,7 @@ import { defineNativeCase } from '../../../tools/native-probe/case.mjs';
 import { subagentCompletionMs } from '../../../tools/native-probe/limits.mjs';
 import { HubActions } from './hub-actions.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
-import { readyInstalledHub, stopWatching, visibleConnection } from './runner-flow.mjs';
+import { readConfigRequest, readyInstalledHub, stopWatching, visibleConnection } from './runner-flow.mjs';
 import { stageProducer } from './issue-sidebar-lifecycle.mjs';
 import { awaitActiveReservation, openQuickMenus } from './semantic-work.mjs';
 
@@ -17,6 +17,7 @@ async function targetChanges(hub, snapshot) {
     await hub.dom.click(trigger);
     const option = '.quick-popover .quick-option[value="' + target + '"]';
     assert.ok(await hub.dom.state(option), target);
+    assert.ok(!await hub.dom.state('.quick-popover form, .quick-popover [value="direct-root"]'));
     if (outcome === 'cancelled') {
       assert.equal(await hub.browser.execute(s => document.querySelector(s).getAttribute('aria-current'), option), 'true');
       assert.equal((await hub.dom.state('.quick-popover button[value="project:beta"] > .quick-reserved')).text, 'Reserved');
@@ -67,13 +68,11 @@ async function settings(hub, connection) {
   assert.ok(execution.owned_execution_alive);
   const targets = await targetChanges(hub, snapshot);
   const invalid = 'hub-missing-direct-root';
-  await hub.edit('directRoot', invalid);
-  let rootPlan;
-  await hub.wait(async () => {
-    rootPlan = (await snapshot()).features.results.findLast(r => r.operation === 'session_config.plan'
-      && r.reply?.desired?.root === invalid);
-    return rootPlan?.state === 'rejected';
-  }, 'No invalid Direct Root plan');
+  // Task Run has no Root editor. Exercise Runner's validation separately without Apply.
+  const { result: rootPlan } = await readConfigRequest(hub.browser, connection, {
+    operation: 'session_config.plan', api_version: 1, desired: { root: invalid },
+  });
+  assert.equal(rootPlan.state, 'rejected');
   assert.deepEqual(rootPlan.reply.desired, { root: invalid });
   assert.deepEqual(rootPlan.reply.errors, ['DIRECT_WORKING_PATH_INVALID']);
   assert.equal((await snapshot()).observation.session_config.pending_settings.target, 'project:alpha');

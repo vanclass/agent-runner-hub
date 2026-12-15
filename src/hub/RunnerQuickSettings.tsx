@@ -1,6 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { i18n, t, tr, useHubTranslation } from './i18n';
-import { isDirectRunMode } from './runnerConfigContract';
 import type { RunnerSession } from './RunnerSession';
 import type { RunnerConfigConfirmation } from './RunnerConfigConfirmation';
 import { nextModel } from './runnerConfigDefaults';
@@ -21,8 +20,7 @@ export function RunnerQuickSettings({ session }: { session: RunnerSession }) {
   const pending = config.busy || quick.changeActive || confirmation.interactionBusy;
   const design = useDesignSelection(control, follow, pending);
   const reserved = { ...config.pendingSettings, account: config.reservedAccount, provider: config.reservedProvider };
-  const locationLabel = isDirectRunMode(settings?.run_mode) && location?.kind === 'direct_root' ? location.path
-    : location?.kind === 'target' && settings?.target !== '' ? location.label : undefined;
+  const locationLabel = location?.kind === 'target' && settings?.target ? location.label : undefined;
   return <QuickSettings startupControl={control} catalog={config.quickSettingsCatalog} installationRoot={session.installationRoot}
     avatarPreview={session.tabView} selection={{ ...settings, provider: config.observedAgentId }}
     reserved={reserved} effectiveTier={observation?.selection.service_tier}

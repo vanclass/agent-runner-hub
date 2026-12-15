@@ -1,7 +1,7 @@
 import type { RunnerStatusNotifications } from './RunnerStatusNotifications';
 import { runnerOwnsPresentation } from './runnerSubmission';
 import { errorText, HubError, msg, type HubText } from './i18n';
-import { copy, isDirectRunMode, same, type ConfigDesired, type SettingKey } from './runnerConfigContract';
+import { copy, isDirectRunMode, locationFields, same, type ConfigDesired, type SettingKey } from './runnerConfigContract';
 import type { RunMode } from './RunnerNavigation';
 import type { HubSelections } from './HubSelections';
 import { appliedRunMode, confirmedSettings, planDiagnostic, type ConfigApplication, type RunnerConfigService } from './RunnerConfigService';
@@ -165,6 +165,8 @@ export class RunnerQuickConfig {
     if (config.capability?.independent_quick_settings && (!this.control.observationFresh || this.control.snapshot.deliveryIncomplete))
       return { state: 'unverified', application, reason: msg('runtime.entry.freshUnavailable') } as const;
     const supported = key === 'provider' ? !!config.providerAction : config.supports('plan') && config.supports('apply');
+    if (assignment === undefined && (key === 'target' || key === 'root') && !locationFields(config.settings?.run_mode)[key])
+      return { state: 'unavailable', application, reason: msg('assignment.unavailable') } as const;
     if (application === 'unavailable' || assignment !== undefined && key === 'provider'
       && config.capability?.independent_quick_settings && application !== 'immediate')
       return { state: 'unavailable', application, reason: msg('assignment.unavailable') } as const;
@@ -271,7 +273,8 @@ export class RunnerQuickConfig {
           if (step.setting === 'run_mode' && application.result.current
             && application.result.current.run_mode !== step.committed.run_mode) continue;
           const verified = step.setting === 'run_mode'
-            ? desired.run_mode ? ['run_mode', 'root'] as const : ['root'] as const
+            ? !desired.run_mode ? ['root'] as const
+              : locationFields(desired.run_mode).root ? ['run_mode', 'root'] as const : ['run_mode'] as const
             : [step.setting];
           for (const key of verified) Object.assign(committed, { [key]: step.committed[key] });
         }

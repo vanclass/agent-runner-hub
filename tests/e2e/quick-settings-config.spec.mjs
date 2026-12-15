@@ -172,12 +172,118 @@ test('Latest stays qualified across Provider changes', async ({ page }) => {
   ]);
 });
 
-test('Active Direct Run reselects unset to cancel only the Target reservation', async ({ page }) => {
-  await restore(page, [null], { latest: true, quickConfirm: true, startupConfig: { 'pty-1': {
-    current: { target: '', run_mode: 'direct-run', root: '/fixture/folder' },
+test('location follows committed mode and retains independent destinations', async ({ page }, info) => {
+  await setup(page);
+  const field = page.locator('.quick-grid button[name=location]'), menu = quickMenu(page);
+  const path = '/fixture/' + 'long directory/'.repeat(12) + 'end';
+  const mode = name => chooseQuick(page, 'Run Mode', name);
+  const open = async direct => {
+    await field.click();
+    await expect(menu.locator('form')).toHaveCount(direct ? 1 : 0);
+    await expect(menu.locator('button[value="workspace"],button[value="project:Exact"]')).toHaveCount(direct ? 0 : 2);
+    await expect(menu.getByRole('button', { name: '—', exact: true })).toHaveCount(direct ? 0 : 1);
+    await expect(menu).not.toContainText('/clear');
+    if (!direct) await expect(menu).not.toContainText('Direct / Pure Direct');
+    await expect(menu.locator('.quick-heading, .directory-field label')).toHaveText([
+      direct ? 'Direct / Pure Direct Root' : 'Project / Target',
+    ]);
+  };
+  await open(false);
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+  await expect(field).toHaveText(/^Exact/);
+  await mode('Direct Run');
+  await expect(field).toHaveText('—');
+  await open(true);
+  const input = menu.getByRole('textbox');
+  await input.fill(path);
+  await input.selectText();
+  await input.press('ControlOrMeta+x');
+  await expect(input).toHaveValue('');
+  await input.press('ControlOrMeta+v');
+  await expect(menu.getByRole('textbox')).toHaveValue(path);
+  await menu.getByRole('textbox').press('Enter');
+  await expect(field).toHaveText(path);
+  await page.setViewportSize({ width: 640, height: 650 });
+  await expect(field).toHaveAttribute('title', 'Direct / Pure Direct Root · ' + path);
+  expect(await field.evaluate(b => b.scrollWidth > b.clientWidth && getComputedStyle(b).textOverflow === 'ellipsis')).toBe(true);
+  await mode('Task Run');
+  await expect(field).toHaveText(/^Exact/);
+  await expect(field).toHaveAttribute('title', /long registered Target/);
+  await mode('Direct Run');
+  await expect(field).toHaveText(path);
+  await open(true);
+  await expect(menu.getByRole('textbox')).toHaveValue(path);
+  await menu.screenshot({ path: info.outputPath('directory.png') });
+  await menu.getByRole('button', { name: 'Clear Direct Root' }).click();
+  await expect(field).toHaveText('—');
+  await mode('Task Run');
+  await expect(field).toHaveText(/^Exact/);
+  await mode('Issue Run');
+  await open(false);
+  await menu.screenshot({ path: info.outputPath('targets.png') });
+  await page.keyboard.press('Escape');
+  await expect(field).toBeFocused();
+  await mode('Pure Direct Run');
+  await open(true);
+  await page.locator('textarea[data-instruction]').click();
+  await expect(menu).toHaveCount(0);
+  const session = (await evidence(page)).find(s => s.id === 'pty-1');
+  expect(session.settings).toMatchObject({ target: 'project:Exact', root: '', run_mode: 'pure-direct-run' });
+  expect(effects(session).filter(r => r.operation.endsWith('.apply')).map(r => r.desired)).toEqual([
+    { target: 'project:Exact' }, { run_mode: 'direct-run' }, { root: path }, { run_mode: 'task-run' },
+    { run_mode: 'direct-run' }, { root: '' }, { run_mode: 'task-run' }, { run_mode: 'issue-run' },
+    { run_mode: 'pure-direct-run' },
+  ]);
+});
+
+test('Subagent Run exposes the optional Target only', async ({ page }) => {
+  await restore(page, [null], { startupConfig: { 'pty-1': {
+    current: { run_mode: 'subagent-run', target: '', root: '/hidden' },
   } } });
   await runner(page, 0).click();
-  const location = 'Direct / Pure Direct Root';
+  const field = quickField(page, 'Project / Target');
+  await expect(field).toHaveText('—');
+  await field.click();
+  await expect(quickMenu(page).locator('form')).toHaveCount(0);
+  await expect(quickMenu(page)).not.toContainText('Direct / Pure Direct');
+  await expect(quickMenu(page).getByRole('button', { name: '—' })).toHaveAttribute('aria-current', 'true');
+  await chooseQuick(page, 'Project / Target', 'Exact');
+  await expect(field).toHaveText(/^Exact/);
+});
+
+test('a reserved directory clear stays visible and cancels with null', async ({ page }) => {
+  await restore(page, [null], { latest: true, startupConfig: { 'pty-1': {
+    current: { run_mode: 'direct-run', root: '/kept' },
+  } } });
+  await runner(page, 0).click();
+  const field = quickField(page, 'Direct / Pure Direct Root');
+  await expect(field).toHaveText('/kept');
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture, c = f.sessions.get('pty-1').feature.config;
+    c.rootReservation = {};
+    const configuration = c.configuration.bind(c);
+    c.configuration = () => ({ ...configuration(), setting_application: { root: 'reservation' },
+      pending_settings: { target: 'project:Exact', ...c.rootReservation } });
+    await f.publish('pty-1', true);
+  });
+  await chooseQuick(page, 'Direct / Pure Direct Root', 'Clear Direct Root');
+  await expect(field).toHaveAttribute('aria-description', 'Reserved: Clear Direct Root');
+  await expect(field).toContainText('/kept');
+  await chooseQuick(page, 'Direct / Pure Direct Root', 'Cancel reservation');
+  await expect(field).not.toHaveAttribute('aria-description');
+  const [session] = await evidence(page);
+  expect(session.settings).toMatchObject({ root: '/kept', run_mode: 'direct-run' });
+  expect(effects(session).map(r => r.desired)).toEqual([{ root: '' }, { root: '' }, { root: null }, { root: null }]);
+});
+
+test('Active Task Run reselects unset to cancel only the Target reservation', async ({ page }) => {
+  await restore(page, [null], { latest: true, quickConfirm: true, startupConfig: { 'pty-1': {
+    current: { target: '', run_mode: 'task-run', root: '/fixture/folder' },
+  } } });
+  await runner(page, 0).click();
+  const location = 'Project / Target';
+  await expect(quickField(page, location)).toHaveText('—');
   await expectQuickChoice(page, location, 'Exact');
   await page.evaluate(async () => {
     const f = window.__nativeFixture, s = f.sessions.get('pty-1'), c = s.feature.config;
@@ -199,7 +305,7 @@ test('Active Direct Run reselects unset to cancel only the Target reservation', 
   await expect(field).not.toHaveAttribute('aria-description', /Reserved/);
   await expect(quickField(page, 'Run Mode')).toHaveAttribute('aria-description', 'Reserved: Issue Run');
   const [session] = await evidence(page);
-  expect(session.settings).toMatchObject({ target: '', run_mode: 'direct-run', root: '/fixture/folder' });
+  expect(session.settings).toMatchObject({ target: '', run_mode: 'task-run', root: '/fixture/folder' });
   expect(effects(session).map(r => r.desired)).toEqual([
     { target: 'project:Exact' }, { target: 'project:Exact' }, { target: null }, { target: null },
   ]);
@@ -223,10 +329,10 @@ test('Active Work keeps all controls open and gates Target and Root separately',
   await quickField(page, 'Project / Target').click();
   const option = name => quickMenu(page).locator('button.quick-option').filter({ hasText: name });
   await expect(option('Exact')).toHaveAttribute('aria-disabled', 'true');
-  await expect(option('Direct / Pure Direct Root')).toHaveAttribute('aria-disabled', 'false');
+  await expect(option('Direct / Pure Direct Root')).toHaveCount(0);
   await publish(true);
   await expect(option('Exact')).toHaveAttribute('aria-disabled', 'false');
-  await expect(option('Direct / Pure Direct Root')).toHaveAttribute('aria-disabled', 'true');
+  await expect(option('Direct / Pure Direct Root')).toHaveCount(0);
   await page.keyboard.press('Escape');
   await chooseQuick(page, 'Fast Mode', 'Fast on');
   await expect(quickField(page, 'Fast Mode')).toHaveAttribute('aria-description', 'Next execution: Fast on');
