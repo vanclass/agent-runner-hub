@@ -53,10 +53,7 @@
   padding: 10px 14px;
 }
 .process-summary dt { color: var(--muted); font-weight: 500; }
-.process-summary dt:has(button:focus, button:hover) [role=tooltip]:not([hidden]),
-.process-summary [role=tooltip]:not([hidden]):hover { display: block; }
 .process-summary [role=tooltip] {
-  display: none;
   position: absolute;
   inset-inline: 0;
   max-width: 360px;

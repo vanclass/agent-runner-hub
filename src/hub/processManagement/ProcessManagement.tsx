@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from 'react';
+import { useEffect, useId, useState, type ReactNode } from 'react';
 import { usePin, useProcessDisplay } from './window';
 import { t } from '../i18n';
 import { processTree, type Row } from './snapshot';
@@ -37,18 +37,54 @@ function ProcessRow({ row, totalMemory, depth, expanded, toggle }: {
   );
 }
 
-function MetricHeading({ label, help }: { label: string; help: string }) {
+type Metric = 'cpu' | 'memory';
+
+function MetricSummary({ total, resident, memoryLabel }: { total: Row; resident: boolean; memoryLabel: string }) {
   const id = useId();
-  const [dismissed, setDismissed] = useState(false);
-  return <dt>
-    <button type="button" aria-describedby={id}
-      onPointerEnter={() => setDismissed(false)} onFocus={() => setDismissed(false)}
-      onClick={() => setDismissed(false)}
-      onKeyDown={event => { if (event.key === 'Escape') setDismissed(true); }}>
-      {label}<span aria-hidden="true">?</span>
-    </button>
-    <span role="tooltip" id={id} hidden={dismissed}>{help}</span>
-  </dt>;
+  const [focused, setFocused] = useState<Metric | null>(null);
+  const [hovered, setHovered] = useState<Metric | null>(null);
+  const active = hovered ?? focused;
+
+  useEffect(() => {
+    if (!active) return;
+    function dismiss(event: KeyboardEvent) {
+      if (event.key !== 'Escape') return;
+      setFocused(null);
+      setHovered(null);
+    }
+    document.addEventListener('keydown', dismiss);
+    return () => document.removeEventListener('keydown', dismiss);
+  }, [active]);
+
+  function heading(metric: Metric, label: string, help: string) {
+    const description = id + metric;
+    return <dt onPointerEnter={() => setHovered(metric)} onPointerLeave={() => setHovered(null)}>
+      <button type="button" aria-describedby={description}
+        onFocus={() => {
+          setFocused(metric);
+          if (hovered !== metric) setHovered(null);
+        }}
+        onBlur={() => setFocused(null)}
+        onClick={event => {
+          if (event.currentTarget.matches(':focus')) setFocused(metric);
+          else setHovered(metric);
+        }}>
+        {total.label + ' · ' + label}<span aria-hidden="true">?</span>
+      </button>
+      <span role="tooltip" id={description} hidden={active !== metric}>{help}</span>
+    </dt>;
+  }
+
+  return <dl className="process-summary" aria-label={total.label}>
+    <div>
+      {heading('cpu', t('processManagement.cpu'), t('processManagement.cpuHelp'))}
+      <dd>{reading(total.cpu, '%')}</dd>
+    </div>
+    <div>
+      {heading('memory', memoryLabel, t(resident ? 'processManagement.residentNote' : 'processManagement.note'))}
+      <dd>{reading(total.memory, 'MiB')}</dd>
+    </div>
+  </dl>;
 }
 
 export function ProcessManagement({ generation }: { generation: string }) {
@@ -94,18 +130,8 @@ export function ProcessManagement({ generation }: { generation: string }) {
     {pin.failed && <div role="alert" className="process-error">{t('processManagement.pinError')}</div>}
     {failed && <div role="alert" className="process-error">{t('processManagement.displayError')}</div>}
     <div className="process-actions">
-      {total ? <dl className="process-summary" aria-label={total.label}>
-        <div>
-          <MetricHeading label={total.label + ' · ' + t('processManagement.cpu')}
-            help={t('processManagement.cpuHelp')} />
-          <dd>{reading(total.cpu, '%')}</dd>
-        </div>
-        <div>
-          <MetricHeading label={total.label + ' · ' + memoryLabel}
-            help={t(resident ? 'processManagement.residentNote' : 'processManagement.note')} />
-          <dd>{reading(total.memory, 'MiB')}</dd>
-        </div>
-      </dl> : busy && <span role="status" className="process-busy">{t('processManagement.loading')}</span>}
+      {total ? <MetricSummary total={total} resident={resident} memoryLabel={memoryLabel} />
+        : busy && <span role="status" className="process-busy">{t('processManagement.loading')}</span>}
     </div>
     <div className="process-table" aria-busy={busy}>
       {total && <table>

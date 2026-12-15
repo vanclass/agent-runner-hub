@@ -93,6 +93,71 @@ test('automatic process tree keeps partial values, promotion and exit distinct',
   expect(await page.evaluate(() => window.samples)).toBe(4);
 });
 
+for (const [width, height] of [[500, 400], [820, 620]]) {
+  test(`metric help follows keyboard and pointer at ${width}x${height}`, async ({ page }) => {
+    await page.goto('/tests/fixtures/hub.html?process');
+    await openAppMenu(page, 'tools');
+    await page.evaluate(() => {
+      const bridge = window.__TAURI_INTERNALS__;
+      const invoke = bridge.invoke;
+      let sample = 0;
+      bridge.invoke = async (command, args) => command !== 'hub_process_snapshot' ? invoke(command, args) : {
+        memoryKind: 'privateWorkingSet',
+        native: { pid: 1, name: 'hub', cpu: ++sample, memory: 0 },
+        webview: { processes: [], complete: true },
+        runners: [],
+      };
+    });
+    await appItem(page, 'process-management').click();
+    await page.setViewportSize({ width, height });
+    const view = page.locator('.process-management');
+    const headings = view.locator('dt button');
+    const tips = view.getByRole('tooltip');
+    const away = view.locator('h1');
+    const help = ['logical processors', 'Crashpad'];
+    for (const index of [0, 1]) {
+      await view.locator('header button').focus();
+      const other = headings.nth(1 - index);
+      await other.hover();
+      await expect(tips).toContainText(help[1 - index]);
+      await page.keyboard.press('Escape');
+      await expect(tips).toHaveCount(0);
+      await away.hover();
+      await other.hover();
+      await expect(tips).toContainText(help[1 - index]);
+      await away.hover();
+      await expect(tips).toHaveCount(0);
+      await page.keyboard.press('Tab');
+      if (index) await page.keyboard.press('Tab');
+      await expect(headings.nth(index)).toBeFocused();
+      await expect(tips).toContainText(help[index]);
+      await expect(tips).toBeInViewport({ ratio: 1 });
+      await other.hover();
+      await expect(tips).toHaveCount(1);
+      await expect(tips).toContainText(help[1 - index]);
+      await expect(headings.nth(index)).toBeFocused();
+      await away.hover();
+      await expect(tips).toContainText(help[index]);
+      await other.hover();
+      await page.keyboard.press('Escape');
+      await expect(tips).toHaveCount(0);
+      const cpu = view.locator('.process-summary dd').first();
+      await expect(cpu).not.toHaveText(await cpu.innerText());
+      await expect(tips).toHaveCount(0);
+      await expect(headings.nth(index)).toBeFocused();
+      await away.hover();
+      await expect(tips).toHaveCount(0);
+      await page.keyboard.press('Enter');
+      await expect(tips).toContainText(help[index]);
+      await headings.nth(index).hover();
+      await page.keyboard.press(index ? 'Shift+Tab' : 'Tab');
+      await expect(other).toBeFocused();
+      await expect(tips).toContainText(help[1 - index]);
+      await away.hover();
+    }
+  });
+}
+
 test('minimum size keeps the inspected session in place during membership changes', async ({ page }, info) => {
   await page.goto('/tests/fixtures/hub.html?process');
   await openAppMenu(page, 'tools');
