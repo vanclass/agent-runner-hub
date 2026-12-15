@@ -863,7 +863,8 @@ test('Hub close preserves suspended, waiting and idle Direct recovery without re
     issue.activity = 'attention';
     issue.observation.issue_run_user_action = { schema_version: 'issue-run-user-action-v1',
       status: 'required', issue_run_id: 'issue-1', state_revision: 1,
-      requirements: [{ kind: 'clarification', request_key: '', request_version: '' }] };
+      requirements: [{ kind: 'clarification', request_key: 'action', request_version: 'digest',
+      work_group_id: '', waiting_since: '' }] };
     const direct = f.connectedRecovery(f.sessions.get('pty-2'));
     Object.assign(direct.lifecycle, { disposition: 'in_use', terminal: false, ownership: 'in_use',
       evidence: { owner: 'direct_generation', state: 'completed', phase: 'exited', sealed: false } });

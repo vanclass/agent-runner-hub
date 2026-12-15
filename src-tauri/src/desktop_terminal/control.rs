@@ -104,8 +104,18 @@ pub struct Attention {
     pub awaiting_user_command_reason: String, pub suspension_status: String, pub suspension_reason: String,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct DirectUserAction {
+    pub kind: String, pub request_id: String, pub waiting_since: String, pub state: String,
+}
+fn direct_action<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Option<DirectUserAction>, D::Error> {
+    let action = serde_json::from_value::<DirectUserAction>(Value::deserialize(decoder)?).ok();
+    Ok(action.filter(|a| a.kind == "browser_authentication" && !a.request_id.is_empty()
+        && !a.waiting_since.is_empty() && matches!(a.state.as_str(), "waiting" | "responded" | "cancelled")))
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct UserActionRequirement {
     pub kind: String, pub request_key: String, pub request_version: String,
+    pub waiting_since: String, pub work_group_id: String,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct IssueRunUserAction {
@@ -195,6 +205,8 @@ pub struct Observation {
     pub brief_staging: Option<BriefStaging>,
     #[serde(default, deserialize_with = "startup_provider", skip_serializing_if = "Option::is_none")]
     pub configured_startup_agent_id: Option<StartupProvider>,
+    #[serde(default, deserialize_with = "direct_action", skip_serializing_if = "Option::is_none")]
+    pub direct_user_action: Option<DirectUserAction>,
     #[serde(default, deserialize_with = "user_action", skip_serializing_if = "Option::is_none")]
     pub issue_run_user_action: Option<IssueRunUserAction>,
     #[serde(default, deserialize_with = "issue_execution", skip_serializing_if = "Option::is_none")]

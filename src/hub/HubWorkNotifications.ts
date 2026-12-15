@@ -1,20 +1,24 @@
 import { checkpoint, retained } from './hubAttachment';
+import { requestLabel, type RequestKind } from './runModeLabel';
 import type { RunnerObservation } from './runnerControl';
 import type { RunnerSession } from './RunnerSession';
 import type { RunnerSessions } from './RunnerSessions';
-import { issueUserAction, taskPreparationFailed, workKey, type TaskOperation, type WorkAttempt, type WorkSuccess } from './runnerWork';
+import { browserAuthentication, issueUserAction, taskPreparationFailed, workKey, type TaskOperation, type WorkAttempt, type WorkSuccess } from './runnerWork';
 import type { DesktopNotification } from './desktopNotifications';
 import type { DispatchNotification } from './notificationDispatch';
 
 type Outcome = 'workCompleted' | 'workInterrupted';
 type Request = { scope: string; keys: string[]; revision?: number };
 type TabState = { completed: Set<string>; interruptions: Set<string>; nextCard: number;
-  attention?: string[]; request?: Request; cards?: { id: string; keys: string[] }[] };
+  runnerSessionId?: string; attention?: string[]; request?: Request; cards?: { id: string; keys: string[] }[] };
 
 export type RunnerNotice = {
   tabId: string;
   eventId: string | number;
   category: Outcome | 'userRequest';
+  requestContext?: () => string;
+  requestActive?: () => boolean;
+  runnerSessionId?: string;
   tabName: string;
   runMode: string;
   project?: string;
@@ -43,13 +47,15 @@ function attentionRequests(observation: RunnerObservation, control: RunnerSessio
   if (execution.lifecycle_state === 'AWAITING_USER_COMMAND'
     && ['authentication_recovery', 'model_recovery', 'capacity_exhausted'].includes(reason)) keys.push(reason);
   if (response && attention.foreground_interaction_active && !keys.length
-    && observation.issue_run_user_action?.status !== 'required'
+    && observation.issue_run_user_action?.status !== 'required' && !browserAuthentication(observation)
     && observation.subagent_run?.session_state !== 'output_correction_required') keys.push('foreground');
   return keys;
 }
 
 function workRequest(attempt: WorkAttempt | undefined, observation: RunnerObservation): Request | undefined {
   const work = attempt?.work;
+  const authentication = browserAuthentication(observation);
+  if (authentication) return { scope: observation.run_mode, keys: [authentication.request_id] };
   if (observation.run_mode === 'issue-run') {
     const signal = observation.issue_run_user_action;
     const bound = work?.run_mode === 'issue-run' && (!work.terminal || work.work_id?.id === signal?.issue_run_id);
@@ -57,7 +63,7 @@ function workRequest(attempt: WorkAttempt | undefined, observation: RunnerObserv
     if (status === 'unknown' || !signal) return;
     if (bound && work.terminal) return { scope: 'issue:' + signal.issue_run_id, keys: [] };
     return { scope: 'issue:' + signal.issue_run_id, revision: signal.state_revision ?? undefined,
-      keys: status === 'required' ? signal.requirements.map(r => JSON.stringify([r.kind, r.request_key, r.request_version])) : [] };
+      keys: status === 'required' ? signal.requirements.map(r => JSON.stringify([r.kind, r.work_group_id, r.request_key, r.request_version])) : [] };
   }
 
   const signal = observation.subagent_run;
@@ -180,6 +186,7 @@ export class HubWorkNotifications {
         completed: string[]; interruptions: string[];
       }>('notices:' + id);
       state = { nextCard: saved?.nextCard ?? 0, attention: saved?.attention, request: saved?.request,
+        runnerSessionId: saved?.runnerSessionId,
         cards: saved?.cards, completed: new Set(saved?.completed), interruptions: new Set(saved?.interruptions) };
       this.tabs.set(id, state);
     }
@@ -201,16 +208,23 @@ export class HubWorkNotifications {
   }
 
   private deliver({ view, control }: RunnerSession, runMode: string, category: RunnerNotice['category'],
-    { completionKey, revision, preparation, operation, keys }: Pick<RunnerNotice, 'revision' | 'preparation' | 'operation'>
-      & { completionKey?: string; keys?: string[] } = {}) {
+    { completionKey, revision, preparation, operation, keys, contexts }: Pick<RunnerNotice, 'revision' | 'preparation' | 'operation'>
+      & { completionKey?: string; keys?: string[]; contexts?: Map<string, RequestKind> } = {}) {
     const observation = control.observationFresh ? control.snapshot.observation : undefined;
     const target = observation?.run_mode === runMode ? observation.target : undefined;
     const eventId = completionKey ?? ++this.tabState(view.id).nextCard;
+    const card = keys && { id: '', keys };
     const popup = this.card({ tabId: view.id, eventId, tabName: view.name, runMode, category,
       project: target?.binding_state === 'bound' ? target.project || undefined : undefined,
+      runnerSessionId: control.snapshot.runnerSessionId ?? undefined,
+      requestActive: card ? () => card.keys.length > 0 : undefined,
+      requestContext: card && contexts ? () => requestLabel(card.keys.flatMap(key => contexts.get(key) ?? [])) : undefined,
       revision, preparation, operation });
     const state = this.tabState(view.id);
-    if (keys) (state.cards ??= []).push({ id: popup.id, keys });
+    if (card) {
+      card.id = popup.id;
+      (state.cards ??= []).push(card);
+    }
     void this.save(view.id, state).then(() => {
       if (this.tabs.get(view.id) === state && (!keys || state.cards?.some(item => item.id === popup.id)))
         this.dispatch({ popup, sound: category });
@@ -230,6 +244,12 @@ export class HubWorkNotifications {
 
   private observeRequests(session: RunnerSession, attempt: WorkAttempt | undefined, observation: RunnerObservation) {
     const state = this.tabState(session.view.id);
+    const owner = session.control.snapshot.runnerSessionId;
+    if (owner && state.runnerSessionId && owner !== state.runnerSessionId) {
+      this.retire(session.view.id, []);
+      state.request = state.attention = undefined;
+    }
+    if (owner) state.runnerSessionId = owner;
     const attention = attentionRequests(observation, session.control);
     const request = workRequest(attempt, observation);
     const previous = state.request;
@@ -241,12 +261,21 @@ export class HubWorkNotifications {
         || request.revision === undefined || request.revision >= previous.revision) state.request = request;
     } else if (attempt?.work?.terminal && (previous?.scope === 'issue:' + attempt.work.work_id?.id
         || previous?.scope === workKey(attempt, attempt.work))
+      || previous?.scope === 'direct-run' || previous?.scope === 'pure-direct-run'
       || !['issue-run', 'subagent-run'].includes(observation.run_mode)
       || previous?.scope.startsWith('issue:') !== (observation.run_mode === 'issue-run')) state.request = undefined;
     state.attention = attention;
     const active = keys(attention, state.request);
     const added = active.filter(key => !old.includes(key));
     this.retire(session.view.id, active);
-    if (added.length) this.deliver(session, observation.run_mode, 'userRequest', { keys: added });
+    if (!added.length) return;
+    const contexts = new Map<string, RequestKind>();
+    const authentication = browserAuthentication(observation);
+    keys([], request).forEach((key, index) => {
+      const kind = authentication?.kind ?? (observation.run_mode === 'issue-run'
+        ? observation.issue_run_user_action?.requirements[index].kind : undefined);
+      if (kind) contexts.set(key, kind);
+    });
+    this.deliver(session, observation.run_mode, 'userRequest', { keys: added, contexts });
   }
 }

@@ -26,6 +26,6 @@ export type RunnerView = {
   readonly issueRunActivityGroups?: IssueRunActivityGroups;
   readonly removalRisk?: RunnerRemovalRisk;
   readonly unreadCompletion?: boolean;
-  readonly issueUserActionRequired?: boolean;
+  readonly requestKinds?: readonly import('./runModeLabel').RequestKind[];
   readonly closing?: boolean;
 };

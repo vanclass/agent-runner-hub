@@ -1,3 +1,20 @@
+import { t } from './i18n';
+import type { DirectUserAction, IssueRunUserAction } from './runnerControl';
+
+export type RequestKind = DirectUserAction['kind'] | IssueRunUserAction['requirements'][number]['kind'];
+
+export function requestLabel(kinds: readonly RequestKind[]) {
+  const labels = {
+    browser_authentication: 'tabs.states.browser_authentication',
+    clarification: 'tabs.states.clarification',
+    approval: 'tabs.states.approval',
+    discussion: 'tabs.states.discussion',
+    human_request: 'tabs.states.human_request',
+    dialogue: 'tabs.states.dialogue',
+  } as const;
+  return [...new Set(kinds)].map(kind => t(labels[kind])).join(' · ');
+}
+
 /** Display names only; Runner protocol and persisted mode IDs stay unchanged. */
 export function runModeLabel(mode: string): string {
   switch (mode) {

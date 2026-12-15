@@ -810,15 +810,58 @@ fn same_connection_replaces_provider_commands_and_capabilities() {
     }
 }
 #[test]
+fn direct_user_action_event_survives_late_baseline() {
+    let mut p = event_control();
+    let subscribe = follow_up(&mut p, Instant::now()).unwrap();
+    p.response(subscription_accepted(&subscribe)).unwrap();
+    let baseline = follow_up(&mut p, Instant::now()).unwrap()["request_id"].as_u64().unwrap();
+    p.written_bytes = p.queued_bytes;
+    let mut event = hello();
+    event["subscription_id"] = subscribe["request_id"].clone();
+    event["sequence"] = json!(1);
+    event["source"] = json!({"kind":"runner","owner":"observation"});
+    event["event_type"] = json!("runner.observation.changed");
+    event["payload"]["observation"] = observed(1, "attention")["observation"].clone();
+    event["payload"]["observation"]["run_mode"] = json!("direct-run");
+    event["payload"]["observation"]["direct_user_action"] = json!({
+        "kind":"browser_authentication","request_id":"A","waiting_since":"origin","state":"waiting"});
+    p.notification(event).unwrap();
+    p.response(observed(baseline, "idle")).unwrap();
+    assert_eq!(p.snapshot.activity, Activity::Attention);
+    assert_eq!(p.snapshot.observation.unwrap().direct_user_action.unwrap().request_id, "A");
+}
+#[test]
+fn direct_user_action_excludes_browser_details() {
+    for state in ["waiting", "responded", "cancelled", "invalid"] {
+        let mut full = observation();
+        full["direct_user_action"] = json!({"kind":"browser_authentication","request_id":"key",
+            "waiting_since":"origin","state":state,"response":"private"});
+        let decoded: Observation = serde_json::from_value(full).unwrap();
+        let encoded = serde_json::to_value(decoded).unwrap();
+        assert!(!encoded.to_string().contains("private"));
+        if state == "invalid" {
+            assert!(encoded.get("direct_user_action").is_none());
+        } else {
+            assert_eq!(encoded["direct_user_action"]["state"], state);
+            assert_eq!(encoded["direct_user_action"]["request_id"], "key");
+            assert_eq!(encoded["direct_user_action"]["waiting_since"], "origin");
+        }
+    }
+}
+#[test]
 fn optional_user_action_preserves_old_observations_and_opaque_fields() {
     let old: Observation = serde_json::from_value(observation()).unwrap();
     assert!(old.issue_run_user_action.is_none());
     let mut full = observation();
     full["issue_run_user_action"] = json!({"schema_version":"issue-run-user-action-v1",
         "status":"required", "issue_run_id":"ir", "state_revision":7,
-        "requirements":[{"kind":"approval","request_key":"","request_version":"","question":"private"}]});
+        "requirements":[{"kind":"human_request","request_key":"key","request_version":"v1",
+            "work_group_id":"group","waiting_since":"origin","question":"private"}]});
     let decoded: Observation = serde_json::from_value(full.clone()).unwrap();
     assert_eq!(decoded.issue_run_user_action.as_ref().unwrap().state_revision, Some(7));
+    let requirement = &decoded.issue_run_user_action.as_ref().unwrap().requirements[0];
+    assert_eq!(requirement.work_group_id, "group");
+    assert_eq!(requirement.waiting_since, "origin");
     assert!(!serde_json::to_string(&decoded).unwrap().contains("private"));
     full["issue_run_user_action"] = json!({"status":"required"});
     let decoded: Observation = serde_json::from_value(full).unwrap();

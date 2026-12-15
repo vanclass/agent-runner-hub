@@ -954,6 +954,12 @@
       "suspended": "Suspended",
       "mixed": "Mixed · Running {{active}} · Suspended {{suspended}}",
       "userAction": "IssueRun needs your response or approval",
+      "browser_authentication": "Complete browser sign-in, then reply in Runner",
+      "clarification": "Clarification needed",
+      "approval": "Approval needed",
+      "discussion": "Discussion reply needed",
+      "human_request": "User input needed",
+      "dialogue": "Dialogue reply needed",
       "failed": "Failed",
       "unknown": "Status unknown",
       "synchronizing": "Synchronizing status"

@@ -855,6 +855,185 @@ async function setupTaskNotifications(page, desktopWorkPopups = true, userReques
   return activeFixtureSession(page);
 }
 
+const requestEvents = page => page.evaluate(() => ({
+  cards: window.exportFixture.cards.map(({ heading, context }) => [heading, context]),
+  sounds: window.exportFixture.sounds,
+}));
+
+async function browserWait(page, id, request_id, state = 'waiting', options = {}) {
+  await page.evaluate(async ({ id, request_id, state, options }) => {
+    const f = window.__nativeFixture, s = f.sessions.get(id);
+    s.feature.config.current.run_mode = options.mode ?? 'direct-run';
+    s.feature.mode = 'rejected-before-work';
+    s.control.activity = state === 'waiting' ? 'attention' : 'running';
+    s.control.observation.attention.foreground_interaction_active = !!options.foreground;
+    s.control.observation.direct_user_action = { kind: 'browser_authentication', request_id, state,
+      waiting_since: '2026-12-16T08:00:00Z', elapsed: options.elapsed, response: 'excluded' };
+    s.incomplete = !!options.incomplete;
+    await f.publish(id);
+  }, { id, request_id, state, options });
+}
+
+test('DirectRun browser authentication follows the originating composer through rejection and resume', async ({ page }) => {
+  const first = await setupTaskNotifications(page);
+  await create(page);
+  const second = await activeFixtureSession(page);
+  await browserWait(page, first, 'A', 'waiting', { foreground: true });
+  await browserWait(page, first, 'A', 'waiting', { incomplete: true });
+  await browserWait(page, first, 'A', 'waiting', { elapsed: 300 });
+  const marker = page.locator('.runner-row .status-dot.attention');
+  await expect(marker).toHaveAccessibleName('Complete browser sign-in, then reply in Runner');
+  await chooseAppPreference(page, 'settings', 'language', 'ko');
+  await page.keyboard.press('Escape');
+  await expect(marker).toHaveAttribute('title', /브라우저에서 로그인 후 Runner에 응답하세요/);
+  await chooseAppPreference(page, 'settings', 'language', 'en');
+  await page.keyboard.press('Escape');
+  const card = ['User Request', 'Complete browser sign-in, then reply in Runner · Direct Run'];
+  await expect.poll(() => requestEvents(page)).toEqual({ cards: [card], sounds: ['request.wav'] });
+  await browserWait(page, second, 'A');
+  await expect.poll(() => requestEvents(page)).toEqual({ cards: [card, card], sounds: Array(2).fill('request.wav') });
+  await page.evaluate(() => {
+    const f = window.exportFixture;
+    return window.exportEvent('desktop-notification-clicked', {
+      id: f.cards[0].id, generation: f.settings.generation, intent: 'execute',
+    });
+  });
+  await expect.poll(() => activeFixtureSession(page)).toBe(first);
+  const input = page.locator('textarea[data-instruction]');
+  await expect(input).toBeEnabled();
+  const message = '  Check again\nsecond line  ';
+  await input.fill(message);
+  await input.press('Enter');
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.deliveredSets.at(-1)))
+    .toMatchObject({ id: first, instruction: message });
+  for (const command of ['/resume', '/resume Not now\nplease stop']) {
+    await input.fill(command);
+    await input.press('Enter');
+    await expect.poll(() => page.evaluate(() => window.__nativeFixture.commands.at(-1))).toEqual({ id: first, command });
+  }
+  await browserWait(page, first, 'A');
+  await expect(marker).toHaveCount(2);
+  await browserWait(page, first, 'A', 'responded');
+  await browserWait(page, second, 'A', 'cancelled');
+  await expect(marker).toHaveCount(0);
+  await expect.poll(() => requestEvents(page)).toEqual({ cards: [], sounds: Array(2).fill('request.wav') });
+  await browserWait(page, first, 'B');
+  await expect.poll(() => requestEvents(page)).toEqual({ cards: [card], sounds: Array(3).fill('request.wav') });
+});
+
+
+test('IssueRun requests retain independent groups and versions across partial resolution', async ({ page }) => {
+  const id = await setupTaskNotifications(page);
+  const observe = (state_revision, ...requirements) => page.evaluate(async ({ id, state_revision, requirements }) => {
+    const f = window.__nativeFixture, s = f.sessions.get(id);
+    s.feature.config.current.run_mode = 'issue-run';
+    s.control.activity = requirements.length ? 'attention' : 'running';
+    s.control.observation.issue_run_user_action = { schema_version: 'issue-run-user-action-v1',
+      issue_run_id: 'ir', state_revision, status: requirements.length ? 'required' : 'not_required', requirements };
+    await f.publish(id);
+  }, { id, state_revision, requirements });
+  const clarification = { kind: 'clarification', request_key: 'turn', request_version: 'digest',
+    work_group_id: '', waiting_since: '2026-12-16T08:00:00Z' };
+  const a = { ...clarification, kind: 'human_request', request_key: 'one', work_group_id: 'wg-a' };
+  const b = { ...a, kind: 'dialogue', request_key: 'two', work_group_id: 'wg-b' };
+  const updated = { ...a, request_version: 'changed' };
+  const check = (sounds, ...labels) => expect.poll(async () => {
+    const events = await requestEvents(page);
+    return [events.sounds, events.cards.map(([, context]) => context.split(' · ')[0])];
+  }).toEqual([Array(sounds).fill('request.wav'), labels]);
+  await observe(0, { ...clarification, kind: 'discussion' });
+  await check(1, 'Discussion reply needed');
+  await observe(1, clarification);
+  await check(2, 'Clarification needed');
+  await observe(2, a);
+  await observe(3, a, b);
+  await check(4, 'User input needed', 'Dialogue reply needed');
+  await observe(4, b, updated);
+  await check(5, 'Dialogue reply needed', 'User input needed');
+  await observe(5, updated);
+  await observe(4, b, updated);
+  await check(5, 'User input needed');
+  await observe(6);
+  await observe(5, updated);
+  await check(5);
+  await expect(page.locator('.runner-row .status-dot')).toHaveAccessibleName('Running');
+});
+
+
+test('Browser request preferences and stale clicks remain scoped to the authenticated session', async ({ page }) => {
+  const first = await setupTaskNotifications(page, true, null);
+  await create(page);
+  const second = await activeFixtureSession(page);
+  const cards = () => page.evaluate(() => window.exportFixture.cards);
+  const click = () => page.evaluate(() => {
+    const f = window.exportFixture;
+    return window.exportEvent('desktop-notification-clicked', {
+      id: f.cards[0].id, generation: f.settings.generation, intent: 'execute',
+    });
+  });
+  await openAppEntry(page, 'work', 'desktop-notification-settings');
+  await appItem(page, 'work-activate-hub').click();
+  await page.keyboard.press('Tab');
+  await browserWait(page, first, 'one');
+  await expect.poll(cards).toHaveLength(1);
+  await click();
+  await expect.poll(cards).toHaveLength(0);
+  expect(await activeFixtureSession(page)).toBe(second);
+  expect(await page.evaluate(() => window.exportFixture.actions)).toEqual([]);
+  await openAppEntry(page, 'work', 'desktop-notification-settings');
+  await appItem(page, 'work-activate-hub').click();
+  await page.keyboard.press('Tab');
+  await browserWait(page, first, 'two');
+  await expect.poll(cards).toHaveLength(1);
+  await page.evaluate(() => { window.exportFixture.holdAction = 'activate_hub'; });
+  await click();
+  await expect.poll(() => page.evaluate(() => typeof window.exportFixture.finishAction)).toBe('function');
+  await page.evaluate(async id => {
+    const f = window.__nativeFixture, s = f.sessions.get(id);
+    const old = await window.__TAURI_INTERNALS__.invoke('runner_observe', { id });
+    s.control.presentationGeneration++;
+    s.control.runnerSessionId = 'successor';
+    s.control.activity = 'idle';
+    delete s.control.observation.direct_user_action;
+    await f.publish(id);
+    s.channel.onmessage({ type: 'control', id, update: { kind: 'snapshot', snapshot: old } });
+    window.exportFixture.finishAction();
+  }, first);
+  await expect.poll(() => requestEvents(page)).toEqual({ cards: [], sounds: [] });
+  expect(await activeFixtureSession(page)).toBe(second);
+  await expect(page.locator('.status-dot.attention')).toHaveCount(0);
+});
+
+test('Pure Direct authentication with popups off survives notification owner reattachment', async ({ page }) => {
+  const id = await setupTaskNotifications(page, false);
+  await browserWait(page, id, 'wait', 'waiting', { mode: 'pure-direct-run' });
+  await expect.poll(() => requestEvents(page)).toEqual({ cards: [], sounds: ['request.wav'] });
+  const events = await page.evaluate(async id => {
+    const { HubWorkNotifications } = await import('/src/hub/HubWorkNotifications.ts');
+    const { checkpoint, retained } = await import('/src/hub/hubAttachment.ts');
+    const snapshot = await window.__TAURI_INTERNALS__.invoke('runner_observe', { id });
+    const view = { id: 'restored-auth', status: 'running' }, key = 'notices:' + view.id;
+    const control = { snapshot, observationFresh: true, work: {},
+      operations: { takeOutcomes: () => [] }, typedRun: { observedRuns: [] } };
+    const events = [], session = { view, control };
+    const mount = async () => {
+      const stop = new HubWorkNotifications(item => events.push(item.sound), () => ({ id: 'card' }), () => {})
+        .subscribe({ subscribe: () => () => {}, subscribeWork: () => () => {},
+          getSnapshot: () => [view], get: () => session });
+      await checkpoint(key, retained(key));
+      stop();
+    };
+    await mount();
+    await mount();
+    snapshot.observation.direct_user_action.state = 'cancelled';
+    await mount();
+    await mount();
+    return [events, retained(key).cards];
+  }, id);
+  expect(events).toEqual([['userRequest'], []]);
+});
+
+
 async function taskActivity(page, id, activity) {
   await page.evaluate(async ({ id, activity }) => {
     const f = window.__nativeFixture, session = f.sessions.get(id);
@@ -1032,7 +1211,8 @@ test('Task Run requests require independent attention during merge and repair', 
   await observe('INTERACTIVE_READY', { awaiting_user_command_reason: '', account_setup_required: true });
   await expectRequests(3);
   const issueRequest = { schema_version: 'issue-run-user-action-v1', issue_run_id: 'issue-attention',
-    state_revision: 1, status: 'required', requirements: [{ kind: 'approval', request_key: '', request_version: '' }] };
+    state_revision: 1, status: 'required', requirements: [{ kind: 'approval', request_key: 'action', request_version: 'digest',
+      work_group_id: '', waiting_since: '' }] };
   await observe('INTERACTIVE_READY', { account_setup_required: false }, 'issue-run', issueRequest);
   await expectRequests(4);
   await observe('INTERACTIVE_READY', { account_setup_required: true }, 'issue-run', issueRequest);
@@ -1758,7 +1938,8 @@ test('work notifications follow live authoritative events across inactive tabs a
   }, { id, mode, changes });
   const signal = (status, state_revision, key = 'A') => ({ issue_run_user_action: {
     schema_version: 'issue-run-user-action-v1', issue_run_id: 'issue-1', status, state_revision,
-    requirements: status === 'required' ? [{ kind: 'human_request', request_key: key, request_version: '1' }] : [],
+    requirements: status === 'required' ? [{ kind: 'human_request', request_key: key, request_version: '1',
+      work_group_id: 'wg-1', waiting_since: '2026-12-16T08:00:00Z' }] : [],
   } });
 
   const save = async (category, sound) => {

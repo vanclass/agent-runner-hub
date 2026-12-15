@@ -227,6 +227,13 @@ function unresolved(attempt: WorkAttempt) {
     && (attempt.uncertain || !attempt.work?.terminal || attempt.work.outcome === 'unknown');
 }
 
+export function browserAuthentication(observation?: RunnerObservation) {
+  const signal = observation?.direct_user_action;
+  return observation && ['direct-run', 'pure-direct-run'].includes(observation.run_mode)
+    && signal?.kind === 'browser_authentication' && signal.state === 'waiting'
+    && nonempty(signal.request_id) && nonempty(signal.waiting_since) ? signal : undefined;
+}
+
 function issueActionSignal(attempt: WorkAttempt | undefined, observation: RunnerObservation) {
   const signal = observation.issue_run_user_action;
   const work = attempt?.work;
@@ -237,9 +244,10 @@ function issueActionSignal(attempt: WorkAttempt | undefined, observation: Runner
     || typeof signal.issue_run_id !== 'string' || !unbound && (!signal.issue_run_id
       || !Number.isSafeInteger(signal.state_revision) || Number(signal.state_revision) < 0)
     || !Array.isArray(signal.requirements) || !signal.requirements.every(r => r
+      && nonempty(r.request_key) && typeof r.request_version === 'string' && typeof r.waiting_since === 'string'
       && (['clarification', 'approval', 'discussion'].includes(r.kind)
-        ? r.request_key === '' && r.request_version === ''
-        : ['dialogue', 'human_request'].includes(r.kind) && nonempty(r.request_key) && nonempty(r.request_version)))
+        ? r.work_group_id === ''
+        : ['dialogue', 'human_request'].includes(r.kind) && nonempty(r.work_group_id) && nonempty(r.request_version)))
     || (signal.status === 'required' ? !signal.requirements.length : !!signal.requirements.length)
     || work && !unbound && (work.run_mode !== 'issue-run'
       || work.work_id && (work.work_id.kind !== 'issue' || work.work_id.id !== signal.issue_run_id))) return undefined;

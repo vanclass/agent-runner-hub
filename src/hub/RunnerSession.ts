@@ -25,7 +25,7 @@ import { same } from './runnerConfigContract';
 import { RunnerTabIdentity } from './RunnerTabIdentity';
 import type { CatalogDestination } from './RunnerOptionCatalogs';
 import { defaultsFor } from './startupDefaults';
-import { issueUserAction, type WorkObservationListener } from './runnerWork';
+import { browserAuthentication, issueUserAction, type WorkObservationListener } from './runnerWork';
 import type { HubSelections } from './HubSelections';
 import { RunnerRoleSelection } from './RunnerRoleSelection';
 import { RunnerQuickConfig } from './RunnerQuickConfig';
@@ -526,11 +526,13 @@ export class RunnerSession {
     const groups = activity === 'mixed' ? observation?.issue_run_activity_groups : undefined;
     const issueRunActivityGroups = groups && Number.isSafeInteger(groups.active) && groups.active > 0
       && Number.isSafeInteger(groups.suspended) && groups.suspended > 0 ? groups : undefined;
-    const issueUserActionRequired = activity === 'attention' && !!observation
-      && issueUserAction(undefined, observation) === 'required';
+    const authentication = this.control.observationFresh && browserAuthentication(observation);
+    const requestKinds = activity !== 'attention' ? undefined : authentication ? [authentication.kind]
+      : observation && issueUserAction(undefined, observation) === 'required'
+        ? observation.issue_run_user_action?.requirements.map(item => item.kind) : undefined;
     const synchronizing = activity === 'unknown' && this.view.status === 'running' && deliveryIncomplete === true;
     return { ...this.view, ...this.tabIdentity.display, activity, synchronizing, freshWorkBlock: this.actions.freshWork.reason,
-      issueRunActivityGroups, issueUserActionRequired, removalRisk: this.removalRisk,
+      issueRunActivityGroups, requestKinds, removalRisk: this.removalRisk,
       settlementActivity: activity === 'starting' ? settlementActivity : undefined,
       unreadCompletion: this.control.work.unread };
   }

@@ -42,7 +42,7 @@ export function useWorkNotificationPopups(dismiss: DesktopNotificationQueue['dis
           : preparation
           ? [t(preparation.resumable ? 'notificationSounds.resumeRequired' : 'notificationSounds.taskEnded'),
             preparation.code].filter(Boolean).join(' · ')
-          : [runModeLabel(runMode), project].filter(Boolean).join(' · '),
+          : [work.requestContext?.(), runModeLabel(runMode), project].filter(Boolean).join(' · '),
       }),
       capture() {
         const { desktopWorkCopyRevision, desktopWorkActivateHub } = preferences;
@@ -51,7 +51,12 @@ export function useWorkNotificationPopups(dismiss: DesktopNotificationQueue['dis
         const sendRevision = destination && config.trigger === 'send-revision' ? revision : undefined;
         return async ({ report, isCurrent }) => {
           // Tab removal can precede the React effect that dismisses its cards.
-          if (!sessions.get(tabId)) return { outcome: 'completed' };
+          const currentTab = () => {
+            const session = sessions.get(tabId);
+            return session && (category !== 'userRequest' || !session.view.closing && session.control.observationFresh
+              && session.control.snapshot.runnerSessionId === work.runnerSessionId && work.requestActive?.());
+          };
+          if (!currentTab()) return { outcome: 'completed' };
           let localResult: PopupActionOutcome = { outcome: 'completed' };
           let clipboardFailed = false;
           if (completion && (desktopWorkCopyRevision || sendRevision) && revision) {
@@ -72,7 +77,7 @@ export function useWorkNotificationPopups(dismiss: DesktopNotificationQueue['dis
                 ? failure.cause : 'Could not activate the Hub window';
               report({ operation: 'activate-hub', code: 'WORK_POPUP_ACTIVATE_FAILED', cause });
             }
-            if (isCurrent() && sessions.get(tabId)) select(tabId);
+            if (isCurrent() && currentTab()) select(tabId);
           }
           if (url && isCurrent()) {
             const action = sendRevision ? 'revision' : 'url';

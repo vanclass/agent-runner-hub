@@ -2,6 +2,7 @@ import { PendingInputs } from './pendingInputs';
 import { errorText, HubError, msg } from './i18n';
 import type { RunnerControl, RunnerObservation } from './runnerControl';
 import { isRunnerCommand, isWorkDeliveryCommand, runnerCommandName } from './RunnerCommands';
+import { browserAuthentication } from './runnerWork';
 import { RunnerReferenceSelection } from './referenceSelection';
 import { copy, same } from './runnerConfigContract';
 import { foregroundInteraction, type RunnerInput } from './runnerInput';
@@ -287,7 +288,7 @@ export class RunnerTabSubmission {
 
   private deliversFollowup(observation?: RunnerObservation) {
     return !!observation && ['pure-direct-run', 'direct-run', 'task-run'].includes(observation.run_mode)
-      && (observation.execution.owned_execution_alive || this.control.work.hasExecution(observation.run_mode));
+      && (!!browserAuthentication(observation) || observation.execution.owned_execution_alive || this.control.work.hasExecution(observation.run_mode));
   }
 
   dispose() {

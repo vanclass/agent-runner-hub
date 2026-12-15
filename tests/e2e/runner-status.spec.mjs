@@ -23,7 +23,8 @@ test('runner sidebar follows reported activity through preparation, execution, s
     feature.config.current.run_mode = 'issue-run';
     full.issue_run_user_action = { schema_version: 'issue-run-user-action-v1', status: 'required',
       issue_run_id: 'ir-status', state_revision: 4,
-      requirements: [{ kind: 'approval', request_key: '', request_version: '' }] };
+      requirements: [{ kind: 'approval', request_key: 'action', request_version: 'digest',
+      work_group_id: '', waiting_since: '' }] };
     window.__savedStatusObservation = full;
     control.observation = partial ? null : full;
     await fixture.publish('pty-1');
@@ -106,7 +107,8 @@ test('IssueRun independently sampled revisions retain identity and freshness che
     observation.run_mode = 'issue-run';
     observation.issue_run_user_action = { schema_version: 'issue-run-user-action-v1', status: 'required',
       issue_run_id: 'current', state_revision: 7,
-      requirements: [{ kind: 'dialogue', request_key: 'opaque', request_version: 'v1' }] };
+      requirements: [{ kind: 'dialogue', request_key: 'opaque', request_version: 'v1',
+      work_group_id: 'wg-1', waiting_since: '2026-12-16T08:00:00Z' }] };
     const classify = changes => issueUserAction({ work: terminalWork(1, 1, {
       run_mode: 'issue-run', work_id: { kind: 'issue', id: 'current' }, owner_revision: 6, ...changes }) }, observation);
     return [issueUserAction(undefined, observation), classify({ work_id: null }), classify({}),
@@ -140,11 +142,15 @@ for (const theme of ['light', 'black']) test(`runner circular status fixed coord
     mixed: 'm7 9 5 3-5 3Z M14.5 9v6m2.5-6v6', failed: 'm9 9 6 6m0-6-6 6',
     unknown: 'M9.5 9a2.5 2.5 0 0 1 5 0c0 2-2.5 2-2.5 4m0 4h.01' };
   for (const state of ['starting', 'idle', 'running', 'attention', 'suspended', 'mixed', 'unknown', 'synchronizing', 'failed']) {
-    await page.evaluate(state => {
+    await page.evaluate(async state => {
       const fixture = window.__nativeFixture;
       if (state === 'failed') return fixture.exit('pty-1', 1);
       const session = fixture.sessions.get('pty-1'), c = session.control;
-      c.state = state === 'starting' ? 'connecting' : 'ready';
+      if (state === 'starting') {
+        const snapshot = await window.__TAURI_INTERNALS__.invoke('runner_observe', { id: 'pty-1' });
+        snapshot.state = 'connecting';
+        return session.channel.onmessage({ type: 'control', id: 'pty-1', update: { kind: 'snapshot', snapshot } });
+      }
       session.incomplete = state === 'synchronizing';
       c.activity = session.incomplete ? 'unknown' : state;
       c.observation.issue_run_activity_groups = state === 'mixed' ? { active: 1, suspended: 1 } : undefined;

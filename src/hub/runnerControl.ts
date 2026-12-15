@@ -4,7 +4,7 @@ import type { ReferenceSnapshot } from './referenceSelection';
 import { RunnerImages } from './runnerImages';
 import { RunnerConfigService } from './RunnerConfigService';
 import type { CatalogDestination } from './RunnerOptionCatalogs';
-import { RunnerWork, TaskOperations, type TaskOperation, type WorkObservationListener } from './runnerWork';
+import { issueUserAction, RunnerWork, TaskOperations, type TaskOperation, type WorkObservationListener } from './runnerWork';
 import { RunnerBrief } from './RunnerBrief';
 import { RunnerTypedRun } from './RunnerTypedRun';
 import type { RunRequest } from './runnerRunContract';
@@ -22,10 +22,15 @@ export type RunnerCommand = {
   id: string; text: string; aliases: string[]; parent_id: string | null;
   visible: boolean; enabled: boolean; disabled_reason: string; description: string; children: RunnerCommand[];
 };
+export type DirectUserAction = {
+  kind: 'browser_authentication'; request_id: string; waiting_since: string;
+  state: 'waiting' | 'responded' | 'cancelled';
+};
 export type IssueRunUserAction = {
   schema_version: 'issue-run-user-action-v1'; status: 'required' | 'not_required' | 'unknown';
   issue_run_id: string; state_revision: number | null;
-  requirements: { kind: 'clarification' | 'approval' | 'discussion' | 'dialogue' | 'human_request'; request_key: string; request_version: string }[];
+  requirements: { kind: 'clarification' | 'approval' | 'discussion' | 'dialogue' | 'human_request'; request_key: string; request_version: string;
+    work_group_id: string; waiting_since: string }[];
 };
 export type IssueRunActivityGroups = { active: number; suspended: number };
 export type RunnerObservation = {
@@ -35,6 +40,7 @@ export type RunnerObservation = {
   session_config?: ObservedConfig;
   brief_staging?: { revision: number; count: number };
   configured_startup_agent_id?: 'codex' | 'claude' | 'none' | null;
+  direct_user_action?: DirectUserAction | null;
   issue_run_user_action?: IssueRunUserAction | null;
   issue_run_activity_groups?: IssueRunActivityGroups;
   subagent_run?: { session_state: string; subagent_run_id: string;
@@ -340,6 +346,16 @@ export class RunnerControl {
     if (snapshot.state === 'disconnected') {
       this.stop(snapshot.detail, snapshot);
       return;
+    }
+    const before = previous.observation?.issue_run_user_action;
+    const next = snapshot.observation?.issue_run_user_action;
+    if (generation === current && snapshot.runnerSessionId === previous.runnerSessionId
+      && previous.observation && snapshot.observation?.run_mode === 'issue-run'
+      && before?.issue_run_id && before.issue_run_id === next?.issue_run_id
+      && before.state_revision !== null && next.state_revision !== null && next.state_revision < before.state_revision
+      && issueUserAction(undefined, previous.observation) !== 'unknown') {
+      snapshot.observation = { ...snapshot.observation, issue_run_user_action: before };
+      snapshot.activity = previous.activity;
     }
     this.snapshot = snapshot;
     if (this.taskTabAction?.settlement && !same(this.taskTabAction.settlement, this.authenticatedConnection))

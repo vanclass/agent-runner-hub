@@ -1,11 +1,12 @@
 import type { ReactNode } from 'react';
 import { t } from './i18n';
+import { requestLabel } from './runModeLabel';
 import type { RunnerView, SidebarActivity } from './model';
 import type { IssueRunActivityGroups } from './runnerControl';
 import { ProviderIcon } from './ProviderIcon';
 
 export type RunnerTabAppearance = Pick<RunnerView, 'provider' | 'name' | 'activity' | 'issueRunActivityGroups'
-  | 'issueUserActionRequired' | 'unreadCompletion' | 'synchronizing' | 'freshWorkBlock' | 'settlementActivity'>;
+  | 'requestKinds' | 'unreadCompletion' | 'synchronizing' | 'freshWorkBlock' | 'settlementActivity'>;
 
 type MarkerState = SidebarActivity | 'synchronizing';
 const statusLabel = (state: Exclude<MarkerState, 'mixed'>) => t(({ idle: 'tabs.states.idle', running: 'tabs.states.running',
@@ -42,11 +43,13 @@ export function StatusMarker({ state: activity, label, groups, tooltip = false, 
 }
 
 export function RunnerTabMarker({ runner }: { runner: RunnerTabAppearance }) {
+  const request = runner.requestKinds && requestLabel(runner.requestKinds);
+  const browser = runner.requestKinds?.includes('browser_authentication');
   return <StatusMarker state={runner.synchronizing ? 'synchronizing' : runner.activity ?? 'unknown'}
     groups={runner.issueRunActivityGroups} tooltip={runner.synchronizing || !!runner.settlementActivity}
-    description={runner.freshWorkBlock || undefined}
+    description={browser ? t('notificationSounds.userRequest') : request || runner.freshWorkBlock || undefined}
     label={runner.settlementActivity ? t(runner.settlementActivity)
-      : runner.issueUserActionRequired ? t('tabs.states.userAction') : undefined} />;
+      : browser ? request : request ? t('tabs.states.userAction') : undefined} />;
 }
 
 export function RunnerTabContent({ runner, avatar }: { runner: RunnerTabAppearance; avatar?: ReactNode }) {

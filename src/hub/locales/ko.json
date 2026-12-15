@@ -954,6 +954,12 @@
       "suspended": "일시 중단",
       "mixed": "혼합 상태 · 실행 중 {{active}} · 일시 중단 {{suspended}}",
       "userAction": "IssueRun 응답 또는 승인 필요",
+      "browser_authentication": "브라우저에서 로그인 후 Runner에 응답하세요",
+      "clarification": "추가 설명 필요",
+      "approval": "승인 필요",
+      "discussion": "논의 응답 필요",
+      "human_request": "사용자 입력 필요",
+      "dialogue": "대화 응답 필요",
       "failed": "실패",
       "unknown": "상태 불명",
       "synchronizing": "상태 동기화 중"
