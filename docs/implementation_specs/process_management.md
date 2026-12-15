@@ -1,8 +1,10 @@
 # Process Management
 
-Tools opens one movable, resizable [window](../../src-tauri/src/desktop_terminal/process_snapshot/window.rs) per Hub instance through the [shared builder](../../src-tauri/src/management_window.rs). Before Runner installation, [setup](../../src/hub/InstallationDialog.tsx) exposes the same action while the main menu is unavailable. Repeating the action restores and activates it without sampling. The header toggle controls native stacking and starts off on creation. Hub shutdown destroys the window. Hiding the Hub in the tray leaves it running.
+Tools opens one movable, resizable [window](../../src-tauri/src/desktop_terminal/process_snapshot/window.rs) per Hub instance through the [shared builder](../../src-tauri/src/management_window.rs). Before Runner installation, [setup](../../src/hub/InstallationDialog.tsx) exposes the same action while the main menu is unavailable. Repeating the action activates the same window without restarting an active monitor. The header toggle controls native stacking and starts off on creation. Hub shutdown destroys the window. Hiding the Hub in the tray leaves it running.
 
-The [read-only view](../../src/hub/processManagement/ProcessManagement.tsx) and [tree](../../src/hub/processManagement/snapshot.ts) use a new monitoring generation on creation. The first inventory shows memory immediately. A single follow-up establishes CPU rates. Further updates require manual refresh. Closing drops the baseline and invalidates pending results without changing Runner execution.
+The [read-only view](../../src/hub/processManagement/ProcessManagement.tsx) and [tree](../../src/hub/processManagement/snapshot.ts) use a new monitoring generation on creation. The [monitor](../../src/hub/processManagement/monitor.ts) samples immediately and targets one-second monotonic deadlines. It skips deadlines during acquisition. The first sample after opening or resuming establishes a CPU baseline and shows available memory. Minimizing or hiding this window suspends monitoring and invalidates pending results. Main-window focus and tray changes do not control sampling.
+
+The view keeps the last successful readings on a transient error and marks them stale until a regular sample succeeds. It keys visible rows independently of their position in the hierarchy so a promoted session keeps its expansion state. The summary headings expose metric definitions and coverage by hover or keyboard focus. Closing drops the baseline and invalidates pending results without changing Runner execution.
 
 ## Ownership and coverage
 

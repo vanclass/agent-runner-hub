@@ -29,6 +29,8 @@ impl Display {
 struct Projection {
     display: Option<Display>,
     listener: Option<Channel<Display>>,
+    activity: Option<Channel<bool>>,
+    active: Option<bool>,
 }
 
 #[derive(Default)]
@@ -43,7 +45,10 @@ pub(crate) fn destroyed<R: Runtime>(window: &Window<R>) {
     let state = window.state::<ProcessWindow>();
     match window.label() {
         LABEL => {
-            state.projection.lock().unwrap().listener = None;
+            let mut projection = state.projection.lock().unwrap();
+            projection.listener = None;
+            projection.activity = None;
+            projection.active = None;
             window.state::<Arc<Monitor>>().retire();
         }
         "main" => {
@@ -76,16 +81,38 @@ pub(crate) fn hub_process_update<R: Runtime>(
     Ok(())
 }
 
+pub(crate) fn sync_activity<R: Runtime>(window: &Window<R>) {
+    if window.label() != LABEL { return; }
+    let (Ok(visible), Ok(minimized)) = (window.is_visible(), window.is_minimized()) else { return };
+    set_active(&window.state::<ProcessWindow>(), visible && !minimized);
+}
+
+fn set_active(state: &ProcessWindow, active: bool) {
+    let listener = {
+        let mut projection = state.projection.lock().unwrap();
+        if projection.active == Some(active) { return; }
+        projection.active = Some(active);
+        projection.activity.clone()
+    };
+    if let Some(listener) = listener {
+        let _ = listener.send(active);
+    }
+}
+
 #[tauri::command]
 pub(crate) fn hub_process_subscribe<R: Runtime>(
     window: Window<R>, state: State<'_, ProcessWindow>, listener: Channel<Display>,
+    activity: Channel<bool>,
 ) -> Result<(), String> {
     if window.label() != LABEL { return Err("Expected process window".into()); }
     let display = {
         let mut projection = state.projection.lock().unwrap();
         projection.listener = Some(listener.clone());
+        projection.activity = Some(activity);
+        projection.active = None;
         projection.display.clone().ok_or("Missing Hub display")?
     };
+    sync_activity(&window);
     window.set_title(&display.title(&window)).map_err(|e| e.to_string())?;
     listener.send(display).map_err(|e| e.to_string())
 }
@@ -112,9 +139,11 @@ pub(crate) async fn hub_process_open<R: Runtime>(
         return Err("Hub is exiting".into());
     }
     #[cfg(windows)]
-    return crate::hub_window::activate(&view).map_err(|e| e.to_string());
+    crate::hub_window::activate(&view).map_err(|e| e.to_string())?;
     #[cfg(target_os = "macos")]
-    view.unminimize().and_then(|_| view.show()).and_then(|_| view.set_focus()).map_err(|e| e.to_string())
+    view.unminimize().and_then(|_| view.show()).and_then(|_| view.set_focus()).map_err(|e| e.to_string())?;
+    set_active(&state, true);
+    Ok(())
 }
 
 #[tauri::command]
@@ -128,11 +157,20 @@ pub(crate) async fn hub_process_pin<R: Runtime>(
     #[cfg(windows)]
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowLongW, GWL_EXSTYLE, WS_EX_TOPMOST};
-        // Resolve the handle through the window queue after the setter. Tao's getter
-        // reports its own flags, even if Windows rejected the stacking change.
-        let hwnd = window.hwnd().map_err(|e| e.to_string())?;
-        let style = unsafe { GetWindowLongW(hwnd.0, GWL_EXSTYLE) };
-        Ok(style as u32 & WS_EX_TOPMOST != 0)
+        // Tao queues an asynchronous SetWindowPos. Observe the actual style without
+        // repeating the setter or blocking the UI thread while the change settles.
+        tauri::async_runtime::spawn_blocking(move || {
+            let deadline = std::time::Instant::now() + crate::window_activation::ACTIVATION_WAIT;
+            loop {
+                let hwnd = window.hwnd().map_err(|e| e.to_string())?;
+                let style = unsafe { GetWindowLongW(hwnd.0, GWL_EXSTYLE) };
+                let actual = style as u32 & WS_EX_TOPMOST != 0;
+                if pinned.is_none() || pinned == Some(actual) || std::time::Instant::now() >= deadline {
+                    return Ok(actual);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+        }).await.map_err(|error| error.to_string())?
     }
     #[cfg(target_os = "macos")]
     window.is_always_on_top().map_err(|e| e.to_string())

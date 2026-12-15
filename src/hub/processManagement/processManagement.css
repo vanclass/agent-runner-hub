@@ -16,8 +16,31 @@
   background: var(--selected);
   border-color: var(--accent);
 }
-.process-management p { color: var(--muted); margin: 0; line-height: 1.5; }
+.process-status { min-height: 20px; font-size: 13px; }
+.process-summary button {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  width: 100%;
+  padding: 0;
+  background: transparent;
+  border: none;
+  color: inherit;
+  font: inherit;
+  cursor: help;
+}
+.process-summary button span {
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  flex: 0 0 16px;
+  line-height: 16px;
+  text-align: center;
+  color: var(--accent);
+}
 .process-summary {
+  position: relative;
+  text-align: end;
   display: flex;
   flex: 1;
   gap: 12px;
@@ -30,6 +53,24 @@
   padding: 10px 14px;
 }
 .process-summary dt { color: var(--muted); font-weight: 500; }
+.process-summary dt:has(button:focus, button:hover) [role=tooltip]:not([hidden]),
+.process-summary [role=tooltip]:not([hidden]):hover { display: block; }
+.process-summary [role=tooltip] {
+  display: none;
+  position: absolute;
+  inset-inline: 0;
+  max-width: 360px;
+  z-index: 2;
+  padding: 12px;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 4px 14px #0003;
+  line-height: 1.5;
+  text-align: start;
+}
+.process-summary div:last-child [role=tooltip] { margin-left: auto; }
 .process-summary dd {
   font-size: clamp(17px, 2.6vw, 22px);
   font-weight: 650;
@@ -71,7 +112,7 @@
   margin-block: 12px;
   font-size: 13px;
 }
-.process-management header button, .process-actions button {
+.process-management header button {
   background: var(--surface);
   min-width: 116px;
   flex-shrink: 0;
@@ -94,6 +135,7 @@
 }
 .process-table table {
   width: 100%;
+  table-layout: fixed;
   border-spacing: 0;
   font-size: 13px;
   line-height: 1.45;
@@ -106,8 +148,6 @@
 }
 .process-table th:first-child {
   text-align: start;
-  width: 100%;
-  min-width: 190px;
   white-space: normal;
   overflow-wrap: anywhere;
 }
@@ -120,8 +160,10 @@
   z-index: 1;
 }
 .process-table td:nth-child(2) { color: var(--muted); }
-.process-table td:nth-child(3) { min-width: 106px; }
-.process-table td:last-child { min-width: 144px; }
+.process-table thead th:nth-child(2) { width: 100px; }
+.process-table thead th:nth-child(3) { width: 134px; }
+.process-table thead th:last-child { width: 190px; }
+.process-table th, .process-table td { box-sizing: border-box; }
 .process-table th > span { padding-inline-start: 20px; }
 .process-table th button {
   display: flex;
@@ -134,6 +176,7 @@
   border: none;
   cursor: pointer;
 }
+.process-table th button[aria-disabled="true"] { cursor: default; }
 .process-table th button span { flex: 0 0 20px; color: var(--muted); }
 .process-table .process-leaf th { font-weight: normal; user-select: text; }
 .process-group th { font-weight: 500; }
@@ -154,17 +197,24 @@
   overflow: hidden;
 }
 .memory-share span { display: block; height: 100%; background: var(--accent); }
-.process-actions button:disabled { cursor: wait; }
+.process-summary button:hover { color: var(--accent); }
 .process-table:empty { display: none; }
-.process-table tbody tr:hover, .process-actions button:enabled:hover { background: var(--hover); }
+.process-table tbody tr:hover { background: var(--hover); }
 @media (max-width: 680px) {
   .process-actions { flex-wrap: wrap; gap: 8px; }
   .process-summary { flex-basis: 100%; gap: 8px; }
   .process-summary div { padding: 8px; }
   .process-table small { display: block; margin: 0; }
   .memory-share { inset-inline: 6px; }
-  .process-actions button { margin-inline-start: auto; }
+  .process-summary dt { font-size: 12px; }
+  .process-summary div:last-child { flex-grow: 1.2; }
+  .process-summary button { text-align: end; }
+  .process-table table, .process-peer { font-size: 12px; line-height: 18px; }
+  .process-table tbody tr:not(.process-leaf) { height: 55px; }
+  .process-table tr.process-peer { height: 63px; }
   .process-table th, .process-table td { padding-inline: 6px; }
-  .process-table th:first-child { min-width: 138px; }
-  .process-table td:nth-child(3), .process-table td:last-child { min-width: auto; }
+  .process-table thead th:nth-child(2) { width: 82px; }
+  .process-table thead th:nth-child(3) { width: 84px; }
+  .process-table thead th:last-child { width: 135px; }
+  .process-table th:first-child { word-break: break-word; }
 }

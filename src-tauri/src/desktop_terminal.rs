@@ -100,6 +100,9 @@ pub fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
                 #[cfg(all(target_arch = "x86_64", feature = "native-io"))]
                 crate::video_editor::on_window_event(window, event);
             }
+            if matches!(event, tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Focused(_)) {
+                process_window::sync_activity(window);
+            }
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 process_window::destroyed(window);
                 window.state::<Arc<Sessions>>().close_window(window.label());

@@ -14,7 +14,7 @@ export function useProcessWindow(language: Display['language'], theme: string, t
   return () => invoke<void>('hub_process_open');
 }
 
-export function useProcessDisplay() {
+export function useProcessDisplay(activity: React.RefObject<(active: boolean) => void>) {
   const [display, setDisplay] = useState<Display>();
   const [failed, setFailed] = useState(false);
   useEffect(() => {
@@ -26,10 +26,12 @@ export function useProcessDisplay() {
         initializeHubLanguage(value.language);
         setDisplay(value);
       });
-      void invoke('hub_process_subscribe', { listener }).catch(() => { if (active) setFailed(true); });
+      const visibility = new Channel<boolean>(value => { if (active) activity.current?.(value); });
+      void invoke('hub_process_subscribe', { listener, activity: visibility })
+        .catch(() => { if (active) setFailed(true); });
     });
     return () => { active = false; };
-  }, []);
+  }, [activity]);
   return { display, failed };
 }
 

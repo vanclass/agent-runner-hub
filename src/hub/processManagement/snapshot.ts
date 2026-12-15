@@ -10,8 +10,8 @@ export type Snapshot = {
   native: Process; webview: Group; runners: Group[] | null;
 };
 
-export function sample(generation: string) {
-  return invoke<Snapshot>('hub_process_snapshot', { generation });
+export function sample(generation: string, fresh: boolean) {
+  return invoke<Snapshot | null>('hub_process_snapshot', { generation, fresh });
 }
 
 type Metric = { value: number | null; partial: boolean };

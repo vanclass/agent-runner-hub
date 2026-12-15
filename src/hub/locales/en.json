@@ -12,14 +12,15 @@
     "runner": "Runner",
     "privateWorkingSet": "Private working set",
     "resident": "Resident memory",
-    "residentNote": "CPU is a share of total capacity. Resident memory includes shared pages. Bars show each group’s share of measured memory.",
-    "refresh": "Refresh",
+    "residentNote": "macOS resident memory includes shared pages. Bars show each group’s share of measured memory. WebView helpers are excluded.",
+    "cpuHelp": "100% is the combined capacity of all logical processors. Partial totals include only processes with readings.",
     "loading": "Measuring usage…",
-    "error": "Couldn’t load process usage. Try refreshing.",
+    "error": "Measurement failed. Waiting for the next sample.",
+    "stale": "Measurement failed. Showing the last readings.",
     "unavailable": "Unavailable",
     "partial": "Partial",
     "observed": "Observed total",
-    "note": "CPU is a share of total capacity. Private working set excludes shared pages. Bars show each group’s share of measured memory. WebView2 processes can be shared across views. On Windows, WebView, Hub and overall totals exclude Crashpad."
+    "note": "Windows private working set excludes shared pages. Bars show each group’s share of measured memory. Views can share WebView2 processes. Crashpad is excluded from WebView, Hub and overall totals."
   },
   "avatar": {
     "title": "Account Avatar Settings",

@@ -27,6 +27,18 @@ public class StackingPeer : Form {
         var zero = IntPtr.Zero;
         // Raise our ordinary window without taking focus.
         if (!SetWindowPos(Handle, zero, 0, 0, 0, 0, 0x13)) throw new Exception("Cannot raise peer");
+        // Allow Windows to settle stacking after the peer is shown or the target restored.
+        for (int attempt = 0; attempt < 20; attempt++) {
+            Application.DoEvents();
+            System.Threading.Thread.Sleep(50);
+            long result = CheckOrder(hub, pinned, attempt == 19);
+            if (result != 0) return result;
+        }
+        throw new Exception("Stacking did not settle");
+    }
+
+    long CheckOrder(uint hub, bool pinned, bool final) {
+        var zero = IntPtr.Zero;
         bool seenPeer = false;
         for (var w = GetTopWindow(zero); w != zero; w = GetWindow(w, 2)) {
             if (w == Handle) seenPeer = true;
@@ -37,6 +49,7 @@ public class StackingPeer : Form {
             GetWindowText(w, title, title.Capacity);
             if (title.ToString() != "Process Management") continue;
             if (!IsWindowVisible(w) || IsIconic(w)) throw new Exception("Process window not restored");
+            if (!final && seenPeer == pinned) return 0;
             if (seenPeer == pinned || ((GetWindowLongW(w, -20) & 8) != 0) != pinned)
                 throw new Exception(String.Format("Unexpected order pinned={0} peerAbove={1} styles={2:X}/{3:X} hwnd={4}",
                     pinned, seenPeer, GetWindowLongW(w,-20), GetWindowLongW(Handle,-20), w));

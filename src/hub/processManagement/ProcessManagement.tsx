@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 import { usePin, useProcessDisplay } from './window';
 import { t } from '../i18n';
-import { sample, processTree, type Snapshot, type Row } from './snapshot';
+import { processTree, type Row } from './snapshot';
+import { useProcessMonitor } from './monitor';
 import './processManagement.css';
 
 function reading(metric: Row['cpu'], unit: '%' | 'MiB') {
@@ -11,15 +12,17 @@ function reading(metric: Row['cpu'], unit: '%' | 'MiB') {
   return <>{metric.partial && <small>{t('processManagement.partial')} </small>}{amount}{unit === '%' ? '%' : ' MiB'}</>;
 }
 
-function ProcessRow({ row, totalMemory, depth = 0 }: { row: Row; totalMemory: number | null; depth?: number }) {
-  const [expanded, setExpanded] = useState(row.key === 'hub' || row.key === 'pool');
+function ProcessRow({ row, totalMemory, depth, expanded, toggle }: {
+  row: Row; totalMemory: number | null; depth: number; expanded: boolean; toggle: () => void;
+}) {
   const share = depth === 0 && totalMemory && row.memory.value ? row.memory.value / totalMemory : 0;
-  const branch = row.children.length > 0;
-  return <>
+  const branch = row.pid === undefined;
+  return (
     <tr data-process={row.key} className={depth === 0 ? 'process-peer' : row.pid ? 'process-leaf' : 'process-group'}>
       <th scope="row" style={{ paddingInlineStart: 8 + depth * 18 }}>
-        {branch ? <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-          <span aria-hidden="true">{expanded ? '▾' : '▸'}</span>{row.label}
+        {branch ? <button type="button" aria-expanded={row.children.length ? expanded : undefined}
+          aria-disabled={!row.children.length} onClick={row.children.length ? toggle : undefined}>
+          <span aria-hidden="true">{row.children.length ? (expanded ? '▾' : '▸') : null}</span>{row.label}
         </button> : <span>{row.label}</span>}
       </th>
       <td>{row.pid}</td>
@@ -31,48 +34,49 @@ function ProcessRow({ row, totalMemory, depth = 0 }: { row: Row; totalMemory: nu
         </span>}
       </td>
     </tr>
-    {expanded && row.children.map(child =>
-      <ProcessRow key={child.key} row={child} totalMemory={totalMemory} depth={depth + 1} />)}
-  </>;
+  );
+}
+
+function MetricHeading({ label, help }: { label: string; help: string }) {
+  const id = useId();
+  const [dismissed, setDismissed] = useState(false);
+  return <dt>
+    <button type="button" aria-describedby={id}
+      onPointerEnter={() => setDismissed(false)} onFocus={() => setDismissed(false)}
+      onClick={() => setDismissed(false)}
+      onKeyDown={event => { if (event.key === 'Escape') setDismissed(true); }}>
+      {label}<span aria-hidden="true">?</span>
+    </button>
+    <span role="tooltip" id={id} hidden={dismissed}>{help}</span>
+  </dt>;
 }
 
 export function ProcessManagement({ generation }: { generation: string }) {
-  const { display, failed } = useProcessDisplay();
+  const { snapshot, error, activity } = useProcessMonitor(generation);
+  const { display, failed } = useProcessDisplay(activity);
   const pin = usePin();
-  const refresh = useRef<() => void>(() => {});
-  const [snapshot, setSnapshot] = useState<Snapshot>();
-  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
-  useEffect(() => {
-    let active = true;
-    let timer: number | undefined;
-    function load(opening = false) {
-      setStatus('loading');
-      sample(generation).then(result => {
-        if (!active || !result) return;
-        setSnapshot(result);
-        if (opening && result.native.cpu === null) {
-          timer = window.setTimeout(() => load(), 300);
-        } else {
-          setStatus('ready');
-        }
-      }, () => {
-        if (!active) return;
-        setSnapshot(undefined);
-        setStatus('error');
-      });
-    }
-    refresh.current = load;
-    queueMicrotask(() => { if (active) load(true); });
-    return () => {
-      active = false;
-      window.clearTimeout(timer);
-    };
-  }, [generation]);
+  const [expanded, setExpanded] = useState(() => new Set(['hub', 'pool']));
 
   const total = snapshot && processTree(snapshot, display?.tabs ?? []);
   const resident = snapshot?.memoryKind === 'resident';
   const memoryLabel = t(resident ? 'processManagement.resident' : 'processManagement.privateWorkingSet');
-  const busy = status === 'loading';
+  const busy = !snapshot && !error;
+  const rows: ReactNode[] = [];
+  function append(row: Row, depth: number) {
+    const open = expanded.has(row.key);
+    function toggle() {
+      setExpanded(previous => {
+        const next = new Set(previous);
+        if (previous.has(row.key)) next.delete(row.key);
+        else next.add(row.key);
+        return next;
+      });
+    }
+    rows.push(<ProcessRow key={row.key} row={row} depth={depth} expanded={open}
+      toggle={toggle} totalMemory={total?.memory.value ?? null} />);
+    if (open) row.children.forEach(child => append(child, depth + 1));
+  }
+  total?.children.forEach(row => append(row, 0));
   const label = t('processManagement.pin');
   return <main className="hub process-management" data-theme={display?.theme}>
     <header>
@@ -91,17 +95,17 @@ export function ProcessManagement({ generation }: { generation: string }) {
     {failed && <div role="alert" className="process-error">{t('processManagement.displayError')}</div>}
     <div className="process-actions">
       {total ? <dl className="process-summary" aria-label={total.label}>
-        <div><dt>{total.label} · {t('processManagement.cpu')}</dt><dd>{reading(total.cpu, '%')}</dd></div>
-        <div><dt>{total.label} · {memoryLabel}</dt><dd>{reading(total.memory, 'MiB')}</dd></div>
-      </dl> : <span role="status" className={busy ? 'process-busy' : 'process-error'}>
-        {t(busy ? 'processManagement.loading' : 'processManagement.error')}
-      </span>}
-      <button type="button" disabled={status === 'loading'} onClick={() => refresh.current()}>
-        <span className={busy && total ? 'process-busy' : undefined} role="status"
-          aria-label={busy && total ? t('processManagement.loading') : undefined}>
-          {t('processManagement.refresh')}
-        </span>
-      </button>
+        <div>
+          <MetricHeading label={total.label + ' · ' + t('processManagement.cpu')}
+            help={t('processManagement.cpuHelp')} />
+          <dd>{reading(total.cpu, '%')}</dd>
+        </div>
+        <div>
+          <MetricHeading label={total.label + ' · ' + memoryLabel}
+            help={t(resident ? 'processManagement.residentNote' : 'processManagement.note')} />
+          <dd>{reading(total.memory, 'MiB')}</dd>
+        </div>
+      </dl> : busy && <span role="status" className="process-busy">{t('processManagement.loading')}</span>}
     </div>
     <div className="process-table" aria-busy={busy}>
       {total && <table>
@@ -109,10 +113,11 @@ export function ProcessManagement({ generation }: { generation: string }) {
           <th>{t('processManagement.process')}</th><th>{t('processManagement.pid')}</th>
           <th>{t('processManagement.cpu')}</th><th>{memoryLabel}</th>
         </tr></thead>
-        <tbody>{total.children.map(row =>
-          <ProcessRow key={row.key} row={row} totalMemory={total.memory.value} />)}</tbody>
+        <tbody>{rows}</tbody>
       </table>}
     </div>
-    <p>{t(resident ? 'processManagement.residentNote' : 'processManagement.note')}</p>
+    <div role="status" className="process-error process-status">
+      {error && t(snapshot ? 'processManagement.stale' : 'processManagement.error')}
+    </div>
   </main>;
 }

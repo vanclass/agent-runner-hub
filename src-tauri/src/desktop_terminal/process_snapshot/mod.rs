@@ -90,22 +90,31 @@ impl Process {
 
 #[tauri::command]
 pub async fn hub_process_snapshot<R: Runtime>(
-    window: WebviewWindow<R>,
+    window: tauri::Window<R>,
     state: State<'_, Arc<Sessions>>,
     monitor: State<'_, Arc<Monitor>>,
     generation: String,
-) -> Result<Snapshot, String> {
+    fresh: Option<bool>,
+) -> Result<Option<Snapshot>, String> {
     if window.label() != window::LABEL { return Err("Expected process window".into()); }
-    let window = window.get_webview_window("main").ok_or("Hub closed")?;
+    let main = window.get_webview_window("main").ok_or("Hub closed")?;
     // A previous window's acquisition can still be draining during reopen.
     let monitor = monitor.inner().clone();
     let flight = monitor.sampling.clone().lock_owned().await;
-    let before = monitor.begin(&generation)?;
+    if window.is_minimized().map_err(|e| e.to_string())?
+        || !window.is_visible().map_err(|e| e.to_string())?
+    {
+        let process = window.clone();
+        window.run_on_main_thread(move || window::sync_activity(&process)).map_err(|e| e.to_string())?;
+        return Ok(None);
+    }
+    let previous = monitor.begin(&generation)?;
+    let before = if fresh == Some(true) { Baseline::default() } else { previous };
     let sessions = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _flight = flight;
         let mut native = Process::new(std::process::id());
-        let mut latest = Inventory::collect(&window, &sessions, &monitor);
+        let mut latest = Inventory::collect(&main, &sessions, &monitor);
         let mut next = Baseline::new(platform::processors());
         for p in std::iter::once(&mut native)
             .chain(latest.groups().flat_map(|group| &mut group.processes))
@@ -115,10 +124,10 @@ pub async fn hub_process_snapshot<R: Runtime>(
             next.observe(&before, p, after);
         }
         monitor.replace(&generation, next)?;
-        Ok(Snapshot {
+        Ok(Some(Snapshot {
             memory_kind: platform::MEMORY_KIND,
             native, webview: latest.webview, runners: latest.runners,
-        })
+        }))
     })
     .await
     .map_err(|error| error.to_string())?

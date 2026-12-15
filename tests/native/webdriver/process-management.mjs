@@ -16,6 +16,53 @@ async function activate(hub) {
   await hub.browser.switchToWindow(label);
 }
 
+async function observe(hub) {
+  await hub.browser.execute(() => {
+    if (window.measurements) return;
+    const bridge = window.__TAURI_INTERNALS__;
+    const log = window.measurements = [];
+    const endpoint = bridge.convertFileSrc('hub_process_snapshot', 'ipc');
+    let pending = 0;
+    function record(id, fresh) {
+      const callback = bridge.callbacks.get(id);
+      const entry = { start: performance.now(), fresh, pending: ++pending };
+      log.push(entry);
+      bridge.callbacks.set(id, result => {
+        entry.ms = performance.now() - entry.start;
+        pending--;
+        entry.cpu = result?.native.cpu;
+        entry.memory = result?.native.memory;
+        return callback(result);
+      });
+    }
+    const fetch = window.fetch;
+    window.fetch = function(input, options) {
+      if (input === endpoint) {
+        record(Number(options.headers.get('Tauri-Callback')), JSON.parse(options.body).fresh);
+      }
+      return fetch.call(this, input, options);
+    };
+    const target = window.chrome.webview, post = target.postMessage;
+    target.postMessage = function(raw) {
+      const msg = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      if (msg.cmd === 'hub_process_snapshot') record(msg.callback, msg.payload.fresh);
+      return post.call(this, raw);
+    };
+  });
+}
+
+function counters(pid) {
+  assert.ok(Number.isInteger(pid) && pid > 0);
+  const script = `$p = Get-Process -Id ${pid}
+    [pscustomobject]@{ cpu = $p.TotalProcessorTime.TotalMilliseconds
+      elapsed = [Diagnostics.Stopwatch]::GetTimestamp() * 1000.0 / [Diagnostics.Stopwatch]::Frequency
+      processors = [Environment]::ProcessorCount
+      workingSet = $p.WorkingSet64
+    } | ConvertTo-Json -Compress`;
+  return JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-Command', script],
+    { windowsHide: true, encoding: 'utf8' }));
+}
+
 async function exerciseWindow(hub, { pid }) {
   const { browser } = hub;
   const pin = '.process-management header button';
@@ -23,54 +70,86 @@ async function exerciseWindow(hub, { pid }) {
     fileURLToPath(new URL('./process-stacking.ps1', import.meta.url)), String(pid), String(Number(pinned))],
   { windowsHide: true, encoding: 'utf8' }).trim();
   const pressed = expected => hub.wait(() => browser.execute((pin, expected) =>
-    document.querySelector(pin)?.getAttribute('aria-pressed') === String(expected), pin, expected), 'Pin mismatch');
+    document.querySelector(pin + ':enabled')?.getAttribute('aria-pressed') === String(expected), pin, expected),
+  'Pin mismatch expected ' + expected, 5000).catch(async error => {
+    const actual = await browser.execute(() => ({
+      flag: document.querySelector('header button')?.getAttribute('aria-pressed'),
+      message: document.querySelector('.process-error')?.textContent,
+    }));
+    throw new Error(error.message + JSON.stringify(actual));
+  });
   await pressed(false);
   const size = await browser.getWindowRect();
   await browser.setWindowRect(size.x, size.y, 680, 495);
   await hub.wait(async () => (await browser.getWindowRect()).width !== size.width, 'Resize did not apply');
+  await inspect(hub, true);
   await hub.dom.click(pin);
   await pressed(true);
   const handle = stacking(true);
-  const readings = () => browser.execute(() => document.querySelector('.process-table').textContent);
-  const initial = await readings();
+  assert.ok(handle, 'No pinned process window');
+  const count = () => browser.execute(() => window.measurements.length);
   const generation = await browser.execute(() => location.search);
   await browser.minimizeWindow();
+  await new Promise(resolve => setTimeout(resolve, 250));
+  const stopped = await count();
+  const pausedStart = counters(pid);
+  await new Promise(resolve => setTimeout(resolve, 5000));
+  const pausedEnd = counters(pid);
+  const paused = await browser.execute(i => ({
+    hidden: document.hidden, requests: window.measurements.slice(i),
+  }), stopped);
+  assert.deepEqual(paused.requests, [], 'Sampling continued when minimized ' + JSON.stringify(paused));
   await browser.switchToWindow('main');
   await activate(hub);
   assert.equal(await browser.execute(() => location.search), generation);
+  await hub.wait(() => browser.execute(i => window.measurements[i]?.ms !== undefined, stopped), 'No resume');
+  const resumed = await browser.execute(i => window.measurements[i], stopped);
+  assert.equal(resumed.fresh, true);
+  assert.equal(resumed.cpu, null);
   assert.equal(stacking(true), handle);
-  assert.equal(await readings(), initial);
   await hub.dom.click(pin);
   await pressed(false);
   assert.equal(stacking(false), handle);
-  return { handle, generation, restoredPinned: true, ordinaryStacking: true };
+  const liveStart = counters(pid);
+  await new Promise(resolve => setTimeout(resolve, 5000));
+  const liveEnd = counters(pid);
+  return { handle, generation, restoredPinned: true, ordinaryStacking: true,
+    pausedStart, pausedEnd, liveStart, liveEnd, resumed };
 }
 
-async function inspect(hub, refresh = false) {
-  if (refresh) {
-    await hub.dom.click('.process-actions button');
-  } else {
-    await activate(hub);
-  }
-  await hub.wait(() => hub.browser.execute(() =>
-    !!document.querySelector('.process-table[aria-busy="false"] tbody')), 'Missing process snapshot');
-  await hub.browser.execute(() => {
-    for (const button of document.querySelectorAll('.process-table [aria-expanded="false"]')) button.click();
+async function inspect(hub, existing = false) {
+  if (!existing) await activate(hub);
+  await observe(hub);
+  const start = await hub.browser.execute(() => window.measurements.length);
+  await hub.wait(() => hub.browser.execute(i =>
+    window.measurements.slice(i).some(sample => Number.isFinite(sample.cpu))
+      && document.querySelector('[data-process="native"] td:nth-child(3)')?.textContent.includes('%'),
+  start), 'Missing automatic CPU sample', 10000).catch(async error => {
+    const detail = await hub.browser.execute(() => ({
+      last: window.measurements.slice(-2), hidden: document.hidden,
+      cpu: document.querySelector('[data-process="native"] td:nth-child(3)')?.textContent,
+    }));
+    throw new Error(error.message + JSON.stringify(detail));
   });
-  return hub.browser.execute(() => {
+  const rows = await hub.browser.waitUntil(() => hub.browser.execute(() => {
+    const collapsed = document.querySelectorAll('.process-table [aria-expanded="false"]');
+    if (collapsed.length) {
+      for (const button of collapsed) button.click();
+      return false;
+    }
     const [cpu, memory] = Array.from(document.querySelectorAll('.process-summary dd'), cell => cell.textContent);
     const groups = Array.from(document.querySelectorAll('.process-table tbody tr'), row => {
       const [name, pid, cpu, memory] = Array.from(row.cells, c => c.textContent);
       return { key: row.dataset.process, name, pid: Number(pid), cpu, memory };
     });
     return [{ key: 'total', cpu, memory }, ...groups];
-  }).then(rows => rows.map(row => ({
+  }), { timeout: 5000, timeoutMsg: 'Incomplete expanded process tree' });
+  return rows.map(row => ({
     ...row, cpu: reading(row.cpu, '%'), memory: reading(row.memory, ' MiB'),
-  })));
+  }));
 }
 
-// Drive the manual control from the fixture so production has no periodic timer.
-async function oneSecondSamples(hub) {
+async function oneSecondSamples(hub, first, second) {
   const { browser } = hub;
   await browser.switchToWindow('main');
   await browser.execute(() => {
@@ -82,36 +161,22 @@ async function oneSecondSamples(hub) {
     }, 100);
   });
   await browser.switchToWindow(label);
-  const timings = [];
-  const start = performance.now();
-  for (let i = 0; i < 10; i++) {
-    const wait = start + i * 1000 - performance.now();
-    if (i && wait <= 0) continue;
-    if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
-    const elapsed = await hub.browser.executeAsync(done => {
-      const button = document.querySelector('.process-actions button');
-      const table = document.querySelector('.process-table');
-      if (!button || button.disabled) return done(null);
-      const began = performance.now();
-      const observer = new MutationObserver(() => {
-        if (table.getAttribute('aria-busy') !== 'false') return;
-        observer.disconnect();
-        done(table.querySelector('tbody') ? performance.now() - began : null);
-      });
-      observer.observe(table, { attributes: true, attributeFilter: ['aria-busy'] });
-      button.click();
-    });
-    assert.ok(Number.isFinite(elapsed));
-    timings.push(elapsed);
-  }
+  const start = await browser.execute(() => window.measurements.length);
   await browser.switchToWindow('main');
+  await hub.tabs.select(first.tab);
+  await hub.tabs.select(second.tab);
+  await new Promise(resolve => setTimeout(resolve, 10500));
   const responses = await browser.execute(() => {
     clearInterval(window.pulse);
     return window.latencies;
   });
   assert.ok(responses.length > 0);
   await browser.switchToWindow(label);
-  return { samples: timings, responses: responses.length, maxResponseMs: Math.max(...responses) };
+  const samples = await browser.execute(i => window.measurements.slice(i).filter(s => s.ms !== undefined), start);
+  assert.ok(samples.length >= 10);
+  assert.ok(samples.every(s => s.pending === 1 && Number.isFinite(s.cpu)));
+  const intervals = samples.slice(1).map((s, i) => s.start - samples[i].start);
+  return { samples, intervals, responses: responses.length, maxResponseMs: Math.max(...responses) };
 }
 
 function reading(text, unit) {
@@ -216,7 +281,7 @@ export function processManagementCase(runnerRoot) {
           && document.querySelector('.process-table')?.textContent.includes('Process test')), 'Display did not follow Hub');
         const spare = before[before.findIndex(r => r.key === 'pool') + 1];
         const sparePid = before[before.indexOf(spare) + 1].pid;
-        await close();
+        await browser.switchToWindow('main');
         await hub.addRunner();
         const second = await visibleConnection(browser, runnerRoot);
         assert.equal(spare.key, 'session-' + second.session);
@@ -232,7 +297,14 @@ export function processManagementCase(runnerRoot) {
         assert.match(heading, /^(Private working set|전용 작업 집합)$/);
         assert.equal(await browser.execute(() =>
           document.querySelector('.process-management header button').getAttribute('aria-pressed')), 'false');
-        const timings = await oneSecondSamples(hub);
+        const timings = await oneSecondSamples(hub, first, second);
+        await browser.switchToWindow('main');
+        await browser.minimizeWindow();
+        await browser.switchToWindow(label);
+        await inspect(hub, true);
+        await browser.switchToWindow('main');
+        await browser.execute(() => window.__TAURI_INTERNALS__.invoke('plugin:window|unminimize', { label: 'main' }));
+        await browser.switchToWindow(label);
         const promoted = opened.findIndex(r => r.key === spare.key);
         assert.ok(promoted > 0 && promoted < opened.findIndex(r => r.key === 'pool'));
         assert.equal(opened[promoted + 1].pid, sparePid);
