@@ -1074,12 +1074,15 @@ test('replacement retains a verified Markdown block and rejects a different Task
   await message(page, false, 'same batch', false);
   const result = await page.evaluate(async () => {
     const { pages, control, send, range, settle, restart, lines } = window.pagesTest;
+    const { RunnerImages } = await import('/src/hub/runnerImages.ts');
+    control.images = new RunnerImages(() => {});
     const reference = { version: 1, family: 'task-run', repository_namespace: 'repo',
       task_number: '1', task_workload_id: '1' };
     control.recovery = { saved: { reference } };
     pages.bind(control, undefined, false, () => {});
     await send(range, true);
     settle(1, 'suspended', { terminal: false });
+    if (!pages.mixed()) throw Error('Missing initial verified content');
     const original = pages.mixed().blocks[0].content;
     restart({ reference });
     await send('Recovery progress\r\n');
@@ -1301,6 +1304,80 @@ test('mixed page keeps one ordered scroll surface across resize and navigation',
   await checkText();
 });
 
+test('bulk history rows match xterm replay through wrap, resize and selection', async ({ page }) => {
+  await setup(page);
+  const result = await page.evaluate(async () => {
+    const { loadHistoryRows } = await import('/src/hub/runnerHistoryRows.ts');
+    const { terminal } = window.pagesTest;
+    const make = () => new terminal.constructor({ cols: 20, rows: 6, scrollback: 50, allowProposedApi: true });
+    const actual = make(), expected = make();
+    for (const term of [actual, expected]) term.open(document.body.appendChild(document.createElement('div')));
+    const lines = Array.from({ length: 80 }, (_, i) => [
+      '\x1b[0m' + 'x'.repeat(19) + '가e\u0301😀界',
+      '\x1b[0;1;3;4;38;5;45m' + i + ' 완료 🚀\x1b[0;38;2;2;4;6;48;5;86mRGB',
+      '', '\x1b[0;2;7;9;53mwide ' + '가'.repeat(18), '\x1b[0mend'
+    ][i % 5]);
+    await new Promise(resolve => expected.write('\x1b[?25l' + lines.join('\r\n'), resolve));
+    if (!await loadHistoryRows(actual, lines, () => false)) throw Error('Unexpected fallback');
+    function compare() {
+      for (const term of [actual, expected]) term.selectAll();
+      if (actual.getSelection() !== expected.getSelection()) throw Error('Selection mismatch');
+      const a = actual.buffer.normal, b = expected.buffer.normal;
+      for (const key of ['length', 'baseY', 'viewportY', 'cursorX', 'cursorY'])
+        if (a[key] !== b[key]) throw Error('Mismatch ' + key);
+      for (let y = 0; y < b.length; y++) {
+        const left = a.getLine(y), right = b.getLine(y);
+        if (left.isWrapped !== right.isWrapped) throw Error('Wrap mismatch ' + y);
+        for (let x = 0; x < expected.cols; x++) {
+          const l = left.getCell(x), r = right.getCell(x);
+          for (const key of ['getChars', 'getWidth', 'getFgColor', 'getBgColor', 'getFgColorMode',
+            'getBgColorMode', 'isBold', 'isDim', 'isItalic', 'isUnderline', 'isInverse', 'isStrikethrough', 'isOverline'])
+            if (l[key]() !== r[key]()) throw Error(key + ' mismatch at ' + x + ',' + y);
+        }
+      }
+    }
+    compare();
+    for (const cols of [32, 15]) {
+      actual.resize(cols, 10);
+      expected.resize(cols, 10);
+      compare();
+    }
+    const selected = actual.getSelection();
+    actual.dispose();
+    expected.dispose();
+    return selected;
+  });
+  expect(result).toContain('완료 🚀RGB');
+});
+
+test('historical selection and palette survive resize and search', async ({ page }) => {
+  await setup(page);
+  const result = await page.evaluate(async () => {
+    const { pages, presentation, send, bind, packet } = window.pagesTest;
+    await send(bind(1, 'a') + packet('a', '\x1b[32mneedle 한글\x1b[0m\r\n' + 'other\r\n'.repeat(64)));
+    await send(bind(2, 'b') + packet('b', 'live'));
+    pages.select(1);
+    const { terminal, logViewport } = pages.viewer;
+    terminal.open(document.body.appendChild(document.createElement('div')));
+    const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    await paint();
+    logViewport.search.open();
+    logViewport.search.setQuery('needle');
+    const count = logViewport.search.snapshot().resultCount;
+    logViewport.search.close();
+    terminal.select(0, 0, 11);
+    presentation.resize(37, 12);
+    const colors = [];
+    for (const theme of ['light', 'dark']) {
+      presentation.setTheme(theme);
+      await paint();
+      colors.push(getComputedStyle(terminal.element.querySelector('.xterm-fg-2')).color);
+    }
+    return { count, text: terminal.getSelection(), colors };
+  });
+  expect(result).toEqual({ count: 1, text: 'needle 한글', colors: ['rgb(23, 97, 55)', 'rgb(115, 201, 141)'] });
+});
+
 test('historical soft wraps reflow at the reader width without replaying the PTY', async ({ page }) => {
   await setup(page);
   const result = await page.evaluate(async () => {
@@ -1350,14 +1427,15 @@ test('revisits reuse completed output and closing the tab releases every history
   await page.evaluate(async () => {
     const { send, bind, packet, terminal } = window.pagesTest;
     const prototype = Object.getPrototypeOf(terminal);
-    const { write, dispose } = prototype;
+    const { open, write, dispose } = prototype;
     const terminals = new Set();
+    prototype.open = function (...args) {
+      terminals.add(this);
+      return open.apply(this, args);
+    };
     const stats = window.historyStats = { terminals, released: [], writes: 0 };
     prototype.write = function (data, callback) {
-      if (typeof data === 'string' && data.includes('retained row')) {
-        terminals.add(this);
-        stats.writes++;
-      }
+      if (typeof data === 'string' && data.includes('retained row')) stats.writes++;
       return write.call(this, data, callback);
     };
     prototype.dispose = function () {
@@ -1376,7 +1454,9 @@ test('revisits reuse completed output and closing the tab releases every history
   };
   await open(2);
   await open(3);
+  expect(await page.evaluate(() => window.historyStats.terminals.size)).toBe(2);
   const writes = await page.evaluate(() => window.historyStats.writes);
+  expect(writes).toBe(0);
   for (const n of [2, 3, 2, 3]) await open(n);
   expect(await page.evaluate(() => window.historyStats.writes)).toBe(writes);
   await open(4);

@@ -40,17 +40,21 @@ export async function measurePages(browser, hub, identity, signal) {
       return this !== terminal._core._inputHandler && this !== background.terminal._core._inputHandler;
     });
     time(proto, 'open', 'open');
+    const renderer = terminal._core._renderService._renderer.value;
+    time(Object.getPrototypeOf(renderer), 'renderRows', 'paint');
+    time(Object.getPrototypeOf(renderer._widthCache), '_measure', 'width');
     time(proto, 'refresh', 'refresh');
     time(proto, 'scrollToLine', 'restore');
     const write = proto.write;
     proto.write = function (data, callback) {
       if (!sample || this === terminal || this === background.terminal) return write.call(this, data, callback);
       const current = sample, start = now();
+      current.started ??= start;
       current.bytes += data.length;
       current.pending = (current.pending || 0) + 1;
       return write.call(this, data, () => {
         current.pending--;
-        current.parse = now() - start;
+        current.parse = now() - current.started;
         callback?.();
       });
     };
@@ -67,6 +71,17 @@ export async function measurePages(browser, hub, identity, signal) {
     async function measure(kind, target, mode) {
       await frame();
       sample = { kind, target, mode, bytes: 0 };
+      if (mode === 'rapid') {
+        for (const n of [4, 5, 3]) {
+          click(n);
+          await frame();
+          if (!pages.viewer?.ready) sample.interrupted = true;
+        }
+      }
+      const cached = pages.history.recent.find(entry => entry.page === pages.identity(target - 1));
+      sample.hit = !!cached;
+      if (mode === 'repeat' && !cached || ['first', 'eviction', 'sequential'].includes(mode) && cached)
+        throw Error('Unexpected cache state for ' + kind + ' ' + mode);
       const start = now();
       if (mode === 'burst') {
         for (const n of [3, 2, 4, 3, 2, 4, 2]) click(n);
@@ -84,11 +99,26 @@ export async function measurePages(browser, hub, identity, signal) {
         await frame();
         if (now() - start > 15000) throw Error('Missing ' + marker);
         const correct = rendered(marker) && pages.index === target - 1;
+        if (mode === 'rapid' && !correct && [3, 4, 5].some(n => rendered(kind + n + 'END')))
+          sample.stale = true;
         if (stable && correct && !sample.pending) break;
+        if (correct && !stable) sample.content = now() - start;
         if (stable && !correct) sample.stale = true;
         stable = correct;
       }
       sample.visible = now() - start;
+      sample.wait = Math.max(0, (sample.parse || 0) - (sample.parser || 0));
+      delete sample.started;
+      if (mode === 'rapid') {
+        const view = pages.viewer;
+        const top = view.terminal.buffer.normal.viewportY;
+        for (let i = 0; i < 6; i++) {
+          await frame();
+          if (!rendered(marker) || pages.viewer !== view || view.terminal.buffer.normal.viewportY !== top)
+            sample.stale = true;
+        }
+      }
+      if (pages.history.recent.length > 2) throw Error('Unbounded viewers');
       samples.push(sample);
       sample = undefined;
     }
@@ -100,13 +130,28 @@ export async function measurePages(browser, hub, identity, signal) {
       for (const [kind, count] of [['ordinary', 300], ['large', 10000], ['styled', 10000], ['mixed', 1000]]) {
         click(1);
         await frame();
-        for (const n of [2, 3, 4]) {
+        for (const n of [2, 3, 4, 5]) {
           const page = pages.identity(n - 1);
           if (!page.completed) throw Error('Missing completed record');
           const lines = Array.from({ length: count }, (_, i) => '\x1b[0m' + kind + n + '-' + i +
             (kind === 'styled' ? '\x1b[0;1;38;5;45m build\x1b[0;3;38;5;123m step\x1b[0;4m 완료 🚀'.repeat(4)
               : ' build step completed with 35 outputs in workspace'));
           lines[count - 1] = kind + n + 'END';
+          if (n === 2) {
+            const source = new terminal.constructor({ cols: terminal.cols, rows: terminal.rows,
+              scrollback: terminal.options.scrollback });
+            const capture = new pages.capture.constructor(source, 0);
+            await new Promise(done => source.write(lines.join('\r\n'), done));
+            info[kind + 'Seal'] = [];
+            for (let trial = 0; trial < 10; trial++) {
+              const before = now();
+              const cells = capture.snapshot();
+              info[kind + 'Seal'].push(now() - before);
+              if (!cells.lines.at(-1).includes(kind + n + 'END')) throw Error('Incomplete capture');
+            }
+            capture.dispose();
+            source.dispose();
+          }
           time(lines, 'join', 'join');
           page.cells = { lines, first: 0 };
           page.top = undefined;
@@ -116,18 +161,55 @@ export async function measurePages(browser, hub, identity, signal) {
             page.content.receipts.set(content.id, { key: content.id, guards: [], start: count - 4, end: count - 3, content });
           }
         }
-        await measure(kind, 2, 'first');
-        await measure(kind, 3, 'first');
-        for (let i = 0; i < 8; i++) await measure(kind, 2 + i % 2, 'repeat');
+        for (let pass = 0; pass < 5; pass++) {
+          click(1);
+          await frame();
+          pages.trimHistory();
+          for (const n of [2, 3, 4, 5]) await measure(kind, n, n < 4 ? 'first' : 'sequential');
+          await measure(kind, 2, 'eviction');
+          await measure(kind, 3, 'sequential');
+          await measure(kind, 4, 'sequential');
+          await measure(kind, 2, 'eviction');
+          await measure(kind, 3, 'sequential');
+        }
+        for (let i = 0; i < 16; i++) await measure(kind, 2 + i % 2, 'repeat');
         info[kind] = memory();
+        if (kind !== 'mixed') {
+          pages.viewer.terminal.scrollToTop();
+          await frame();
+          await frame();
+          const firstRow = () => document.querySelector('.work-page-output .xterm-rows')?.firstElementChild;
+          const top = firstRow()?.textContent;
+          if (!top || pages.viewer.terminal.buffer.normal.viewportY) throw Error('Missing top ' + kind);
+          click(4);
+          await frame();
+          click(5);
+          await frame();
+          click(3);
+          const limit = now() + 5000;
+          while (pages.index !== 2 || !pages.viewer?.ready || firstRow()?.textContent !== top
+            || !firstRow()?.checkVisibility({ visibilityProperty: true })) {
+            if (now() > limit) throw Error('Lost position ' + kind);
+            await frame();
+          }
+          if (pages.viewer.terminal.buffer.normal.viewportY) throw Error('Wrong viewport');
+          pages.viewer.logViewport.jumpToLatest();
+          await frame();
+          await frame();
+        }
+        for (let i = 0; i < 5; i++) await measure(kind, 2, 'rapid');
         if (kind !== 'styled') continue;
+        info.liveLag = [];
+        info.backgroundLag = [];
         const timer = setInterval(() => {
           const data = 'pulse ' + ++pulses + '\r\n';
-          terminal.write(data);
-          background.terminal.write(data);
+          const sent = now();
+          terminal.write(data, () => info.liveLag.push(now() - sent));
+          background.terminal.write(data, () => info.backgroundLag.push(now() - sent));
         }, 20);
         try {
           for (let i = 0; i < 6; i++) {
+            await measure(kind, 4, 'busyMiss');
             await measure(kind, 2, 'busy');
             await measure(kind, 3, 'burst');
           }
@@ -162,10 +244,24 @@ export async function measurePages(browser, hub, identity, signal) {
   await signal('visible_progress');
   await hub.wait(() => browser.execute(() => !!window.navDone), 'Live navigation timeout', 30000);
   const result = await browser.execute(() => ({ samples: window.navSamples, info: window.navInfo, done: window.navDone }));
+  function distribution(values) {
+    values.sort((a, b) => a - b);
+    const at = p => +values[Math.ceil(values.length * p) - 1]?.toFixed(1);
+    return [at(.5), at(.95)];
+  }
+  for (const key of Object.keys(result.info))
+    if (/Lag$|Seal$/.test(key)) result.info[key] = distribution(result.info[key]);
   console.log('Navigation', JSON.stringify(result.info), result.done);
+  for (const [group, rows] of Object.entries(Object.groupBy(result.samples, s => s.kind + '-' + s.mode))) {
+    const fields = ['visible', 'content', 'parser', 'wait', 'open', 'paint', 'width', 'reset', 'join', 'prepare'];
+    console.log(group, rows.length, rows.filter(s => s.interrupted).length,
+      JSON.stringify(Object.fromEntries(fields.map(field => [field, distribution(rows.map(s => s[field] || 0))]))));
+  }
   if (result.done !== 'ok') console.log(JSON.stringify(result.samples));
   assert.equal(result.done, 'ok');
   assert.equal(result.info.remaining, 1);
+  assert.equal(result.info.evicted[2], 0);
+  assert.ok(result.samples.some(s => s.mode === 'rapid' && s.interrupted));
   assert.ok(result.info.pulses > 0);
   assert.equal(result.info.live, true);
   assert.ok(!result.samples.some(sample => sample.stale));

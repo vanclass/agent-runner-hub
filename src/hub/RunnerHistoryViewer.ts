@@ -1,5 +1,7 @@
 import { Terminal } from '@xterm/xterm';
 import { logScrollback } from './runnerPageCells';
+import { loadHistoryRows } from './runnerHistoryRows';
+import { measureHistoryGlyphs } from './historyGlyphWidths';
 import { RunnerLogViewportState } from './runnerLogViewportState';
 import type { PageContent, PageSnapshot } from './pageContent';
 import type { HistoryPage } from './runnerPageHistory';
@@ -30,7 +32,7 @@ class HistoryView {
     terminal.clearSelection();
   }
 
-  render(page: Page, suffix: string) {
+  async render(page: Page, suffix: string) {
     const host = this.terminal.element;
     if (this.ready) {
       // Recycle only a drained parser. Keep its previous rows off screen
@@ -39,19 +41,29 @@ class HistoryView {
       this.terminal.reset();
     }
     this.ready = false;
-    const text = page.history?.text ?? page.cells!.lines.join('\r\n');
     const finish = () => {
       if (this.disposed) return;
       if (page.top !== undefined) RunnerLogViewportState.scrollTo(this.terminal, page.top);
-      if (host) {
+      const target = this.terminal.element;
+      if (target) {
+        measureHistoryGlyphs(this.terminal);
         const painted = this.terminal.onRender(() => {
           painted.dispose();
-          host.style.visibility = '';
+          target.style.visibility = '';
           this.ready = true;
         });
         this.terminal.refresh(0, this.terminal.rows - 1);
       } else this.ready = true;
     };
+    if (!page.history && page.cells && !suffix) {
+      await Promise.resolve();
+      if (this.disposed) return;
+      const loaded = await loadHistoryRows(this.terminal, page.cells.lines, () => this.disposed);
+      if (this.disposed) return;
+      if (loaded) return finish();
+      this.terminal.reset();
+    }
+    const text = page.history?.text ?? page.cells!.lines.join('\r\n');
     const prefix = '\x1b[?25l';
     // Yield between parser batches. One pending slice bounds cancelled work.
     // xterm keeps split Unicode and SGR state and paints the completed update.

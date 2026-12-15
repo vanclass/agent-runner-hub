@@ -24,6 +24,7 @@ export function RunnerLogViewport({ session, bookmark }: { session: RunnerSessio
     if (!terminal.element) terminal.open(host.current!);
     else host.current!.appendChild(terminal.element);
     terminal.element!.classList.add('work-page-output');
+    if (!pages.viewer?.ready) terminal.element!.style.visibility = 'hidden';
     terminal.refresh(0, terminal.rows - 1);
     return () => { live.style.visibility = ''; terminal.element?.remove(); };
   }, [session, terminal]);
