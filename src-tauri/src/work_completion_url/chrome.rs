@@ -1,7 +1,7 @@
 mod primary;
 pub(crate) use primary::track_chrome_windows;
 
-use super::{conversation, web_url, BrowserActionOutcome, BrowserFailure, Interruption};
+use super::{conversation, web_url, BrowserActionOutcome, BrowserFailure};
 use crate::window_activation::{self, ACTIVATION_WAIT};
 use std::{
     ffi::OsString, os::windows::ffi::OsStringExt, path::{Path, PathBuf}, process::Command,
@@ -49,11 +49,11 @@ fn chrome_path() -> Option<PathBuf> {
 fn open(url: &Url) -> Result<(), BrowserFailure> {
     let path = chrome_path().ok_or(BrowserFailure::new(
         "WORK_POPUP_BROWSER_LAUNCH", "Installed Google Chrome executable could not be found",
-    ))?;
+    ).at("direct_launch", "not_found"))?;
     // A normal Chrome command line delegates to its running instance when applicable.
     Command::new(path).arg(url.as_str()).spawn().map_err(|_| BrowserFailure::new(
         "WORK_POPUP_BROWSER_LAUNCH", "Windows could not start Chrome for the configured URL",
-    ))?;
+    ).at("direct_launch", "rejected"))?;
     Ok(())
 }
 
@@ -195,40 +195,40 @@ fn temporary_address(address: &str) -> bool {
 
 const UIA_FAILED: BrowserFailure = BrowserFailure::new(
     "WORK_POPUP_BROWSER_UIA", "Windows UI Automation could not be initialized",
-);
+).at("automation", "unavailable");
 const TARGET_FAILED: BrowserFailure = BrowserFailure::new(
     "WORK_POPUP_BROWSER_TARGET", "Could not verify the active Chrome conversation",
 );
 const DOCUMENT_NOT_READY: BrowserFailure = BrowserFailure::new(
     "WORK_POPUP_BROWSER_DOCUMENT", "Chrome did not expose the active conversation document",
-);
+).at("renderer", "not_ready");
 const NOT_READY: BrowserFailure = BrowserFailure::new(
     "WORK_POPUP_BROWSER_READY", "The conversation composer did not become ready",
-);
+).at("composer", "not_ready");
 const CONVERSATION_NOT_READY: BrowserFailure = BrowserFailure::new(
     "WORK_POPUP_BROWSER_READY", "The conversation did not expose an available composer action",
-);
+).at("composer", "action_unavailable");
 const RESPONSE_GENERATING: BrowserFailure = BrowserFailure::new(
     "WORK_POPUP_BROWSER_READY", "The conversation is still generating a response",
-);
+).at("composer", "generating");
 const FOCUS_NOT_ACQUIRED: BrowserFailure = BrowserFailure::new(
     "WORK_POPUP_BROWSER_FOCUS", "The conversation composer did not acquire keyboard focus",
-);
+).at("focus", "not_acquired");
 const FOCUS_REJECTED: BrowserFailure = BrowserFailure::new(
     "WORK_POPUP_BROWSER_FOCUS", "Chrome rejected the composer focus request",
-);
+).at("focus", "rejected");
 const HAS_DRAFT: BrowserFailure = BrowserFailure::new(
     "WORK_POPUP_BROWSER_DRAFT", "The conversation already contains a draft",
-);
+).at("revision_entry", "draft");
 const SEND_NOT_READY: BrowserFailure = BrowserFailure::new(
     "WORK_POPUP_BROWSER_SEND_READY", "The conversation Send button did not become available and enabled",
-);
+).at("send", "not_ready");
 const INPUT_NOT_OBSERVED: BrowserFailure = BrowserFailure::new(
     "WORK_POPUP_BROWSER_SEND_READY", "Chrome did not expose composer content after revision entry",
-);
+).at("revision_entry", "not_observed");
 const SEND_AMBIGUOUS: BrowserFailure = BrowserFailure::new(
     "WORK_POPUP_BROWSER_SEND_READY", "Chrome exposed multiple enabled Send buttons",
-);
+).at("send", "ambiguous");
 
 const SEND_LABELS: &[&str] = &["Send prompt", "프롬프트 보내기", "프롬프트 전송", "Send", "보내기", "전송"];
 const DISCOVERY_WAIT: Duration = Duration::from_secs(15);
@@ -256,16 +256,16 @@ type Desktop = Vec<Window<IUIAutomationElement>>;
 // Every old element must survive exactly once, in the same window. An error
 // comparing two elements is neither evidence of continuity nor of a new tab.
 fn addition<T>(before: &[Window<T>], now: &[Window<T>],
-    same: impl Fn(&T, &T) -> Option<bool>) -> Result<Option<usize>, ()> {
+    same: impl Fn(&T, &T) -> Option<bool>) -> Result<Option<usize>, &'static str> {
     let mut added = None;
     for old in before {
-        if !now.iter().any(|w| w.id == old.id) { return Err(()); }
+        if !now.iter().any(|w| w.id == old.id) { return Err("window_missing"); }
     }
     for (index, window) in now.iter().enumerate() {
-        if window.selected >= window.tabs.len() { return Err(()); }
+        if window.selected >= window.tabs.len() { return Err("incomplete"); }
         for old in before {
-            if same(&old.element, &window.element).ok_or(())? != (old.id == window.id) {
-                return Err(());
+            if same(&old.element, &window.element).ok_or("incomplete")? != (old.id == window.id) {
+                return Err("identity_mismatch");
             }
         }
         let mut retained = 0;
@@ -273,20 +273,22 @@ fn addition<T>(before: &[Window<T>], now: &[Window<T>],
             let mut found = false;
             for old in before {
                 for previous in &old.tabs {
-                    if same(previous, tab).ok_or(())? {
-                        if found || old.id != window.id { return Err(()); }
+                    if same(previous, tab).ok_or("incomplete")? {
+                        if found || old.id != window.id { return Err("identity_mismatch"); }
                         found = true;
                     }
                 }
             }
             if found {
                 retained += 1;
-            } else if position != window.selected || added.replace(index).is_some() {
-                return Err(());
+            } else if position != window.selected {
+                return Err(if added.is_some() { "competing_additions" } else { "unselected_addition" });
+            } else if added.replace(index).is_some() {
+                return Err("competing_additions");
             }
         }
         if retained != before.iter().find(|w| w.id == window.id).map_or(0, |w| w.tabs.len()) {
-            return Err(());
+            return Err("identity_mismatch");
         }
     }
     Ok(added)
@@ -596,18 +598,20 @@ impl Automation {
 }
 
 fn submission_document<T>(address: &str, editing: bool, target: &Url,
-    documents: impl Iterator<Item = T>, renderer_url: impl Fn(&T) -> Option<Url>) -> Option<T> {
-    if editing || conversation(target).is_none() { return None; }
+    documents: impl Iterator<Item = T>, renderer_url: impl Fn(&T) -> Option<Url>) -> Result<T, &'static str> {
+    if editing { return Err("editing"); }
+    if conversation(target).is_none() { return Err("identity_mismatch"); }
     let collapsed = matches!(address, "chatgpt.com" | "chatgpt.com/" | "https://chatgpt.com" | "https://chatgpt.com/");
-    if !collapsed && displayed_address_matches(address, target) != Some(true) { return None; }
+    if !collapsed { require_match(displayed_address_matches(address, target), "identity_mismatch")?; }
     let mut matching = None;
     for document in documents {
-        let loaded = renderer_url(&document)?;
+        let loaded = renderer_url(&document).ok_or("incomplete")?;
         if loaded.as_str() == "chrome://find/" { continue; }
         if !loaded.username().is_empty() || loaded.password().is_some()
-            || !is_target(&loaded, target) || matching.replace(document).is_some() { return None; }
+            || !is_target(&loaded, target) { return Err("identity_mismatch"); }
+        if matching.replace(document).is_some() { return Err("ambiguous"); }
     }
-    matching
+    matching.ok_or("missing")
 }
 
 fn renderer_matches<T>(mut documents: impl Iterator<Item = T>,
@@ -623,12 +627,21 @@ fn renderer_matches<T>(mut documents: impl Iterator<Item = T>,
         .map(|_| true)
 }
 
+fn require_match(observation: Option<bool>, mismatch: &'static str) -> Result<(), &'static str> {
+    match observation {
+        Some(true) => Ok(()),
+        Some(false) => Err(mismatch),
+        None => Err("incomplete"),
+    }
+}
+
 fn still_selected<T>(before: &[Window<T>], now: &[Window<T>], receiver: usize,
-    foreground: Option<bool>, same: impl Fn(&T, &T) -> Option<bool>) -> Option<()> {
-    if foreground != Some(true) || addition(before, now, &same).ok()?.is_some() { return None; }
+    foreground: Option<bool>, same: impl Fn(&T, &T) -> Option<bool>) -> Result<(), &'static str> {
+    require_match(foreground, "departed")?;
+    if addition(before, now, &same)?.is_some() { return Err("unexpected_addition"); }
     let pinned = &before[receiver];
-    let current = now.iter().find(|w| w.id == pinned.id)?;
-    same(&pinned.tabs[pinned.selected], &current.tabs[current.selected])?.then_some(())
+    let current = now.iter().find(|w| w.id == pinned.id).ok_or("window_missing")?;
+    require_match(same(&pinned.tabs[pinned.selected], &current.tabs[current.selected]), "departed")
 }
 
 struct Destination {
@@ -641,35 +654,48 @@ impl Destination {
         &self.desktop[self.receiver]
     }
 
-    fn active(&self) -> Option<()> {
+    fn active(&self) -> Result<(), &'static str> {
         let window = self.window();
         let selection = unsafe {
-            window.tabs[window.selected].GetCurrentPatternAs(UIA_SelectionItemPatternId).ok()?
+            window.tabs[window.selected].GetCurrentPatternAs(UIA_SelectionItemPatternId).map_err(|_| "incomplete")?
         };
-        (selected(&selection)? && foreground_matches(window.id.0)?).then_some(())
+        require_match(selected(&selection), "departed")?;
+        require_match(foreground_matches(window.id.0), "departed")
     }
 
-    fn verify(&self, uia: &Automation) -> Option<()> {
+    fn verify(&self, uia: &Automation) -> Result<(), &'static str> {
         self.active()?;
-        let now = uia.desktop()?;
+        let now = uia.desktop().ok_or("incomplete")?;
         still_selected(&self.desktop, &now, self.receiver, foreground_matches(self.window().id.0),
             |a, b| uia.compare(a, b))?;
         self.active()
     }
 }
 
-fn dispatch(uia: &Automation, url: &Url) -> Result<Option<Destination>, BrowserFailure> {
-    let Some(before) = uia.desktop() else { return Ok(None); };
+// Keep a terminal observation even if it finished late. A late success is still a timeout.
+fn wait_for_confirmation<T>(stage: &'static str, deadline: Instant,
+    observe: impl FnMut() -> Option<Result<T, &'static str>>) -> Result<T, BrowserFailure> {
+    match poll(deadline, observe) {
+        Some(Ok(value)) if Instant::now() < deadline => Ok(value),
+        Some(Err(condition)) => Err(BrowserFailure::interrupt(stage, condition)),
+        _ => Err(BrowserFailure::interrupt(stage, "timeout")),
+    }
+}
+
+fn dispatch(uia: &Automation, url: &Url, route: &mut &'static str) -> Result<Destination, BrowserFailure> {
+    *route = "none";
+    let before = uia.desktop().ok_or_else(|| BrowserFailure::interrupt("initial_inventory", "incomplete"))?;
     open(url)?;
+    *route = "dispatched";
     let deadline = Instant::now() + DISCOVERY_WAIT;
-    Ok(wait(deadline, || {
-        let Some(desktop) = uia.desktop() else { return Some(None); };
+    wait_for_confirmation("destination", deadline, || {
+        let Some(desktop) = uia.desktop() else { return Some(Err("incomplete")); };
         match addition(&before, &desktop, |a, b| uia.compare(a, b)) {
             Ok(None) => None,
-            Ok(Some(receiver)) => Some(Some(Destination { desktop, receiver })),
-            Err(()) => Some(None),
+            Ok(Some(receiver)) => Some(Ok(Destination { desktop, receiver })),
+            Err(condition) => Some(Err(condition)),
         }
-    }).flatten())
+    })
 }
 
 fn bar_agrees(address: &str, url: &Url) -> bool {
@@ -689,34 +715,35 @@ fn navigation_matches(target: &Url, address: &str, page: &Url, saw_request: bool
 
 // The bar may show the request before a redirect commits. A final URL alone
 // cannot link an unrelated page to this navigation.
-fn confirm_open(uia: &Automation, destination: &Destination, url: &Url) -> bool {
+fn confirm_open(uia: &Automation, destination: &Destination, url: &Url) -> Result<(), BrowserFailure> {
     let window = &destination.window().element;
     let mut requested = false;
     let mut loaded = None;
-    wait(Instant::now() + DISCOVERY_WAIT, || {
-        if destination.verify(uia).is_none() { return Some(false); }
-        let Some((address, false)) = uia.omnibox(window) else { return Some(false); };
-        let Some(documents) = uia.visible_documents(window) else { return Some(false); };
+    wait_for_confirmation("navigation", Instant::now() + DISCOVERY_WAIT, || {
+        if let Err(condition) = destination.verify(uia) { return Some(Err(condition)); }
+        let Some((address, editing)) = uia.omnibox(window) else { return Some(Err("incomplete")); };
+        if editing { return Some(Err("editing")); }
+        let Some(documents) = uia.visible_documents(window) else { return Some(Err("incomplete")); };
         let mut page = None;
         for document in documents {
-            let Some(raw) = value(&document) else { return Some(false); };
+            let Some(raw) = value(&document) else { return Some(Err("incomplete")); };
             if raw.starts_with("chrome://") { continue; }
             if temporary_address(&raw) && loaded.is_none() { continue; }
-            let Some(url) = web_url(&raw) else { return Some(false); };
-            if page.replace((document, url)).is_some() { return Some(false); }
+            let Some(url) = web_url(&raw) else { return Some(Err("incomplete")); };
+            if page.replace((document, url)).is_some() { return Some(Err("ambiguous")); }
         }
         let Some((document, page)) = page else {
             requested |= bar_agrees(&address, url);
-            return if loaded.is_some() { Some(false) } else { None };
+            return if loaded.is_some() { Some(Err("missing")) } else { None };
         };
-        if !navigation_matches(url, &address, &page, requested) { return Some(false); }
+        if !navigation_matches(url, &address, &page, requested) { return Some(Err("navigation_mismatch")); }
         if let Some(previous) = &loaded {
-            return Some(uia.compare(previous, &document) == Some(true)
-                && destination.active().is_some());
+            return Some(require_match(uia.compare(previous, &document), "identity_mismatch")
+                .and_then(|_| destination.active()));
         }
         loaded = Some(document);
         None
-    }) == Some(true)
+    })
 }
 
 pub(super) fn run(url: &Url, action: Option<super::BrowserAction>, revision: Option<&str>)
@@ -726,46 +753,50 @@ pub(super) fn run(url: &Url, action: Option<super::BrowserAction>, revision: Opt
     let primary = uia.primary_window().filter(|(hwnd, _)| {
         activate_window(*hwnd, Instant::now() + ACTIVATION_WAIT)
     });
-    let interrupted = BrowserActionOutcome::Interrupted { reason: Interruption::Departed };
+    let mut route = "reused";
     let result = reuse_or_open(action, primary.as_ref(), |(hwnd, window)| {
         let tab = uia.scan_tabs(window, url)?;
         Some((|| {
-            let desktop = uia.desktop()?;
-            let receiver = desktop.iter().position(|w| w.id.0 == *hwnd)?;
+            let desktop = uia.desktop().ok_or("incomplete")?;
+            let receiver = desktop.iter().position(|w| w.id.0 == *hwnd).ok_or("window_missing")?;
             let current = &desktop[receiver];
-            if !uia.compare(window, &current.element)?
-                || !uia.compare(&tab.element, &current.tabs[current.selected])? { return None; }
-            Some(Destination { desktop, receiver })
-        })())
-    }, || dispatch(&uia, url))?;
-    let Some(destination) = result else { return Ok(interrupted); };
-    if let Some(revision) = revision {
-        let target = SubmissionTarget { destination, url, document: None, editor: None };
-        submit(&uia, target, revision)
-    } else if confirm_open(&uia, &destination, url) {
-        Ok(BrowserActionOutcome::Completed)
-    } else {
-        Ok(interrupted)
-    }
+            require_match(uia.compare(window, &current.element), "identity_mismatch")?;
+            require_match(uia.compare(&tab.element, &current.tabs[current.selected]), "identity_mismatch")?;
+            Ok(Destination { desktop, receiver })
+        })().map_err(|condition| BrowserFailure::interrupt("reuse", condition)))
+    }, || dispatch(&uia, url, &mut route).map(Ok));
+    result.flatten().and_then(|destination| {
+        if let Some(revision) = revision {
+            let target = SubmissionTarget { destination, url, document: None, editor: None };
+            submit(&uia, target, revision)
+        } else {
+            confirm_open(&uia, &destination, url)?;
+            Ok(BrowserActionOutcome::Completed)
+        }
+    }).or_else(|failure| failure.finish(route))
 }
 
-// A successful poll carries either a ready observation or normal cancellation.
+// Cancellation ends polling immediately, even when the observation crosses the deadline.
 // An unavailable observation carries the diagnostic to report at the deadline.
 fn wait_for_submission<T>(
-    deadline: Instant,
-    mut observe: impl FnMut() -> Result<Option<T>, BrowserFailure>,
-) -> Result<Option<T>, BrowserFailure> {
-    let mut waiting = TARGET_FAILED;
+    stage: &'static str, deadline: Instant,
+    mut observe: impl FnMut() -> Result<T, BrowserFailure>,
+) -> Result<T, BrowserFailure> {
+    let mut waiting = TARGET_FAILED.at(stage, "timeout");
     match poll(deadline, || match observe() {
-        Ok(ready) => Some(ready),
+        Ok(ready) => Some(Ok(ready)),
+        Err(failure) if failure.interrupted => Some(Err(failure)),
         Err(failure) => {
             waiting = failure;
             None
         }
     }) {
-        Some(None) => Ok(None),
-        Some(Some(ready)) if Instant::now() < deadline => Ok(Some(ready)),
-        _ => Err(waiting),
+        Some(Err(stop)) => Err(stop),
+        Some(Ok(ready)) if Instant::now() < deadline => Ok(ready),
+        _ => {
+            waiting.diagnostic.timeout = true;
+            Err(waiting)
+        }
     }
 }
 
@@ -776,36 +807,36 @@ struct SubmissionTarget<'a> {
     editor: Option<IUIAutomationElement>,
 }
 
-fn retain<T>(pinned: &mut Option<T>, observed: T, same: impl FnOnce(&T, &T) -> Option<bool>) -> Option<&T> {
+fn retain<T>(pinned: &mut Option<T>, observed: T, same: impl FnOnce(&T, &T) -> Option<bool>) -> Result<&T, &'static str> {
     if let Some(previous) = pinned.as_ref() {
-        if !same(previous, &observed)? { return None; }
+        require_match(same(previous, &observed), "identity_mismatch")?;
     }
-    Some(pinned.get_or_insert(observed))
+    Ok(pinned.get_or_insert(observed))
 }
 
 type Composer = (IUIAutomationElement, IUIAutomationElement, IUIAutomationValuePattern);
 
 impl SubmissionTarget<'_> {
-    fn composer(&mut self, uia: &Automation) -> Result<Option<Composer>, BrowserFailure> {
-        if self.destination.verify(uia).is_none() { return Ok(None); }
+    fn composer(&mut self, uia: &Automation) -> Result<Composer, BrowserFailure> {
+        let renderer = |why| BrowserFailure::interrupt("renderer", why);
+        let composer = |why| BrowserFailure::interrupt("composer", why);
+        self.destination.verify(uia).map_err(renderer)?;
         let window = &self.destination.window().element;
-        let Some((address, editing)) = uia.omnibox(window) else { return Ok(None); };
-        let Some(documents) = uia.visible_documents(window) else { return Ok(None); };
+        let (address, editing) = uia.omnibox(window).ok_or_else(|| renderer("incomplete"))?;
+        let documents = uia.visible_documents(window).ok_or_else(|| renderer("incomplete"))?;
         if self.document.is_none() && documents.is_empty() && !editing
             && (temporary_address(&address) || displayed_address_matches(&address, self.url) != Some(false)) {
             return Err(DOCUMENT_NOT_READY);
         }
-        let Some(document) = submission_document(&address, editing, self.url, documents.into_iter(),
-            |d| value(d).and_then(|v| Url::parse(&v).ok())) else { return Ok(None); };
-        let Some(document) = retain(&mut self.document, document, |a, b| uia.compare(a, b))
-            else { return Ok(None); };
+        let document = submission_document(&address, editing, self.url, documents.into_iter(),
+            |d| value(d).and_then(|v| Url::parse(&v).ok())).map_err(renderer)?;
+        let document = retain(&mut self.document, document, |a, b| uia.compare(a, b)).map_err(renderer)?;
         let Some((edit, pattern)) = uia.composer(document) else {
-            return if self.editor.is_some() { Ok(None) } else { Err(NOT_READY) };
+            return if self.editor.is_some() { Err(composer("unavailable")) } else { Err(NOT_READY) };
         };
-        let Some(edit) = retain(&mut self.editor, edit, |a, b| uia.compare(a, b))
-            else { return Ok(None); };
-        if self.destination.active().is_none() { return Ok(None); }
-        Ok(Some((document.clone(), edit.clone(), pattern)))
+        let edit = retain(&mut self.editor, edit, |a, b| uia.compare(a, b)).map_err(composer)?;
+        self.destination.active().map_err(composer)?;
+        Ok((document.clone(), edit.clone(), pattern))
     }
 }
 
@@ -813,42 +844,45 @@ fn focused(edit: &IUIAutomationElement) -> Option<bool> {
     unsafe { Some(edit.CurrentHasKeyboardFocus().ok()?.as_bool()) }
 }
 
+fn check_focus(edit: &IUIAutomationElement) -> Result<(), BrowserFailure> {
+    require_match(focused(edit), "lost").map_err(|why| BrowserFailure::interrupt("focus", why))
+}
+
 fn submit(uia: &Automation, mut target: SubmissionTarget<'_>, revision: &str)
     -> Result<BrowserActionOutcome, BrowserFailure> {
     let mut focus_requested = false;
     let deadline = Instant::now() + Duration::from_secs(30);
-    let input = wait_for_submission(deadline, || {
-        let Some((_, edit, _)) = target.composer(uia)? else { return Ok(None); };
+    let (pattern, has_draft) = wait_for_submission("composer", deadline, || {
+        let (_, edit, _) = target.composer(uia)?;
         uia.conversation_ready(&edit)?;
-        let Some(has_focus) = focused(&edit) else { return Ok(None); };
+        let has_focus = focused(&edit).ok_or_else(|| BrowserFailure::interrupt("focus", "incomplete"))?;
         if !has_focus {
             if focus_requested { return Err(FOCUS_NOT_ACQUIRED); }
-            if target.composer(uia)?.is_none() || Instant::now() >= deadline { return Ok(None); }
+            target.composer(uia)?;
+            if Instant::now() >= deadline { return Err(BrowserFailure::interrupt("focus", "timeout")); }
             unsafe { edit.SetFocus() }.map_err(|_| FOCUS_REJECTED)?;
             focus_requested = true;
             match focused(&edit) {
                 Some(true) => (),
                 Some(false) => return Err(FOCUS_NOT_ACQUIRED),
-                None => return Ok(None),
+                None => return Err(BrowserFailure::interrupt("focus", "incomplete")),
             }
         }
-        let Some((document, edit, pattern)) = target.composer(uia)? else { return Ok(None); };
+        let (document, edit, pattern) = target.composer(uia)?;
         uia.conversation_ready(&edit)?;
-        let Ok(draft) = (unsafe { pattern.CurrentValue() }) else { return Ok(None); };
-        let Ok(draft) = String::try_from(&draft) else { return Ok(None); };
-        let Ok(buttons) = uia.enabled_send(&document) else { return Ok(None); };
+        let draft = unsafe { pattern.CurrentValue() }.ok().and_then(|value| String::try_from(&value).ok())
+            .ok_or_else(|| BrowserFailure::interrupt("revision_entry", "incomplete"))?;
+        let buttons = uia.enabled_send(&document).map_err(|_| BrowserFailure::interrupt("send", "incomplete"))?;
         let has_draft = !empty_composer(&draft, || range_text(&edit)) || !buttons.is_empty();
-        if focused(&edit) != Some(true) || target.destination.active().is_none() { return Ok(None); }
-        Ok(Some((pattern, has_draft)))
+        check_focus(&edit)?;
+        target.destination.active().map_err(|why| BrowserFailure::interrupt("revision_entry", why))?;
+        Ok((pattern, has_draft))
     })?;
 
-    let Some((pattern, has_draft)) = input else {
-        return Ok(BrowserActionOutcome::Interrupted { reason: Interruption::Departed });
-    };
     if has_draft { return Err(HAS_DRAFT); }
     unsafe { pattern.SetValue(&BSTR::from(revision)) }.map_err(|_| BrowserFailure::new(
         "WORK_POPUP_BROWSER_INPUT", "Chrome rejected the revision input",
-    ).after_entry())?;
+    ).at("revision_entry", "rejected").after_entry())?;
     invoke_send(uia, &mut target).map_err(BrowserFailure::after_entry)
 }
 
@@ -867,35 +901,37 @@ fn composer_has_content(edit: &IUIAutomationElement, pattern: &IUIAutomationValu
 fn invoke_send(uia: &Automation, target: &mut SubmissionTarget<'_>)
     -> Result<BrowserActionOutcome, BrowserFailure> {
     let mut saw_content = false;
-    let send = wait_for_submission(Instant::now() + Duration::from_secs(25), || {
-        let Some((_, edit, pattern)) = target.composer(uia)? else { return Ok(None); };
-        if focused(&edit) != Some(true) { return Ok(None); }
-        let Ok(content) = composer_has_content(&edit, &pattern) else { return Ok(None); };
+    let send = wait_for_submission("send", Instant::now() + Duration::from_secs(25), || {
+        let (_, edit, pattern) = target.composer(uia)?;
+        check_focus(&edit)?;
+        let content = composer_has_content(&edit, &pattern)
+            .map_err(|_| BrowserFailure::interrupt("revision_entry", "incomplete"))?;
         if !content {
-            return if saw_content { Ok(None) } else { Err(INPUT_NOT_OBSERVED) };
+            return if saw_content { Err(BrowserFailure::interrupt("revision_entry", "empty")) } else { Err(INPUT_NOT_OBSERVED) };
         }
         saw_content = true;
-        let Some((document, edit, pattern)) = target.composer(uia)? else { return Ok(None); };
-        let Ok(buttons) = uia.enabled_send(&document) else { return Ok(None); };
+        let (document, edit, pattern) = target.composer(uia)?;
+        let buttons = uia.enabled_send(&document).map_err(|_| BrowserFailure::interrupt("send", "incomplete"))?;
         let button = match buttons.as_slice() {
             [] => return Err(SEND_NOT_READY),
             [button] => button,
-            _ => return Ok(Some(Err(SEND_AMBIGUOUS))),
+            _ => return Ok(Err(SEND_AMBIGUOUS)),
         };
         let invoke = unsafe { button.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) }
             .map_err(|_| SEND_NOT_READY)?;
-        if !matches!(composer_has_content(&edit, &pattern), Ok(true)) || !enabled(button)
-            || focused(&edit) != Some(true) || target.destination.active().is_none() { return Ok(None); }
-        Ok(Some(Ok(invoke)))
-    })?;
-    let Some(send) = send else {
-        // An empty composer or departure after entry cannot confirm manual submission.
-        return Ok(BrowserActionOutcome::Interrupted { reason: Interruption::CheckConversation });
-    };
-    let send = send?;
+        if !composer_has_content(&edit, &pattern)
+            .map_err(|_| BrowserFailure::interrupt("revision_entry", "incomplete"))? {
+            return Err(BrowserFailure::interrupt("revision_entry", "empty"));
+        }
+        let enabled = unsafe { button.CurrentIsEnabled() }.ok().map(|value| value.as_bool());
+        require_match(enabled, "not_enabled").map_err(|why| BrowserFailure::interrupt("send", why))?;
+        check_focus(&edit)?;
+        target.destination.active().map_err(|why| BrowserFailure::interrupt("send", why))?;
+        Ok(Ok(invoke))
+    })??;
     unsafe { send.Invoke() }.map_err(|_| BrowserFailure::new(
         "WORK_POPUP_BROWSER_SUBMIT", "Chrome did not confirm Send invocation",
-    ))?;
+    ).at("send", "unconfirmed"))?;
     Ok(BrowserActionOutcome::Completed)
 }
 
@@ -956,14 +992,18 @@ mod tests {
         let first = || window(1, &[11, 12], 0);
         let second = || window(2, &[21], 0);
         let before = [first(), second()];
-        assert_eq!(super::addition(&[], &[first()], same), Err(()));
+        assert_eq!(super::addition(&[], &[first()], same), Err("competing_additions"));
+        assert_eq!(super::addition(&before, &[first(), window(2, &[21, 22], 0)], same),
+            Err("unselected_addition"));
         assert_eq!(super::addition(&[], &[second()], same), Ok(Some(0)));
         assert_eq!(super::addition(&before, &[second(), first()], same), Ok(None));
         let warm = [first(), window(2, &[21, 22], 1)];
         assert_eq!(super::addition(&before, &warm, same), Ok(Some(1)));
         assert_eq!(super::addition(&before, &warm, |a, b| {
             if *a == 11 && *b == 22 { None } else { same(a, b) }
-        }), Err(()));
+        }), Err("incomplete"));
+        let competing = [window(1, &[11, 12, 13], 2), window(2, &[21, 22], 1)];
+        assert_eq!(super::addition(&before, &competing, same), Err("competing_additions"));
         for conflict in [
             vec![first()], vec![first(), window(2, &[22], 0)],
             vec![first(), window(2, &[21, 22], 0)],
@@ -971,7 +1011,7 @@ mod tests {
             vec![window(1, &[11, 12, 13], 2), window(2, &[21, 22], 1)],
             vec![window(1, &[11], 0), window(2, &[21, 12], 1)],
         ] {
-            assert_eq!(super::addition(&before, &conflict, same), Err(()));
+            assert!(super::addition(&before, &conflict, same).is_err());
         }
     }
 
@@ -1043,13 +1083,52 @@ mod tests {
     #[test]
     fn readiness_continues_after_unavailable_observations_and_stops_on_departure() {
         let mut observations = [Err(DOCUMENT_NOT_READY), Err(CONVERSATION_NOT_READY),
-            Err(RESPONSE_GENERATING), Err(SEND_NOT_READY), Ok(None::<()>)]
+            Err(RESPONSE_GENERATING), Err(SEND_NOT_READY), Err::<(), _>(super::BrowserFailure::interrupt("focus", "lost"))]
             .into_iter();
-        let result = wait_for_submission(Instant::now() + Duration::from_secs(25), || {
+        let result = wait_for_submission("send", Instant::now() + Duration::from_secs(25), || {
             observations.next().expect("cancellation must end polling")
         });
-        assert!(matches!(result, Ok(None)));
+        let stop = result.unwrap_err();
+        assert!(stop.interrupted);
+        assert_eq!((stop.diagnostic.stage, stop.diagnostic.condition), ("focus", "lost"));
         assert!(observations.next().is_none());
+    }
+
+    #[test]
+    fn confirmation_reports_only_the_terminal_observation() {
+        for (stage, condition) in [("destination", "competing_additions"), ("navigation", "departed")] {
+            let failure = super::wait_for_confirmation::<()>(stage, Instant::now() + Duration::from_secs(1),
+                || Some(Err(condition))).unwrap_err();
+            let outcome = failure.finish("dispatched").unwrap();
+            let receipt = serde_json::to_value(outcome).unwrap();
+            assert_eq!(receipt["reason"], "departed");
+            assert_eq!(receipt["diagnostic"], serde_json::json!({
+                "stage": stage, "condition": condition, "route": "dispatched", "timeout": false,
+            }));
+        }
+        let timeout = super::wait_for_confirmation::<()>("navigation", Instant::now(),
+            || panic!("expired")).unwrap_err();
+        assert!(timeout.diagnostic.timeout);
+        assert_eq!(timeout.diagnostic.condition, "timeout");
+    }
+
+    #[test]
+    fn terminal_readiness_diagnostics_preserve_the_observed_boundary() {
+        for (failure, stage, condition) in [
+            (DOCUMENT_NOT_READY, "renderer", "not_ready"),
+            (CONVERSATION_NOT_READY, "composer", "action_unavailable"),
+            (super::FOCUS_REJECTED, "focus", "rejected"),
+            (super::INPUT_NOT_OBSERVED, "revision_entry", "not_observed"),
+            (SEND_NOT_READY, "send", "not_ready"),
+        ] {
+            let mut observation = Some(failure);
+            let result = wait_for_submission::<()>(stage, Instant::now() + Duration::from_millis(40),
+                || Err(observation.take().unwrap()));
+            let failure = result.unwrap_err().finish("dispatched").unwrap_err();
+            assert_eq!((failure.diagnostic.stage, failure.diagnostic.condition), (stage, condition));
+            assert!(failure.diagnostic.timeout);
+            assert_eq!(failure.diagnostic.route, "dispatched");
+        }
     }
 
     #[test]
@@ -1071,7 +1150,7 @@ mod tests {
         let renderer = "https://chatgpt.com/g/g-p-example/c/target/";
         let other = "https://chatgpt.com/g/g-p-other/c/target";
         let select = |address, editing, docs: Vec<&'static str>| {
-            submission_document(address, editing, &target, docs.into_iter(), |v| Url::parse(v).ok())
+            submission_document(address, editing, &target, docs.into_iter(), |v| Url::parse(v).ok()).ok()
         };
         assert_eq!(select(target.as_str(), false, vec![renderer]), Some(renderer));
         assert_eq!(select("chatgpt.com", false, vec![renderer]), Some(renderer));
@@ -1125,14 +1204,13 @@ mod tests {
         };
         let before = [window(vec![1, 2], 1)];
         let same = |a: &i32, b: &i32| Some(a == b);
-        assert!(super::still_selected(&before, &before, 0, Some(true), same).is_some());
-        for foreground in [None, Some(false)] {
-            assert!(super::still_selected(&before, &before, 0, foreground, same).is_none());
-        }
+        assert!(super::still_selected(&before, &before, 0, Some(true), same).is_ok());
+        assert_eq!(super::still_selected(&before, &before, 0, None, same), Err("incomplete"));
+        assert_eq!(super::still_selected(&before, &before, 0, Some(false), same), Err("departed"));
         for changed in [window(vec![1, 2], 0), window(vec![1, 2, 3], 2)] {
-            assert!(super::still_selected(&before, &[changed], 0, Some(true), same).is_none());
+            assert!(super::still_selected(&before, &[changed], 0, Some(true), same).is_err());
         }
-        assert!(super::still_selected(&before, &before, 0, Some(true), |_, _| None).is_none());
+        assert!(super::still_selected(&before, &before, 0, Some(true), |_, _| None).is_err());
     }
 
     #[test]
@@ -1140,7 +1218,11 @@ mod tests {
         let mut pinned = None;
         for next in [1, 1, 2, 0] {
             let held = super::retain(&mut pinned, next, |a, b| (*b != 0).then_some(a == b));
-            assert_eq!(held.is_some(), next == 1);
+            assert_eq!(held.copied(), match next {
+                1 => Ok(1),
+                2 => Err("identity_mismatch"),
+                _ => Err("incomplete"),
+            });
             assert_eq!(pinned, Some(1));
         }
     }

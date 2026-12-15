@@ -18,6 +18,22 @@ fn event(code: &str) -> Event {
         code: code.into(), next_action: "inspect-configuration-receipt".into() }
 }
 #[test]
+fn work_completion_url_diagnostics_survive_native_storage() {
+    let fixture = Fixture::new();
+    for (operation, actual) in [
+        ("work-completion-url/open-page", "settings initial_inventory/incomplete route/none"),
+        ("desktop-work-popup/completion-url", "revision focus/lost route/reused check_conversation"),
+    ] {
+        let entry = Event { component: "system".into(), operation: operation.into(), runner: String::new(),
+            target: "Chrome".into(), expected: "confirmed-outcome".into(), actual: actual.into(),
+            code: "WORK_POPUP_BROWSER_INTERRUPTED".into(), next_action: "inspect-browser".into() };
+        fixture.call(1, Some(entry), 100).unwrap();
+    }
+    let history = fixture.call(1, None, 101).unwrap();
+    assert_eq!(history.records.len(), 2);
+}
+
+#[test]
 fn memory_history_is_independent_and_retains_by_age() {
     let mut first = Storage::Memory(Vec::new());
     let mut second = Storage::Memory(Vec::new());

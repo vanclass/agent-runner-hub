@@ -16,7 +16,7 @@ static BROWSER_ACTION: Mutex<()> = Mutex::const_new(());
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum BrowserActionOutcome {
     Completed,
-    Interrupted { reason: Interruption },
+    Interrupted { reason: Interruption, diagnostic: Diagnostic },
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -26,16 +26,53 @@ pub enum Interruption {
     CheckConversation,
 }
 
-#[derive(serde::Serialize)]
+#[derive(Debug, serde::Serialize)]
+pub struct Diagnostic {
+    stage: &'static str,
+    condition: &'static str,
+    route: &'static str,
+    timeout: bool,
+}
+
+#[derive(Debug, serde::Serialize)]
 pub struct BrowserFailure {
     code: &'static str,
     cause: &'static str,
     submission_uncertain: bool,
+    diagnostic: Diagnostic,
+    #[serde(skip)]
+    interrupted: bool,
 }
 
 impl BrowserFailure {
     const fn new(code: &'static str, cause: &'static str) -> Self {
-        Self { code, cause, submission_uncertain: false }
+        Self { code, cause, submission_uncertain: false, interrupted: false,
+            diagnostic: Diagnostic { stage: "request", condition: "rejected", route: "none", timeout: false } }
+    }
+
+    const fn at(mut self, stage: &'static str, condition: &'static str) -> Self {
+        self.diagnostic.stage = stage;
+        self.diagnostic.condition = condition;
+        self
+    }
+
+    fn interrupt(stage: &'static str, condition: &'static str) -> Self {
+        let mut failure = Self::new("WORK_POPUP_BROWSER_INTERRUPTED", "Interrupted").at(stage, condition);
+        failure.interrupted = true;
+        failure.diagnostic.timeout = condition == "timeout";
+        failure
+    }
+
+    fn finish(self, route: &'static str) -> Result<BrowserActionOutcome, Self> {
+        let failure = self.with_route(route);
+        if !failure.interrupted { return Err(failure); }
+        let reason = if failure.submission_uncertain { Interruption::CheckConversation } else { Interruption::Departed };
+        Ok(BrowserActionOutcome::Interrupted { reason, diagnostic: failure.diagnostic })
+    }
+
+    fn with_route(mut self, route: &'static str) -> Self {
+        self.diagnostic.route = route;
+        self
     }
 
     fn after_entry(mut self) -> Self {
@@ -87,7 +124,8 @@ async fn run_browser_action(
         action()
     })
     .await
-    .map_err(|_| BrowserFailure::new("WORK_POPUP_BROWSER_FAILED", "Browser worker did not complete"))?
+    .map_err(|_| BrowserFailure::new("WORK_POPUP_BROWSER_FAILED", "Browser worker did not complete")
+        .at("worker", "incomplete").with_route("unknown"))?
 }
 
 fn web_url(value: &str) -> Option<Url> {
@@ -159,14 +197,17 @@ mod tests {
         use serde_json::{json, to_value};
 
         assert_eq!(to_value(BrowserActionOutcome::Completed).unwrap(), json!({ "outcome": "completed" }));
-        let interrupted = BrowserActionOutcome::Interrupted { reason: Interruption::CheckConversation };
+        let interrupted = BrowserFailure::interrupt("focus", "lost").after_entry().finish("reused").unwrap();
         assert_eq!(to_value(interrupted).unwrap(),
-            json!({ "outcome": "interrupted", "reason": "check_conversation" }));
-        let failure = BrowserFailure::new("WORK_POPUP_BROWSER_SEND_READY", "Send did not become ready").after_entry();
+            json!({ "outcome": "interrupted", "reason": "check_conversation",
+                "diagnostic": { "stage": "focus", "condition": "lost", "route": "reused", "timeout": false } }));
+        let failure = BrowserFailure::new("WORK_POPUP_BROWSER_SEND_READY", "Send did not become ready")
+            .at("send", "not_ready").after_entry();
         assert_eq!(to_value(failure).unwrap(), json!({
             "code": "WORK_POPUP_BROWSER_SEND_READY",
             "cause": "Send did not become ready",
             "submission_uncertain": true,
+            "diagnostic": { "stage": "send", "condition": "not_ready", "route": "none", "timeout": false },
         }));
     }
 
@@ -199,7 +240,7 @@ mod tests {
             let payload = second.clone();
             let mut second_action = pin!(run_browser_action(move || {
                 processed.send(payload).unwrap();
-                Ok(BrowserActionOutcome::Interrupted { reason: Interruption::Departed })
+                BrowserFailure::interrupt("initial_inventory", "incomplete").finish("none")
             }));
             poll_fn(|cx| {
                 assert!(second_action.as_mut().poll(cx).is_pending());
@@ -209,7 +250,7 @@ mod tests {
             release.send(()).unwrap();
             assert_eq!(first_action.await.unwrap().unwrap_err().code, "TEST_FAILURE");
             assert!(matches!(second_action.await,
-                Ok(BrowserActionOutcome::Interrupted { reason: Interruption::Departed })));
+                Ok(BrowserActionOutcome::Interrupted { reason: Interruption::Departed, .. })));
             assert_eq!(actions.try_iter().collect::<Vec<_>>(), [first, second]);
         });
     }

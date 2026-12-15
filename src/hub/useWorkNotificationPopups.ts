@@ -8,7 +8,7 @@ import type { RunnerView } from './model';
 import type { HubPreferences } from './preferences';
 import type { RunnerSessions } from './RunnerSessions';
 import { runModeLabel } from './runModeLabel';
-import type { BrowserActionOutcome } from './workCompletionUrl';
+import { browserDiagnostic, type BrowserActionOutcome } from './workCompletionUrl';
 
 const source = 'runner-work';
 
@@ -75,21 +75,23 @@ export function useWorkNotificationPopups(dismiss: DesktopNotificationQueue['dis
             if (isCurrent() && sessions.get(tabId)) select(tabId);
           }
           if (url && isCurrent()) {
+            const action = sendRevision ? 'revision' : 'url';
             try {
               const result = await invoke<BrowserActionOutcome>('work_completion_url', {
                 url, revision: sendRevision,
               });
               if (result.outcome === 'completed') return sendRevision ? result : localResult;
+              report(browserDiagnostic(action, result, true));
               return { outcome: 'interrupted',
                 reason: result.reason === 'check_conversation' ? 'checkConversation' : 'browserDeparted' };
             } catch (failure) {
+              report(browserDiagnostic(action, failure, false));
               let reason: 'browserFailed' | 'existingDraft' | 'checkConversation' = 'browserFailed';
               if (failure && typeof failure === 'object' && 'code' in failure && typeof failure.code === 'string'
                 && 'cause' in failure && typeof failure.cause === 'string') {
-                report({ operation: 'completion-url', code: failure.code, cause: failure.cause });
                 if (failure.code === 'WORK_POPUP_BROWSER_DRAFT') reason = 'existingDraft';
                 if ('submission_uncertain' in failure && failure.submission_uncertain === true) reason = 'checkConversation';
-              } else report({ operation: 'completion-url', code: 'WORK_POPUP_BROWSER_FAILED', cause: 'Browser action rejected' });
+              }
               return { outcome: 'failed', reason };
             }
           }

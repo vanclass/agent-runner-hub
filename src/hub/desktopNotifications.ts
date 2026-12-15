@@ -3,6 +3,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { emitTo, listen } from '@tauri-apps/api/event';
 import type { SidebarActivity } from './model';
 import type { HubPreferences } from './preferences';
+import { browserDiagnostic } from './workCompletionUrl';
 import type { HubLog } from './HubLog';
 
 export const toastWindow = 'desktop-notifications';
@@ -13,7 +14,7 @@ export const desktopDisplaysChanged = 'desktop-notification-displays-changed';
 const toastFailure = 'desktop-notifications-failure';
 const readyDeadlineMs = 15_000;
 export type DesktopDisplay = { number: number; primary: boolean; name: string };
-type PopupFailure = { operation: string; code: string; cause: string; display?: number; monitor?: string };
+type PopupFailure = { review?: boolean; operation: string; code: string; cause: string; display?: number; monitor?: string };
 
 type NotificationContent = {
   marker: SidebarActivity;
@@ -102,6 +103,13 @@ export function useDesktopNotifications(theme: DesktopToastState['theme'], langu
   const failures = useRef(new Map<string, string>());
   const report = useCallback((failure: PopupFailure, native = false, clicked?: DesktopNotification) => {
     const { operation, code, cause, monitor } = failure;
+    if (!native && (operation === 'open-page' || operation === 'completion-url')) {
+      void log.record({ component: 'system', operation: operation === 'open-page'
+        ? 'work-completion-url/open-page' : 'desktop-work-popup/completion-url',
+        runner: clicked?.runner ?? '', target: 'Chrome', expected: 'confirmed-outcome', actual: cause, code,
+        nextAction: failure.review ? 'check-conversation' : 'inspect-browser' });
+      return;
+    }
     const { cards } = currentQueue.current;
     const settings = currentSettings.current;
     const card = clicked ?? cards[0]?.notice;
@@ -268,8 +276,16 @@ export function useDesktopNotifications(theme: DesktopToastState['theme'], langu
     scheduleOpenPage<T>(open: () => Promise<T>) {
       return new Promise<T>((resolve, reject) => {
         enqueue({ card: null, async execute() {
-          try { resolve(await open()); }
-          catch (error) { reject(error); }
+          try {
+            const result = await open();
+            if (result && typeof result === 'object' && 'outcome' in result && result.outcome === 'interrupted') {
+              report(browserDiagnostic('settings', result, true));
+            }
+            resolve(result);
+          } catch (error) {
+            report(browserDiagnostic('settings', error, false));
+            reject(error);
+          }
         } });
       });
     },

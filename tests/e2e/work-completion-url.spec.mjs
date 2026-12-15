@@ -7,6 +7,9 @@ useRunnerTestSettings();
 
 const transport = page => exportTransport(page, runnerTransport);
 
+const browserLogs = page => page.evaluate(() => window.__nativeFixture.logRecords.filter(record =>
+  ['work-completion-url/open-page', 'desktop-work-popup/completion-url'].includes(record.operation)));
+
 const ordinary = 'https://example.org/finished';
 
 const conversation = 'https://chatgpt.com/c/12345678-1234-1234-1234-123456789abc';
@@ -301,7 +304,8 @@ test('completion URL draft actions preserve the full value and never save or sub
   expect(await storedTabs(page)).toEqual(saved);
 
   await page.evaluate(() => {
-    window.exportFixture.browserOutcome = { outcome: 'interrupted', reason: 'departed' };
+    window.exportFixture.browserOutcome = { outcome: 'interrupted', reason: 'departed',
+      diagnostic: { stage: 'initial_inventory', condition: 'incomplete', route: 'none', timeout: false } };
   });
   await open.click();
   await expect(dialog(page).getByRole('status').filter({ hasText: 'Opening the page was interrupted.' })).toBeVisible();
@@ -314,10 +318,20 @@ test('completion URL draft actions preserve the full value and never save or sub
 
   await page.evaluate(() => {
     window.exportFixture.clipboardRejected = true;
-    window.exportFixture.browserFailure = { code: 'WORK_POPUP_BROWSER_FAILED', cause: 'Fixture browser rejected' };
+    window.exportFixture.browserFailure = { code: 'private-account', cause: 'private-message',
+      diagnostic: { stage: 'navigation', condition: 'private-clipboard', route: 'dispatched' } };
   });
   await open.click();
   await expect(dialog(page).getByRole('alert')).toHaveText('Could not open the URL in Chrome.');
+  await expect.poll(() => browserLogs(page)).toMatchObject([
+    { operation: 'work-completion-url/open-page', code: 'WORK_POPUP_BROWSER_INTERRUPTED',
+      actual: 'settings initial_inventory/incomplete route/none' },
+    { operation: 'work-completion-url/open-page', code: 'WORK_POPUP_BROWSER_FAILED',
+      actual: 'settings navigation/unknown route/dispatched' },
+  ]);
+  const diagnostics = JSON.stringify(await browserLogs(page));
+  expect(diagnostics).not.toContain(longUrl);
+  expect(diagnostics).not.toContain('private-');
   await field(page).fill('invalid draft');
   await expect(open).toBeDisabled();
   await expect(copy).toBeEnabled();
@@ -338,6 +352,13 @@ test('completion URL draft actions preserve the full value and never save or sub
   await expect(dialog(page)).toHaveCSS('width', '348px');
   await expect(open).toBeInViewport();
   await expectDialogGeometry(page, expect);
+  await page.keyboard.press('Escape');
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await home(page);
+  await expect(page.locator('.hub-log-message.warning').filter({ hasText: 'initial_inventory/incomplete' }))
+    .toContainText('Open Page');
+  await expect(page.locator('.hub-log-message.failure').filter({ hasText: 'navigation/unknown' }))
+    .toContainText('Open Page');
 });
 
 test('completion URL Single Entry transfers configured and empty snapshots to the assigned Runner', async ({ page }) => {
@@ -614,14 +635,17 @@ test('completion URL popup uses click-time originating tab and captured publicat
   expect(await actions()).toEqual(expected);
   await page.evaluate(() => {
     window.exportFixture.holdAction = null;
-    window.exportFixture.browserOutcome = { outcome: 'interrupted', reason: 'check_conversation' };
+    window.exportFixture.browserOutcome = { outcome: 'interrupted', reason: 'check_conversation',
+      diagnostic: { stage: 'focus', condition: 'lost', route: 'reused', timeout: false } };
     window.exportFixture.finishAction();
   });
   await expect.poll(cards).toEqual([{ ...running, result: { outcome: 'interrupted', reason: 'checkConversation' } }]);
   await expect.poll(() => page.evaluate(() => window.exportFixture.action)).toBeNull();
   expect(await actions()).toEqual(expected);
-  await expect.poll(() => page.evaluate(() => window.__nativeFixture.logRecords.some(
-    record => record.operation === 'desktop-work-popup/completion-url'))).toBe(false);
+  await expect.poll(() => browserLogs(page)).toMatchObject([
+    { operation: 'desktop-work-popup/completion-url', code: 'WORK_POPUP_BROWSER_INTERRUPTED',
+      actual: 'revision focus/lost route/reused check_conversation', nextAction: 'check-conversation' },
+  ]);
   await configureUrl(page, projectConversation, 'send-revision');
   await page.evaluate(() => {
     const fixture = window.exportFixture;
@@ -659,7 +683,8 @@ test('completion URL popup uses click-time originating tab and captured publicat
   await page.evaluate(() => {
     window.exportFixture.actions = [];
     window.exportFixture.clipboardRejected = false;
-    window.exportFixture.browserFailure = { code: 'WORK_POPUP_BROWSER_LAUNCH', cause: 'Windows could not start Chrome for the configured URL' };
+    window.exportFixture.browserFailure = { code: 'WORK_POPUP_BROWSER_LAUNCH', cause: 'private-account',
+      diagnostic: { stage: 'direct_launch', condition: 'rejected', route: 'none' } };
   });
   await completion(60, 'target-unavailable');
   await click();
@@ -670,18 +695,20 @@ test('completion URL popup uses click-time originating tab and captured publicat
   await click();
   await expect.poll(actions).toEqual([...failed, ...failed]);
   await expect.poll(cards).toEqual([failedCard]);
-  await expect.poll(() => page.evaluate(() => window.__nativeFixture.logRecords.some(
-    record => record.code === 'WORK_POPUP_BROWSER_LAUNCH' && record.actual === 'Windows could not start Chrome for the configured URL'))).toBe(true);
+  await expect.poll(async () => (await browserLogs(page)).filter(record => record.code === 'WORK_POPUP_BROWSER_LAUNCH')
+    .map(record => record.actual)).toEqual(Array(2).fill('revision direct_launch/rejected route/none'));
   await page.evaluate(() => {
     window.exportFixture.browserFailure = {
-      code: 'WORK_POPUP_BROWSER_SEND_READY', cause: 'Send did not become ready', submission_uncertain: true,
+      code: 'WORK_POPUP_BROWSER_SEND_READY', cause: 'private-message', submission_uncertain: true,
+      diagnostic: { stage: 'send', condition: 'not_ready', route: 'dispatched', timeout: true },
     };
   });
   await click();
   await expect.poll(cards).toMatchObject([{ id: failedCard.id, result: { outcome: 'failed', reason: 'checkConversation' } }]);
   await page.evaluate(() => {
     window.exportFixture.browserFailure = null;
-    window.exportFixture.browserOutcome = { outcome: 'interrupted', reason: 'departed' };
+    window.exportFixture.browserOutcome = { outcome: 'interrupted', reason: 'departed',
+      diagnostic: { stage: 'destination', condition: 'competing_additions', route: 'dispatched' } };
   });
   await click();
   await expect.poll(cards).toMatchObject([{ id: failedCard.id, result: { outcome: 'interrupted', reason: 'browserDeparted' } }]);
@@ -714,10 +741,35 @@ test('completion URL popup uses click-time originating tab and captured publicat
     window.exportFixture.activationRejected = false;
   });
 
+  await page.evaluate(() => {
+    window.exportFixture.browserOutcome = { outcome: 'interrupted', reason: 'departed',
+      diagnostic: { stage: 'navigation', condition: 'identity_mismatch', route: 'reused' } };
+  });
+  await completion(68, 'url-only');
+  await click();
+  await expect.poll(cards).toMatchObject([{ result: { outcome: 'interrupted', reason: 'browserDeparted' } }]);
+  await expect.poll(actions).toEqual([activate, browser(ordinary)]);
+  await expect.poll(() => browserLogs(page)).toHaveLength(7);
+  const logs = await browserLogs(page);
+  expect(logs.slice(-3).map(record => record.actual)).toEqual([
+    'revision send/not_ready route/dispatched timeout check_conversation',
+    'revision destination/competing_additions route/dispatched',
+    'url navigation/identity_mismatch route/reused',
+  ]);
+  for (const secret of [conversation, projectConversation, ordinary, revision, 'target-unavailable', 'private-']) {
+    expect(JSON.stringify(logs)).not.toContain(secret);
+  }
+  await click('dismiss');
+  await expect.poll(cards).toEqual([]);
+  await page.evaluate(() => { window.exportFixture.actions = []; });
+
   await completion(70, 'disabled');
   await settings(page);
   await appItem(page, 'work-completion-url').click();
   await appItem(page, 'work-copy-revision').click();
   await dismissMenu(page);
   await clickAndCheck([copy('disabled'), activate]);
+  await home(page);
+  await expect(page.locator('.hub-log-message.warning').filter({ hasText: 'revision focus/lost' }))
+    .toContainText('check_conversation');
 });

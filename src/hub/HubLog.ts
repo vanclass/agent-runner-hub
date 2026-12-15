@@ -80,10 +80,15 @@ export function formatHubRecord(record: HubEvent) {
         : projectFailure(record.actual) ? 'failure' : 'normal' };
   }
   const runner = /^[\p{L}\p{N}_. -]{1,256}$/u.test(record.runner) ? record.runner : '';
+  const browserTone = record.code === 'WORK_POPUP_BROWSER_INTERRUPTED' ? 'warning' : 'failure';
+  if (record.component === 'system' && record.operation === 'work-completion-url/open-page') {
+    return { category: t('hubLog.categories.settings'), tone: browserTone,
+      message: [t('completionUrl.openPage'), record.actual, record.code].join(' · ') };
+  }
   if (record.component === 'system' && record.operation.startsWith('desktop-work-popup/')) {
     const operation = record.operation.slice('desktop-work-popup/'.length);
     const heading = t('hubLog.popupFailure');
-    return { category: t('hubLog.categories.system'), tone: 'failure',
+    return { category: t('hubLog.categories.system'), tone: browserTone,
       message: [heading, operation, record.actual, record.code, record.target, runner].filter(Boolean).join(' · ') };
   }
   const target = record.target === 'Workspace/' ? t('hub.workspace')
