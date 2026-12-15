@@ -68,7 +68,7 @@ export class RunnerConfigReservations {
     if (action.settings?.model) committed.model = current.model;
     if (action.settings?.service_tier) committed.service_tier = current.service_tier;
     if (action.settings?.run_mode) committed.run_mode = current.run_mode;
-    if (action.settings?.root) committed.root = current.root ?? action.settings.root;
+    if (action.settings?.root != null) committed.root = current.root ?? action.settings.root;
     if (Object.keys(committed).length || action.kind === 'provider_change')
       this.selections()?.synchronizeConfirmed(config, committed, current, action.kind === 'provider_change');
   }

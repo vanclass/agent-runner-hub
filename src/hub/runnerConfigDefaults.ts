@@ -66,8 +66,7 @@ export function startupSettings(defaults: EntryDefaults, provider: string, curre
     desired.service_tier = defaults.model.service_tier;
   }
   const mode = defaults.runMode;
-  if (mode !== undefined && (!isDirectRunMode(mode) || defaults.root || mode === currentMode))
-    desired.run_mode = mode;
+  if (mode !== undefined) desired.run_mode = mode;
   if (isDirectRunMode(mode ?? currentMode) && defaults.root) desired.root = defaults.root;
   return desired;
 }

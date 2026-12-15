@@ -90,6 +90,36 @@ async function owner(page, count = 1, options = {}, verified = false) {
 
 const snapshot = page => page.evaluate(() => window.__restartOwner.restarts.snapshot);
 
+test('manual mode initialization follows a replacement but never a closed tab', async ({ page }) => {
+  await owner(page, 0, { quick: true, startupConfig: { 'pty-1': { planStatus: 'invalid' } },
+    pendingStartups: ['pty-2'] });
+  const id = await page.evaluate(async () => {
+    const sessions = window.__restartOwner;
+    const first = sessions.add('/fixture/install', { kind: 'manual', mode: 'issue-run' });
+    await first.launched;
+    const second = sessions.add('/fixture/install', { kind: 'manual', mode: 'direct-run' });
+    await second.launched;
+    sessions.close(second.session.view.id);
+    return first.session.view.id;
+  });
+  await expect.poll(() => page.evaluate(id => {
+    const s = window.__restartOwner.get(id);
+    return !s.quick.changeActive && s.actions.restart === 'available'
+      && window.__nativeFixture.sessions.get('pty-1').feature.config.requests.some(r => r.operation === 'session_config.plan');
+  }, id)).toBe(true);
+  await page.evaluate(id => {
+    const owner = window.__restartOwner;
+    owner.get(id).setDraft('keep through restart');
+    owner.restarts.restart(id);
+  }, id);
+  await expect.poll(() => page.evaluate(id => {
+    const owner = window.__restartOwner, s = owner.get(id);
+    return [owner.getSnapshot().length, s.control.sessionId, s.control.config.settings?.run_mode,
+      !!s.initializingMode, s.view.draft];
+  }, id)).toEqual([1, 'pty-3', 'issue-run', false, 'keep through restart']);
+  await cleanup(page);
+});
+
 for (const storage of ['persistent', 'transient', 'failed save']) {
   test('suspended exit needs exact durable Work context in ' + storage, async ({ page }) => {
     if (storage === 'transient') await page.addInitScript(() => { window.__HUB_TRANSIENT__ = true; });

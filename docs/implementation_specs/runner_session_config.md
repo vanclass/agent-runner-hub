@@ -52,7 +52,7 @@ The `subagent_roles` selector includes the Hub locale and optionally the observe
 
 Actual configured settings, effective execution settings, next execution settings, and saved Hub requests have separate lifetimes. Runner validates account, model, reasoning, tier, Target and Direct Root changes through its existing configuration contract.
 
-The Runner-tab Root popover accepts typed or pasted paths and uses the native directory picker. Direct modes require an explicit Root. Draft replacement, tab unmount, competing settings operations and native session end invalidate an outstanding picker result.
+The Runner-tab Root popover accepts typed or pasted paths and uses the native directory picker. Mode-only Direct and Pure Direct entry leaves directory resolution to Runner. An unset directory is valid for configuration. Runner can reject execution and recommend `/target`. An explicit empty string clears Root, while null cancels a reservation. Draft replacement, tab unmount, competing settings operations and native session end invalidate an outstanding picker result.
 
 With `latest_model_selection`, the inspected and destination catalogs carry a Provider-qualified `Latest` row when Runner can offer it. Its `effective_id`, `default_reasoning_effort`, efforts and tiers describe the advertised option. Hub reuses the exact account inventory and qualifies Latest edits with the session or reserved destination `agent_id`. Reasoning-only edits omit the ID. Runner alone resolves the pair and admits execution.
 

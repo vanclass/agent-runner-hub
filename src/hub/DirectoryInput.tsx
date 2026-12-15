@@ -31,16 +31,17 @@ export function DirectoryInput({ label, value, onChange, onPick = onChange, disa
   </div>;
 }
 
-export function DirectRootForm({ value, onChange, onApply, disabled = false, scope }: {
+export function DirectRootForm({ value, onChange, onApply, disabled = false, scope, allowClear }: {
   value: string; onChange: (value: string) => void; onApply: (value: string) => void;
-  disabled?: boolean; scope: unknown;
+  disabled?: boolean; scope: unknown; allowClear?: boolean;
 }) {
+  const applicable = !disabled && (!!value.trim() || allowClear && value === '');
   return <form onSubmit={event => {
     event.preventDefault();
-    if (!disabled && value.trim()) onApply(value);
+    if (applicable) onApply(value);
   }}>
     <DirectoryInput label={t('config.root')} value={value} disabled={disabled} scope={scope}
       isCurrent={() => !disabled} onChange={onChange} onPick={onApply} />
-    <button type="submit" disabled={disabled || !value.trim()}>{t('quick.apply')}</button>
+    <button type="submit" disabled={!applicable}>{t('quick.apply')}</button>
   </form>;
 }

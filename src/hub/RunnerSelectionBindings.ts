@@ -19,6 +19,7 @@ export class RunnerSelectionBindings {
 
   bind(session: RunnerSession, retained?: EntryDefaults, restore = false) {
     const id = session.view.id, saved = this.savedSelections[id];
+    if (session.initializingMode && session.tab.recovery?.reference) session.finishModeInitialization();
     const defaults = retained ?? saved;
     if (defaults) session.control.config.prepareSavedOptions(session.tab.installationRoot, [
       defaults.accountIdentity, defaults.providerPreferences?.codex?.accountIdentity,
@@ -29,8 +30,10 @@ export class RunnerSelectionBindings {
       this.saveSelections(id, value);
       this.savedSelections[id] = value;
     }, mode => {
-      if (this.sessions.get(id) === session) this.navigation.confirmMode(id, session.control.work, mode);
-    }, restore && !!saved && !session.tab.recovery?.reference);
+      if (this.sessions.get(id) !== session || session.view.closing) return;
+      session.finishModeInitialization();
+      this.navigation.confirmMode(id, session.control.work, mode);
+    }, restore && !!saved && !session.tab.recovery?.reference && !session.initializingMode);
     session.hubSelections = selections;
   }
 
@@ -50,7 +53,7 @@ export class RunnerSelectionBindings {
     const scheduled = this.restorationQueue.size > 0;
     const candidates = session ? [session] : this.sessions.values();
     for (const candidate of candidates) {
-      if (candidate.quick.restoration.pending) this.restorationQueue.add(candidate);
+      if (candidate.initializingMode || candidate.quick.restoration.pending) this.restorationQueue.add(candidate);
     }
     if (scheduled || !this.restorationQueue.size) return;
     queueMicrotask(() => {
@@ -58,8 +61,11 @@ export class RunnerSelectionBindings {
       this.restorationQueue.clear();
       if (this.disposed()) return;
       for (const candidate of queued) {
-        if (this.sessions.get(candidate.view.id) === candidate && candidate.quick.restoration.pending)
-          void candidate.quick.restoration.restore();
+        const id = candidate.view.id, mode = candidate.initializingMode;
+        const owns = () => !this.disposed() && this.sessions.get(id) === candidate && !candidate.view.closing;
+        if (!owns()) continue;
+        if (mode) candidate.quick.initializeMode(mode, () => owns() && candidate.initializingMode === mode);
+        else if (candidate.quick.restoration.pending) void candidate.quick.restoration.restore();
       }
     });
   }

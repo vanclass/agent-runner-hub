@@ -2,6 +2,8 @@ import { HubError, msg } from './i18n';
 import type { RunnerNavigation, RunnerPlacement, RunMode } from './RunnerNavigation';
 import type { RunnerPool } from './RunnerPool';
 import type { RunnerSession } from './RunnerSession';
+import { isDirectRunMode } from './runnerConfigContract';
+import { defaultsFor } from './startupDefaults';
 
 export type AllocationRequest = {
   location: string;
@@ -27,7 +29,17 @@ export class RunnerAllocation {
     const { location, token, provider, placement, eligible } = typeof request === 'string'
       ? { location: request, token: reservation } as AllocationRequest : request;
     if (this.disposed()) throw new HubError(msg('spare.closed'));
-    const session = this.pool.acquire(location, token, provider, eligible);
+    const session = this.pool.acquire(location, token, provider, candidate => {
+      if (eligible && !eligible(candidate)) return false;
+      if (token || placement?.kind === 'provisional') return true;
+      const current = candidate.control.snapshot.observation?.run_mode;
+      // Runner prefers an existing Direct root on mode entry. Only a new launch
+      // can re-sample a Direct standby's captured (possibly unset) directory.
+      if (placement?.kind === 'manual')
+        return !isDirectRunMode(placement.mode) || !!current && !isDirectRunMode(current);
+      const startup = defaultsFor(location).read({ setting: 'run_mode' })?.saved;
+      return !isDirectRunMode(current) && (typeof startup !== 'string' || startup === current);
+    });
     if (!session) return this.create({ location, token, placement });
     return this.promote(session, location, placement);
   }

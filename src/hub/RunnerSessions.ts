@@ -153,7 +153,7 @@ export class RunnerSessions {
       if (!this.adopting) session.checkpoint();
       this.recentWork.reconcile(id, session.control, session.installationRoot);
       this.navigation.observe(id, session.control.work, session.tab.lastVerified?.runMode);
-      this.selectionBindings.scheduleRestoration(session);
+      if (!this.adopting) this.selectionBindings.scheduleRestoration(session);
     }
     return this.saveAndPublish();
   }
@@ -335,7 +335,7 @@ export class RunnerSessions {
   add(location: string, placement?: RunnerPlacement) {
     return this.allocation.allocate({ location, placement });
   }
-  private createTabRecord(location: string): RunnerTabRecord {
+  private createTabRecord(location: string, placement?: RunnerPlacement): RunnerTabRecord {
     const occupiedNames = new Set(Array.from(this.sessions.values(), session => session.tab.name));
     let name: string;
     do {
@@ -343,19 +343,20 @@ export class RunnerSessions {
     } while (occupiedNames.has(name));
     void checkpoint('nextName', this.nextAutomaticNameNumber);
     return { id: crypto.randomUUID(), createdOrder: ++this.order, name,
-      installationRoot: location, launchOnOpen: true };
+      installationRoot: location, launchOnOpen: true,
+      initializingMode: placement?.kind === 'manual' && placement.mode !== 'design-run' ? placement.mode : undefined };
   }
   private createSession({ location, token, placement }: AllocationRequest) {
     if (this.disposed) throw new HubError(msg('spare.closed'));
     this.restore();
-    const session = this.newSession(this.createTabRecord(location));
+    const session = this.newSession(this.createTabRecord(location, token ? undefined : placement));
     if (token && !session.reserve(token)) throw new HubError(msg('runtime.session.reservationFailed'));
     this.addSession(session, placement);
     this.sessionChanged(session);
     return { session, launched: session.open(location) };
   }
   private promoteSession(session: RunnerSession, location: string, placement?: RunnerPlacement) {
-    const tab = this.createTabRecord(location);
+    const tab = this.createTabRecord(location, placement);
     let launched: Promise<void>;
     try {
       launched = session.promote(tab, () => this.sessionChanged(session));

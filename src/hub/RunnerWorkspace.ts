@@ -20,6 +20,7 @@ export type RunnerTabRecord = {
   createdOrder: number;
   installationRoot: string;
   launchOnOpen: boolean;
+  initializingMode?: RunMode;
   manualRecoveryRequired?: true;
   lastVerified?: VerifiedContext;
   recoveryHint?: VerifiedContext;
@@ -47,6 +48,8 @@ function record(value: unknown): RunnerTabRecord | undefined {
     || !text(value.installationRoot) || !/^(?:[a-z]:[\\/]|\/|\\\\)/i.test(value.installationRoot)
     || typeof value.launchOnOpen !== 'boolean') return;
   const lastVerified = value.lastVerified === undefined ? undefined : context(value.lastVerified);
+  const initializingMode = runModes.find(mode => mode !== 'design-run' && mode === value.initializingMode);
+  if (value.initializingMode !== undefined && !initializingMode) return;
   if (value.lastVerified !== undefined && !lastVerified) return;
   const recoveryHint = value.recoveryHint === undefined ? undefined : context(value.recoveryHint);
   if (value.recoveryHint !== undefined && !recoveryHint) return;
@@ -63,6 +66,7 @@ function record(value: unknown): RunnerTabRecord | undefined {
     installationRoot: value.installationRoot, launchOnOpen: value.launchOnOpen,
     ...(lastPage ? { lastPage } : {}),
     ...(failure ? { failure } : {}),
+    ...(initializingMode ? { initializingMode } : {}),
     ...(incidents ? { incidents } : {}),
     ...(retiredRecoveryTargets.length ? { retiredRecoveryTargets } : {}),
     ...(workCompletionUrl ? { workCompletionUrl } : {}),

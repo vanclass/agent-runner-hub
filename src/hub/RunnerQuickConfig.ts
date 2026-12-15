@@ -1,7 +1,8 @@
 import type { RunnerStatusNotifications } from './RunnerStatusNotifications';
 import { runnerOwnsPresentation } from './runnerSubmission';
 import { errorText, HubError, msg, type HubText } from './i18n';
-import { copy, same, type ConfigDesired, type SettingKey } from './runnerConfigContract';
+import { copy, isDirectRunMode, same, type ConfigDesired, type SettingKey } from './runnerConfigContract';
+import type { RunMode } from './RunnerNavigation';
 import type { HubSelections } from './HubSelections';
 import { appliedRunMode, confirmedSettings, planDiagnostic, type ConfigApplication, type RunnerConfigService } from './RunnerConfigService';
 import type { ControlSnapshot } from './runnerControl';
@@ -13,7 +14,7 @@ import { RunnerConfigProvider } from './RunnerConfigProvider';
 import { RunnerConfigReservations } from './RunnerConfigReservations';
 import { RunnerConfigRestoration } from './RunnerConfigRestoration';
 
-export interface QuickConfigSession extends Pick<RunnerControlConnection, 'snapshot' | 'when'> {
+export interface QuickConfigSession extends Pick<RunnerControlConnection, 'snapshot' | 'when' | 'authenticated'> {
   assignmentLocked: boolean;
   readonly config: RunnerConfigService;
   readonly commands: Pick<RunnerCommands, 'command' | 'unresolved'>;
@@ -88,6 +89,7 @@ export class RunnerQuickConfig {
   readonly restoration: RunnerConfigRestoration;
   readonly reservations: RunnerConfigReservations;
   private readonly provider: RunnerConfigProvider;
+  private modeAttempt?: { connection: QuickConfigSession['authenticated']; failed: boolean };
 
   constructor(private readonly control: QuickConfigSession, private readonly selections: QuickConfigSelections,
     private readonly editable: () => boolean, changed: () => void,
@@ -109,6 +111,49 @@ export class RunnerQuickConfig {
   get available() { return this.feedback.available; }
   get changeActive() { return this.feedback.changing; }
   get detail() { return this.feedback.detail; }
+
+  retryMode() {
+    if (this.modeAttempt?.failed) this.modeAttempt = undefined;
+    this.feedback.showCommandDetail(msg('assignment.initializeMode'));
+  }
+
+  initializeMode(mode: RunMode, ownsTab: () => boolean) {
+    const { config, snapshot, authenticated: connection } = this.control;
+    const owner = this.selections();
+    if (!owner || !connection || same(this.modeAttempt?.connection, connection)
+      || !this.editable() || !this.control.observationFresh || snapshot.deliveryIncomplete
+      || !config.requestAvailable || config.busy || this.control.assignmentLocked
+      || this.control.busyExceptAssignment || this.confirmation.interactionBusy) return;
+    this.modeAttempt = { connection, failed: false };
+    const attempt = this.modeAttempt;
+    const current = () => this.modeAttempt === attempt && ownsTab() && this.editable()
+      && this.selections() === owner && same(connection, this.control.authenticated);
+    const matches = () => !config.uncertain && this.control.observationFresh && !this.control.snapshot.deliveryIncomplete
+      && config.settings?.run_mode === mode && config.pendingSettings.run_mode == null
+      && (!isDirectRunMode(mode) || typeof config.settings.root === 'string' && config.pendingSettings.root == null);
+    const fail = () => {
+      if (!current()) return;
+      attempt.failed = true;
+      this.feedback.showCommandDetail(msg('assignment.initializeMode'));
+    };
+    void config.serializeSelection(async () => {
+      if (!current()) return;
+      if (!matches()) {
+        if (config.uncertain || config.reservationPending || !this.control.observationFresh) return fail();
+        const { application } = await this.applySelection({ run_mode: mode }, undefined, undefined, current);
+        if (!current()) return;
+        if (!application || application.result?.apply_status !== 'applied'
+          || appliedRunMode(application) !== mode) return fail();
+        const root = confirmedSettings(application).root;
+        const verified = () => matches() && (!isDirectRunMode(mode) || config.settings?.root === root);
+        if (!verified()) await this.control.fresh();
+        if (!current()) return;
+        if (!verified()) return fail();
+      }
+      owner.synchronizeConfirmed(config, { run_mode: mode, root: config.settings?.root });
+      this.feedback.changed();
+    }, fail).catch(fail);
+  }
 
   setting(key: SettingKey, assignment?: symbol) {
     const { config } = this.control;
@@ -161,7 +206,8 @@ export class RunnerQuickConfig {
     });
   }
 
-  private async applySelection(desired: ConfigDesired, modelProvider?: string, assignment?: symbol) {
+  private async applySelection(desired: ConfigDesired, modelProvider?: string, assignment?: symbol,
+    initializing?: () => boolean) {
     this.restoration.finish();
     const { config } = this.control;
     const keys = config.settingKeys(desired);
@@ -216,21 +262,24 @@ export class RunnerQuickConfig {
       }
       planRedundant = undefined;
       const application = await config.apply(application => {
+        if (initializing && !initializing()) return;
         if (assignment === undefined) this.presentApplication(application);
-        if (owner !== this.selections() || !application.result) return;
+        if (initializing || owner !== this.selections() || !application.result) return;
         const committed: ConfigDesired = {};
         for (const step of application.result.results) {
           if (step.outcome !== 'success' || !step.committed) continue;
           if (step.setting === 'run_mode' && application.result.current
             && application.result.current.run_mode !== step.committed.run_mode) continue;
-          const verified = step.setting === 'run_mode' ? ['run_mode', 'root'] as const : [step.setting];
+          const verified = step.setting === 'run_mode'
+            ? desired.run_mode ? ['run_mode', 'root'] as const : ['root'] as const
+            : [step.setting];
           for (const key of verified) Object.assign(committed, { [key]: step.committed[key] });
         }
         if (Object.keys(committed).some(key => key !== 'target'))
           owner?.synchronizeConfirmed(config, committed, confirmedSettings(application));
         if (config.latestApplication === application && application.verification === 'verified'
           && typeof this.feedback.detail !== 'string' && this.feedback.detail.key === 'config.receiptUnknown') this.feedback.detail = '';
-      }, () => keys.every(key => this.setting(key, assignment).state === 'available'));
+      }, () => (!initializing || initializing()) && keys.every(key => this.setting(key, assignment).state === 'available'));
       applied = !!application;
       if (application && !application.result && assignment === undefined) this.presentApplication(application);
       const result = application?.result;

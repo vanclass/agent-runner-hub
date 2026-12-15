@@ -38,6 +38,10 @@ export class RunnerSession {
   get terminal() { return this.presentation.terminal; }
   get logViewport() { return this.presentation.pages.viewer?.logViewport ?? this.presentation.logViewport; }
   hubSelections?: HubSelections;
+  get initializingMode() { return this.tabRecord?.initializingMode; }
+  finishModeInitialization() {
+    if (this.tabRecord) delete this.tabRecord.initializingMode;
+  }
   get requestedRunMode() {
     if (this.control.observationFresh) return this.control.snapshot.observation?.run_mode;
     if (this.showRecover) return this.control.recovery.saved?.runMode
@@ -237,6 +241,7 @@ export class RunnerSession {
         return session.submission.canCompose && (control.snapshot.observation?.run_mode ?? session.requestedRunMode) === 'issue-run';
       },
       delivery(instruction: boolean) {
+        if (session.initializingMode) return 'blocked' as const;
         if (session.roles.pending || instruction && session.roles.inputBlocked) return 'blocked' as const;
         if (!session.canCompose || control.snapshot.state === 'disconnected') return 'unavailable' as const;
         if (session.foregroundInteraction || instruction && (session.assignmentReserved || session.submission.inputs.uncertain || control.config.uncertain))
@@ -376,6 +381,7 @@ export class RunnerSession {
     const control = this.control;
     this.quick = new RunnerQuickConfig({
       get snapshot() { return control.snapshot; },
+      get authenticated() { return control.authenticatedConnection; },
       get assignmentLocked() { return control.assignmentLocked; },
       set assignmentLocked(value) { control.assignmentLocked = value; },
       get busyExceptAssignment() { return control.busyExceptAssignment; },
@@ -432,7 +438,7 @@ export class RunnerSession {
     const { control, view } = this;
     if (this.disposed || view.closing || this.recoveringCrash
       || view.status !== 'running' && view.status !== 'starting') return 'unavailable';
-    if (this.reservation || control.assignmentLocked || this.quick.restoration.active || this.roles.pending
+    if (this.initializingMode || this.reservation || control.assignmentLocked || this.quick.restoration.active || this.roles.pending
       || control.config.busy || control.config.reservationPending || this.quick.confirmation.interactionBusy || control.recovery.busy
       || control.work.busy || control.commands.sending || control.brief.busy || view.submitting
       || control.snapshot.results.some(result => ['sending', 'queued', 'pending-interaction'].includes(result.state))) return 'pending';
@@ -632,6 +638,10 @@ export class RunnerSession {
   restoreFailedDraft() { this.submission.restoreFailedDraft(); }
   presentSubmission(receipt: SubmissionReceipt) { this.submission.presentSubmission(receipt); }
   submit(briefRun = false) {
+    if (this.initializingMode && !this.foregroundInteraction) {
+      this.quick.retryMode();
+      return Promise.resolve();
+    }
     if (this.roles.pending || this.quick.confirmation.handoffPending
       || this.roles.inputBlocked && !this.foregroundInteraction && !isRunnerCommand(this.view.draft ?? '')) {
       this.quick.feedback.showCommandDetail(msg('runtime.control.finishPending'));

@@ -112,7 +112,7 @@ impl Desired {
                     && matches!(m.agent_id.as_deref(), Some("codex" | "claude"))
                     && m.reasoning_effort.as_ref().is_some_and(Option::is_some))
                 && (m.id.is_some() || m.reasoning_effort.is_some()) && valid_text(&m.id) && valid_text(&m.reasoning_effort))
-            && self.root.as_ref().and_then(Option::as_ref).is_none_or(|root| !root.is_empty() && !root.contains('\0'))
+            && self.root.as_ref().and_then(Option::as_ref).is_none_or(|root| !root.contains('\0'))
     }
 }
 impl Request {

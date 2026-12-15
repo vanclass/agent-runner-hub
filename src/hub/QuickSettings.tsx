@@ -332,9 +332,9 @@ export function QuickSettings({ catalog, startupControl = catalog.startupControl
 
   function locationOptions() {
     return <>
-      {reserved.root && cancel('cancel-root', { root: null })}
+      {reserved.root != null && cancel('cancel-root', { root: null })}
       {directory !== undefined
-        ? <DirectRootForm value={directory} disabled={!!blocked?.('root')} scope={open}
+        ? <DirectRootForm value={directory} disabled={!!blocked?.('root')} scope={open} allowClear={!preconfigure && !!root}
           onApply={value => apply({ root: value })} onChange={setDirectory} />
         : row('direct-root', t('config.root'), false, () => setDirectory(reserved.root ?? root ?? ''), {}, 'root')}
       {preconfigure && root && row('unset-root', t('quick.unsetRoot'), false, () => apply({ root: null }), { action: true }, 'root')}
@@ -369,7 +369,7 @@ export function QuickSettings({ catalog, startupControl = catalog.startupControl
       mode: { ...view(roles?.committed?.label || run_mode && runModeLabel(run_mode), reserved.run_mode && runModeLabel(reserved.run_mode)),
         reason: roles?.committed && [runModeLabel('subagent-run'), roles.committed.id].join(' · ') },
       design: design && { ...view(design.value), reason: design.reason },
-      location: view(locationLabel ?? ((direct ? root : labelTarget(target)) || root || labelTarget(target)),
+      location: view(locationLabel ?? (direct ? root || (preconfigure ? labelTarget(target) : undefined) : labelTarget(target) || root),
         [labelTarget(reserved.target), reserved.root].filter(Boolean).join(' · ')),
     }} />;
 }

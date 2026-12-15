@@ -477,7 +477,8 @@ fn independent_settings_preserve_partial_edits_and_confirmed_reservation_evidenc
     let request: session_config::Request = serde_json::from_value(input.clone()).unwrap();
     request.validate().unwrap();
     assert_eq!(serde_json::to_value(&request).unwrap(), input);
-    for desired in [json!({"model":null}), json!({"model":{"id":"m2"}}), json!({"service_tier":null}), json!({})] {
+    for desired in [json!({"model":null}), json!({"model":{"id":"m2"}}), json!({"service_tier":null}),
+        json!({"root":""}), json!({"root":null}), json!({"run_mode":"direct-run"}), json!({})] {
         let input = json!({"operation":"session_config.plan","api_version":1,"desired":desired});
         let plan: session_config::Request = serde_json::from_value(input.clone()).unwrap();
         plan.validate().unwrap();
