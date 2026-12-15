@@ -121,16 +121,13 @@ fn poll<T>(deadline: Instant, mut observe: impl FnMut() -> Option<T>) -> Option<
     None
 }
 
-fn activate_window(hwnd: HWND, deadline: Instant) -> Result<(), BrowserFailure> {
-    (|| {
-        if unsafe { IsIconic(hwnd).as_bool() } {
-            if !unsafe { ShowWindowAsync(hwnd, SW_SHOWNOACTIVATE).as_bool() } {
-                return Err("ShowWindowAsync returned 0 while restoring Chrome".into());
-            }
-            window_activation::wait_until_restored(hwnd.0, deadline)?;
-        }
-        window_activation::activate(hwnd.0, deadline)
-    })().map_err(|detail| ACTIVATE_FAILED.with_detail(detail))
+fn activate_window(hwnd: HWND, deadline: Instant) -> bool {
+    if unsafe { IsIconic(hwnd).as_bool() }
+        && (!unsafe { ShowWindowAsync(hwnd, SW_SHOWNOACTIVATE).as_bool() }
+            || window_activation::wait_until_restored(hwnd.0, deadline).is_err()) {
+        return false;
+    }
+    window_activation::activate(hwnd.0, deadline).is_ok()
 }
 
 fn foreground_matches(hwnd: HWND) -> Option<bool> {
@@ -201,12 +198,6 @@ const UIA_FAILED: BrowserFailure = BrowserFailure::new(
 );
 const TARGET_FAILED: BrowserFailure = BrowserFailure::new(
     "WORK_POPUP_BROWSER_TARGET", "Could not verify the active Chrome conversation",
-);
-const TAB_UNAVAILABLE: BrowserFailure = BrowserFailure::new(
-    "WORK_POPUP_BROWSER_TAB", "Could not verify the primary Chrome window or selected tab",
-);
-const ACTIVATE_FAILED: BrowserFailure = BrowserFailure::new(
-    "WORK_POPUP_BROWSER_ACTIVATE", "Could not activate the matching Chrome window",
 );
 const DOCUMENT_NOT_READY: BrowserFailure = BrowserFailure::new(
     "WORK_POPUP_BROWSER_DOCUMENT", "Chrome did not expose the active conversation document",
@@ -344,10 +335,11 @@ fn find_match<T>(tabs: Vec<T>, deadline: Instant, mut inspect: impl FnMut(&T) ->
         .find(|tab| inspect(tab) == Some(true) && Instant::now() < deadline)
 }
 
-fn reuse_or_open<T>(action: Option<super::BrowserAction>, scan: impl FnOnce() -> Option<T>,
-    open: impl FnOnce() -> Result<T, BrowserFailure>) -> Result<T, BrowserFailure> {
+fn reuse_or_open<W, T>(action: Option<super::BrowserAction>, activated: Option<W>,
+    scan: impl FnOnce(W) -> Option<T>, open: impl FnOnce() -> Result<T, BrowserFailure>)
+    -> Result<T, BrowserFailure> {
     if action.is_none() {
-        if let Some(tab) = scan() { return Ok(tab); }
+        if let Some(tab) = activated.and_then(scan) { return Ok(tab); }
     }
     open()
 }
@@ -459,12 +451,11 @@ impl Automation {
         chrome_handles()?.into_iter().eq(desktop.iter().map(|w| w.id)).then_some(desktop)
     }
 
-    fn primary_window(&self) -> Result<Option<(HWND, IUIAutomationElement)>, BrowserFailure> {
-        let windows = self.chrome_windows().ok_or(TAB_UNAVAILABLE)?;
+    fn primary_window(&self) -> Option<(HWND, IUIAutomationElement)> {
+        let windows = self.chrome_windows()?;
         let handles: Vec<_> = windows.iter().map(|(h, _)| h.0 as usize).collect();
-        let Some(chosen) = primary::select(&handles) else { return Ok(None); };
+        let chosen = primary::select(&handles)?;
         windows.into_iter().find(|(hwnd, _)| hwnd.0 as usize == chosen)
-            .map(Some).ok_or(TAB_UNAVAILABLE)
     }
 
     fn visible_documents(&self, window: &IUIAutomationElement) -> Option<Vec<IUIAutomationElement>> {
@@ -473,6 +464,14 @@ impl Automation {
             if !unsafe { document.CurrentIsOffscreen().ok()?.as_bool() }
                 && self.native_branch(&document, window, false)? {
                 documents.push(document);
+            }
+        }
+        // An unpopulated native host can appear as a Document before Chrome
+        // attaches the web tree. Never take a sibling page as its renderer.
+        for document in &documents {
+            if unsafe { document.CurrentClassName().ok()? } == "ContentsWebView"
+                && value(document).is_none_or(|raw| raw.is_empty()) {
+                return (documents.len() == 1).then(Vec::new);
             }
         }
         Some(documents)
@@ -659,15 +658,8 @@ impl Destination {
     }
 }
 
-fn dispatch(uia: &Automation, url: &Url, primary: Option<&(HWND, IUIAutomationElement)>)
-    -> Result<Option<Destination>, BrowserFailure> {
+fn dispatch(uia: &Automation, url: &Url) -> Result<Option<Destination>, BrowserFailure> {
     let Some(before) = uia.desktop() else { return Ok(None); };
-    if let Some((hwnd, element)) = primary {
-        if !before.iter().any(|w| w.id.0 == *hwnd && uia.compare(element, &w.element) == Some(true))
-            || foreground_matches(*hwnd) != Some(true) { return Ok(None); }
-    } else if !before.is_empty() {
-        return Ok(None);
-    }
     open(url)?;
     let deadline = Instant::now() + DISCOVERY_WAIT;
     Ok(wait(deadline, || {
@@ -730,13 +722,12 @@ fn confirm_open(uia: &Automation, destination: &Destination, url: &Url) -> bool 
 pub(super) fn run(url: &Url, action: Option<super::BrowserAction>, revision: Option<&str>)
     -> Result<BrowserActionOutcome, BrowserFailure> {
     let uia = Automation::connect().map_err(|_| UIA_FAILED)?;
-    let primary = uia.primary_window()?;
-    if let Some((hwnd, _)) = &primary {
-        activate_window(*hwnd, Instant::now() + ACTIVATION_WAIT)?;
-    }
+    // Placement is a preference. Only select existing tabs in a window we activated.
+    let primary = uia.primary_window().filter(|(hwnd, _)| {
+        activate_window(*hwnd, Instant::now() + ACTIVATION_WAIT)
+    });
     let interrupted = BrowserActionOutcome::Interrupted { reason: Interruption::Departed };
-    let result = reuse_or_open(action, || {
-        let (hwnd, window) = primary.as_ref()?;
+    let result = reuse_or_open(action, primary.as_ref(), |(hwnd, window)| {
         let tab = uia.scan_tabs(window, url)?;
         Some((|| {
             let desktop = uia.desktop()?;
@@ -746,7 +737,7 @@ pub(super) fn run(url: &Url, action: Option<super::BrowserAction>, revision: Opt
                 || !uia.compare(&tab.element, &current.tabs[current.selected])? { return None; }
             Some(Destination { desktop, receiver })
         })())
-    }, || dispatch(&uia, url, primary.as_ref()))?;
+    }, || dispatch(&uia, url))?;
     let Some(destination) = result else { return Ok(interrupted); };
     if let Some(revision) = revision {
         let target = SubmissionTarget { destination, url, document: None, editor: None };
@@ -917,6 +908,25 @@ mod tests {
     };
 
     #[test]
+    #[ignore = "read-only observation of an owned loopback page with a writable editor"]
+    fn observe_native_composer() {
+        let url = web_url(&std::env::var("HUB_LOOPBACK_URL").unwrap()).unwrap();
+        assert_eq!(url.host_str(), Some("127.0.0.1"));
+        let uia = super::Automation::connect().unwrap();
+        let desktop = uia.desktop().expect("complete native inventory");
+        let window = super::unique(desktop.iter().filter(|w| {
+            uia.omnibox(&w.element).is_some_and(|(bar, editing)| !editing && super::bar_agrees(&bar, &url))
+        })).expect("one selected fixture address");
+        let documents = uia.visible_documents(&window.element).expect("visible documents");
+        let page = super::unique(documents.iter().filter(|d|
+            super::value(d).as_deref() == Some(url.as_str()))).expect("unique renderer URL");
+        assert_eq!(unsafe { page.CurrentAutomationId().unwrap() }, "RootWebArea");
+        let (editor, _) = uia.composer(page).expect("writable composer");
+        assert_eq!(unsafe { editor.CurrentAutomationId().unwrap() }, "prompt-textarea");
+        assert_eq!(uia.address_matches(&window.element, &url), Some(true));
+    }
+
+    #[test]
     #[ignore = "requires Windows Chrome and an independently opened new tab"]
     fn observe_native_addition() {
         let uia = super::Automation::connect().unwrap();
@@ -969,7 +979,7 @@ mod tests {
     fn unresolved_and_blank_tabs_do_not_hide_a_later_match() {
         let target = web_url("https://chatgpt.com/c/target").unwrap();
         let tabs = vec!["", "chatgpt.com", "https://example.org", target.as_str(), "unvisited"];
-        let result = super::reuse_or_open(None, || {
+        let result = super::reuse_or_open(None, Some(()), |_| {
             super::find_match(tabs, Instant::now() + super::DISCOVERY_WAIT, |address| {
                 assert_ne!(*address, "unvisited");
                 selected_address_matches(address, address.is_empty(), &target, || {
@@ -991,8 +1001,8 @@ mod tests {
             (vec![Some(true)], Instant::now()),
         ] {
             let mut opens = 0;
-            let result = super::reuse_or_open(None,
-                || super::find_match(tabs, deadline, |tab| *tab).map(Some),
+            let result = super::reuse_or_open(None, Some(tabs),
+                |tabs| super::find_match(tabs, deadline, |tab| *tab).map(Some),
                 || { opens += 1; Ok(None) });
             assert!(matches!(result, Ok(None)));
             assert_eq!(opens, 1);
@@ -1000,10 +1010,23 @@ mod tests {
     }
 
     #[test]
+    fn unavailable_placement_launches_but_lost_reuse_never_reopens() {
+        for action in [None, Some(super::super::BrowserAction::OpenNewTab)] {
+            let launched = super::reuse_or_open(action, None::<()>, |_| panic!("inactive scan"),
+                || Ok("launched"));
+            assert_eq!(launched.ok(), Some("launched"));
+        }
+        let lost = super::reuse_or_open(None, Some(()), |_| Some(None::<()>),
+            || panic!("lost the selected match"));
+        assert!(matches!(lost, Ok(None)));
+    }
+
+    #[test]
     fn direct_open_skips_discovery_and_navigation_errors_propagate() {
         let action = super::super::BrowserAction::OpenNewTab;
-        assert!(matches!(super::reuse_or_open::<()>(Some(action), || panic!(), || Ok(())), Ok(())));
-        let error = super::reuse_or_open::<()>(None, || None, || Err(super::BrowserFailure::new("WORK_POPUP_BROWSER_LAUNCH", "failed"))).unwrap_err();
+        assert!(matches!(super::reuse_or_open(Some(action), Some(()), |_| panic!(), || Ok(())), Ok(())));
+        let error = super::reuse_or_open(None, Some(()), |_| None::<()>,
+            || Err(super::BrowserFailure::new("WORK_POPUP_BROWSER_LAUNCH", "failed"))).unwrap_err();
         assert_eq!(error.code, "WORK_POPUP_BROWSER_LAUNCH");
     }
 
@@ -1096,47 +1119,20 @@ mod tests {
     }
 
     #[test]
-    fn uncertainty_stops_the_current_and_subsequent_authorizations() {
-        let target = web_url("https://chatgpt.com/g/g-p-test/c/abc").unwrap();
+    fn selection_requires_foreground_identity_and_an_unchanged_inventory() {
         let window = |tabs, selected| super::Window {
             id: (super::HWND::default(), 1), element: 10, tabs, selected,
         };
         let before = [window(vec![1, 2], 1)];
-        for fault in ["none", "competition", "comparison", "foreground", "selection",
-            "replacement", "editor", "addressless", "project"] {
-            for fault_stage in 0..=2 {
-                let mut document = Some(3);
-                let mut editor = Some(5);
-                let mut counts = [0, 0, 0];
-                for (stage, count) in counts.iter_mut().enumerate() {
-                    let fault = if stage == fault_stage { fault } else { "none" };
-                    let now = [match fault {
-                        "competition" => window(vec![1, 2, 3], 2),
-                        "selection" => window(vec![1, 2], 0),
-                        _ => window(vec![1, 2], 1),
-                    }];
-                    let same = |a: &i32, b: &i32| (fault != "comparison").then_some(a == b);
-                    let authorized = wait_for_submission(Instant::now() + super::DISCOVERY_WAIT, || {
-                        Ok(super::still_selected(&before, &now, 0, Some(fault != "foreground"), same)
-                            .and_then(|_| submission_document(target.as_str(), false, &target,
-                                [if fault == "replacement" { 4 } else { 3 }].into_iter(), |_| match fault {
-                                    "addressless" => None,
-                                    "project" => web_url("https://chatgpt.com/g/g-p-other/c/abc"),
-                                    _ => Some(target.clone()),
-                                }))
-                            .and_then(|d| super::retain(&mut document, d, same).copied())
-                            .and_then(|_| super::retain(&mut editor, if fault == "editor" { 6 } else { 5 }, same).copied()))
-                    });
-                    if !matches!(authorized, Ok(Some(_))) { break; }
-                    *count += 1;
-                }
-                let expected = if fault == "none" { [1, 1, 1] }
-                    else if fault_stage == 2 { [1, 1, 0] }
-                    else if fault_stage == 1 { [1, 0, 0] }
-                    else { [0, 0, 0] };
-                assert_eq!(counts, expected, "{fault} at {fault_stage}");
-            }
+        let same = |a: &i32, b: &i32| Some(a == b);
+        assert!(super::still_selected(&before, &before, 0, Some(true), same).is_some());
+        for foreground in [None, Some(false)] {
+            assert!(super::still_selected(&before, &before, 0, foreground, same).is_none());
         }
+        for changed in [window(vec![1, 2], 0), window(vec![1, 2, 3], 2)] {
+            assert!(super::still_selected(&before, &[changed], 0, Some(true), same).is_none());
+        }
+        assert!(super::still_selected(&before, &before, 0, Some(true), |_, _| None).is_none());
     }
 
     #[test]

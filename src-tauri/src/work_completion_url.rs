@@ -7,7 +7,6 @@ pub enum BrowserAction {
     OpenNewTab,
 }
 
-use std::borrow::Cow;
 use tauri::async_runtime::{spawn_blocking, Mutex};
 use tauri::{Runtime, Url, WebviewWindow};
 
@@ -30,18 +29,13 @@ pub enum Interruption {
 #[derive(serde::Serialize)]
 pub struct BrowserFailure {
     code: &'static str,
-    cause: Cow<'static, str>,
+    cause: &'static str,
     submission_uncertain: bool,
 }
 
 impl BrowserFailure {
     const fn new(code: &'static str, cause: &'static str) -> Self {
-        Self { code, cause: Cow::Borrowed(cause), submission_uncertain: false }
-    }
-
-    fn with_detail(mut self, detail: String) -> Self {
-        self.cause = format!("{} ({detail})", self.cause).into();
-        self
+        Self { code, cause, submission_uncertain: false }
     }
 
     fn after_entry(mut self) -> Self {

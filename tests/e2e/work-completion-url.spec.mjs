@@ -659,7 +659,7 @@ test('completion URL popup uses click-time originating tab and captured publicat
   await page.evaluate(() => {
     window.exportFixture.actions = [];
     window.exportFixture.clipboardRejected = false;
-    window.exportFixture.browserFailure = { code: 'WORK_POPUP_BROWSER_ACTIVATE', cause: 'SetForegroundWindow returned 0' };
+    window.exportFixture.browserFailure = { code: 'WORK_POPUP_BROWSER_LAUNCH', cause: 'Windows could not start Chrome for the configured URL' };
   });
   await completion(60, 'target-unavailable');
   await click();
@@ -671,7 +671,7 @@ test('completion URL popup uses click-time originating tab and captured publicat
   await expect.poll(actions).toEqual([...failed, ...failed]);
   await expect.poll(cards).toEqual([failedCard]);
   await expect.poll(() => page.evaluate(() => window.__nativeFixture.logRecords.some(
-    record => record.code === 'WORK_POPUP_BROWSER_ACTIVATE' && record.actual === 'SetForegroundWindow returned 0'))).toBe(true);
+    record => record.code === 'WORK_POPUP_BROWSER_LAUNCH' && record.actual === 'Windows could not start Chrome for the configured URL'))).toBe(true);
   await page.evaluate(() => {
     window.exportFixture.browserFailure = {
       code: 'WORK_POPUP_BROWSER_SEND_READY', cause: 'Send did not become ready', submission_uncertain: true,

@@ -1,0 +1,35 @@
+# Session Report
+
+## 1. Task Info
+- Task Number: 755
+- Task Title: Windows Chrome placement fallback and Work Completion acceptance
+- Task Title (KR): Windows Chrome 창 선택 실패 처리 및 작업 완료 기능 검증
+- Summary: Separate optional window placement from safe destination confirmation and investigate native revision readiness with controlled pages.
+- Summary (KR): 창 선택과 대상 확인을 분리하고 통제된 페이지에서 수정 요청 입력 및 전송 조건을 검증한다.
+
+## 2. Work Plan
+- Trace settings and popup requests through the serialized Windows adapter. Check report 753's renderer observations and identify a safe foreground test boundary.
+- Make preferred placement optional for a single launch. Preserve confirmed reuse and guard revision effects. Exercise controlled navigation, redirects, interruption and retry, then update the specification and separate native evidence from focused test results.
+
+## 3. Work Summary
+- In src-tauri/src/work_completion_url/chrome.rs, primary lookup and activation used to abort the command, and dispatch independently required the same foreground primary. Both gates are gone. A successfully activated primary permits popup discovery. Otherwise, or for Open Page, Chrome chooses placement for the single direct URL argument after a complete inventory. A lost reuse match still interrupts. Removed obsolete activation failure formatting in src-tauri/src/work_completion_url.rs.
+- Kept the mutex across each action because tab selection, foreground and input are shared. The actual receiver and selected tab remain pinned. No keyboard navigation, automatic redispatch, revision identity exception or change to post-entry recovery.
+- A native Document can be an empty ContentsWebView. Treating it as a loaded renderer could terminate readiness early. A lone empty host now uses the existing bounded wait before pinning. A mixed host and page, or loss after pinning, still blocks. Added a read-only native composer observation and replaced simulated stage counts with direct selection checks.
+- Checked AgentRunnerHub PROJECT_POLICY_INDEX.md. No Runner retrieval or request changes required its project leaf. Updated the existing docs/implementation_specs/hub_preferences.md contract for optional placement and renderer ambiguity. The Work Completion URL Integration route in docs/implementation_specs/IMPLEMENTATION_SPEC_INDEX.md still identifies the same owners and tests.
+
+## 4. Validation Evidence
+- Installed Chrome, read-only production adapter methods. Two task-owned HTTP fixtures verified effective loopback binds on 127.0.0.1 (13236 and 12915). Browser Control navigated /start through HTTP 302 to /final. The ignored observe_native_composer probe used HUB_LOOPBACK_URL and actual Automation desktop, omnibox, visible_documents, Value and composer calls. The initial tab exposed the final URL and a writable prompt-textarea. The final implementation also confirmed RootWebArea after closing the second fixture tab. This establishes native discovery, without proving Hub dispatch or revision authorization.
+- Reproduced report 753's symptom in both background runs. A new selected /g/g-p-test/c/test tab had the expected address, but UIA still exposed /final with its editor plus a childless empty ContentsWebView. Repeated reads and same-tab navigation did not fix it. Closing the prior tab in the first run left the empty host. Independent Windows UIA and the Rust adapter agreed. This isolates missing or stale renderer exposure upstream of URL parsing and editor search. It does not identify why Chrome failed to attach that tree or prove the same failure in foreground. Chromium's Windows accessibility provider maps both WebView and RootWebArea to Document. Only the latter supplied the observed HTML URL.
+- The positive probe failed on the second tab, including after the fix where mixed documents were rejected. Browser Control selection alone also failed to restore the first native selection. Closing the second owned tab restored the first and the probe passed. observe_native_addition started with two windows and five tabs but failed on incomplete follow-up inventory. The precise missing observation was not isolated. Preserved the continuity requirement.
+- Redirect limitation. A 302 reached the final page. The production navigation predicate accepts consistent redirects with observed request evidence and rejects a final-only mismatch, so a successful fast redirect can report interruption. Chrome's process handoff and UIA page Value provide no verified redirect chain. Kept the safeguard against an unrelated destination. A lone identical external request can still be mistaken for Hub's addition.
+- Foreground and isolation. The enrolled browser_foreground empty sequence established native foreground and reported desktop and window settlement. Its bounded operations cannot execute Hub inside that window or constrain the installed launcher's receiver. Background control lost its first connection with SESSION_LOST / duplicate_bootstrap. A fresh execution reproduced the observations. WindowsSandbox.exe, Get-VM, vmrun and VBoxManage were not available through command discovery. No supported dedicated Windows guest or profile-wide automation boundary was available. No shared-window activation by the adapter, real conversations or messages.
+- Component checks. cargo test --offline -q --manifest-path src-tauri/Cargo.toml --lib --features desktop-terminal,native-io work_completion_url passed 20 with two ignored native probes. Covered unavailable placement, explicit bypass, scan and reuse loss, selection and foreground uncertainty, duplicate additions, conversation and Project guards, readiness, serialization and recovery. git diff --check passed and edited files retain LF.
+- Hub fixture. After npm ci --offline, npm run test:e2e -- tests/e2e/work-completion-url.spec.mjs --workers=1 passed all nine Chromium tests. Updated the simulated Chrome failure to a launch failure. Covered unsaved settings draft and feedback, popup URL and revision payloads, ordering, interruption, review and explicit retry. The fixture intercepts the native command.
+- Unverified through the complete production command are cold and warm launches, minimized and multiple windows, activation refusal, explicit duplicate destination and reuse, both Hub entry points and results, redirects, foreground continuity, safe focus, revision entry and inert Send, interruption and retry without duplicate dispatch. No end-to-end pass is claimed.
+
+## 5. User Verification Message
+- Native acceptance remains partial. The outstanding check requires an isolated Windows session that owns Chrome and the Hub process together, with a controlled HTTPS conversation destination and inert Send. Verify foreground and receiver continuity, a single launch or confirmed reuse, and recovery before and after entry without any real submission.
+
+<!-- TASK_END_RUNTIME_METADATA_BEGIN -->
+artifact_ref_json: {"repository_namespace":"project-d095b183621fc82fa74029d3","task_number":"755","task_workload_id":"a883901d0a2648bc90881605fed4d0c1"}
+<!-- TASK_END_RUNTIME_METADATA_END -->
