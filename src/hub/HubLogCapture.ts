@@ -25,31 +25,32 @@ function code(value: HubText | undefined): string {
 }
 type Source = Pick<RunnerSessions, 'subscribe' | 'subscribeLifecycle' | 'getSnapshot' | 'get' | 'getFailure' | 'failures'>;
 export function createHubLogCapture(log: HubLog) {
-  const previous = new Map<string, string>();
-  const seen = new Set<string>();
-  const instances = new WeakMap<object, number>();
-  let nextInstance = 0;
-  const identity = (value: object) => {
-    if (!instances.has(value)) instances.set(value, ++nextInstance);
-    return instances.get(value)!;
-  };
+  // A presentation can rebind to the same session. A replacement may reuse
+  // its tab ID, but must neither inherit nor retain its event history.
+  type Capture = { connection?: string; events: WeakMap<object, Set<string>> };
+  const captures = new WeakMap<object, Capture>();
   return (source: Source) => {
-  const observe = (stream: string, event: HubEvent) => {
-    const signature = JSON.stringify(event);
-    if (previous.get(stream) === signature) return;
-    previous.set(stream, signature);
-    void log.record(event);
-  };
-  const once = (stream: string, event: HubEvent) => {
-    if (seen.has(stream)) return;
-    seen.add(stream);
-    void log.record(event);
-  };
   const refresh = () => {
     for (const view of [...source.getSnapshot(), ...source.failures]) {
       const id = view.id, session = source.get(id) ?? source.getFailure(id);
       if (!session) continue;
-      const instance = identity(session), runner = token(view.name);
+      const runner = token(view.name);
+      let capture = captures.get(session);
+      if (!capture) {
+        capture = { events: new WeakMap() };
+        captures.set(session, capture);
+      }
+      const { events } = capture;
+      const once = (stream: string, event: HubEvent, owner: object = session) => {
+        let seen = events.get(owner);
+        if (!seen) {
+          seen = new Set();
+          events.set(owner, seen);
+        }
+        if (seen.has(stream)) return;
+        seen.add(stream);
+        void log.record(event);
+      };
       const event = (component: string, operation: string, actual: string, diagnostic = actual): HubEvent => ({
         component, operation, runner, target: destination, expected: 'confirmed-outcome', actual,
         code: diagnostic, nextAction: 'inspect-operation-status' });
@@ -57,48 +58,54 @@ export function createHubLogCapture(log: HubLog) {
       const target = snapshot.observation?.target;
       const destination = target?.binding_state === 'bound' ? token(`${target.owner}/${target.project}`) : '';
       if (['running', 'failed', 'exited'].includes(view.status))
-        once(`${instance}:lifetime:${view.status}`, event('system', 'runner-lifecycle', view.status, code(view.detail) || view.status));
-      if (snapshot.state !== 'connecting') observe(`${instance}:connection`,
-        event('system', 'connection', snapshot.state, code(snapshot.detail) || snapshot.state));
+        once(`lifetime:${view.status}`, event('system', 'runner-lifecycle', view.status, code(view.detail) || view.status));
+      if (snapshot.state !== 'connecting') {
+        const connection = event('system', 'connection', snapshot.state, code(snapshot.detail) || snapshot.state);
+        const signature = JSON.stringify(connection);
+        if (capture.connection !== signature) {
+          capture.connection = signature;
+          void log.record(connection);
+        }
+      }
       const recovery = session.control.recovery.failure;
       if (recovery) {
         const uncertain = ['partial', 'unverified'].includes(recovery.outcome);
-        once(`${instance}:recovery:${identity(recovery)}`, event('system',
+        once('recovery', event('system',
           uncertain ? 'runner-recovery-unconfirmed' : 'runner-recovery-failed',
-          uncertain ? 'unknown' : 'failed', diagnosticCode(recovery.code) || recovery.outcome));
+          uncertain ? 'unknown' : 'failed', diagnosticCode(recovery.code) || recovery.outcome), recovery);
       }
       const run = session.control.typedRun.settlement;
-      if (run) once(`${instance}:typed-run:${identity(run)}`, event('delivery', 'typed-run', run.state,
-        run.state === 'accepted' ? 'request_accepted' : code(run.detail) || run.state));
+      if (run) once('typed-run', event('delivery', 'typed-run', run.state,
+        run.state === 'accepted' ? 'request_accepted' : code(run.detail) || run.state), run);
       for (const result of snapshot.results) {
         if (result.phase === 'completed' || result.state === 'outcome-unknown')
-          once(`${instance}:command:${snapshot.features?.generation}:${result.id}:${result.state}`,
+          once(`command:${snapshot.features?.generation}:${result.id}:${result.state}`,
             event('delivery', 'command', result.state, diagnosticCode(result.code) || result.state));
       }
       for (const application of session.control.config.applications) {
         const receipt = application.receipt;
         const outcome = application.result?.outcome_unknown ? 'unknown' : application.result?.apply_status
           ?? (['rejected', 'failure', 'not-sent'].includes(receipt.state) ? receipt.state : 'unknown');
-        once(`${instance}:apply:${identity(application)}:${outcome}`, event('settings', 'configuration-apply', outcome,
-          diagnosticCode(receipt.code) || outcome));
+        once(`apply:${outcome}`, event('settings', 'configuration-apply', outcome,
+          diagnosticCode(receipt.code) || outcome), application);
       }
       for (const attempt of session.control.work.attempts) {
-        const work = attempt.work, key = `${instance}:work:${identity(attempt)}`;
+        const work = attempt.work;
         if (work) {
           if (isInputAttempt(attempt)) {
-            once(`${key}:input:${work.state}`, event('delivery', 'work-input', work.state, diagnosticCode(work.code) || work.state));
+            once(`input:${work.state}`, event('delivery', 'work-input', work.state, diagnosticCode(work.code) || work.state), attempt);
             continue;
           }
-          if (work.admission === 'admitted') once(`${key}:admitted`, event('task', 'work-admitted', 'admitted'));
-          if (work.started_event_id > 0) once(`${key}:started`, event('task', 'work-started', 'started'));
-          if (attempt.completion) once(`${key}:${attempt.completion}`,
-            event('task', 'work-completion', 'succeeded', attempt.completion));
+          if (work.admission === 'admitted') once('admitted', event('task', 'work-admitted', 'admitted'), attempt);
+          if (work.started_event_id > 0) once('started', event('task', 'work-started', 'started'), attempt);
+          if (attempt.completion) once(attempt.completion,
+            event('task', 'work-completion', 'succeeded', attempt.completion), attempt);
           if (work.terminal || ['unknown', 'incomplete', 'interrupted', 'rejected'].includes(work.state))
-            once(`${key}:${work.state}:${work.outcome}`, event('task', 'work-outcome', work.state, token(work.outcome)));
+            once(`${work.state}:${work.outcome}`, event('task', 'work-outcome', work.state, token(work.outcome)), attempt);
         } else if (attempt.submission && ['rejected', 'failure', 'outcome-unknown', 'not-sent'].includes(attempt.submission.state)) {
           const receipt = attempt.submission;
-          once(`${key}:${receipt.state}`, event(isInputAttempt(attempt) ? 'delivery' : 'task',
-            'work-submission', receipt.state, diagnosticCode(receipt.code) || receipt.state));
+          once(receipt.state, event(isInputAttempt(attempt) ? 'delivery' : 'task',
+            'work-submission', receipt.state, diagnosticCode(receipt.code) || receipt.state), attempt);
         }
       }
     }

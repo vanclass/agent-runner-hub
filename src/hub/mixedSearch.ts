@@ -4,7 +4,7 @@ export const searchHighlightLimit = 1000;
 export class MixedSearch {
   private query = '';
   private index = 0;
-  constructor(readonly root: HTMLElement) {}
+  constructor(readonly root: HTMLElement, private readonly moved: (root: HTMLElement) => void) {}
 
   clear() {
     CSS.highlights.delete('log-match');
@@ -54,8 +54,11 @@ export class MixedSearch {
       CSS.highlights.set('log-current', new Highlight(current));
       if (reveal) {
         const rect = current.getBoundingClientRect(), view = this.root.getBoundingClientRect();
-        if (rect.top < view.top + 40 || rect.bottom > view.bottom - 50)
+        if (rect.top < view.top + 40 || rect.bottom > view.bottom - 50) {
+          const before = this.root.scrollTop;
           this.root.scrollTop += rect.top - view.top - view.height / 2;
+          if (this.root.scrollTop !== before) this.moved(this.root);
+        }
       }
     }
     return { resultCount: matches.length, resultIndex: matches.length ? this.index : -1 };

@@ -915,15 +915,26 @@ test('WG5 shares refresh behind a held inline read and drains remaining images',
   }, pty)).toEqual([1, 3, 3, 1]);
 });
 
-test('mixed output keeps following as earlier and later previews change height together', async ({ page }) => {
+for (const search of ['closed', 'empty', 'no match']) test(`mixed output keeps following through staggered previews with search ${search}`, async ({ page }) => {
   await imagePage(page, [0, 1, 2]);
   const mixed = page.locator('.mixed-output');
   await expect(mixed.locator('figure img')).toHaveCount(3);
+  const input = page.locator('.runner-log-search input');
+  if (search !== 'closed') {
+    await mixed.press('Control+f');
+    await expect(input).toBeVisible();
+    if (search === 'no match') await input.fill('absent-needle');
+  }
   const gap = () => mixed.evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop);
   await mixed.evaluate(node => {
     node.querySelector('figure').style.height = '900px';
   });
   await expect.poll(gap).toBeLessThan(2);
+  if (search === 'no match') {
+    // No scroll followed this gesture. Its intent must expire before a late resize.
+    await mixed.dispatchEvent('wheel', { deltaY: -100 });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  }
   await mixed.evaluate(node => {
     const figures = node.querySelectorAll('figure');
     figures[0].style.height = '750px';
@@ -935,6 +946,20 @@ test('mixed output keeps following as earlier and later previews change height t
   await page.evaluate(() => window.pagesTest.send('continued progress\r\n'.repeat(30)));
   await expect(mixed).toContainText('continued progress');
   await expect.poll(gap).toBeLessThan(2);
+  if (search !== 'closed') {
+    await input.fill('Completed');
+    await input.press('Enter');
+    await expect.poll(gap).toBeGreaterThan(100);
+    const position = await mixed.evaluate(node => node.scrollTop);
+    await mixed.evaluate(node => node.querySelectorAll('figure')[2].style.height = '550px');
+    await page.evaluate(() => window.pagesTest.send('after navigation\r\n'));
+    await expect(mixed).toContainText('after navigation');
+    await input.press('Escape');
+    await expect(input).toBeHidden();
+    expect(await mixed.evaluate(node => node.scrollTop)).toBeCloseTo(position, 0);
+    await mixed.press('End');
+    await expect.poll(gap).toBeLessThan(2);
+  }
   await mixed.press('Home');
   await expect(page.locator('.runner-log-latest')).toBeVisible();
   await mixed.evaluate(node => node.querySelector('figure').style.removeProperty('height'));

@@ -13,8 +13,8 @@ export class RunnerLogSearch {
   private addon?: SearchAddon;
   private mixed?: MixedSearch;
 
-  attach(root: HTMLElement) {
-    const mixed = this.mixed = new MixedSearch(root);
+  attach(root: HTMLElement, moved: (root: HTMLElement) => void) {
+    const mixed = this.mixed = new MixedSearch(root, moved);
     this.refresh();
     return () => {
       mixed.clear();

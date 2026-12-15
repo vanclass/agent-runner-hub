@@ -47,7 +47,7 @@ test('capture survives presentation detach, deduplicates refresh and projects sa
     } };
     const log = new HubLog(30), bind = createHubLogCapture(log);
     const view = { id: 'one', name: 'Runner 1', status: 'running' };
-    const control = { snapshot: { state: 'ready', results: [] }, config: { applications: [] },
+    const control = { snapshot: { state: 'ready', results: [] }, config: { applications: [] }, recovery: {},
       work: { attempts: [] }, typedRun: { settlement: undefined } };
     const source = { subscribe: fn => { refresh = fn; return () => {}; },
       subscribeLifecycle: fn => { lifecycle = fn; return () => {}; },
@@ -61,11 +61,21 @@ test('capture survives presentation detach, deduplicates refresh and projects sa
     lifecycle({ operation: 'spare-promoted', runner: 'Runner 2' });
     lifecycle({ operation: 'spare-prepared' });
     stop();
-    const stopAgain = bind(source); await log.settled(); stopAgain();
+    const stopAgain = bind(source);
+    await log.settled();
+    if (log.history.length !== 5) throw Error('Rebinding duplicated live session events');
+    // A replacement can reuse both the tab ID and the visible lifecycle state.
+    const replacement = { control };
+    source.get = () => replacement;
+    refresh();
+    refresh();
+    await log.settled();
+    stopAgain();
     return log.history;
   });
-  expect(result).toHaveLength(5);
-  expect(result.map(e => e.component)).toEqual(Array(5).fill('system'));
+  expect(result).toHaveLength(7);
+  expect(result.map(e => e.component)).toEqual(Array(7).fill('system'));
+  expect(result.slice(-2).map(e => e.operation)).toEqual(['runner-lifecycle', 'connection']);
   expect(result.filter(e => e.operation === 'spare-promoted')[0].runner).toBe('Runner 2');
   expect(JSON.stringify(result)).not.toContain('SECRET');
 });

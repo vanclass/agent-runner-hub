@@ -106,10 +106,21 @@ export function MixedOutput({ page, historical, options, viewport, host, onAway 
   const { owner } = page;
   const { copy, search } = viewport;
   const latest = useRef<number>();
-  const scrollRequested = useRef(false);
+  const wheelFrame = useRef<number>();
+  function clearWheel() {
+    if (wheelFrame.current !== undefined) cancelAnimationFrame(wheelFrame.current);
+    wheelFrame.current = undefined;
+  }
+  function remember(node: HTMLElement) {
+    clearWheel();
+    const bottom = node.scrollHeight - node.clientHeight;
+    const away = node.scrollTop < bottom - 1;
+    latest.current = away ? undefined : bottom;
+    owner.scrollTop = away ? node.scrollTop : undefined;
+    onAway(away);
+  }
   useLayoutEffect(() => {
     const node = host.current!;
-    scrollRequested.current = false;
     const follow = () => {
       if (owner.scrollTop !== undefined) return;
       latest.current = node.scrollHeight - node.clientHeight;
@@ -121,7 +132,7 @@ export function MixedOutput({ page, historical, options, viewport, host, onAway 
       node.scrollTop = owner.scrollTop;
     }
     onAway(owner.scrollTop !== undefined);
-    const detach = search.attach(node);
+    const detach = search.attach(node, remember);
     const drag = bindLogTextDrag(node, event => {
       const selection = window.getSelection();
       if (!selection?.rangeCount || selection.isCollapsed) return;
@@ -137,7 +148,7 @@ export function MixedOutput({ page, historical, options, viewport, host, onAway 
     changes.observe(node, { subtree: true, childList: true, characterData: true });
     resize.observe(node);
     resize.observe(node.firstElementChild!);
-    return () => { changes.disconnect(); resize.disconnect(); detach(); drag(); };
+    return () => { clearWheel(); changes.disconnect(); resize.disconnect(); detach(); drag(); };
   }, [owner, search, host, onAway]);
   // A submission can resume following before a single new cell arrives.
   useLayoutEffect(() => {
@@ -150,21 +161,22 @@ export function MixedOutput({ page, historical, options, viewport, host, onAway 
   return <div ref={host} className="mixed-output" tabIndex={0}
     style={{ backgroundColor: options.theme?.background, color: options.theme?.foreground,
       fontFamily: options.fontFamily, fontSize: options.fontSize }}
-    onWheel={event => { scrollRequested.current = event.deltaY < 0; }}
+    onWheel={event => {
+      clearWheel();
+      // A wheel gesture at a boundary may never produce a scroll event.
+      if (event.deltaY < 0 && !event.ctrlKey)
+        wheelFrame.current = requestAnimationFrame(() => { wheelFrame.current = undefined; });
+    }}
     onScroll={({ currentTarget: node }) => {
       const bottom = node.scrollHeight - node.clientHeight;
       const away = node.scrollTop < bottom - 1;
-      const requested = scrollRequested.current;
-      scrollRequested.current = false;
       // Between two preview resizes the browser can clamp scrollTop to a
       // shorter page, then deliver scroll before ResizeObserver sees the growth.
       if (away && latest.current !== undefined) {
         if (node.scrollTop >= latest.current - 1) return;
-        if (latest.current !== bottom && !requested && !node.matches(':active') && !search.snapshot().open) return;
+        if (latest.current !== bottom && wheelFrame.current === undefined && !node.matches(':active')) return;
       }
-      latest.current = away ? undefined : bottom;
-      owner.scrollTop = away ? node.scrollTop : undefined;
-      onAway(away);
+      remember(node);
     }}
     onKeyDown={event => {
       const node = event.currentTarget;
@@ -172,7 +184,7 @@ export function MixedOutput({ page, historical, options, viewport, host, onAway 
       if (event.target instanceof HTMLButtonElement && event.key === 'Enter') return;
       const selection = window.getSelection();
       const action = logKeyAction(event.nativeEvent, 'terminal');
-      if (action === 'top' || action === 'lineUp' || action === 'pageUp') scrollRequested.current = true;
+      const before = node.scrollTop;
       switch (action) {
         case 'top': node.scrollTop = 0; break;
         case 'latest': node.scrollTop = node.scrollHeight; break;
@@ -193,6 +205,7 @@ export function MixedOutput({ page, historical, options, viewport, host, onAway 
           break;
         default: return;
       }
+      if (node.scrollTop !== before) remember(node);
       event.preventDefault();
       event.stopPropagation();
     }}><div>{renderLines(page, options, copy, historical)}</div></div>;
