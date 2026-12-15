@@ -3,7 +3,7 @@ import { generatedFixture } from './generated-image-fixture.mjs';
 import { PNG } from 'pngjs';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { appItem, openAppEntry } from './application-menu.mjs';
+import { appItem, chooseAppPreference, openAppEntry } from './application-menu.mjs';
 
 import { chooseQuick, quickField } from './quick-settings-actions.mjs';
 
@@ -170,7 +170,7 @@ const producer = JSON.parse(readFileSync(new URL('./runner-content.json', import
 
 async function imagePage(page, order, { delayed = false, invalid = false, fail = false } = {}) {
   const fixture = generatedFixture();
-  const count = order.filter(index => index !== null).length;
+  const count = order.filter(Number.isInteger).length;
   fixture.generatedImages = Array.from({ length: count }, (_, i) => ({
     ...fixture.generatedImages[0], sourceSequence: i + 1,
   }));
@@ -205,8 +205,9 @@ async function imagePage(page, order, { delayed = false, invalid = false, fail =
     for (const [i, index] of order.entries()) {
       const batch = i + 2;
       const anchor = { stream_id: stream.streamId, writer_id: 'writer', batch, index: 0 };
-      const text = index === null ? '# Result' : '';
-      const body = (text || 'Completed ' + i) + '\r\n';
+      const rich = typeof index === 'object' && index;
+      const text = rich ? rich.raw ?? JSON.stringify(rich.data) : index === null ? '# Result' : '';
+      const body = (rich ? 'Record ' + i : text || 'Completed ' + i) + '\r\n';
       const source = { owner: { run_mode: 'task-run', repository_namespace: 'repo', task_number: '1' },
         binding: { task_workload_id: '1' }, publication_identity: 'output' + i, start_offset: 0,
         end_offset: body.length, final_fragment: true, acceptance_sequence: batch, journal_sequence: null };
@@ -221,9 +222,17 @@ async function imagePage(page, order, { delayed = false, invalid = false, fail =
       data += frame('range', { ...anchor, source, placed: true, origin: 'live' }) + body +
         frame('end', anchor) + frame('commit', { batch, count: anchor.index + 1 });
       packet('unused', '', { start: false, end: false });
-      publications.unshift({ anchor: invalid ? { ...anchor, index: anchor.index + 1 } : anchor, execution_id: '1', turn_id: 't',
-        content_id: text ? 'markdown' : images[index].imageId, kind: text ? 'agent_message' : 'generated_image',
-        type: 'content', text, start_offset: 0, end_offset: text.length, final_fragment: true });
+      const publication = {
+        anchor: invalid || rich?.misplaced ? { ...anchor, index: anchor.index + 1 } : anchor,
+        execution_id: '1', turn_id: 't', type: 'content',
+        content_id: rich ? 'rich-' + i : text ? 'markdown' : images[index].imageId,
+        kind: rich ? rich.kind : text ? 'agent_message' : 'generated_image',
+        text, start_offset: 0, end_offset: Array.from(text).length, final_fragment: !rich?.incomplete,
+      };
+      if (rich?.split) {
+        publications.unshift({ ...publication, text: text.slice(0, 8), end_offset: 8, final_fragment: false },
+          { ...publication, text: text.slice(8), start_offset: 8 });
+      } else publications.unshift(publication);
     }
     window.pagesTest.publishImages = () => {
       for (const event of publications) events.push({ ...event, sequence: events.length + 1 });
@@ -233,6 +242,119 @@ async function imagePage(page, order, { delayed = false, invalid = false, fail =
     return { pty, original, second: images[1]?.imageId, size: large.length };
   }, { pty, large: [...large], order, delayed, invalid, fail });
 }
+
+const cards = { kind: 'cards', split: true, data: { title: 'Candidates', items: [
+  { label: 'North', text: 'Ready for review' }, { label: 'West', text: 'Pending' },
+] } };
+const points = [{ label: 'Before', value: -2 }, { label: 'After', value: 5 }];
+const nodes = [{ label: 'Start', parent: -1 }, { label: 'Allow', parent: 0 }, { label: 'Retry', parent: 0 }];
+const richPage = [
+  cards, null, 0,
+  { kind: 'comparison', data: { title: 'Plans', columns: ['Level', 'Seats'], rows: [['Team', '24']] } },
+  { kind: 'chart', data: { title: 'Delta', style: 'bar', points } },
+  { kind: 'chart', data: { title: 'Trend', style: 'line', points } },
+  { kind: 'diagram', data: { title: 'Steps', style: 'flow', nodes } },
+  { kind: 'diagram', data: { title: 'Owners', style: 'structure', nodes } },
+  { kind: 'svg', data: { title: 'Drawing', shapes: [
+    { type: 'rect', x: 2, y: 5, width: 180, height: 64 },
+    { type: 'circle', x: 30, y: 30, radius: 15 },
+    { type: 'text', x: 60, y: 40, text: 'Status' },
+  ] } },
+  { kind: 'design', data: { title: 'Mockup', sections: cards.data.items } },
+];
+
+test('WG6 mixed publications follow committed page order across themes, resize and navigation', async ({ page }) => {
+  await imagePage(page, richPage);
+  const mixed = page.locator('.mixed-output');
+  await expect(mixed.locator('figure img')).toBeVisible();
+  await expect(mixed.locator('.rich-output')).toHaveCount(8);
+  await expect(mixed.locator('h1')).toHaveText('Result');
+  await expect(mixed).toContainText(/begin.*Record 0.*Candidates.*Result.*Completed 2.*2 × 1.*Plans.*Delta.*Trend.*Steps.*Owners.*Drawing.*Mockup.*end/s);
+  await expect(mixed.locator('.rich-table td')).toHaveText('24');
+  await expect(mixed.locator('.rich-chart rect').first()).toHaveAttribute('y', /^81\./);
+  await expect(mixed.locator('.rich-chart polyline')).toHaveAttribute('points', '40,110 120,10');
+  await expect(mixed.locator('.rich-flow li li')).toHaveText(['Allow', 'Retry']);
+  await expect(mixed.locator('.rich-structure li li')).toHaveCount(2);
+  await expect(mixed.locator('.rich-vector text')).toHaveText('Status');
+  await expect(mixed.locator('.rich-design strong')).toHaveText(['North', 'West']);
+  for (const theme of ['black', 'light']) {
+    await chooseAppPreference(page, 'view', 'theme', theme);
+    await expect(mixed.locator('.rich-output').first()).toHaveCSS('background-color',
+      theme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(17, 18, 20)');
+  }
+  await page.keyboard.press('Escape');
+  await page.setViewportSize({ width: 940, height: 620 });
+  await mixed.evaluate(el => { el.style.width = '340px'; });
+  await expect(mixed.locator('.rich-vector')).toBeVisible();
+  expect(await mixed.evaluate(el => el.clientWidth === el.scrollWidth)).toBe(true);
+  expect(await mixed.locator('.rich-vector').evaluate(el => el.parentElement.scrollWidth >
+    el.parentElement.clientWidth)).toBe(true);
+  await mixed.locator('figure img').click();
+  await expect(page.locator('.focused-image-viewport')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await mixed.press('End');
+  await page.evaluate(() => {
+    const { send, bind, packet } = window.pagesTest;
+    return send(bind(2, 'two') + packet('two', 'second'));
+  });
+  await expect(mixed).toHaveCount(0);
+  await page.locator('.work-pages').getByText('2').click();
+  await expect(mixed.locator('.rich-output')).toHaveCount(8);
+  await expect(mixed.locator('figure img')).toBeVisible();
+});
+
+test('WG6 controls preserve local choices, terminal search and keyboard copy', async ({ page, context }) => {
+  await imagePage(page, richPage);
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.evaluate(() => {
+    const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    bridge.invoke = (name, args) => name === 'plugin:clipboard-manager|write_text'
+      ? navigator.clipboard.writeText(args.text) : invoke(name, args);
+  });
+  const mixed = page.locator('.mixed-output');
+  const block = mixed.getByRole('region', { name: 'Candidates' });
+  const north = block.getByRole('button', { name: 'North' });
+  await north.click();
+  await expect(north).toHaveAttribute('aria-pressed', 'true');
+  await block.getByRole('button', { name: 'Copy text' }).click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toMatch(/^North\r?\nReady for review$/);
+  const toggle = block.getByRole('button', { name: 'Candidates' });
+  await toggle.press('Enter');
+  await expect(north).toHaveCount(0);
+  await expect(toggle).toBeInViewport();
+  await toggle.press('Space');
+  await expect(north).toHaveAttribute('aria-pressed', 'true');
+  const plans = mixed.getByRole('region', { name: 'Plans' });
+  await plans.getByRole('button', { name: 'Team' }).click();
+  await plans.getByRole('button', { name: 'Copy text' }).click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toMatch(/^Level\tSeats\r?\nTeam\t24$/);
+  await expect(north).toHaveAttribute('aria-pressed', 'true');
+  await north.press('Control+f');
+  await page.locator('.runner-log-search input').fill('Record 0');
+  await expect(page.locator('.runner-log-search output')).toContainText('1');
+  await page.keyboard.press('Escape');
+  await mixed.press('Control+a');
+  await mixed.press('Control+c');
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain('Completed 2');
+});
+
+test('WG6 rejects unsupported, unsafe, incomplete and unplaced content without losing terminal rows', async ({ page }) => {
+  await imagePage(page, [0, { ...cards, kind: 'unknown' }, { ...cards, incomplete: true },
+    { ...cards, misplaced: true }, { kind: 'chart', raw: '{' },
+    { kind: 'comparison', data: { title: 'Invalid', columns: ['A', 'B'], rows: [['missing']] } },
+    { kind: 'diagram', data: { title: 'Cycle', style: 'flow', nodes: [{ label: 'Self', parent: 0 }] } },
+    { kind: 'svg', data: { title: 'Unsafe', shapes: [{ type: 'foreignObject', html: '<script>' }] } },
+    { kind: 'svg', data: { title: 'Extra', shapes: [{ type: 'circle', radius: 4, x: 30, y: 40, onload: 'alert()' }] } },
+    { kind: 'design', data: { title: 'Oversize', sections: Array(13).fill(cards.data.items[0]) } },
+    { kind: 'cards', data: { title: 'Safe', items: [{ label: 'Text', text: '<iframe src="data:,">' }] } },
+  ]);
+  const mixed = page.locator('.mixed-output');
+  await expect(mixed.locator('.rich-output')).toHaveCount(1);
+  await expect(mixed.locator('.rich-output p')).toHaveText('<iframe src="data:,">');
+  await expect(mixed.locator('iframe, script, foreignObject')).toHaveCount(0);
+  await expect(mixed.locator('.terminal-line').filter({ hasText: /^Record/ }))
+    .toHaveText(Array.from({ length: 10 }, (_, i) => 'Record ' + (i + 1)));
+});
 
 test('WG5 inline images use publication order, retain completion and share the viewer', async ({ page }) => {
   const { original, second, size } = await imagePage(page, [1, null, 0]);

@@ -21,7 +21,8 @@ export const sgr = /\x1b\[[\d;]*m/g;
 // completed presenter removes inline delimiters but keeps fenced code literal.
 function body(lines: string[], start: number, end: number, content: Content): Block | undefined {
   if (start < 0 || end > lines.length) return;
-  if (content.kind === 'generated_image') return { start: end, end, content };
+  // Supplemental blocks keep the whole witnessed publication as readable text.
+  if (content.kind === 'generated_image' || content.rich) return { start: end, end, content };
   if (content.kind !== 'agent_message' || !content.text) return;
   const plain = (i: number) => lines[i].replace(sgr, '');
   const expected = content.text.replaceAll('\r\n', '\n').split('\n');

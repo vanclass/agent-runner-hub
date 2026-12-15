@@ -1,0 +1,120 @@
+.rich-output {
+  margin: .7em 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text);
+  background: var(--surface);
+  font-family: system-ui, sans-serif;
+  line-height: 1.45;
+  overflow: hidden;
+}
+.rich-output > header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  background: var(--toolbar);
+  gap: .3em;
+  padding: .35em;
+}
+.rich-output button {
+  font: inherit;
+  color: var(--accent);
+  background: transparent;
+  border: 0;
+  border-radius: 5px;
+  padding: .35em .6em;
+  cursor: pointer;
+  user-select: none;
+  white-space: normal;
+}
+.rich-output [aria-expanded] {
+  display: flex;
+  align-items: baseline;
+  gap: .6em;
+  text-align: left;
+  font-weight: 650;
+  color: inherit;
+  flex: 1 1 10em;
+}
+.rich-output button:hover { background: var(--hover); }
+.rich-output button:focus-visible { outline: 2px solid var(--focus); }
+.rich-body { padding: .85em; overflow-x: auto; }
+.rich-output p { margin: .4em 0 0; }
+.rich-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13em), 1fr));
+  gap: .7em;
+}
+.rich-card {
+  padding: .8em;
+  background: var(--inset);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.rich-output .rich-pick {
+  padding: 0;
+  width: 1.7em;
+  height: 1.7em;
+  border: 1px solid var(--border);
+}
+.rich-card .rich-pick { float: right; margin: 0 0 .3em .5em; }
+.rich-card:has([aria-pressed=true]), .rich-table tr:has([aria-pressed=true]) {
+  background: var(--selected);
+  color: var(--selected-text);
+}
+.rich-table { border-collapse: collapse; width: 100%; }
+.rich-table :is(th, td) {
+  padding: .6em;
+  min-width: 8em;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--border);
+}
+.rich-table thead { background: var(--inset); }
+.rich-chart { text-align: center; font-variant-numeric: tabular-nums; }
+.rich-chart svg { width: 100%; height: 10em; fill: var(--accent); }
+.rich-chart > div { display: flex; }
+.rich-chart > div > div { flex: 1; padding-inline: .3em; }
+.rich-tree ul { list-style: none; margin: 0; padding: 0; }
+.rich-tree li > div {
+  background: var(--inset);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: .5em .8em;
+  min-width: 8em;
+  max-width: 18em;
+}
+.rich-tree > ul > li > div { color: var(--selected-text); background: var(--selected); }
+.rich-structure ul ul { border-left: 2px solid var(--accent); margin-left: 1em; }
+.rich-structure ul ul li { position: relative; padding: .5em 0 0 1.5em; }
+.rich-structure ul ul li::before {
+  content: ''; position: absolute; left: 0; top: 1.75em;
+  width: 1.5em; border-top: 2px solid var(--accent);
+}
+.rich-flow li { display: flex; align-items: center; }
+.rich-flow li + li { margin-top: .5em; }
+.rich-flow li > div { flex: none; }
+.rich-flow ul ul { position: relative; margin-left: 1em; }
+.rich-flow ul ul::before {
+  content: ''; position: absolute; top: 50%; right: 100%;
+  width: 1em; border-top: 2px solid var(--accent);
+}
+.rich-flow ul ul > li { position: relative; }
+.rich-flow ul ul > li::before {
+  content: '→'; color: var(--accent); font-size: 1.4em; padding-right: .2em;
+}
+.rich-flow ul ul > li::after {
+  content: ''; position: absolute; left: 0; top: -.25em; bottom: -.25em;
+  border-left: 2px solid var(--accent);
+}
+.rich-flow ul ul > li:first-child::after { top: 50%; }
+.rich-flow ul ul > li:last-child::after { bottom: 50%; }
+.rich-vector { display: block; width: 30em; margin: auto; }
+.rich-vector :is(rect, circle) {
+  fill: var(--selected); stroke: var(--accent); stroke-width: 1.5;
+}
+.rich-vector text { fill: currentColor; font: 16px system-ui, sans-serif; }
+.rich-design { border-radius: .6em; border: 1px solid var(--border); overflow: hidden; }
+.rich-design > div { padding: 1em; }
+.rich-design > div:first-child { color: var(--selected-text); background: var(--selected); }
+.rich-design > div:first-child strong { font-size: 1.4em; }

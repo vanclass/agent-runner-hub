@@ -46,6 +46,7 @@ export function MixedOutput({ page, options, viewport, host, onAway }: Props) {
         event.clientY >= rect.top && event.clientY < rect.bottom)) return { text: selection.toString() };
     });
     const resize = new ResizeObserver(() => {
+      search.refresh();
       if (owner.scrollTop === undefined) node.scrollTop = node.scrollHeight;
     });
     resize.observe(node);

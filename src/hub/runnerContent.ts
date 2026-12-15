@@ -1,9 +1,13 @@
+import { parseRich, type RichContent } from './richContent';
+
 export type Anchor = Readonly<{ stream_id: string; writer_id: string; batch: number; index: number }>;
 export type ContentFragment = {
   kind: string; execution_id: string; turn_id: string; content_id: string;
   anchor: Anchor; sequence: number; start_offset: number; end_offset: number; final_fragment: boolean; text: string;
 };
-export type Content = Readonly<{ id: string; contentId: string; kind: string; sequence: number; text: string }>;
+export type Content = Readonly<{
+  id: string; contentId: string; kind: string; sequence: number; text: string; rich?: RichContent;
+}>;
 type Pending = { value: Content; offset: number; last: number; complete: boolean };
 
 export function address({ stream_id, writer_id, batch, index }: Anchor) {
@@ -61,7 +65,10 @@ export class RunnerContent {
     const item = this.pending.get(key);
     if (!item?.complete) return;
     this.drop(key);
-    return item.value;
+    const { value } = item;
+    if (value.kind === 'agent_message' || value.kind === 'generated_image') return value;
+    const rich = parseRich(value.kind, value.text);
+    if (rich) return { ...value, rich };
   }
 
   drop(key: string) {
