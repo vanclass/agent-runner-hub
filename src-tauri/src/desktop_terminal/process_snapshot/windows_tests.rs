@@ -19,8 +19,9 @@ fn private_coverage_requires_supported_result() {
 #[test]
 fn held_webview_outlives_timeout_and_monitor() {
     let monitor = Arc::new(Monitor::default());
-    monitor.change("first".into(), true);
-    let (flight, before) = monitor.begin("first").unwrap();
+    monitor.start("first".into());
+    let flight = monitor.sampling.clone().try_lock_owned().unwrap();
+    let before = monitor.begin("first").unwrap();
     let (queue, ui) = mpsc::channel();
     let worker = monitor.clone();
     let sampling = std::thread::spawn(move || {
@@ -31,12 +32,13 @@ fn held_webview_outlives_timeout_and_monitor() {
         assert!(worker.replace("first", before).is_err());
     });
     let late = ui.recv_timeout(Duration::from_secs(5)).unwrap();
-    assert!(monitor.begin("first").is_err());
-    monitor.change("first".into(), false);
-    monitor.change("next".into(), true);
-    assert!(monitor.begin("next").is_err());
+    assert!(monitor.sampling.try_lock().is_err());
+    monitor.retire();
+    monitor.start("next".into());
+    assert!(monitor.sampling.try_lock().is_err());
     sampling.join().unwrap();
-    let (_next, _) = monitor.begin("next").unwrap();
+    let _next = monitor.sampling.try_lock().unwrap();
+    monitor.begin("next").unwrap();
     for _ in 0..100 {
         assert!(webview(&monitor, |_| panic!("duplicate dispatch")).is_none());
     }
@@ -70,7 +72,7 @@ fn missing_counter_and_reopen_break_continuity() {
     let mut p = Process::new(17);
     let start = Instant::now();
     let mut observe = |id: &str, time, available: bool| {
-        let (_flight, previous) = monitor.begin(id).unwrap();
+        let previous = monitor.begin(id).unwrap();
         let mut next = Baseline::new(2);
         let at = start + Duration::from_secs(time);
         let sample = available.then_some(Counter { identity: 123, at, seconds: time as f64 });
@@ -78,13 +80,13 @@ fn missing_counter_and_reopen_break_continuity() {
         monitor.replace(id, next).unwrap();
         p.cpu
     };
-    monitor.change("old".into(), true);
+    monitor.start("old".into());
     assert_eq!(observe("old", 1, true), None);
     assert_eq!(observe("old", 2, true), Some(50.));
     assert_eq!(observe("old", 3, false), None);
     assert_eq!(observe("old", 4, true), None);
-    monitor.change("old".into(), false);
-    monitor.change("new".into(), true);
+    monitor.retire();
+    monitor.start("new".into());
     assert_eq!(observe("new", 5, true), None);
     assert!(monitor.begin("old").is_err());
     assert_eq!(observe("new", 6, true), Some(50.));

@@ -1,3 +1,4 @@
+import { mockProcessWindow } from './process-window';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
@@ -8,11 +9,14 @@ import '../../src/style.css';
 // Shell-only fixture: simulated verification, with no process or native picker acceptance.
 Object.assign(window, { isTauri: true, __TAURI_INTERNALS__: {
   invoke: async (command: string) => {
+    if (command === 'hub_process_update') return;
     if (command === 'runner_location_read') return '/fixture/install';
     if (command === 'runner_resolve') return { root: '/fixture/install', python: '/fixture/python' };
     throw new Error('Shell fixture has no native process');
   },
 } });
+
+if (new URLSearchParams(location.search).has('process')) mockProcessWindow();
 
 if (new URLSearchParams(location.search).has('drag')) {
   const invoke = window.__TAURI_INTERNALS__.invoke;

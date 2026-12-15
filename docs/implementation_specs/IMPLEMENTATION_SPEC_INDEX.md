@@ -14,7 +14,7 @@
 
 ## 영역 등록부
 
-- [Process Management](process_management.md) covers on-demand process attribution and resource totals in the [native sampler](../../src-tauri/src/desktop_terminal/process_snapshot/mod.rs) and [Hub dialog](../../src/hub/processManagement/ProcessManagement.tsx). See the [tree checks](../../tests/e2e/process-management.spec.mjs) and [Windows probe](../../tests/native/webdriver/process-management.mjs).
+- [Process Management](process_management.md) covers on-demand process attribution and resource totals in the [native sampler](../../src-tauri/src/desktop_terminal/process_snapshot/mod.rs), [window lifecycle](../../src-tauri/src/desktop_terminal/process_snapshot/window.rs) and [process view](../../src/hub/processManagement/ProcessManagement.tsx). See the [tree checks](../../tests/e2e/process-management.spec.mjs) and [Windows probe](../../tests/native/webdriver/process-management.mjs).
 
 - Native startup ownership, transient windows and Hub persistence select [Hub storage and preferences](hub_preferences.md#independent-preference-storage). Source owners are [native instance ownership](../../src-tauri/src/hub_instance.rs), [the shared installation-location store](../../src-tauri/src/hub_instance/installation_location.rs), [frontend storage](../../src/hub/hubStorage.ts) and [native Hub Log](../../src-tauri/src/hub_log.rs). The [multi-instance native case](../../tests/native/webdriver/instance-storage.mjs) exercises Windows ownership handoff, installation inheritance and isolation.
 

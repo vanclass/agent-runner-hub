@@ -1,10 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { HubDialog } from '../HubDialog';
+import { usePin, useProcessDisplay } from './window';
 import { t } from '../i18n';
-import { monitorProcesses, processTree, type Snapshot, type ProcessTab, type Row } from './snapshot';
+import { sample, processTree, type Snapshot, type Row } from './snapshot';
 import './processManagement.css';
-
-export type { ProcessTab };
 
 function reading(metric: Row['cpu'], unit: '%' | 'MiB') {
   if (metric.value === null) return t('processManagement.unavailable');
@@ -38,17 +36,18 @@ function ProcessRow({ row, totalMemory, depth = 0 }: { row: Row; totalMemory: nu
   </>;
 }
 
-export function ProcessManagement({ tabs, onClose }: { tabs: readonly ProcessTab[]; onClose: () => void }) {
+export function ProcessManagement({ generation }: { generation: string }) {
+  const { display, failed } = useProcessDisplay();
+  const pin = usePin();
   const refresh = useRef<() => void>(() => {});
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   useEffect(() => {
-    const monitor = monitorProcesses();
     let active = true;
     let timer: number | undefined;
     function load(opening = false) {
       setStatus('loading');
-      monitor.sample().then(result => {
+      sample(generation).then(result => {
         if (!active || !result) return;
         setSnapshot(result);
         if (opening && result.native.cpu === null) {
@@ -63,19 +62,33 @@ export function ProcessManagement({ tabs, onClose }: { tabs: readonly ProcessTab
       });
     }
     refresh.current = load;
-    load(true);
+    queueMicrotask(() => { if (active) load(true); });
     return () => {
       active = false;
       window.clearTimeout(timer);
-      monitor.close();
     };
-  }, []);
+  }, [generation]);
 
-  const total = snapshot && processTree(snapshot, tabs);
+  const total = snapshot && processTree(snapshot, display?.tabs ?? []);
   const resident = snapshot?.memoryKind === 'resident';
   const memoryLabel = t(resident ? 'processManagement.resident' : 'processManagement.privateWorkingSet');
   const busy = status === 'loading';
-  return <HubDialog className="process-management" title={t('processManagement.title')} onClose={onClose}>
+  const label = t('processManagement.pin');
+  return <main className="hub process-management" data-theme={display?.theme}>
+    <header>
+      <h1>{t('processManagement.title')}</h1>
+      <button type="button" title={label} aria-label={label} aria-pressed={pin.pinned}
+        disabled={pin.pending} onClick={pin.toggle}>
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" stroke="currentColor"
+          strokeWidth="2" strokeLinejoin="round" fill={pin.pinned ? 'currentColor' : 'none'}>
+          <path d="M7 3h10l-1 9 4 4H4l4-4zM12 16v6" />
+        </svg>
+        {label}
+        {pin.pinned && <span aria-hidden="true">✓</span>}
+      </button>
+    </header>
+    {pin.failed && <div role="alert" className="process-error">{t('processManagement.pinError')}</div>}
+    {failed && <div role="alert" className="process-error">{t('processManagement.displayError')}</div>}
     <div className="process-actions">
       {total ? <dl className="process-summary" aria-label={total.label}>
         <div><dt>{total.label} · {t('processManagement.cpu')}</dt><dd>{reading(total.cpu, '%')}</dd></div>
@@ -101,5 +114,5 @@ export function ProcessManagement({ tabs, onClose }: { tabs: readonly ProcessTab
       </table>}
     </div>
     <p>{t(resident ? 'processManagement.residentNote' : 'processManagement.note')}</p>
-  </HubDialog>;
+  </main>;
 }

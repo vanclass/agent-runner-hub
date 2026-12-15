@@ -1,0 +1,58 @@
+import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
+import { useEffect, useState } from 'react';
+import { initializeHubLanguage } from '../i18n';
+import type { ProcessTab } from './snapshot';
+
+type Display = { language: 'en' | 'ko'; theme: string; tabs: readonly ProcessTab[] };
+
+export function useProcessWindow(language: Display['language'], theme: string, tabs: Display['tabs']) {
+  // Runner views contain more than the two display fields and change on terminal activity.
+  const projection = JSON.stringify({ language, theme, tabs: tabs.map(({ id, name }) => ({ id, name })) });
+  useEffect(() => {
+    if (isTauri()) void invoke('hub_process_update', { display: JSON.parse(projection) }).catch(console.error);
+  }, [projection]);
+  return () => invoke<void>('hub_process_open');
+}
+
+export function useProcessDisplay() {
+  const [display, setDisplay] = useState<Display>();
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let active = true;
+    queueMicrotask(() => {
+      if (!active) return;
+      const listener = new Channel<Display>(value => {
+        if (!active) return;
+        initializeHubLanguage(value.language);
+        setDisplay(value);
+      });
+      void invoke('hub_process_subscribe', { listener }).catch(() => { if (active) setFailed(true); });
+    });
+    return () => { active = false; };
+  }, []);
+  return { display, failed };
+}
+
+export function usePin() {
+  const [pinned, setPinned] = useState<boolean>();
+  const [pending, setPending] = useState(true);
+  const [failed, setFailed] = useState(false);
+  async function apply(value?: boolean) {
+    setPending(true);
+    try {
+      const actual = await invoke<boolean>('hub_process_pin', { pinned: value });
+      setPinned(actual);
+      setFailed(value !== undefined && value !== actual);
+    } catch {
+      setFailed(true);
+    } finally {
+      setPending(false);
+    }
+  }
+  useEffect(() => {
+    let active = true;
+    queueMicrotask(() => { if (active) void apply(); });
+    return () => { active = false; };
+  }, []);
+  return { pinned, pending, failed, toggle: () => apply(!pinned) };
+}

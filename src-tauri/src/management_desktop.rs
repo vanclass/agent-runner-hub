@@ -13,7 +13,7 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
-use tauri::{Emitter, Manager, Runtime, WebviewUrl, WebviewWindowBuilder, Window, WindowEvent};
+use tauri::{Emitter, Manager, Runtime, Window, WindowEvent};
 use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE, SW_SHOWNOACTIVATE};
 
 const UNIFIED_PROTOCOL: &str = "runner.management.v1";
@@ -361,12 +361,8 @@ impl<D: Send + 'static> ManagementWindow<D> {
     fn build<R: Runtime>(app: &tauri::AppHandle<R>, feature: Feature, appearance: &Appearance)
         -> Result<tauri::WebviewWindow<R>, String> {
         let instance = app.state::<crate::hub_instance::Instance>();
-        let builder = WebviewWindowBuilder::new(app, feature.label,
-            WebviewUrl::App(format!("index.html?{}", feature.label).into()))
-            .title(appearance.title(&instance, feature)).inner_size(feature.size.0, feature.size.1)
-            .min_inner_size(feature.minimum.0, feature.minimum.1)
-            .visible(false).focused(false).decorations(true).resizable(true);
-        instance.webview(builder).build().map_err(|e| e.to_string())
+        crate::management_window::build(app, feature.label, feature.label,
+            appearance.title(&instance, feature), feature.size, feature.minimum)
     }
 
     pub(super) async fn open<R: Runtime>(&self, window: &Window<R>, feature: Feature, appearance: Appearance,

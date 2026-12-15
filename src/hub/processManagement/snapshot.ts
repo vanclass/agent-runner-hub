@@ -10,36 +10,8 @@ export type Snapshot = {
   native: Process; webview: Group; runners: Group[] | null;
 };
 
-let draining: Promise<void> | undefined;
-
-export function monitorProcesses() {
-  const generation = crypto.randomUUID();
-  const change = (active: boolean) => invoke<void>('hub_process_monitor', { generation, active });
-  let started = false;
-  let closed = false;
-  let pending: Promise<Snapshot | undefined> | undefined;
-
-  async function acquire() {
-    if (!started) {
-      await draining;
-      if (closed) return;
-      await change(true);
-      started = true;
-      if (closed) return void change(false).catch(() => {});
-    }
-    if (!closed) return invoke<Snapshot>('hub_process_snapshot', { generation });
-  }
-
-  return {
-    sample() {
-      return pending ??= acquire().finally(() => { pending = undefined; });
-    },
-    close() {
-      closed = true;
-      if (started) void change(false).catch(() => {});
-      if (pending) draining = pending.then(() => {}, () => {});
-    },
-  };
+export function sample(generation: string) {
+  return invoke<Snapshot>('hub_process_snapshot', { generation });
 }
 
 type Metric = { value: number | null; partial: boolean };

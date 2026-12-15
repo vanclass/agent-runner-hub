@@ -1,9 +1,9 @@
+import { isTauri } from '@tauri-apps/api/core';
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type MutableRefObject, type PointerEvent, type ReactNode, type RefObject } from 'react';
 import { errorText, i18n, useHubTranslation, type HubText, type MessageKey } from './i18n';
 import { allocationOptions, domainOptions } from './applicationChoices';
 import { MenuItem, MenuPanel } from './MenuPanel';
 import { InstallationDialog } from './InstallationDialog';
-import { ProcessManagement, type ProcessTab } from './processManagement/ProcessManagement';
 import { PreviewHelp } from './PreviewHelp';
 import { VideoEditor } from './videoEditor/VideoEditor';
 import type { VideoDropDestination } from './hubFileDrop';
@@ -49,7 +49,7 @@ const groupLabels = { runner: 'menu.runner', project: 'project.menu', work: 'men
 type Group = keyof typeof groupLabels;
 const groups = Object.keys(groupLabels) as Group[];
 type Trigger = Group | 'compact';
-type Editor = 'installation' | 'shortcuts' | 'preview' | 'video-editor' | 'process-management';
+type Editor = 'installation' | 'shortcuts' | 'preview' | 'video-editor';
 type Submenu = 'allocation' | 'theme' | 'terminal-theme' | 'domain' | 'language' | 'close-behavior' | 'retention'
   | 'page-retention' | 'external-runners' | 'notification-sounds' | 'desktop-notification-settings';
 const numericEditor = (id?: Submenu) => id === 'retention' || id === 'page-retention' || id === 'external-runners';
@@ -75,7 +75,7 @@ function isMouseClick(event: MouseEvent<HTMLButtonElement>) {
 
 export function ApplicationMenu({ workspace, projectStatus, videoDrop, onRestart, ...props }: ApplicationPreferences & {
   workspace: RefObject<HTMLDivElement>;
-  processTabs: readonly ProcessTab[];
+  openProcesses: () => Promise<void>;
   videoDrop: MutableRefObject<VideoDropDestination | undefined>;
   projectStatus: { active: number; attention: ProjectAttention[]; select: (identity: string) => Promise<void> };
   onRestart: () => void;
@@ -145,6 +145,7 @@ export function ApplicationMenu({ workspace, projectStatus, videoDrop, onRestart
     setEditor(undefined);
   }
   function open(trigger: Trigger, mouse?: MenuPath['mouse']) {
+    setProcessIssue(undefined);
     setPath({ trigger, group: trigger === 'compact' ? undefined : trigger, mouse });
   }
   function goBack() {
@@ -246,6 +247,7 @@ export function ApplicationMenu({ workspace, projectStatus, videoDrop, onRestart
   }
 
   const language: HubLanguage = i18n.resolvedLanguage === 'ko' ? 'ko' : 'en';
+  const [processIssue, setProcessIssue] = useState<HubText>();
   const location = props.installation?.root;
   const displayPath = location && location.length > 22 ? `…${location.slice(-21)}` : location;
   const errors = projectStatus.attention.filter(item => item.outcome !== 'required').length;
@@ -305,11 +307,15 @@ export function ApplicationMenu({ workspace, projectStatus, videoDrop, onRestart
         title={workloadsTitle} onSelect={openWorkloads} />
     </>,
     tools: () => <>
-      {editorItem('process-management', 'processManagement.title',
+      <MenuItem id="process-management" disabled={!isTauri()} label={t('processManagement.title')} onSelect={() => {
+        close();
+        setProcessIssue(undefined);
+        void props.openProcesses().catch(error => setProcessIssue(errorText(error)));
+      }} icon={
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
           <rect x="5" y="5" width="14" height="14" rx="2" />
           <path d="M9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3M19 9h3m-3 6h3" />
-        </svg>)}
+        </svg>} />
       {editorItem('video-editor', 'videoEditor.title', '▷')}
     </>,
     view: () => <>
@@ -401,6 +407,6 @@ export function ApplicationMenu({ workspace, projectStatus, videoDrop, onRestart
     {editor?.kind === 'shortcuts' && <ShortcutSettings value={props.shortcuts} onSave={props.onShortcutsSave} onClose={close} />}
     {editor?.kind === 'preview' && <PreviewHelp onClose={close} />}
     {editor?.kind === 'video-editor' && <VideoEditor installation={props.installation} videoDrop={videoDrop} onClose={close} />}
-    {editor?.kind === 'process-management' && <ProcessManagement tabs={props.processTabs} onClose={close} />}
+    {processIssue && <p className="application-menu-panel" role="alert">{tr(processIssue)}</p>}
   </nav>;
 }

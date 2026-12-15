@@ -27,6 +27,7 @@ import { AccountUsageOperations } from './AccountUsageOperations';
 import { useAccountUsageGroup } from './AccountUsage';
 import { resolveTerminalTheme } from './terminalTheme';
 import { initializeHubLanguage, useHubTranslation } from './i18n';
+import { useProcessWindow } from './processManagement/window';
 import { ApplicationMenu, type ApplicationPreferences } from './ApplicationMenu';
 import { projectManagementAvailable, showProjectManagement, syncProjectManagementAppearance } from './projectManagement';
 import { useHubProjectManagement } from './useHubProjectManagement';
@@ -126,6 +127,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
   }, [admitInstallation]);
   const [theme, setTheme] = useState<'light' | 'black'>(preferences.value.theme);
   const language = preferences.value.language;
+  const openProcesses = useProcessWindow(language, theme, allRunners);
   const closeBehavior = preferences.closeBehavior;
   useEffect(() => {
     if (transientHub) void invoke('hub_instance_language', { language }).catch(console.error);
@@ -272,7 +274,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     <header className="toolbar">
       {!setupRequired &&
         <ApplicationMenu {...appPreferences} workspace={workspace} projectStatus={projectStatus} videoDrop={fileDrop.videoDrop}
-          processTabs={allRunners}
+          openProcesses={openProcesses}
           onRestart={() => sessions.restarts.restartAll()} />}
     </header>
     {preferences.issue && <p role="alert" className="runner-error preferences-error">{tr(preferences.issue)}</p>}
@@ -321,7 +323,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
         focusWorkspace={focusOperationWorkspace} />
     </div>}
     {setup && <InstallationDialog installation={installation} onVerified={appPreferences.onVerified}
-      onClose={() => {}} setup={{ ...appPreferences, draft: setup }} />}
+      onClose={() => {}} setup={{ ...appPreferences, draft: setup, openProcesses }} />}
     </AccountAvatarProvider>
   </div>;
 }

@@ -1,12 +1,17 @@
 use super::{Counter, Process};
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}},
+    sync::{Arc, Mutex},
 };
 
+#[cfg(windows)]
+use std::sync::atomic::{AtomicBool, Ordering};
+
 // The work owns its slot even after a receiver times out.
+#[cfg(windows)]
 pub(super) struct Flight(Arc<AtomicBool>);
 
+#[cfg(windows)]
 impl Flight {
     pub(super) fn enter(flag: &Arc<AtomicBool>) -> Option<Self> {
         flag.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).ok()?;
@@ -14,6 +19,7 @@ impl Flight {
     }
 }
 
+#[cfg(windows)]
 impl Drop for Flight {
     fn drop(&mut self) {
         self.0.store(false, Ordering::Release);
@@ -45,28 +51,22 @@ impl Baseline {
 #[derive(Default)]
 pub(crate) struct Monitor {
     current: Mutex<Option<(String, Baseline)>>,
-    busy: Arc<AtomicBool>,
+    pub(super) sampling: Arc<tauri::async_runtime::Mutex<()>>,
     #[cfg(windows)]
     pub(super) webview: Arc<AtomicBool>,
 }
 
 impl Monitor {
-    pub(super) fn change(&self, generation: String, active: bool) {
-        let mut current = self.current.lock().unwrap();
-        if active {
-            *current = Some((generation, Baseline::default()));
-        } else if current.as_ref().is_some_and(|(id, _)| id == &generation) {
-            *current = None;
-        }
+    pub(super) fn start(&self, generation: String) {
+        *self.current.lock().unwrap() = Some((generation, Baseline::default()));
     }
 
     pub(crate) fn retire(&self) {
         *self.current.lock().unwrap() = None;
     }
 
-    pub(super) fn begin(&self, generation: &str) -> Result<(Flight, Baseline), String> {
-        let flight = Flight::enter(&self.busy).ok_or("Process sampling in progress")?;
-        Ok((flight, self.replace(generation, Baseline::default())?))
+    pub(super) fn begin(&self, generation: &str) -> Result<Baseline, String> {
+        self.replace(generation, Baseline::default())
     }
 
     pub(super) fn replace(&self, generation: &str, next: Baseline) -> Result<Baseline, String> {

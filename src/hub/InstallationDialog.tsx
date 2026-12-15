@@ -1,9 +1,11 @@
+import { isTauri } from '@tauri-apps/api/core';
 import { HubDialog } from './HubDialog';
 import { RunnerLocation } from './RunnerLocation';
 import type { InstallationDraft } from './runnerInstallation';
 import { LanguagePicker } from './LanguagePicker';
 import { ThemePicker } from './ThemePicker';
-import { t } from './i18n';
+import { useState } from 'react';
+import { errorText, t, tr, type HubText } from './i18n';
 import { validRetentionDays } from './HubLog';
 import { allocationOptions, domainOptions } from './applicationChoices';
 import type { ApplicationPreferences } from './ApplicationMenu';
@@ -13,7 +15,7 @@ export function InstallationDialog({ installation, onVerified, onClose, setup }:
   onClose: () => void;
   setup?: Pick<ApplicationPreferences, 'theme' | 'onTheme' | 'onLanguage' | 'retentionDays' | 'onRetentionDays'
     | 'domainDisplay' | 'onDomainDisplay' | 'confirmRemoval' | 'onConfirmRemoval'
-    | 'allocationPolicy' | 'onAllocationPolicy'> & { draft: InstallationDraft };
+    | 'allocationPolicy' | 'onAllocationPolicy'> & { draft: InstallationDraft; openProcesses: () => Promise<void> };
 }) {
   return <HubDialog className={setup ? 'installation-setup' : 'installation-dialog'} required={!!setup}
     showCloseButton={false} initialFocus={dialog => dialog.querySelector('input')?.focus()}
@@ -26,7 +28,13 @@ export function InstallationDialog({ installation, onVerified, onClose, setup }:
 }
 
 function SetupPreferences(props: NonNullable<Parameters<typeof InstallationDialog>[0]['setup']>) {
+  const [issue, setIssue] = useState<HubText>();
   return <>
+    {isTauri() && <button type="button" data-setup-processes onClick={() => {
+      setIssue(undefined);
+      void props.openProcesses().catch(error => setIssue(errorText(error)));
+    }}>{t('processManagement.title')}</button>}
+    {issue && <p role="alert">{tr(issue)}</p>}
     <div className="app-appearance">
       <LanguagePicker onChange={props.onLanguage} />
       <ThemePicker theme={props.theme} onChange={props.onTheme} />

@@ -2,14 +2,13 @@ import { test, expect } from '../../.project-config/managed/web-app-testing/fixt
 import { appItem, appTrigger, chooseAppPreference, openAppMenu } from './application-menu.mjs';
 
 test('on-demand process tree keeps partial values, promotion and exit distinct', async ({ page }, info) => {
-  await page.goto('/tests/fixtures/hub.html');
+  await page.goto('/tests/fixtures/hub.html?process');
   await expect(appTrigger(page, 'tools')).toBeVisible();
   await page.evaluate(() => {
     const bridge = window.__TAURI_INTERNALS__;
     const original = bridge.invoke;
     window.samples = 0;
     bridge.invoke = async (command, args) => {
-      if (command === 'hub_process_monitor') return;
       if (command !== 'hub_process_snapshot') return original(command, args);
       const n = ++window.samples;
       const leaf = (pid, cpu) => ({ pid, cpu, name: 'worker.exe', memory: 1048576 });
@@ -80,26 +79,25 @@ test('on-demand process tree keeps partial values, promotion and exit distinct',
   await expect(total.last()).toHaveText(/Unavailable|확인 불가/);
   await expect(total.first()).toContainText('0.0%');
   await expect(row('pool')).toContainText('0.0 MiB');
-  await page.keyboard.press('Escape');
+  await page.evaluate(() => window.closeProcesses());
   await expect(page.locator('.process-management')).toHaveCount(0);
   expect(await page.evaluate(() => window.samples)).toBe(4);
 });
 
-test('reopen drains the prior request without publishing it', async ({ page }) => {
-  await page.goto('/tests/fixtures/hub.html');
+test('reopen ignores a late response addressed to the retired view', async ({ page }) => {
+  await page.goto('/tests/fixtures/hub.html?process');
   await expect(appTrigger(page, 'tools')).toBeVisible();
   await page.evaluate(() => {
     const bridge = window.__TAURI_INTERNALS__;
     const invoke = bridge.invoke;
     window.calls = [];
     bridge.invoke = async (command, args) => {
-      if (command === 'hub_process_monitor') return;
       if (command !== 'hub_process_snapshot') return invoke(command, args);
-      window.calls.push(args.generation);
+      const sequence = window.calls.push(args.generation);
       if (window.calls.length === 1) await new Promise(resolve => { window.release = resolve; });
       return {
         memoryKind: 'privateWorkingSet',
-        native: { pid: 10, name: 'Hub', cpu: window.calls.length, memory: null },
+        native: { pid: 10, name: 'Hub', cpu: sequence, memory: null },
         webview: { processes: [], complete: false },
         runners: [{ session: 'one', tab: 'first', complete: true, processes: [
           { pid: 11, name: 'A', cpu: 0, memory: 1048576 },
@@ -111,9 +109,11 @@ test('reopen drains the prior request without publishing it', async ({ page }) =
   for (let opening = 0; opening < 2; opening++) {
     await openAppMenu(page, 'tools');
     await appItem(page, 'process-management').click();
-    await expect(page.locator('.process-busy')).toBeVisible();
-    await expect.poll(() => page.evaluate(() => window.calls.length)).toBe(1);
-    if (!opening) await page.keyboard.press('Escape');
+    await expect.poll(() => page.evaluate(() => window.calls.length)).toBe(opening + 1);
+    if (!opening) {
+      await expect(page.locator('.process-busy')).toBeVisible();
+      await page.evaluate(() => window.closeProcesses());
+    }
   }
   await page.evaluate(() => window.release());
   await expect(page.locator('.process-summary dd')).toHaveText([/2\.0%/, /1\.0 MiB/]);
@@ -124,7 +124,7 @@ test('reopen drains the prior request without publishing it', async ({ page }) =
 });
 
 test('compact Tools keeps refresh status and missing readings distinct', async ({ page }, info) => {
-  await page.goto('/tests/fixtures/hub.html');
+  await page.goto('/tests/fixtures/hub.html?process');
   await chooseAppPreference(page, 'settings', 'language', 'ko');
   await page.keyboard.press('Escape');
   await chooseAppPreference(page, 'view', 'theme', 'black');
@@ -134,8 +134,7 @@ test('compact Tools keeps refresh status and missing readings distinct', async (
   await page.evaluate(() => {
     const bridge = window.__TAURI_INTERNALS__;
     const invoke = bridge.invoke;
-    bridge.invoke = (command, args) => command === 'hub_process_monitor' ? Promise.resolve()
-      : command !== 'hub_process_snapshot' ? invoke(command, args)
+    bridge.invoke = (command, args) => command !== 'hub_process_snapshot' ? invoke(command, args)
       : new Promise((resolve, reject) => {
         window.finish = () => resolve({
           memoryKind: 'resident',
@@ -171,6 +170,13 @@ test('compact Tools keeps refresh status and missing readings distinct', async (
   await page.evaluate(() => window.fail());
   await expect(dialog.locator('.process-error')).toBeVisible();
   await expect(refresh).toBeEnabled();
-  await dialog.locator('.settings-close').click();
+  const pin = dialog.getByRole('button', { name: '항상 위에 표시' });
+  await expect(pin).toHaveAttribute('title', '항상 위에 표시');
+  await expect(pin).toHaveAttribute('aria-pressed', 'false');
+  await pin.click();
+  await expect(pin).toHaveAttribute('aria-pressed', 'true');
+  await pin.click();
+  await expect(pin).toHaveAttribute('aria-pressed', 'false');
+  await page.evaluate(() => window.closeProcesses());
   await expect(dialog).toHaveCount(0);
 });

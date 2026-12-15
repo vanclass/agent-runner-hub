@@ -1,4 +1,5 @@
 mod monitor;
+pub(crate) mod window;
 pub(crate) use monitor::Monitor;
 use monitor::Baseline;
 use super::Sessions;
@@ -7,7 +8,7 @@ use std::{
     sync::Arc,
     time::Instant,
 };
-use tauri::{Runtime, State, WebviewWindow};
+use tauri::{Manager, Runtime, State, WebviewWindow};
 
 #[cfg(windows)]
 #[path = "windows.rs"]
@@ -88,28 +89,18 @@ impl Process {
 }
 
 #[tauri::command]
-pub fn hub_process_monitor<R: Runtime>(
-    window: WebviewWindow<R>, monitor: State<'_, Arc<Monitor>>, generation: String, active: bool,
-) -> Result<(), String> {
-    if window.label() != "main" {
-        return Err("Only the Hub can inspect its processes".into());
-    }
-    monitor.change(generation, active);
-    Ok(())
-}
-
-#[tauri::command]
 pub async fn hub_process_snapshot<R: Runtime>(
     window: WebviewWindow<R>,
     state: State<'_, Arc<Sessions>>,
     monitor: State<'_, Arc<Monitor>>,
     generation: String,
 ) -> Result<Snapshot, String> {
-    if window.label() != "main" {
-        return Err("Only the Hub can inspect its processes".into());
-    }
+    if window.label() != window::LABEL { return Err("Expected process window".into()); }
+    let window = window.get_webview_window("main").ok_or("Hub closed")?;
+    // A previous window's acquisition can still be draining during reopen.
     let monitor = monitor.inner().clone();
-    let (flight, before) = monitor.begin(&generation)?;
+    let flight = monitor.sampling.clone().lock_owned().await;
+    let before = monitor.begin(&generation)?;
     let sessions = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _flight = flight;

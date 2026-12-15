@@ -1,15 +1,56 @@
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { defineNativeCase } from '../../../tools/native-probe/case.mjs';
+import { readyHub } from './probe.mjs';
 import { HubActions } from './hub-actions.mjs';
 import { readyInstalledHub, stopWatching, visibleConnection } from './runner-flow.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
+
+const label = 'process-management';
+
+async function activate(hub) {
+  await hub.settings.openMenu('tools');
+  await hub.dom.click('[data-menu-item="process-management"]');
+  await hub.wait(async () => (await hub.browser.getWindowHandles()).includes(label), 'Process window missing');
+  await hub.browser.switchToWindow(label);
+}
+
+async function exerciseWindow(hub, { pid }) {
+  const { browser } = hub;
+  const pin = '.process-management header button';
+  const stacking = pinned => execFileSync('powershell.exe', ['-NoProfile', '-File',
+    fileURLToPath(new URL('./process-stacking.ps1', import.meta.url)), String(pid), String(Number(pinned))],
+  { windowsHide: true, encoding: 'utf8' }).trim();
+  const pressed = expected => hub.wait(() => browser.execute((pin, expected) =>
+    document.querySelector(pin)?.getAttribute('aria-pressed') === String(expected), pin, expected), 'Pin mismatch');
+  await pressed(false);
+  const size = await browser.getWindowRect();
+  await browser.setWindowRect(size.x, size.y, 680, 495);
+  await hub.wait(async () => (await browser.getWindowRect()).width !== size.width, 'Resize did not apply');
+  await hub.dom.click(pin);
+  await pressed(true);
+  const handle = stacking(true);
+  const readings = () => browser.execute(() => document.querySelector('.process-table').textContent);
+  const initial = await readings();
+  const generation = await browser.execute(() => location.search);
+  await browser.minimizeWindow();
+  await browser.switchToWindow('main');
+  await activate(hub);
+  assert.equal(await browser.execute(() => location.search), generation);
+  assert.equal(stacking(true), handle);
+  assert.equal(await readings(), initial);
+  await hub.dom.click(pin);
+  await pressed(false);
+  assert.equal(stacking(false), handle);
+  return { handle, generation, restoredPinned: true, ordinaryStacking: true };
+}
 
 async function inspect(hub, refresh = false) {
   if (refresh) {
     await hub.dom.click('.process-actions button');
   } else {
-    await hub.settings.openMenu('tools');
-    await hub.dom.click('[data-menu-item="process-management"]');
+    await activate(hub);
   }
   await hub.wait(() => hub.browser.execute(() =>
     !!document.querySelector('.process-table[aria-busy="false"] tbody')), 'Missing process snapshot');
@@ -30,6 +71,17 @@ async function inspect(hub, refresh = false) {
 
 // Drive the manual control from the fixture so production has no periodic timer.
 async function oneSecondSamples(hub) {
+  const { browser } = hub;
+  await browser.switchToWindow('main');
+  await browser.execute(() => {
+    window.latencies = [];
+    window.pulse = setInterval(async () => {
+      const start = performance.now();
+      await window.__TAURI_INTERNALS__.invoke('plugin:window|is_visible');
+      window.latencies.push(performance.now() - start);
+    }, 100);
+  });
+  await browser.switchToWindow(label);
   const timings = [];
   const start = performance.now();
   for (let i = 0; i < 10; i++) {
@@ -52,7 +104,14 @@ async function oneSecondSamples(hub) {
     assert.ok(Number.isFinite(elapsed));
     timings.push(elapsed);
   }
-  return timings;
+  await browser.switchToWindow('main');
+  const responses = await browser.execute(() => {
+    clearInterval(window.pulse);
+    return window.latencies;
+  });
+  assert.ok(responses.length > 0);
+  await browser.switchToWindow(label);
+  return { samples: timings, responses: responses.length, maxResponseMs: Math.max(...responses) };
 }
 
 function reading(text, unit) {
@@ -112,19 +171,49 @@ function verify(rows) {
 
 export function processManagementCase(runnerRoot) {
   return defineNativeCase({
-    id: 'process-management', presentation: 'background', configuredRunnerProfile: true,
-    ready: browser => readyInstalledHub(browser, runnerRoot),
-    async run(browser) {
+    id: 'process-management', presentation: 'focus-required', configuredRunnerProfile: true,
+    settle: async () => ({ nativeInputIssued: false }),
+    ready: readyHub,
+    async run(browser, owner) {
       const hub = new HubActions(browser);
-      const close = () => hub.dom.click('.process-management .settings-close');
+      const close = async () => {
+        await browser.closeWindow();
+        await browser.switchToWindow('main');
+        await hub.wait(async () => !(await browser.getWindowHandles()).includes(label), 'Process window remained');
+      };
       const prepared = count => hub.wait(async () => (await hub.logs.history()).records
         .filter(r => r.operation === 'spare-prepared').length >= count, 'Standby not prepared');
       try {
+        await hub.dom.click('[data-setup-processes]');
+        await hub.wait(async () => (await browser.getWindowHandles()).includes(label), 'Missing setup window');
+        await browser.switchToWindow(label);
+        await hub.wait(() => browser.execute(() =>
+          !!document.querySelector('[data-process="native"]')), 'No Hub inventory before installation');
+        assert.equal(await browser.execute(() => window.__TAURI_INTERNALS__.invoke('runner_location_read')
+          .then(() => false, error => String(error).includes('read-only'))), true);
+        const id = await browser.execute(() => new URLSearchParams(location.search).get('process-management'));
+        await browser.switchToWindow('main');
+        assert.equal(await browser.execute(generation => window.__TAURI_INTERNALS__.invoke('hub_process_snapshot',
+          { generation }).then(() => false, error => String(error).includes('Expected process window')), id), true);
+        await browser.switchToWindow(label);
+        await close();
+        await readyInstalledHub(browser, runnerRoot);
         await prepared(1);
         await hub.addRunner();
         const first = await visibleConnection(browser, runnerRoot);
         await prepared(2);
+        await hub.settings.edit('language', 'en');
         const before = await inspect(hub);
+        const stacking = await exerciseWindow(hub, owner);
+        await browser.switchToWindow('main');
+        await hub.settings.edit('language', 'ko');
+        await hub.settings.setTheme('black');
+        await hub.tabs.rename(first.tab, 'Process test');
+        await browser.switchToWindow(label);
+        await hub.wait(() => browser.execute(() =>
+          document.querySelector('.process-management')?.dataset.theme === 'black'
+          && document.querySelector('.process-management header button')?.title === '항상 위에 표시'
+          && document.querySelector('.process-table')?.textContent.includes('Process test')), 'Display did not follow Hub');
         const spare = before[before.findIndex(r => r.key === 'pool') + 1];
         const sparePid = before[before.indexOf(spare) + 1].pid;
         await close();
@@ -141,6 +230,8 @@ export function processManagementCase(runnerRoot) {
         const heading = await browser.execute(() =>
           document.querySelector('.process-table thead th:last-child').textContent);
         assert.match(heading, /^(Private working set|전용 작업 집합)$/);
+        assert.equal(await browser.execute(() =>
+          document.querySelector('.process-management header button').getAttribute('aria-pressed')), 'false');
         const timings = await oneSecondSamples(hub);
         const promoted = opened.findIndex(r => r.key === spare.key);
         assert.ok(promoted > 0 && promoted < opened.findIndex(r => r.key === 'pool'));
@@ -152,19 +243,34 @@ export function processManagementCase(runnerRoot) {
         }
         const refreshed = await inspect(hub, true);
         verify(refreshed);
+        await browser.switchToWindow('main');
+        await hub.tabs.select(first.tab);
+        await hub.tabs.select(second.tab);
         await hub.wait(async () => (await hub.observations.snapshot(second)).results
           .some(r => r.command === '/help' && r.phase === 'completed'), 'Runner help did not complete');
-        await close();
         await hub.wait(async () => await mountedRunner(browser, 'removal-risk') === 'settled', 'Runner busy');
         await hub.tabs.requestRemoval(second.tab);
         await hub.tabs.confirmRemoval();
         await hub.wait(() => hub.observations.exited(second.session), 'Runner did not exit');
-        const after = await inspect(hub);
+        await browser.switchToWindow(label);
+        const after = await inspect(hub, true);
         assert.ok(!after.some(r => r.key === spare.key || r.pid === sparePid));
         assert.ok(after.some(r => r.key === 'session-' + first.session));
-        await close();
-        return { sparePid, heading, timings, opened, refreshed, after };
+        await browser.switchToWindow('main');
+        // The probe displays an initially hidden HWND via SetWindowPos. Bring
+        // Tauri's cached visibility into sync before exercising its hide path.
+        await browser.execute(() => window.__TAURI_INTERNALS__.invoke('plugin:window|show', { label: 'main' }));
+        await hub.settings.edit('closeBehavior', 'tray');
+        assert.equal((await hub.settings.field('closeBehavior')).value, 'tray');
+        await owner.closeMain();
+        await hub.wait(async () => !(await owner.snapshot()).visible, 'Hub did not hide to tray');
+        await browser.switchToWindow(label);
+        const hidden = await inspect(hub, true);
+        assert.ok(hidden.some(r => r.key === 'session-' + first.session));
+        // Leave the surface open through the real shutdown path.
+        return { stacking, sparePid, heading, timings, opened, refreshed, after };
       } finally {
+        await browser.switchToWindow('main');
         await stopWatching(browser);
       }
     },

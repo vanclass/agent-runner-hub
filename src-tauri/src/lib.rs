@@ -30,6 +30,8 @@ mod external_work;
 mod hub_log;
 #[cfg(all(feature = "desktop-terminal", any(target_os = "windows", target_os = "macos")))]
 mod hub_instance;
+#[cfg(all(feature = "desktop-terminal", any(windows, target_os = "macos")))]
+mod management_window;
 #[cfg(all(feature = "desktop-terminal", any(target_os = "windows", target_os = "macos")))]
 mod image_validation;
 #[cfg(all(feature = "desktop-terminal", any(target_os = "windows", target_os = "macos")))]

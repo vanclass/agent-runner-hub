@@ -106,6 +106,7 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
       if (['hub_checkpoint', 'hub_detach', 'pty_promote', 'pty_release'].includes(command)) return;
       if (command === 'shutdown_hub') command = 'plugin:window|destroy';
       if (command === 'hub_instance_language') return;
+      if (command === 'hub_process_update') return;
       if (command === 'external_work_configure') {
         (window.externalWorkConfigurations ??= []).push(args);
         return;
