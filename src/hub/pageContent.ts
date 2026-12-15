@@ -1,16 +1,15 @@
-import type { IMarker } from '@xterm/xterm';
 import type { RunnerPageStream } from './runnerPageStream';
 import { address, type Anchor, type Content } from './runnerContent';
-import type { SourceRange } from './runnerReplayRows';
+import type { RangeValidity, SourceRange } from './runnerReplayRows';
 
-type Guard = { marker: IMarker; end: number };
+type Guard = { validity: RangeValidity; end: number };
 type Receipt = {
   anchor: Anchor; source: SourceRange; key: string; start: number; end: number;
   guards: Guard[]; boundary?: string; content?: Content; epoch?: number; frozen?: Block; release?: () => void;
 };
 
 function invalid(item: Receipt) {
-  return item.guards.some(guard => guard.marker.isDisposed);
+  return item.guards.some(guard => !guard.validity.valid);
 }
 type Link = { boundary: string; stream: string };
 export type PageSnapshot = { first: number; lines: string[] };
@@ -55,9 +54,9 @@ export class PageContent {
     this.receipts.delete(key);
   }
 
-  witness(anchor: Anchor, end: number, count: number, marker: IMarker, source: SourceRange) {
+  witness(anchor: Anchor, end: number, count: number, validity: RangeValidity, source: SourceRange) {
     const key = address(anchor);
-    const record: Receipt = { key, anchor, source, start: end - count, end, guards: [{ marker, end }] };
+    const record: Receipt = { key, anchor, source, start: end - count, end, guards: [{ validity, end }] };
     this.drop(key);
     this.receipts.set(key, record);
     if (this.receipts.size > 2048) this.drop(this.receipts.keys().next().value!);

@@ -1,7 +1,7 @@
-import type { IMarker, Terminal } from '@xterm/xterm';
+import type { Terminal } from '@xterm/xterm';
 import { PageContent, type PageSnapshot } from './pageContent';
 import type { Anchor } from './runnerContent';
-import type { SourceRange } from './runnerReplayRows';
+import type { RangeValidity, SourceRange } from './runnerReplayRows';
 import { checkpoint, retained } from './hubAttachment';
 import { RunnerHistoryViewer } from './RunnerHistoryViewer';
 import type { RunnerLogViewportState } from './runnerLogViewportState';
@@ -319,10 +319,10 @@ export class RunnerPages {
     this.ready = { stream, through };
   }
 
-  witness(anchor: Anchor, count: number, marker: IMarker, source: SourceRange) {
+  witness(anchor: Anchor, count: number, validity: RangeValidity, source: SourceRange) {
     if (this.connection && !this.connection.supportsContent) return;
     const end = this.capture?.position();
-    if (end !== undefined && end >= count) return this.live?.content?.witness(anchor, end, count, marker, source);
+    if (end !== undefined && end >= count) return this.live?.content?.witness(anchor, end, count, validity, source);
   }
 
   commit(writer: string, batch: number, cuts: Cut[], anchors = new Map<number, (boundary: string) => boolean>()) {

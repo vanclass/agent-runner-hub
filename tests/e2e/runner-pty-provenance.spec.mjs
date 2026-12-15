@@ -111,6 +111,22 @@ test('ordered PTY provenance reconciles settled replay after replacing the same 
   expect(result.isolated.filter(line => line === '🐣one')).toHaveLength(1);
 });
 
+test('a presentation fit remaps verified replay coverage across soft wraps', async ({ page }) => {
+  await setup(page);
+  const lines = await page.evaluate(async () => {
+    const { owner, session, original, packet, send, view, flush } = window.__provenance;
+    const source = { identity: 'reflow', text: 'verified replay coverage\r\n' };
+    await send(session, '\r\n' + packet(original, { ...source, batch: 1 }), original);
+    session.presentation.resize(15, 5);
+    await send(session, packet(original, { ...source, batch: 2, origin: 'replay' }) + flush);
+    const result = view(session).lines;
+    await owner.dispose();
+    return result;
+  });
+  expect(lines.filter(line => line.startsWith('verified'))).toHaveLength(1);
+  expect(lines.join('')).toContain('verified replay coverage');
+});
+
 test('ordered PTY provenance keeps uncertain output through overwrite, eviction and resize', async ({ page }) => {
   await setup(page);
   const result = await page.evaluate(async () => {

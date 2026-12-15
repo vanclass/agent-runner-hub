@@ -4,7 +4,8 @@ import type { IMarker, Terminal } from '@xterm/xterm';
 // private buffer operations here, and use them only with ConPTY scrollback.
 const rowWrites = ['set', 'setCell', 'setCellFromCodepoint', 'addCodepointToCell',
   'insertCells', 'deleteCells', 'replaceCells', 'resize', 'fill', 'copyFrom', 'copyCellsFrom'] as const;
-type Row = { isWrapped: boolean } & Record<typeof rowWrites[number], (...args: unknown[]) => unknown>;
+type Row = { isWrapped: boolean; getTrimmedLength(): number }
+  & Record<typeof rowWrites[number], (...args: unknown[]) => unknown>;
 type Buffer = {
   lines: { length: number; get(index: number): Row | undefined; splice(start: number, count: number): void };
   x: number; y: number; ybase: number; ydisp: number; savedY: number;
@@ -16,7 +17,12 @@ type BufferService = {
 };
 type XtermCore = { _bufferService?: BufferService; _selectionService?: { selectionStart?: unknown } };
 type RowStart = { buffer: Buffer; marker: IMarker; freeRows: number };
-type RowSpan = { buffer: Buffer; marker: IMarker; rows: Row[]; releaseWatches: Set<() => void> };
+// A page observes loss of attribution, never the current physical row layout.
+export type RangeValidity = { readonly valid: boolean };
+type RowSpan = {
+  buffer: Buffer; marker: IMarker; rows: Row[]; releaseWatches: Set<() => void>;
+  validity: { valid: boolean };
+};
 export type SourceRange = {
   page: Record<string, string>; key: string; start: number; end: number;
   acceptance: number; final: boolean;
@@ -48,6 +54,7 @@ export class RunnerReplayRows {
   private readonly retained = new Map<string, Set<Projection>>();
   private readonly possibleReplays = new Set<Projection>();
   private readonly mutable = new Set<RowSpan>();
+  private readonly spans = new Set<RowSpan>();
   private readonly guards = new WeakMap<Row, IMarker>();
 
   constructor(private readonly terminal: Terminal) {
@@ -113,6 +120,19 @@ export class RunnerReplayRows {
       marker.dispose();
       return;
     }
+    const span: RowSpan = { buffer, marker, rows, releaseWatches: new Set(), validity: { valid: true } };
+    this.spans.add(span);
+    marker.onDispose(() => {
+      span.validity.valid = false;
+      this.releaseWatches(span);
+      this.spans.delete(span);
+    });
+    this.watch(span);
+    if (!marker.isDisposed) return span;
+  }
+
+  private watch(span: RowSpan) {
+    const { rows, buffer, marker } = span;
     const mutableRows = rows.slice(Math.max(0, buffer.ybase - marker.line));
     const shared = mutableRows.map(row => this.guards.get(row)).filter(previous => previous !== undefined);
     if (shared.length) {
@@ -124,15 +144,61 @@ export class RunnerReplayRows {
       marker.dispose();
       return;
     }
-    const span = { buffer, marker, rows, releaseWatches: new Set<() => void>() };
     for (const row of mutableRows) {
       const release = watchRow(row, () => marker.dispose());
       this.guards.set(row, marker);
       span.releaseWatches.add(() => { release(); this.guards.delete(row); });
     }
     if (span.releaseWatches.size) this.mutable.add(span);
-    marker.onDispose(() => this.releaseWatches(span));
-    return span;
+  }
+
+  // xterm resizes and copies cells synchronously. Only hard-line heads keep
+  // their identity across that operation. Never match replacement rows by text.
+  resize(cols: number, rows: number, open?: RowStart) {
+    for (const span of this.spans) {
+      if (this.stillRetained(span)) this.releaseWatches(span);
+    }
+    // The producer appends to an isolated range. Unlike a shell it will not
+    // repaint the cursor line after narrowing. xterm reflows it on request
+    // but clamps cursorX, so restore the append point on its new last row.
+    const buffer = open?.buffer;
+    const append = buffer && this.service?.buffer === buffer && !open.marker.isDisposed
+      && buffer.x > 0 && cols !== this.terminal.cols
+      && buffer.lines.get(buffer.ybase + buffer.y)?.getTrimmedLength() === buffer.x;
+    const previous = this.terminal.options.reflowCursorLine;
+    try {
+      if (append) this.terminal.options.reflowCursorLine = true;
+      this.terminal.resize(cols, rows);
+      if (append) {
+        const last = buffer.lines.get(buffer.ybase + buffer.y);
+        if (last) buffer.x = last.getTrimmedLength();
+      }
+    } finally {
+      if (append) this.terminal.options.reflowCursorLine = previous;
+      for (const span of this.spans) this.remap(span);
+    }
+  }
+
+  private remap(span: RowSpan) {
+    const { buffer, marker } = span;
+    const rows: Row[] = [];
+    let index = marker.line;
+    for (const head of span.rows) {
+      if (head.isWrapped) continue;
+      if (buffer.lines.get(index++) !== head) {
+        marker.dispose();
+        return;
+      }
+      rows.push(head);
+      while (index < buffer.lines.length && buffer.lines.get(index)?.isWrapped)
+        rows.push(buffer.lines.get(index++)!);
+    }
+    if (!rows.length || index >= buffer.lines.length) {
+      marker.dispose();
+      return;
+    }
+    span.rows = rows;
+    this.watch(span);
   }
 
   private releaseWatches(span: RowSpan) {
@@ -227,7 +293,6 @@ export class RunnerReplayRows {
   }
 
   clear() {
-    for (const entries of this.retained.values()) for (const { span } of entries) span.marker.dispose();
-    for (const { span } of this.possibleReplays) span.marker.dispose();
+    for (const span of this.spans) span.marker.dispose();
   }
 }

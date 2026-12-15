@@ -231,7 +231,7 @@ test('a rejected batch between valid starts only marks its own occurrence', asyn
 // frame_output with a synthetic final publication and controlled work binding.
 const producer = JSON.parse(readFileSync(new URL('./runner-content.json', import.meta.url), 'utf8'));
 
-async function imagePage(page, order, { delayed = false, invalid = false, fail = false } = {}) {
+async function imagePage(page, order, { delayed = false, invalid = false, fail = false, markdown = '# Result' } = {}) {
   const fixture = generatedFixture();
   const count = order.filter(Number.isInteger).length;
   fixture.generatedImages = Array.from({ length: count }, (_, i) => ({
@@ -243,7 +243,7 @@ async function imagePage(page, order, { delayed = false, invalid = false, fail =
   await setup(page, true, false, false, true, fixture);
   const pty = await activePty(page);
   await expect(page.locator('.generated-image-preview img')).toBeVisible();
-  return page.evaluate(async ({ pty, large, order, delayed, invalid, fail }) => {
+  return page.evaluate(async ({ pty, large, order, delayed, invalid, fail, markdown }) => {
     const session = window.__nativeFixture.sessions.get(pty);
     const { stream, events, send, bind, packet, frame } = window.pagesTest;
     const original = document.querySelector('.generated-image-preview img').src;
@@ -269,8 +269,8 @@ async function imagePage(page, order, { delayed = false, invalid = false, fail =
       const batch = i + 2;
       const anchor = { stream_id: stream.streamId, writer_id: 'writer', batch, index: 0 };
       const rich = typeof index === 'object' && index;
-      const text = rich ? rich.raw ?? JSON.stringify(rich.data) : index === null ? '# Result' : '';
-      const body = (rich ? 'Record ' + i : text || 'Completed ' + i) + '\r\n';
+      const text = rich ? rich.raw ?? JSON.stringify(rich.data) : index === null ? markdown : '';
+      const body = (rich ? 'Record ' + i : text.replaceAll('\n', '\r\n') || 'Completed ' + i) + '\r\n';
       const source = { owner: { run_mode: 'task-run', repository_namespace: 'repo', task_number: '1' },
         binding: { task_workload_id: '1' }, publication_identity: 'output' + i, start_offset: 0,
         end_offset: body.length, final_fragment: true, acceptance_sequence: batch, journal_sequence: null };
@@ -303,7 +303,7 @@ async function imagePage(page, order, { delayed = false, invalid = false, fail =
     };
     await send(data + 'end\r\n' + (delayed ? '' : window.pagesTest.publishImages()));
     return { pty, original, second: images[1]?.imageId, size: large.length };
-  }, { pty, large: [...large], order, delayed, invalid, fail });
+  }, { pty, large: [...large], order, delayed, invalid, fail, markdown });
 }
 
 const cards = { kind: 'cards', split: true, data: { title: 'Candidates', items: [
@@ -337,6 +337,63 @@ test('verified inline preview, table and chart survive process replacement in re
   await expect(mixed.locator('.rich-table td')).toHaveText('24');
   await expect(mixed.locator('.rich-chart polyline')).toHaveAttribute('points', '40,110 120,10');
   await expect(mixed.locator('h1')).toHaveText('Result');
+});
+
+test('live mixed placements follow terminal reflow without releasing images', async ({ page }) => {
+  const markdown = [
+    '# Result', '', '## 작업 😀', '', '### Details', '',
+    'A long paragraph with 한국어 and **emphasis**. '.repeat(9).trimEnd(), '',
+    '| ID | Description |', '| --- | --- |', '| 1 | Wide column |', '',
+    '- outer', '  - *nested*', '', '> quote', '', '```js', 'const value = 42;', '```',
+  ].join('\n');
+  await imagePage(page, [0, null, cards, 1], { markdown });
+  const mixed = page.locator('.mixed-output');
+  const photos = mixed.locator('figure img');
+  await expect(photos).toHaveCount(2);
+  await expect(mixed.locator('h1')).toHaveText('Result');
+  const resources = () => photos.evaluateAll(nodes => [nodes.map(img => img.src), window.pagesTest.reads]);
+  const before = await resources();
+  const resize = (cols, rows) => page.evaluate(([cols, rows]) => {
+    const host = document.querySelector('.terminal-host');
+    let fiber = host[Object.keys(host).find(key => key.startsWith('__reactFiber$'))];
+    while (fiber && !fiber.memoizedProps?.session) fiber = fiber.return;
+    const presentation = fiber.memoizedProps.session.presentation;
+    presentation.resize(cols, rows);
+    return [presentation.terminal.cols, presentation.terminal.rows];
+  }, [cols, rows]);
+  const bottom = () => mixed.evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop);
+  for (const [cols, rows] of [[81, 40], [80, 40], [80, 39], [44, 12], [180, 55], [81, 24]]) {
+    expect(await resize(cols, rows)).toEqual([cols, rows]);
+    await expect(mixed.locator('h1')).toHaveText('Result');
+    await expect(mixed.locator('h2')).toHaveText('작업 😀');
+    await expect(mixed.locator('h3')).toHaveText('Details');
+    await expect(mixed.locator('td')).toHaveText(['1', 'Wide column']);
+    await expect(mixed.locator('li li em')).toHaveText('nested');
+    await expect(mixed.locator('blockquote')).toHaveText('quote');
+    await expect(mixed.locator('pre')).toContainText('const value');
+    await expect.poll(bottom).toBeLessThan(2);
+    await expect(mixed.locator('.rich-output')).toHaveCount(1);
+    await expect(photos).toHaveCount(2);
+    expect(await resources()).toEqual(before);
+  }
+  await mixed.press('Home');
+  await expect(page.locator('.runner-log-latest')).toBeVisible();
+  await page.setViewportSize({ width: 930, height: 610 });
+  await resize(58, 18);
+  await page.evaluate(() => window.pagesTest.send('tool: done\r\n'));
+  await expect(mixed).toContainText(/begin.*Result.*Candidates.*end.*tool: done/s);
+  expect(await mixed.evaluate(node => node.scrollTop)).toBe(0);
+  await mixed.press('End');
+  await expect.poll(bottom).toBeLessThan(2);
+  await page.evaluate(() => {
+    const { send, bind, packet } = window.pagesTest;
+    return send(bind(2, 'two') + packet('two', 'second'));
+  });
+  await page.locator('.work-pages').getByText('2').click();
+  await resize(47, 16);
+  await expect(mixed.locator('h1')).toHaveText('Result');
+  await expect(photos).toHaveCount(2);
+  expect(await resources()).toEqual(before);
 });
 
 test('WG6 mixed publications follow committed page order across themes, resize and navigation', async ({ page }) => {
@@ -792,6 +849,49 @@ test('replacement retains a verified Markdown block and rejects a different Task
     return { retained, prompt, count: pages.count, history: pages.mixed()?.blocks[0].content === original };
   });
   expect(result).toEqual({ retained: true, prompt: ['New prompt'], count: 2, history: true });
+});
+
+test('open, uncommitted and delayed ranges survive reflow and still detect identical writes', async ({ page }) => {
+  await message(page, false, 'same batch', false);
+  const result = await page.evaluate(async () => {
+    const { send, range, pages, presentation, terminal } = window.pagesTest;
+    presentation.resize(60, 30);
+    const open = range.indexOf('─') + 52;
+    const commit = range.lastIndexOf('\x1b]6975;');
+    await send(range.slice(0, open));
+    presentation.resize(36, 30);
+    await send(range.slice(open, commit));
+    const continued = terminal.buffer.normal.getLine(2)?.translateToString(true);
+    presentation.resize(72, 31);
+    await send(range.slice(commit));
+    const heading = () => pages.mixed()?.blocks[0].content.text;
+    const first = heading();
+    presentation.resize(31, 30);
+    const wrapped = heading();
+    const buffer = terminal.buffer.normal;
+    const row = Array.from({ length: terminal.rows }, (_, y) => buffer.getLine(y))
+      .findIndex(line => line?.isWrapped && line.translateToString(true).startsWith('─'));
+    await send('\x1b[' + (row + 1) + ';1H─');
+    return { first, wrapped, row, continued, after: heading() };
+  });
+  expect(result.continued).toBe('─'.repeat(24));
+  expect(result.first).toContain('Hello 😀');
+  expect(result.wrapped).toBe(result.first);
+  expect(result.row).toBeGreaterThan(0);
+  expect(result.after).toBeUndefined();
+});
+
+test('a delayed content event still resolves after the capture crosses a wrapped line', async ({ page }) => {
+  await message(page, true, 'complete', false);
+  const text = await page.evaluate(async () => {
+    const { pages, presentation, send, publish } = window.pagesTest;
+    presentation.resize(27, 9);
+    await send('tool\r\n');
+    presentation.resize(84, 26);
+    await send(publish());
+    return pages.mixed()?.blocks[0].content.text;
+  });
+  expect(text).toContain('Hello 😀');
 });
 
 test('WG4 uses the final index for multiple ranges committed together', async ({ page }) => {

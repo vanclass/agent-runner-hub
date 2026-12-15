@@ -225,7 +225,8 @@ export function mountedRunner(browser, operation, argument) {
         }
         case 'geometry-state': return { usesConPty: session.presentation.usesConPty,
           fit: session.presentation.fit.proposeDimensions(),
-          fitting: session.fitting || session.fitTimer !== undefined, suspended: session.geometry?.suspension?.stage ?? false,
+          fitting: session.geometry.fitting || session.geometry.fitTimer !== undefined,
+          suspended: session.geometry.suspension?.stage ?? false,
           width: host.clientWidth,
           height: host.clientHeight, state: session.control.snapshot.state, rows: terminal.rows, cols: terminal.cols };
         case 'trace-geometry-marker': {

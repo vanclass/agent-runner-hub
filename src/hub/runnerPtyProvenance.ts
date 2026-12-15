@@ -50,7 +50,8 @@ function decode(body: string): unknown {
 export class RunnerPtyProvenance {
   private readonly rows: RunnerReplayRows;
   private readonly handler;
-  private readonly resize;
+  private readonly resizeListener;
+  private resizing = false;
   private stream?: PtyProvenance;
   private extents?: RunnerPtyExtents;
   private readonly writes: OrderedWrite[] = [];
@@ -75,7 +76,13 @@ export class RunnerPtyProvenance {
       const opening = finish();
       return opening ? opening.then(() => true) : true;
     });
-    this.resize = terminal.onResize(() => this.resized());
+    this.resizeListener = terminal.onResize(() => {
+      if (!this.resizing) {
+        this.batch?.open?.start?.marker.dispose();
+        this.rows.clear();
+        this.pages?.reflow();
+      }
+    });
   }
 
   begin(value?: PtyProvenance) {
@@ -120,22 +127,14 @@ export class RunnerPtyProvenance {
 
   parsed() { this.rows.parsed(); }
 
-  // Reflow retires replay placement evidence. Work markers follow the
-  // normal buffer and retain their ordered transaction across that resize.
-  private resized() {
+  resize(cols: number, rows: number) {
+    this.resizing = true;
+    try {
+      this.rows.resize(cols, rows, this.batch?.open?.start);
+    } finally {
+      this.resizing = false;
+    }
     this.pages?.reflow();
-    const batch = this.batch;
-    if (batch) {
-      if (batch.open?.start) {
-        batch.open.start.marker.dispose();
-        batch.open.start = undefined;
-      }
-      for (const { span } of batch.placed.splice(0)) span.marker.dispose();
-    }
-    for (const write of this.writes) {
-      for (const { span } of write.committed.splice(0)) span.marker.dispose();
-    }
-    this.rows.clear();
   }
 
   clear() {
@@ -152,7 +151,7 @@ export class RunnerPtyProvenance {
 
   dispose() {
     this.clear();
-    this.resize.dispose();
+    this.resizeListener.dispose();
     this.handler.dispose();
     this.terminator.dispose();
   }
@@ -265,7 +264,7 @@ export class RunnerPtyProvenance {
           if (span) batch.placed.push({ source: open.source, span, replay: open.replay });
           if (span && !open.replay) {
             const mark = this.pages?.witness({ stream_id: stream.streamId, writer_id: writer,
-              batch: id, index: open.index }, witness.hardLines, span.marker, open.source);
+              batch: id, index: open.index }, witness.hardLines, span.validity, open.source);
             if (mark) batch.anchors.set(open.index, mark);
           }
         }

@@ -107,7 +107,8 @@ export class RunnerTerminalPresentation {
     const start = selection && this.selectionAnchor(terminal, selection.start);
     const end = selection && this.selectionAnchor(terminal, selection.end);
     try {
-      terminal.resize(cols, rows);
+      if (terminal === this.terminal) this.provenance.resize(cols, rows);
+      else terminal.resize(cols, rows);
       if (reading && !reading.isDisposed && buffer.viewportY !== reading.line)
         terminal.scrollToLine(reading.line);
       const first = start?.position(), last = end?.position();

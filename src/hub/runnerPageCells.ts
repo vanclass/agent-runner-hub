@@ -97,7 +97,12 @@ export class PageCells {
     const { terminal, next } = this;
     const buffer = terminal.buffer.normal;
     if (!next || next.isDisposed || terminal.buffer.active.type !== 'normal' || next.line >= buffer.baseY) return;
-    for (let y = next.line; y < buffer.baseY; y++) {
+    // A marker inside a soft wrap can vanish on widening. Keep that whole
+    // logical line on the terminal side of the capture boundary.
+    let stop = buffer.baseY;
+    while (stop > next.line && buffer.getLine(stop)?.isWrapped) stop--;
+    if (stop === next.line) return;
+    for (let y = next.line; y < stop; y++) {
       const part = rows(terminal, y, this.left, y, terminal.cols, this.through > 0);
       if (part === undefined) { this.dispose(); return; }
       const dropped = this.frozen[this.through % logScrollback];
@@ -115,7 +120,7 @@ export class PageCells {
       this.left = 0;
     }
     next.dispose();
-    this.next = terminal.registerMarker(-buffer.cursorY);
+    this.next = terminal.registerMarker(stop - buffer.baseY - buffer.cursorY);
   }
 
   get frozenThrough() { return this.hard; }
