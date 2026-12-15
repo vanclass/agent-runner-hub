@@ -20,7 +20,6 @@ use windows::{
         },
         UI::{
             Accessibility::*,
-            Input::KeyboardAndMouse::*,
             WindowsAndMessaging::{GetForegroundWindow, IsIconic, IsWindow, IsWindowVisible, ShowWindowAsync, SW_SHOWNOACTIVATE},
         },
     },
@@ -55,28 +54,6 @@ fn open(url: &Url) -> Result<(), BrowserFailure> {
     Command::new(path).arg(url.as_str()).spawn().map_err(|_| BrowserFailure::new(
         "WORK_POPUP_BROWSER_LAUNCH", "Windows could not start Chrome for the configured URL",
     ))?;
-    Ok(())
-}
-
-const OPEN_FAILED: BrowserFailure = BrowserFailure::new(
-    "WORK_POPUP_BROWSER_LAUNCH", "Could not open a new tab in the primary Chrome window",
-);
-
-fn chrome_keys(hwnd: HWND, keys: &[(VIRTUAL_KEY, KEYBD_EVENT_FLAGS)]) -> Result<(), BrowserFailure> {
-    let inputs: Vec<_> = keys.iter().map(|&(key, flags)| INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: key, dwFlags: flags, ..Default::default() } },
-    }).collect();
-    unsafe {
-        if [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN].iter()
-            .any(|key| GetAsyncKeyState(key.0 as i32) < 0) {
-            return Err(OPEN_FAILED.with_detail("Release the modifier keys before opening a Chrome tab".into()));
-        }
-        if foreground_matches(hwnd) != Some(true) { return Err(ACTIVATE_FAILED); }
-        if SendInput(&inputs, size_of::<INPUT>() as i32) != inputs.len() as u32 {
-            return Err(OPEN_FAILED.with_detail("Windows did not deliver the Chrome shortcut".into()));
-        }
-    }
     Ok(())
 }
 
@@ -275,8 +252,82 @@ fn composer_action_ready(name: &BSTR, is_enabled: impl FnOnce() -> bool) -> Resu
     Ok(accepts_input && is_enabled())
 }
 
-fn is_new_tab<T>(before: &[T], mut matches_active: impl FnMut(&T) -> Option<bool>) -> bool {
-    !before.is_empty() && before.iter().all(|tab| matches_active(tab) == Some(false))
+// One complete observation. Selection is local to a window, identity is not an index.
+struct Window<T> {
+    id: (HWND, u32),
+    element: T,
+    tabs: Vec<T>,
+    selected: usize,
+}
+
+type Desktop = Vec<Window<IUIAutomationElement>>;
+
+// Every old element must survive exactly once, in the same window. An error
+// comparing two elements is neither evidence of continuity nor of a new tab.
+fn addition<T>(before: &[Window<T>], now: &[Window<T>],
+    same: impl Fn(&T, &T) -> Option<bool>) -> Result<Option<usize>, ()> {
+    let mut added = None;
+    for old in before {
+        if !now.iter().any(|w| w.id == old.id) { return Err(()); }
+    }
+    for (index, window) in now.iter().enumerate() {
+        if window.selected >= window.tabs.len() { return Err(()); }
+        for old in before {
+            if same(&old.element, &window.element).ok_or(())? != (old.id == window.id) {
+                return Err(());
+            }
+        }
+        let mut retained = 0;
+        for (position, tab) in window.tabs.iter().enumerate() {
+            let mut found = false;
+            for old in before {
+                for previous in &old.tabs {
+                    if same(previous, tab).ok_or(())? {
+                        if found || old.id != window.id { return Err(()); }
+                        found = true;
+                    }
+                }
+            }
+            if found {
+                retained += 1;
+            } else if position != window.selected || added.replace(index).is_some() {
+                return Err(());
+            }
+        }
+        if retained != before.iter().find(|w| w.id == window.id).map_or(0, |w| w.tabs.len()) {
+            return Err(());
+        }
+    }
+    Ok(added)
+}
+
+fn chrome_handles() -> Option<Vec<(HWND, u32)>> {
+    use windows::Win32::Foundation::LPARAM;
+    use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetClassNameW, GetWindowThreadProcessId};
+
+    unsafe extern "system" fn collect(hwnd: HWND, data: LPARAM) -> windows::core::BOOL {
+        let handles = &mut *(data.0 as *mut Vec<(HWND, u32)>);
+        if IsWindowVisible(hwnd).as_bool() {
+            let mut class = [0; 256];
+            let length = GetClassNameW(hwnd, &mut class);
+            if length == 0 { return false.into(); }
+            if class[..length as usize].iter().copied().eq("Chrome_WidgetWin_1".encode_utf16()) {
+                let mut pid = 0;
+                if GetWindowThreadProcessId(hwnd, Some(&mut pid)) == 0 { return false.into(); }
+                match chrome_process(pid) {
+                    Some(true) => handles.push((hwnd, pid)),
+                    Some(false) => (),
+                    None => return false.into(),
+                }
+            }
+        }
+        true.into()
+    }
+
+    let mut handles: Vec<(HWND, u32)> = Vec::new();
+    unsafe { EnumWindows(Some(collect), LPARAM(&mut handles as *mut _ as isize)).ok()?; }
+    handles.sort_by_key(|(hwnd, _)| hwnd.0);
+    Some(handles)
 }
 
 fn selected(tab: &IUIAutomationSelectionItemPattern) -> Option<bool> {
@@ -290,16 +341,15 @@ struct ChromeTab {
 
 fn find_match<T>(tabs: Vec<T>, deadline: Instant, mut inspect: impl FnMut(&T) -> Option<bool>) -> Option<T> {
     tabs.into_iter().take_while(|_| Instant::now() < deadline)
-        .find(|tab| inspect(tab) == Some(true))
+        .find(|tab| inspect(tab) == Some(true) && Instant::now() < deadline)
 }
 
 fn reuse_or_open<T>(action: Option<super::BrowserAction>, scan: impl FnOnce() -> Option<T>,
-    open: impl FnOnce() -> Result<(), BrowserFailure>) -> Result<Option<T>, BrowserFailure> {
+    open: impl FnOnce() -> Result<T, BrowserFailure>) -> Result<T, BrowserFailure> {
     if action.is_none() {
-        if let Some(tab) = scan() { return Ok(Some(tab)); }
+        if let Some(tab) = scan() { return Ok(tab); }
     }
-    open()?;
-    Ok(None)
+    open()
 }
 
 struct Apartment;
@@ -341,8 +391,8 @@ impl Automation {
         }
     }
 
-    fn same(&self, a: &IUIAutomationElement, b: &IUIAutomationElement) -> bool {
-        unsafe { self.client.CompareElements(a, b).is_ok_and(|same| same.as_bool()) }
+    fn compare(&self, a: &IUIAutomationElement, b: &IUIAutomationElement) -> Option<bool> {
+        unsafe { self.client.CompareElements(a, b).ok().map(|same| same.as_bool()) }
     }
 
     fn native_branch(&self, element: &IUIAutomationElement, window: &IUIAutomationElement,
@@ -372,17 +422,41 @@ impl Automation {
     }
 
     fn chrome_windows(&self) -> Option<Vec<(HWND, IUIAutomationElement)>> {
-        let root = unsafe { self.client.GetRootElement().ok()? };
-        let candidates = self.find(&root, TreeScope_Children, UIA_ClassNamePropertyId,
-            VARIANT::from(BSTR::from("Chrome_WidgetWin_1"))).ok()?;
         let mut windows = Vec::new();
-        for window in candidates {
-            let hwnd = unsafe { window.CurrentNativeWindowHandle().ok()? };
-            if hwnd.is_invalid() || !unsafe { IsWindowVisible(hwnd).as_bool() } { continue; }
-            let pid = u32::try_from(unsafe { window.CurrentProcessId().ok()? }).ok()?;
-            if chrome_process(pid)? { windows.push((hwnd, window)); }
+        for (hwnd, pid) in chrome_handles()? {
+            let window = unsafe { self.client.ElementFromHandle(hwnd).ok()? };
+            if unsafe { window.CurrentNativeWindowHandle().ok()? } != hwnd
+                || unsafe { window.CurrentProcessId().ok()? } as u32 != pid {
+                return None;
+            }
+            windows.push((hwnd, window));
         }
         Some(windows)
+    }
+
+    fn desktop(&self) -> Option<Desktop> {
+        let mut desktop = Desktop::new();
+        for (hwnd, window) in self.chrome_windows()? {
+            let mut tabs = Vec::new();
+            let mut active = None;
+            for tab in self.controls_of_type(&window, UIA_TabItemControlTypeId).ok()? {
+                if !self.native_branch(&tab, &window, false)? { continue; }
+                let selection = unsafe { tab.GetCurrentPatternAs(UIA_SelectionItemPatternId).ok()? };
+                if selected(&selection)? && active.replace(tabs.len()).is_some() { return None; }
+                for previous in &tabs {
+                    if self.compare(previous, &tab)? { return None; }
+                }
+                for other in &desktop {
+                    for previous in &other.tabs {
+                        if self.compare(previous, &tab)? { return None; }
+                    }
+                }
+                tabs.push(tab);
+            }
+            let id = (hwnd, unsafe { window.CurrentProcessId().ok()? } as u32);
+            desktop.push(Window { id, element: window, tabs, selected: active? });
+        }
+        chrome_handles()?.into_iter().eq(desktop.iter().map(|w| w.id)).then_some(desktop)
     }
 
     fn primary_window(&self) -> Result<Option<(HWND, IUIAutomationElement)>, BrowserFailure> {
@@ -393,65 +467,23 @@ impl Automation {
             .map(Some).ok_or(TAB_UNAVAILABLE)
     }
 
-    fn visible_documents<'a>(&'a self, window: &'a IUIAutomationElement)
-        -> Option<impl Iterator<Item = IUIAutomationElement> + 'a> {
-        Some(self.controls_of_type(window, UIA_DocumentControlTypeId).ok()?.into_iter()
-            .filter(move |candidate| visible(candidate) && self.native_branch(candidate, window, false) == Some(true)))
-    }
-
-    fn renderer_document(&self, window: &IUIAutomationElement, target: &Url)
-        -> RendererDocument<IUIAutomationElement> {
-        let Some(documents) = self.visible_documents(window) else {
-            return RendererDocument::Unavailable;
-        };
-        identify_renderer(documents, |document| value(document).and_then(|value| Url::parse(&value).ok()), target)
-    }
-
-    fn focused_bar(&self, window: &IUIAutomationElement) -> Option<IUIAutomationElement> {
-        let bar = self.address_bar(window)?;
-        unsafe { bar.CurrentHasKeyboardFocus().ok()?.as_bool().then_some(bar) }
-    }
-
-    fn open_tab(&self, hwnd: HWND, window: &IUIAutomationElement, url: &Url) -> Result<(), BrowserFailure> {
-        // A blank tab can already have a focused, empty omnibox before Ctrl+T.
-        // Keep unidentified controls in the snapshot so they cannot be mistaken for new tabs.
-        let before: Vec<_> = self.controls_of_type(window, UIA_TabItemControlTypeId)
-            .map_err(|_| OPEN_FAILED)?.into_iter()
-            .filter(|element| self.native_branch(element, window, false) != Some(false)).collect();
-        if before.is_empty() { return Err(OPEN_FAILED); }
-        let down = KEYBD_EVENT_FLAGS::default();
-        chrome_keys(hwnd, &[(VK_CONTROL, down), (VK_T, down), (VK_T, KEYEVENTF_KEYUP),
-            (VK_CONTROL, KEYEVENTF_KEYUP)])?;
-        let (tab, bar) = wait(Instant::now() + ACTIVATION_WAIT, || {
-            let tab = self.active_tab(window)?;
-            if !is_new_tab(&before, |old| unsafe {
-                self.client.CompareElements(old, &tab.element).ok().map(|same| same.as_bool())
-            }) { return None; }
-            let bar = self.focused_bar(window)?;
-            (value(&bar)?.is_empty() && self.tab_is_active(window, &tab, hwnd)?).then_some((tab, bar))
-        }).ok_or_else(|| OPEN_FAILED.with_detail("Could not confirm a new Chrome tab with a focused empty address bar".into()))?;
-        // Direct the URL only to this native control. Never use the clipboard
-        // (it may contain the publication) or type into a web document.
-        let pattern = value_pattern(&bar).map_err(|_| OPEN_FAILED)?;
-        unsafe { pattern.SetValue(&BSTR::from(url.as_str())) }
-            .map_err(|_| OPEN_FAILED.with_detail("Chrome rejected address entry".into()))?;
-        if value(&bar).as_deref() != Some(url.as_str())
-            || self.tab_is_selected(window, &tab) != Some(true)
-            || !self.focused_bar(window).is_some_and(|active| self.same(&bar, &active)) {
-            return Err(OPEN_FAILED.with_detail("Could not confirm the URL in the focused address bar".into()));
+    fn visible_documents(&self, window: &IUIAutomationElement) -> Option<Vec<IUIAutomationElement>> {
+        let mut documents = Vec::new();
+        for document in self.controls_of_type(window, UIA_DocumentControlTypeId).ok()? {
+            if !unsafe { document.CurrentIsOffscreen().ok()?.as_bool() }
+                && self.native_branch(&document, window, false)? {
+                documents.push(document);
+            }
         }
-        chrome_keys(hwnd, &[(VK_RETURN, down), (VK_RETURN, KEYEVENTF_KEYUP)])?;
-        // Wait for the edit to commit before releasing the serialized action.
-        // Redirects are valid for ordinary opens. Submission verifies identity separately.
-        wait(Instant::now() + DISCOVERY_WAIT, || {
-            let (address, editing) = self.omnibox(window)?;
-            (!editing && !temporary_address(&address)).then_some(())
-        }).ok_or_else(|| OPEN_FAILED.with_detail("Chrome did not confirm navigation from the address bar".into()))
+        Some(documents)
     }
 
     fn address_bar(&self, window: &IUIAutomationElement) -> Option<IUIAutomationElement> {
-        let edits = self.controls_of_type(window, UIA_EditControlTypeId).ok()?;
-        unique(edits.into_iter().filter(|edit| self.native_branch(edit, window, true) == Some(true)))
+        let mut bar = None;
+        for edit in self.controls_of_type(window, UIA_EditControlTypeId).ok()? {
+            if self.native_branch(&edit, window, true)? && bar.replace(edit).is_some() { return None; }
+        }
+        bar
     }
 
     fn omnibox(&self, window: &IUIAutomationElement) -> Option<(String, bool)> {
@@ -462,14 +494,9 @@ impl Automation {
     fn address_matches(&self, window: &IUIAutomationElement, target: &Url) -> Option<bool> {
         let (address, editing) = self.omnibox(window)?;
         selected_address_matches(&address, editing, target, || {
-            self.renderer_document(window, target).address_matches()
+            renderer_matches(self.visible_documents(window)?.into_iter(),
+                |document| value(document).and_then(|v| Url::parse(&v).ok()), target)
         })
-    }
-
-    fn selected_destination(&self, window: &IUIAutomationElement, target: &Url) -> Option<ChromeTab> {
-        let tab = self.active_tab(window)?;
-        (self.address_matches(window, target) == Some(true) && selected(&tab.selection) == Some(true))
-            .then_some(tab)
     }
 
     fn native_tab(&self, window: &IUIAutomationElement, element: IUIAutomationElement) -> Option<ChromeTab> {
@@ -486,7 +513,7 @@ impl Automation {
             let Some(tab) = self.native_tab(window, element) else { continue; };
             match selected(&tab.selection) {
                 Some(true) if self.address_matches(window, target) == Some(true)
-                    && selected(&tab.selection) == Some(true) => return Some(tab),
+                    && selected(&tab.selection) == Some(true) && Instant::now() < deadline => return Some(tab),
                 Some(false) => candidates.push(tab),
                 _ => continue,
             }
@@ -501,20 +528,24 @@ impl Automation {
     }
 
     fn composer(&self, document: &IUIAutomationElement) -> Option<(IUIAutomationElement, IUIAutomationValuePattern)> {
-        let mut editors = self.controls_of_type(document, UIA_EditControlTypeId).ok()?.into_iter()
-            .filter(|edit| visible(edit) && enabled(edit))
-            .filter_map(|edit| {
+        let mut editors = Vec::new();
+        for edit in self.controls_of_type(document, UIA_EditControlTypeId).ok()? {
+            unsafe {
+                if edit.CurrentIsOffscreen().ok()?.as_bool() || !edit.CurrentIsEnabled().ok()?.as_bool() {
+                    continue;
+                }
                 let pattern = value_pattern(&edit).ok()?;
-                (!unsafe { pattern.CurrentIsReadOnly().ok()?.as_bool() }).then_some((edit, pattern))
-            });
-        let first = editors.next()?;
-        let Some(second) = editors.next() else {
-            let id = unsafe { first.0.CurrentAutomationId().ok()? };
-            return (id != "pending-conversation-input").then_some(first);
+                if !pattern.CurrentIsReadOnly().ok()?.as_bool() {
+                    editors.push((edit.CurrentAutomationId().ok()?, edit, pattern));
+                }
+            }
+        }
+        let (id, edit, pattern) = if editors.len() == 1 {
+            editors.pop()?
+        } else {
+            unique(editors.into_iter().filter(|(id, _, _)| id == "prompt-textarea"))?
         };
-        unique([first, second].into_iter().chain(editors).filter(|(edit, _)| unsafe {
-            edit.CurrentAutomationId().is_ok_and(|id| id == "prompt-textarea")
-        }))
+        (id != "pending-conversation-input").then_some((edit, pattern))
     }
 
     fn conversation_ready(&self, edit: &IUIAutomationElement) -> Result<(), BrowserFailure> {
@@ -537,6 +568,18 @@ impl Automation {
         ready.then_some(()).ok_or(CONVERSATION_NOT_READY)
     }
 
+    fn enabled_send(&self, document: &IUIAutomationElement)
+        -> Result<Vec<IUIAutomationElement>, BrowserFailure> {
+        let mut enabled = Vec::new();
+        for button in self.send_buttons(document).map_err(|_| SEND_NOT_READY)? {
+            if !unsafe { button.CurrentIsOffscreen() }.map_err(|_| SEND_NOT_READY)?.as_bool()
+                && unsafe { button.CurrentIsEnabled() }.map_err(|_| SEND_NOT_READY)?.as_bool() {
+                enabled.push(button);
+            }
+        }
+        Ok(enabled)
+    }
+
     fn send_buttons(&self, document: &IUIAutomationElement)
         -> windows::core::Result<Vec<IUIAutomationElement>> {
         unsafe {
@@ -551,129 +594,167 @@ impl Automation {
         }
     }
 
-    fn active_tab(&self, window: &IUIAutomationElement) -> Option<ChromeTab> {
-        let controls = self.controls_of_type(window, UIA_TabItemControlTypeId).ok()?;
-        unique(controls.into_iter().filter_map(|element| self.native_tab(window, element))
-            .filter(|tab| selected(&tab.selection) == Some(true)))
-    }
-
-    fn tab_is_active(&self, window: &IUIAutomationElement, tab: &ChromeTab, hwnd: HWND) -> Option<bool> {
-        if !foreground_matches(hwnd)? { return Some(false); }
-        self.tab_is_selected(window, tab)
-    }
-
-    fn tab_is_selected(&self, window: &IUIAutomationElement, tab: &ChromeTab) -> Option<bool> {
-        selected(&tab.selection).or_else(|| {
-            let active = self.active_tab(window)?;
-            unsafe { self.client.CompareElements(&tab.element, &active.element).ok().map(|same| same.as_bool()) }
-        })
-    }
 }
 
-enum RendererDocument<T> {
-    Matching(T),
-    Addressless(T),
-    Conflicting(Url),
-    Unavailable,
+fn submission_document<T>(address: &str, editing: bool, target: &Url,
+    documents: impl Iterator<Item = T>, renderer_url: impl Fn(&T) -> Option<Url>) -> Option<T> {
+    if editing || conversation(target).is_none() { return None; }
+    let collapsed = matches!(address, "chatgpt.com" | "chatgpt.com/" | "https://chatgpt.com" | "https://chatgpt.com/");
+    if !collapsed && displayed_address_matches(address, target) != Some(true) { return None; }
+    let mut matching = None;
+    for document in documents {
+        let loaded = renderer_url(&document)?;
+        if loaded.as_str() == "chrome://find/" { continue; }
+        if !loaded.username().is_empty() || loaded.password().is_some()
+            || !is_target(&loaded, target) || matching.replace(document).is_some() { return None; }
+    }
+    matching
 }
 
-impl<T> RendererDocument<T> {
-    fn address_matches(&self) -> Option<bool> {
-        match self {
-            Self::Matching(_) => Some(true),
-            Self::Conflicting(_) => Some(false),
-            Self::Addressless(_) | Self::Unavailable => None,
-        }
-    }
-}
-
-fn submission_document<T>(address: &str, editing: bool, target: &Url, renderer: RendererDocument<T>,
-    renderer_confirmed: bool) -> Result<Option<T>, BrowserFailure> {
-    if !editing && temporary_address(address) { return Err(DOCUMENT_NOT_READY); }
-    let address_matches = selected_address_matches(address, editing, target, || renderer.address_matches());
-    match (address_matches, renderer) {
-        (Some(true), RendererDocument::Matching(document) | RendererDocument::Addressless(document)) =>
-            Ok(Some(document)),
-        (Some(false), RendererDocument::Conflicting(loaded)) if !editing => {
-            // A different loaded page can confirm a navigation. A lone omnibox
-            // change while the renderer is absent or still on the target cannot.
-            let without_scheme = loaded.as_str().split_once("://").map(|(_, rest)| rest);
-            let agrees = address == loaded.as_str()
-                || (matches!(loaded.scheme(), "http" | "https") && without_scheme.is_some_and(|rest| {
-                    let rest = rest.strip_prefix("www.").unwrap_or(rest);
-                    address == rest || rest.strip_suffix('/') == Some(address)
-                }))
-                || (!address.contains('…') && displayed_address_matches(address, &loaded)
-                    .unwrap_or(renderer_confirmed));
-            if agrees { Ok(None) } else { Err(DOCUMENT_NOT_READY) }
-        }
-        (Some(true), _) | (_, RendererDocument::Unavailable | RendererDocument::Conflicting(_)) =>
-            Err(DOCUMENT_NOT_READY),
-        _ => Err(TARGET_FAILED),
-    }
-}
-
-fn identify_renderer<T>(documents: impl Iterator<Item = T>, renderer_url: impl Fn(&T) -> Option<Url>, target: &Url)
-    -> RendererDocument<T> {
-    let mut documents = documents.peekable();
-    let Some(first) = documents.next() else { return RendererDocument::Unavailable; };
-    // A single Chrome document wrapper may have no address of its own.
-    if documents.peek().is_none() {
-        return match renderer_url(&first) {
-            Some(loaded) if is_target(&loaded, target) => RendererDocument::Matching(first),
-            Some(loaded) if temporary_address(loaded.as_str()) => RendererDocument::Unavailable,
-            Some(loaded) => RendererDocument::Conflicting(loaded),
-            None => RendererDocument::Addressless(first),
-        };
-    }
-    // Ancillary Chrome documents can be visible beside the selected renderer.
-    unique(std::iter::once(first).chain(documents)
+fn renderer_matches<T>(mut documents: impl Iterator<Item = T>,
+    renderer_url: impl Fn(&T) -> Option<Url>, target: &Url) -> Option<bool> {
+    let first = documents.next()?;
+    let Some(second) = documents.next() else {
+        let loaded = renderer_url(&first)?;
+        return (!temporary_address(loaded.as_str())).then(|| is_target(&loaded, target));
+    };
+    // Ancillary documents may coexist with one match during reuse discovery.
+    unique([first, second].into_iter().chain(documents)
         .filter(|document| renderer_url(document).is_some_and(|loaded| is_target(&loaded, target))))
-        .map_or(RendererDocument::Unavailable, RendererDocument::Matching)
+        .map(|_| true)
+}
+
+fn still_selected<T>(before: &[Window<T>], now: &[Window<T>], receiver: usize,
+    foreground: Option<bool>, same: impl Fn(&T, &T) -> Option<bool>) -> Option<()> {
+    if foreground != Some(true) || addition(before, now, &same).ok()?.is_some() { return None; }
+    let pinned = &before[receiver];
+    let current = now.iter().find(|w| w.id == pinned.id)?;
+    same(&pinned.tabs[pinned.selected], &current.tabs[current.selected])?.then_some(())
+}
+
+struct Destination {
+    desktop: Desktop,
+    receiver: usize,
+}
+
+impl Destination {
+    fn window(&self) -> &Window<IUIAutomationElement> {
+        &self.desktop[self.receiver]
+    }
+
+    fn active(&self) -> Option<()> {
+        let window = self.window();
+        let selection = unsafe {
+            window.tabs[window.selected].GetCurrentPatternAs(UIA_SelectionItemPatternId).ok()?
+        };
+        (selected(&selection)? && foreground_matches(window.id.0)?).then_some(())
+    }
+
+    fn verify(&self, uia: &Automation) -> Option<()> {
+        self.active()?;
+        let now = uia.desktop()?;
+        still_selected(&self.desktop, &now, self.receiver, foreground_matches(self.window().id.0),
+            |a, b| uia.compare(a, b))?;
+        self.active()
+    }
+}
+
+fn dispatch(uia: &Automation, url: &Url, primary: Option<&(HWND, IUIAutomationElement)>)
+    -> Result<Option<Destination>, BrowserFailure> {
+    let Some(before) = uia.desktop() else { return Ok(None); };
+    if let Some((hwnd, element)) = primary {
+        if !before.iter().any(|w| w.id.0 == *hwnd && uia.compare(element, &w.element) == Some(true))
+            || foreground_matches(*hwnd) != Some(true) { return Ok(None); }
+    } else if !before.is_empty() {
+        return Ok(None);
+    }
+    open(url)?;
+    let deadline = Instant::now() + DISCOVERY_WAIT;
+    Ok(wait(deadline, || {
+        let Some(desktop) = uia.desktop() else { return Some(None); };
+        match addition(&before, &desktop, |a, b| uia.compare(a, b)) {
+            Ok(None) => None,
+            Ok(Some(receiver)) => Some(Some(Destination { desktop, receiver })),
+            Err(()) => Some(None),
+        }
+    }).flatten())
+}
+
+fn bar_agrees(address: &str, url: &Url) -> bool {
+    displayed_address_matches(address, url) == Some(true)
+        || url.as_str().split_once("://").is_some_and(|(_, rest)| {
+            let bare = rest.strip_prefix("www.").unwrap_or(rest);
+            [rest, bare].iter().any(|s| address == *s || s.strip_suffix('/') == Some(address))
+        })
+}
+
+fn navigation_matches(target: &Url, address: &str, page: &Url, saw_request: bool) -> bool {
+    if temporary_address(address) || displayed_address_matches(address, page) == Some(false) {
+        return false;
+    }
+    is_target(page, target) || (saw_request && bar_agrees(address, page))
+}
+
+// The bar may show the request before a redirect commits. A final URL alone
+// cannot link an unrelated page to this navigation.
+fn confirm_open(uia: &Automation, destination: &Destination, url: &Url) -> bool {
+    let window = &destination.window().element;
+    let mut requested = false;
+    let mut loaded = None;
+    wait(Instant::now() + DISCOVERY_WAIT, || {
+        if destination.verify(uia).is_none() { return Some(false); }
+        let Some((address, false)) = uia.omnibox(window) else { return Some(false); };
+        let Some(documents) = uia.visible_documents(window) else { return Some(false); };
+        let mut page = None;
+        for document in documents {
+            let Some(raw) = value(&document) else { return Some(false); };
+            if raw.starts_with("chrome://") { continue; }
+            if temporary_address(&raw) && loaded.is_none() { continue; }
+            let Some(url) = web_url(&raw) else { return Some(false); };
+            if page.replace((document, url)).is_some() { return Some(false); }
+        }
+        let Some((document, page)) = page else {
+            requested |= bar_agrees(&address, url);
+            return if loaded.is_some() { Some(false) } else { None };
+        };
+        if !navigation_matches(url, &address, &page, requested) { return Some(false); }
+        if let Some(previous) = &loaded {
+            return Some(uia.compare(previous, &document) == Some(true)
+                && destination.active().is_some());
+        }
+        loaded = Some(document);
+        None
+    }) == Some(true)
 }
 
 pub(super) fn run(url: &Url, action: Option<super::BrowserAction>, revision: Option<&str>)
     -> Result<BrowserActionOutcome, BrowserFailure> {
     let uia = Automation::connect().map_err(|_| UIA_FAILED)?;
     let primary = uia.primary_window()?;
-    let (hwnd, window, tab) = match primary {
-        Some((hwnd, window)) => {
-            activate_window(hwnd, Instant::now() + ACTIVATION_WAIT)?;
-            let existing = reuse_or_open(action, || uia.scan_tabs(&window, url),
-                || uia.open_tab(hwnd, &window, url))?;
-            match existing {
-                Some(tab) => {
-                    activate_window(hwnd, Instant::now() + ACTIVATION_WAIT)?;
-                    (hwnd, window, tab)
-                }
-                None => {
-                    if revision.is_none() { return Ok(BrowserActionOutcome::Completed); }
-                    let tab = wait(Instant::now() + DISCOVERY_WAIT, || uia.selected_destination(&window, url))
-                        .ok_or(TARGET_FAILED)?;
-                    (hwnd, window, tab)
-                }
-            }
-        }
-        None => {
-            open(url)?;
-            if revision.is_none() { return Ok(BrowserActionOutcome::Completed); }
-            let deadline = Instant::now() + DISCOVERY_WAIT;
-            let (hwnd, window) = wait(deadline, || uia.primary_window().ok().flatten()).ok_or(TARGET_FAILED)?;
-            let tab = wait(deadline, || uia.selected_destination(&window, url)).ok_or(TARGET_FAILED)?;
-            activate_window(hwnd, Instant::now() + ACTIVATION_WAIT)?;
-            (hwnd, window, tab)
-        }
-    };
-    // The confirmed window and selected tab now belong to destination monitoring.
+    if let Some((hwnd, _)) = &primary {
+        activate_window(*hwnd, Instant::now() + ACTIVATION_WAIT)?;
+    }
+    let interrupted = BrowserActionOutcome::Interrupted { reason: Interruption::Departed };
+    let result = reuse_or_open(action, || {
+        let (hwnd, window) = primary.as_ref()?;
+        let tab = uia.scan_tabs(window, url)?;
+        Some((|| {
+            let desktop = uia.desktop()?;
+            let receiver = desktop.iter().position(|w| w.id.0 == *hwnd)?;
+            let current = &desktop[receiver];
+            if !uia.compare(window, &current.element)?
+                || !uia.compare(&tab.element, &current.tabs[current.selected])? { return None; }
+            Some(Destination { desktop, receiver })
+        })())
+    }, || dispatch(&uia, url, primary.as_ref()))?;
+    let Some(destination) = result else { return Ok(interrupted); };
     if let Some(revision) = revision {
-        let target = SubmissionTarget { hwnd, window: &window, url, tab, renderer_confirmed: false };
+        let target = SubmissionTarget { destination, url, document: None, editor: None };
         submit(&uia, target, revision)
-    } else if uia.tab_is_active(&window, &tab, hwnd) == Some(false) {
-        Ok(BrowserActionOutcome::Interrupted { reason: Interruption::Departed })
-    } else if uia.address_matches(&window, url) == Some(true) {
+    } else if confirm_open(&uia, &destination, url) {
         Ok(BrowserActionOutcome::Completed)
     } else {
-        Err(TAB_UNAVAILABLE)
+        Ok(interrupted)
     }
 }
 
@@ -698,60 +779,75 @@ fn wait_for_submission<T>(
 }
 
 struct SubmissionTarget<'a> {
-    hwnd: HWND,
-    window: &'a IUIAutomationElement,
+    destination: Destination,
     url: &'a Url,
-    tab: ChromeTab,
-    renderer_confirmed: bool,
+    document: Option<IUIAutomationElement>,
+    editor: Option<IUIAutomationElement>,
 }
 
-impl SubmissionTarget<'_> {
-    fn is_foreground(&self) -> Result<bool, BrowserFailure> {
-        foreground_matches(self.hwnd).ok_or(TARGET_FAILED)
+fn retain<T>(pinned: &mut Option<T>, observed: T, same: impl FnOnce(&T, &T) -> Option<bool>) -> Option<&T> {
+    if let Some(previous) = pinned.as_ref() {
+        if !same(previous, &observed)? { return None; }
     }
+    Some(pinned.get_or_insert(observed))
+}
 
-    fn document(&mut self, uia: &Automation) -> Result<Option<IUIAutomationElement>, BrowserFailure> {
-        if !uia.tab_is_active(self.window, &self.tab, self.hwnd).ok_or(TARGET_FAILED)? {
-            return Ok(None);
+type Composer = (IUIAutomationElement, IUIAutomationElement, IUIAutomationValuePattern);
+
+impl SubmissionTarget<'_> {
+    fn composer(&mut self, uia: &Automation) -> Result<Option<Composer>, BrowserFailure> {
+        if self.destination.verify(uia).is_none() { return Ok(None); }
+        let window = &self.destination.window().element;
+        let Some((address, editing)) = uia.omnibox(window) else { return Ok(None); };
+        let Some(documents) = uia.visible_documents(window) else { return Ok(None); };
+        if self.document.is_none() && documents.is_empty() && !editing
+            && (temporary_address(&address) || displayed_address_matches(&address, self.url) != Some(false)) {
+            return Err(DOCUMENT_NOT_READY);
         }
-        let (address, editing) = uia.omnibox(self.window).ok_or(TARGET_FAILED)?;
-        let renderer = uia.renderer_document(self.window, self.url);
-        let renderer_matches = matches!(renderer, RendererDocument::Matching(_));
-        let document = submission_document(&address, editing, self.url, renderer, self.renderer_confirmed)?;
-        self.renderer_confirmed |= renderer_matches && document.is_some();
-        Ok(document)
+        let Some(document) = submission_document(&address, editing, self.url, documents.into_iter(),
+            |d| value(d).and_then(|v| Url::parse(&v).ok())) else { return Ok(None); };
+        let Some(document) = retain(&mut self.document, document, |a, b| uia.compare(a, b))
+            else { return Ok(None); };
+        let Some((edit, pattern)) = uia.composer(document) else {
+            return if self.editor.is_some() { Ok(None) } else { Err(NOT_READY) };
+        };
+        let Some(edit) = retain(&mut self.editor, edit, |a, b| uia.compare(a, b))
+            else { return Ok(None); };
+        if self.destination.active().is_none() { return Ok(None); }
+        Ok(Some((document.clone(), edit.clone(), pattern)))
     }
+}
+
+fn focused(edit: &IUIAutomationElement) -> Option<bool> {
+    unsafe { Some(edit.CurrentHasKeyboardFocus().ok()?.as_bool()) }
 }
 
 fn submit(uia: &Automation, mut target: SubmissionTarget<'_>, revision: &str)
     -> Result<BrowserActionOutcome, BrowserFailure> {
-    let mut focus_requested = None;
-    let input = wait_for_submission(Instant::now() + Duration::from_secs(30), || {
-        let Some(document) = target.document(uia)? else { return Ok(None); };
-        let (edit, pattern) = uia.composer(&document).ok_or(NOT_READY)?;
+    let mut focus_requested = false;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let input = wait_for_submission(deadline, || {
+        let Some((_, edit, _)) = target.composer(uia)? else { return Ok(None); };
         uia.conversation_ready(&edit)?;
-        let has_focus = || unsafe { edit.CurrentHasKeyboardFocus() }.is_ok_and(|focused| focused.as_bool());
-        if !has_focus() {
-            if focus_requested.as_ref().is_some_and(|previous| uia.same(previous, &edit)) {
-                return Err(FOCUS_NOT_ACQUIRED);
-            }
-            let Some(current) = target.document(uia)? else { return Ok(None); };
-            if !uia.same(&document, &current) { return Err(DOCUMENT_NOT_READY); }
-            if !target.is_foreground()? { return Ok(None); }
+        let Some(has_focus) = focused(&edit) else { return Ok(None); };
+        if !has_focus {
+            if focus_requested { return Err(FOCUS_NOT_ACQUIRED); }
+            if target.composer(uia)?.is_none() || Instant::now() >= deadline { return Ok(None); }
             unsafe { edit.SetFocus() }.map_err(|_| FOCUS_REJECTED)?;
-            focus_requested = Some(edit.clone());
-            // Continue in this poll when Chrome has already applied focus.
-            if !has_focus() { return Err(FOCUS_NOT_ACQUIRED); }
+            focus_requested = true;
+            match focused(&edit) {
+                Some(true) => (),
+                Some(false) => return Err(FOCUS_NOT_ACQUIRED),
+                None => return Ok(None),
+            }
         }
-        let draft = unsafe { pattern.CurrentValue() }.map_err(|_| NOT_READY)?;
-        let draft = String::try_from(&draft).map_err(|_| NOT_READY)?;
-        let has_draft = !empty_composer(&draft, || range_text(&edit))
-            || uia.send_buttons(&document).map_err(|_| NOT_READY)?
-                .iter().any(|button| visible(button) && enabled(button));
-        let Some(current) = target.document(uia)? else { return Ok(None); };
-        if !uia.same(&document, &current) { return Err(DOCUMENT_NOT_READY); }
-        if !has_focus() { return Err(FOCUS_NOT_ACQUIRED); }
-        if !target.is_foreground()? { return Ok(None); }
+        let Some((document, edit, pattern)) = target.composer(uia)? else { return Ok(None); };
+        uia.conversation_ready(&edit)?;
+        let Ok(draft) = (unsafe { pattern.CurrentValue() }) else { return Ok(None); };
+        let Ok(draft) = String::try_from(&draft) else { return Ok(None); };
+        let Ok(buttons) = uia.enabled_send(&document) else { return Ok(None); };
+        let has_draft = !empty_composer(&draft, || range_text(&edit)) || !buttons.is_empty();
+        if focused(&edit) != Some(true) || target.destination.active().is_none() { return Ok(None); }
         Ok(Some((pattern, has_draft)))
     })?;
 
@@ -761,7 +857,7 @@ fn submit(uia: &Automation, mut target: SubmissionTarget<'_>, revision: &str)
     if has_draft { return Err(HAS_DRAFT); }
     unsafe { pattern.SetValue(&BSTR::from(revision)) }.map_err(|_| BrowserFailure::new(
         "WORK_POPUP_BROWSER_INPUT", "Chrome rejected the revision input",
-    ))?;
+    ).after_entry())?;
     invoke_send(uia, &mut target).map_err(BrowserFailure::after_entry)
 }
 
@@ -781,31 +877,31 @@ fn invoke_send(uia: &Automation, target: &mut SubmissionTarget<'_>)
     -> Result<BrowserActionOutcome, BrowserFailure> {
     let mut saw_content = false;
     let send = wait_for_submission(Instant::now() + Duration::from_secs(25), || {
-        let Some(document) = target.document(uia)? else { return Ok(None); };
-        let (edit, pattern) = uia.composer(&document).ok_or(NOT_READY)?;
-        if !composer_has_content(&edit, &pattern)? {
-            // SetValue can complete before Chrome exposes the edited content.
+        let Some((_, edit, pattern)) = target.composer(uia)? else { return Ok(None); };
+        if focused(&edit) != Some(true) { return Ok(None); }
+        let Ok(content) = composer_has_content(&edit, &pattern) else { return Ok(None); };
+        if !content {
             return if saw_content { Ok(None) } else { Err(INPUT_NOT_OBSERVED) };
         }
         saw_content = true;
-
-        let mut candidates = uia.send_buttons(&document).map_err(|_| SEND_NOT_READY)?.into_iter()
-            .filter(|button| visible(button) && enabled(button));
-        let button = candidates.next().ok_or(SEND_NOT_READY)?;
-        if candidates.next().is_some() { return Err(SEND_AMBIGUOUS); }
+        let Some((document, edit, pattern)) = target.composer(uia)? else { return Ok(None); };
+        let Ok(buttons) = uia.enabled_send(&document) else { return Ok(None); };
+        let button = match buttons.as_slice() {
+            [] => return Err(SEND_NOT_READY),
+            [button] => button,
+            _ => return Ok(Some(Err(SEND_AMBIGUOUS))),
+        };
         let invoke = unsafe { button.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) }
             .map_err(|_| SEND_NOT_READY)?;
-        let Some(current) = target.document(uia)? else { return Ok(None); };
-        if !uia.same(&document, &current) { return Err(DOCUMENT_NOT_READY); }
-        if !composer_has_content(&edit, &pattern)? { return Ok(None); }
-        if !enabled(&button) { return Err(SEND_NOT_READY); }
-        if !target.is_foreground()? { return Ok(None); }
-        Ok(Some(invoke))
+        if !matches!(composer_has_content(&edit, &pattern), Ok(true)) || !enabled(button)
+            || focused(&edit) != Some(true) || target.destination.active().is_none() { return Ok(None); }
+        Ok(Some(Ok(invoke)))
     })?;
     let Some(send) = send else {
         // An empty composer or departure after entry cannot confirm manual submission.
         return Ok(BrowserActionOutcome::Interrupted { reason: Interruption::CheckConversation });
     };
+    let send = send?;
     unsafe { send.Invoke() }.map_err(|_| BrowserFailure::new(
         "WORK_POPUP_BROWSER_SUBMIT", "Chrome did not confirm Send invocation",
     ))?;
@@ -815,21 +911,58 @@ fn invoke_send(uia: &Automation, target: &mut SubmissionTarget<'_>)
 #[cfg(test)]
 mod tests {
     use super::{
-        composer_action_ready, displayed_address_matches, empty_composer, identify_renderer,
+        composer_action_ready, displayed_address_matches, empty_composer, renderer_matches,
         selected_address_matches, submission_document, wait_for_submission, web_url, Duration, Instant, Url,
-        BSTR, CONVERSATION_NOT_READY, DOCUMENT_NOT_READY, RESPONSE_GENERATING, SEND_NOT_READY, TARGET_FAILED,
+        BSTR, CONVERSATION_NOT_READY, DOCUMENT_NOT_READY, RESPONSE_GENERATING, SEND_NOT_READY,
     };
 
     #[test]
-    fn new_tab_requires_positive_difference_from_every_existing_tab() {
-        let before = [1, 2];
-        for active in [1, 2] {
-            assert!(!super::is_new_tab(&before, |old| Some(*old == active)));
+    #[ignore = "requires Windows Chrome and an independently opened new tab"]
+    fn observe_native_addition() {
+        let uia = super::Automation::connect().unwrap();
+        let before = uia.desktop().expect("complete native inventory");
+        println!("baseline windows={} tabs={}", before.len(), before.iter().map(|w| w.tabs.len()).sum::<usize>());
+        let acquired = super::wait(Instant::now() + Duration::from_secs(45), || {
+            let now = uia.desktop().expect("complete follow-up");
+            let index = super::addition(&before, &now, |a,b| uia.compare(a,b)).expect("continuity")?;
+            println!("windows={} receiver={} tabs={}", now.len(), index, now[index].tabs.len());
+            Some(super::Destination { desktop: now, receiver: index })
+        });
+        let destination = acquired.expect("no addition");
+        let current = uia.desktop().expect("stable follow-up");
+        assert!(matches!(super::addition(&destination.desktop, &current,
+            |a, b| uia.compare(a, b)), Ok(None)));
+        let pinned = destination.window();
+        let receiver = current.iter().find(|w| w.id == pinned.id).unwrap();
+        assert_eq!(uia.compare(&pinned.tabs[pinned.selected], &receiver.tabs[receiver.selected]), Some(true));
+    }
+
+    #[test]
+    fn addition_requires_complete_continuity_and_one_selected_receiver() {
+        let window = |pid, tabs: &[i32], selected| super::Window {
+            id: (super::HWND::default(), pid), element: pid as i32, tabs: tabs.to_vec(), selected,
+        };
+        let same = |a: &i32, b: &i32| Some(a == b);
+        let first = || window(1, &[11, 12], 0);
+        let second = || window(2, &[21], 0);
+        let before = [first(), second()];
+        assert_eq!(super::addition(&[], &[first()], same), Err(()));
+        assert_eq!(super::addition(&[], &[second()], same), Ok(Some(0)));
+        assert_eq!(super::addition(&before, &[second(), first()], same), Ok(None));
+        let warm = [first(), window(2, &[21, 22], 1)];
+        assert_eq!(super::addition(&before, &warm, same), Ok(Some(1)));
+        assert_eq!(super::addition(&before, &warm, |a, b| {
+            if *a == 11 && *b == 22 { None } else { same(a, b) }
+        }), Err(()));
+        for conflict in [
+            vec![first()], vec![first(), window(2, &[22], 0)],
+            vec![first(), window(2, &[21, 22], 0)],
+            vec![first(), window(2, &[21, 22, 23], 2)],
+            vec![window(1, &[11, 12, 13], 2), window(2, &[21, 22], 1)],
+            vec![window(1, &[11], 0), window(2, &[21, 12], 1)],
+        ] {
+            assert_eq!(super::addition(&before, &conflict, same), Err(()));
         }
-        assert!(!super::is_new_tab(&before, |old| (*old == 1).then_some(false)));
-        assert!(!super::is_new_tab::<u8>(&[], |_| Some(false)));
-        assert!(super::is_new_tab(&before, |old| Some(*old == 3)));
-        assert!(!super::is_new_tab(&[1, 2, 3], |old| Some(*old == 3)));
     }
 
     #[test]
@@ -841,11 +974,11 @@ mod tests {
                 assert_ne!(*address, "unvisited");
                 selected_address_matches(address, address.is_empty(), &target, || {
                     let pages = ["chrome://new-tab-page/", "chrome://reading-list/"];
-                    identify_renderer(pages.iter(), |page| Url::parse(page).ok(), &target).address_matches()
+                    renderer_matches(pages.iter(), |page| Url::parse(page).ok(), &target)
                 })
             })
         }, || panic!("unexpected new tab"));
-        assert_eq!(result.ok().flatten(), Some(target.as_str()));
+        assert_eq!(result.ok(), Some(target.as_str()));
     }
 
     #[test]
@@ -859,8 +992,8 @@ mod tests {
         ] {
             let mut opens = 0;
             let result = super::reuse_or_open(None,
-                || super::find_match(tabs, deadline, |tab| *tab),
-                || { opens += 1; Ok(()) });
+                || super::find_match(tabs, deadline, |tab| *tab).map(Some),
+                || { opens += 1; Ok(None) });
             assert!(matches!(result, Ok(None)));
             assert_eq!(opens, 1);
         }
@@ -869,8 +1002,8 @@ mod tests {
     #[test]
     fn direct_open_skips_discovery_and_navigation_errors_propagate() {
         let action = super::super::BrowserAction::OpenNewTab;
-        assert!(matches!(super::reuse_or_open::<()>(Some(action), || panic!(), || Ok(())), Ok(None)));
-        let error = super::reuse_or_open::<()>(None, || None, || Err(super::OPEN_FAILED)).unwrap_err();
+        assert!(matches!(super::reuse_or_open::<()>(Some(action), || panic!(), || Ok(())), Ok(())));
+        let error = super::reuse_or_open::<()>(None, || None, || Err(super::BrowserFailure::new("WORK_POPUP_BROWSER_LAUNCH", "failed"))).unwrap_err();
         assert_eq!(error.code, "WORK_POPUP_BROWSER_LAUNCH");
     }
 
@@ -910,22 +1043,20 @@ mod tests {
     }
 
     #[test]
-    fn submission_document_prefers_the_matching_renderer_among_visible_documents() {
+    fn only_an_affirmative_loaded_conversation_authorizes_submission() {
         let target = web_url("https://chatgpt.com/g/g-p-example/c/target").unwrap();
         let renderer = "https://chatgpt.com/g/g-p-example/c/target/";
         let other = "https://chatgpt.com/g/g-p-other/c/target";
-        let select = |documents: Vec<&'static str>| {
-            let document = identify_renderer(documents.into_iter(), |address| Url::parse(address).ok(), &target);
-            submission_document(target.as_str(), false, &target, document, false)
-                .map(|document| document.unwrap())
+        let select = |address, editing, docs: Vec<&'static str>| {
+            submission_document(address, editing, &target, docs.into_iter(), |v| Url::parse(v).ok())
         };
-
-        assert_eq!(select(vec!["chrome://find/", renderer]).ok(), Some(renderer));
-        assert_eq!(select(vec![other, renderer]).ok(), Some(renderer));
-        assert_eq!(select(vec![""]).ok(), Some(""));
-        assert_eq!(select(vec![other]).err().unwrap().code, DOCUMENT_NOT_READY.code);
-        for ambiguous in [vec![], vec!["", ""], vec![renderer, renderer], vec![other, ""]] {
-            assert_eq!(select(ambiguous).err().unwrap().code, "WORK_POPUP_BROWSER_DOCUMENT");
+        assert_eq!(select(target.as_str(), false, vec![renderer]), Some(renderer));
+        assert_eq!(select("chatgpt.com", false, vec![renderer]), Some(renderer));
+        assert_eq!(select(other, false, vec![renderer]), None);
+        assert_eq!(select(target.as_str(), true, vec![renderer]), None);
+        for docs in [vec![], vec![""], vec![renderer, ""], vec!["about:blank", ""], vec![other], vec![other, renderer],
+            vec![renderer, renderer], vec!["http://chatgpt.com/g/g-p-example/c/target"]] {
+            assert_eq!(select(target.as_str(), false, docs), None);
         }
     }
 
@@ -937,8 +1068,7 @@ mod tests {
         let ancillary = "chrome://find/";
         let check = |address, editing, documents: &[&str]| {
             selected_address_matches(address, editing, &target, || {
-                identify_renderer(documents.iter(), |value| Url::parse(value).ok(), &target)
-                    .address_matches()
+                renderer_matches(documents.iter(), |value| Url::parse(value).ok(), &target)
             })
         };
 
@@ -954,26 +1084,69 @@ mod tests {
     }
 
     #[test]
-    fn submission_waits_for_restored_identity_and_cancels_on_confirmed_navigation() {
-        let target = web_url("https://chatgpt.com/c/target").unwrap();
-        let other = "https://chatgpt.com/c/other";
-        let observe = |address, editing, documents: &[&'static str], confirmed| {
-            let renderer = identify_renderer(documents.iter().copied(), |url| Url::parse(url).ok(), &target);
-            submission_document(address, editing, &target, renderer, confirmed)
-                .map_err(|failure| failure.code)
-        };
+    fn redirect_needs_a_request_observation_and_consistent_final_address() {
+        let from = web_url("http://example.org/request").unwrap();
+        let to = web_url("https://example.org/final").unwrap();
+        let seen = super::bar_agrees("example.org/request", &from);
+        assert!(seen);
+        assert!(super::navigation_matches(&from, "example.org/request", &from, false));
+        assert!(super::navigation_matches(&from, "example.org/final", &to, seen));
+        assert!(!super::navigation_matches(&from, "example.org/final", &to, false));
+        assert!(!super::navigation_matches(&from, "example.org/request", &to, seen));
+    }
 
-        for address in ["", "about:blank", "chrome-error://chromewebdata/", other] {
-            assert_eq!(observe(address, false, &[], false), Err(DOCUMENT_NOT_READY.code));
+    #[test]
+    fn uncertainty_stops_the_current_and_subsequent_authorizations() {
+        let target = web_url("https://chatgpt.com/g/g-p-test/c/abc").unwrap();
+        let window = |tabs, selected| super::Window {
+            id: (super::HWND::default(), 1), element: 10, tabs, selected,
+        };
+        let before = [window(vec![1, 2], 1)];
+        for fault in ["none", "competition", "comparison", "foreground", "selection",
+            "replacement", "editor", "addressless", "project"] {
+            for fault_stage in 0..=2 {
+                let mut document = Some(3);
+                let mut editor = Some(5);
+                let mut counts = [0, 0, 0];
+                for (stage, count) in counts.iter_mut().enumerate() {
+                    let fault = if stage == fault_stage { fault } else { "none" };
+                    let now = [match fault {
+                        "competition" => window(vec![1, 2, 3], 2),
+                        "selection" => window(vec![1, 2], 0),
+                        _ => window(vec![1, 2], 1),
+                    }];
+                    let same = |a: &i32, b: &i32| (fault != "comparison").then_some(a == b);
+                    let authorized = wait_for_submission(Instant::now() + super::DISCOVERY_WAIT, || {
+                        Ok(super::still_selected(&before, &now, 0, Some(fault != "foreground"), same)
+                            .and_then(|_| submission_document(target.as_str(), false, &target,
+                                [if fault == "replacement" { 4 } else { 3 }].into_iter(), |_| match fault {
+                                    "addressless" => None,
+                                    "project" => web_url("https://chatgpt.com/g/g-p-other/c/abc"),
+                                    _ => Some(target.clone()),
+                                }))
+                            .and_then(|d| super::retain(&mut document, d, same).copied())
+                            .and_then(|_| super::retain(&mut editor, if fault == "editor" { 6 } else { 5 }, same).copied()))
+                    });
+                    if !matches!(authorized, Ok(Some(_))) { break; }
+                    *count += 1;
+                }
+                let expected = if fault == "none" { [1, 1, 1] }
+                    else if fault_stage == 2 { [1, 1, 0] }
+                    else if fault_stage == 1 { [1, 0, 0] }
+                    else { [0, 0, 0] };
+                assert_eq!(counts, expected, "{fault} at {fault_stage}");
+            }
         }
-        assert_eq!(observe(other, false, &["https://chatgpt.com/c/target"], true), Err(TARGET_FAILED.code));
-        assert_eq!(observe("chatgpt.com", false, &[other], false), Err(DOCUMENT_NOT_READY.code));
-        assert_eq!(observe(other, false, &[other], false), Ok(None));
-        assert_eq!(observe("example.org", false, &["https://www.example.org/"], false), Ok(None));
-        assert_eq!(observe(other, true, &[other], true), Err(DOCUMENT_NOT_READY.code));
-        assert_eq!(observe("chrome://settings/", false, &["chrome://settings/"], true), Ok(None));
-        assert_eq!(observe("chatgpt.com", false, &["https://chatgpt.com/c/target/"], false),
-            Ok(Some("https://chatgpt.com/c/target/")));
+    }
+
+    #[test]
+    fn pinned_elements_never_follow_replacement_or_unknown_identity() {
+        let mut pinned = None;
+        for next in [1, 1, 2, 0] {
+            let held = super::retain(&mut pinned, next, |a, b| (*b != 0).then_some(a == b));
+            assert_eq!(held.is_some(), next == 1);
+            assert_eq!(pinned, Some(1));
+        }
     }
 
     #[test]

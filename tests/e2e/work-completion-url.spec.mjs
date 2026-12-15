@@ -305,7 +305,11 @@ test('completion URL draft actions preserve the full value and never save or sub
   });
   await open.click();
   await expect(dialog(page).getByRole('status').filter({ hasText: 'Opening the page was interrupted.' })).toBeVisible();
-  expect((await actions()).at(-1)).toEqual(['work_completion_url', { url: longUrl, action: 'open_new_tab' }]);
+  const request = ['work_completion_url', { url: longUrl, action: 'open_new_tab' }];
+  expect((await actions()).slice(1)).toEqual([request, request]);
+  await expect(dialog(page)).toBeVisible();
+  await expect(field(page)).toHaveValue(longUrl);
+  await expect(trigger(page)).toHaveValue('send-revision');
   expect(await storedTabs(page)).toEqual(saved);
 
   await page.evaluate(() => {
@@ -681,9 +685,12 @@ test('completion URL popup uses click-time originating tab and captured publicat
   });
   await click();
   await expect.poll(cards).toMatchObject([{ id: failedCard.id, result: { outcome: 'interrupted', reason: 'browserDeparted' } }]);
-  await click('dismiss');
+  await expect.poll(() => page.evaluate(() => window.exportFixture.action)).toBeNull();
+  expect(await actions()).toEqual([...failed, ...failed, ...failed, ...failed]);
+  await page.evaluate(() => { window.exportFixture.browserOutcome = { outcome: 'completed' }; });
+  await click();
   await expect.poll(cards).toEqual([]);
-  await expect.poll(actions).toEqual([...failed, ...failed, ...failed, ...failed]);
+  expect(await actions()).toEqual([...failed, ...failed, ...failed, ...failed, ...failed]);
   await page.evaluate(() => {
     window.exportFixture.actions = [];
     window.exportFixture.activationRejected = true;

@@ -60,10 +60,16 @@ pub async fn work_completion_url<R: Runtime>(
     if window.label() != "main" {
         return Err(BrowserFailure::new("WORK_POPUP_BROWSER_ORIGIN", "Expected the Hub main window"));
     }
-    let url = web_url(&url).ok_or(BrowserFailure::new(
+    let url = validate_request(&url, revision.as_deref(), action)?;
+    run_browser_action(move || chrome::run(&url, action, revision.as_deref())).await
+}
+
+fn validate_request(url: &str, revision: Option<&str>, action: Option<BrowserAction>)
+    -> Result<Url, BrowserFailure> {
+    let url = web_url(url).ok_or(BrowserFailure::new(
         "WORK_POPUP_BROWSER_URL", "Expected an HTTP or HTTPS URL without credentials",
     ))?;
-    if let Some(revision) = &revision {
+    if let Some(revision) = revision {
         if action.is_some() {
             return Err(BrowserFailure::new("WORK_POPUP_BROWSER_MESSAGE", "Open New Tab cannot submit a revision"));
         }
@@ -74,7 +80,7 @@ pub async fn work_completion_url<R: Runtime>(
             return Err(BrowserFailure::new("WORK_POPUP_BROWSER_MESSAGE", "Invalid publication text"));
         }
     }
-    run_browser_action(move || chrome::run(&url, action, revision.as_deref())).await
+    Ok(url)
 }
 
 async fn run_browser_action(
@@ -139,6 +145,20 @@ fn path_id(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_open_and_missing_publication_are_url_only() {
+        let chat = "https://chatgpt.com/c/target";
+        let ordinary = "https://example.org/draft?part=1#end";
+        let new_tab = Some(BrowserAction::OpenNewTab);
+        for action in [None, new_tab] {
+            assert_eq!(validate_request(ordinary, None, action).ok(), web_url(ordinary));
+            assert_eq!(validate_request(chat, None, action).ok(), web_url(chat));
+        }
+        assert!(validate_request(chat, Some("revision"), new_tab).is_err());
+        assert!(validate_request(ordinary, Some("revision"), None).is_err());
+        assert!(validate_request(chat, Some("revision"), None).is_ok());
+    }
 
     #[test]
     fn browser_results_distinguish_interruption_from_failure_after_entry() {
