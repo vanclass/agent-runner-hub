@@ -458,8 +458,7 @@ impl Automation {
     fn address_matches(&self, window: &IUIAutomationElement, target: &Url) -> Option<bool> {
         let (address, editing) = self.omnibox(window)?;
         selected_address_matches(&address, editing, target, || {
-            renderer_matches(self.visible_documents(window)?.into_iter(),
-                |document| value(document).and_then(|v| Url::parse(&v).ok()), target)
+            renderer_matches(self.visible_documents(window)?.iter().map(value), target)
         })
     }
 
@@ -560,17 +559,22 @@ impl Automation {
 
 }
 
+fn ancillary_document(raw: &str) -> bool {
+    matches!(raw, "chrome://find/" | "chrome://read-later.top-chrome/")
+}
+
 fn submission_document<T>(address: &str, editing: bool, target: &Url,
-    documents: impl Iterator<Item = T>, renderer_url: impl Fn(&T) -> Option<Url>) -> Result<T, &'static str> {
+    documents: impl Iterator<Item = T>, renderer_url: impl Fn(&T) -> Option<String>) -> Result<T, &'static str> {
     if editing { return Err("editing"); }
     if conversation(target).is_none() { return Err("identity_mismatch"); }
     let collapsed = matches!(address, "chatgpt.com" | "chatgpt.com/" | "https://chatgpt.com" | "https://chatgpt.com/");
     if !collapsed { require_match(displayed_address_matches(address, target), "identity_mismatch")?; }
     let mut matching = None;
     for document in documents {
-        let loaded = renderer_url(&document).ok_or("incomplete")?;
-        if temporary_address(loaded.as_str()) { return Err("incomplete"); }
-        if loaded.as_str() == "chrome://find/" { continue; }
+        let raw = renderer_url(&document).ok_or("incomplete")?;
+        if ancillary_document(&raw) { continue; }
+        if temporary_address(&raw) { return Err("incomplete"); }
+        let loaded = Url::parse(&raw).map_err(|_| "incomplete")?;
         if !loaded.username().is_empty() || loaded.password().is_some()
             || !is_target(&loaded, target) { return Err("identity_mismatch"); }
         if matching.replace(document).is_some() { return Err("ambiguous"); }
@@ -578,17 +582,17 @@ fn submission_document<T>(address: &str, editing: bool, target: &Url,
     matching.ok_or("missing")
 }
 
-fn renderer_matches<T>(mut documents: impl Iterator<Item = T>,
-    renderer_url: impl Fn(&T) -> Option<Url>, target: &Url) -> Option<bool> {
-    let first = documents.next()?;
-    let Some(second) = documents.next() else {
-        let loaded = renderer_url(&first)?;
-        return (!temporary_address(loaded.as_str())).then(|| is_target(&loaded, target));
-    };
-    // Ancillary documents may coexist with one match during reuse discovery.
-    unique([first, second].into_iter().chain(documents)
-        .filter(|document| renderer_url(document).is_some_and(|loaded| is_target(&loaded, target))))
-        .map(|_| true)
+fn renderer_matches(documents: impl ExactSizeIterator<Item = Option<String>>, target: &Url) -> Option<bool> {
+    let single = documents.len() == 1;
+    let mut page = None;
+    for document in documents {
+        let raw = document?;
+        if ancillary_document(&raw) { continue; }
+        if page.replace(web_url(&raw)?).is_some() { return None; }
+    }
+    // Only a lone renderer can establish a negative result during discovery.
+    let matches = is_target(&page?, target);
+    (matches || single).then_some(matches)
 }
 
 fn require_match(observation: Option<bool>, mismatch: &'static str) -> Result<(), &'static str> {
@@ -659,12 +663,12 @@ fn destination_evidence(address: &str, editing: bool, target: &Url,
     if displayed_address_matches(address, target) == Some(false) {
         return Err("navigation_mismatch");
     }
-    let count = documents.len();
+    let empty = documents.len() == 0;
     let mut matched = false;
-    for raw in documents {
+    let mut pages = documents.filter(|raw| !raw.as_deref().is_some_and(ancillary_document)).peekable();
+    while let Some(raw) = pages.next() {
         let raw = raw.ok_or("incomplete")?;
-        if raw == "chrome://find/" { continue; }
-        if ordinary_open && count == 1 && raw == "about:blank" && bar_agrees(address, target) {
+        if ordinary_open && !matched && raw == "about:blank" && pages.peek().is_none() && bar_agrees(address, target) {
             return Ok(true);
         }
         if temporary_address(&raw) { return Err("incomplete"); }
@@ -673,7 +677,9 @@ fn destination_evidence(address: &str, editing: bool, target: &Url,
         if matched { return Err("ambiguous"); }
         matched = true;
     }
-    if matched || bar_agrees(address, target) { Ok(count == 0) } else { Err("incomplete") }
+    if matched { return Ok(false); }
+    if (empty || ordinary_open) && bar_agrees(address, target) { return Ok(true); }
+    Err("incomplete")
 }
 
 fn bar_agrees(address: &str, url: &Url) -> bool {
@@ -709,7 +715,7 @@ fn confirm_open(uia: &Automation, destination: &Destination, url: &Url) -> Resul
         let mut page = None;
         for document in documents {
             let raw = value(&document)?;
-            if raw.starts_with("chrome://") { continue; }
+            if ancillary_document(&raw) { continue; }
             if temporary_address(&raw) && loaded.is_none() { continue; }
             let Some(url) = web_url(&raw) else { return Some(Err("incomplete")); };
             if page.replace((document, url)).is_some() { return Some(Err("ambiguous")); }
@@ -807,8 +813,8 @@ impl SubmissionTarget<'_> {
                 && displayed_address_matches(&address, self.url) != Some(false))) {
             return Err(DOCUMENT_NOT_READY);
         }
-        let document = submission_document(&address, editing, self.url, documents.into_iter(),
-            |d| value(d).and_then(|v| Url::parse(&v).ok())).map_err(renderer)?;
+        let document = submission_document(&address, editing, self.url, documents.into_iter(), value)
+            .map_err(renderer)?;
         let document = retain(&mut self.document, document, |a, b| uia.compare(a, b)).map_err(renderer)?;
         let Some((edit, pattern)) = uia.composer(document) else {
             return if self.editor.is_some() { Err(composer("unavailable")) } else { Err(NOT_READY) };
@@ -918,7 +924,7 @@ fn invoke_send(uia: &Automation, target: &mut SubmissionTarget<'_>)
 mod tests {
     use super::{
         composer_action_ready, displayed_address_matches, empty_composer, renderer_matches,
-        selected_address_matches, submission_document, wait_for_submission, web_url, Duration, Instant, Url,
+        selected_address_matches, submission_document, wait_for_submission, web_url, Duration, Instant,
         BSTR, CONVERSATION_NOT_READY, DOCUMENT_NOT_READY, RESPONSE_GENERATING, SEND_NOT_READY,
     };
 
@@ -1045,6 +1051,30 @@ mod tests {
     }
 
     #[test]
+    fn reading_list_does_not_replace_or_conflict_with_the_selected_page() {
+        let target = web_url("https://chatgpt.com/g/g-p-example/c/target").unwrap();
+        let page = target.as_str();
+        let panel = "chrome://read-later.top-chrome/";
+        let check = |docs: &[&str]| {
+            let acquisition = super::destination_evidence(page, false, &target,
+                docs.iter().map(|raw| Some(raw.to_string())), false);
+            let submission = submission_document("chatgpt.com", false, &target,
+                docs.iter().copied(), |raw| Some(raw.to_string())).map(|doc| doc == page);
+            let discovery = renderer_matches(docs.iter().map(|raw| Some(raw.to_string())), &target);
+            (acquisition, submission, discovery)
+        };
+        for docs in [[page, panel], [panel, page]] {
+            assert_eq!(check(&docs), (Ok(false), Ok(true), Some(true)));
+        }
+        for docs in [vec![panel], vec![panel, page, page], vec![page, panel, "https://chatgpt.com/c/other"],
+            vec![panel, "https://chatgpt.com/g/g-p-other/c/target", page], vec![page, "chrome://reading-list/"],
+            vec![page, "chrome://read-later.top-chrome/?other"], vec![page, panel, ""]] {
+            let (acquisition, submission, discovery) = check(&docs);
+            assert!(acquisition.is_err() && submission.is_err() && discovery != Some(true), "{docs:?}");
+        }
+    }
+
+    #[test]
     fn unresolved_and_blank_tabs_do_not_hide_a_later_match() {
         let target = web_url("https://chatgpt.com/c/target").unwrap();
         let tabs = vec!["", "chatgpt.com", "https://example.org", target.as_str(), "unvisited"];
@@ -1053,7 +1083,7 @@ mod tests {
                 assert_ne!(*address, "unvisited");
                 selected_address_matches(address, address.is_empty(), &target, || {
                     let pages = ["chrome://new-tab-page/", "chrome://reading-list/"];
-                    renderer_matches(pages.iter(), |page| Url::parse(page).ok(), &target)
+                    renderer_matches(pages.iter().map(|page| Some(page.to_string())), &target)
                 })
             })
         }, || panic!("unexpected new tab"));
@@ -1180,7 +1210,7 @@ mod tests {
         let renderer = "https://chatgpt.com/g/g-p-example/c/target/";
         let other = "https://chatgpt.com/g/g-p-other/c/target";
         let select = |address, editing, docs: Vec<&'static str>| {
-            submission_document(address, editing, &target, docs.into_iter(), |v| Url::parse(v).ok()).ok()
+            submission_document(address, editing, &target, docs.into_iter(), |v| Some(v.to_string())).ok()
         };
         assert_eq!(select(target.as_str(), false, vec![renderer]), Some(renderer));
         assert_eq!(select("chatgpt.com", false, vec![renderer]), Some(renderer));
@@ -1200,7 +1230,7 @@ mod tests {
         let ancillary = "chrome://find/";
         let check = |address, editing, documents: &[&str]| {
             selected_address_matches(address, editing, &target, || {
-                renderer_matches(documents.iter(), |value| Url::parse(value).ok(), &target)
+                renderer_matches(documents.iter().map(|value| Some(value.to_string())), &target)
             })
         };
 
@@ -1222,6 +1252,10 @@ mod tests {
         let acquire = |address, docs: &[&str]| {
             super::destination_evidence(address, false, &url, docs.iter().map(|v| Some(v.to_string())), true)
         };
+        let panel = "chrome://read-later.top-chrome/";
+        assert_eq!(acquire("example.org/request", &[panel, "about:blank"]), Ok(true));
+        assert_eq!(acquire("example.org/request", &["about:blank", panel]), Ok(true));
+        assert_eq!(acquire("example.org/request", &[panel, url.as_str()]), Ok(false));
         let pending = acquire("example.org/request", &["about:blank"]).unwrap();
         assert!(super::navigation_matches(&url, "example.org/final", &redirected, pending));
         assert!(!super::navigation_matches(&url, "example.org/other", &redirected, pending));
