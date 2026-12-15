@@ -263,8 +263,56 @@ async function verifyTabTaskActions(hub, root, [record, other]) {
   return settleDetachedInTab(hub, root, record, other, connection);
 }
 
+function traceSettlement() {
+  const times = window.settlementTimes = {};
+  const mark = name => { times[name] ??= performance.now(); };
+  const click = event => {
+    if (event.target.closest('[data-context-item="settle"]')) mark('click');
+  };
+  document.addEventListener('click', click, true);
+  const observer = new MutationObserver(() => {
+    const activity = document.querySelector('.hub-activity');
+    if (times.click && activity?.getClientRects().length && /Preparing settlement|정산 준비 중/u.test(activity.textContent))
+      mark('preparing');
+  });
+  observer.observe(document.body, { subtree: true, childList: true, characterData: true });
+  const callbacks = window.__TAURI_INTERNALS__.callbacks, set = callbacks.set;
+  callbacks.set = function(id, callback) {
+    return set.call(this, id, value => {
+      if (value?.response?.result?.action === 'settle') mark('candidates');
+      return callback(value);
+    });
+  };
+  const fetch = window.fetch, bridge = window.chrome.webview, send = bridge.postMessage;
+  function request(cmd, payload) {
+    if (cmd === 'workload_management_submit' && payload.method.startsWith('workload.actions.'))
+      mark(payload.method);
+    if (cmd === 'runner_feature' && payload.request.request?.operation === 'workload.settle') mark('submit');
+  }
+  window.fetch = function(url, init) {
+    const cmd = decodeURIComponent(new URL(url, location.href).pathname.slice(1));
+    if (cmd === 'workload_management_submit' || cmd === 'runner_feature') request(cmd, JSON.parse(init.body));
+    return fetch.call(this, url, init);
+  };
+  bridge.postMessage = function(raw) {
+    const msg = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    request(msg.cmd, msg.payload);
+    return send.call(this, raw);
+  };
+  window.stopSettlementTrace = () => {
+    observer.disconnect();
+    document.removeEventListener('click', click, true);
+    callbacks.set = set;
+    window.fetch = fetch;
+    bridge.postMessage = send;
+    return times;
+  };
+}
+
 async function settleDetachedInTab(hub, root, record, other, connection) {
   const { browser, dom, tabs, observations, terminal } = hub;
+  await browser.execute(traceSettlement);
+  assert.equal((await mountedRunner(browser, 'trace-settlement', settlementMs)).session, connection.session);
   await verifyTabDetach(hub, root, record.workload);
   const detached = await browser.execute(id => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1'))
     .tabs.find(tab => tab.id === id)?.detachedRecovery, connection.tab);
@@ -291,10 +339,16 @@ async function settleDetachedInTab(hub, root, record, other, connection) {
   await tabs.openMenu(connection.tab);
   assert.equal(await dom.state(menu + ' [data-context-item="settle"]'), null);
   await dom.key(menu, 'Escape');
+  const times = await browser.execute(() => window.stopSettlementTrace());
+  assert.ok(Number.isFinite(times.click));
+  const elapsedMs = Object.fromEntries(Object.entries(times).map(([key, time]) => [key, time - times.click]));
+  console.log('Tab settlement elapsed ms', elapsedMs);
+  assert.equal(times['workload.actions.discover'], undefined);
+  assert.ok(Number.isFinite(times['workload.actions.resolve']));
   const output = (await terminal.buffer()).full;
-  assert.ok(/settlement completed|작업 트리 \d+ 정리를 완료했습니다\./iu.test(output),
+  assert.ok(/Worktree cleanup complete|작업 트리 정리 완료/iu.test(output),
     'Runner did not render settlement completion');
-  return { tab: connection.tab, finalizeCancelled: true, keyboardFocus: true, exactSettlement: receipt.reply.selection };
+  return { tab: connection.tab, finalizeCancelled: true, keyboardFocus: true, exactSettlement: receipt.reply.selection, elapsedMs };
 }
 
 async function verifyTaskDetachAndRecover(hub, root, records, archives) {

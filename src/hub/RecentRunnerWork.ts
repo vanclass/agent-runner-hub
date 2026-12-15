@@ -2,7 +2,7 @@ import type { RunnerControl, RunnerObservation } from './runnerControl';
 import type { RecoveryReference } from './RunnerRecovery';
 import { same } from './runnerConfigContract';
 import { allocatedWork, isInputAttempt, workKey, workStartOrder, type WorkAttempt, type WorkObservation } from './runnerWork';
-import type { ExportSelection, Target } from './workloadManagement';
+import { projectNamespace, type ExportSelection, type Target } from './workloadManagement';
 
 type WorkEvidence = Pick<RunnerControl, 'work' | 'snapshot' | 'observationFresh' | 'recovery' | 'sessionId' | 'typedRun'>;
 type Recent = {
@@ -91,17 +91,11 @@ export class RecentRunnerWork {
     const project = target.project!;
     let known = this.namespaces.get(project);
     if (!this.namespaces.has(project)) {
-      const digest = crypto.subtle?.digest('SHA-256', new TextEncoder().encode(project));
-      if (!digest) {
-        this.namespaces.set(project, undefined);
-        return false;
-      }
       const waiting = new Set<string>();
       this.namespaces.set(project, known = waiting);
-      void digest.then(bytes => {
+      void projectNamespace(project).then(namespace => {
         if (this.namespaces.get(project) !== waiting) return;
-        const hash = Array.from(new Uint8Array(bytes, 0, 12), byte => byte.toString(16).padStart(2, '0')).join('');
-        this.namespaces.set(project, `project-${hash}`);
+        this.namespaces.set(project, namespace);
         this.changed(waiting);
       }).catch(() => { if (this.namespaces.get(project) === waiting) this.namespaces.set(project, undefined); });
     }

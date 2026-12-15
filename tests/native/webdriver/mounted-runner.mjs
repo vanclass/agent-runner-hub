@@ -17,6 +17,24 @@ export function mountedRunner(browser, operation, argument) {
       const identity = { tab, session: session.control.sessionId };
       switch (operation) {
         case 'identity': return identity;
+        case 'trace-settlement': {
+          const times = window.settlementTimes;
+          const mark = name => { times[name] ??= performance.now(); };
+          void session.control.when(() => {
+            if (!times.click) return;
+            const { activity, features } = session.control.snapshot;
+            const receipt = features?.results.find(r => r.operation === 'workload.settle');
+            if (!receipt) return;
+            if (receipt.state === 'sending') mark('sending');
+            if (receipt.state === 'queued') mark('queued');
+            if (activity === 'running') mark('running');
+            if (receipt.phase === 'completed') {
+              mark('completed');
+              return true;
+            }
+          }, argument);
+          return identity;
+        }
         case 'history-status': {
           const pages = session.presentation.pages;
           const { recovery, work } = session.control;

@@ -12,8 +12,9 @@ const OBSERVATION_INTERVAL: Duration = Duration::from_millis(500);
 fn allowed(owner: &str, method: &str, params: &Value) -> bool {
     let export = matches!(method, "workload.inventory" | "workload.export.prepare" | "workload.export.start");
     match owner {
-        "main" => export || (method == "workload.actions.discover"
-            && params["action"] == "settle" && params["scope"]["kind"] == "task-run"),
+        "main" => export || (method == "workload.actions.resolve"
+            && params["action"] == "settle" && params["scope"]["kind"] == "task-run"
+            && params["workload"]["kind"] == "task-run"),
         super::LABEL => export || matches!(method, "workload.scopes" | "workload.projects" | "workload.actions.discover"
             | "workload.actions.resolve" | "workload.tag.read" | "workload.tag.write" | "workload.cleanup.start"
             | "workload.cleanup.bulk"),

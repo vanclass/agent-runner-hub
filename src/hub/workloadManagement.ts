@@ -193,12 +193,34 @@ export async function workloadResult<T>(method: string, params: object = {}, roo
 }
 const pendingSettlements = new Map<string, Promise<Candidates>>();
 
-export function discoverWorkloadActions(scope: Scope, action: Action, root?: string) {
-  const load = () => workloadResult<Candidates>('actions.discover', { scope, action }, root);
-  if (action !== 'settle' || !root) return load();
-  const key = JSON.stringify([root, scope.kind, scope.project?.owner, scope.project?.project, scope.role_id]);
+export function discoverWorkloadActions(scope: Scope, action: Action) {
+  return workloadResult<Candidates>('actions.discover', { scope, action });
+}
+
+export async function projectNamespace(project: string) {
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(project));
+  const hash = Array.from(new Uint8Array(bytes, 0, 12), byte => byte.toString(16).padStart(2, '0')).join('');
+  return `project-${hash}`;
+}
+
+// Runner's Task folder differs from the repository namespace for portable Project names.
+function taskFolder(owner: Target['owner'], name: string) {
+  if (owner === 'Workspace') return 'workspace-' + name;
+  if (/^[a-z0-9_.-]{1,255}$/i.test(name) && !name.endsWith('.')
+    && !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(name)
+    && !/^(_allocations|workspace-(codex_workspace|agent-workspace)|project-[0-9a-f]{24})$/i.test(name)) return name;
+  return projectNamespace(name);
+}
+
+function resolveSettlement(project: Target, identity: string, root: string, connection: AuthenticatedRunnerConnection) {
+  const key = JSON.stringify([root, project.owner, project.project, identity, connection]);
   const pending = pendingSettlements.get(key);
   if (pending) return pending;
+  const load = async () => {
+    const kind = 'task-run';
+    const workload = { kind, identity, target_folder: await taskFolder(project.owner, project.project!), role_id: '', run_id: '' };
+    return workloadResult<Candidates>('actions.resolve', { scope: { kind, project }, action: 'settle', workload }, root);
+  };
   const request = load().finally(() => pendingSettlements.delete(key));
   pendingSettlements.set(key, request);
   return request;
@@ -211,15 +233,15 @@ const selections = new WeakMap<DetachedRecovery, {
 }>();
 
 export async function settlementCandidate(detached: DetachedRecovery, connection: AuthenticatedRunnerConnection, root: string) {
-  const { project } = detached;
-  if (!project) return;
+  const { project, reference } = detached;
+  if (!project?.project || reference.family !== 'task-run') return;
   const saved = selections.get(detached);
   if (saved?.root === root && same(saved.connection, connection)
     && matchesDetachedSettlement(saved.candidate, detached)) return saved.candidate;
 
-  const discovery = await discoverWorkloadActions({ kind: 'task-run', project }, 'settle', root).catch(() => undefined);
-  const matches = discovery?.rows.filter(row => matchesDetachedSettlement(row, detached));
-  if (!discovery?.complete || matches?.length !== 1) return;
+  const resolution = await resolveSettlement(project, reference.task_number, root, connection).catch(() => undefined);
+  const matches = resolution?.rows.filter(row => matchesDetachedSettlement(row, detached));
+  if (!resolution?.complete || matches?.length !== 1) return;
   const candidate = matches[0];
   selections.set(detached, { root, connection, candidate });
   return candidate;

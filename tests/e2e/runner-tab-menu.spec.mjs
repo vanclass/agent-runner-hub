@@ -359,7 +359,8 @@ async function installSettlement(page, holdDiscovery = false) {
       ?? { owner: 'Project', project: 'Original' };
     const scope = { kind: 'task-run', project };
     const fields = { api_version: 1, selection: { candidate_id: '/fixture/origin@workload-1', evidence: 'a'.repeat(64) }, project };
-    const row = { eligible: true, workload: { kind: 'task-run', identity: '7' }, origin: project,
+    const workload = { kind: 'task-run', identity: '7', target_folder: project.project, role_id: '', run_id: '' };
+    const row = { eligible: true, workload, origin: project,
       delivery: { operation: 'workload.settle', fields } };
     const decoy = structuredClone(row);
     decoy.delivery.fields.selection.candidate_id = '/fixture/decoy@other-workload-1';
@@ -375,11 +376,12 @@ async function installSettlement(page, holdDiscovery = false) {
         window.__settle.updates.push(args.payload);
       if (command === 'workload_management_submit') {
         window.__settle.reads.push({ method: args.method, params: args.params, root: args.root });
-        const rows = holdDiscovery ? await new Promise((resolve, reject) => {
-          window.__settle.release = result => result === 'error' ? reject(new Error('Discovery failed'))
-            : resolve(result === 'ambiguous' ? [row, structuredClone(row)] : [decoy, row]);
-        }) : [decoy, row];
-        return { response: { outcome: 'success', result: { rows, complete: true } } };
+        const result = holdDiscovery ? await new Promise((resolve, reject) => {
+          window.__settle.release = reason => reason === 'error' ? reject(new Error('Resolution failed'))
+            : resolve({ rows: reason === 'ambiguous' ? [row, structuredClone(row)] : [decoy, row],
+              complete: reason !== 'incomplete' });
+        }) : { rows: [decoy, row], complete: true };
+        return { response: { outcome: 'success', result } };
       }
       if (command !== 'runner_feature' || args.request.feature !== 'workload_actions') return invoke(command, args);
       const requestId = 6000 + window.__settle.requests.push(args);
@@ -413,7 +415,13 @@ async function detachProjectTask(page, prepare = false) {
   await expect(page.locator('.quick-feedback')).toHaveCount(0);
 }
 
-test('Settle shares detach discovery, blocks repeated clicks and follows the originating Runner', async ({ page }) => {
+const exactResolution = page => page.evaluate(() => {
+  const { scope, row } = window.__settle;
+  return { method: 'workload.actions.resolve', params: { scope, action: 'settle', workload: row.workload },
+    root: '/fixture/install' };
+});
+
+test('Settle shares detach resolution, blocks repeated clicks and follows the originating Runner', async ({ page }) => {
   await detachProjectTask(page, true);
   const reads = () => page.evaluate(() => window.__settle.reads.length);
   await expect.poll(reads).toBe(1);
@@ -429,11 +437,33 @@ test('Settle shares detach discovery, blocks repeated clicks and follows the ori
   await page.evaluate(() => window.__settle.release());
   await row(page).locator('.nav-row').click();
   await expect(activity).toContainText('Settlement submitted');
-  expect(await reads()).toBe(1);
+  expect(await page.evaluate(() => window.__settle.reads)).toEqual([await exactResolution(page)]);
   expect(await page.evaluate(() => window.__settle.requests.length)).toBe(1);
   await state(page, { active: true });
   await expect(activity).toContainText('Settling task');
   await expect(row(page).locator('.status-dot.running')).toBeVisible();
+});
+
+test('Settle separates concurrent Tasks, Target folders and authenticated generations', async ({ page }) => {
+  await detachProjectTask(page);
+  await installSettlement(page);
+  const reads = await page.evaluate(async () => {
+    const { settlementCandidate } = await import('/src/hub/workloadManagement.ts');
+    const { detachedRecovery: detached } = JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).tabs[0];
+    const connection = { id: 'tab', generation: 1, runnerSessionId: 'session', connectionGeneration: 1 };
+    const resolve = (record, auth = connection) => settlementCandidate(record, auth, '/fixture/install');
+    const other = { ...detached, reference: { ...detached.reference, task_number: '8' } };
+    await Promise.all([resolve(detached), resolve(detached), resolve(other)]);
+    await resolve(detached);
+    await resolve(detached, { ...connection, connectionGeneration: 2 });
+    await resolve({ ...detached, project: { owner: 'Workspace', project: 'agent-workspace' } });
+    await resolve({ ...detached, project: { owner: 'Project', project: 'Org/Nested' } });
+    return window.__settle.reads.map(({ method, params: { workload } }) =>
+      [method, workload.identity, workload.target_folder]);
+  });
+  const { project } = (await detachedTask(page)).project;
+  expect(reads).toEqual([['7', project], ['8', project], ['7', project], ['7', 'workspace-agent-workspace'],
+    ['7', 'project-51642c5697961f89e2715958']].map(row => ['workload.actions.resolve', ...row]));
 });
 
 test('Settle discards unavailable evidence and waits for a fresh explicit click', async ({ page }) => {
@@ -469,7 +499,7 @@ test('Settle retires preparation when its connection disappears during discovery
   expect(await page.evaluate(() => window.__settle.requests)).toEqual([]);
 });
 
-for (const reason of ['ambiguous', 'error']) test('Settle stops preparation on ' + reason + ' discovery', async ({ page }) => {
+for (const reason of ['ambiguous', 'incomplete', 'error']) test('Settle stops preparation on ' + reason + ' resolution', async ({ page }) => {
   await detachProjectTask(page, true);
   await tabAction(row(page), 'settle');
   await expect(page.locator('.hub-activity')).toContainText('Preparing settlement');
@@ -501,10 +531,10 @@ test('Runner tab menu Settle retries the exact restored detached Task and retire
   await draft(page).fill('Keep the restored tab draft');
   await drop(page, ['/fixture/keep.txt']);
   const expected = await page.evaluate(id => {
-    const { fields, scope } = window.__settle;
-    return { request: { id, epoch: 1, request: { feature: 'workload_actions', request: { ...fields, operation: 'workload.settle' } } },
-      discovery: { method: 'workload.actions.discover', params: { scope, action: 'settle' }, root: '/fixture/install' } };
+    const { fields } = window.__settle;
+    return { id, epoch: 1, request: { feature: 'workload_actions', request: { ...fields, operation: 'workload.settle' } } };
   }, id);
+  const resolution = await exactResolution(page);
   const trace = () => page.evaluate(() => ({ requests: window.__settle.requests, reads: window.__settle.reads }));
   await expect((await openTabMenu(row(page))).locator('[data-context-item="settle"]')).toBeVisible();
   expect(await trace()).toEqual({ requests: [], reads: [] });
@@ -515,7 +545,7 @@ test('Runner tab menu Settle retries the exact restored detached Task and retire
     await tabAction(row(page), 'settle');
     await expect(row(page).locator('.nav-row')).toHaveAttribute('aria-current', 'page');
     const count = success ? 2 : 1;
-    await expect.poll(trace).toEqual({ requests: Array(count).fill(expected.request), reads: [expected.discovery] });
+    await expect.poll(trace).toEqual({ requests: Array(count).fill(expected), reads: [resolution] });
     if (success) {
       await page.evaluate(async () => {
         const id = window.__tabMenuTarget, f = window.__nativeFixture, c = f.sessions.get(id).control;
