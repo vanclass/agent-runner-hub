@@ -1,6 +1,5 @@
 import { checkpoint, retained } from './hubAttachment';
-import type { RunnerObservation, TaskUserAction } from './runnerControl';
-import type { WorkObservation } from './runnerWork';
+import type { RunnerObservation } from './runnerControl';
 import type { RunnerSession } from './RunnerSession';
 import type { RunnerSessions } from './RunnerSessions';
 import { issueUserAction, taskPreparationFailed, workKey, type TaskOperation, type WorkAttempt, type WorkSuccess } from './runnerWork';
@@ -9,17 +8,8 @@ import type { DispatchNotification } from './notificationDispatch';
 
 type Outcome = 'workCompleted' | 'workInterrupted';
 type Request = { scope: string; keys: string[]; revision?: number };
-type PendingSuspension = {
-  key: string; workload: string; execution: string; observationId: string;
-  runner?: string | null; generation?: number; serial: number;
-};
 type TabState = { completed: Set<string>; interruptions: Set<string>; nextCard: number;
-  pendingSuspensions?: PendingSuspension[];
-  attention?: string[]; request?: Request; taskActions?: string[]; cards?: { id: string; keys: string[] }[] };
-
-function actionKey(workload: string, execution: string) {
-  return JSON.stringify(['task-action', workload, execution]);
-}
+  attention?: string[]; request?: Request; cards?: { id: string; keys: string[] }[] };
 
 export type RunnerNotice = {
   tabId: string;
@@ -30,7 +20,6 @@ export type RunnerNotice = {
   project?: string;
   revision?: string;
   operation?: TaskOperation;
-  action?: TaskUserAction;
   preparation?: { resumable: boolean; code: string };
 };
 
@@ -54,7 +43,7 @@ function attentionRequests(observation: RunnerObservation, control: RunnerSessio
   if (execution.lifecycle_state === 'AWAITING_USER_COMMAND'
     && ['authentication_recovery', 'model_recovery', 'capacity_exhausted'].includes(reason)) keys.push(reason);
   if (response && attention.foreground_interaction_active && !keys.length
-    && !control.taskUserAction && observation.issue_run_user_action?.status !== 'required'
+    && observation.issue_run_user_action?.status !== 'required'
     && observation.subagent_run?.session_state !== 'output_correction_required') keys.push('foreground');
   return keys;
 }
@@ -130,7 +119,7 @@ export class HubWorkNotifications {
           && typeof view.exitCode === 'number' && view.exitCode !== 0;
         // Abnormal exit can justify a notification while authoritative Work is still pending.
         if (interrupted || abnormalExit && ['execution_started', 'active'].includes(evidence.state) && evidence.outcome === 'pending')
-          this.interruptWork(session, evidence, workKey(current, evidence));
+          this.interrupt(session, evidence.run_mode, workKey(current, evidence));
       }
       for (const [id, state] of this.tabs) {
         if (visible.has(id)) this.save(id, state);
@@ -152,17 +141,6 @@ export class HubWorkNotifications {
     const key = workKey(attempt, work);
     if (success) this.complete(session, work.run_mode, success.workId, success.revision);
     if (attempt.uncertain) return;
-    if (work.run_mode === 'task-run') {
-      const state = this.tabState(view.id);
-      // A resumed or replaced attempt cannot be resolved by a later execution's suspension.
-      if (state.pendingSuspensions?.length) {
-        state.pendingSuspensions = state.pendingSuspensions.filter(item => {
-          if (item.observationId !== work.observation_id) return true;
-          return !work.terminal && !work.termination_action && item.execution === work.execution_id
-            && ['suspended', 'incomplete'].includes(work.state);
-        });
-      }
-    }
     if (work.run_mode === 'task-run' && work.admission === 'admitted' && !work.started_event_id) {
       // The observation survives allocation even when the Task identity changes from null.
       const preparationKey = JSON.stringify(['preparation', attempt.identity, work.observation_id]);
@@ -176,7 +154,7 @@ export class HubWorkNotifications {
     if (!control.work.hasConfirmedStart(attempt) || work.termination_action || work.operation_id) return;
     if (work.interruption_event_id !== undefined) {
       if (work.interruption_event_id > work.started_event_id && work.outcome === 'interrupted')
-        this.interruptWork(session, work, JSON.stringify(['interrupt', attempt.identity,
+        this.interrupt(session, work.run_mode, JSON.stringify(['interrupt', attempt.identity,
           control.snapshot.runnerSessionId, work.observation_id, work.interruption_event_id]));
       if (work.outcome === 'interrupted') return;
     }
@@ -187,51 +165,7 @@ export class HubWorkNotifications {
     if (work.state === 'failed' && work.outcome === 'failed' && (work.terminal || work.owner === 'task_lifecycle')
       || work.outcome === 'interrupted' && (work.terminal && work.state === 'interrupted'
         || work.state === 'suspended' && ['task_suspension', 'issue_user_pause'].includes(work.owner)))
-      this.interruptWork(session, work, key);
-  }
-
-  private interruptWork(session: RunnerSession, work: WorkObservation, key: string) {
-    if (work.run_mode !== 'task-run' || work.work_id?.kind !== 'task'
-      || !['suspended', 'incomplete'].includes(work.state)) return this.interrupt(session, work.run_mode, key);
-
-    const { control, view } = session;
-    const state = this.tabState(view.id);
-    if (state.interruptions.has(key) || state.pendingSuspensions?.some(item => item.key === key)) return;
-    const { runnerSessionId, presentationGeneration, observationSerial } = control.snapshot;
-    const item = { key, workload: work.work_id.id, execution: work.execution_id, observationId: work.observation_id,
-      runner: runnerSessionId, generation: presentationGeneration, serial: observationSerial ?? 0 };
-    if (this.matchesAction(item, state, control.taskUserAction)) {
-      state.interruptions.add(key);
-      return;
-    }
-    (state.pendingSuspensions ??= []).push(item);
-    void this.save(view.id, state);
-    // Only observed evidence resolves the incident. A failed read leaves it pending for the next update.
-    void control.fresh().catch(() => {});
-  }
-
-  private matchesAction(item: PendingSuspension, state: TabState, action?: TaskUserAction) {
-    return action?.task_workload_id === item.workload && (!item.execution || item.execution === action.exec_run_id)
-      || !!item.execution && state.taskActions?.includes(actionKey(item.workload, item.execution));
-  }
-
-  private reconcileSuspensions(session: RunnerSession, state: TabState, observation: RunnerObservation) {
-    const { snapshot, taskUserAction } = session.control;
-    if (!state.pendingSuspensions?.length || snapshot.deliveryIncomplete || !snapshot.runnerSessionId) return;
-    const { attention } = observation;
-    const ordinary = !snapshot.observationFailure && observation.run_mode === 'task-run'
-      && attention.task_user_action === null && (attention.suspension_status === 'active'
-        || interruptionReason(attention.awaiting_user_command_reason));
-    const ready: string[] = [];
-    state.pendingSuspensions = state.pendingSuspensions.filter(item => {
-      if (item.runner && item.runner !== snapshot.runnerSessionId) return false;
-      if (this.matchesAction(item, state, taskUserAction)) state.interruptions.add(item.key);
-      else if (ordinary && ((snapshot.presentationGeneration ?? 0) > (item.generation ?? 0)
-        || (snapshot.observationSerial ?? 0) > item.serial)) ready.push(item.key);
-      else return true;
-      return false;
-    });
-    for (const key of ready) this.interrupt(session, 'task-run', key);
+      this.interrupt(session, work.run_mode, key);
   }
 
   private save(id: string, state: TabState) {
@@ -245,7 +179,8 @@ export class HubWorkNotifications {
       const saved = retained<Omit<TabState, 'completed' | 'interruptions'> & {
         completed: string[]; interruptions: string[];
       }>('notices:' + id);
-      state = { nextCard: 0, ...saved, completed: new Set(saved?.completed), interruptions: new Set(saved?.interruptions) };
+      state = { nextCard: saved?.nextCard ?? 0, attention: saved?.attention, request: saved?.request,
+        cards: saved?.cards, completed: new Set(saved?.completed), interruptions: new Set(saved?.interruptions) };
       this.tabs.set(id, state);
     }
     return state;
@@ -258,27 +193,22 @@ export class HubWorkNotifications {
     this.deliver(session, runMode, 'workCompleted', { completionKey: key, revision, operation });
   }
 
-  private claimInterruption(tab: string, key: string) {
-    const state = this.tabState(tab);
-    if (state.interruptions.has(key)) return;
-    state.interruptions.add(key);
-    return state;
-  }
-
   private interrupt(session: RunnerSession, runMode: string, key: string, preparation?: RunnerNotice['preparation'], operation?: TaskOperation) {
-    if (this.claimInterruption(session.view.id, key))
-      this.deliver(session, runMode, 'workInterrupted', { preparation, operation });
+    const { interruptions } = this.tabState(session.view.id);
+    if (interruptions.has(key)) return;
+    interruptions.add(key);
+    this.deliver(session, runMode, 'workInterrupted', { preparation, operation });
   }
 
   private deliver({ view, control }: RunnerSession, runMode: string, category: RunnerNotice['category'],
-    { completionKey, revision, preparation, operation, keys, action }: Pick<RunnerNotice, 'revision' | 'preparation' | 'operation' | 'action'>
+    { completionKey, revision, preparation, operation, keys }: Pick<RunnerNotice, 'revision' | 'preparation' | 'operation'>
       & { completionKey?: string; keys?: string[] } = {}) {
     const observation = control.observationFresh ? control.snapshot.observation : undefined;
     const target = observation?.run_mode === runMode ? observation.target : undefined;
     const eventId = completionKey ?? ++this.tabState(view.id).nextCard;
     const popup = this.card({ tabId: view.id, eventId, tabName: view.name, runMode, category,
       project: target?.binding_state === 'bound' ? target.project || undefined : undefined,
-      revision, preparation, operation, action });
+      revision, preparation, operation });
     const state = this.tabState(view.id);
     if (keys) (state.cards ??= []).push({ id: popup.id, keys });
     void this.save(view.id, state).then(() => {
@@ -300,7 +230,6 @@ export class HubWorkNotifications {
 
   private observeRequests(session: RunnerSession, attempt: WorkAttempt | undefined, observation: RunnerObservation) {
     const state = this.tabState(session.view.id);
-    this.reconcileSuspensions(session, state, observation);
     const attention = attentionRequests(observation, session.control);
     const request = workRequest(attempt, observation);
     const previous = state.request;
@@ -317,16 +246,6 @@ export class HubWorkNotifications {
     state.attention = attention;
     const active = keys(attention, state.request);
     const added = active.filter(key => !old.includes(key));
-    const action = session.control.taskUserAction;
-    if (action) {
-      const key = actionKey(action.task_workload_id, action.exec_run_id);
-      active.push(key);
-      const seen = state.taskActions ??= [];
-      if (!seen.includes(key)) {
-        seen.push(key);
-        this.deliver(session, observation.run_mode, 'userRequest', { keys: [key], action });
-      }
-    }
     this.retire(session.view.id, active);
     if (added.length) this.deliver(session, observation.run_mode, 'userRequest', { keys: added });
   }

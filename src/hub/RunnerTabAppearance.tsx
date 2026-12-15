@@ -5,7 +5,7 @@ import type { IssueRunActivityGroups } from './runnerControl';
 import { ProviderIcon } from './ProviderIcon';
 
 export type RunnerTabAppearance = Pick<RunnerView, 'provider' | 'name' | 'activity' | 'issueRunActivityGroups'
-  | 'taskUserActionRequired' | 'issueUserActionRequired' | 'unreadCompletion' | 'synchronizing' | 'freshWorkBlock' | 'settlementActivity'>;
+  | 'issueUserActionRequired' | 'unreadCompletion' | 'synchronizing' | 'freshWorkBlock' | 'settlementActivity'>;
 
 type MarkerState = SidebarActivity | 'synchronizing';
 const statusLabel = (state: Exclude<MarkerState, 'mixed'>) => t(({ idle: 'tabs.states.idle', running: 'tabs.states.running',
@@ -46,7 +46,6 @@ export function RunnerTabMarker({ runner }: { runner: RunnerTabAppearance }) {
     groups={runner.issueRunActivityGroups} tooltip={runner.synchronizing || !!runner.settlementActivity}
     description={runner.freshWorkBlock || undefined}
     label={runner.settlementActivity ? t(runner.settlementActivity)
-      : runner.taskUserActionRequired ? t('notificationSounds.taskAction')
       : runner.issueUserActionRequired ? t('tabs.states.userAction') : undefined} />;
 }
 

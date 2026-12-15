@@ -27,6 +27,5 @@ export type RunnerView = {
   readonly removalRisk?: RunnerRemovalRisk;
   readonly unreadCompletion?: boolean;
   readonly issueUserActionRequired?: boolean;
-  readonly taskUserActionRequired?: boolean;
   readonly closing?: boolean;
 };

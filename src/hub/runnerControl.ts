@@ -28,10 +28,6 @@ export type IssueRunUserAction = {
   requirements: { kind: 'clarification' | 'approval' | 'discussion' | 'dialogue' | 'human_request'; request_key: string; request_version: string }[];
 };
 export type IssueRunActivityGroups = { active: number; suspended: number };
-export type TaskUserAction = {
-  task_workload_id: string; exec_run_id: string;
-  user_action: string; reason: string; requirement: string;
-};
 export type RunnerObservation = {
   task_operations?: TaskOperation[];
   account_exhaustion?: boolean | null;
@@ -63,7 +59,7 @@ export type RunnerObservation = {
     work_blocking_reason?: string; work_next_command?: string };
   attention: { foreground_interaction_active: boolean; restart_confirmation_required: boolean;
     termination_confirmation_active: boolean; account_setup_required: boolean; awaiting_user_command_reason: string;
-    suspension_status: string; suspension_reason: string; task_user_action?: TaskUserAction | null };
+    suspension_status: string; suspension_reason: string };
   commands: RunnerCommand[];
 };
 export type ControlResult = { task_operation?: TaskOperation; id: number; command: string; presentation_disposition?: unknown;
@@ -89,8 +85,6 @@ export class RunnerControl {
   readonly config: RunnerConfigService;
   readonly work: RunnerWork;
   readonly operations = new TaskOperations();
-  private lastTaskAction?: TaskUserAction;
-  get taskUserAction() { return this.lastTaskAction; }
   readonly brief: RunnerBrief;
   readonly typedRun: RunnerTypedRun;
   readonly recovery: RunnerRecovery;
@@ -347,15 +341,6 @@ export class RunnerControl {
     this.snapshot = snapshot;
     if (this.taskTabAction?.settlement && !same(this.taskTabAction.settlement, this.authenticatedConnection))
       this.taskTabAction = undefined;
-    if (snapshot.runnerSessionId && previous.runnerSessionId && snapshot.runnerSessionId !== previous.runnerSessionId)
-      this.lastTaskAction = undefined;
-    if (this.observationFresh && snapshot.observation && !snapshot.deliveryIncomplete) {
-      const { run_mode, attention } = snapshot.observation;
-      const action = run_mode === 'task-run' ? attention.task_user_action : null;
-      if (action == null) this.lastTaskAction = undefined;
-      else if ([action.task_workload_id, action.exec_run_id, action.user_action, action.reason, action.requirement]
-        .every(value => typeof value === 'string' && value.trim())) this.lastTaskAction = action;
-    }
     this.operations.observe(this.id, snapshot);
     if (snapshot.observationSerial !== previous.observationSerial) this.refreshDiagnostic = '';
     const subscriptionChanged = (snapshot.subscription ?? null) !== (previous.subscription ?? null);

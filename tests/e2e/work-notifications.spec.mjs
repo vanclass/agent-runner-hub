@@ -836,7 +836,7 @@ test('Project attention uses the desktop popup and exact operation destination',
   });
 });
 
-async function setupTaskAction(page, desktopWorkPopups = true, userRequest = 'request.wav', workCompleted = 'done.wav') {
+async function setupTaskNotifications(page, desktopWorkPopups = true, userRequest = 'request.wav', workCompleted = 'done.wav') {
   await exportTransport(page, transport);
   await page.addInitScript(({ desktopWorkPopups, userRequest, workCompleted }) => {
     localStorage.setItem('agent-runner-hub.preferences.v1', JSON.stringify({
@@ -855,206 +855,88 @@ async function setupTaskAction(page, desktopWorkPopups = true, userRequest = 're
   return activeFixtureSession(page);
 }
 
-async function taskAction(page, id, exec, activity = 'attention', incomplete = false) {
-  await page.evaluate(async ({ id, exec, activity, incomplete }) => {
+async function taskActivity(page, id, activity) {
+  await page.evaluate(async ({ id, activity }) => {
     const f = window.__nativeFixture, session = f.sessions.get(id);
     const { observation } = session.control;
     session.feature.config.current.run_mode = 'task-run';
-    session.feature.config.current.target = session.feature.config.targets.find(target => target.project)?.id ?? 'workspace';
-    session.incomplete = incomplete;
     session.control.activity = activity;
     observation.execution.lifecycle_state = activity === 'running' ? 'EXECUTING' : 'TASK_SUSPENDED';
-    Object.assign(observation.attention, {
-      suspension_status: activity === 'running' ? 'inactive' : 'active',
-      suspension_reason: 'TASK_OBJECTIVE_UNMET',
-      task_user_action: exec ? { task_workload_id: 'job-42', exec_run_id: exec,
-        user_action: '계정을 연결하세요', reason: '연결이 끊겼습니다', requirement: '배포 확인' } : null,
-    });
+    observation.attention.suspension_status = activity === 'running' ? 'inactive' : 'active';
     await f.publish(id);
-  }, { id, exec, activity, incomplete });
+  }, { id, activity });
 }
 
-test('Task action wins over interruptions and follows the exact Runner and reporting execution', async ({ page }) => {
-  const first = await setupTaskAction(page);
+test('Task interruptions arrive before session updates and stay independent across tabs', async ({ page }) => {
+  const first = await setupTaskNotifications(page);
   await create(page);
   const second = await activeFixtureSession(page);
-  await chooseAppPreference(page, 'settings', 'language', 'ko');
-  await page.keyboard.press('Tab');
-  const cards = () => page.evaluate(() => window.exportFixture.cards);
-  const sounds = () => page.evaluate(() => window.exportFixture.sounds);
   const work = { run_mode: 'task-run', work_id: { kind: 'task', id: 'job-42' }, execution_id: 'one' };
-  await publishExportWork(page, first, 1, 'active', work);
-  await taskAction(page, first, 'one');
-  await expect.poll(cards).toMatchObject([{ heading: '사용자 조치 대기', title: '계정을 연결하세요',
-    context: '연결이 끊겼습니다', remaining: '배포 확인', identity: [expect.stringMatching(/1/), expect.any(String), '작업 job-42'] }]);
   const incident = { ...work, owner: 'task_suspension', outcome: 'interrupted', interruption_event_id: 2 };
-  for (const event of [2, 2, 3]) await publishExportWork(page, first, event, 'suspended', incident);
-  await taskAction(page, first, null, 'unknown', true);
-  await expect.poll(cards).toHaveLength(1);
-  await taskAction(page, first, 'one');
-  await taskAction(page, first, 'one');
-  await taskAction(page, second, 'one', 'suspended');
-  await expect.poll(cards).toHaveLength(2);
-  await expect.poll(sounds).toEqual(['request.wav', 'request.wav']);
-  await expect(page.locator('.runner-row .status-dot.attention[aria-label="사용자 조치 대기"]')).toHaveCount(2);
-  await page.evaluate(id => window.exportEvent('desktop-notification-clicked', {
-    id, generation: window.exportFixture.settings.generation, intent: 'execute',
-  }), (await cards())[0].id);
-  await expect.poll(() => activeFixtureSession(page)).toBe(first);
-  await page.locator('.runner-output-status summary').click();
-  await expect(page.locator('details.runner-output-status[open]')).toContainText('실행 one');
-  const delayed = await page.evaluate(id => window.__TAURI_INTERNALS__.invoke('runner_observe', { id }), first);
-  expect(await page.evaluate(() => window.exportFixture.actions.map(([name]) => name))).toEqual(['activate_hub']);
-  await taskAction(page, first, 'two');
-  await page.evaluate(({ id, snapshot }) => window.__nativeFixture.sessions.get(id).channel.onmessage({
-    type: 'control', id, update: { kind: 'snapshot', snapshot },
-  }), { id: first, snapshot: delayed });
-  await expect(page.locator('details.runner-output-status')).toContainText('실행 two');
-  await expect.poll(sounds).toEqual(Array(3).fill('request.wav'));
-  await taskAction(page, second, null, 'suspended');
-  await expect.poll(cards).toHaveLength(1);
-  await taskAction(page, first, null, 'running');
-  await expect.poll(cards).toHaveLength(0);
-  await expect(page.locator('.runner-output-status summary')).toHaveCount(0);
-  expect(await sounds()).toEqual(Array(3).fill('request.wav'));
-  await publishExportWork(page, first, 4, 'active', { ...work, execution_id: 'three' });
-  await publishExportWork(page, first, 5, 'succeeded', { ...work, execution_id: 'three', terminal: true,
-    outcome: 'succeeded', result: { published_revision: 'revision-3' } });
-  await expect.poll(sounds).toEqual([...Array(3).fill('request.wav'), 'done.wav']);
-});
-
-for (const { popup, sound, silent } of [
-  { popup: true, sound: true, silent: true },
-  { popup: false, sound: true, silent: false },
-  { popup: true, sound: false, silent: false },
-]) test(`Task action respects popup=${popup} sound=${sound} silent=${silent}`, async ({ page }) => {
-  const id = await setupTaskAction(page, popup, silent ? null : 'request.wav');
-  if (!sound) {
-    await openAppEntry(page, 'work', 'notification-sounds');
-    await appItem(page, 'notification-sounds-enabled').click();
-    await page.keyboard.press('Tab');
+  const notices = () => page.evaluate(() => [window.exportFixture.cards.map(c => c.heading), window.exportFixture.sounds]);
+  for (const id of [first, second]) {
+    await taskActivity(page, id, 'running');
+    await publishExportWork(page, id, 1, 'active', work);
+    for (const event of [2, 2, 3]) await publishExportWork(page, id, event, 'suspended', incident);
   }
-  await taskAction(page, id, null, 'running');
-  const work = { run_mode: 'task-run', work_id: { kind: 'task', id: 'job-42' }, execution_id: 'one' };
-  await publishExportWork(page, id, 1, 'active', work);
-  const reads = () => page.evaluate(() => window.__nativeFixture.observationReads.length);
-  const before = await reads();
-  await publishExportWork(page, id, 2, 'suspended', { ...work, owner: 'task_suspension', outcome: 'interrupted' });
-  await expect.poll(reads).toBeGreaterThan(before);
-  expect(await page.evaluate(() => [window.exportFixture.cards.length, window.exportFixture.sounds])).toEqual([0, []]);
-  await taskAction(page, id, 'one');
-  await expect(page.locator('.runner-output-status summary')).toContainText('Waiting for user action');
-  await expect.poll(() => page.evaluate(() => [window.exportFixture.cards.length, window.exportFixture.sounds]))
-    .toEqual([popup ? 1 : 0, sound && !silent ? ['request.wav'] : []]);
-});
-
-test('Task action checkpoint keeps a restored notification owner quiet while the wait is visible', async ({ page }) => {
-  const id = await setupTaskAction(page);
-  await taskAction(page, id, 'one');
-  await expect.poll(() => page.evaluate(() => window.exportFixture.cards.length)).toBe(1);
-  const replay = await page.evaluate(async id => {
-    const { HubWorkNotifications } = await import('/src/hub/HubWorkNotifications.ts');
-    const { retained } = await import('/src/hub/hubAttachment.ts');
-    const [, tab] = JSON.parse(window.exportFixture.cards[0].id);
-    const snapshot = await window.__TAURI_INTERNALS__.invoke('runner_observe', { id });
-    const action = snapshot.observation.attention.task_user_action;
-    const view = { id: tab, status: 'running' };
-    const control = { snapshot, observationFresh: true, taskUserAction: action, work: {},
-      operations: { takeOutcomes: () => [] }, typedRun: { observedRuns: [] } };
-    const deliveries = [];
-    const owner = new HubWorkNotifications(item => deliveries.push(item), () => ({ id: 'new' }), () => {});
-    const stop = owner.subscribe({ subscribe: () => () => {}, subscribeWork: () => () => {},
-      getSnapshot: () => [view], get: () => ({ view, control }) });
-    await Promise.resolve();
-    stop();
-    return { deliveries, saved: retained('notices:' + tab).taskActions };
-  }, id);
-  expect(replay).toEqual({ deliveries: [], saved: [JSON.stringify(['task-action', 'job-42', 'one'])] });
-  await expect(page.locator('.runner-output-status summary')).toBeVisible();
-});
-
-test('Task action popup renders the Korean request and task identity at desktop width', async ({ page }) => {
-  const id = await setupTaskAction(page);
-  await chooseAppPreference(page, 'settings', 'language', 'ko');
-  await taskAction(page, id, 'one');
-  await expect.poll(() => page.evaluate(() => window.exportFixture.cards.length)).toBe(1);
-  const cards = await page.evaluate(() => window.exportFixture.cards);
-  await page.setViewportSize({ width: 320, height: 480 });
-  await page.goto('/?desktop-notifications');
-  await expect(page.locator('.work-toast-stack')).toBeAttached();
-  await expect.poll(() => page.evaluate(cards => {
-    window.__nativeFixture.nativeEvent('desktop-notifications-state',
-      { theme: 'light', language: 'ko', cards, generation: 1, action: null }, 'desktop-notifications');
-    return document.querySelectorAll('.work-toast-card').length;
-  }, cards)).toBe(1);
-  const card = page.locator('.work-toast-card');
-  await expect(card.locator('.work-toast-heading')).toContainText('사용자 조치 대기');
-  await expect(card.locator('strong')).toHaveText('계정을 연결하세요');
-  await expect(card.locator('.work-toast-context')).toHaveText(['연결이 끊겼습니다', '배포 확인', ...cards[0].identity]);
-  expect(await card.evaluate(el => el.scrollHeight <= el.clientHeight && el.scrollWidth <= el.clientWidth)).toBe(true);
-});
-
-test('Rejected suspension refresh waits for the reporting execution before notifying', async ({ page }) => {
-  const id = await setupTaskAction(page);
-  const work = { run_mode: 'task-run', work_id: { kind: 'task', id: 'job-42' }, execution_id: 'one' };
-  await publishExportWork(page, id, 1, 'active', work);
-  await page.evaluate(() => {
-    const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
-    window.failedReads = 0;
-    native.invoke = async (name, args) => {
-      if (name !== 'runner_refresh_observation') return invoke(name, args);
-      window.failedReads++;
-      throw new Error('fixture observation unavailable');
-    };
-  });
-  const incident = { ...work, owner: 'task_suspension', outcome: 'interrupted', interruption_event_id: 2 };
-  await publishExportWork(page, id, 2, 'suspended', incident);
-  await expect.poll(() => page.evaluate(() => window.failedReads)).toBe(1);
-  await publishExportWork(page, id, 3, 'suspended', incident);
-  await taskAction(page, id, null, 'suspended', true);
+  await expect.poll(notices).toEqual([Array(2).fill('Work Interrupted'), Array(2).fill('interrupt.wav')]);
+  await taskActivity(page, first, 'suspended');
+  await expect(page.locator('.runner-row .status-dot.suspended')).toHaveCount(1);
   await page.evaluate(async id => {
     const f = window.__nativeFixture, session = f.sessions.get(id);
-    session.incomplete = false;
-    session.control.observation.attention.task_user_action = { exec_run_id: 'one' };
+    Object.assign(session, { subscription: null, incomplete: true });
     await f.publish(id);
-  }, id);
-  expect(await page.evaluate(() => [window.failedReads, window.exportFixture.sounds])).toEqual([1, []]);
-  await taskAction(page, id, 'one');
-  await expect(page.locator('.runner-output-status summary')).toContainText('Waiting for user action');
-  await expect.poll(() => page.evaluate(() => window.exportFixture.cards.map(c => c.title)))
-    .toContain('계정을 연결하세요');
-  expect(await page.evaluate(() => [window.exportFixture.cards.length, window.exportFixture.sounds]))
-    .toEqual([1, ['request.wav']]);
+    Object.assign(session, { subscription: 2, incomplete: false });
+    await f.publish(id);
+  }, first);
+  await publishExportWork(page, first, 4, 'suspended', incident);
+  await publishExportWork(page, first, 5, 'active', work);
+  await taskActivity(page, first, 'running');
+  await expect(page.locator('.runner-row .status-dot.suspended')).toHaveCount(0);
+  await publishExportWork(page, first, 3, 'suspended', { ...incident, interruption_event_id: 3 });
+  await publishExportWork(page, first, 6, 'suspended', { ...incident, interruption_event_id: 6 });
+  await expect.poll(notices).toEqual([Array(3).fill('Work Interrupted'), Array(3).fill('interrupt.wav')]);
+  await publishExportWork(page, first, 7, 'active', work);
+  const published = { ...work, terminal: true, outcome: 'succeeded', result: { published_revision: 'published' } };
+  for (const event of [8, 9]) await publishExportWork(page, first, event, 'succeeded', published);
+  await expect.poll(notices).toEqual([[...Array(3).fill('Work Interrupted'), 'Task Published'],
+    [...Array(3).fill('interrupt.wav'), 'done.wav']]);
+});
 
-  await taskAction(page, id, null, 'running');
-  await publishExportWork(page, id, 4, 'active', { ...work, execution_id: 'superseded' });
-  await publishExportWork(page, id, 5, 'suspended', { ...incident, execution_id: 'superseded', interruption_event_id: 5 });
-  await expect.poll(() => page.evaluate(() => window.failedReads)).toBe(2);
-  await publishExportWork(page, id, 6, 'active', { ...work, execution_id: 'two' });
-  const ordinary = { ...incident, execution_id: 'two', interruption_event_id: 7 };
-  await publishExportWork(page, id, 7, 'suspended', ordinary);
-  await expect.poll(() => page.evaluate(() => window.failedReads)).toBe(3);
-  await page.evaluate(async id => {
-    const f = window.__nativeFixture, session = f.sessions.get(id);
-    session.subscription = null;
-    await f.publish(id);
-  }, id);
-  await taskAction(page, id, null, 'suspended');
-  expect(await page.evaluate(() => window.exportFixture.sounds)).toEqual(['request.wav']);
-  await page.evaluate(async id => {
-    const f = window.__nativeFixture;
-    f.sessions.get(id).subscription = 2;
-    await f.publish(id);
-  }, id);
-  await publishExportWork(page, id, 8, 'suspended', ordinary);
-  await taskAction(page, id, null, 'suspended');
+test('Execution and publication failures without a published revision only interrupt', async ({ page }) => {
+  const id = await setupTaskNotifications(page);
+  for (const [index, code] of ['EXECUTION_FAILED', 'PUBLICATION_FAILED'].entries()) {
+    const start = 1 + 2 * index;
+    const work = { run_mode: 'task-run', work_id: { kind: 'task', id: code },
+      observation_id: 'terminal:' + start, started_event_id: start };
+    await publishExportWork(page, id, start, 'active', work);
+    await publishExportWork(page, id, start + 1, 'failed', { ...work, code, owner: 'task_lifecycle',
+      result: { revision: 'candidate' } });
+  }
   await expect.poll(() => page.evaluate(() => [window.exportFixture.cards.map(c => c.heading), window.exportFixture.sounds]))
-    .toEqual([['Work Interrupted'], ['request.wav', 'interrupt.wav']]);
+    .toEqual([Array(2).fill('Work Interrupted'), Array(2).fill('interrupt.wav')]);
+  await expect(page.locator('.unread-completion')).toHaveCount(0);
 });
 
-test('Task suspension checkpoint resolves only on a newer complete observation after restoration', async ({ page }) => {
-  const id = await setupTaskAction(page);
-  await taskAction(page, id, null, 'suspended');
+for (const popup of [true, false]) test(`Authentication recovery respects popup=${popup} and silent=${popup}`, async ({ page }) => {
+  const id = await setupTaskNotifications(page, popup, popup ? null : 'request.wav');
+  await page.evaluate(async id => {
+    const f = window.__nativeFixture, session = f.sessions.get(id);
+    session.feature.config.current.run_mode = 'task-run';
+    session.control.activity = 'attention';
+    session.control.observation.execution.lifecycle_state = 'AWAITING_USER_COMMAND';
+    session.control.observation.attention.awaiting_user_command_reason = 'authentication_recovery';
+    await f.publish(id);
+    await f.publish(id);
+  }, id);
+  await expect(page.locator('.runner-row .status-dot.attention')).toBeVisible();
+  await expect.poll(() => page.evaluate(() => [window.exportFixture.cards.map(c => c.heading), window.exportFixture.sounds]))
+    .toEqual(popup ? [['User Request'], []] : [[], ['request.wav']]);
+});
+
+test('Restored Task interruptions deduplicate without a session refresh', async ({ page }) => {
+  const id = await setupTaskNotifications(page);
+  await taskActivity(page, id, 'suspended');
   const result = await page.evaluate(async id => {
     const { HubWorkNotifications } = await import('/src/hub/HubWorkNotifications.ts');
     const { checkpoint, retained } = await import('/src/hub/hubAttachment.ts');
@@ -1062,7 +944,7 @@ test('Task suspension checkpoint resolves only on a newer complete observation a
     const snapshot = await window.__TAURI_INTERNALS__.invoke('runner_observe', { id });
     const view = { id: 'restore-suspension', status: 'running' };
     const key = 'notices:' + view.id;
-    const control = { snapshot, observationFresh: true, fresh: async () => { throw Error('unavailable'); },
+    const control = { snapshot, observationFresh: true,
       work: { hasConfirmedStart: () => true }, operations: { takeOutcomes: () => [] }, typedRun: { observedRuns: [] } };
     const session = { view, control }, deliveries = [];
     let update, notify;
@@ -1071,60 +953,21 @@ test('Task suspension checkpoint resolves only on a newer complete observation a
         getSnapshot: () => [view], get: () => session });
     const stop = mount();
     const work = terminalWork(1, 2, { run_mode: 'task-run', work_id: { kind: 'task', id: 'job-42' },
-      started_event_id: 1, state: 'suspended', owner: 'task_suspension', outcome: 'interrupted' });
+      started_event_id: 1, state: 'suspended', owner: 'task_suspension', outcome: 'interrupted', interruption_event_id: 2 });
     notify(session, { work });
+    await checkpoint(key, retained(key));
+    const before = deliveries.slice();
     stop();
-    // Replay the checkpoint against the same serial before accepting new evidence.
     const restore = mount();
-    const unresolved = () => retained(key).interruptions.length;
-    const claims = [unresolved()];
-    snapshot.observationSerial++;
-    snapshot.deliveryIncomplete = true;
-    update();
-    claims.push(unresolved());
-    snapshot.deliveryIncomplete = false;
-    snapshot.observationFailure = { requestId: 7 };
-    update();
-    claims.push(unresolved());
-    delete snapshot.observationFailure;
-    delete snapshot.observation.attention.task_user_action;
-    update();
-    claims.push(unresolved());
-    snapshot.observation.attention.task_user_action = null;
-    snapshot.observationSerial++;
-    update();
     notify(session, { work });
+    snapshot.observationSerial++;
     update();
+    notify(session, { work: { ...work, event_id: 3 } });
     await checkpoint(key, retained(key));
     restore();
-    return { claims, deliveries, resolved: unresolved() };
+    return { before, deliveries, claims: retained(key).interruptions.length };
   }, id);
-  expect(result).toEqual({ claims: [0, 0, 0, 0], deliveries: ['workInterrupted'], resolved: 1 });
-});
-
-test('Task suspension arriving before its observation defers to the action and preserves ordinary interruptions', async ({ page }) => {
-  const id = await setupTaskAction(page);
-  const work = { run_mode: 'task-run', work_id: { kind: 'task', id: 'job-42' }, execution_id: 'one' };
-  await publishExportWork(page, id, 1, 'active', work);
-  await page.evaluate(() => {
-    const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
-    native.invoke = (name, args) => name === 'runner_refresh_observation'
-      ? new Promise(resolve => { window.releaseObservation = resolve; }) : invoke(name, args);
-  });
-  const interruption = { ...work, owner: 'task_suspension', outcome: 'interrupted', code: 'TASK_OBJECTIVE_UNMET' };
-  await publishExportWork(page, id, 2, 'suspended', { ...interruption, interruption_event_id: 2 });
-  await expect.poll(() => page.evaluate(() => !!window.releaseObservation)).toBe(true);
-  await taskAction(page, id, 'one');
-  await page.evaluate(() => { window.releaseObservation(); delete window.releaseObservation; });
-  await taskAction(page, id, null, 'running');
-  await publishExportWork(page, id, 3, 'active', { ...work, execution_id: 'two' });
-  await publishExportWork(page, id, 4, 'suspended', { ...interruption, execution_id: 'two', interruption_event_id: 4 });
-  await expect.poll(() => page.evaluate(() => !!window.releaseObservation)).toBe(true);
-  await taskAction(page, id, null, 'suspended');
-  await page.evaluate(() => window.releaseObservation());
-  await expect.poll(() => page.evaluate(() => window.exportFixture.sounds)).toEqual(['request.wav', 'interrupt.wav']);
-  await expect.poll(() => page.evaluate(() => window.exportFixture.cards.map(c => c.heading))).toEqual(['Work Interrupted']);
-  await expect(page.locator('.runner-row.active .status-dot.suspended')).toBeVisible();
+  expect(result).toEqual({ before: ['workInterrupted'], deliveries: ['workInterrupted'], claims: 1 });
 });
 
 test('Task Run requests require independent attention during merge and repair', async ({ page }) => {
@@ -1337,7 +1180,7 @@ test('Task preparation failures notify once per confirmed attempt before executi
 });
 
 test('Finalize shows a silent popup when publication follows the terminal response', async ({ page }) => {
-  const id = await setupTaskAction(page, true, 'request.wav', null);
+  const id = await setupTaskNotifications(page, true, 'request.wav', null);
   await page.evaluate(async id => {
     const f = window.__nativeFixture, c = f.sessions.get(id).control;
     c.features.work.pending_publication_revision = true;
@@ -1356,7 +1199,7 @@ test('Finalize shows a silent popup when publication follows the terminal respon
 });
 
 test('Finalize publication survives reconnect and isolates equal operation IDs across Runners', async ({ page }) => {
-  const first = await setupTaskAction(page);
+  const first = await setupTaskNotifications(page);
   await create(page);
   const second = await activeFixtureSession(page);
   expect(second).not.toBe(first);
@@ -1379,7 +1222,7 @@ test('Finalize publication survives reconnect and isolates equal operation IDs a
 });
 
 test('Finalize pending publication plays sound with popups off and survives late response failure', async ({ page }) => {
-  const id = await setupTaskAction(page, false);
+  const id = await setupTaskNotifications(page, false);
   await page.evaluate(async id => {
     const f = window.__nativeFixture, c = f.sessions.get(id).control;
     const op = { operation_id: 'resumed', kind: 'finalize', outcome: 'pending', published_revision: 'published' };
@@ -1544,7 +1387,6 @@ test('Work v1 interruption identities survive duplicate updates and Resume in ev
     await send(0, 'active', 'pending');
     await send(1, 'suspended', 'pending');
     await send(2, 'suspended', 'interrupted', start + 2);
-    if (run_mode === 'task-run') await taskAction(page, id, null, 'suspended');
     await send(3, 'suspended', 'interrupted', start + 2);
     await send(4, 'active', 'pending');
     await send(5, 'interrupted', 'interrupted', start + 5);
@@ -1572,7 +1414,6 @@ test('TaskRun interruption notification follows each suspension and keeps its ow
   await work(1, 'active', 'pending', 'execution_turn');
   await work(2, 'suspended', 'pending', 'task_suspension');
   await work(3, 'suspended', 'interrupted', 'task_suspension');
-  await taskAction(page, id, null, 'suspended');
   await work(4, 'suspended', 'interrupted', 'task_suspension');
   await work(5, 'suspended', 'interrupted', 'workload_detach');
   await work(6, 'suspended', 'interrupted', 'task_suspension');

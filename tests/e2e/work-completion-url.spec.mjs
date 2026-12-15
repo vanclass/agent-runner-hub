@@ -387,6 +387,31 @@ async function publish(page, first, id, published) {
   }, { first, id, published });
 }
 
+test('Send Revision delivers each published attempt independently of the product result', async ({ page }) => {
+  await transport(page);
+  await configure(page);
+  await settings(page);
+  await appItem(page, 'notification-popups').click();
+  await appItem(page, 'work-completion-url').click();
+  await dismissMenu(page);
+  await create(page);
+  const id = await activeFixtureSession(page);
+  await configureUrl(page, conversation, 'send-revision');
+  // These cases differ only outside the Work contract. Hub receives the same publication evidence.
+  const revisions = ['implementation', 'partial', 'verification-failed', 'verification-unavailable', 'report-only'];
+  for (const [index, revision] of revisions.entries()) {
+    await publish(page, id, 10 + 2 * index, revision);
+    await expect.poll(() => page.evaluate(() => window.exportFixture.cards.map(c => c.heading)))
+      .toEqual(['Task Published']);
+    await page.evaluate(() => window.exportEvent('desktop-notification-clicked', {
+      id: window.exportFixture.cards[0].id, intent: 'execute', generation: window.exportFixture.settings.generation,
+    }));
+    await expect.poll(() => page.evaluate(() => window.exportFixture.actions
+      .filter(([command]) => command === 'work_completion_url').map(([, args]) => args)))
+      .toEqual(revisions.slice(0, index + 1).map(revision => ({ url: conversation, revision })));
+  }
+});
+
 test('Send Revision isolates Task publication, Finalize and Settlement without a revision', async ({ page }) => {
   await transport(page);
   await configure(page);

@@ -97,19 +97,8 @@ pub struct Execution {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_next_command: Option<String>,
 }
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-pub struct TaskUserAction {
-    pub task_workload_id: String, pub exec_run_id: String,
-    pub user_action: String, pub reason: String, pub requirement: String,
-}
-fn task_user_action<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Option<TaskUserAction>, D::Error> {
-    // Keep a malformed signal distinct from authoritative absence without losing the observation.
-    Ok(Option::<Value>::deserialize(decoder)?.map(|value| serde_json::from_value(value).unwrap_or_default()))
-}
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Attention {
-    #[serde(default, deserialize_with = "task_user_action")]
-    pub task_user_action: Option<TaskUserAction>,
     pub foreground_interaction_active: bool, pub restart_confirmation_required: bool,
     pub termination_confirmation_active: bool, pub account_setup_required: bool,
     pub awaiting_user_command_reason: String, pub suspension_status: String, pub suspension_reason: String,

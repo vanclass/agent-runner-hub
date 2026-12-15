@@ -23,22 +23,13 @@ export function useWorkNotificationPopups(dismiss: DesktopNotificationQueue['dis
   return useCallback((work: RunnerNotice): DesktopNotification => {
     const { tabId, eventId, tabName, runMode, project, revision, category } = work;
     const completion = category === 'workCompleted';
-    const { preparation, operation, action } = work;
+    const { preparation, operation } = work;
     const notice: DesktopNotification = {
       id: JSON.stringify(['work', tabId, eventId]),
       source,
       runner: tabId,
       completedAt: Date.now(),
-      content: () => action ? {
-        marker: 'attention',
-        heading: t('notificationSounds.taskAction'),
-        title: action.user_action,
-        titleTooltip: [action.user_action, action.reason, action.requirement].join('\n'),
-        context: action.reason,
-        remaining: action.requirement,
-        identity: [tabName, project, t('notificationSounds.taskIdentity', { id: action.task_workload_id })]
-          .filter((item): item is string => !!item),
-      } : ({
+      content: () => ({
         marker: completion ? 'idle' : 'attention',
         heading: operation ? t(completion ? 'notificationSounds.workCompleted' : 'notificationSounds.operationFailed')
           : preparation ? t('notificationSounds.taskPreparationFailed')

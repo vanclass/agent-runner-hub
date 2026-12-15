@@ -148,16 +148,15 @@ fn observed(id: u64, activity: &str) -> Value {
 }
 
 #[test]
-fn task_user_action_survives_the_authenticated_snapshot() {
+fn suspended_snapshot_and_newer_attention_event_survive_late_baseline() {
     let mut p = ready();
     p.request(None, "private").unwrap();
-    let mut reply = observed(p.next, "attention");
-    let action = json!({"task_workload_id":"w","exec_run_id":"e",
-        "user_action":"Connect", "reason":"Offline", "requirement":"Verify"});
-    reply["observation"]["attention"]["task_user_action"] = action.clone();
+    let mut reply = observed(p.next, "suspended");
+    reply["observation"]["attention"]["suspension_status"] = json!("active");
     reply["observation"]["execution"]["lifecycle_state"] = json!("TASK_SUSPENDED");
     p.response(reply).unwrap();
-    assert_eq!(serde_json::to_value(&p.snapshot).unwrap()["observation"]["attention"]["task_user_action"], action);
+    assert_eq!(p.snapshot.activity, Activity::Suspended);
+    assert_eq!(p.snapshot.observation.as_ref().unwrap().attention.suspension_status, "active");
 
     let mut p = event_control();
     let subscribe = follow_up(&mut p, Instant::now()).unwrap();
@@ -170,15 +169,16 @@ fn task_user_action_survives_the_authenticated_snapshot() {
     event["event_type"] = json!("runner.observation.changed");
     event["sequence"] = json!(1);
     event["payload"]["observation"] = observed(1, "attention")["observation"].clone();
-    event["payload"]["observation"]["attention"]["task_user_action"] = action.clone();
+    event["payload"]["observation"]["attention"]["account_setup_required"] = json!(true);
     p.notification(event.clone()).unwrap();
     p.response(observed(baseline, "idle")).unwrap();
-    assert_eq!(serde_json::to_value(&p.snapshot).unwrap()["observation"]["attention"]["task_user_action"], action);
+    assert_eq!(p.snapshot.activity, Activity::Attention);
+    assert!(p.snapshot.observation.as_ref().unwrap().attention.account_setup_required);
     event["sequence"] = json!(2);
-    event["payload"]["observation"]["attention"]["task_user_action"] = json!({"user_action":"unbound"});
+    event["payload"]["observation"] = observed(2, "running")["observation"].clone();
     p.notification(event).unwrap();
-    let unknown = p.snapshot.observation.as_ref().unwrap().attention.task_user_action.as_ref().unwrap();
-    assert!(unknown.task_workload_id.is_empty() && unknown.user_action.is_empty());
+    assert_eq!(p.snapshot.activity, Activity::Running);
+    assert!(!p.snapshot.observation.as_ref().unwrap().attention.account_setup_required);
 }
 
 #[test]

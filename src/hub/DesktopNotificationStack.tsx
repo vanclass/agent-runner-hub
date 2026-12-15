@@ -191,16 +191,7 @@ function ToastCards({ state }: { state: DesktopToastState }) {
               : <time dateTime={new Date(card.completedAt).toISOString()}>{time.format(card.completedAt)}</time>}
           </span>
           <strong className="work-toast-name" title={tooltip ?? card.titleTooltip}>{card.title}</strong>
-          {card.remaining ? <>
-            <span className="work-toast-details" title={tooltip ?? card.titleTooltip}>
-              <span className="work-toast-context">{card.context}</span>
-              <span aria-hidden="true">·</span>
-              <span className="work-toast-context">{card.remaining}</span>
-            </span>
-            <span className="work-toast-details" title={card.identity?.join(' · ')}>
-              {card.identity?.map((part, index) => <span className="work-toast-context" key={index}>{part}</span>)}
-            </span>
-          </> : card.context && <span className="work-toast-context" title={tooltip ?? card.context}>{card.context}</span>}
+          {card.context && <span className="work-toast-context" title={tooltip ?? card.context}>{card.context}</span>}
         </button>
       </div>;
     })}
