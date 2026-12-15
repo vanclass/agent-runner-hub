@@ -380,7 +380,8 @@ def run(args, installation, signals, case):
             supervisor.stop_and_join("fixture_cleanup")
 
 
-def publish_mixed(runner, encoded):
+def publish_mixed(runner, encoded, signals):
+    import base64
     from runner.presentation.presentation_batch import PresentationContent
     from runner.presentation.realtime_pipeline import agent_message
 
@@ -391,14 +392,24 @@ def publish_mixed(runner, encoded):
         runner.console.emit_presentation_batch(replace(batch, history_appends=(publication,)))
 
     markdown = "# Results\n\n**Verified** samples\n\n| Sample | Count |\n| --- | --- |\n| Red | 2 |\n\n"
-    markdown += "\n".join(f"- result {n}" for n in range(60))
-    publish(PresentationContent("agent_message", "summary", "task-7", "turn", markdown), markdown, 0)
+    outputs = []
     observe = runner._generated_images.observer(runtime_version="fixture", instance_id="fixture", launch_generation=1)
-    for index in (1, 2):
-        item = dict(type="imageGeneration", id=f"sample-{index}", status="completed", result=encoded)
+    for index, name in enumerate(("Sol", "Mira", "Luna"), 1):
+        path = (signals / f"character {index}.png").resolve()
+        path.write_bytes(base64.b64decode(encoded))
+        item = dict(type="imageGeneration", id=f"sample-{index}", status="completed", result=encoded,
+                    savedPath=str(path))
         params = dict(threadId="thread", turnId="turn", completedAtMs=index, item=item)
         image_id = observe(dict(method="item/completed", params=params), index)
         assert image_id
+        outputs.append(image_id)
+        markdown += (f"## {name}\n\n![{name}](<{path.as_posix()}>)\n\n"
+                     f"> 캐릭터 {index} 🌟\n\n| Ability | Score |\n| --- | --- |\n| Speed | {index} |\n\n")
+    markdown += "\n".join(f"- result {n}" for n in range(60))
+    references = observe.references("thread", "turn", markdown)
+    assert [ref.image_id for ref in references] == outputs
+    publish(PresentationContent("agent_message", "summary", "task-7", "turn", markdown, references), markdown, 0)
+    for index, image_id in enumerate(reversed(outputs), 1):
         publish(PresentationContent("generated_image", image_id, "task-7", "turn"), f"Completed sample {index}", index)
 
 
@@ -500,7 +511,7 @@ def page_fixture(runner, case, signals):
                 console.emit_completion_boundary("done", "1s")
                 history.retire()
     if mixed:
-        publish_mixed(runner, (signals / "mixed").read_text(encoding="ascii"))
+        publish_mixed(runner, (signals / "mixed").read_text(encoding="ascii"), signals)
     surface.start()
     assert surface.wait_until_first_render()
     runner.page_console = console

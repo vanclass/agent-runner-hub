@@ -36,9 +36,12 @@ async function observeMixed(browser, snapshot) {
   const sample = () => browser.execute(() => {
     const root = document.querySelector('.mixed-output');
     if (!root) return null;
-    const photos = [...root.querySelectorAll('figure img')];
+    const photos = [...root.querySelectorAll('.output-image img')];
     return {
       urls: photos.map(photo => photo.src),
+      placements: [...root.querySelectorAll('article h2')].map(h =>
+        h.nextElementSibling?.querySelector('img')?.naturalWidth ? h.textContent : null),
+      syntax: root.querySelector('article')?.innerText.includes('!['),
       decoded: photos.filter(photo => photo.naturalWidth === 2 && photo.checkVisibility()).length,
       rich: ['h1', 'strong', 'td', 'li:last-child'].map(selector => root.querySelector(selector)?.textContent),
       top: root.scrollTop, bottom: root.scrollHeight - root.clientHeight - root.scrollTop,
@@ -47,9 +50,10 @@ async function observeMixed(browser, snapshot) {
   const original = await snapshot();
   const rect = await browser.getWindowRect();
   const stages = [];
-  await hub.wait(async () => (await sample())?.decoded === 2, 'Missing decoded inline previews');
+  await hub.wait(async () => (await sample())?.decoded === 6, 'Missing decoded inline previews');
   const { urls } = await sample();
-  assert.equal(new Set(urls).size, 2);
+  assert.equal(new Set(urls).size, 3);
+  assert.deepEqual(urls.slice(0, 3), urls.slice(3).reverse());
   // Verify each fitted viewport against the original resources.
   async function check(stage, maximized, edge) {
     await hub.wait(async () => {
@@ -64,7 +68,9 @@ async function observeMixed(browser, snapshot) {
       const state = await sample();
       if (!state || state[edge] > 2 || state.top + state.bottom < 100) return false;
       assert.deepEqual(state.urls, urls);
-      assert.equal(state.decoded, 2);
+      assert.equal(state.decoded, 6);
+      assert.deepEqual(state.placements, ['Sol', 'Mira', 'Luna']);
+      assert.equal(state.syntax, false);
       assert.deepEqual(state.rich, ['Results', 'Verified', 'Red', 'result 59']);
       stages.push({ stage, cols: g.cols, rows: g.rows, edge, decoded: state.decoded, rich: state.rich });
       return true;
@@ -129,7 +135,7 @@ export function pageCase(source, coverage = false, mixed = false) {
         await hub.wait(async () => {
           const error = await readFile(path.join(root, 'signals/error'), 'utf8').catch(() => '');
           if (error) throw new Error(error);
-          return browser.execute(() => document.querySelectorAll('.mixed-output figure img').length === 2);
+          return browser.execute(() => document.querySelectorAll('.mixed-output figure img').length === 3);
         }, 'Missing mixed image placements', 60000).catch(async error => {
           console.log(await mountedRunner(browser, 'page-status'), await browser.execute(() =>
             document.querySelector('.mixed-output')?.innerText.slice(-250) ?? document.querySelector('.generated-images')?.innerText));

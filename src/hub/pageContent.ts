@@ -101,7 +101,14 @@ export class PageContent {
     this.partial = undefined;
     for (const item of this.receipts.values()) {
       if (!item.content) this.drop(item.key);
-      else item.epoch = undefined;
+      else {
+        item.epoch = undefined;
+        if (item.content.images) {
+          item.release?.();
+          item.release = undefined;
+          item.content = { ...item.content, images: undefined };
+        }
+      }
     }
   }
 

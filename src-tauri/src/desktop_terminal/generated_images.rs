@@ -11,10 +11,14 @@ const MAX_IMAGES: u64 = 128;
 const MAX_PIXELS: u64 = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug, Serialize)]
-pub struct Failure { pub state: &'static str, pub detail: &'static str }
+pub struct Failure {
+    pub state: &'static str, pub detail: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<&'static str>,
+}
 impl Failure {
-    pub fn failed(detail: &'static str) -> Self { Self { state: "failed", detail } }
-    pub fn unavailable() -> Self { Self { state: "unavailable", detail: "Image unavailable from the owning Runner. Refresh to discover current images." } }
+    pub fn failed(detail: &'static str) -> Self { Self { state: "failed", detail, code: None } }
+    pub fn unavailable() -> Self { Self { state: "unavailable", code: None, detail: "Image unavailable from the owning Runner. Refresh to discover current images." } }
     fn collection(packet: &Value) -> Self {
         let detail = match packet["code"].as_str() {
             Some("GENERATED_IMAGE_RESOLVER_UNAVAILABLE") => "GENERATED_IMAGE_RESOLVER_UNAVAILABLE: Opaque file IDs require an authenticated App Server resolver. Request native inline PNG output.",
@@ -24,7 +28,7 @@ impl Failure {
             Some("GENERATED_IMAGE_UNAVAILABLE") => "GENERATED_IMAGE_UNAVAILABLE: A source expired or changed. Regenerate in the owning Runner.",
             _ => "Runner rejected image collection. Refresh or regenerate in the owning Runner.",
         };
-        Self { state: "incomplete", detail }
+        Self { state: "incomplete", detail, code: None }
     }
 }
 type Result<T> = std::result::Result<T, Failure>;
@@ -93,7 +97,9 @@ fn nullable_offset(value: &Value) -> Result<Option<u64>> {
 pub fn response(request: &Request, cap: &Capability, packet: &Value, state: &str) -> Result<Reply> {
     let partial = matches!(request, Request::List { .. }) && collection_rejected(packet, state);
     if state != "accepted" && !partial {
-        return Err(if packet["code"] == "GENERATED_IMAGE_UNAVAILABLE" { Failure::unavailable() }
+        return Err(if packet["code"] == "GENERATED_IMAGE_UNAVAILABLE" {
+            Failure { code: Some("GENERATED_IMAGE_UNAVAILABLE"), ..Failure::unavailable() }
+        }
             else { Failure::failed("Runner rejected image retrieval") });
     }
     if packet["phase"] != "completed" || packet.get("next_offset").is_none() {

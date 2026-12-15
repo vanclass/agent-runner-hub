@@ -10,8 +10,13 @@ type Props = { content: Content; copy: (text: string) => void; fallback: React.R
 const AgentMessage = memo(function AgentMessage({ content, copy, fallback }: Props) {
   const document = useMemo(() => renderDocument(content.text, text =>
     <button type="button" className="code-copy" aria-label={t('preview.copy')} title={t('preview.copy')}
-      onClick={() => copy(text)}>⧉</button>), [content, copy]);
-  return document ? <article className="preview-markdown output-message">{document}</article> : fallback;
+      onClick={() => copy(text)}>⧉</button>, content.images,
+    image => <GeneratedImageOutput content={image} inline />), [content, copy]);
+  return document ? <article className="preview-markdown output-message">
+    {content.images && <button type="button" className="code-copy" title={t('preview.copy')}
+      aria-label={t('preview.copy')} onClick={() => copy(content.text)}>⧉</button>}
+    {document}
+  </article> : fallback;
 });
 
 export const outputRenderers: ReadonlyMap<string, ComponentType<Props>> = new Map<string, ComponentType<Props>>([

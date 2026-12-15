@@ -1202,6 +1202,7 @@
     "verified": "검증된 생성 이미지",
     "retry": "이미지 다시 불러오기",
     "waiting": "Runner에서 이미지를 기다리는 중",
+    "missing": "이 Runner에서 이미지를 사용할 수 없습니다",
     "evicted": "메모리에서 이미지가 해제되었습니다",
     "verifiedEnlarged": "확대된 검증된 생성 이미지",
     "number": "이미지 {{index}}",

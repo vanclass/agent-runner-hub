@@ -1202,6 +1202,7 @@
     "verified": "Verified generated image",
     "retry": "Retry image",
     "waiting": "Waiting for the image from Runner",
+    "missing": "Image unavailable from this Runner",
     "evicted": "Image released from memory",
     "verifiedEnlarged": "Enlarged verified generated image",
     "number": "Image {{index}}",

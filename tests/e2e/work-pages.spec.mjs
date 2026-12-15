@@ -257,7 +257,8 @@ test('a rejected batch between valid starts only marks its own occurrence', asyn
 // frame_output with a synthetic final publication and controlled work binding.
 const producer = JSON.parse(readFileSync(new URL('./runner-content.json', import.meta.url), 'utf8'));
 
-async function imagePage(page, order, { delayed = false, invalid = false, fail = false, markdown = '# Result' } = {}) {
+async function imagePage(page, order, { delayed = false, invalid = false, fail = false, markdown = '# Result',
+  references, split, characters } = {}) {
   const fixture = generatedFixture();
   const count = order.filter(Number.isInteger).length;
   fixture.generatedImages = Array.from({ length: count }, (_, i) => ({
@@ -266,10 +267,15 @@ async function imagePage(page, order, { delayed = false, invalid = false, fail =
   const large = PNG.sync.write({ width: 960, height: 480, data: Buffer.alloc(960 * 480 * 4, 150) });
   if (count > 1) Object.assign(fixture.generatedImages[1], { width: 960, height: 480,
     sha256: createHash('sha256').update(large).digest('hex'), byteLength: large.length });
+  if (characters) {
+    fixture.generatedPng = [...characters[0].bytes];
+    characters.forEach(({ width, height, bytes }, i) => Object.assign(fixture.generatedImages[i],
+      { width, height, byteLength: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') }));
+  }
   await setup(page, true, false, false, true, fixture);
   const pty = await activePty(page);
   await expect(page.locator('.generated-image-preview img')).toBeVisible();
-  return page.evaluate(async ({ pty, large, order, delayed, invalid, fail, markdown }) => {
+  return page.evaluate(async ({ pty, large, order, delayed, invalid, fail, markdown, references, split, portraits }) => {
     const session = window.__nativeFixture.sessions.get(pty);
     const { stream, events, send, bind, packet, frame } = window.pagesTest;
     const original = document.querySelector('.generated-image-preview img').src;
@@ -283,7 +289,8 @@ async function imagePage(page, order, { delayed = false, invalid = false, fail =
       reads.push(args.imageId);
       window.pagesTest.peak = Math.max(window.pagesTest.peak, ++active);
       const result = await invoke(name, args).finally(() => active--);
-      if (args.imageId === images[1]?.imageId) {
+      if (portraits) result.bytes = portraits[images.findIndex(item => item.imageId === args.imageId)];
+      else if (args.imageId === images[1]?.imageId) {
         result.bytes = fail ? [] : large;
         fail = false;
       }
@@ -318,7 +325,18 @@ async function imagePage(page, order, { delayed = false, invalid = false, fail =
         kind: rich ? rich.kind : text ? 'agent_message' : 'generated_image',
         text, start_offset: 0, end_offset: Array.from(text).length, final_fragment: !rich?.incomplete,
       };
-      if (rich?.split) {
+      if (!rich && text && references) {
+        const chars = Array.from(text);
+        const refs = references.map(([start_offset, end_offset, index]) =>
+          ({ start_offset, end_offset, image_id: images[index]?.imageId ?? index }));
+        const fragment = (start, end) => ({
+          ...publication, text: chars.slice(start, end).join(''), start_offset: start, end_offset: end,
+          final_fragment: end === chars.length,
+          image_references: refs.filter(ref => ref.start_offset >= start && ref.start_offset < end),
+        });
+        if (split) publications.unshift(fragment(0, split), fragment(split, chars.length));
+        else publications.unshift(fragment(0, chars.length));
+      } else if (rich?.split) {
         publications.unshift({ ...publication, text: text.slice(0, 8), end_offset: 8, final_fragment: false },
           { ...publication, text: text.slice(8), start_offset: 8 });
       } else publications.unshift(publication);
@@ -329,7 +347,8 @@ async function imagePage(page, order, { delayed = false, invalid = false, fail =
     };
     await send(data + 'end\r\n' + (delayed ? '' : window.pagesTest.publishImages()));
     return { pty, original, second: images[1]?.imageId, size: large.length };
-  }, { pty, large: [...large], order, delayed, invalid, fail, markdown });
+  }, { pty, large: [...large], order, delayed, invalid, fail, markdown, references, split,
+    portraits: characters?.map(image => [...image.bytes]) });
 }
 
 const cards = { kind: 'cards', split: true, data: { title: 'Candidates', items: [
@@ -363,6 +382,148 @@ test('verified inline preview, table and chart survive process replacement in re
   await expect(mixed.locator('.rich-table td')).toHaveText('24');
   await expect(mixed.locator('.rich-chart polyline')).toHaveAttribute('points', '40,110 120,10');
   await expect(mixed.locator('h1')).toHaveText('Result');
+});
+
+// Three synthetic pixel portraits make ordering and rendered size observable.
+function portrait(index) {
+  const width = 240 + index * 32, height = 240;
+  const data = Buffer.alloc(width * height * 4);
+  const accent = [0xf67942ff, 0x42cabaff, 0xa281ffff][index];
+  for (let row = 0; row < height; row++) for (let col = 0; col < width; col++) {
+    const x = Math.floor(Math.abs(col - width / 2) / 10), y = Math.floor(row / 10);
+    const ears = [y >= 3 && x >= 7 - (y - 3) && x <= 7, y >= 2 && x >= 3 && x <= 5,
+      y >= 5 && x + y >= 12 && x <= 8];
+    let color = y > 19 ? 0x263753ff : 0x152034ff;
+    if ((ears[index] && y < 10) || (x * x + (y - 13) ** 2 < 66)) color = accent;
+    if (x * x + (y - 14) ** 2 < 36) color = 0xffedcfff;
+    if ((x === 3 && y >= 12 && y <= 14) || (x <= 1 && y === 16)) color = 0x152034ff;
+    if (x < 5 && y >= 20 && y <= 21) color = accent;
+    data.writeUInt32BE(color, (row * width + col) * 4);
+  }
+  return { width, height, bytes: PNG.sync.write({ width, height, data }) };
+}
+
+function occurrences(text, expression, index) {
+  return text.split(expression).slice(0, -1).map((_, i, parts) => {
+    const start = Array.from(parts.slice(0, i + 1).join(expression)).length;
+    return [start, start + Array.from(expression).length, index];
+  });
+}
+
+test('Agent images follow exact fragmented Unicode spans and share completion previews', async ({ page }) => {
+  const names = ['솔', '미라', '루나'];
+  const traits = ['햇빛을 모으는 숲의 수호자', '별을 따라 길을 찾는 탐험가', '달빛으로 상처를 돌보는 치유사'];
+  const portraits = ['![sun](C:/a.png)', '![moon](<C:/b b.png>)', '![star](/tmp/c(3).png)'];
+  const markdown = names.map((name, i) => [
+    '## ⭐ ' + name, '', portraits[i], '', '> **설명** ' + traits[i], '', '- 💪 공격', '',
+    '| 능력 | 점수 |', '| --- | --- |', '| 속도 | ' + i + ' |',
+  ].join('\n')).join('\n\n') + '\n\n|비교|최고|\n|---|---|\n|속도|루나|\n\n' + portraits[0];
+  const references = portraits.flatMap((expr, index) => occurrences(markdown, expr, index)).reverse();
+  await imagePage(page, [2, null, 0, 1], { markdown, references, split: references.at(-2)[0] + 4,
+    characters: [0, 1, 2].map(portrait) });
+  const article = page.locator('.output-message');
+  await expect(article.locator('img')).toHaveCount(4);
+  await expect.poll(() => article.locator('h2 + p img').evaluateAll(nodes =>
+    nodes.map(img => img.getBoundingClientRect().width))).toEqual([240, 272, 304]);
+  await expect(article.locator('table')).toHaveCount(4);
+  await expect(article.locator('blockquote strong')).toHaveCount(3);
+  await expect(article).not.toContainText('![');
+  await page.evaluate(() => {
+    const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    bridge.invoke = (name, args) => name === 'plugin:clipboard-manager|write_text'
+      ? Promise.resolve(window.copiedSource = args.text) : invoke(name, args);
+  });
+  await article.locator('.code-copy').click();
+  await expect.poll(() => page.evaluate(() => window.copiedSource)).toBe(markdown);
+  const urls = await page.locator('figure img').evaluateAll(nodes => nodes.map(n => n.src));
+  const inspect = () => article.locator('img').evaluateAll(nodes => nodes.map(n => n.src));
+  expect(await inspect()).toEqual([urls[1], urls[2], urls[0], urls[1]]);
+  await article.locator('button.output-image-open').nth(1).click();
+  await expect(page.locator('.focused-image-viewport')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.focused-image-viewport')).toHaveCount(0);
+  await page.setViewportSize({ width: 910, height: 630 });
+  await page.evaluate(() => {
+    const { send, bind, packet } = window.pagesTest;
+    return send(bind(2, 'two') + packet('two', 'second'));
+  });
+  await page.locator('.work-pages').getByText('2').click();
+  await expect.poll(inspect).toEqual([urls[1], urls[2], urls[0], urls[1]]);
+  await create(page);
+  await expect(article).toHaveCount(0);
+  await page.locator('.runner-row').first().locator('.nav-row').click();
+  await expect.poll(inspect).toEqual([urls[1], urls[2], urls[0], urls[1]]);
+  expect(await page.evaluate(() => window.pagesTest.reads.length)).toBe(2);
+});
+
+test('Agent images keep a visible sibling when a placement leaves before inventory', async ({ page }) => {
+  const { pty } = await imagePage(page, [0]);
+  await page.evaluate(async id => {
+    const { RunnerImages } = await import('/src/hub/runnerImages.ts');
+    const owner = new RunnerImages(() => {});
+    const image = window.__nativeFixture.sessions.get(id).images[0];
+    const contentId = image.imageId;
+    owner.start(id);
+    const leave = owner.place({ kind: 'generated_image', contentId }, () => {});
+    const drop = owner.place({ images: new Map([[0, { contentId }]]) }, () => {});
+    const unmount = owner.mount();
+    const hide = owner.show(contentId);
+    const last = owner.show(contentId);
+    hide();
+    leave();
+    owner.observe(true, true, false);
+    window.inspectShared = () => owner.resource(contentId)?.url;
+    window.dropShared = () => { last(); drop(); unmount(); owner.stop(); };
+  }, pty);
+  await expect.poll(() => page.evaluate(() => window.inspectShared())).toMatch(/^blob:/);
+  expect(await page.evaluate(() => window.pagesTest.reads.length)).toBe(1);
+  await page.evaluate(() => window.dropShared());
+  expect(await page.evaluate(() => window.inspectShared())).toBeUndefined();
+});
+
+test('Agent images drop stream associations while completion retains its verified Blob', async ({ page }) => {
+  const expr = '![portrait](C:/a.png)';
+  const markdown = '# Result\n\n' + expr;
+  const { pty, original } = await imagePage(page, [0, null], { markdown, references: occurrences(markdown, expr, 0) });
+  const article = page.locator('.output-message');
+  await expect(article.locator('img')).toHaveAttribute('src', original);
+  await page.evaluate(id => window.__nativeFixture.exit(id, 23, undefined, { error: 'Fixture crash' }), pty);
+  await page.getByRole('button', { name: 'Recover', exact: true }).click();
+  await page.locator('.work-pages').getByText('2').click();
+  await expect(article.locator('h1')).toHaveText('Result');
+  await expect(article.locator('img')).toHaveCount(0);
+  await expect(article).toContainText(expr);
+  await expect(page.locator('figure img')).toHaveAttribute('src', original);
+});
+
+test('Agent images fall back locally after inventory removal', async ({ page }) => {
+  const expr = '![portrait](C:/a.png)';
+  const markdown = '# Result\n\n' + expr + '\n\n**After**';
+  const { pty } = await imagePage(page, [0, null], { markdown, references: occurrences(markdown, expr, 0) });
+  const article = page.locator('.output-message');
+  await expect(article.locator('img')).toBeVisible();
+  await page.evaluate(id => window.__nativeFixture.notify(id, 'generated_images.changed',
+    { images: [], incomplete: null }), pty);
+  await expect(article.locator('img')).toHaveCount(0);
+  await expect(article.getByRole('status')).toContainText('Image unavailable');
+  await expect(article.locator('strong')).toHaveText('After');
+});
+
+test('Agent images leave identical code, ambiguous and unsupported nodes inert', async ({ page }) => {
+  const expr = '![same](C:/a.png)', remote = '![bad](https://example.invalid/a.png)';
+  const markdown = ['**Safe**', '`' + expr + '`', expr, expr, expr, remote, expr,
+    '```', expr, '```', '> ' + expr, '- ' + expr].join('\n\n');
+  const [code, first, second, conflict, partial, fence, quote, list] = occurrences(markdown, expr, 0);
+  const references = [code, second, conflict, [...conflict.slice(0, 2), 1], ...occurrences(markdown, remote, 0),
+    [partial[0], partial[1] - 1, 0], fence, quote, list, [...first.slice(0, 2), 'invalid']];
+  await imagePage(page, [0, null, 1], { markdown, references });
+  const article = page.locator('.output-message');
+  await expect(article.locator('strong')).toHaveText('Safe');
+  await expect(article.locator('img')).toHaveCount(3);
+  await expect(article.locator('blockquote img, li img')).toHaveCount(2);
+  await expect(article.locator('code')).toHaveCount(2);
+  await expect(article).toContainText(remote);
+  expect((await article.textContent()).split(expr).length - 1).toBe(5);
 });
 
 test('live mixed placements follow terminal reflow without releasing images', async ({ page }) => {

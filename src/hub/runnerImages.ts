@@ -1,5 +1,6 @@
 import { msg, errorText, type HubText } from './i18n';
 import { invoke } from '@tauri-apps/api/core';
+import type { Content } from './runnerContent';
 
 export type GeneratedImage = { imageId: string; sourceSequence: number; outputIndex: number;
   source: string; mimeType: string; byteLength: number; sha256: string; width: number; height: number };
@@ -11,7 +12,7 @@ type Resource = {
   state: 'idle' | 'reading' | 'ready' | 'evicted' | 'failed' | 'unavailable';
   detail?: HubText;
   url?: string;
-  enlarged?: boolean;
+  enlarged?: number;
   changed: () => void;
 };
 const previews = new Set<Resource>();
@@ -57,7 +58,7 @@ export class RunnerImages {
   warning?: HubText;
   private readonly resources = new Map<string, Resource>();
   private readonly placements = new Map<string, Set<Placement>>();
-  private readonly visible = new Set<string>();
+  private readonly visible = new Map<string, number>();
   private scheduled = false;
   selectedId?: string;
   private id?: string;
@@ -136,7 +137,14 @@ export class RunnerImages {
     return this.selected?.detail ?? msg(this.preview ? 'runtime.images.verified' : 'runtime.images.waitingRead');
   }
 
-  place(content: { contentId: string }, changed: () => void) {
+  place(content: Content, changed: () => void) {
+    if (content.kind === 'generated_image') return this.register(content, changed);
+    if (!content.images) return;
+    const releases = Array.from(content.images.values(), image => this.register(image, changed));
+    return () => releases.forEach(drop => drop());
+  }
+
+  private register(content: { contentId: string }, changed: () => void) {
     const id = content.contentId;
     const placements = this.placements.get(id) ?? new Set<Placement>();
     const placement: Placement = { changed, release: () => {
@@ -176,17 +184,21 @@ export class RunnerImages {
   focus(id: string, url: string) {
     const item = [...previews].find(entry => entry.url === url && entry.image.imageId === id);
     if (!item) return;
-    item.enlarged = true;
-    return () => { item.enlarged = false; };
+    item.enlarged = (item.enlarged ?? 0) + 1;
+    return () => { item.enlarged = (item.enlarged ?? 1) - 1; };
   }
 
   resource(id: string) { return this.resources.get(id); }
   show(id: string) {
-    this.visible.add(id);
+    this.visible.set(id, (this.visible.get(id) ?? 0) + 1);
     const item = this.resource(id);
     if (item?.state === 'evicted') item.state = 'idle';
     this.tick();
-    return () => { this.visible.delete(id); };
+    return () => {
+      const count = this.visible.get(id)!;
+      if (count === 1) this.visible.delete(id);
+      else this.visible.set(id, count - 1);
+    };
   }
   mount() {
     this.active = true;
@@ -217,7 +229,7 @@ export class RunnerImages {
       void this.discover(this.id, this.listing ?? this.requestList(false)).finally(this.complete);
       return;
     }
-    for (const id of [this.selectedId, ...this.visible]) {
+    for (const id of [this.selectedId, ...this.visible.keys()]) {
       if (!id || id !== this.selectedId && !this.placements.has(id)) continue;
       const item = this.resources.get(id);
       if (item?.state !== 'idle') continue;
@@ -336,6 +348,7 @@ export class RunnerImages {
       item.detail = undefined;
     } catch (reason) {
       if (this.resource(selected.imageId) === item && item.state === 'reading') {
+        if ((reason as { code?: string })?.code === 'GENERATED_IMAGE_UNAVAILABLE') release(item);
         item.state = (reason as { state?: string })?.state === 'unavailable' ? 'unavailable' : 'failed';
         item.detail = this.failureDetail(reason);
       }

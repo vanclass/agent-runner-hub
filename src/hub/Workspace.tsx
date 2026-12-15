@@ -42,7 +42,7 @@ export function Workspace({ runner, session, installation, entry, onSelectRunner
     {fileDropUnavailable && <p className="attachment-drop-hint" role="alert">{t('attachments.fallback')}</p>}
     <section className="output" aria-label={t('workspace.outputLabel')}>
       {singleEntry && <HubLogView log={hubLog} bookmark={bookmark} />}
-      {session ? <OutputImages.Provider value={session.control.images}>
+      {session ? <OutputImages.Provider value={{ images: session.control.images }}>
         <RunnerTerminal session={session} failureActions={failureActions} recover={recover}
           bookmark={bookmark} />
       </OutputImages.Provider> : !singleEntry && <div className="empty-workspace">

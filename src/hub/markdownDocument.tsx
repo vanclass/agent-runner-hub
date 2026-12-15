@@ -1,9 +1,9 @@
 import { Fragment, type ReactNode } from 'react';
-import { Marked, type MarkedToken, type Token, type Tokens } from 'marked';
+import type { MarkedToken, Token, Tokens } from 'marked';
+import { markdown, imageNodes, type AgentImages, type InlineImage } from './agentImageReferences';
 import { previewFormat } from './previewCatalog';
 import { syntaxSpans } from './textPreviewSyntax';
 
-const markdown = new Marked({ gfm: true });
 const headings = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6'] as const;
 const fenceAliases: Readonly<Record<string, string>> = {
   javascript: 'js', typescript: 'ts', python: 'py', rust: 'rs',
@@ -15,7 +15,9 @@ const MAX_SOURCE_CHARS = 256 * 1024;
 const MAX_RENDER_ITEMS = 20_000;
 const MAX_DEPTH = 64;
 
-export function renderDocument(source: string, codeAction?: (text: string) => ReactNode): ReactNode {
+export function renderDocument(source: string, codeAction?: (text: string) => ReactNode,
+  images?: AgentImages, renderImage?: (image: InlineImage) => ReactNode): ReactNode {
+  const placements = new Map<Token, InlineImage>();
   if (source.length > MAX_SOURCE_CHARS) return null;
 
   let remaining = MAX_RENDER_ITEMS;
@@ -96,7 +98,10 @@ export function renderDocument(source: string, codeAction?: (text: string) => Re
       case 'text': return token.tokens ? children(token.tokens) : token.text;
       case 'escape': return token.text;
       case 'link': return <span>{children(token.tokens)}</span>;
-      case 'image': return <span>{token.raw}</span>;
+      case 'image': {
+        const placement = placements.get(token);
+        return placement && renderImage ? renderImage(placement) : <span>{token.raw}</span>;
+      }
       case 'html': {
         const Tag = token.block ? 'div' : 'span';
         return <Tag className="preview-markdown-embedded">{token.raw}</Tag>;
@@ -109,7 +114,12 @@ export function renderDocument(source: string, codeAction?: (text: string) => Re
 
   try {
     // Work on a presentation copy. All token values reach the DOM as text or fixed element props.
-    return renderTokens(markdown.lexer(source.replace(/^\uFEFF/, '')), 0);
+    const tokens = markdown.lexer(source.replace(/^\uFEFF/, ''));
+    if (images) imageNodes(tokens).forEach((node, index) => {
+      const image = images.get(index);
+      if (image?.raw === node.raw) placements.set(node, image);
+    });
+    return renderTokens(tokens, 0);
   } catch {
     return null;
   }

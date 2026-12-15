@@ -141,6 +141,23 @@ test('generated preview survives a held refresh, transport failure and rejected 
   await expect(preview).toHaveJSProperty('naturalWidth', 2);
 });
 
+test('explicit Runner image rejection revokes the verified preview', async ({ page }) => {
+  await transport(page, undefined, generatedFixture()); await configure(page); await create(page);
+  const preview = page.locator('.generated-image-preview img');
+  await expect(preview).toBeVisible();
+  await page.evaluate(() => {
+    const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    bridge.invoke = async (command, args) => {
+      if (command === 'runner_image_read')
+        throw { state: 'unavailable', code: 'GENERATED_IMAGE_UNAVAILABLE', detail: 'Expired' };
+      return invoke(command, args);
+    };
+  });
+  await page.getByRole('button', { name: 'Refresh images' }).click();
+  await expect(page.locator('.generated-images')).toContainText('Expired');
+  await expect(preview).toHaveCount(0);
+});
+
 test('a pushed inventory fences a held list and a read for reused image IDs', async ({ page }) => {
   await transport(page, undefined, generatedFixture()); await configure(page); await create(page);
   const preview = page.locator('.generated-image-preview img');

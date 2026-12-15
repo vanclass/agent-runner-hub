@@ -1,14 +1,19 @@
 import { parseRich, type RichContent } from './richContent';
+import { collectReferences, resolveImages, type AgentImages } from './agentImageReferences';
 
 export type Anchor = Readonly<{ stream_id: string; writer_id: string; batch: number; index: number }>;
+
 export type ContentFragment = {
+  image_references?: unknown;
   kind: string; execution_id: string; turn_id: string; content_id: string;
   anchor: Anchor; sequence: number; start_offset: number; end_offset: number; final_fragment: boolean; text: string;
 };
 export type Content = Readonly<{
   id: string; contentId: string; kind: string; sequence: number; text: string; rich?: RichContent;
+  images?: AgentImages;
 }>;
-type Pending = { value: Content; offset: number; last: number; complete: boolean };
+type Pending = { value: Content; offset: number; last: number; complete: boolean;
+  references?: ReturnType<typeof collectReferences> };
 
 export function address({ stream_id, writer_id, batch, index }: Anchor) {
   return JSON.stringify([stream_id, writer_id, batch, index]);
@@ -55,7 +60,9 @@ export class RunnerContent {
     if ((prior?.offset ?? 0) !== start_offset || !prior && this.identities.has(id)) return;
     this.identities.set(id, key);
     this.size += text.length;
-    this.pending.set(key, { value: { id, contentId: content_id, kind, sequence: prior?.value.sequence ?? sequence,
+    const references = kind === 'agent_message'
+      ? collectReferences(prior?.references, event.image_references, start_offset, end_offset) : undefined;
+    this.pending.set(key, { references, value: { id, contentId: content_id, kind, sequence: prior?.value.sequence ?? sequence,
       text: (prior?.value.text ?? '') + text }, offset: end_offset, last: sequence, complete: event.final_fragment });
     while (this.size > windowLimit || this.pending.size > 2048) this.drop(this.pending.keys().next().value!);
     if (this.identities.size > 2048) this.identities.delete(this.identities.keys().next().value!);
@@ -66,7 +73,8 @@ export class RunnerContent {
     if (!item?.complete) return;
     this.drop(key);
     const { value } = item;
-    if (value.kind === 'agent_message' || value.kind === 'generated_image') return value;
+    if (value.kind === 'agent_message') return { ...value, images: resolveImages(value.text, item.references ?? []) };
+    if (value.kind === 'generated_image') return value;
     const rich = parseRich(value.kind, value.text);
     if (rich) return { ...value, rich };
   }

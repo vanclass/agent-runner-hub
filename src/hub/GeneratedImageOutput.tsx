@@ -4,9 +4,9 @@ import { t, tr, useHubTranslation } from './i18n';
 import { ImageButton, OutputImages } from './RunnerImagePreviews';
 import { retainedPreview } from './runnerImages';
 
-export function GeneratedImageOutput({ content }: { content: Content }) {
+export function GeneratedImageOutput({ content, inline }: { content: Pick<Content, 'contentId'>; inline?: boolean }) {
   useHubTranslation();
-  const images = useContext(OutputImages);
+  const images = useContext(OutputImages)?.images;
   const id = content.contentId;
   const retained = retainedPreview(content);
   useEffect(() => retained ? undefined : images?.show(id), [images, id, retained]);
@@ -14,8 +14,10 @@ export function GeneratedImageOutput({ content }: { content: Content }) {
   const item = retained ?? images.resource(id);
   if (item?.url) {
     const { image, url } = item;
+    const button = <ImageButton key={url} inline images={images} image={image} url={url} />;
+    if (inline) return <span className="output-image">{button}</span>;
     return <figure className="output-image">
-      <ImageButton key={url} inline images={images} image={image} url={url} />
+      {button}
       <figcaption>{image.width} × {image.height} · {image.mimeType.slice(6).toUpperCase()} · {image.byteLength.toLocaleString()} B</figcaption>
     </figure>;
   }
@@ -25,10 +27,11 @@ export function GeneratedImageOutput({ content }: { content: Content }) {
     : item?.detail ? tr(item.detail)
     : item ? t('runtime.images.verifying')
     : images.state === 'failed' || images.state === 'unsupported' || images.state === 'unavailable'
-      ? tr(images.detail) : t('images.waiting');
-  return <div className="output-image" role="status">
+      ? tr(images.detail) : inline && !images.discovering ? t('images.missing') : t('images.waiting');
+  const Status = inline ? 'span' : 'div';
+  return <Status className="output-image" role="status">
     {message}
     {!retained && retry && (item || images.canRefresh) &&
       <button type="button" onClick={() => images.retry(id)}>{t('images.retry')}</button>}
-  </div>;
+  </Status>;
 }

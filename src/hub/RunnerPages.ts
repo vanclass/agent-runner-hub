@@ -467,7 +467,7 @@ export class RunnerPages {
     if (reader) for (const page of this.records) {
       if (page.incomplete) page.content?.clear(reader, true);
       else page.content?.resolve(reader, page.links, content =>
-        content.kind === 'generated_image' ? this.owner?.images.place(content, () => this.notify()) : undefined);
+        this.owner?.images.place(content, () => this.notify()));
     }
     this.settle();
     this.publish();
