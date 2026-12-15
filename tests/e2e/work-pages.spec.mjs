@@ -83,8 +83,71 @@ async function setup(page, mounted = false, quick = false, viewportFixture = fal
       const buffer = term.buffer.normal;
       return Array.from({ length: buffer.length }, (_, i) => buffer.getLine(i).translateToString(true)).filter(Boolean);
     };
-    window.pagesTest = { events, frame, stream, pages, terminal, requests, presentation, packet, send, bind, settle, lines, control };
+    const restart = saved => {
+      pages.replace(saved);
+      pages.bind(control, undefined, false, () => {});
+      control.snapshot.presentationGeneration++;
+      pages.observe(control);
+      presentation.beginReplacementOutput(() => {});
+      first = true;
+      stream.streamId = String(control.snapshot.presentationGeneration).repeat(32);
+    };
+    window.pagesTest = { events, frame, stream, pages, terminal, requests, presentation, packet, send, bind, settle, lines, control, restart };
   }, [mounted ? await activePty(page) : undefined, content]);
+}
+
+for (const mode of ['task-run', 'issue-run', 'direct-run', 'pure-direct-run']) {
+  test('replacement keeps exact interrupted work for ' + mode, async ({ page }) => {
+    await setup(page);
+    const result = await page.evaluate(async mode => {
+      const { pages, control, bind, packet, send, settle, restart, lines } = window.pagesTest;
+      const direct = mode.endsWith('direct-run');
+      const issue = mode === 'issue-run';
+      const fields = direct ? { session_id: 'session', direct_generation_id: 'gen', direct_turn_id: 'semantic' }
+        : issue ? { issue_run_id: 'semantic' }
+        : { repository_namespace: 'repo', task_number: '7', task_workload_id: 'semantic' };
+      const reference = { version: 1, family: direct ? 'direct-run' : mode,
+        ...direct ? { session_id: 'session', generation_id: 'gen', source_exec_run_id: 'execution',
+          thread_id: 'thread', resume_id: '' } : issue ? { ...fields, created_by_runner_session_id: 'original',
+          creation_provenance_digest: 'proof' } : fields };
+      const saved = { reference, runMode: mode, state: 'eligible' };
+      control.recovery = { saved };
+      pages.bind(control, undefined, false, () => {});
+      const start = id => bind(id, id, { run_mode: mode, ...fields });
+      const turn = id => direct ? { ...fields, run_mode: mode, direct_turn_id: id } : undefined;
+      await send(bind(1, 'older', turn('older')) + packet('older', 'older') + start('first') + packet('first', 'original'));
+      settle(2, 'interrupted', { run_mode: mode, execution_id: 'execution', terminal: false,
+        work_id: { kind: direct ? 'direct_turn' : issue ? 'issue' : 'task', id: 'semantic' } });
+      pages.select(1);
+      const choices = [];
+      const unrelated = control.recovery.pageReplay({ ...reference, ...(direct
+        ? { generation_id: 'other' } : issue ? { creation_provenance_digest: 'other' } : { task_number: '8' }) });
+      for (const id of ['second', 'third']) {
+        if (direct && id === 'third') {
+          control.recovery.connectedLifecycle = { reference, terminal: false, idleConversation: true };
+          settle(2, 'succeeded', { run_mode: mode, execution_id: 'execution',
+            work_id: { kind: 'direct_turn', id: 'semantic' } });
+        }
+        restart(saved);
+        choices.push(control.recovery.pageReplay(reference));
+        await send('boot\r\n' + start(id) + packet(id, id), true);
+      }
+      const reading = [pages.index, await lines()];
+      pages.follow();
+      const retained = await lines();
+      pages.missingPrefix();
+      const missing = control.recovery.pageReplay(reference);
+      await send(bind(9, 'new', turn('next')) + packet('new', 'different'));
+      return { choices, unrelated, reading, retained, missing, count: pages.count, current: await lines() };
+    }, mode);
+    expect(result.unrelated).toEqual({});
+    expect(result.choices).toEqual([{ intact: true }, { intact: true }]);
+    expect(result.reading).toEqual([1, ['older']]);
+    expect(result.retained).toEqual(['original', 'boot', 'second', 'boot', 'third']);
+    if (mode.endsWith('direct-run')) expect(result.missing.turn).toBe('semantic');
+    expect(result.count).toBe(3);
+    expect(result.current).toEqual(['different']);
+  });
 }
 
 test('parser rotates before payload, preserves modes and styles and accepts delayed bindings', async ({ page }) => {
@@ -262,6 +325,19 @@ const richPage = [
   ] } },
   { kind: 'design', data: { title: 'Mockup', sections: cards.data.items } },
 ];
+
+test('verified inline preview, table and chart survive process replacement in retained history', async ({ page }) => {
+  const { pty, original } = await imagePage(page, richPage);
+  const mixed = page.locator('.mixed-output');
+  await expect(mixed.locator('figure img')).toHaveAttribute('src', original);
+  await page.evaluate(id => window.__nativeFixture.exit(id, 23, undefined, { error: 'Fixture crash' }), pty);
+  await page.getByRole('button', { name: 'Recover', exact: true }).click();
+  await page.locator('.work-pages').getByText('2').click();
+  await expect(mixed.locator('figure img')).toHaveAttribute('src', original);
+  await expect(mixed.locator('.rich-table td')).toHaveText('24');
+  await expect(mixed.locator('.rich-chart polyline')).toHaveAttribute('points', '40,110 120,10');
+  await expect(mixed.locator('h1')).toHaveText('Result');
+});
 
 test('WG6 mixed publications follow committed page order across themes, resize and navigation', async ({ page }) => {
   await imagePage(page, richPage);
@@ -692,6 +768,30 @@ test('WG4 delayed Markdown spans committed publication ranges on the original wo
   await expect(mixed).toHaveCount(0);
   await page.locator('.work-pages').getByText('2').click();
   await expect(mixed.locator('h1')).toHaveText('Hello 😀');
+});
+
+test('replacement retains a verified Markdown block and rejects a different Task identity', async ({ page }) => {
+  await message(page, false, 'same batch', false);
+  const result = await page.evaluate(async () => {
+    const { pages, control, send, range, settle, restart, lines } = window.pagesTest;
+    const reference = { version: 1, family: 'task-run', repository_namespace: 'repo',
+      task_number: '1', task_workload_id: '1' };
+    control.recovery = { saved: { reference } };
+    pages.bind(control, undefined, false, () => {});
+    await send(range, true);
+    settle(1, 'suspended', { terminal: false });
+    const original = pages.mixed().blocks[0].content;
+    restart({ reference });
+    await send('Recovery progress\r\n');
+    pages.missingPrefix();
+    const retained = pages.liveCoverageLimited && pages.mixed().blocks[0].content === original;
+    restart({ reference: { ...reference, repository_namespace: 'different' } });
+    await send('New prompt\r\n');
+    const prompt = await lines();
+    pages.select(1);
+    return { retained, prompt, count: pages.count, history: pages.mixed()?.blocks[0].content === original };
+  });
+  expect(result).toEqual({ retained: true, prompt: ['New prompt'], count: 2, history: true });
 });
 
 test('WG4 uses the final index for multiple ranges committed together', async ({ page }) => {

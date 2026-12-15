@@ -52,13 +52,17 @@ export function detachedRecovery(value: unknown): DetachedRecovery | undefined {
           || value.project.owner === 'Workspace' && value.project.project === 'agent-workspace')
         ? { project: { owner: value.project.owner, project: value.project.project } } : {}) };
 }
+type ReplayOptions = { replay_history?: boolean; direct_turn_id?: string };
+type ReplayResult = { status: 'displayed' | 'skipped' | 'incomplete' | 'unavailable' | 'failed' | 'unverified';
+  reason?: string };
 export type RecoveryCapability = { version: 1; operations: string[]; lifecycle_version?: number | null;
+  replay_history?: boolean; direct_turn_id?: boolean;
   connected_version?: number | null; eligibility_version?: number | null;
   connected_run_modes?: string[] | null; families?: string[] };
 export type RecoveryRequest = { operation: 'recovery.reference'; api_version: 1; observation_id: string }
   | { operation: 'recovery.current'; api_version: 1 }
   | { operation: 'recovery.observe'; api_version: 1; reference: RecoveryReference }
-  | { operation: 'recovery.recover'; api_version: 1; reference: RecoveryReference; connection_generation?: number };
+  | ReplayOptions & { operation: 'recovery.recover'; api_version: 1; reference: RecoveryReference; connection_generation?: number };
 const fields = {
   'direct-run': ['session_id', 'generation_id', 'thread_id', 'resume_id', 'source_exec_run_id'],
   'task-run': ['repository_namespace', 'task_number', 'task_workload_id'],
@@ -153,8 +157,40 @@ export class RunnerRecovery {
   get restoredTargetReplaced() {
     return !this.startupTarget || this.startupTarget !== referenceKey(this.saved?.reference);
   }
-  private replay?: { status: 'displayed' | 'incomplete' | 'unverified' };
+  private replay?: ReplayResult;
+  pageReplay?: (reference: RecoveryReference) => { intact?: boolean; turn?: string; unscoped?: boolean };
+
+  replayOptions(reference: RecoveryReference, cap?: RecoveryCapability | null): ReplayOptions {
+    if (cap?.replay_history !== true) return {};
+    const retained = this.pageReplay?.(reference);
+    if (retained?.intact || retained?.unscoped) return { replay_history: false };
+    if (retained?.turn) return cap.direct_turn_id === true
+      ? { replay_history: true, direct_turn_id: retained.turn } : { replay_history: false };
+    return { replay_history: true };
+  }
   get history() { return this.replay?.status; }
+
+  replayReceipt(reference: RecoveryReference, options: ReplayOptions, value: unknown) {
+    this.replay = { status: 'unverified' };
+    if (!record(value)) return;
+    const status = value.disposition ?? value.status;
+    const reason = typeof value.reason === 'string' ? value.reason : undefined;
+    if (status === 'skipped') {
+      if (reason === 'already_connected' || reason === 'already_displayed'
+        || reason === 'suppressed' && options.replay_history === false) this.replay = { status, reason };
+    } else if (status === 'failed' || status === 'unavailable' || status === 'incomplete') {
+      this.replay = { status, reason };
+    } else if (status === 'displayed') {
+      const scope = reference.family === 'task-run' ? 'numbered_task' : reference.family === 'issue-run'
+        ? 'issue_run' : options.direct_turn_id ? 'direct_turn' : 'direct_generation';
+      if (options.replay_history === undefined && value.disposition == null
+        || options.replay_history !== false && value.scope === scope
+        && (!options.direct_turn_id || value.direct_turn_id === options.direct_turn_id)
+        && (value.source === 'journal' || value.source === 'terminal_history')
+        && value.provenance_coverage === 'observed' && Array.isArray(value.diagnostics) && !value.diagnostics.length)
+        this.replay = { status };
+    }
+  }
 
   private continuationNotice?: object;
 
@@ -189,9 +225,11 @@ export class RunnerRecovery {
       }
     }
     const history = this.replay;
-    if (history && history.status !== 'displayed') {
+    if (history && history.status !== 'displayed' && history.status !== 'skipped') {
       notifications.publish(history, {
-        text: msg(history.status === 'incomplete' ? 'lifecycle.historyIncomplete' : 'lifecycle.historyUnverified'),
+        text: msg(history.status === 'incomplete' ? 'lifecycle.historyIncomplete'
+          : history.status === 'failed' ? 'lifecycle.historyFailed'
+          : history.status === 'unavailable' ? 'lifecycle.historyUnavailable' : 'lifecycle.historyUnverified'),
         tone: 'warning',
       });
     }
@@ -552,11 +590,13 @@ export class RunnerRecovery {
   private async recoverDetached(reference: WorkloadReference, snapshot: FeatureSnapshot, epoch: number,
     connectionGeneration: number, current: () => boolean) {
     const { generation } = snapshot;
-    const result = await this.request({ operation: 'recovery.recover', api_version: 1, reference,
+    const options = this.replayOptions(reference, snapshot.recovery);
+    const result = await this.request({ operation: 'recovery.recover', api_version: 1, reference, ...options,
       connection_generation: connectionGeneration }, generation);
     if (!current() || !this.valid(epoch, generation)) return msg('tabMenu.recoverLastUnknown');
     const reply = this.exactRecoveryReply(result, reference);
     if (this.recovered(result, reply, reference)) {
+      this.replayReceipt(reference, options, reply.historical_replay);
       const connected = this.connectedResult(this.deferred);
       this.confirmAdoption({ reference, runMode: reference.family, state: 'eligible' },
         same(connected.context?.reference, reference) ? connected.lifecycle : undefined, true);
@@ -743,14 +783,14 @@ export class RunnerRecovery {
     const { generation } = snapshot;
     const { code: _code, ...saved } = this.saved!;
     if (!this.commit({ ...saved, state: 'attempting' }) || !this.valid(epoch, generation)) return;
-    const result = await this.request({ operation: 'recovery.recover', api_version: 1, reference }, generation);
+    const options = this.replayOptions(reference, snapshot.recovery);
+    const result = await this.request({ operation: 'recovery.recover', api_version: 1, reference, ...options }, generation);
     if (!this.valid(epoch, generation)) return;
     const reply = this.exactRecoveryReply(result, reference);
     const outcome = reply?.recovery_status as RecoveryOutcome;
     const runMode = reply?.run_mode;
     if (this.recovered(result, reply, reference) && isConnectedMode(runMode)) {
-      const replay = record(reply.historical_replay) ? reply.historical_replay.status : undefined;
-      if (replay === 'displayed' || replay === 'incomplete') this.replay = { status: replay };
+      this.replayReceipt(reference, options, reply.historical_replay);
       const connected = this.connectedResult(this.deferred);
       const context: RecoveryRecord = { reference, runMode, state: 'eligible' };
       this.confirmAdoption(context, same(connected.context, context) ? connected.lifecycle : undefined);
@@ -759,10 +799,14 @@ export class RunnerRecovery {
     const code = this.failureCode(reply, result?.code || 'RECOVERY_RECEIPT_UNVERIFIED');
     const evidenceCode = typeof reply?.evidence_code === 'string' && /^[A-Z0-9_]{1,100}$/.test(reply.evidence_code)
       ? reply.evidence_code : undefined;
-    if (outcome === 'absent' && reply?.outcome_unknown === false) {
+    if (outcome === 'absent' && reply?.outcome_unknown === false || !reply || outcome === 'partial' || reply.outcome_unknown === true) {
       const current = await this.reconcileCurrent(snapshot, epoch);
       if (!this.valid(epoch, generation)) return;
-      if (current?.context && !same(current.context.reference, reference)) {
+      if (current?.context && same(current.context.reference, reference) && eligibleForAdoption(current.lifecycle)) {
+        this.confirmAdoption(current.context, current.lifecycle);
+        return;
+      }
+      if (outcome === 'absent' && current?.context && !same(current.context.reference, reference)) {
         if (!this.commit(current.context)) return;
         this.fail('absent', code, evidenceCode, referenceKey(reference));
         this.protectRetainedReference = false;

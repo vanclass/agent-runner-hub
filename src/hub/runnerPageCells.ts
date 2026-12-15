@@ -119,6 +119,10 @@ export class PageCells {
   }
 
   get frozenThrough() { return this.hard; }
+  get intact() {
+    return this.through <= logScrollback && !!this.next && !this.next.isDisposed
+      && this.terminal.buffer.active.type === 'normal';
+  }
 
   snapshot() {
     const tail = this.screen();

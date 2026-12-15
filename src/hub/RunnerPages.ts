@@ -8,7 +8,9 @@ import type { RunnerLogViewportState } from './runnerLogViewportState';
 import { PageCells } from './runnerPageCells';
 import { boundaryLimit, RunnerPageStream, type PageSelector } from './runnerPageStream';
 import type { RunnerControl } from './runnerControl';
-import { latestPageAttempt, settledForHistory, settledPage, type HistoryPage } from './runnerPageHistory';
+import { latestPageAttempt, refersTo, settledForHistory, settledPage, type HistoryPage } from './runnerPageHistory';
+import { same } from './runnerConfigContract';
+import type { RecoveryReference, RecoveryRecord } from './RunnerRecovery';
 import { t } from './i18n';
 import type { WorkAttempt } from './runnerWork';
 
@@ -16,7 +18,7 @@ type Link = { boundary: string; writer: string; batch: number; stream: string; d
 export type Cut = { boundary: string; index: number; divider?: string; key?: string };
 type RecordState = { key?: string; selector?: PageSelector; completed: boolean; links: Link[];
   history?: HistoryPage; incomplete?: boolean };
-type Page = RecordState & { top?: number; content?: PageContent; cells?: PageSnapshot };
+type Page = RecordState & { reference?: RecoveryReference; top?: number; content?: PageContent; cells?: PageSnapshot };
 type Span = { writer: string; batch: number; start: Cut; end?: Cut; page: Page };
 export type RunnerPageState = { pages: RecordState[]; selected: number; following: boolean;
   stream?: string; through: number; openings: Record<string, number> };
@@ -58,6 +60,8 @@ export class RunnerPages {
   private cold?: PageSelector;
   private fallback?: PageSelector;
   private inventoryOwnsReference = false;
+  private continuation?: Page;
+  private directTurn?: { reference: RecoveryReference; turn: string };
   private owner?: RunnerControl;
   private save?: () => void;
   private restoredStream?: string;
@@ -72,6 +76,7 @@ export class RunnerPages {
 
   bind(control: RunnerControl, saved: PageSelector | undefined, cold: boolean, save: () => void) {
     this.owner = control;
+    if (control.recovery) control.recovery.pageReplay = reference => this.preference(reference);
     this.save = save;
     this.fallback = saved;
     this.cold = cold ? saved : undefined;
@@ -103,14 +108,53 @@ export class RunnerPages {
       stream: this.connection?.stream ?? this.restoredStream, through: this.through };
   }
 
+  private disconnect() {
+    this.connection?.dispose();
+    this.connection = undefined;
+    this.pending = [];
+    this.open = undefined;
+    for (const page of this.records) page.content?.disconnect();
+  }
+
+  // Exit banners can resize xterm before the next session is constructed.
+  // Freeze committed placements while their row witnesses are still valid.
+  finishOutput() {
+    this.live?.content?.seal();
+  }
+
+  replace(saved?: RecoveryRecord) {
+    this.finishOutput();
+    this.disconnect();
+    this.owner = undefined;
+    this.ready = undefined;
+    this.needsRead = false;
+    this.attempts = [];
+    this.continuation = undefined;
+    if (!this.live) return;
+    if (saved?.reference && same(this.live.reference, saved.reference)
+      && (!saved.runMode || saved.runMode === this.live.selector?.run_mode)) {
+      this.continuation = this.live;
+      return;
+    }
+    this.seal();
+    erase(this.source);
+    this.refresh();
+  }
+
   observe(control: RunnerControl) {
+    if (this.owner && control !== this.owner) return;
     const id = control.sessionId;
     const { state, presentationSupported, presentationGeneration: generation } = control.snapshot;
     this.attempts = control.work.presentedAttempts;
+    const reference = control.recovery?.connectedReference;
+    const work = control.work.latestLiveAllocation;
+    if (reference?.family === 'direct-run' && work?.work_id?.kind === 'direct_turn'
+      && (work.run_mode === 'direct-run' || work.run_mode === 'pure-direct-run')
+      && work.execution_id === reference.source_exec_run_id && control.work.matchesAdmittedWork(work.run_mode, reference))
+      this.directTurn = { reference, turn: work.work_id.id };
     if (state === 'ready' && id && presentationSupported && generation &&
       (this.connection?.id !== id || this.connection.generation !== generation)) {
-      this.connection?.dispose();
-      if (this.connection) for (const page of this.records) page.content?.clear();
+      if (this.connection) this.disconnect();
       this.connection = new RunnerPageStream(id, generation, () => this.reconcile(), control.snapshot.presentationContent);
       if (this.slot) this.connection.wake();
     }
@@ -139,6 +183,9 @@ export class RunnerPages {
       if (!page.selector) continue;
       const latest = latestPageAttempt(page.selector, this.attempts);
       if (!latest) continue;
+      const reference = control?.recovery?.connectedReference ?? control?.recovery?.saved?.reference;
+      if (page === this.live && latest.work && reference && !latest.uncertain && refersTo(page.selector, reference, latest.work)
+        && (!page.reference || reference.family !== 'issue-run')) page.reference = reference;
       const completed = settledPage(page.selector, latest, control);
       if (completed !== page.completed) { changed = true; page.completed = completed; }
     }
@@ -146,8 +193,7 @@ export class RunnerPages {
   }
 
   begin(stream?: string) {
-    for (const page of this.records) page.content?.clear(this.connection);
-    this.seal();
+    this.ready = undefined;
     this.open = undefined;
     this.pending = [];
     this.seen.clear();
@@ -176,7 +222,25 @@ export class RunnerPages {
     this.publish();
   }
 
+  private preference(reference: RecoveryReference) {
+    const page = this.live;
+    if (page?.selector && same(page.reference, reference)) {
+      const intact = !page.incomplete && page.links.length > 0 && this.capture?.intact;
+      if (intact) return { intact };
+      return { turn: page.selector.direct_turn_id };
+    }
+    if (reference.family === 'direct-run') {
+      if (this.directTurn && same(reference, this.directTurn.reference)) return { turn: this.directTurn.turn };
+      const prior = this.records.find(record => same(reference, record.reference));
+      if (prior?.selector) return { turn: prior.selector.direct_turn_id };
+      if (this.records.some(({ selector }) => selector?.session_id === reference.session_id
+        && selector.direct_generation_id === reference.generation_id)) return { unscoped: true };
+    }
+    return {};
+  }
+
   private seal() {
+    this.continuation = undefined;
     if (this.live && this.capture) {
       this.live.content?.seal();
       this.live.cells = this.capture.finish();
@@ -192,6 +256,22 @@ export class RunnerPages {
     this.capture = undefined;
     this.live = undefined;
     if (this.following) this.selected = undefined;
+  }
+
+  opening(key: string, writer: string, batch: number, boundary: string) {
+    if (this.seen.has(key)) return;
+    const page = this.live;
+    const reader = this.connection;
+    if (!reader || !page?.selector || page !== this.continuation && (page.completed || !page.reference))
+      return this.start(key, writer, batch);
+    return reader.opening(boundary).then(selector => {
+      if (reader !== this.connection || this.live !== page) return;
+      if (!same(selector, page.selector)) return this.start(key, writer, batch);
+      this.seen.add(key);
+      this.openings.set(writer, Math.max(batch, this.openings.get(writer) ?? 0));
+      page.key = key;
+      this.continuation = undefined;
+    });
   }
 
   start(key: string, writer: string, batch: number) {
@@ -230,7 +310,7 @@ export class RunnerPages {
       this.pending = this.pending.filter(span => span !== this.open);
     }
     this.open = undefined;
-    for (const page of this.records) if (page.incomplete) page.content?.clear(this.connection);
+    for (const page of this.records) if (page.incomplete) page.content?.clear(this.connection, true);
     this.notify();
   }
 
@@ -313,9 +393,9 @@ export class RunnerPages {
     });
     while (this.pending.length > boundaryLimit) this.pending.shift()!.page.incomplete = true;
     if (reader) for (const page of this.records) {
-      if (page.incomplete) page.content?.clear(reader);
+      if (page.incomplete) page.content?.clear(reader, true);
       else page.content?.resolve(reader, page.links, content =>
-        content.kind === 'generated_image' ? this.owner?.images.place(content.contentId) : undefined);
+        content.kind === 'generated_image' ? this.owner?.images.place(content, () => this.notify()) : undefined);
     }
     this.settle();
     this.publish();
@@ -336,6 +416,7 @@ export class RunnerPages {
     if (this.open?.page === page) this.open = undefined;
     this.pending = this.pending.filter(span => span.page !== page);
     if (this.live === page) {
+      this.continuation = undefined;
       this.capture?.dispose();
       this.capture = undefined;
       this.live = undefined;
@@ -438,9 +519,13 @@ export class RunnerPages {
 
   mixed() {
     const page = this.selected;
-    if (!page?.content?.active || page.incomplete) return;
+    if (!page?.content?.active) return;
     const cells = page === this.live ? this.capture?.snapshot() : page.cells;
-    if (cells) return page.content.project(cells);
+    if (!cells) return;
+    const mixed = page.content.project(cells);
+    if (mixed && page.incomplete && page !== this.live)
+      return { ...mixed, lines: [...mixed.lines, t('lifecycle.historyUnverified')] };
+    return mixed;
   }
 
   get displayTerminal() { return this.display?.terminal; }

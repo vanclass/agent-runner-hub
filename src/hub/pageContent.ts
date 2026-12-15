@@ -98,12 +98,21 @@ export class PageContent {
     }
   }
 
-  clear(reader?: RunnerPageStream) {
-    for (const record of this.receipts.values()) {
-      reader?.content.drop(record.key);
-      record.release?.();
+  disconnect() {
+    this.partial = undefined;
+    for (const item of this.receipts.values()) {
+      if (!item.content) this.drop(item.key);
+      else item.epoch = undefined;
     }
-    this.receipts.clear();
+  }
+
+  clear(reader?: RunnerPageStream, currentStreamOnly = false) {
+    for (const record of this.receipts.values()) {
+      // A gap in the successor cannot revoke a prior stream's verified placement.
+      if (currentStreamOnly && record.content && record.epoch === undefined) continue;
+      reader?.content.drop(record.key);
+      this.drop(record.key);
+    }
     this.partial = undefined;
   }
 

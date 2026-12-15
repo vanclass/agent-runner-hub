@@ -143,7 +143,7 @@ export class RunnerProcessOutput {
   private pendingPtyProvenance?: PtyProvenance;
   private processOutputStart?: IMarker;
 
-  constructor(private readonly presentation: Pick<RunnerTerminalPresentation, 'terminal' | 'beginReplacementOutput' | 'write'>,
+  constructor(private readonly presentation: Pick<RunnerTerminalPresentation, 'terminal' | 'admitStream' | 'beginReplacementOutput' | 'write'>,
     private replacementOutputPending: boolean,
     private readonly isDisposed: () => boolean,
     private readonly parsedBatch: () => void,
@@ -155,7 +155,11 @@ export class RunnerProcessOutput {
   receive(bytes: Uint8Array, consumed: () => void, provenance?: PtyProvenance) {
     if (this.isDisposed()) { consumed(); return; }
     // Native binds the stream on the first chunk, even if the parser consumes it.
-    if (provenance) this.pendingPtyProvenance = provenance;
+    if (provenance) {
+      const admission = this.presentation.admitStream(provenance.streamId);
+      if (admission === 'retired') { consumed(); return; }
+      if (admission === 'new') this.pendingPtyProvenance = provenance;
+    }
     const { output, wait } = this.startupOutput.push(bytes);
     if (output.length) this.writeProcessOutput(output, consumed);
     // Advance only this subscriber when the bootstrap filter consumed the entire batch.
@@ -175,7 +179,10 @@ export class RunnerProcessOutput {
     }
     const provenance = this.pendingPtyProvenance;
     this.pendingPtyProvenance = undefined;
-    this.presentation.write(bytes, () => { this.parsedBatch(); consumed?.(); }, provenance);
+    this.presentation.write(bytes, () => {
+      if (!this.isDisposed()) this.parsedBatch();
+      consumed?.();
+    }, provenance);
   }
   retireWait(flush = false) {
     this.startupWaitRetired = true;

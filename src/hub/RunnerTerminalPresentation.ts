@@ -28,13 +28,30 @@ export class RunnerTerminalPresentation {
   private readonly provenance = new RunnerPtyProvenance(this.terminal, this.pages);
   private readonly fit = new FitAddon();
   private host?: HTMLElement;
+  private replacing = false;
+  private currentStream?: string;
+  private readonly retiredStreams = new Set<string>();
+
+  retireStream() {
+    if (this.currentStream) this.retiredStreams.add(this.currentStream);
+    this.currentStream = undefined;
+  }
+
+  admitStream(stream: string) {
+    if (this.retiredStreams.has(stream)) return 'retired';
+    if (stream === this.currentStream) return 'current';
+    this.retireStream();
+    this.currentStream = stream;
+    return 'new';
+  }
 
   constructor() {
     this.terminal.loadAddon(this.fit);
   }
 
   write(bytes: Uint8Array, parsed: () => void, stream?: PtyProvenance) {
-    if (stream) this.provenance.begin(stream);
+    if (stream || this.replacing) this.provenance.begin(stream);
+    this.replacing = false;
     this.provenance.write(bytes, () => { this.pages.parsed(); parsed(); });
   }
 
@@ -43,7 +60,7 @@ export class RunnerTerminalPresentation {
   }
 
   beginReplacementOutput(boundary: () => void) {
-    this.provenance.begin();
+    this.replacing = true;
     const { terminal } = this;
     const buffer = terminal.buffer.normal;
     let occupied = buffer.cursorY;
@@ -83,17 +100,23 @@ export class RunnerTerminalPresentation {
 
   private resizePreservingSelection(terminal: Terminal, cols: number, rows: number) {
     if (terminal.cols === cols && terminal.rows === rows) return;
+    const buffer = terminal.buffer.active;
+    const reading = buffer.type === 'normal' && buffer.viewportY < buffer.baseY
+      ? terminal.registerMarker(buffer.viewportY - buffer.baseY - buffer.cursorY) : undefined;
     const selection = terminal.getSelectionPosition();
     const start = selection && this.selectionAnchor(terminal, selection.start);
     const end = selection && this.selectionAnchor(terminal, selection.end);
     try {
       terminal.resize(cols, rows);
+      if (reading && !reading.isDisposed && buffer.viewportY !== reading.line)
+        terminal.scrollToLine(reading.line);
       const first = start?.position(), last = end?.position();
       if (first && last) {
         const length = (last.y - first.y) * cols + last.x - first.x;
         if (length > 0) terminal.select(first.x, first.y, length);
       }
     } finally {
+      reading?.dispose();
       start?.dispose();
       end?.dispose();
     }

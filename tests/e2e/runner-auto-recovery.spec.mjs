@@ -629,6 +629,33 @@ for (const scenario of ['adopts the exact context', 'retains failed evidence',
   });
 }
 
+test('replay negotiation and diagnostics are independent of recovery success', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { RunnerRecovery } = await import('/src/hub/RunnerRecovery.ts');
+    const recovery = new RunnerRecovery(undefined, false, {}, () => {});
+    const cap = { replay_history: true, direct_turn_id: true };
+    const reference = { family: 'direct-run', source_exec_run_id: 'not-the-turn' };
+    const missing = recovery.replayOptions(reference, cap);
+    recovery.pageReplay = () => ({ turn: 'semantic' });
+    const scoped = recovery.replayOptions(reference, cap);
+    const options = [missing, scoped, recovery.replayOptions(reference, { replay_history: true }),
+      recovery.replayOptions(reference, {})];
+    const receipt = { source: 'journal', scope: 'direct_turn', direct_turn_id: 'semantic',
+      provenance_coverage: 'observed', diagnostics: [] };
+    const statuses = ['displayed', 'incomplete', 'unavailable', 'failed', 'skipped'].map(disposition => {
+      recovery.replayReceipt(reference, scoped, { ...receipt, disposition, reason: 'already_connected' });
+      return recovery.history;
+    });
+    recovery.replayReceipt(reference, scoped, { ...receipt, disposition: 'displayed', scope: 'direct_generation' });
+    return { options, statuses, crossed: recovery.history };
+  });
+  expect(result.options).toEqual([{ replay_history: true }, { replay_history: true, direct_turn_id: 'semantic' },
+    { replay_history: false }, {}]);
+  expect(result.statuses).toEqual(['displayed', 'incomplete', 'unavailable', 'failed', 'skipped']);
+  expect(result.crossed).toBe('unverified');
+});
+
 test('exact references use Runner mode and need only the recover capability', async ({ page }) => {
   const states = restoreRecords.map(({ reference, state }, index) => (index === 0
     ? { reference, state, runMode: 'direct-run' } : { reference, state }));

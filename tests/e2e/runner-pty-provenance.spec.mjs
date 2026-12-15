@@ -72,12 +72,13 @@ test('ordered PTY provenance reconciles settled replay after replacing the same 
     return owner.get(session.view.id)?.pty?.id;
   })).toBe('pty-2');
   const result = await page.evaluate(async () => {
-    const { owner, session, successor, send, packet, frame, view, flush } = window.__provenance;
+    const { owner, session, original, successor, send, packet, frame, view, flush } = window.__provenance;
     const next = owner.get(session.view.id);
     const native = window.__nativeFixture;
     native.emit(next.pty.id, JSON.stringify({
       event: 'runner_generation_cache_waiting', operation: 'acquire cache lock',
     }) + '\r\n', successor);
+    native.emit(next.pty.id, 'stale-stream-output', original);
     const firstOutputAcknowledged = native.acknowledgements
       .some(ack => ack.id === next.pty.id && ack.sequence === 1);
     await send(next, frame(successor, 'writer', 'coverage', { status: 'incomplete' })
@@ -96,6 +97,7 @@ test('ordered PTY provenance reconciles settled replay after replacing the same 
   });
   expect(result.sameTerminal).toBe(true);
   expect(result.firstOutputAcknowledged).toBe(true);
+  expect(result.last.lines.join('')).not.toContain('stale-stream-output');
   expect(result.last.lines.join('')).not.toContain('runner_generation_cache_waiting');
   expect(result.last.lines.filter(line => line === '🐣one')).toHaveLength(2);
   expect(result.last.lines.filter(line => line === 'two')).toHaveLength(2);

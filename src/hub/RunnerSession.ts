@@ -310,7 +310,7 @@ export class RunnerSession {
     retainedPresentation?: RunnerTerminalPresentation, startupWaitChanged?: () => void) {
     this.presentation = retainedPresentation ?? new RunnerTerminalPresentation();
     this.output = new RunnerProcessOutput(this.presentation, !!retainedPresentation,
-      () => this.disposed, () => this.geometry?.parsedBatch(), () => {
+      () => this.disposed || this.presentationTransferred, () => this.geometry?.parsedBatch(), () => {
         this.refreshProgress();
         startupWaitChanged?.();
       });
@@ -319,6 +319,7 @@ export class RunnerSession {
       const { recovery, detachedRecovery, failure, incidents, retiredRecoveryTargets, ...metadata } = record;
       this.tabRecord = metadata;
     }
+    if (retainedPresentation) this.presentation.pages.replace(record?.recovery);
     this.restoration = new RunnerTabRestoration(restored);
     const notifications = this.presentation.notifications;
     if (!retainedPresentation) {
@@ -589,6 +590,7 @@ export class RunnerSession {
     this.update({ status: 'failed', detail });
   }
   private processExited(event: PtyExit & { control?: ControlSnapshot }) {
+    this.presentation.pages.finishOutput();
     this.output.retireWait(true);
     const closing = this.view.closing || this.control.tabClosing;
     const unexpected = !closing && (event.code !== 0 || !event.settled || !!event.error);
@@ -676,6 +678,7 @@ export class RunnerSession {
       throw new HubError(msg('restart.cleanupFailed'));
     this.releaseTerminalBindings();
     this.presentationTransferred = true;
+    this.presentation.retireStream();
     return this.presentation;
   }
   private releaseTerminalBindings() {

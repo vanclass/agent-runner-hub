@@ -18,6 +18,7 @@ export async function connectPty(request: PtyRequest, binding: Binding, existing
   const channel = new Channel<Event>();
   let cursor = 0, exited = false, settled = false, replaying = !!existing;
   let opening = true;
+  let boundId = existing?.id;
   let releaseControl: (() => void) | undefined;
   let ready!: () => void;
   let failed!: (reason: unknown) => void;
@@ -27,7 +28,7 @@ export async function connectPty(request: PtyRequest, binding: Binding, existing
     if (!exited) error(reason);
   };
   channel.onmessage = event => {
-    if (exited || existing && event.id !== existing.id) return;
+    if (exited || boundId && event.id !== boundId) return;
     const { id } = event;
     const parsed = (sequence: number) => {
       void sessionInvoke('pty_ack', { id, sequence }).catch(deliveryError);
@@ -72,6 +73,7 @@ export async function connectPty(request: PtyRequest, binding: Binding, existing
   } else {
     id = await sessionInvoke<string>('pty_open', { request, binding, onEvent: channel });
   }
+  boundId = id;
   opening = false;
   releaseControl?.();
   let input = Promise.resolve();

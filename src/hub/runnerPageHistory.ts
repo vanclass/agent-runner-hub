@@ -19,14 +19,14 @@ function matches(page: PageSelector, work: WorkObservation) {
   }
 }
 
-function refersTo(page: PageSelector, ref: RecoveryReference | undefined, work: WorkObservation) {
+export function refersTo(page: PageSelector, ref: RecoveryReference | undefined, work: WorkObservation) {
   if (!ref) return false;
   switch (ref.family) {
     case 'task-run': return ref.task_workload_id === page.task_workload_id
       && ref.repository_namespace === page.repository_namespace && ref.task_number === page.task_number;
     case 'issue-run': return ref.issue_run_id === page.issue_run_id;
     case 'direct-run': return ref.session_id === page.session_id && ref.generation_id === page.direct_generation_id
-      && (ref.source_exec_run_id === page.direct_turn_id || ref.source_exec_run_id === work.execution_id);
+      && matches(page, work) && ref.source_exec_run_id === (work.execution_id || work.work_id?.id);
   }
 }
 

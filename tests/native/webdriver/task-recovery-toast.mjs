@@ -115,6 +115,7 @@ export function taskRecoveryToast(source, restartTab = false) {
       installation = path.join(profile, 'task');
       signals = path.join(installation, 'signals');
       producer = await stageProducer(source, installation, true, './task-recovery-bootstrap.py');
+      if (restartTab) await signal('restart-pages');
       await browser.waitUntil(() => browser.execute(() => !!document.querySelector('.installation-setup[open]')));
       const [sound] = await bundledSoundNames();
       assert.ok(sound);
@@ -218,10 +219,29 @@ export function taskRecoveryToast(source, restartTab = false) {
   });
   if (!restartTab) return recovery;
   return defineNativeCase({
-    id: 'task-suspended-restart', presentation: 'background', ready: recovery.ready,
+    id: 'task-suspended-restart', presentation: 'nonactivating', ready: recovery.ready,
     async run(browser) {
+      return browser.getWindowRect();
+    },
+    async observe(browser) {
       const { tab, original } = await recovery.run(browser);
+      const buffer = () => mountedRunner(browser, 'buffer');
+      const displayed = async phrase => {
+        const { generation, identity } = await buffer();
+        const rows = await mountedRunner(browser, 'displayed-rows', { generation, ...identity });
+        return rows?.some(row => row.text.includes(phrase));
+      };
+      await browser.waitUntil(async () => (await buffer()).full.includes('Suspended until capacity resets.')
+        && (await mountedRunner(browser, 'page-status')).records[0]?.[0] === 'task-run').catch(async error => {
+        console.log('Task before replacement', await mountedRunner(browser, 'page-status'), (await buffer()).full.slice(-400));
+        throw error;
+      });
+      assert.equal((await mountedRunner(browser, 'page-status')).count, 1);
+      await browser.waitUntil(() => displayed('Suspended until capacity resets.'));
+      assert.equal(await mountedRunner(browser, 'select-text', 'Execution output'), 'Execution output');
+      await browser.waitUntil(() => displayed('Execution output'));
       const hub = new HubActions(browser);
+      console.log('Before restart', await mountedRunner(browser, 'live-position', 'mark'));
       const before = await visibleConnection(browser, installation);
       await hub.tabs.openMenu(tab);
       await hub.dom.click('.hub-context-menu [data-context-item="ready"]');
@@ -234,6 +254,24 @@ export function taskRecoveryToast(source, restartTab = false) {
       assert.equal(after.tab, tab);
       assert.notEqual(after.session, before.session);
       assert.deepEqual((await hub.tabs.restartStatus()).failures, []);
+      await browser.waitUntil(async () => (await buffer()).full.includes('Recovery active.')).catch(async error => {
+        console.log('Task after replacement', await mountedRunner(browser, 'page-status'), (await buffer()).full.slice(-400));
+        throw error;
+      });
+      const output = (await buffer()).full;
+      const status = await mountedRunner(browser, 'page-status');
+      console.log('Recovery page', status, await mountedRunner(browser, 'live-position'));
+      assert.equal(status.count, 1);
+      assert.equal(output.split('Execution output').length, 2);
+      assert.match(output, /hit your usage limit[\s\S]+Suspended until capacity resets[\s\S]+Recovery active/);
+      assert.equal(status.replay, 'skipped');
+      assert.equal(status.reason, 'suppressed');
+      await browser.waitUntil(() => displayed('Execution output'));
+      assert.equal(await mountedRunner(browser, 'select-text', 'Execution output'), 'Execution output');
+      assert.equal(await mountedRunner(browser, 'copy-selection'), 'Execution output');
+      console.log('Copied selection, returning to live', await mountedRunner(browser, 'scroll', 'bottom'));
+      await browser.waitUntil(() => displayed('Recovery active.'));
+      await hub.draft('runner', '/status');
       return { tab, original, recovered };
     },
   });

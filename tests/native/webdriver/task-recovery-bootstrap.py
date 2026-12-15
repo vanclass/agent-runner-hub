@@ -236,7 +236,8 @@ def run(args, installation, signals, case):
                         controller._consume_live_input_request(request)
                 return receive(peer, **kwargs)
             case.enterContext(patch.object(lease, "next_notification", delayed))
-        if continuity:
+        restart_pages = (signals / "restart-pages").exists()
+        if continuity or restart_pages:
             import ctypes
             kernel = ctypes.windll.kernel32
             output = kernel.GetStdHandle(-11)
@@ -326,6 +327,27 @@ def run(args, installation, signals, case):
                     if not path.exists():
                         work, = runner._local_work_evidence.discover(0, 100)["works"]
                         assert work["state"] == "suspended" and work["outcome"] == "pending"
+                        if restart_pages:
+                            from tests.test_recovery_replay import MainBufferTerminalSurface, RecordingScope, _control
+                            surface = MainBufferTerminalSurface(output=sys.stdout, terminal_control_owner=_control(),
+                                                                hub_presentation=True)
+                            case.addCleanup(surface.close)
+                            console = runner.console
+                            console.set_output_sink(surface)
+                            history = console.terminal_history
+                            surface.output_queue.terminal_history = history
+                            history.begin()
+                            owner = dict(run_mode="task-run", repository_namespace=state.references.active_task_repository_namespace,
+                                         task_number=str(state.references.active_task_number))
+                            history.bind(RecordingScope("session", Path("unused"), owner=tuple(owner.items()),
+                                                        binding=(("task_workload_id", work["work_id"]["id"]),), record_plain=False))
+                            if restart:
+                                console.raw_output("Recovery active. Waiting for capacity.")
+                            else:
+                                console.raw_output("Execution output\n" + "\n".join(f"Step {i}" for i in range(80))
+                                                   + "\n" + LIMIT + "\nSuspended until capacity resets.")
+                            surface.start()
+                            assert surface.wait_until_first_render()
                         save_json(path, {**retained, "session": session, "workload": work["work_id"]["id"],
                                         "observation": work["observation_id"], "start": work["started_event_id"],
                                         "phase": supervisor.snapshot().phase})

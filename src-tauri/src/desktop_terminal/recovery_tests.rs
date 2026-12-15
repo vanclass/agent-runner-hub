@@ -4,7 +4,7 @@ use super::*;
 fn unavailable_full_observation_preserves_recovery_transport() {
     let mut p = capable();
     let request = features::Request::Recovery(recovery::Request::Recover {
-        api_version: 1, reference: reference(), connection_generation: None,
+        api_version: 1, reference: reference(), replay_history: None, direct_turn_id: None, connection_generation: None,
     });
     assert!(p.snapshot.features.supports(&request));
     p.snapshot.observation = None; p.observed_at = None;
@@ -66,7 +66,7 @@ fn reference() -> recovery::Reference {
 
 #[test]
 fn recovery_discovery_preserves_only_safe_optional_evidence_codes() {
-    let request = recovery::Request::Recover { api_version: 1, reference: reference(), connection_generation: None };
+    let request = recovery::Request::Recover { api_version: 1, reference: reference(), replay_history: None, direct_turn_id: None, connection_generation: None };
     let mut reply = packet(1, "rejected", "completed");
     reply["reference"] = serde_json::to_value(reference()).unwrap();
     reply["recovery_status"] = json!("unverified");
@@ -105,7 +105,7 @@ fn recovery_observation_uses_authenticated_result_correlation_and_legacy_capabil
 fn capable() -> Protocol {
     let mut p = ready();
     p.snapshot.features.recovery = Some(recovery::Capability { version: 1,
-        lifecycle_version: None,
+        lifecycle_version: None, replay_history: false, direct_turn_id: false,
         connected_version: None, eligibility_version: None, connected_run_modes: None,
         families: vec!["direct-run".into(), "task-run".into(), "issue-run".into()],
         operations: vec!["recovery.reference".into(), "recovery.recover".into()] });
@@ -128,7 +128,7 @@ fn lifecycle_capability_is_additive_to_legacy_recovery() {
     value["operations"] = json!(["recovery.recover"]);
     let recover_only = recovery::Capability::read(&value).unwrap();
     assert!(recover_only.supports(&recovery::Request::Recover {
-        api_version: 1, reference: reference(), connection_generation: None,
+        api_version: 1, reference: reference(), replay_history: None, direct_turn_id: None, connection_generation: None,
     }));
     assert!(!recover_only.supports(&recovery::Request::Current { api_version: 1 }));
 }
@@ -168,7 +168,7 @@ fn connected_capability_and_completed_direct_evidence_are_additive() {
 }
 fn request() -> features::Request {
     features::Request::Recovery(recovery::Request::Recover {
-        api_version: 1, reference: reference(), connection_generation: None,
+        api_version: 1, reference: reference(), replay_history: None, direct_turn_id: None, connection_generation: None,
     })
 }
 #[test]
@@ -203,7 +203,7 @@ fn exact_direct_successor_requires_owned_process_reference_and_original_final_re
 #[test]
 fn selected_direct_adoption_keeps_the_original_request_across_confirmation_and_successor() {
     direct_successor(features::Request::Recovery(recovery::Request::Adopt {
-        api_version: 1, reference: reference(), project: None,
+        api_version: 1, reference: reference(), replay_history: None, direct_turn_id: None, project: None,
     }), true);
 }
 fn direct_successor(request: features::Request, selected: bool) {
@@ -264,6 +264,29 @@ fn recovery_rejects_crossed_or_uncertain_success_and_does_not_promote_eof() {
     p.disconnect("EOF");
     assert_eq!(p.snapshot.features.results.last().unwrap().state, "outcome-unknown");
 }
+#[test]
+fn negotiated_replay_keeps_semantic_turn_separate_from_execution() {
+    for op in ["recovery.recover", "recovery.adopt"] {
+        let mut request = json!({"operation":op, "api_version":1, "reference":reference(),
+            "replay_history":true, "direct_turn_id":"turn-7"});
+        let decode = |v: &Value| serde_json::from_value::<recovery::Request>(v.clone()).unwrap();
+        let mut p = capable();
+        let cap = p.snapshot.features.recovery.as_mut().unwrap();
+        cap.operations.push(op.to_owned());
+        assert!(!cap.supports(&decode(&request)));
+        cap.replay_history = true;
+        assert!(!cap.supports(&decode(&request)));
+        cap.direct_turn_id = true;
+        assert!(cap.supports(&decode(&request)));
+        assert_eq!(serde_json::to_value(decode(&request)).unwrap(), request);
+        request["replay_history"] = json!(false);
+        assert!(decode(&request).validate().is_err());
+        request.as_object_mut().unwrap().remove("direct_turn_id");
+        assert_eq!(serde_json::to_value(decode(&request)).unwrap(), request);
+        assert!(decode(&request).validate().is_ok());
+    }
+}
+
 #[test]
 fn recovery_validates_selectors_and_preserves_all_owner_outcomes() {
     for outcome in ["absent", "blocked", "identity_conflict", "interaction_required", "unverified", "partial"] {

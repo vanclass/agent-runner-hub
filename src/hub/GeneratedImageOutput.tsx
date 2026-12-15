@@ -2,14 +2,16 @@ import { useContext, useEffect } from 'react';
 import type { Content } from './runnerContent';
 import { t, tr, useHubTranslation } from './i18n';
 import { ImageButton, OutputImages } from './RunnerImagePreviews';
+import { retainedPreview } from './runnerImages';
 
 export function GeneratedImageOutput({ content }: { content: Content }) {
   useHubTranslation();
   const images = useContext(OutputImages);
   const id = content.contentId;
-  useEffect(() => images?.show(id), [images, id]);
+  const retained = retainedPreview(content);
+  useEffect(() => retained ? undefined : images?.show(id), [images, id, retained]);
   if (!images) return null;
-  const item = images.resource(id);
+  const item = retained ?? images.resource(id);
   if (item?.url) {
     const { image, url } = item;
     return <figure className="output-image">
@@ -26,7 +28,7 @@ export function GeneratedImageOutput({ content }: { content: Content }) {
       ? tr(images.detail) : t('images.waiting');
   return <div className="output-image" role="status">
     {message}
-    {retry && (item || images.canRefresh) &&
+    {!retained && retry && (item || images.canRefresh) &&
       <button type="button" onClick={() => images.retry(id)}>{t('images.retry')}</button>}
   </div>;
 }

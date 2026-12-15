@@ -28,6 +28,7 @@ type Reply = { stream_id: string; subscription_id: string; events: Event[]; cove
 
 export class RunnerPageStream {
   private subscription?: Reply;
+  private drained?: Promise<void>;
   private inFlight = false;
   get reading() { return this.inFlight; }
   private requested = false;
@@ -52,7 +53,17 @@ export class RunnerPageStream {
   wake(stream?: string, through = 0) {
     if (this.stopped || stream && this.stream && stream !== this.stream || through && through <= this.cursor) return;
     this.requested = true;
-    if (!this.reading) void this.drain();
+    if (!this.reading) this.drained = this.drain();
+  }
+
+  // Work is published before its OSC cut. Join an outstanding read and
+  // request the uncovered tail before deciding a replacement boundary.
+  async opening(boundary: string) {
+    if (!this.bindings.has(boundary)) {
+      this.wake();
+      await this.drained;
+    }
+    if (!this.stopped) return this.bindings.get(boundary)?.page;
   }
 
   private async drain() {
@@ -92,6 +103,7 @@ export class RunnerPageStream {
       }
     } catch {
       this.content.clear();
+      if (this.stopped) return;
       // A failed optional read leaves the live terminal authoritative.
       this.changed();
     } finally {

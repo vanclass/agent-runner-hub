@@ -2,6 +2,7 @@ import { sessionInvoke as invoke } from './hubAttachment';
 import { errorText, HubError, msg, tr } from './i18n';
 import type { Json } from './projectManagement';
 import type { RunnerControl } from './runnerControl';
+import { isRecoveryReference } from './RunnerRecovery';
 import { controlTiming } from './runnerControlTransport';
 import {
   record, same, type FeatureAdmission, type FeatureResult, type StructuredInteraction,
@@ -132,9 +133,11 @@ export class RunnerWorkloadAction {
     if (!current())
       return { outcome: 'not_sent', diagnostic: { failure_code: 'WORKLOAD_ACTION_UNSUPPORTED' } };
 
+    const target = action === 'recover' && isRecoveryReference(reference) ? reference : undefined;
+    const options = target ? control.recovery.replayOptions(target, initial.features?.recovery) : {};
     // Keep the discovered API version and all nested identity/evidence values intact.
     const admission = await invoke<FeatureAdmission>('runner_feature', {
-      id, request: { feature, request: { ...delivery.fields, operation: delivery.operation } },
+      id, request: { feature, request: { ...delivery.fields, ...options, operation: delivery.operation } },
     }).catch(() => ({ state: 'outcome-unknown' as const, detail: 'WORKLOAD_ADMISSION_UNVERIFIED' }));
     if (admission.state !== 'submitted') return { outcome: admission.state.replace('-', '_'),
       diagnostic: { actual_result: admission.detail } };
@@ -152,7 +155,10 @@ export class RunnerWorkloadAction {
     const finish = (result: FeatureResult) => {
       if (!current()) return unknown;
       const mode = confirmedMode(result, delivery);
-      if (mode) place(mode);
+      if (mode) {
+        if (target && record(result.reply)) control.recovery.replayReceipt(target, options, result.reply.historical_replay);
+        place(mode);
+      }
       if (awaitingFinalReceipt(result)) {
         // Observe only the original receipt while its connection can still deliver it.
         // Releasing the tab assignment does not change the request's native correlation.
@@ -160,7 +166,13 @@ export class RunnerWorkloadAction {
           const late = connected() ? receipt() : undefined;
           if (!late) return false;
           return awaitingFinalReceipt(late) || !terminal(late) ? undefined : late;
-        }).then(late => late ? resultOf(late, action) : undefined);
+        }).then(late => {
+          if (!late) return;
+          if (target && confirmedMode(late, delivery) && record(late.reply)
+            && same(control.recovery.connectedReference, target))
+            control.recovery.replayReceipt(target, options, late.reply.historical_replay);
+          return resultOf(late, action);
+        });
       }
       return resultOf(result, action);
     };

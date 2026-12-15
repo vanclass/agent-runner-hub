@@ -15,6 +15,14 @@ pub enum Reference {
     #[serde(rename = "subagent-run")]
     Subagent { version: u32, role_id: String, workload_name: String, subagent_run_id: String, original_session_id: String },
 }
+fn valid_identity(s: &str) -> bool {
+    let base = s.split('.').next().unwrap().to_ascii_uppercase();
+    !s.is_empty() && s.len() <= 255 && s.as_bytes()[0].is_ascii_alphanumeric()
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b)) && !s.ends_with('.')
+        && !matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        && !(base.len() == 4 && (base.starts_with("COM") || base.starts_with("LPT"))
+            && matches!(base.as_bytes()[3], b'1'..=b'9'))
+}
 impl Reference {
     pub fn valid(&self) -> bool {
         let value = serde_json::to_value(self).unwrap();
@@ -22,12 +30,7 @@ impl Reference {
             if key == "version" || key == "family" { return true; }
             let Some(s) = v.as_str() else { return false; };
             if matches!(key.as_str(), "thread_id" | "resume_id") && s.is_empty() { return true; }
-            let base = s.split('.').next().unwrap().to_ascii_uppercase();
-            !s.is_empty() && s.len() <= 255 && s.as_bytes()[0].is_ascii_alphanumeric()
-                && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b)) && !s.ends_with('.')
-                && !matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-                && !(base.len() == 4 && (base.starts_with("COM") || base.starts_with("LPT"))
-                    && matches!(base.as_bytes()[3], b'1'..=b'9'))
+            valid_identity(s)
         }) && !matches!(self, Self::Direct { thread_id, resume_id, .. } if thread_id.is_empty() && resume_id.is_empty())
     }
     pub fn successor(&self) -> Option<&str> {
@@ -47,9 +50,13 @@ pub enum Request {
     #[serde(rename = "recovery.reference")]
     Reference { api_version: u32, observation_id: String },
     #[serde(rename = "recovery.recover")]
-    Recover { api_version: u32, reference: Reference, #[serde(skip_serializing)] connection_generation: Option<u64> },
+    Recover { api_version: u32, reference: Reference, #[serde(skip_serializing)] connection_generation: Option<u64> ,
+        #[serde(skip_serializing_if = "Option::is_none")] replay_history: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")] direct_turn_id: Option<String> },
     #[serde(rename = "recovery.adopt")]
-    Adopt { api_version: u32, reference: Reference, #[serde(skip_serializing_if = "Option::is_none")] project: Option<super::workload_actions::Target> },
+    Adopt { api_version: u32, reference: Reference, #[serde(skip_serializing_if = "Option::is_none")] project: Option<super::workload_actions::Target> ,
+        #[serde(skip_serializing_if = "Option::is_none")] replay_history: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")] direct_turn_id: Option<String> },
     #[serde(rename = "recovery.observe")]
     Observe { api_version: u32, reference: Reference },
     #[serde(rename = "recovery.current")]
@@ -66,8 +73,16 @@ impl Request {
         Self::Observe { .. } => "recovery.observe", Self::Current { .. } => "recovery.current",
     } }
     pub fn validate(&self) -> Result<(), &'static str> {
+        if let Self::Recover { reference, replay_history, direct_turn_id, .. }
+            | Self::Adopt { reference, replay_history, direct_turn_id, .. } = self {
+            if replay_history.is_some() && matches!(reference, Reference::Subagent { .. })
+                || direct_turn_id.as_ref().is_some_and(|turn| !matches!(reference, Reference::Direct { .. })
+                    || *replay_history == Some(false) || !valid_identity(turn)) {
+                return Err("INVALID_RECOVERY_REQUEST");
+            }
+        }
         let valid = match self {
-            Self::Adopt { api_version, reference, project } => *api_version == 1 && reference.valid()
+            Self::Adopt { api_version, reference, project, .. } => *api_version == 1 && reference.valid()
                 && match reference {
                     Reference::Task { .. } => project.as_ref().is_some_and(super::workload_actions::Target::valid),
                     _ => project.is_none(),
@@ -135,9 +150,15 @@ pub struct Response {
     pub historical_replay: Option<HistoricalReplay>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct HistoricalReplay { pub status: String, pub diagnostics: Vec<String> }
+pub struct HistoricalReplay {
+    pub status: Option<String>, pub diagnostics: Vec<String>,
+    pub disposition: Option<String>, pub reason: Option<String>, pub scope: Option<String>,
+    pub direct_turn_id: Option<String>, pub source: Option<String>, pub provenance_coverage: Option<String>,
+}
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Capability {
+    #[serde(default)] pub replay_history: bool,
+    #[serde(default)] pub direct_turn_id: bool,
     pub version: u32, pub operations: Vec<String>, pub lifecycle_version: Option<u32>,
     pub connected_version: Option<u32>, pub connected_run_modes: Option<Vec<String>>,
     pub eligibility_version: Option<u32>, pub families: Vec<String>,
@@ -239,6 +260,12 @@ impl Capability {
             && includes("outcomes", &["recovered", "absent", "blocked", "identity_conflict", "interaction_required", "unverified", "partial"])).then_some(cap)
     }
     pub fn supports(&self, request: &Request) -> bool {
+        if let Request::Recover { replay_history, direct_turn_id, .. }
+            | Request::Adopt { replay_history, direct_turn_id, .. } = request {
+            if replay_history.is_some() && !self.replay_history || direct_turn_id.is_some() && !self.direct_turn_id {
+                return false;
+            }
+        }
         self.operations.iter().any(|op| op == request.operation()) && match request {
             Request::Current { .. } => self.connected_version == Some(1) && self.eligibility_version == Some(1)
                 && self.connected_run_modes.as_ref().is_some_and(|modes| !modes.is_empty()),

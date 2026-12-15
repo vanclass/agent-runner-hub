@@ -61,7 +61,7 @@ export class RunnerPtyProvenance {
 
   private split: Effect[] = [];
   private readonly terminator;
-  private onTerminated?: () => void;
+  private onTerminated?: () => void | Promise<void>;
 
   constructor(private readonly terminal: Terminal, private readonly pages?: RunnerPages) {
     this.rows = new RunnerReplayRows(terminal);
@@ -72,8 +72,8 @@ export class RunnerPtyProvenance {
       const finish = this.onTerminated;
       this.onTerminated = undefined;
       if (!finish || this.writes[0]?.invalid) return false;
-      finish();
-      return true;
+      const opening = finish();
+      return opening ? opening.then(() => true) : true;
     });
     this.resize = terminal.onResize(() => this.resized());
   }
@@ -234,7 +234,7 @@ export class RunnerPtyProvenance {
           const key = JSON.stringify([stream.streamId, writer, occurrence]);
           this.onTerminated = () => {
             cut.key = key;
-            this.pages?.start(key, writer, id);
+            return this.pages?.opening(key, writer, id, boundary);
           };
         }
         break;

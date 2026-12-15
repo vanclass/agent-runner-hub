@@ -368,7 +368,7 @@ export class RunnerControl {
       this.work.coverageChanged(workCovered);
     if (subscriptionChanged || snapshot.runnerSessionId !== previous.runnerSessionId ||
       snapshot.presentationGeneration !== previous.presentationGeneration) {
-      this.images.invalidate();
+      this.images.invalidate(this.tabClosing);
     }
     this.commands.observe();
     this.typedRun.observe();

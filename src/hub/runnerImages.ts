@@ -15,6 +15,16 @@ type Resource = {
   changed: () => void;
 };
 const previews = new Set<Resource>();
+type Placement = { resource?: Resource; changed: () => void; release: () => void };
+const placementsByContent = new WeakMap<object, Placement>();
+
+export function retainedPreview(content: object) {
+  return placementsByContent.get(content)?.resource;
+}
+
+function releasePlacement(placement: Placement) {
+  return () => placement.release();
+}
 const waitingForRead = new Set<() => void>();
 let reads = 0;
 // Bound Blob memory and IPC reads across tabs.
@@ -46,7 +56,7 @@ export class RunnerImages {
   private diagnostic: HubText = msg('runtime.images.waiting');
   warning?: HubText;
   private readonly resources = new Map<string, Resource>();
-  private readonly placements = new Map<string, number>();
+  private readonly placements = new Map<string, Set<Placement>>();
   private readonly visible = new Set<string>();
   private scheduled = false;
   selectedId?: string;
@@ -63,17 +73,33 @@ export class RunnerImages {
   constructor(private readonly changed: () => void) {}
   start(id: string) { this.id = id; }
 
-  private clear() {
+  private clear(retainPlaced = false) {
     waitingForRead.delete(this.tick);
-    for (const item of this.resources.values()) release(item);
+    for (const item of this.resources.values()) {
+      const placements = this.placements.get(item.image.imageId);
+      if (!retainPlaced || !item.url || !placements?.size) release(item);
+      else {
+        // The verified Blob stays in the same bounded preview cache. It
+        // cannot be read through a successor session's inventory by ID.
+        item.changed = () => placements.forEach(placement => placement.changed());
+        for (const placement of placements) {
+          placement.resource = item;
+          placement.release = () => {
+            placements.delete(placement);
+            if (!placements.size) release(item);
+          };
+        }
+        this.placements.delete(item.image.imageId);
+      }
+    }
     this.resources.clear();
     this.warning = this.selectedId = undefined;
   }
 
-  invalidate() {
+  invalidate(retainPlaced = false) {
     this.inventoryRevision++;
     this.dirty = true;
-    this.clear();
+    this.clear(retainPlaced);
   }
 
   receive(payload: Record<string, unknown>) {
@@ -106,20 +132,24 @@ export class RunnerImages {
     return this.selected?.detail ?? msg(this.preview ? 'runtime.images.verified' : 'runtime.images.waitingRead');
   }
 
-  place(id: string) {
-    this.placements.set(id, (this.placements.get(id) ?? 0) + 1);
-    if (this.selectedId === id) this.selectedId = this.items[0]?.imageId;
-    this.schedule();
-    return () => {
-      const count = this.placements.get(id)!;
-      if (count > 1) this.placements.set(id, count - 1);
-      else {
+  place(content: { contentId: string }, changed: () => void) {
+    const id = content.contentId;
+    const placements = this.placements.get(id) ?? new Set<Placement>();
+    const placement: Placement = { changed, release: () => {
+      placements.delete(placement);
+      if (!placements.size) {
         this.placements.delete(id);
         this.retire(id);
         this.selectedId ??= this.items[0]?.imageId;
       }
       this.schedule();
-    };
+    } };
+    placementsByContent.set(content, placement);
+    placements.add(placement);
+    this.placements.set(id, placements);
+    if (this.selectedId === id) this.selectedId = this.items[0]?.imageId;
+    this.schedule();
+    return releasePlacement(placement);
   }
 
   // Page pruning can occur during projection. Publish after that pass.
@@ -140,8 +170,8 @@ export class RunnerImages {
   }
 
   focus(id: string, url: string) {
-    const item = this.resources.get(id);
-    if (item?.url !== url) return;
+    const item = [...previews].find(entry => entry.url === url && entry.image.imageId === id);
+    if (!item) return;
     item.enlarged = true;
     return () => { item.enlarged = false; };
   }
@@ -298,16 +328,16 @@ export class RunnerImages {
   }
 
   rejectRendering(id: string, url: string) {
-    const item = this.resource(id);
-    if (item?.url !== url) return;
+    const item = [...previews].find(entry => entry.url === url && entry.image.imageId === id);
+    if (!item) return;
     release(item);
     item.state = 'failed';
     item.detail = msg('runtime.images.renderFailed');
-    this.changed();
+    item.changed();
   }
 
   stop() {
-    this.invalidate();
+    this.invalidate(true);
     this.stopped = true; this.ready = false; this.active = false;
     this.discovery = 'unavailable'; this.diagnostic = msg('runtime.images.ownerEnded');
   }
