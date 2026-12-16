@@ -40,6 +40,7 @@ import { quickSettings, reasoningFit } from '../../tests/native/webdriver/quick-
 import { runnerIssueSubmission, taskTargetRelease } from '../../tests/native/webdriver/runner-issue-submission.mjs';
 import { taskDeferredRestart } from '../../tests/native/webdriver/task-deferred-restart.mjs';
 import { taskAvailability } from '../../tests/native/webdriver/task-availability.mjs';
+import { accountConsent } from '../../tests/native/webdriver/account-consent.mjs';
 import { taskActivity } from '../../tests/native/webdriver/task-activity.mjs';
 import { taskInterruptCase } from '../../tests/native/webdriver/task-interrupt-resume.mjs';
 import { recoveredTaskCrossProjectExport, taskCrossProjectExport, verifyRecoveredDirectZip } from '../../tests/native/webdriver/task-cross-project-export.mjs';
@@ -153,6 +154,7 @@ export async function runProbe(args, { smoke = false } = {}) {
     taskActivity(values.get('--producer-source'), 'task-supervision'),
     taskActivity(values.get('--producer-source'), 'task-cleanup-failure'),
     taskActivity(values.get('--producer-source'), 'task-detach-recover'),
+    accountConsent(values.get('--producer-source')),
     taskAvailability(values.get('--producer-source'), false, true),
     taskAvailability(values.get('--producer-source')), taskAvailability(values.get('--producer-source'), true));
   cases.push(taskInterruptCase(runnerRoot, values.get('--task-target'), true));

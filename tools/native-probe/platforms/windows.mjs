@@ -23,7 +23,7 @@ export function isolatedEnvironment(attempt, port, presentation, { preserveUserH
 
 
 // Retain WG1's original Process handle and nonactivating window operations.
-export function startOwner(root, executable, attempt, port, budgetMs, presentation, windowWidth, options) {
+export function startOwner(root, executable, attempt, port, budgetMs, presentation, windowWidth, options = {}) {
   if (windowWidth !== undefined && (!Number.isInteger(windowWidth) || windowWidth <= 0)) {
     throw new TypeError('Native case windowWidth must be a positive integer');
   }
