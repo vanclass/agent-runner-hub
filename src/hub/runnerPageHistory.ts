@@ -4,7 +4,55 @@ import type { RunnerControl } from './runnerControl';
 import type { WorkAttempt, WorkObservation } from './runnerWork';
 import type { RecoveryReference } from './RunnerRecovery';
 
-export type HistoryPage = { text: string; incomplete: boolean };
+type Range = { start: number; end: number };
+export type HistoryMessage = Range & { code?: Range[]; framed?: boolean };
+export type HistoryPage = { text: string; incomplete: boolean; messages?: HistoryMessage[] };
+
+// Each journal chunk has a transport final. Only the completed
+// presentation terminates the line, including across cursor responses.
+class AgentRanges {
+  readonly messages: HistoryMessage[] = [];
+  private current?: HistoryMessage;
+  private invalid = false;
+  private timing = false;
+  private leading = true;
+
+  append(start: number, end: number, style: string, body: string, terminate: boolean, boundary: boolean) {
+    if (!this.current) {
+      this.current = { start, end: start };
+      this.invalid = !boundary;
+      this.timing = false;
+      this.leading = true;
+    }
+    const message = this.current;
+    if (style === 'activity-marker') {
+      this.invalid ||= !this.leading || this.timing;
+      message.framed = true;
+      message.start = message.end = end;
+    } else if (style === 'presentation-structure' || style === 'presentation-muted') {
+      this.invalid ||= !message.framed;
+      this.timing = true;
+    } else {
+      this.invalid ||= this.timing || !!style && style !== 'presentation-inline-code';
+      this.leading &&= !body.trim();
+      if (style === 'presentation-inline-code') {
+        const code = message.code ??= [];
+        const last = code.at(-1);
+        if (last?.end === start) last.end = end;
+        else code.push({ start, end });
+      }
+      message.end = end;
+    }
+    if (terminate) {
+      if (!this.invalid && message.end > message.start) this.messages.push(message);
+      this.reset();
+    }
+  }
+
+  reset() {
+    this.current = undefined;
+  }
+}
 
 function matches(page: PageSelector, work: WorkObservation) {
   const id = work.work_id;
@@ -126,10 +174,13 @@ export async function readHistory(page: PageSelector, request: (cursor: string) 
   if (page.run_mode === 'task-run') allowed.add('published_revision');
   const cursors = new Set<string>();
   let cursor = '', text = '', incomplete = false, sequence = -1, fragment = '', completed = false;
-  let visible = false;
+  let visible = false, boundary = true;
+  const ranges = new AgentRanges();
+  const snapshot = (incomplete: boolean) => ranges.messages.length
+    ? { text, incomplete, messages: ranges.messages } : { text, incomplete };
   const partial = () => {
     if (!visible) throw Error('No displayable work history');
-    return { text, incomplete: true };
+    return snapshot(true);
   };
   do {
     const result = await request(cursor).catch(() => undefined);
@@ -145,6 +196,7 @@ export async function readHistory(page: PageSelector, request: (cursor: string) 
         || typeof item.text !== 'string' || typeof item.style !== 'string' || typeof item.final_fragment !== 'boolean'
         || typeof item.terminate_line !== 'boolean' || item.terminate_line && !item.final_fragment)
         return partial();
+      if (item.kind !== 'agent_message' || sequence !== item.sequence) ranges.reset();
       sequence = item.sequence;
       fragment = item.final_fragment ? '' : item.kind;
       completed = item.kind === 'completion' && item.final_fragment;
@@ -153,10 +205,15 @@ export async function readHistory(page: PageSelector, request: (cursor: string) 
       // Only the renderer can emit terminal controls. Authored text is never a PTY stream.
       const body = item.text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '').replaceAll('\n', '\r\n');
       visible ||= !!body.trim();
-      text += (sgr ? '\x1b[' + sgr + 'm' + body + '\x1b[0m' : body) + (item.terminate_line ? '\r\n' : '');
+      const start = text.length;
+      text += sgr ? '\x1b[' + sgr + 'm' + body + '\x1b[0m' : body;
+      if (item.kind === 'agent_message')
+        ranges.append(start, text.length, style, body, item.terminate_line, boundary);
+      boundary = item.terminate_line;
+      if (boundary) text += '\r\n';
     }
     cursor = reply.next_cursor;
     cursors.add(cursor);
   } while (cursor);
-  return completed && visible ? { text, incomplete } : partial();
+  return completed && visible ? snapshot(incomplete) : partial();
 }

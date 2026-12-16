@@ -64,7 +64,8 @@ const Group = memo(function Group({ group, first, ...props }: RangeProps & { gro
 });
 
 type Projection = NonNullable<ReturnType<PageContent['project']>>;
-type Props = { page: Projection; historical: boolean; options: ITerminalOptions; viewport: RunnerLogViewportState;
+type Props = { page: Projection | { owner: { scrollTop?: number }; output: ReactNode[] }; inactive?: boolean;
+  historical: boolean; options: ITerminalOptions; viewport: RunnerLogViewportState;
   host: RefObject<HTMLDivElement>; onAway: (away: boolean) => void };
 
 function renderLines({ blocks, lines, first }: Projection, { theme }: ITerminalOptions,
@@ -102,7 +103,7 @@ function renderLines({ blocks, lines, first }: Projection, { theme }: ITerminalO
   return result;
 }
 
-export function MixedOutput({ page, historical, options, viewport, host, onAway }: Props) {
+export function MixedOutput({ page, historical, options, viewport, host, onAway, inactive }: Props) {
   const { owner } = page;
   const { copy, search } = viewport;
   const latest = useRef<number>();
@@ -121,6 +122,7 @@ export function MixedOutput({ page, historical, options, viewport, host, onAway 
   }
   useLayoutEffect(() => {
     const node = host.current!;
+    if (inactive) return;
     const follow = () => {
       if (owner.scrollTop !== undefined) return;
       latest.current = node.scrollHeight - node.clientHeight;
@@ -149,16 +151,16 @@ export function MixedOutput({ page, historical, options, viewport, host, onAway 
     resize.observe(node);
     resize.observe(node.firstElementChild!);
     return () => { clearWheel(); changes.disconnect(); resize.disconnect(); detach(); drag(); };
-  }, [owner, search, host, onAway]);
+  }, [owner, search, host, onAway, inactive]);
   // A submission can resume following before a single new cell arrives.
   useLayoutEffect(() => {
-    if (owner.scrollTop !== undefined || latest.current !== undefined) return;
+    if (inactive || owner.scrollTop !== undefined || latest.current !== undefined) return;
     const node = host.current!;
     latest.current = node.scrollHeight - node.clientHeight;
     node.scrollTop = latest.current;
     onAway(false);
   });
-  return <div ref={host} className="mixed-output" tabIndex={0}
+  return <div ref={host} className="mixed-output" tabIndex={0} aria-hidden={inactive}
     style={{ backgroundColor: options.theme?.background, color: options.theme?.foreground,
       fontFamily: options.fontFamily, fontSize: options.fontSize }}
     onWheel={event => {
@@ -168,6 +170,7 @@ export function MixedOutput({ page, historical, options, viewport, host, onAway 
         wheelFrame.current = requestAnimationFrame(() => { wheelFrame.current = undefined; });
     }}
     onScroll={({ currentTarget: node }) => {
+      if (inactive) return;
       const bottom = node.scrollHeight - node.clientHeight;
       const away = node.scrollTop < bottom - 1;
       // Between two preview resizes the browser can clamp scrollTop to a
@@ -208,5 +211,5 @@ export function MixedOutput({ page, historical, options, viewport, host, onAway 
       if (node.scrollTop !== before) remember(node);
       event.preventDefault();
       event.stopPropagation();
-    }}><div>{renderLines(page, options, copy, historical)}</div></div>;
+    }}><div>{'output' in page ? page.output : renderLines(page, options, copy, historical)}</div></div>;
 }

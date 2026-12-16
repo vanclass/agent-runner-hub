@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { memo, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { MixedOutput } from './MixedOutput';
 import type { RunnerSession } from './RunnerSession';
 import { PageNavigation } from './PageNavigation';
@@ -7,18 +7,27 @@ import { bindLogTextDrag } from './logTextDrag';
 import { logKeyAction, logKeyContext } from './runnerLogKeys';
 import { searchHighlightLimit, type RunnerLogSearch } from './runnerLogSearch';
 
+// The spare cold reader keeps its layout without subscribing to live output.
+const RestoredOutput = memo(MixedOutput, (before, after) =>
+  !!before.inactive && !!after.inactive && before.page === after.page);
+
 export function RunnerLogViewport({ session, bookmark }: { session: RunnerSession; bookmark?: ReactNode }) {
   const host = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => session.attach(host.current!), [session]);
   const { pages } = session.presentation;
   useSyncExternalStore(pages.subscribe, pages.snapshot);
   const { logViewport } = session;
-  const mixed = pages.mixed();
-  const reader = useRef<HTMLDivElement>(null);
+  const projection = pages.mixed();
+  const restored = pages.restoredViewer;
+  const active = !!restored && pages.viewer === restored;
+  const mixed = active || projection;
+  const ordinaryReader = useRef<HTMLDivElement>(null);
+  const historyReader = useRef<HTMLDivElement>(null);
+  const reader = active ? historyReader : ordinaryReader;
   const [scrolled, setScrolled] = useState(false);
   const terminal = pages.viewer?.terminal ?? session.terminal;
   useLayoutEffect(() => {
-    if (terminal === session.terminal || pages.viewer?.mixed) return;
+    if (terminal === session.terminal || pages.viewer?.mixed || pages.viewer?.restored) return;
     const live = session.terminal.element!;
     live.style.visibility = 'hidden';
     if (!terminal.element) terminal.open(host.current!);
@@ -55,8 +64,10 @@ export function RunnerLogViewport({ session, bookmark }: { session: RunnerSessio
       event.stopPropagation();
       logViewport.scrollPage(event.clientY < thumb.top ? -1 : 1);
     }} />
-    {mixed && <MixedOutput page={mixed} historical={!!pages.viewer} options={terminal.options} viewport={logViewport}
-      host={reader} onAway={setScrolled} />}
+    {projection && <MixedOutput page={projection} historical={!!pages.viewer} options={terminal.options}
+      viewport={logViewport} host={ordinaryReader} onAway={setScrolled} />}
+    {restored?.restored && <RestoredOutput page={restored.restored} historical inactive={!active}
+      options={restored.terminal.options} viewport={restored.logViewport} host={historyReader} onAway={setScrolled} />}
     {bookmark}
     <div className="runner-log-actions">
       <PageNavigation pages={pages} />

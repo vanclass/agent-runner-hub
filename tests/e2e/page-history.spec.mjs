@@ -42,6 +42,39 @@ test('one history cursor chain uses the original mode without touching work prog
     requests: [['work.history', '', 'two'], ['work.history', 'second', 'two']] });
 });
 
+test('history closes messages independently of transport and style boundaries', async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const { readHistory } = await import('/src/hub/runnerPageHistory.ts');
+    const span = (sequence, text, final_fragment = true, terminate_line = false, style = '') =>
+      ({ sequence, text, final_fragment, terminate_line, kind: 'agent_message', style });
+    const code = 'class:presentation-inline-code';
+    const read = async (...pages) => {
+      const history = await readHistory({ run_mode: 'direct-run' }, async cursor => ({
+        state: 'accepted', phase: 'completed', reply: { coverage: 'incomplete',
+          items: pages[+cursor], next_cursor: +cursor + 1 < pages.length ? String(+cursor + 1) : '' },
+      }));
+      const slice = ({ start, end }) => history.text.slice(start, end).replace(/\x1b\[[\d;]*m/g, '');
+      return [history.incomplete, history.messages?.map(m => [slice(m), m.code?.map(slice) ?? []]) ?? [],
+        history.text.includes('\x1b]')];
+    };
+    const done = { ...span(9, '**done**', true, true), kind: 'completion' };
+    const good = span(1, '**valid**', true, true);
+    return [
+      await read([good, span(2, '**한', false)], [span(2, '글**\n\n'), span(2, 'x', false, false, code)],
+        [span(2, '😊', true, false, code), span(2, '  end', true, true), span(3, 'next', true, true), done]),
+      await read([good, span(2, 'cut', false)]),
+      await read([good, span(2, 'cut'), span(3, 'tail', true, true), span(4, 'safe', true, true), done]),
+      await read([good, span(2, 'cut', false), span(3, 'wrong', true, true)]),
+      await read([good, span(2, 'bad', false, true)]),
+      await read([good, span(2, '\x1b]x', true, true, 'unknown'), done]),
+    ];
+  });
+  const valid = ['**valid**', []];
+  expect(result[0]).toEqual([true, [valid, ['**한글**\r\n\r\nx😊  end', ['x😊']], ['next', []]], false]);
+  expect(result[2]).toEqual([true, [valid, ['safe', []]], false]);
+  for (const index of [1, 3, 4, 5]) expect(result[index]).toEqual([true, [valid], false]);
+});
+
 test('only usable work history survives a broken cursor chain', async ({ page }) => {
   const result = await page.evaluate(async () => {
     const { readHistory } = await import('/src/hub/runnerPageHistory.ts');

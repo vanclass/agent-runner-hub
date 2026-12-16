@@ -629,7 +629,12 @@ export class RunnerPages {
   }
 
   get displayTerminal() { return this.history.terminal; }
-  trimHistory() { this.history.trim(); }
+  get restoredViewer() { return this.history.restored; }
+  trimHistory() {
+    const spare = this.restoredViewer;
+    this.history.trim();
+    if (spare && spare !== this.viewer) this.notify();
+  }
   theme() {
     this.history.theme(this.source);
     if (this.selected?.content?.active) this.notify();

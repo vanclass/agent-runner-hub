@@ -156,6 +156,7 @@ export function mountedRunner(browser, operation, argument) {
         case 'history-status': {
           const pages = session.presentation.pages;
           const { recovery, work } = session.control;
+          const output = pages.viewer?.restored && document.querySelector('.mixed-output[aria-hidden="false"]');
           const buffer = pages.viewer?.terminal.buffer.normal;
           const rows = buffer && Array.from({ length: buffer.length }, (_, i) => buffer.getLine(i));
           return { identity: { tab, session: session.control.snapshot.runnerSessionId },
@@ -165,8 +166,15 @@ export function mountedRunner(browser, operation, argument) {
             work: work.restartEvidence, attempts: work.presentedAttempts.length,
             recovery: recovery.contextReconciled, lifecycle: recovery.connectedLifecycle?.disposition,
             state: session.control.snapshot.state, pending: !!pages.cold, history: pages.records[0]?.history?.incomplete,
-            text: rows?.map(row => row.translateToString(true)).join('\n').trimEnd(),
-            card: rows?.some(row => row.getCell(0).getBgColor() === 0x303030) };
+            cold: !!pages.records[0]?.history,
+            bold: output?.querySelectorAll('strong').length,
+            headers: output?.querySelectorAll('th').length,
+            code: output?.querySelector('code')?.textContent,
+            text: output?.isConnected ? output.innerText.trimEnd()
+              : rows?.map(row => row.translateToString(true)).join('\n').trimEnd(),
+            card: output ? [...output.querySelectorAll('.terminal-line span')].some(span =>
+              getComputedStyle(span).backgroundColor === 'rgb(48, 48, 48)')
+              : rows?.some(row => row.getCell(0).getBgColor() === 0x303030) };
         }
         case 'short-scrollback':
           terminal.options.scrollback = 100;

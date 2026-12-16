@@ -399,6 +399,95 @@ const richPage = [
   { kind: 'design', data: { title: 'Mockup', sections: cards.data.items } },
 ];
 
+test('cold agent messages use the mixed reader only on demand', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await setup(page, true);
+  await page.evaluate(async markdown => {
+    const { readHistory } = await import('/src/hub/runnerPageHistory.ts');
+    const host = document.querySelector('.terminal-host');
+    let fiber = host[Object.keys(host).find(key => key.startsWith('__reactFiber$'))];
+    while (!fiber.memoizedProps?.session) fiber = fiber.return;
+    const { pages } = fiber.memoizedProps.session.presentation;
+    const item = (sequence, text, kind = 'agent_message', style = '', final_fragment = true, terminate_line = true) =>
+      ({ sequence, text, kind, style, final_fragment, terminate_line });
+    const items = [item(1, '**instruction**', 'instruction', 'runner-submitted-card'),
+      item(2, '\n', undefined, '', false, false), item(2, 'marker', undefined, 'activity-marker', false, false),
+      item(2, '\n\n' + markdown + '\n'), item(3, '# 한글 😊\n\n> quote\n\n---\n\n~~~js\nlet a\n~~~'),
+      item(4, 'revision', 'published_revision'), item(5, '**done**', 'completion')];
+    const read = items => readHistory({ run_mode: 'task-run' }, async () => ({
+      state: 'accepted', phase: 'completed', reply: { items, coverage: 'observed', next_cursor: '' },
+    }));
+    const { markdown: parser } = await import('/src/hub/agentImageReferences.ts');
+    const lexer = parser.lexer;
+    const cold = window.cold = { pages, parsed: 0, item, read };
+    parser.lexer = function (...args) { cold.parsed++; return lexer.apply(this, args); };
+    const history = await read(items);
+    pages.records.unshift({ history, completed: true, links: [] });
+    if (pages.viewer || cold.parsed) throw Error('Eager historical display');
+    const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    bridge.invoke = (name, args) => name === 'plugin:clipboard-manager|write_text'
+      ? navigator.clipboard.writeText(args.text) : invoke(name, args);
+    pages.select(1);
+  }, completedMarkdown(false));
+  const reader = page.locator('.mixed-output');
+  await expect(reader.locator('strong')).toHaveCount(2);
+  await expect(reader.locator('th')).toHaveCount(3);
+  await expect(reader.locator('h1')).toHaveText('한글 😊');
+  await expect(reader.locator('blockquote')).toHaveText('quote');
+  await expect(reader.locator('hr')).toHaveCount(1);
+  await expect(reader.locator('pre')).toContainText('let a');
+  await expect(reader.locator('li')).toHaveCount(2);
+  await expect(reader.locator('.terminal-line').first()).toContainText('**instruction**');
+  await expect(reader.locator('.terminal-line').last()).toContainText('**done**');
+  await expect(reader).not.toContainText('**WG4');
+  await page.setViewportSize({ width: 900, height: 600 });
+  await reader.press('Control+f');
+  await page.locator('.runner-log-search input').fill('WG4');
+  await expect(page.locator('.runner-log-search output')).toContainText('1');
+  await page.keyboard.press('Escape');
+  await reader.press('Control+a');
+  await reader.press('Control+c');
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain('한글 😊');
+  await reader.press('Control+Home');
+  const nav = page.locator('.work-pages');
+  await nav.getByText('1', { exact: true }).click();
+  await expect(reader).toBeHidden();
+  await nav.getByText('2', { exact: true }).click();
+  await expect(reader).toBeVisible();
+  expect(await reader.evaluate(node => node.scrollTop)).toBe(0);
+  expect(await page.evaluate(() => window.cold.parsed)).toBe(2);
+  await page.evaluate(() => {
+    const { pages } = window.cold;
+    pages.follow();
+    pages.trimHistory();
+    if (pages.restoredViewer) throw Error('Stale reader');
+    pages.select(1);
+  });
+  await expect.poll(() => page.evaluate(() => window.cold.parsed)).toBe(4);
+  await page.evaluate(() => window.cold.pages.delete(1, false));
+  await expect(reader).toHaveCount(0);
+  await page.evaluate(async () => {
+    const { pages, item, read } = window.cold;
+    const history = await read([
+      item(1, '**first** ![local](file:///ignored) <img src=x>'),
+      item(2, '**too large** ' + 'x '.repeat(140000)),
+      item(3, 'literal **instruction**', 'instruction'),
+      item(4, '**after** ', undefined, '', true, false),
+      item(4, 'one', undefined, 'presentation-inline-code', false, false),
+      item(4, ' two', undefined, 'presentation-inline-code', true, false),
+      item(4, '\n\n' + 'word '.repeat(800) + 'end'),
+      item(5, 'done', 'completion'),
+    ]);
+    pages.records.unshift({ history, completed: true, links: [] });
+    pages.select(1);
+  });
+  await expect(reader.locator('strong')).toHaveText(['first', 'after']);
+  await expect(reader.locator('img,a')).toHaveCount(0);
+  await expect(reader.locator('code')).toHaveText('one two');
+  await expect(reader.locator('.terminal-line').first()).toContainText('**too large**');
+  await expect(reader.locator('.terminal-line').first()).toContainText('literal **instruction**');
+});
+
 test('queued mixed updates cannot follow a new page or outlive a closed tab', async ({ page }) => {
   await imagePage(page, richPage);
   await expect(page.locator('.mixed-output h1')).toHaveText('Result');

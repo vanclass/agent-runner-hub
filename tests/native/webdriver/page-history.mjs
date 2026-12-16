@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { completedMarkdown } from '../../e2e/completed-markdown.mjs';
 import { copyFile, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { defineNativeCase } from '../../../tools/native-probe/case.mjs';
@@ -38,6 +39,7 @@ export function historyCase(source) {
       root = path.join(profile, 'cold');
       await stageProducer(source, root, true, './task-recovery-bootstrap.py');
       await copyFile(new URL('./page_history_fixture.py', import.meta.url), path.join(root, 'src/runner/page_history_fixture.py'));
+      await signal('answer.md', completedMarkdown(false));
       for (const name of ['availability', 'continuity', 'cold']) await signal(name);
       await readyInstalledHub(browser, root);
     },
@@ -102,32 +104,60 @@ export function historyCase(source) {
         if (selector.run_mode === 'issue-run') {
           assert.match(result.text, /last Reporter/);
           assert.doesNotMatch(result.text, /agent answer/);
-        } else assert.match(result.text, /agent answer latest/);
-        if (selector.run_mode === 'task-run') assert.match(result.text, /abcdef1234567890/);
-        if (selector.run_mode !== 'subagent-run') assert.match(result.text, /additional input/);
-        if (!results.length) {
-          const destination = { agent_id: 'codex', profile_name: 'bailesx2' };
-          for (const [command, output] of [[null, destination.profile_name],
-            ['/status', result.identity.session], ['/help', '/troubleshoot']]) {
+        } else {
+          assert.equal(result.cold, true);
+          assert.match(result.text, /agent answer latest/);
+          assert.equal(result.bold, 2);
+          assert.equal(result.headers, 3);
+          assert.equal(result.code, 'sample.txt');
+          assert.doesNotMatch(result.text, /\*\*WG4|\|---/);
+          if (!results.length) {
+            const rect = await browser.getWindowRect();
+            await browser.setWindowRect(rect.x, rect.y, rect.width + 80, rect.height + 40);
+            assert.equal((await inspect(browser)).headers, 3);
+            await browser.maximizeWindow();
+            assert.equal((await inspect(browser)).bold, 2);
+            await browser.setWindowRect(rect.x, rect.y, rect.width, rect.height);
             assert.equal((await inspect(browser)).text, result.text);
-            if (command) {
-              await hub.draft('runner', command);
-              await hub.submit('runner');
-            } else {
-              await hub.edit('account', destination);
-              await hub.wait(async () => (await hub.field('account'))?.value?.profile_name === destination.profile_name,
-                'Account change');
-            }
-            await displayed(hub, output);
-            const active = await inspect(browser);
-            assert.equal(active.current, '1');
-            assert.equal(active.count, 2);
-            assert.equal(active.attempts, 0);
-            await hub.dom.click('.work-pages button:nth-of-type(4)');
-            await hub.wait(async () => (await inspect(browser))?.text === result.text, 'Immutable history');
           }
         }
+        if (selector.run_mode === 'task-run') assert.match(result.text, /abcdef1234567890/);
+        if (selector.run_mode !== 'subagent-run') assert.match(result.text, /additional input/);
         results.push(result);
+      }
+      const result = results[0];
+      await hub.selectRunner(result.identity.tab);
+      await hub.wait(async () => (await inspect(browser))?.text === result.text, 'History after tab switch');
+      const reader = '.mixed-output[aria-hidden="false"]';
+      await hub.dom.key(reader, 'f', { ctrlKey: true });
+      const query = '.runner-log-search input';
+      await hub.wait(() => hub.dom.state(query), 'History search');
+      await hub.dom.changeValue(query, 'WG4');
+      await hub.wait(() => browser.execute(() => CSS.highlights.get('log-current')?.size === 1), 'History match');
+      await hub.dom.key(query, 'Escape');
+      await hub.dom.key(reader, 'a', { ctrlKey: true });
+      assert.ok(await browser.execute(() => window.getSelection().toString().includes('WG4')));
+      await hub.dom.key(reader, 'Escape');
+      const destination = { agent_id: 'codex', profile_name: 'bailesx2' };
+      for (const [command, output] of [['/status', result.identity.session], ['/help', '/troubleshoot'],
+        [null, destination.profile_name]]) {
+        assert.equal((await inspect(browser)).text, result.text);
+        if (command) {
+          await hub.draft('runner', command);
+          await hub.submit('runner');
+        } else {
+          await hub.edit('account', destination);
+          await hub.wait(() => browser.execute(name =>
+            document.querySelector('.runner-quick-settings .quick-grid > button[name="account"]')?.textContent === name,
+            destination.profile_name), 'Account change');
+        }
+        await displayed(hub, output);
+        const active = await inspect(browser);
+        assert.equal(active.current, '1');
+        assert.equal(active.count, 2);
+        assert.equal(active.attempts, 0);
+        await hub.dom.click('.work-pages button:nth-of-type(4)');
+        await hub.wait(async () => (await inspect(browser))?.text === result.text, 'Immutable history');
       }
       return results;
     },

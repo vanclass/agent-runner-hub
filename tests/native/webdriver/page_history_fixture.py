@@ -80,7 +80,8 @@ def publish(runner, case, mode):
             record_instruction(root / JOURNAL_NAME, owner, binding, body, key=turn + str(index),
                                source="additional_input" if index and kind != "issue" else source)
         console.raw_output("unrelated progress")
-        console.emit_presentation_batch(agent_message(turn, "agent answer " + turn))
+        answer = (storage.repo_root.parent / "signals" / "answer.md").read_text(encoding="utf-8")
+        console.emit_presentation_batch(agent_message(turn, "agent answer " + turn + "\n\n" + answer))
         if kind == "task":
             history.note("published_revision", {"revision": "abcdef1234567890"})
         if kind == "issue":

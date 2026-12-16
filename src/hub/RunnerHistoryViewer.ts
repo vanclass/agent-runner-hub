@@ -5,9 +5,11 @@ import { measureHistoryGlyphs } from './historyGlyphWidths';
 import { RunnerLogViewportState } from './runnerLogViewportState';
 import type { PageContent, PageSnapshot } from './pageContent';
 import type { HistoryPage } from './runnerPageHistory';
+import { historyOutput } from './outputRenderers';
 import { t } from './i18n';
 
-type Page = { cells?: PageSnapshot; history?: HistoryPage; incomplete?: boolean; top?: number; content?: PageContent };
+type Page = { cells?: PageSnapshot; history?: HistoryPage; incomplete?: boolean; top?: number; content?: PageContent;
+  scrollTop?: number };
 type Mixed = ReturnType<PageContent['project']>;
 
 class HistoryView {
@@ -23,11 +25,12 @@ class HistoryView {
 
   ready = false;
   mixed?: Mixed;
+  restored?: { owner: Page; output: React.ReactNode[] };
 
   leave(page: Page) {
     const { terminal, logViewport } = this;
     const { viewportY, baseY } = terminal.buffer.normal;
-    if (this.ready && !this.mixed) page.top = viewportY < baseY ? viewportY : undefined;
+    if (this.ready && !this.mixed && !this.restored) page.top = viewportY < baseY ? viewportY : undefined;
     if (logViewport.search.snapshot().open) logViewport.search.close();
     terminal.clearSelection();
   }
@@ -100,6 +103,7 @@ export class RunnerHistoryViewer {
   private current?: Entry;
 
   get active() { return this.current?.view; }
+  get restored() { return this.recent.find(entry => entry.view.restored)?.view; }
   get terminal() { return this.recent[0]?.view.terminal; }
 
   show(source: Terminal, page?: Page) {
@@ -110,7 +114,7 @@ export class RunnerHistoryViewer {
     const mixed = page?.cells && page.content?.active ? page.content.project(page.cells) : undefined;
     const previous = this.current;
     const hit = this.recent.find(entry => entry.page === page && entry.snapshot === snapshot
-      && entry.suffix === suffix && !!entry.view.mixed === !!mixed);
+      && entry.suffix === suffix && (page?.history || !!entry.view.mixed === !!mixed));
     if (previous && previous !== hit) {
       previous.view.leave(previous.page);
       if (!previous.view.ready) this.remove(previous.page);
@@ -127,17 +131,22 @@ export class RunnerHistoryViewer {
       const recycled = obsolete >= 0 ? this.recent.splice(obsolete, 1)[0]
         : this.recent.length >= limit ? this.recent.pop() : undefined;
       let view: HistoryView;
-      if (recycled?.view.ready && !recycled.view.mixed && !mixed) {
+      if (recycled?.view.ready && !recycled.view.mixed && !recycled.view.restored && !mixed) {
         view = recycled.view;
       } else {
         recycled?.view.dispose();
         view = new HistoryView(source);
       }
       entry = { page, snapshot, suffix, view };
-      if (mixed) view.ready = true;
+      if (page.history?.messages) {
+        const output = historyOutput(page.history, view.logViewport.copy, suffix);
+        if (output) view.restored = { owner: page, output };
+      }
+      if (mixed || view.restored) view.ready = true;
       else view.render(page, suffix);
     }
-    entry.view.mixed = mixed && warning ? { ...mixed, lines: [...page.cells!.lines, warning] } : mixed;
+    if (!page.history)
+      entry.view.mixed = mixed && warning ? { ...mixed, lines: [...page.cells!.lines, warning] } : mixed;
     this.recent.unshift(entry);
     this.current = entry;
   }
