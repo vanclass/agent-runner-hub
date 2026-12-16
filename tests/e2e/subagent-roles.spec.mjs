@@ -31,7 +31,9 @@ test('role page uses completed catalog, navigation and inert cancellation', asyn
   await expect(menu.locator('[value="role-11"]')).toBeFocused();
   await page.keyboard.press('Home');
   await page.keyboard.press('Enter');
-  await expect(menu.locator('.quick-option')).toHaveCount(5);
+  expect(await menu.locator('.quick-option').evaluateAll(rows => rows.map(row => row.value))).toEqual([
+    'pure-direct-run', 'direct-run', 'task-run', 'issue-run', 'automatic_art_director', 'subagent-run',
+  ]);
   await menu.locator('[value="subagent-run"]').click();
   await page.keyboard.press('Escape');
   await expect(mode).toBeFocused();

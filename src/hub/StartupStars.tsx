@@ -1,4 +1,5 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { supportsRunMode } from './runnerWork';
 import { t } from './i18n';
 import { modelCapabilities, optionLabel, type EntryCatalog } from './RunnerOptionCatalogs';
 import { defaultsFor, type Decision, type DefaultControl, type Setting } from './startupDefaults';
@@ -65,10 +66,11 @@ export function useStartupStars(control: DefaultControl | undefined, root: strin
     const selected = (saved && typeof saved === 'object'
       ? setting === 'model' ? saved.model : saved.reasoning_effort : saved) === value;
     const favoriteModel = setting === 'model' && models.find(m => m.id === value && m.account.agent_id === agent_id);
-    const eligible = setting === 'run_mode' ? capability?.run_modes.includes(value)
+    const unsupported = setting === 'run_mode' && !supportsRunMode(value);
+    const eligible = setting === 'run_mode' ? !unsupported && capability?.run_modes.includes(value)
       : setting === 'model' ? !!favoriteModel
       : setting === 'reasoning_effort' || setting === 'service_tier' ? tuning.includes(value) : true;
-    const title = t(selected ? 'quick.savedDefault' : 'quick.setDefault');
+    const title = unsupported ? t('quick.unsupportedMode') : t(selected ? 'quick.savedDefault' : 'quick.setDefault');
     const enabled = !!reply && capability?.operations.includes('startup_defaults.set') && eligible
       && (global || !!agent_id)
       && !required.some(s => defaults.busy(s));
@@ -82,7 +84,7 @@ export function useStartupStars(control: DefaultControl | undefined, root: strin
         ...(reasoning_effort && { reasoning_effort }) });
       if (decision) choose({ panel, decision });
     }
-    return <div key={key} className="quick-star-row">
+    return <div key={key} className="quick-star-row" data-unsupported-mode={unsupported || undefined}>
       {option}
       <button className="quick-star" type="button" title={title} aria-label={title}
         aria-description={favoriteModel ? optionLabel(favoriteModel) : label}
@@ -108,5 +110,6 @@ export function useStartupStars(control: DefaultControl | undefined, root: strin
       </button>
     </div>;
   });
-  return { wrap, notice, models, tuning };
+  const savedMode = setting === 'run_mode' && supported(setting) && defaults.read({ setting })?.saved;
+  return { wrap, notice, models, tuning, savedMode };
 }

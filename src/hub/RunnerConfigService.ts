@@ -1,3 +1,4 @@
+import { supportsRunMode } from './runnerWork';
 import type { SubagentRole } from './runnerConfigContract';
 import { msg, errorText, HubError, type HubText } from './i18n';
 import type { RunnerObservation } from './runnerControl';
@@ -21,6 +22,7 @@ export type ConfigActivity = 'idle' | 'inspecting' | 'catalog' | 'planning' | 'a
 export type ConfigApplication = { receipt: FeatureResult; result?: ConfigApply;
   plan: ConfigPlan; before?: ConfigDesired;
   readbackScope?: { connection?: string; providerRevision: number };
+  settingsVerifiedRevision?: number;
   verification: 'verified' | 'unavailable' | 'unknown' | 'observed' | 'different' };
 export function planDiagnostic(plan?: ConfigPlan | null): HubText {
   if (!plan?.errors.length && !plan?.recommended_next_action) return '';
@@ -202,6 +204,8 @@ export class RunnerConfigService {
       return true;
     return this.applications.some(application => {
       if (application.verification !== 'unknown') return false;
+      if (application.settingsVerifiedRevision === this.providerRevision
+        && application.readbackScope?.connection === this.transport.connection?.()) return false;
       if (!keys || application.result || application.receipt.phase !== 'completed') return true;
       const affected = new Set(this.settingKeys(application.plan.desired));
       for (const step of application.plan.steps) affected.add(step);
@@ -224,6 +228,8 @@ export class RunnerConfigService {
   get canApply() {
     const operation = this.plan?.plan_status === 'ready' ? 'apply' : this.plan?.continuation && 'confirm_reservation';
     return !!operation && this.supports(operation) && !this.busy && !!this.plan
+      && [this.plan.desired.run_mode, this.plan.resolved?.run_mode, this.plan.reservations?.run_mode?.run_mode,
+        this.plan.changes.run_mode?.to].every(mode => mode == null || supportsRunMode(mode))
       && !this.blocksSettings([...this.settingKeys(this.plan.desired), ...this.plan.steps])
       && !!this.planned && this.planned.draftVersion === this.draftVersion
       && this.planned.connection === this.transport.connection?.()
@@ -288,6 +294,8 @@ export class RunnerConfigService {
     const scope = this.scope;
     if (scope) {
       const connection = this.transport.connection?.();
+      if (previousAgentId !== this.observedAgentId && this.needsProviderInspection)
+        this.optionCatalogs.retry(scope, this.reservedProvider === null ? this.optionKey() : this.reservationKey);
       const replaced = this.catalogConnection !== undefined && connection !== this.catalogConnection;
       this.catalogConnection = connection;
       if (replaced || !previousCapability
@@ -329,10 +337,16 @@ export class RunnerConfigService {
           }
           continue;
         }
+        const scope = application.readbackScope;
         delete application.readbackScope;
         application.receipt = copy(receipt);
         application.result = copy(receipt.reply);
         application.verification = receipt.reply.outcome_unknown ? 'unknown' : 'verified';
+        if (!scope || scope.providerRevision !== this.providerRevision || scope.connection !== this.transport.connection?.()) {
+          this.confirmations.delete(application);
+          applicationChanged = true;
+          continue;
+        }
         if (this.latestApplication === application && !receipt.reply.outcome_unknown) this.error = '';
         this.publishConfirmation(application);
         applicationChanged = true;
@@ -510,20 +524,24 @@ export class RunnerConfigService {
     }
     finally { this.backgroundCollection = false; this.changed(); }
   }
+  private readonly inspectionSources = new WeakMap<ConfigInspect, { id: number; revision: number; connection?: string }>();
   private async page(identity: ConfigIdentity, account?: ConfigAccount, offset = 0, guard?: string, background = false) {
     this.assertIdentity(identity);
-    const revision = this.providerRevision;
+    const revision = this.providerRevision, connection = this.transport.connection?.();
     const receipt = await this.request({ operation: 'session_config.inspect', api_version: 1, offset,
       ...(account ? { account: copy(account) } : {}), ...(guard ? { options_revision: guard } : {}) }, background);
     this.assertIdentity(identity);
-    if (revision !== this.providerRevision) throw new HubError(msg('config.identityChanged'));
+    if (revision !== this.providerRevision || connection !== this.transport.connection?.())
+      throw new HubError(msg('config.identityChanged'));
     const reply = this.completion(receipt);
     if (receipt.state !== 'accepted' || !isInspection(reply)
       || this.observedAgentId !== undefined && !reply.effective.agent_id)
       throw new HubError(msg('config.requestFailed', { code: receipt.code ?? 'CONFIG_INSPECTION_FAILED' }));
     if (this.observedAgentId !== undefined && reply.effective.agent_id !== this.observedAgentId)
       throw new HubError(msg('config.identityChanged'));
-    return copy(reply);
+    const inspection = copy(reply);
+    this.inspectionSources.set(inspection, { id: receipt.id, revision, connection });
+    return inspection;
   }
   /** Read-only admission evidence for explicit native acceptance, never a preference. */
   async selectTestAccount(provider: SessionProvider): Promise<BoundTestSelection | undefined> {
@@ -667,16 +685,16 @@ export class RunnerConfigService {
       return { identity: copy(identity), account: copy(selected), inspection: first, options };
   }
   private observeInspection(inspection: ConfigInspect) {
+    const read = this.inspectionSources.get(inspection);
+    if (!read || read.revision !== this.providerRevision || read.connection !== this.transport.connection?.()) return;
     this.actual = inspection;
     this.inspectedSettings = this.observedSettings;
-    const read = this.progress;
-    if (read?.operation !== 'session_config.inspect' || read.state !== 'accepted'
-      || !['inspecting', 'verifying'].includes(this.activity)
-      || inspection.current.account.agent_id !== this.observedAgentId) return;
+    if (inspection.current.account.agent_id !== this.observedAgentId || !this.capability
+      || !validatePage(inspection, inspection, 0, this.capability.options_page_size)
+      || !uniqueOptions(inspection.options)) return;
     for (const application of this.applications) {
       const scope = application.readbackScope;
-      if (scope && application.receipt.phase === 'completed'
-        && scope.connection === this.transport.connection?.() && scope.providerRevision === this.providerRevision
+      if (scope && application.receipt.phase === 'completed' && scope.connection === read.connection
         && read.id > application.receipt.id) this.reconcile(application, inspection);
     }
   }
@@ -824,13 +842,19 @@ export class RunnerConfigService {
       for (const account of accounts) if (this.prepareDestination(scope, { account })) return;
     }
   }
+  private get needsProviderInspection() {
+    return !this.actual && this.applications.some(({ receipt, readbackScope, settingsVerifiedRevision }) =>
+      receipt.phase === 'completed' && readbackScope && readbackScope.connection === this.transport.connection?.()
+      && readbackScope.providerRevision !== this.providerRevision && settingsVerifiedRevision !== this.providerRevision);
+  }
   lookupOptions(selected?: ConfigAccount, retry = false) {
     const account = selected ?? (this.capability?.independent_quick_settings && this.reservedProvider === null
       ? this.reservedAccount ?? this.currentAccount : this.currentAccount), scope = this.scope;
     const identity = this.transport.identity();
     const reservation = this.reservedProvider;
     if (selected && reservation !== null || reservation === 'none') return;
-    const refresh = reservation !== null ? !this.dependentAccounts : !selected && this.refreshEffectiveOptions;
+    const needsReadback = !selected && this.needsProviderInspection;
+    const refresh = needsReadback || (reservation !== null ? !this.dependentAccounts : !selected && this.refreshEffectiveOptions);
     if (!identity || !scope || !this.observedAgentId || !this.inspectionApplicable || this.providerOutcomeUnknown
       || account && account.agent_id !== this.observedAgentId
       || (reservation !== null ? !refresh : !refresh && this.optionsFor(account))) return;
@@ -885,6 +909,9 @@ export class RunnerConfigService {
     this.planned = undefined;
     const identity = this.transport.identity(), version = this.draftVersion, desired = copy(this.draft);
     const providerRevision = this.providerRevision, connection = this.transport.connection?.();
+    if (desired.run_mode != null && !supportsRunMode(desired.run_mode)) {
+      this.error = msg('quick.unsupportedMode'); this.changed(); return;
+    }
     if (desired.model?.restore && (!this.capability?.latest_preference_restore || !this.capability.latest_model_selection)) {
       this.error = msg('config.restoreUnavailable'); this.changed(); return;
     }
@@ -941,7 +968,9 @@ export class RunnerConfigService {
         verification: noEffect ? 'unavailable' : !valid || receipt.state === 'outcome-unknown' || reply.outcome_unknown
           ? 'unknown' : 'verified' };
       this.applications.push(application);
-      if (onConfirmed && (valid || receipt.phase !== 'completed' && !noEffect))
+      const applicable = providerRevision === this.providerRevision && connection === this.transport.connection?.() && !this.closed;
+      if (valid && !applicable) return;
+      if (onConfirmed && applicable && (valid || receipt.phase !== 'completed' && !noEffect))
         this.confirmations.set(application, onConfirmed);
       this.publishConfirmation(application);
       this.plan = undefined; this.planned = undefined; this.catalog = undefined;
@@ -952,10 +981,10 @@ export class RunnerConfigService {
       if (!valid) {
         this.error = receipt.state === 'not-sent' ? msg('config.notSent') : rejected
           ? msg('config.requestFailed', { code: receipt.code ?? 'CONFIG_REQUEST_REJECTED' }) : msg('config.receiptUnknown');
-        if (!noEffect && connection === this.transport.connection?.()
-          && providerRevision === this.providerRevision && !this.closed) {
+        if (!noEffect && connection === this.transport.connection?.() && !this.closed) {
           application.readbackScope = { connection, providerRevision };
-          if (receipt.phase === 'completed') await this.readback(identity, connection);
+          if (receipt.phase === 'completed' && providerRevision === this.providerRevision)
+            await this.readback(identity, connection);
         }
       }
       if (valid && plan.desired.automatic_art_director !== undefined && reply.current?.automatic_art_director === undefined) {
@@ -1002,6 +1031,11 @@ export class RunnerConfigService {
         Object.assign(expected, { [key]: reserved[key] ?? null });
         Object.assign(effective, { [key]: observed.pending_settings[key] ?? null });
       }
+    }
+    // A later Provider revision can establish current values only. Keep the original receipt unresolved.
+    if (application.readbackScope?.providerRevision !== this.providerRevision) {
+      application.settingsVerifiedRevision = this.providerRevision;
+      return;
     }
     const mismatch = Object.keys(settingChanges(expected, effective)).length
       || expected.model === null && effective.model !== null;

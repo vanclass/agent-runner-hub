@@ -1,7 +1,6 @@
 import { msg, errorText, HubError, type HubText } from './i18n';
 import { hubStorage, transientHub } from './hubStorage';
-import { emptyPresentation, type CustomDomain, type NavigationPresentation, type RunMode } from './RunnerNavigation';
-import { runModes } from './runnerWork';
+import { emptyPresentation, type CustomDomain, type NavigationPresentation } from './RunnerNavigation';
 import { selector, type PageSelector } from './runnerPageStream';
 import { detachedRecovery, recoveryRecord, type DetachedRecovery, type RecoveryRecord } from './RunnerRecovery';
 import { statusIncidents, type StatusIncident } from './RunnerStatusNotifications';
@@ -20,7 +19,7 @@ export type RunnerTabRecord = {
   createdOrder: number;
   installationRoot: string;
   launchOnOpen: boolean;
-  initializingMode?: RunMode;
+  initializingMode?: string;
   manualRecoveryRequired?: true;
   lastVerified?: VerifiedContext;
   recoveryHint?: VerifiedContext;
@@ -48,8 +47,8 @@ function record(value: unknown): RunnerTabRecord | undefined {
     || !text(value.installationRoot) || !/^(?:[a-z]:[\\/]|\/|\\\\)/i.test(value.installationRoot)
     || typeof value.launchOnOpen !== 'boolean') return;
   const lastVerified = value.lastVerified === undefined ? undefined : context(value.lastVerified);
-  const initializingMode = runModes.find(mode => mode !== 'design-run' && mode === value.initializingMode);
-  if (value.initializingMode !== undefined && !initializingMode) return;
+  const { initializingMode } = value;
+  if (initializingMode !== undefined && (!text(initializingMode) || !initializingMode || initializingMode === 'design-run')) return;
   if (value.lastVerified !== undefined && !lastVerified) return;
   const recoveryHint = value.recoveryHint === undefined ? undefined : context(value.recoveryHint);
   if (value.recoveryHint !== undefined && !recoveryHint) return;
@@ -112,12 +111,12 @@ function presentation(value: unknown, tabs: readonly RunnerTabRecord[]): Navigat
     if (!uuid.test(id) || !text(mode) || !mode) return;
     if (ids.has(id)) affinities[id] = mode;
   }
-  const requestedPlacements: Record<string, RunMode> = {};
+  const requestedPlacements: Record<string, string> = {};
   if (value.requestedPlacements !== undefined) {
     if (!object(value.requestedPlacements)) return;
     for (const [id, mode] of Object.entries(value.requestedPlacements)) {
-      if (!uuid.test(id) || !runModes.includes(mode as RunMode)) return;
-      if (ids.has(id)) requestedPlacements[id] = mode as RunMode;
+      if (!uuid.test(id) || !text(mode) || !mode) return;
+      if (ids.has(id)) requestedPlacements[id] = mode;
     }
   }
   return { executedModes: [...value.executedModes], order: value.order.filter(id => ids.has(id)), affinities,

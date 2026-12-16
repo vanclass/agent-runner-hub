@@ -17,6 +17,45 @@ test('Single Entry migrates legacy implied tuning and preserves an explicitly bo
     model: 'm0', modelProvider: 'codex' });
 });
 
+test('future mode is data on read and cannot enter indirect configuration dispatch', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { createConfigHarness } = await import('/tests/fixtures/sessionConfig.ts');
+    const { SingleEntry } = await import('/src/hub/singleEntry.ts');
+    const { service, fixture } = createConfigHarness();
+    const saved = [];
+    const entry = new SingleEntry(() => [], () => { throw Error('unexpected allocation'); },
+      () => {}, { runMode: 'direct-run' }, value => saved.push(value));
+    const desired = { run_mode: 'future-run' };
+    entry.selectQuickSetting({ desired });
+    fixture.current.run_mode = desired.run_mode;
+    await service.inspect();
+    const observed = service.settings.run_mode;
+    service.setDraft(desired);
+    await service.createPlan();
+    await service.apply();
+    const attempts = fixture.requests.filter(r => r.operation !== 'session_config.inspect');
+    service.resetDraft();
+    service.setDraft({ target: 'project:Exact' });
+    await service.createPlan();
+    const applied = await service.apply();
+    service.resetDraft();
+    service.setDraft({ run_mode: 'task-run' });
+    fixture.features.sessionConfig.operations.push('session_config.confirm_reservation');
+    await service.createPlan();
+    const before = fixture.requests.length;
+    service.plan.reservations = { run_mode: desired };
+    service.plan.plan_status = 'confirmation_required';
+    service.plan.continuation = { operation: 'session_config.confirm_reservation', interaction_owner: 'runner_terminal' };
+    await service.apply();
+    return { saved, selection: entry.defaults.runMode, observed, attempts,
+      returned: applied.result.current.run_mode, confirmations: fixture.requests.slice(before) };
+  });
+  expect(result).toEqual({ saved: [], selection: 'direct-run', observed: 'future-run', attempts: [],
+    returned: 'future-run', confirmations: [] });
+});
+
+
 test('explicit confirmed settings persist without persisting Target or observed values', async ({ page }) => {
   await page.goto('/');
   const evidence = await page.evaluate(async () => {

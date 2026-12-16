@@ -26,6 +26,8 @@ After envelope and pending-request checks, a malformed Session Config completion
 
 For an unreadable completed Apply or reservation confirmation, `RunnerConfigService` requests a fresh inspection within the same connection and Provider revision. It compares current or reserved values with the plan while preserving the original receipt. Matching and different settings are reported separately. If evidence remains incomplete, Quick Settings warns that affected values were last known and blocks dependent edits. Independent edits remain available. A subsequent authoritative inspection can resolve the outstanding settings. Work assignment still needs its own confirmation evidence.
 
+A Provider transition invalidates the comparison with the old plan. For a completed unreadable mutation, a newer authenticated inspection on the same connection can establish settings for the current Provider revision, including any required reservation evidence. The original outcome stays unknown. Returning to the same Provider name requires fresh evidence again. A retained option list alone cannot establish settings. [Service tests](../../tests/e2e/session-config.spec.mjs) cover delayed replies and [UI tests](../../tests/e2e/session-config-ui.spec.mjs) exercise subsequent edits.
+
 ## Explicit Test Runner acceptance
 
 `session_config.inspect` accepts a read-only request with `execution_context: "test"` and an explicit `agent_id`. The authenticated capability must advertise both `test_account_selection` and the requested ID in `test_account_providers`. This request has no account or pagination fields. The reply must identify the requested Provider and its exact configured test profile. The native adapter checks `codex_home` for Codex or `claude_config_dir` for Claude against the canonical `local/profiles/<agent_id>/accounts/<profile_name>` directory under the opened installation. It rejects aliases, traversal, missing paths, unavailable authentication and unrelated installations. The authenticated transport binds the response to the existing wire session.
@@ -121,6 +123,10 @@ The [native feature](../../src-tauri/src/desktop_terminal/startup_defaults.rs) u
 See [browser checks](../../tests/e2e/startup-defaults.spec.mjs), the [terminal-startup-default interaction](../../tests/native/webdriver/provider-switch.mjs) and the isolated [startup-defaults native case](../../tests/native/webdriver/issue-sidebar-lifecycle.mjs).
 
 ### Runner quick settings
+
+Runner supplies the ordered mode catalog. [supportsRunMode](../../src/hub/runnerWork.ts) identifies modes implemented by Hub. Runner tabs and Single Entry show unfamiliar IDs with an explanation and disable both selection and startup stars. The active mode trigger remains available. [Startup tests](../../tests/e2e/quick-settings-startup.spec.mjs) cover reconnect and explicit recovery, and [star tests](../../tests/e2e/startup-defaults.spec.mjs) cover both menus.
+
+Unknown mode IDs remain readable in Runner state and saved selections. Hub skips mode and Direct Root restoration when the saved or observed mode is unsupported. Independent Provider and tuning choices retain their ordinary restoration checks. Single Entry keeps its draft until the user changes an unsupported request. Configuration planning, Apply, reservation confirmation and startup writes enforce support independently of presentation.
 
 On a Runner tab, Run Mode lists Art Director immediately after Issue Run as an independent toggle. It applies only to new Task Run and Issue Run workloads. Runner owns the default and persistence. Hub reads `current.automatic_art_director` and availability from inspection, submits only that Boolean through plan and apply, and displays the resulting configuration. It never saves the switch as a tab selection or startup mode. The [art-director probe](../../tests/native/webdriver/provider-switch.mjs) compares the reopened UI with fresh inspection and the isolated Runner settings file.
 

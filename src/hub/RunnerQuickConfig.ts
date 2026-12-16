@@ -381,7 +381,8 @@ export class RunnerQuickConfig {
         ? step?.presentation_disposition : undefined));
     };
     if (verification === 'unknown' && !result) {
-      this.feedback.report(this.applicationDiagnostic(application), {}, () => application.verification !== 'unknown', 'warning');
+      this.feedback.report(this.applicationDiagnostic(application), {}, () => application.verification !== 'unknown'
+        || application.settingsVerifiedRevision === this.control.config.providerRevision, 'warning');
       return;
     }
     this.feedback.report(this.applicationDiagnostic(application), application, redundant, independent ? 'warning' : undefined);

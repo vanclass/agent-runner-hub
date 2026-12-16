@@ -179,6 +179,15 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
           fixture.changed = () => { void publish(id); };
           fixture.push = (work, change) => notify(id, 'work.changed', { work, change });
           const startup = referenceOptions.startupConfig?.[id];
+          const modes = startup?.modes ?? referenceOptions.modes;
+          if (modes) {
+            const inspect = fixture.config.inspection.bind(fixture.config);
+            fixture.config.inspection = (...args) => {
+              const page = inspect(...args);
+              page.options.run_modes = [...modes];
+              return page;
+            };
+          }
           if (startup) {
             if (startup.extraAccount) fixture.config.accounts.push(typeof startup.extraAccount === 'string'
               ? { agent_id: 'codex', profile_name: startup.extraAccount } : startup.extraAccount);

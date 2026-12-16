@@ -55,6 +55,52 @@ const trigger = (page, name) => page.locator('.quick-grid button[name="' + name 
 const star = (page, id) => quickMenu(page).locator('.quick-option[value="' + id + '"] ~ .quick-star');
 const writes = page => page.evaluate(() => window.defaultCalls.filter(r => r.value));
 
+test('future mode stays visible and inert in both menus and saved startup stars', async ({ page }) => {
+  const modes = ['direct-run', 'future-run', 'task-run', 'issue-run', 'subagent-run'];
+  await prepare(page, undefined, { modes });
+  await page.evaluate(async modes => {
+    window.savedDefaults.run_mode = 'future-run';
+    for (const [id, session] of window.__nativeFixture.sessions) {
+      if (!session.feature) continue;
+      session.feature.features.startupDefaults.run_modes = modes;
+      await window.__nativeFixture.publish(id);
+    }
+  }, modes);
+  const before = await preferences(page);
+  for (const entry of [false, true]) {
+    if (entry) await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
+    await trigger(page, 'mode').click();
+    const menu = quickMenu(page);
+    const option = menu.locator('.quick-option[value="future-run"]');
+    const favorite = star(page, 'future-run');
+    await expect(favorite).toHaveAttribute('aria-pressed', 'true');
+    expect(await menu.locator('.quick-star-row .quick-option').evaluateAll(rows => rows.map(r => r.value))).toEqual(modes);
+    const reason = 'This version of Hub does not support this run mode.';
+    await expect(option.locator('small')).toHaveText(reason);
+    for (const button of [option, favorite]) {
+      await expect(button).toBeDisabled();
+      await expect(button).toHaveCSS('color', 'rgb(115, 121, 131)');
+      await expect(button).toHaveAttribute('title', reason);
+      await expect(button).toHaveAttribute('tabindex', '-1');
+      await button.click({ force: true });
+      await button.press('Enter');
+      await button.press('Space');
+      await expect(menu).toBeVisible();
+    }
+    await menu.locator('.quick-option[value="direct-run"]').press('ArrowDown');
+    await expect(menu.locator('.quick-option[value="task-run"]')).toBeFocused();
+    await page.keyboard.press('Escape');
+  }
+  expect(await writes(page)).toEqual([]);
+  expect((await evidence(page)).flatMap(effects)).toEqual([]);
+  expect((await preferences(page)).singleEntry).toEqual(before.singleEntry);
+  await chooseAppPreference(page, 'settings', 'language', 'ko');
+  await page.keyboard.press('Escape');
+  await trigger(page, 'mode').click();
+  await expect(quickMenu(page).locator('[value="future-run"] small')).toHaveText('현재 Hub 버전에서 지원하지 않는 런 모드입니다.');
+});
+
+
 test('Design Run star updates the global mode across tabs without choosing a domain', async ({ page }) => {
   await prepare(page, undefined, { brief: true, design: {} });
   await trigger(page, 'mode').click();

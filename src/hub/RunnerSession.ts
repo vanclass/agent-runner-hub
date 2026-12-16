@@ -25,7 +25,7 @@ import { same } from './runnerConfigContract';
 import { RunnerTabIdentity } from './RunnerTabIdentity';
 import type { CatalogDestination } from './RunnerOptionCatalogs';
 import { defaultsFor } from './startupDefaults';
-import { browserAuthentication, issueUserAction, stoppedTaskRecovery, type WorkObservationListener } from './runnerWork';
+import { supportsRunMode, browserAuthentication, issueUserAction, stoppedTaskRecovery, type WorkObservationListener } from './runnerWork';
 import type { HubSelections } from './HubSelections';
 import { RunnerRoleSelection } from './RunnerRoleSelection';
 import { RunnerQuickConfig } from './RunnerQuickConfig';
@@ -38,7 +38,10 @@ export class RunnerSession {
   get terminal() { return this.presentation.terminal; }
   get logViewport() { return this.presentation.pages.viewer?.logViewport ?? this.presentation.logViewport; }
   hubSelections?: HubSelections;
-  get initializingMode() { return this.tabRecord?.initializingMode; }
+  get initializingMode() {
+    const mode = this.tabRecord?.initializingMode;
+    return supportsRunMode(mode) ? mode : undefined;
+  }
   finishModeInitialization() {
     if (this.tabRecord) delete this.tabRecord.initializingMode;
   }

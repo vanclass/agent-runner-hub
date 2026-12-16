@@ -1,5 +1,25 @@
 import { test, expect } from '../../.project-config/managed/web-app-testing/fixture.mjs';
 
+test('a delayed Apply receipt cannot publish a selection after a Provider round trip', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { fixture, service } = (await import('/tests/fixtures/sessionConfig.ts')).createConfigHarness();
+    await service.inspect();
+    service.setDraft({ run_mode: 'issue-run' });
+    await service.createPlan();
+    fixture.holdOperation = 'session_config.apply';
+    let published = false;
+    const pending = service.apply(() => { published = true; });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    service.observe(fixture.session, 'ready', fixture.features, 'claude');
+    service.observe(fixture.session, 'ready', fixture.features, 'codex');
+    fixture.complete();
+    return { returned: !!await pending, published, receipt: service.latestApplication.receipt.state,
+      current: !!service.actual, replay: service.canApply };
+  });
+  expect(result).toEqual({ returned: false, published: false, receipt: 'accepted', current: false, replay: false });
+});
+
 for (const malformed of [false, true]) test(malformed ? 'late unreadable completion triggers one scoped inspection'
   : 'late authoritative receipt resolves a delivery timeout only in the same live instance', async ({ page }) => {
   await page.goto('/');

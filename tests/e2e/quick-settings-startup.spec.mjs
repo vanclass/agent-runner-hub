@@ -10,6 +10,51 @@ const updatedModels = [
   { id: 'added', reasoning_efforts: ['high'], service_tiers: ['default', 'fast'] },
 ];
 
+test('future mode survives cold restoration, external activation and reconnect until explicit recovery', async ({ page }) => {
+  const future = { runMode: 'future-run' };
+  await restore(page, [future], { singleEntry: future, startupConfig: { 'pty-1': {
+    modes: ['issue-run', 'future-run', 'direct-run', 'task-run'],
+  } } });
+  await expect(quickField(page, 'Run Mode')).toContainText('future-run');
+  const entry = page.getByRole('textbox', { name: 'Single Entry instructions' });
+  await entry.fill('preserve unsupported request');
+  await entry.press('Enter');
+  await expect(entry).toHaveValue('preserve unsupported request');
+  await runner(page, 0).click();
+  const mode = quickField(page, 'Run Mode');
+  await expect(mode).toHaveText('Task Run');
+  const draft = page.locator('textarea[data-instruction]');
+  await draft.fill('retain through reconnect');
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture;
+    f.sessions.get('pty-1').feature.config.current.run_mode = 'future-run';
+    await f.publish('pty-1', true);
+  });
+  for (const reconnect of [false, true]) {
+    if (reconnect) await page.evaluate(async () => {
+      const f = window.__nativeFixture, s = f.sessions.get('pty-1');
+      s.control.state = 'connecting';
+      await f.publish('pty-1', true);
+      s.control.state = 'ready';
+      s.control.presentationGeneration++;
+      await f.publish('pty-1', true);
+    });
+    await expect(mode).toContainText('future-run');
+    await expect(mode).toHaveAccessibleDescription('This version of Hub does not support this run mode.');
+    await expect(mode).toBeEnabled();
+    await expect(draft).toHaveValue('retain through reconnect');
+    await expect(page.locator('.xterm-rows')).toContainText('pty-1:');
+    await expect(page.getByRole('button', { name: 'Recover', exact: true })).toHaveCount(0);
+    await expect(page.locator('.runner-output-diagnostic').filter({ hasText: /identity|terminated/i })).toHaveCount(0);
+    expect((await evidence(page)).flatMap(effects)).toEqual([]);
+    expect((await preferences(page)).runnerSelections[tabId(0)]).toMatchObject(future);
+  }
+  await chooseQuick(page, 'Run Mode', 'Issue Run');
+  await expect(mode).toHaveText('Issue Run');
+  expect((await evidence(page)).flatMap(effects).map(r => r.operation)).toEqual(['session_config.plan', 'session_config.apply']);
+});
+
+
 test('same-account tabs keep separate inventories when one runtime reconnects', async ({ page }) => {
   const named = display_name => updatedModels.map(m => m.id === 'm0' ? { ...m, display_name } : m);
   const refreshed = 'Codex with a very long refreshed name for compact windows';

@@ -1,8 +1,52 @@
-import { test, expect, useRunnerTestSettings, transport, configure, create } from './runner-test-setup.mjs';
+import { test, expect, useRunnerTestSettings, transport, configure, create, activePty } from './runner-test-setup.mjs';
 import { assignedEntry, entry } from './single-entry-fixture.mjs';
 import { tabAction } from './runner-tab-actions.mjs';
 
 useRunnerTestSettings();
+
+// Older workspace records derive the recovery hint from lastVerified on the first reopen.
+async function seedLegacyWorkspace(page) {
+  await page.evaluate(() => {
+    const key = 'agent-runner-hub.workspace.v1';
+    const workspace = JSON.parse(localStorage.getItem(key));
+    delete workspace.tabs[0].incidents;
+    localStorage.setItem(key, JSON.stringify(workspace));
+  });
+}
+
+test('future initialization remains readable without replaying saved mode settings', async ({ page }) => {
+  await transport(page, undefined, { work: true, auto: true, quick: true });
+  await page.addInitScript(() => {
+    const id = '00000000-0000-4000-8000-000000000001';
+    const tab = { id, name: 'Future', createdOrder: 1, installationRoot: '/fixture/install',
+      launchOnOpen: true, initializingMode: 'future-run' };
+    localStorage.setItem('agent-runner-hub.installation', tab.installationRoot);
+    localStorage.setItem('agent-runner-hub.workspace.v1', JSON.stringify({ version: 1, tabs: [tab],
+      presentation: { order: [id], affinities: {}, executedModes: [], requestedPlacements: { [id]: 'future-run' } } }));
+    localStorage.setItem('agent-runner-hub.preferences.v1', JSON.stringify({ version: 1, language: 'en', theme: 'light',
+      singleEntry: {}, confirmRunnerRemoval: true, runnerSelections: { [id]: { runMode: 'issue-run' } } }));
+  });
+  await page.goto('/');
+  await page.locator('.runner-row .nav-row').click();
+  await expect(page.getByRole('textbox', { name: 'Runner instructions' })).toBeEnabled();
+  const mode = page.locator('.quick-grid button[name="mode"]');
+  await expect(mode).toHaveText('Task Run');
+  await mode.click();
+  const choice = page.locator('.quick-option[value="issue-run"]');
+  await expect(choice).toBeEnabled();
+  const before = await page.evaluate(() => ({
+    workspace: JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')),
+    plans: window.__nativeFixture.sessions.get('pty-1').feature.config.requests.filter(r => r.desired),
+  }));
+  expect(before.workspace.tabs[0].initializingMode).toBe('future-run');
+  expect(Object.values(before.workspace.presentation.requestedPlacements)).toEqual(['future-run']);
+  expect(before.plans).toEqual([]);
+  await choice.click();
+  await expect(mode).toHaveText('Issue Run');
+  await expect.poll(() => page.evaluate(() =>
+    JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).tabs[0].initializingMode)).toBeUndefined();
+});
+
 
 test('workspace restores five stable tabs without replaying input or commands', async ({ page }) => {
   await transport(page); await configure(page);
@@ -38,16 +82,18 @@ for (const target of [
     await transport(page, target); await configure(page); await create(page);
     const historical = { target: { binding_state: 'bound', owner: 'Project', project: 'Historical A' },
       runMode: 'issue-run', workflowKind: 'IssueRun' };
-    await page.evaluate(context => {
-      const observation = window.__nativeFixture.sessions.get('pty-1').control.observation;
+    await page.evaluate(async ({ context, id }) => {
+      const observation = window.__nativeFixture.sessions.get(id).control.observation;
       observation.target = context.target; observation.run_mode = context.runMode;
       observation.execution.workflow_kind = context.workflowKind;
-    }, historical);
+      await window.__nativeFixture.publish(id, true);
+    }, { context: historical, id: await activePty(page) });
     const verified = () => page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).tabs[0].lastVerified);
     await expect.poll(verified).toEqual(historical);
     const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')));
     expect(saved.tabs[0].lastVerified).toEqual(historical);
     expect(saved.tabs[0].recoveryHint).toBeUndefined();
+    await seedLegacyWorkspace(page);
     for (let reopening = 0; reopening < 3; reopening++) {
       await page.reload();
       await expect(page.locator('.runner-row')).toHaveCount(1);
@@ -63,14 +109,15 @@ for (const target of [
       expect(await page.evaluate(() => [window.__nativeFixture.writes, window.__nativeFixture.commands])).toEqual([[], []]);
       if (reopening === 0) {
         // This observation fixture has no work/configuration capability; simulate a fresh settings change.
-        await page.evaluate(() => {
-          const control = window.__nativeFixture.sessions.get('pty-1').control;
+        await page.evaluate(async id => {
+          const control = window.__nativeFixture.sessions.get(id).control;
           control.observation.target = { binding_state: 'bound', owner: 'Project', project: 'Changed C' };
           control.observation.run_mode = 'direct-run';
           control.results = [{ id: 1, command: '/target', state: 'accepted', changed: true }];
           control.observation.commands.push({ id: 'recover', text: '/recover', aliases: [], parent_id: null,
             visible: true, enabled: true, disabled_reason: '', description: 'Discover work', children: [] });
-        });
+          await window.__nativeFixture.publish(id, true);
+        }, await activePty(page));
         await expect.poll(verified).toEqual({ target: { binding_state: 'bound', owner: 'Project', project: 'Changed C' },
           runMode: 'direct-run', workflowKind: '' });
         await expect(page.getByRole('button', { name: 'Recover earlier work', exact: true })).toHaveCount(0);
@@ -100,9 +147,11 @@ test('workspace isolates malformed records, duplicate identities and launch fail
   await expect.poll(() => page.evaluate(() => window.__nativeFixture.count())).toBe(4);
   expect(await page.locator('.runner-row .runner-name').allTextContents()).toEqual(['Saved 1', 'Saved 2', 'Saved 3']);
   await page.locator('.runner-row').nth(0).locator('.nav-row').click();
-  await expect(page.getByRole('alert').filter({ hasText: 'fixture process launch failed' })).toBeVisible();
+  await page.locator('.runner-status-toggle').click();
+  await expect(page.locator('.runner-status-detail').filter({ hasText: 'fixture process launch failed' })).toBeVisible();
   await page.locator('.runner-row').nth(1).locator('.nav-row').click();
-  await expect(page.getByRole('alert').filter({ hasText: 'Wrong configured installation' })).toBeVisible();
+  await page.locator('.runner-status-toggle').click();
+  await expect(page.locator('.runner-status-detail').filter({ hasText: 'Wrong configured installation' })).toBeVisible();
   await expect(page.getByRole('region', { name: 'Runner interaction', exact: true })).toHaveCount(0);
   await expect(page.locator('.runner-recovery')).toHaveCount(0);
   await page.locator('.runner-row').nth(2).locator('.nav-row').click();
@@ -123,6 +172,7 @@ for (const raw of ['{"version":1,"tabs":[', '{"version":99,"tabs":[]}']) {
 
 test('workspace retains the last atomic commit when storage rejects a write', async ({ page }) => {
   await transport(page); await configure(page); await create(page);
+  await seedLegacyWorkspace(page);
   await page.reload();
   await page.locator('.runner-row .nav-row').click();
   await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1'))
@@ -136,7 +186,7 @@ test('workspace retains the last atomic commit when storage rejects a write', as
       original.call(this, key, value);
     };
   });
-  await page.getByRole('button', { name: 'Rename Runner 1', exact: true }).click();
+  await tabAction(page.locator('.runner-row'), 'rename');
   await page.getByRole('textbox', { name: 'Runner name', exact: true }).fill('Uncommitted');
   await page.getByRole('textbox', { name: 'Runner name', exact: true }).press('Enter');
   await expect(page.getByRole('alert').filter({ hasText: 'Workspace save failed' })).toBeVisible();
@@ -160,7 +210,8 @@ test('workspace keeps ended tabs dormant and strips untrusted replay fields', as
   await expect(page.locator('.runner-row')).toHaveCount(1);
   expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(1);
   const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')));
-  expect(Object.keys(stored.tabs[0]).sort()).toEqual(['createdOrder', 'id', 'installationRoot', 'launchOnOpen', 'name', 'recoveryHint']);
+  expect(stored.tabs[0].incidents).toEqual([]);
+  expect(Object.keys(stored.tabs[0]).sort()).toEqual(['createdOrder', 'id', 'incidents', 'installationRoot', 'launchOnOpen', 'name', 'recoveryHint']);
   expect(stored.tabs[0].recoveryHint).toEqual({ target: { binding_state: 'bound', owner: 'Project', project: 'Retained A' },
     runMode: 'task-run', workflowKind: 'TaskRun' });
   await page.locator('.runner-row .nav-row').click();
@@ -176,7 +227,8 @@ test('workspace drops an uncertain Single Entry submission on reopening', async 
   await page.evaluate(() => window.__nativeFixture.failWrite());
   await page.locator('textarea[data-instruction]').press('Enter');
   await assignedEntry(page);
-  await expect(page.locator('.hub-log-records').filter({ hasText: 'actual=unknown' })).toBeVisible();
+  await expect(page.locator('.hub-activity')).toContainText('Delivery outcome unknown');
+  expect(await page.evaluate(() => window.__nativeFixture.commands)).toHaveLength(1);
   expect(await page.evaluate(() => localStorage.getItem('agent-runner-hub.workspace.v1'))).not.toContain('WG6 uncertain instruction');
   await page.reload();
   await expect(page.locator('.runner-row')).toHaveCount(1);

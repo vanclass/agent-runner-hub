@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent, type ReactNode } from 'react';
 import { t, useHubTranslation } from './i18n';
 import { ProviderIcon, providerName } from './ProviderIcon';
+import { supportsRunMode } from './runnerWork';
 import { runModeLabel } from './runModeLabel';
 import { locationFields, isSessionProvider, same, type ConfigAccount, type ConfigDesired, type ConfigModel, type SettingKey } from './runnerConfigContract';
 import { EditAccountAvatarButton } from './AccountAvatar';
@@ -141,13 +142,13 @@ function QuickTrigger({ name, label, value, labelWhenUnset, open, unavailable, r
 function QuickOption({ label, value, provider, selected, unavailable, reason, description, action, reserved, toggle, onSelect }: {
   toggle?: boolean;
   label: string; value?: string; provider?: string; selected: boolean; unavailable?: boolean;
-  reason?: string; description?: string; action?: boolean; reserved?: boolean; onSelect: () => void;
+  reason?: string; description?: string; action?: boolean; reserved?: boolean; onSelect?: () => void;
 }) {
   const disabled = !!reason || !!unavailable;
   return <button type="button" className="quick-option" value={value} aria-current={toggle ? undefined : selected}
     aria-pressed={toggle && !unavailable ? selected : undefined}
     aria-disabled={disabled} tabIndex={disabled ? -1 : undefined} aria-label={action ? label : undefined}
-    aria-description={description} title={reason || description || label} onClick={() => { if (!disabled) onSelect(); }}>
+    aria-description={description} title={reason || description || label} onClick={() => { if (!disabled) onSelect?.(); }}>
     <span aria-hidden="true">{selected ? '✓' : reserved && <span className="quick-reserved">◷</span>}</span>
     <span>{provider && <ProviderIcon provider={provider} />}<span className="quick-option-label">{label}</span>
       {description && <small>{description}</small>}{reason && <small>{reason}</small>}</span>
@@ -207,6 +208,7 @@ export function QuickSettings({ catalog, startupControl = catalog.startupControl
   const [directory, setDirectory] = useState<string>();
   useLayoutEffect(() => { if (unavailable) close(); }, [close, unavailable]);
   const { provider, account, model, modelProvider, run_mode, target, root, service_tier } = selection;
+  const unsupported = !!run_mode && !supportsRunMode(run_mode);
   const location = locationFields(run_mode);
   const direct = !location.target;
   const previousMode = useRef(run_mode);
@@ -343,9 +345,18 @@ export function QuickSettings({ catalog, startupControl = catalog.startupControl
               selected={false} action reason={reason(roles.committed)} onSelect={() => pick(roles.committed!, true)} />,
           ];
         }
+        const modes = new Set(catalog.modes);
+        for (const id of [run_mode, reserved.run_mode, stars.savedMode]) {
+          if (typeof id === 'string' && id && !supportsRunMode(id)) modes.add(id);
+        }
         return [
           ...(preconfigure ? [unset(run_mode, () => apply({ run_mode: null }))] : []),
-          ...Array.from(new Set(catalog.modes)).flatMap(mode => {
+          ...Array.from(modes).flatMap(mode => {
+            if (!supportsRunMode(mode)) {
+              return [stars.wrap(mode, mode, mode, undefined,
+                <QuickOption key={mode} value={mode} label={mode} selected={mode === run_mode}
+                  reserved={mode === reserved.run_mode} reason={t('quick.unsupportedMode')} />)];
+            }
             const option = mode === 'subagent-run' && roles
             ? stars.wrap(mode, runModeLabel(mode), mode, undefined,
               <QuickOption key={mode} value={mode} label={runModeLabel(mode)} selected={mode === run_mode}
@@ -415,8 +426,8 @@ export function QuickSettings({ catalog, startupControl = catalog.startupControl
       model: view(modelLabel(catalog.models, preconfigure ? model?.id : nextModel?.id, modelProvider ?? provider, account),
         modelLabel(catalog.models, reserved.model?.id, scopeProvider, tuningAccount)),
       reasoning: view(preconfigure ? model?.reasoning_effort : nextModel?.reasoning_effort, reserved.model?.reasoning_effort),
-      mode: { ...view(roles?.committed?.label || run_mode && runModeLabel(run_mode), reserved.run_mode && runModeLabel(reserved.run_mode)),
-        reason: roles?.committed && [runModeLabel('subagent-run'), roles.committed.id].join(' · ') },
+      mode: { ...view(unsupported ? `⚠ ${run_mode}` : roles?.committed?.label || run_mode && runModeLabel(run_mode), reserved.run_mode && runModeLabel(reserved.run_mode)),
+        reason: unsupported ? t('quick.unsupportedMode') : roles?.committed && [runModeLabel('subagent-run'), roles.committed.id].join(' · ') },
       design: design && { ...view(design.value), reason: design.reason },
       location: view(direct ? root : locationLabel ?? (labelTarget(target) || (location.root ? root : undefined)),
         [location.target && labelTarget(reserved.target), location.root &&

@@ -7,6 +7,10 @@ import type { ConnectedRunMode, RecoveryReference } from './RunnerRecovery';
 import { copy, record, same, type ConfigIdentity, type FeatureAdmission, type FeatureResult, type FeatureSnapshot } from './runnerConfigContract';
 
 export const runModes = ['pure-direct-run', 'direct-run', 'task-run', 'issue-run', 'subagent-run', 'design-run'] as const;
+export function supportsRunMode(mode: unknown): mode is typeof runModes[number] {
+  return runModes.some(id => id === mode);
+}
+
 // Hub delivery/start grace beyond the native FIFO deadline; all work waits share it.
 const deliveryTimeoutMs = 90000;
 export type WorkRequest = { operation: 'work.submit'; api_version: 1; instruction: string }
@@ -306,7 +310,7 @@ function validWork(value: unknown, original?: number, allowUnknown = false): val
     || value.operation_id !== undefined && typeof value.operation_id !== 'string'
     || Number(value.started_event_id) > Number(value.event_id) || !Number.isSafeInteger(value.owner_revision)
     || Number(value.owner_revision) < 0 || typeof value.run_mode !== 'string' || !value.run_mode
-    || !allowUnknown && !runModes.includes(value.run_mode as typeof runModes[number])) return false;
+    || !allowUnknown && !supportsRunMode(value.run_mode)) return false;
   const input = record(value.work_id) && (value.work_id.kind === 'task_input' && value.run_mode === 'task-run'
     || value.work_id.kind === 'direct_input' && ['direct-run', 'pure-direct-run'].includes(value.run_mode));
   const issueInput = record(value.work_id) && value.work_id.kind === 'issue_input' && value.run_mode === 'issue-run';
@@ -324,7 +328,7 @@ function validWork(value: unknown, original?: number, allowUnknown = false): val
     && ['pending', 'admitted', 'rejected', 'unknown'].includes(String(value.admission))
     && ['pending', 'succeeded', 'failed', 'interrupted', 'incomplete', 'unknown', 'rejected'].includes(String(value.outcome))
     && typeof value.terminal === 'boolean' && ['code', 'owner', 'execution_id'].every(k => typeof value[k] === 'string')
-    && (value.work_id === null || record(value.work_id) && (allowUnknown && !runModes.includes(value.run_mode as typeof runModes[number])
+    && (value.work_id === null || record(value.work_id) && (allowUnknown && !supportsRunMode(value.run_mode)
       || input || issueInput || ['direct_turn', 'task', 'issue', 'subagent_turn'].includes(String(value.work_id.kind)))
       && typeof value.work_id.kind === 'string' && !!value.work_id.kind
       && typeof value.work_id.id === 'string' && !!value.work_id.id
@@ -569,7 +573,7 @@ export class RunnerWork {
     return !this.closed && cap?.version === 1
       && Array.isArray(cap.operations) && Array.isArray(cap.run_modes)
       && cap.operations.includes(operation)
-      && (mode ? runModes.includes(mode as typeof runModes[number]) && cap.run_modes.includes(mode)
+      && (mode ? supportsRunMode(mode) && cap.run_modes.includes(mode)
         : runModes.some(mode => cap.run_modes.includes(mode)))
       && cap.origins?.length === 2 && ['api', 'terminal'].every(origin => cap.origins.includes(origin))
       && positive(cap.max_page_size) && cap.max_page_size <= 100;

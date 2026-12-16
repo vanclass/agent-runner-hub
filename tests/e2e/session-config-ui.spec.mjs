@@ -96,6 +96,41 @@ test('inconclusive configuration inspection still permits an independent change'
       { run_mode: 'issue-run' }, { account: { agent_id: 'codex', profile_name: 'second' } }]);
 });
 
+test('independent Provider change restores Run Mode, Target and Root after unreadable Apply', async ({ page }) => {
+  await open(page, { quick: true });
+  await page.evaluate(() => {
+    const c = window.__nativeFixture.sessions.get('pty-1').feature.config, notify = c.changed;
+    let first = true;
+    c.changed = () => {
+      const result = c.features.results.at(-1);
+      if (result?.phase === 'completed' && result.operation === 'session_config.apply' && first) {
+        first = false;
+        c.postApplyFailure = true;
+        Object.assign(result, { reply: null, state: 'outcome-unknown', code: 'CONFIG_RECEIPT_UNVERIFIED' });
+      }
+      notify();
+    };
+  });
+  await chooseQuick(page, 'Run Mode', 'Issue Run');
+  await expect(page.locator('.runner-output-diagnostic')).toContainText('last known values');
+  await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-1').feature.config.postApplyFailure = false; });
+  await chooseQuick(page, 'Provider', 'Claude');
+  await expect(quickField(page, 'Provider')).toHaveText('Claude');
+  await chooseQuick(page, 'Run Mode', 'Task Run');
+  await expect(quickField(page, 'Run Mode')).toHaveText('Task Run');
+  await chooseQuick(page, 'Project / Target', 'Exact');
+  await chooseQuick(page, 'Run Mode', 'Direct Run');
+  await quickField(page, 'Direct / Pure Direct Root').click();
+  await setQuickRoot(page, 'C:/verified');
+  await expect(quickField(page, 'Direct / Pure Direct Root')).toHaveText('C:/verified');
+  expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.config.requests
+    .filter(r => r.operation.endsWith('.apply')).map(r => r.desired))).toEqual([
+    { run_mode: 'issue-run' }, { run_mode: 'task-run' }, { target: 'project:Exact' },
+    { run_mode: 'direct-run' }, { root: 'C:/verified' },
+  ]);
+});
+
+
 test('session submission uses confirmed Quick Settings on its own tab', async ({ page }) => {
   await open(page, { quick: true });
   await page.getByRole('button', { name: 'New Runner', exact: true }).click();

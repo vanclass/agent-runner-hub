@@ -14,7 +14,7 @@ export type NavigationPresentation = {
   runModeOrder?: string[];
   customDomains?: CustomDomain[];
   affinities: Record<string, string>;
-  requestedPlacements?: Record<string, RunMode>;
+  requestedPlacements?: Record<string, string>;
 };
 export type RunnerDomain = (
   | { kind: 'unified'; id: 'runner' }

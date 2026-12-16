@@ -96,9 +96,11 @@ export function quickSettings(runnerRoot, entryOnly = false, latestOnly = false)
       };
       let connection;
       // Native retires completed reads when another configuration request begins.
-      const waitForCatalogs = () => hub.wait(async () =>
-        (await mountedRunner(browser, 'quick-state'))?.loading === false,
-      'Runner catalog preparation still active before direct inspection');
+      const waitForCatalogs = () => hub.wait(async () => {
+        const state = await mountedRunner(browser, 'quick-state');
+        return state?.loading === false && state.configActivity === 'idle' && !state.assignment
+          && !state.optionsRefreshing && !state.providersRefreshing;
+      }, 'Runner catalog preparation still active before direct inspection');
       const readCurrent = async () => {
         let current;
         await hub.wait(async () => {
@@ -141,8 +143,15 @@ export function quickSettings(runnerRoot, entryOnly = false, latestOnly = false)
             .map(({ operation, state, code }) => ({ operation, state, code }));
           throw new Error(error.message + ': ' + JSON.stringify({ runnerRoot: snapshot.features.runnerRoot, configuration }));
         });
-        assert.deepEqual((await choices()).map(option => option.value),
-          ['—', 'Pure Direct Run', 'Direct Run', 'Task Run', 'Issue Run', 'Subagent Run']);
+        const entryModes = (await choices()).filter(option => option.id !== 'automatic_art_director');
+        const labels = new Map([['pure-direct-run', 'Pure Direct Run'], ['direct-run', 'Direct Run'],
+          ['task-run', 'Task Run'], ['issue-run', 'Issue Run'], ['subagent-run', 'Subagent Run'], ['design-run', 'Design Run']]);
+        assert.equal(entryModes[0].value, '—');
+        assert.deepEqual(entryModes.slice(1).map(option => option.id), inventorySource.options.run_modes);
+        for (const option of entryModes.slice(1)) {
+          assert.equal(option.value, labels.get(option.id) ?? option.id);
+          assert.equal(option.enabled, labels.has(option.id));
+        }
         await hub.dom.key('.quick-popover', 'Escape');
         assert.equal((await hub.dom.state(entryMode)).focused, true);
         if (entryOnly) {
@@ -337,7 +346,12 @@ export function quickSettings(runnerRoot, entryOnly = false, latestOnly = false)
         await click(6);
         await hub.chooseQuickLabel('Direct Run');
         const direct = await observe(o => o.run_mode === 'direct-run');
+        await hub.wait(async () => (await hub.dom.state(button(6)))?.text === 'Direct Run',
+          'The mounted mode has not caught up with the Direct Run observation');
         await click(7);
+        await hub.wait(() => browser.execute(() =>
+          !!document.querySelector('.quick-popover .directory-input input:enabled')),
+        'Direct Root editor did not become available');
         assert.ok(!await hub.dom.state('.quick-popover button[value="workspace"]'));
         await hub.dom.changeValue('.quick-popover input', 'hub-relative-root-validation');
         await hub.dom.click('.quick-popover button[type="submit"]');

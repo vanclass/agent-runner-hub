@@ -15,7 +15,7 @@ import { confirmedSettings } from './RunnerConfigService';
 import { modeAssignmentMessages } from './RunnerQuickConfig';
 import { RunnerReferenceSelection } from './referenceSelection';
 import { InstructionHistory } from './instructionHistory';
-import { runModes } from './runnerWork';
+import { runModes, supportsRunMode } from './runnerWork';
 import type { RunMode } from './RunnerNavigation';
 import type { WorkCompletionUrl } from './workCompletionUrl';
 
@@ -186,6 +186,7 @@ export class SingleEntry {
       if (provider && execution.account?.agent_id !== provider) execution.account = undefined;
     } else {
       const { desired, modelProvider } = change;
+      if (desired.run_mode != null && !supportsRunMode(desired.run_mode)) return;
       if ('account' in desired) execution.account = desired.account ?? undefined;
       if ('run_mode' in desired) runMode = desired.run_mode ?? undefined;
       if ('root' in desired) execution.root = desired.root ?? undefined;
@@ -244,6 +245,9 @@ export class SingleEntry {
     const text = this.draft;
     if (!text) return;
     const defaults = copy(this.defaults), command = !brief && isRunnerCommand(text);
+    if (!command && !brief && defaults.runMode != null && !supportsRunMode(defaults.runMode)) {
+      this.detail = msg('quick.unsupportedMode'); this.changed(); return;
+    }
     const roleId = !command && !brief && defaults.runMode === 'subagent-run' ? defaults.roleId : undefined;
     if (roleId && (!this.role || this.role.enabled === false || !(this.role.dialogue || this.role.specialist))) {
       this.detail = msg('assignment.unavailable'); this.changed(); return;

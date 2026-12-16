@@ -502,6 +502,62 @@ test('unreadable confirmation uses reserved settings without manufacturing a com
     ['session_config.plan', 'session_config.confirm_reservation', 'session_config.inspect']]);
 });
 
+test('obsolete Provider readback preserves uncertainty but releases verified settings', async ({ page }) => {
+  await page.goto('/');
+  const evidence = await page.evaluate(async () => {
+    const { service, fixture } = (await import('/tests/fixtures/sessionConfig.ts')).createConfigHarness();
+    fixture.features.sessionConfig.operations.push('session_config.select_provider');
+    await service.inspect();
+    const notify = fixture.changed;
+    fixture.changed = () => {
+      const result = fixture.features.results.at(-1);
+      if (result?.operation === 'session_config.apply' && result.phase === 'completed' && result.reply) {
+        fixture.postApplyFailure = true;
+        Object.assign(result, { reply: null, state: 'outcome-unknown' });
+      }
+      notify();
+    };
+    service.setDraft({ run_mode: 'issue-run' });
+    await service.createPlan();
+    const application = await service.apply();
+    const receipt = structuredClone(application.receipt);
+    const blocked = () => ['run_mode', 'root', 'target', 'provider'].map(key => service.blocksSettings([key]));
+    const initial = blocked();
+    await service.selectProvider('claude');
+    await service.inspect();
+    const failed = blocked();
+    fixture.postApplyFailure = false;
+    await service.inspect();
+    const current = blocked();
+    fixture.holdOperation = 'session_config.inspect';
+    const delayed = service.inspect();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    fixture.current.account = fixture.accounts[0];
+    fixture.changed();
+    fixture.complete();
+    await delayed;
+    const returned = blocked(), stale = !!service.actual;
+    fixture.holdOperation = undefined;
+    await service.lookupOptions();
+    const restored = blocked();
+    fixture.postApplyFailure = true;
+    await service.selectProvider('claude');
+    await service.lookupOptions();
+    const backgroundFailed = blocked();
+    await service.selectProvider('codex');
+    await service.selectProvider('claude');
+    fixture.postApplyFailure = false;
+    await service.lookupOptions();
+    return { initial, failed, current, returned, stale, restored, backgroundFailed, final: blocked(), receipt, application,
+      applies: fixture.requests.filter(r => r.operation.endsWith('.apply')).length };
+  });
+  const locked = [true, true, true, false], free = locked.map(() => false);
+  expect(evidence).toMatchObject({ initial: locked, failed: locked, current: free, returned: locked, stale: false,
+    restored: free, backgroundFailed: locked, final: free, applies: 1,
+    application: { receipt: evidence.receipt, verification: 'unknown' } });
+});
+
+
 for (const outcome of ['observed', 'different', 'unknown', 'rejected']) {
   test('unreadable apply settles as ' + outcome + ' without replay', async ({ page }) => {
     await page.goto('/');

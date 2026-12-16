@@ -93,6 +93,12 @@
   overflow-wrap: anywhere;
 }
 .runner-quick-settings button.quick-option[aria-current='true'] { background: var(--selected); color: var(--selected-text); }
+.runner-quick-settings [data-unsupported-mode] button.quick-option,
+.runner-quick-settings [data-unsupported-mode] button.quick-star {
+  color: var(--disabled);
+  background: var(--surface);
+  text-shadow: none;
+}
 .quick-reserved { color: var(--attention); text-align: right; }
 .quick-option small, .quick-interaction small { display: block; color: var(--muted); }
 .quick-popover form, .quick-feedback, .quick-interaction { display: grid; gap: 5px; }
