@@ -53,7 +53,9 @@ export class RunnerConfigService {
   actual?: ConfigInspect;
   private observation?: RunnerObservation;
   get settings() {
-    return this.observation ? observedSettings(this.observation, this.capability?.latest_model_selection) : this.actual?.current;
+    if (!this.observation) return this.actual?.current;
+    return { ...observedSettings(this.observation, this.capability?.latest_model_selection),
+      automatic_art_director: this.actual?.current.automatic_art_director };
   }
   get availability() { return this.observation?.session_config?.availability ?? this.actual?.availability; }
   private get projection() { return this.observation?.session_config ?? this.actual; }
@@ -79,6 +81,9 @@ export class RunnerConfigService {
     return keys;
   }
   settingApplication(key: SettingKey): SettingApplication {
+    if (key === 'automatic_art_director' && (typeof this.actual?.current.automatic_art_director !== 'boolean'
+      || !this.actual.availability[key] || this.actual.setting_application?.[key] === 'unavailable'))
+      return 'unavailable';
     if (this.capability?.independent_quick_settings) {
       const mode = this.observation?.session_config?.setting_application?.[key];
       return mode === 'immediate' || mode === 'next_execution' || mode === 'reservation' ? mode : 'unavailable';
@@ -858,13 +863,17 @@ export class RunnerConfigService {
   }
   private publishConfirmation(application: ConfigApplication) {
     if (!application.result) return;
+    const { current } = application.result;
+    if (this.actual && typeof current?.automatic_art_director === 'boolean') {
+      this.actual = { ...this.actual, current: { ...this.actual.current, automatic_art_director: current.automatic_art_director } };
+    }
     const notify = this.confirmations.get(application);
     this.confirmations.delete(application);
     notify?.(application);
   }
   async apply(onConfirmed?: (application: ConfigApplication) => void, stillApplicable?: () => boolean) {
     if (!this.canApply || !this.plan || !this.planned) return;
-    const plan = copy(this.plan), before = copy(this.settings);
+    const plan = copy(this.plan), before = copy(this.settings), { identity } = this.planned;
     this.error = '';
     try {
       if (stillApplicable && !stillApplicable()) return;
@@ -889,6 +898,16 @@ export class RunnerConfigService {
       }
       if (!valid) this.error = receipt.state === 'not-sent' ? msg('config.notSent') : receipt.admission === 'rejected'
         ? msg('config.requestFailed', { code: receipt.code ?? 'CONFIG_REQUEST_REJECTED' }) : msg('config.receiptUnknown');
+      if (valid && plan.desired.automatic_art_director !== undefined && reply.current?.automatic_art_director === undefined) {
+        // A stale revision or unavailable readback leaves the previously inspected value unverified.
+        if (this.actual) this.actual = { ...this.actual, current: { ...this.actual.current, automatic_art_director: undefined } };
+        try {
+          const order = this.optionCatalogs.beginCollection();
+          this.observeVerifiedPage(await this.page(identity), order);
+        } catch (reason) {
+          this.error = errorText(reason);
+        }
+      }
       return application;
     } catch (reason) {
       this.plan = undefined; this.planned = undefined; this.error = errorText(reason);

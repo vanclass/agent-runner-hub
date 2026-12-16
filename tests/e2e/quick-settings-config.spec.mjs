@@ -1,8 +1,84 @@
 import { test, expect, useRunnerTestSettings } from './runner-test-setup.mjs';
 import { chooseQuick, expectQuickChoice, quickField, quickMenu } from './quick-settings-actions.mjs';
 import { preferences, evidence, effects, setup, restore, runner } from './quick-settings-fixture.mjs';
+import { chooseAppPreference } from './application-menu.mjs';
 
 useRunnerTestSettings();
+
+const artConfig = { latest: true, startupConfig: { 'pty-1': { current: { automatic_art_director: true } } } };
+
+test('Art Director is independent of Run Mode and follows the Runner receipt', async ({ page }) => {
+  await setup(page, false, artConfig);
+  const mode = quickField(page, 'Run Mode');
+  const toggle = quickMenu(page).getByRole('button', { name: 'Art Director' });
+  await mode.click();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  await expect(toggle).toContainText('new Task Run and Issue Run');
+  const before = await preferences(page);
+  for (const enabled of [false, true]) {
+    await quickMenu(page).locator('[value="issue-run"]').focus();
+    await page.keyboard.press('ArrowDown');
+    await expect(toggle).toBeFocused();
+    await page.keyboard.press('Space');
+    await expect(mode).toBeFocused();
+    await expect.poll(async () => (await evidence(page))[0].settings.automatic_art_director).toBe(enabled);
+    await mode.click();
+    await expect(toggle).toHaveAttribute('aria-pressed', String(enabled));
+    await expect(quickMenu(page).locator('[value="task-run"]')).toHaveAttribute('aria-current', 'true');
+    const edits = effects((await evidence(page))[0]).slice(-2);
+    expect(edits.map(r => r.operation)).toEqual(['session_config.plan', 'session_config.apply']);
+    for (const edit of edits) expect(edit.desired).toEqual({ automatic_art_director: enabled });
+  }
+  expect(await preferences(page)).toEqual(before);
+  await page.keyboard.press('Escape');
+  await chooseAppPreference(page, 'settings', 'language', 'ko');
+  await page.keyboard.press('Escape');
+  await quickField(page, '실행 모드').click();
+  const localized = quickMenu(page).getByRole('button', { name: '아트 디렉터', exact: true });
+  await expect(localized).toHaveAttribute('aria-pressed', 'true');
+  await expect(localized).toContainText('새로 시작하는 작업 실행과 이슈 실행');
+});
+
+test('Art Director preserves configuration errors and the inspected state', async ({ page }) => {
+  await setup(page, false, { latest: true, startupConfig: {
+    'pty-1': { ...artConfig.startupConfig['pty-1'], applyOutcome: 'failed' },
+  } });
+  await chooseQuick(page, 'Run Mode', 'Art Director');
+  await expect(page.getByText(/AUTOMATIC_ART_DIRECTOR_WRITE_FAILED/).first()).toBeVisible();
+  await quickField(page, 'Run Mode').click();
+  await expect(quickMenu(page).locator('[value="automatic_art_director"]')).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('Art Director reconciles a stale revision without replaying the change', async ({ page }) => {
+  await setup(page, false, artConfig);
+  await page.evaluate(() => {
+    window.__nativeFixture.sessions.get(window.__quickSession).feature.config.holdOperation = 'session_config.apply';
+  });
+  await chooseQuick(page, 'Run Mode', 'Art Director');
+  const applies = async () => effects((await evidence(page))[0]).filter(r => 'automatic_art_director' in (r.desired ?? {})
+    && r.operation === 'session_config.apply').length;
+  await expect.poll(applies).toBe(1);
+  await page.evaluate(() => {
+    const config = window.__nativeFixture.sessions.get(window.__quickSession).feature.config;
+    config.current.automatic_art_director = false;
+    config.revision = 'f'.repeat(64);
+    config.holdOperation = '';
+    config.complete();
+  });
+  await expect(page.locator('.runner-output-diagnostic').filter({ hasText: /CONFIG_REVISION_STALE/ })).toBeVisible();
+  await quickField(page, 'Run Mode').click();
+  await expect(quickMenu(page).locator('[value="automatic_art_director"]')).toHaveAttribute('aria-pressed', 'false');
+  expect(await applies()).toBe(1);
+});
+
+test('Art Director is unavailable without an inspected Boolean', async ({ page }) => {
+  await setup(page);
+  await quickField(page, 'Run Mode').click();
+  const option = quickMenu(page).locator('[value="automatic_art_director"]');
+  await expect(option).toBeDisabled();
+  await expect(option).not.toHaveAttribute('aria-pressed');
+  await expect(quickMenu(page).locator('[value="issue-run"]')).toBeEnabled();
+});
 
 const namedModels = [
   ['Latest', 'Latest'], ['default', 'Default'], ['claude-opus-5-5', 'Opus 5.5'],

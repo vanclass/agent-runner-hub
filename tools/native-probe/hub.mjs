@@ -179,6 +179,7 @@ export async function runProbe(args, { smoke = false } = {}) {
   if (process.platform === 'win32') cases.push(pageCase(values.get('--producer-source'), false, false, true));
   cases.push(providerSwitchCase(runnerRoot), providerNavigationCase(runnerRoot),
     providerNavigationCase(undefined, { source: values.get('--producer-source') }),
+    providerNavigationCase(undefined, { source: values.get('--producer-source'), artDirector: true }),
     providerNavigationCase(undefined, { source: values.get('--producer-source'), startupDefaults: true }));
   cases.push(providerReservationCase(runnerRoot, values.get('--direct-root')));
   const providerWork = [providerWorkCase(runnerRoot, 'runner'), providerWorkCase(runnerRoot, 'single-entry')];

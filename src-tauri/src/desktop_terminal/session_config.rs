@@ -64,6 +64,8 @@ pub struct Desired {
     pub run_mode: Option<Option<String>>,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub root: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automatic_art_director: Option<bool>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "operation", deny_unknown_fields)]
@@ -208,7 +210,9 @@ impl Request {
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Settings { pub target: String, pub account: Account, pub model: Model,
-    pub service_tier: String, pub run_mode: String, pub root: String }
+    pub service_tier: String, pub run_mode: String, pub root: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub automatic_art_director: Option<bool> }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct TargetOption { pub id: String, pub owner: String, pub project: String }
 #[derive(Clone, Debug, Deserialize, Serialize)]

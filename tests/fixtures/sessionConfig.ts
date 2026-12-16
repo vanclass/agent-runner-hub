@@ -117,7 +117,8 @@ export class ConfigFixture {
         ? { target: desired.target ? { target: desired.target } : {} }
         : this.rootReservation && 'root' in desired
           ? { run_mode: desired.root == null ? {} : { root: desired.root } } : undefined;
-    const steps = ['account', 'model', 'service_tier', 'run_mode', 'target'].filter(k => k in changes || k === 'run_mode' && 'root' in changes);
+    const steps = ['account', 'model', 'service_tier', 'run_mode', 'target', 'automatic_art_director']
+      .filter(k => k in changes || k === 'run_mode' && 'root' in changes);
     if (reservations?.model && !steps.includes('model')) steps.push('model');
     const errors = this.planStatus === 'invalid' ? ['CONFIG_MODEL_INVALID'] : [];
     const edit = desired.model, provider = this.reservedProvider ?? desired.account?.agent_id ?? this.current.account.agent_id;
@@ -247,7 +248,8 @@ export class ConfigFixture {
           const outcome = this.applyOutcome && (this.applyOutcome === 'partial' ? index === 1 : index === 0)
             ? this.applyOutcome === 'partial' ? 'failed' : this.applyOutcome : undefined;
           const stopped = this.applyOutcome && index > (this.applyOutcome === 'partial' ? 1 : 0);
-          if (outcome || stopped) return { setting, outcome: stopped ? 'not_attempted' : outcome };
+          if (outcome || stopped) return { setting, outcome: stopped ? 'not_attempted' : outcome,
+            ...(setting === 'automatic_art_director' && { code: 'AUTOMATIC_ART_DIRECTOR_WRITE_FAILED' }) };
           if (setting === 'run_mode' && plan.reservations?.run_mode) {
             const reserved = this.rootReservation = plan.reservations.run_mode;
             return { setting, outcome: 'success', status: 'SUCCESS', reserved, committed: null,

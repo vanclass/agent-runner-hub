@@ -55,6 +55,9 @@ test('Quick Settings use the same seven menus on both surfaces for equivalent se
   };
   await runner(page, 0).click();
   const live = await menus();
+  const issue = live['Run Mode'].findIndex(row => row.label === 'Issue Run');
+  expect(issue).toBeGreaterThanOrEqual(0);
+  expect(live['Run Mode'].splice(issue + 1, 1)).toEqual([{ label: 'Art Director', selected: null, provider: undefined }]);
   await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
   expect(await menus()).toEqual(live);
 

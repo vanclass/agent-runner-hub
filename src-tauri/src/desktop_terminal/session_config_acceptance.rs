@@ -74,7 +74,7 @@ pub(super) fn configure_test_session(harness: &mut Harness, session: &Arc<Sessio
             reasoning_effort:Some(Some(effort.clone())), restore:None })),
         service_tier:Some(Some(tier.clone())),
         run_mode:Some(Some("direct-run".into())), root:Some(Some(selection.runner_root.clone())),
-        target:Some(Some("workspace".into())) };
+        target:Some(Some("workspace".into())), ..Default::default() };
     let planned = plan(harness, session, desired);
     let result = call(harness, session, apply_request(&planned));
     assert_eq!(result.state, "accepted", "{result:?}");

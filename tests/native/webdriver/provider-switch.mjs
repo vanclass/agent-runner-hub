@@ -416,7 +416,8 @@ async function submitProbe(hub, connection, provider, surface, preference, durin
 
 export function providerNavigationCase(runnerRoot, isolated) {
   return defineNativeCase({
-    id: isolated?.startupDefaults ? 'terminal-startup-default' : isolated ? 'provider-reasoning' : 'provider-navigation',
+    id: isolated?.artDirector ? 'art-director' : isolated?.startupDefaults ? 'terminal-startup-default'
+      : isolated ? 'provider-reasoning' : 'provider-navigation',
     presentation: 'background',
     async ready(browser, { profile }) {
       if (isolated) {
@@ -451,6 +452,39 @@ export function providerNavigationCase(runnerRoot, isolated) {
           }, 'Provider command still active');
           return result.ownerStatus;
         };
+        if (isolated?.artDirector) {
+          const trigger = '.quick-grid button[name="mode"]';
+          const toggle = '.quick-option[value="automatic_art_director"]';
+          const settings = async () => JSON.parse(await readFile(path.join(runnerRoot, 'local/config/runner-settings.json'), 'utf8'));
+          const current = async () => {
+            // A subsequent catalog request retires completed native reads.
+            await hub.wait(async () => (await mountedRunner(browser, 'quick-state'))?.loading === false,
+              'Catalog preparation did not settle before Art Director inspection');
+            return (await inspection(browser, connection)).result.reply.current;
+          };
+          const open = async enabled => {
+            await hub.dom.click(trigger);
+            await hub.wait(() => browser.execute((selector, value) => {
+              const item = document.querySelector(selector);
+              const rows = [...document.querySelectorAll('.quick-popover .quick-option')];
+              return item?.getAttribute('aria-pressed') === String(value) && item.getAttribute('aria-disabled') === 'false'
+                && rows[rows.indexOf(item) - 1]?.value === 'issue-run' && item.getBoundingClientRect().height > 0;
+            }, toggle, enabled), 'Expected Art Director immediately after Issue Run, enabled=' + enabled);
+          };
+          await open(true);
+          const original = await current(), saved = await settings();
+          assert.equal(original.automatic_art_director, true);
+          for (const enabled of [false, true]) {
+            await hub.dom.click(toggle);
+            await hub.wait(async () => (await settings()).automatic_art_director === enabled, 'Preference did not persist');
+            await hub.wait(async () => (await mountedRunner(browser, 'quick-state', connection.session))
+              ?.current.automatic_art_director === enabled, 'Missing Art Director readback');
+            await open(enabled);
+            assert.deepEqual(await current(), { ...original, automatic_art_director: enabled });
+            assert.deepEqual(await settings(), { ...saved, automatic_art_director: enabled });
+          }
+          return { defaultEnabled: true, reopened: [false, true], unrelatedSettingsPreserved: true };
+        }
         if (isolated?.startupDefaults) {
           const before = (await snapshot()).observation.run_mode;
           const trigger = '.quick-grid button[name="mode"]';

@@ -184,6 +184,8 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
               ? { agent_id: 'codex', profile_name: startup.extraAccount } : startup.extraAccount);
             if (startup.provider) fixture.config.current.account = fixture.config.accounts.find(a => a.agent_id === startup.provider);
             if (startup.current) Object.assign(fixture.config.current, startup.current);
+            if (typeof startup.current?.automatic_art_director === 'boolean')
+              fixture.config.availability.automatic_art_director = true;
             if (startup.models) fixture.config.models = () => startup.models;
             if (startup.modelNames) {
               const models = fixture.config.models.bind(fixture.config);
@@ -218,6 +220,7 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
             config.configuration = () => ({ ...original(), setting_application: {
               provider: 'immediate', account: 'immediate', model: 'next_execution', reasoning_effort: 'next_execution',
               service_tier: 'next_execution', run_mode: 'immediate', root: 'immediate', target: 'immediate',
+              ...(config.availability.automatic_art_director && { automatic_art_director: 'next_execution' }),
             } });
           }
           if (referenceOptions.quick) fixture.features.sessionConfig.operations.push('session_config.providers', 'session_config.select_provider');

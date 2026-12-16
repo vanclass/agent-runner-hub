@@ -138,17 +138,20 @@ function QuickTrigger({ name, label, value, labelWhenUnset, open, unavailable, r
   </QuickButton>;
 }
 
-function QuickOption({ label, value, provider, selected, unavailable, reason, description, action, reserved, onSelect }: {
+function QuickOption({ label, value, provider, selected, unavailable, reason, description, action, reserved, toggle, onSelect }: {
+  toggle?: boolean;
   label: string; value?: string; provider?: string; selected: boolean; unavailable?: boolean;
   reason?: string; description?: string; action?: boolean; reserved?: boolean; onSelect: () => void;
 }) {
   const disabled = !!reason || !!unavailable;
-  return <button type="button" className="quick-option" value={value} aria-current={selected}
+  return <button type="button" className="quick-option" value={value} aria-current={toggle ? undefined : selected}
+    aria-pressed={toggle && !unavailable ? selected : undefined}
     aria-disabled={disabled} tabIndex={disabled ? -1 : undefined} aria-label={action ? label : undefined}
     aria-description={description} title={reason || description || label} onClick={() => { if (!disabled) onSelect(); }}>
     <span aria-hidden="true">{selected ? '✓' : reserved && <span className="quick-reserved">◷</span>}</span>
     <span>{provider && <ProviderIcon provider={provider} />}<span className="quick-option-label">{label}</span>
       {description && <small>{description}</small>}{reason && <small>{reason}</small>}</span>
+    {toggle && !unavailable && <span>{t(selected ? 'menu.on' : 'menu.off')}</span>}
     {reserved && <span className="quick-reserved">{t('quick.reserved')}</span>}
   </button>;
 }
@@ -342,12 +345,20 @@ export function QuickSettings({ catalog, startupControl = catalog.startupControl
         }
         return [
           ...(preconfigure ? [unset(run_mode, () => apply({ run_mode: null }))] : []),
-          ...Array.from(new Set(catalog.modes), mode => mode === 'subagent-run' && roles
+          ...Array.from(new Set(catalog.modes)).flatMap(mode => {
+            const option = mode === 'subagent-run' && roles
             ? stars.wrap(mode, runModeLabel(mode), mode, undefined,
               <QuickOption key={mode} value={mode} label={runModeLabel(mode)} selected={mode === run_mode}
                 reserved={mode === reserved.run_mode} onSelect={() => showRoles(true)} />)
             : row(mode, runModeLabel(mode), mode === run_mode,
-                () => apply({ run_mode: mode }), { reserved: mode === reserved.run_mode })),
+                () => apply({ run_mode: mode }), { reserved: mode === reserved.run_mode });
+            if (preconfigure || mode !== 'issue-run') return [option];
+            const enabled = selection.automatic_art_director;
+            return [option, <QuickOption key="automatic_art_director" value="automatic_art_director" toggle action
+              label={t('quick.artDirector')} description={t('quick.artDirectorHelp')}
+              selected={enabled === true} unavailable={typeof enabled !== 'boolean'}
+              reason={blocked?.('automatic_art_director')} onSelect={() => apply({ automatic_art_director: !enabled })} />];
+          }),
         ];
       }
       case 'location': return locationOptions();

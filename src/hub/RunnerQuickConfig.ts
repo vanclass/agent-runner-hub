@@ -269,7 +269,7 @@ export class RunnerQuickConfig {
         if (initializing || owner !== this.selections() || !application.result) return;
         const committed: ConfigDesired = {};
         for (const step of application.result.results) {
-          if (step.outcome !== 'success' || !step.committed) continue;
+          if (step.outcome !== 'success' || !step.committed || step.setting === 'automatic_art_director') continue;
           if (step.setting === 'run_mode' && application.result.current
             && application.result.current.run_mode !== step.committed.run_mode) continue;
           const verified = step.setting === 'run_mode'

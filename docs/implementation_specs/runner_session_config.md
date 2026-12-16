@@ -118,6 +118,8 @@ See [browser checks](../../tests/e2e/startup-defaults.spec.mjs), the [terminal-s
 
 ### Runner quick settings
 
+On a Runner tab, Run Mode lists Art Director immediately after Issue Run as an independent toggle. It applies only to new Task Run and Issue Run workloads. Runner owns the default and persistence. Hub reads `current.automatic_art_director` and availability from inspection, submits only that Boolean through plan and apply, and displays the resulting configuration. It never saves the switch as a tab selection or startup mode. The [art-director probe](../../tests/native/webdriver/provider-switch.mjs) compares the reopened UI with fresh inspection and the isolated Runner settings file.
+
 Quick Settings uses option names for menu rows and favorite descriptions, retaining Latest positioning and distinct IDs even for shared execution targets. Single Entry labels its requested selection, Runner tabs label the next execution model, and reservation descriptions use the destination inventory independently. Compact buttons expose full names through their accessible labels, descriptions and titles.
 
 The Model menu resolves the saved Single Entry request or committed Runner intent against selectable rows for the active Provider and Account on each render. Legacy observations without intent support use the configuration-sourced model. An exact ID wins, including an independently selectable alias. Otherwise Runner's `selection_aliases` must identify one distinct ID. Latest and Default require their own exact requests. Neither a display name, the next execution model nor `Latest.effective_id` establishes selection.
