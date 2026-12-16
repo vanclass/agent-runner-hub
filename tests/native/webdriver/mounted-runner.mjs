@@ -17,6 +17,88 @@ export function mountedRunner(browser, operation, argument) {
       const identity = { tab, session: session.control.sessionId };
       switch (operation) {
         case 'identity': return identity;
+        case 'hold-markdown': {
+          const reader = session.presentation.pages.connection;
+          if (!reader?.supportsContent) return false;
+          const { content } = reader, accept = content.accept;
+          const gate = window.markdownGate = { sizes: [] };
+          content.accept = function (event) {
+            if (event.content_id === 'final') {
+              gate.sizes.push(event.text.length);
+              if (event.final_fragment) {
+                const { stream_id, writer_id, batch, index } = event.anchor;
+                gate.key = JSON.stringify([stream_id, writer_id, batch, index]);
+                gate.release = () => {
+                  delete content.accept;
+                  content.accept(event);
+                  reader.changed();
+                };
+                return;
+              }
+            }
+            accept.call(this, event);
+          };
+          return true;
+        }
+        case 'markdown-idle': {
+          // Let startup writes and the initial fit finish before the isolated
+          // cursor sequence. Do not suspend or discard native output.
+          const gate = window.markdownGate;
+          if (!gate.watches) {
+            const changed = () => { gate.last = performance.now(); };
+            gate.watches = [terminal.onWriteParsed(changed), terminal.onResize(changed)];
+            changed();
+          }
+          if (session.geometry.fitting || performance.now() - gate.last < 500) return false;
+          gate.watches.forEach(watch => watch.dispose());
+          return true;
+        }
+        case 'markdown-cut': return (async () => {
+          const view = session.presentation, pages = view.pages, gate = window.markdownGate;
+          const receipt = pages.live?.content?.receipts.get(gate.key);
+          if (!receipt?.boundary || !receipt.source.final || receipt.content) throw Error('Expected committed body');
+          if (argument === 'release') {
+            // Read at the parser callback, before another native cursor update.
+            await new Promise(resolve => view.write(new TextEncoder().encode('\x1b[2A'), resolve));
+          }
+          const { first, lines } = pages.capture.snapshot();
+          const end = receipt.end - first;
+          const rows = Array.from({ length: lines.length }, (_, i) => lines.at(i));
+          const cursor = pages.capture.position() - first;
+          const state = { end, length: rows.length, cursor, sizes: gate.sizes,
+            tail: rows.slice(end - 3).map(row => row.length) };
+          if (argument === 'before') {
+            gate.before = rows;
+            gate.row = terminal.buffer.normal.cursorY + 1;
+          }
+          if (argument === 'release') {
+            state.unchanged = rows.every((row, i) => gate.before[i] === row);
+            gate.receipt = receipt;
+            gate.release();
+          }
+          return state;
+        })();
+        case 'markdown-notice': {
+          const view = session.presentation;
+          const write = text => new Promise(resolve => view.write(new TextEncoder().encode(text), resolve));
+          // Restore the original append point even if the host moved the cursor.
+          return write('\x1b[' + window.markdownGate.row + ';1H').then(async () => {
+            const { receipt } = window.markdownGate;
+            const position = view.pages.capture.position();
+            if (position !== receipt.end || terminal.buffer.normal.cursorX !== 0)
+              throw Error('Unexpected notice position ' + position + ' vs ' + receipt.end);
+            await write('thread notice\r\nordinary output\r\n');
+            return true;
+          });
+        }
+        case 'markdown-followup': {
+          const { receipt, before } = window.markdownGate;
+          const { first, lines } = session.presentation.pages.capture.snapshot();
+          const result = { valid: receipt.guards.every(g => g.validity.valid),
+            changes: before.slice(0, receipt.end - first).flatMap((line, i) => line === lines.at(i) ? [] : [i]) };
+          delete window.markdownGate;
+          return result;
+        }
         case 'retain-terminal':
           (window.historySessions ??= []).push(session);
           return identity;

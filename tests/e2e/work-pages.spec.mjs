@@ -1044,7 +1044,7 @@ test('WG4 consumes producer packets across split OSC and Unicode boundaries', as
   expect(result).toEqual([['log', 'work', 'content'], 1, producer.events.slice(1).map(e => e.text).join('')]);
 });
 
-for (const variant of ['valid', 'wrong workload', 'missing body line']) {
+for (const variant of ['valid', 'wrong workload', 'missing body line', 'changed body line']) {
   test('late work binding for ' + variant, async ({ page }) => {
     await setup(page, false, false, false, true);
     const result = await page.evaluate(async ({ fixture: { pty, events }, variant }) => {
@@ -1052,6 +1052,7 @@ for (const variant of ['valid', 'wrong workload', 'missing body line']) {
       const [work, ...parts] = events;
       if (variant === 'wrong workload') work.page.task_workload_id = 'another';
       if (variant === 'missing body line') pty = pty.replace('<script>42</script>\r\n', '');
+      if (variant === 'changed body line') pty = pty.replace('<script>42</script>', '<script>43</script>');
       delivered.push(...parts.map((event, i) => ({ ...event, sequence: i + 1 })));
       await send(pty);
       const before = !!pages.mixed();

@@ -32,6 +32,30 @@ async function checkControls(browser, hub) {
   return away;
 }
 
+async function markdownState(browser) {
+  return browser.execute(async () => {
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const root = document.querySelector('.mixed-output');
+    const table = [...root.querySelectorAll('article table')].at(-1);
+    return {
+      bold: [...root.querySelectorAll('article strong')].map(node => node.innerText),
+      headers: [...table.querySelectorAll('th')].map(node => node.innerText),
+      columns: [...table.querySelectorAll('tbody tr')].map(row => row.cells.length),
+      emphasis: root.innerText.includes('**'),
+      alignment: root.innerText.includes('|---|'),
+    };
+  });
+}
+
+function verifyMarkdown(state) {
+  assert.deepEqual(state.bold, ['Verified', 'WG4 Runner is implemented and partially verified.',
+    'Authenticated validation remains incomplete.']);
+  assert.deepEqual(state.headers, ['Execution', 'Observed tokens', 'Outcome']);
+  assert.deepEqual(state.columns, [3, 3, 3, 3]);
+  assert.equal(state.emphasis, false);
+  assert.equal(state.alignment, false);
+}
+
 async function observeMixed(browser, snapshot) {
   const hub = new HubActions(browser);
   const sample = () => browser.execute(() => {
@@ -40,8 +64,6 @@ async function observeMixed(browser, snapshot) {
     const photos = [...root.querySelectorAll('.output-image img')];
     return {
       urls: photos.map(photo => photo.src),
-      bold: [...root.querySelectorAll('article strong')].map(node => node.innerText),
-      headers: [...root.querySelectorAll('article table tr:first-child th')].slice(-3).map(node => node.innerText),
       placements: [...root.querySelectorAll('article h2')].map(h =>
         h.nextElementSibling?.querySelector('img')?.naturalWidth ? h.textContent : null),
       syntax: root.querySelector('article')?.innerText.includes('!['),
@@ -72,9 +94,7 @@ async function observeMixed(browser, snapshot) {
       if (!state || state[edge] > 2 || state.top + state.bottom < 100) return false;
       assert.deepEqual(state.urls, urls);
       assert.equal(state.decoded, 6);
-      assert.deepEqual(state.bold, ['Verified', 'WG4 Runner is implemented and partially verified.',
-        'Authenticated validation remains incomplete.']);
-      assert.deepEqual(state.headers, ['Execution', 'Observed tokens', 'Outcome']);
+      verifyMarkdown(await markdownState(browser));
       assert.deepEqual(state.placements, ['Sol', 'Mira', 'Luna']);
       assert.equal(state.syntax, false);
       assert.deepEqual(state.rich, ['Results', 'Verified', 'Red', 'result 59']);
@@ -110,7 +130,7 @@ async function observeMixed(browser, snapshot) {
 }
 
 export function pageCase(source, coverage = false, mixed = false, latency = false) {
-  let root, identity;
+  let root, identity, atCut, afterOutput;
   const signal = name => writeFile(path.join(root, 'signals', name), '', { flag: 'wx' });
   const inspect = browser => browser.execute(() => {
     const buttons = [...document.querySelectorAll('.work-pages button')];
@@ -137,6 +157,7 @@ export function pageCase(source, coverage = false, mixed = false, latency = fals
       await hub.wait(async () => (await mountedRunner(browser, 'state'))?.connection === 'ready', 'Runner startup', 120000);
       identity = await mountedRunner(browser, 'identity');
       const assigned = (await view.activity()).find(row => row.tab === identity.tab);
+      if (mixed) await hub.wait(() => mountedRunner(browser, 'hold-markdown'), 'Missing presentation reader');
       await signal(assigned.runner);
       if (mixed) {
         await hub.wait(async () => {
@@ -148,7 +169,25 @@ export function pageCase(source, coverage = false, mixed = false, latency = fals
             document.querySelector('.mixed-output')?.innerText.slice(-250) ?? document.querySelector('.generated-images')?.innerText));
           throw error;
         });
-        return { identity, synthetic: true };
+        await hub.wait(() => mountedRunner(browser, 'markdown-idle'), 'Native presentation did not settle');
+        const before = await mountedRunner(browser, 'markdown-cut', 'before');
+        assert.deepEqual(before?.sizes, [512, 512, 272]);
+        assert.equal(before.cursor, before.end);
+        assert.deepEqual(before.tail.slice(-2), [0, 0]);
+        const cut = await mountedRunner(browser, 'markdown-cut', 'release');
+        assert.equal(cut.length, before.end - 1, JSON.stringify({ before, cut }));
+        assert.equal(cut.cursor, before.cursor - 2);
+        assert.ok(cut.unchanged);
+        atCut = await markdownState(browser);
+        await mountedRunner(browser, 'markdown-notice');
+        await hub.wait(() => browser.execute(() => {
+          const text = document.querySelector('.mixed-output')?.innerText;
+          return text?.includes('thread notice') && text.includes('ordinary output');
+        }), 'Missing follow-up output');
+        afterOutput = await markdownState(browser);
+        const followup = await mountedRunner(browser, 'markdown-followup');
+        assert.deepEqual(followup, { valid: true, changes: [] });
+        return { identity, synthetic: true, before, cut, atCut, afterOutput };
       }
       try {
         await hub.wait(async () => (await inspect(browser)).current === '1' &&
@@ -283,6 +322,8 @@ export function pageCase(source, coverage = false, mixed = false, latency = fals
         return measurePages(browser, new HubActions(browser), identity, signal);
       }
       if (mixed) {
+        verifyMarkdown(atCut);
+        verifyMarkdown(afterOutput);
         const live = await observeMixed(browser, snapshot);
         await signal('next-page');
         const hub = new HubActions(browser);
@@ -302,6 +343,7 @@ export function pageCase(source, coverage = false, mixed = false, latency = fals
               [...root.querySelectorAll('article table tr')].at(-1)?.cells.length === 3 &&
               root.querySelectorAll('.output-image img').length === 6;
           }), 'Missing retained Markdown or images');
+          verifyMarkdown(await markdownState(browser));
         }
         return { ...live, revisited: true };
       }

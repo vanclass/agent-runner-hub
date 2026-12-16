@@ -388,6 +388,14 @@ def publish_mixed(runner, encoded, signals):
     def publish(content, body, sequence):
         batch = agent_message(content.execution_id, body)
         append, = batch.history_appends
+        if content.content_id == "final":
+            # Match the two terminal line breaks in the delayed Chromium case.
+            # Keep the semantic fragments unchanged and commit both breaks.
+            from runner.presentation.frame import FrameSpan
+            *prefix, last = append.frame.blocks
+            assert last.text.endswith("\n")
+            last = replace(last, text=last.text + "\n", spans=(*last.spans, FrameSpan("", "\n")))
+            append = replace(append, frame=replace(append.frame, blocks=(*prefix, last)))
         publication = replace(append, content=content, sequence=sequence)
         runner.console.emit_presentation_batch(replace(batch, history_appends=(publication,)))
 
