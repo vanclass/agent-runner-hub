@@ -47,6 +47,7 @@ export type PostRunAction = { run_id: string; action_id: string; kind: string; r
   settlement: { outcome: 'completed' | 'failed' | 'uncertain'; evidence: string } | null };
 export type ConfigTarget = { id: string; owner: string; project: string };
 export type ConfigModelOption = { id: string; agent_id?: string; effective_id?: string; default_reasoning_effort?: string;
+  display_name?: string; selection_aliases?: string[];
   reasoning_efforts: string[]; service_tiers: string[] };
 export type ConfigOptions = { targets: ConfigTarget[]; accounts: ConfigAccount[]; models: ConfigModelOption[]; run_modes: string[] };
 export type ConfigCapability = { version: 1; operations: string[]; options_page_size: number; options_revision: boolean;
@@ -186,6 +187,8 @@ function isQualifiedModel(v: unknown): v is QualifiedModel {
 }
 function isModelOption(v: unknown, provider?: string): v is ConfigModelOption {
   return record(v) && typeof v.id === 'string' && strings(v.reasoning_efforts) && strings(v.service_tiers)
+    && (v.display_name === undefined || typeof v.display_name === 'string')
+    && (v.selection_aliases === undefined || strings(v.selection_aliases))
     && (v.id !== 'Latest' || !!provider && v.agent_id === provider
       && typeof v.effective_id === 'string' && typeof v.default_reasoning_effort === 'string');
 }

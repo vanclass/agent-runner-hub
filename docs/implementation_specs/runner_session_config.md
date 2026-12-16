@@ -32,6 +32,10 @@ The explicit native work-acceptance caller is `work_acceptance.rs::public_work_i
 
 ## Verified candidate catalogs
 
+Model options on every `session_config.inspect` and `session_config.catalog` page may include a string `display_name` and a string array `selection_aliases`. The native bridge and Hub retain both with the option across assembly, replacement and reuse. Older Runner versions may omit either field.
+
+[RunnerOptionCatalogs](../../src/hub/RunnerOptionCatalogs.ts) supplies presentation from the applicable Provider and Account inventory. Exact IDs take precedence over Runner-declared selection aliases. Missing, blank or conflicting names fall back to the original ID. Refresh can change the label without changing a selection. Display names never determine membership, ordering, capabilities, favorite identity or execution.
+
 `runnerConfigContract.ts` validates the typed projections and page invariants. Each collection starts at offset zero and captures native instance identity, requested account, returned catalog account, revision, options_revision and totals. Guarded continuation sends the first options token unchanged and requires the exact next offset, expected page lengths/progress, stable Run Modes, matching evidence/totals/account and unique stable candidate identities.
 
 Candidates remain private until the entire collection passes pagination and identity checks. Hub takes the effective Provider from authenticated `selection.agent_id` and reconciles it with Session Configuration. In ordinary configuration, Account choices match the effective Provider and model choices come from the exact catalog Account. An unavailable model catalog can still supply independent Target and Run Mode choices. For immediate Account changes, Hub reads the destination profile's options when the user needs to choose a compatible model.
@@ -113,6 +117,8 @@ The [native feature](../../src-tauri/src/desktop_terminal/startup_defaults.rs) u
 See [browser checks](../../tests/e2e/startup-defaults.spec.mjs), the [terminal-startup-default interaction](../../tests/native/webdriver/provider-switch.mjs) and the isolated [startup-defaults native case](../../tests/native/webdriver/issue-sidebar-lifecycle.mjs).
 
 ### Runner quick settings
+
+Quick Settings uses option names for menu rows and favorite descriptions, retaining Latest positioning and distinct IDs even for shared execution targets. Single Entry labels its requested selection, Runner tabs label the next execution model, and reservation descriptions use the destination inventory independently. Compact buttons expose full names through their accessible labels, descriptions and titles. Alias lookup is confined to presentation and leaves selection indicators unchanged.
 
 Both surfaces use [QuickSettings.tsx](../../src/hub/QuickSettings.tsx) for the seven shared menus, including choice composition, identity, order, status, keyboard interaction, and layout. A selected Provider scopes Accounts. The applicable Provider and Account scope Models. The shared menu shows each Provider-qualified Model once and displays each applicable Reasoning or Fast value once. With unspecified settings, the menus use applicable collected choices and remain independently openable.
 

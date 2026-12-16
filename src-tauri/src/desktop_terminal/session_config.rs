@@ -213,6 +213,8 @@ pub struct Settings { pub target: String, pub account: Account, pub model: Model
 pub struct TargetOption { pub id: String, pub owner: String, pub project: String }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ModelOption {
+    #[serde(skip_serializing_if = "Option::is_none")] pub display_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub selection_aliases: Option<Vec<String>>,
     pub id: String, pub reasoning_efforts: Vec<String>, pub service_tiers: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub agent_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub effective_id: Option<String>,

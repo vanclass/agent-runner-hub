@@ -4,8 +4,46 @@ import { preferences, evidence, effects, setup, restore, runner } from './quick-
 
 useRunnerTestSettings();
 
+const namedModels = [
+  ['Latest', 'Latest'], ['default', 'Default'], ['claude-opus-5-5', 'Opus 5.5'],
+  ['sonnet', 'Sonnet 5.5'], ['fable', 'Fable 5.2'], ['claude-fable-5-1', 'Fable 5.1'],
+  ['haiku', 'Haiku 5.5'], ['older', '   '], ['legacy'],
+].map(([id, display_name]) => ({ id, display_name, reasoning_efforts: ['medium'], service_tiers: ['default'],
+  ...(id === 'Latest' && { agent_id: 'claude', effective_id: 'claude-opus-5-5', default_reasoning_effort: 'medium' }),
+  ...(id === 'claude-opus-5-5' && { selection_aliases: ['opus'] }) }));
+
+async function checkModelMenu(page, single) {
+  const model = quickField(page, 'Model');
+  await expect(model).toHaveAccessibleName('Model · Opus 5.5');
+  await expect(model).toHaveAttribute('title', /Opus 5.5/);
+  await model.click();
+  const labels = quickMenu(page).locator('.quick-option-label');
+  await expect(labels).toHaveText([...(single ? ['—'] : []), ...namedModels.map(m => m.display_name?.trim() || m.id)]);
+  await expect(quickMenu(page).getByRole('button', { name: 'Fable 5.1', exact: true })).toBeVisible();
+  expect(await labels.evaluateAll(rows => rows.every(row => row.getBoundingClientRect().right <= innerWidth))).toBe(true);
+  await page.keyboard.press('Escape');
+}
+
+for (const width of [800, 1280]) test(`Runner model names on both surfaces at ${width}`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 780 });
+  const account = { agent_id: 'claude', profile_name: 'first' };
+  const execution = { account, modelProvider: 'claude', model: 'opus', reasoning: 'medium' };
+  const config = { provider: 'claude', models: namedModels,
+    current: { model: { id: 'claude-opus-5-5', reasoning_effort: 'medium' } } };
+  await restore(page, [null], { latest: true, singleEntry: { provider: 'claude', execution },
+    startupConfig: { 'pty-1': config, 'pty-2': config } });
+  await page.locator('.single-entry').click();
+  await checkModelMenu(page, true);
+  expect((await preferences(page)).singleEntry.execution.model).toBe('opus');
+  await chooseQuick(page, 'Model', 'Fable 5.1');
+  await expect.poll(async () => (await preferences(page)).singleEntry.execution.model).toBe('claude-fable-5-1');
+  await runner(page, 0).click();
+  await checkModelMenu(page, false);
+});
+
 test('Latest reservation registers, replaces, cancels and persists only after settlement', async ({ page }) => {
-  await setup(page, false, { latest: true, destinationCatalogs: ['models'] });
+  await setup(page, false, { latest: true, destinationCatalogs: ['models'],
+    startupConfig: { 'pty-1': { modelNames: { second: { s2: 'Destination model' } } } } });
   await page.evaluate(async () => {
     const f = window.__nativeFixture, s = f.sessions.get(window.__quickSession), c = s.feature.config;
     c.reservedAccount = c.accounts[1];
@@ -20,8 +58,10 @@ test('Latest reservation registers, replaces, cancels and persists only after se
   await expect(model).toHaveAttribute('aria-description', 'Reserved: Latest');
   await model.click();
   await expect(quickMenu(page).locator('button[value="Latest"] .quick-reserved')).toHaveCount(2);
-  await chooseQuick(page, 'Model', 's2');
-  await expect(model).toHaveAttribute('aria-description', 'Reserved: s2');
+  await chooseQuick(page, 'Model', 'Destination model');
+  await expect(model).toHaveAttribute('aria-description', 'Reserved: Destination model');
+  expect(await page.evaluate(() => window.__nativeFixture.sessions.get(window.__quickSession)
+    .feature.config.modelReservation.model.id)).toBe('s2');
   await chooseQuick(page, 'Model', 'Cancel reservation');
   await expect(model).not.toHaveAttribute('aria-description');
   await expect(quickField(page, 'Fast Mode')).toHaveAttribute('aria-description', 'Reserved: Fast on');

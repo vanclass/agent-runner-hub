@@ -1,6 +1,6 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { t } from './i18n';
-import { modelCapabilities, type EntryCatalog } from './RunnerOptionCatalogs';
+import { modelCapabilities, optionLabel, type EntryCatalog } from './RunnerOptionCatalogs';
 import { defaultsFor, type Decision, type DefaultControl, type Setting } from './startupDefaults';
 
 export function useStartupStars(control: DefaultControl | undefined, root: string | undefined,
@@ -64,8 +64,9 @@ export function useStartupStars(control: DefaultControl | undefined, root: strin
     const saved = reply?.saved;
     const selected = (saved && typeof saved === 'object'
       ? setting === 'model' ? saved.model : saved.reasoning_effort : saved) === value;
+    const favoriteModel = setting === 'model' && models.find(m => m.id === value && m.account.agent_id === agent_id);
     const eligible = setting === 'run_mode' ? capability?.run_modes.includes(value)
-      : setting === 'model' ? models.some(m => m.id === value && m.account.agent_id === agent_id)
+      : setting === 'model' ? !!favoriteModel
       : setting === 'reasoning_effort' || setting === 'service_tier' ? tuning.includes(value) : true;
     const title = t(selected ? 'quick.savedDefault' : 'quick.setDefault');
     const enabled = !!reply && capability?.operations.includes('startup_defaults.set') && eligible
@@ -83,7 +84,8 @@ export function useStartupStars(control: DefaultControl | undefined, root: strin
     }
     return <div key={key} className="quick-star-row">
       {option}
-      <button className="quick-star" type="button" title={title} aria-label={title} aria-description={label}
+      <button className="quick-star" type="button" title={title} aria-label={title}
+        aria-description={favoriteModel ? optionLabel(favoriteModel) : label}
         aria-pressed={selected} aria-disabled={!enabled} tabIndex={enabled ? 0 : -1} onClick={() => void submit()}>
         {selected ? '★' : '☆'}
       </button>

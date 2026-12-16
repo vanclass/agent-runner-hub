@@ -8,7 +8,7 @@ import { accountAvatarKey, isAccountAvatarKey } from './accountAvatars';
 import type { RunnerTabAppearance } from './RunnerTabAppearance';
 import { DirectRootForm } from './DirectoryInput';
 import type { SubagentRole } from './runnerConfigContract';
-import { modelCapabilities, type EntryCatalog } from './RunnerOptionCatalogs';
+import { modelCapabilities, modelLabel, optionLabel, type EntryCatalog } from './RunnerOptionCatalogs';
 import { useStartupStars } from './StartupStars';
 import type { DefaultControl } from './startupDefaults';
 import './runnerQuickSettings.css';
@@ -176,6 +176,15 @@ type QuickSettingsProps = {
   feedback?: ReactNode;
 };
 
+function menuModels(models: EntryCatalog['models'], favorites: EntryCatalog['models']) {
+  const choices = new Map<string, EntryCatalog['models'][number]>();
+  for (const option of [...models, ...favorites]) {
+    const key = JSON.stringify([option.account.agent_id, option.id]);
+    if (!choices.has(key)) choices.set(key, option);
+  }
+  return [...choices.values()];
+}
+
 function quickModelOptions(catalog: EntryCatalog, provider?: string, account?: ConfigAccount | null) {
   return catalog.models.filter(model => (!provider || model.account.agent_id === provider)
     && (!account || same(model.account, account)))
@@ -294,10 +303,11 @@ export function QuickSettings({ catalog, startupControl = catalog.startupControl
       case 'model': return [
         ...(preconfigure ? [unset(model?.id, () => apply({ model: { id: null } }))]
           : reserved.model?.id ? [cancel('cancel', { model: { id: null } })] : []),
-        ...distinct([...models, ...stars.models], choice => JSON.stringify([choice.account.agent_id, choice.id])).map(choice => {
+        ...menuModels(models, stars.models).map(choice => {
           const agent = choice.account.agent_id, id = choice.id;
           const selected = id === model?.id && agent === (modelProvider ?? account?.agent_id ?? provider);
-          return row(JSON.stringify([agent, id]), id, selected, () => apply({ model: { id } }, agent), {
+          const label = optionLabel(choice);
+          return row(JSON.stringify([agent, id]), label, selected, () => apply({ model: { id } }, agent), {
             agent, defaultOnly: !models.includes(choice),
             value: id, description: scopeProvider || tuningAccount ? undefined : providerLabel(agent), reserved: id === reserved.model?.id,
           });
@@ -384,7 +394,8 @@ export function QuickSettings({ catalog, startupControl = catalog.startupControl
     values={{
       provider: view(providerLabel(provider), providerLabel(reserved.provider)),
       account: view(account?.profile_name, reserved.account?.profile_name),
-      model: view(preconfigure ? model?.id : nextModel?.id, reserved.model?.id),
+      model: view(modelLabel(catalog.models, preconfigure ? model?.id : nextModel?.id, modelProvider ?? provider, account),
+        modelLabel(catalog.models, reserved.model?.id, scopeProvider, tuningAccount)),
       reasoning: view(preconfigure ? model?.reasoning_effort : nextModel?.reasoning_effort, reserved.model?.reasoning_effort),
       mode: { ...view(roles?.committed?.label || run_mode && runModeLabel(run_mode), reserved.run_mode && runModeLabel(reserved.run_mode)),
         reason: roles?.committed && [runModeLabel('subagent-run'), roles.committed.id].join(' · ') },

@@ -185,6 +185,12 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
             if (startup.provider) fixture.config.current.account = fixture.config.accounts.find(a => a.agent_id === startup.provider);
             if (startup.current) Object.assign(fixture.config.current, startup.current);
             if (startup.models) fixture.config.models = () => startup.models;
+            if (startup.modelNames) {
+              const models = fixture.config.models.bind(fixture.config);
+              fixture.config.models = account => models(account).map(option => ({
+                ...option, display_name: startup.modelNames[account.profile_name]?.[option.id],
+              }));
+            }
             if (startup.fault) fixture.config.fault = startup.fault;
             if (startup.holdOperation) fixture.config.holdOperation = startup.holdOperation;
             if (startup.planStatus) fixture.config.planStatus = startup.planStatus;

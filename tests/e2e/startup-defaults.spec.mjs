@@ -230,14 +230,30 @@ test('dark theme focus, role navigation and uncertain write reconciliation', asy
     && row.operation === 'startup_defaults.inspect'))).toHaveLength(2);
 });
 
+test('named model favorite submits its original ID', async ({ page }) => {
+  const models = ['m0', 'm1'].map(id => ({ id, display_name: 'Codex ' + id,
+    reasoning_efforts: ['medium'], service_tiers: ['default'] }));
+  await prepare(page, { 'pty-1': { models } });
+  await trigger(page, 'model').click();
+  const favorite = star(page, 'm1');
+  await expect(favorite).toHaveAccessibleDescription('Codex m1');
+  await favorite.click();
+  await expect(favorite).toHaveAttribute('aria-pressed', 'true');
+  expect(await writes(page)).toContainEqual(expect.objectContaining({ setting: 'model', value: 'm1' }));
+});
+
 test('startup profile and saved model determine eligibility independently of session choices', async ({ page }) => {
-  await prepare(page);
+  await prepare(page, { 'pty-1': { modelNames: {
+    first: { Latest: 'Session latest' }, second: { Latest: 'Startup latest' },
+  } } }, { latest: true });
   const menu = quickMenu(page);
   await trigger(page, 'account').click();
   const second = menu.locator('.quick-star-row').filter({ hasText: 'second' }).locator('.quick-star');
   await second.click();
   await expect(second).toHaveAttribute('aria-pressed', 'true');
   await trigger(page, 'model').click();
+  await expect(star(page, 'Latest')).toHaveAccessibleDescription('Startup latest');
+  await expect(menu.locator('.quick-option[value="Latest"]')).toHaveAccessibleName('Session latest');
   await expect(star(page, 'm2')).toBeDisabled();
   await expect(menu.locator('.quick-option[value="m2"]')).toBeEnabled();
   await expect(menu.locator('.quick-option[value="s1"]')).toBeDisabled();

@@ -25,6 +25,21 @@ export type EntryCatalog = Readonly<{
   targets: readonly Readonly<ConfigOptions['targets'][number]>[];
 }>;
 
+export function optionLabel(option: EntryCatalog['models'][number], fallback = option.id) {
+  return option.display_name?.trim() || fallback;
+}
+
+export function modelLabel(models: EntryCatalog['models'], id: string | null | undefined,
+  provider?: string, account?: ConfigAccount | null) {
+  if (!id || !provider && !account) return id;
+  const inventory = models.filter(choice => (!provider || choice.account.agent_id === provider)
+    && (!account || same(choice.account, account)));
+  const exact = inventory.filter(choice => choice.id === id);
+  const matches = exact.length ? exact : inventory.filter(choice => choice.selection_aliases?.includes(id));
+  const name = matches.length ? optionLabel(matches[0], id) : id;
+  return matches.every(choice => optionLabel(choice, id) === name) ? name : id;
+}
+
 export function modelCapabilities(models: EntryCatalog['models'], id: string, nextId?: string) {
   const exact = models.filter(choice => choice.id === id);
   if (exact.length || id !== 'opus') return exact;

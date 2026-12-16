@@ -11,11 +11,17 @@ const updatedModels = [
 ];
 
 test('same-account tabs keep separate inventories when one runtime reconnects', async ({ page }) => {
-  await restore(page, [null, null], { singleEntry: { provider: 'codex' } });
+  const named = display_name => updatedModels.map(m => m.id === 'm0' ? { ...m, display_name } : m);
+  const refreshed = 'Codex with a very long refreshed name for compact windows';
+  await restore(page, [null, null], { singleEntry: { provider: 'codex' },
+    startupConfig: { 'pty-2': { models: [...named('Original Codex').slice(0, 1),
+      { ...updatedModels[1], id: 'm4' }] } } });
   for (const index of [0, 1]) {
     await runner(page, index).click();
     await expectQuickChoice(page, 'Model', 'm4');
   }
+  await expect(quickField(page, 'Model')).toHaveText('Original Codex');
+  await page.setViewportSize({ width: 800, height: 650 });
   await page.evaluate(async models => {
     const f = window.__nativeFixture, session = f.sessions.get('pty-2');
     session.control.state = 'connecting';
@@ -24,7 +30,11 @@ test('same-account tabs keep separate inventories when one runtime reconnects', 
     session.control.state = 'ready';
     session.control.presentationGeneration++;
     await f.publish('pty-2', true);
-  }, updatedModels);
+  }, named(refreshed));
+  const button = quickField(page, 'Model');
+  await expect(button).toHaveAccessibleName('Model · ' + refreshed);
+  await expect(button).toHaveAttribute('title', 'Model · ' + refreshed);
+  expect(await button.evaluate(el => el.scrollWidth > el.clientWidth && getComputedStyle(el).textOverflow === 'ellipsis')).toBe(true);
   await expectQuickChoice(page, 'Model', 'added');
   await page.locator('.single-entry').click();
   await expectQuickChoice(page, 'Model', 'added');

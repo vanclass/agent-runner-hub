@@ -465,6 +465,7 @@ fn latest_model_intent_and_concrete_preview_round_trip() {
         assert!(invalid.validate().is_err());
     }
     let option = json!({"id":"Latest","agent_id":"codex","effective_id":"m","default_reasoning_effort":"low",
+        "display_name":"Current model","selection_aliases":["saved"],
         "reasoning_efforts":["low"],"service_tiers":["default"]});
     let parsed: session_config::ModelOption = serde_json::from_value(option.clone()).unwrap();
     assert_eq!(serde_json::to_value(parsed).unwrap(), option);
