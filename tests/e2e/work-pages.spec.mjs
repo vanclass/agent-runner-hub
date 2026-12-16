@@ -1,4 +1,5 @@
 import { test, expect, transport, configure, create, activePty, useRunnerTestSettings } from './runner-test-setup.mjs';
+import { completedMarkdown } from './completed-markdown.mjs';
 import { generatedFixture } from './generated-image-fixture.mjs';
 import { tabAction } from './runner-tab-actions.mjs';
 import { PNG } from 'pngjs';
@@ -1043,6 +1044,25 @@ test('WG4 consumes producer packets across split OSC and Unicode boundaries', as
   expect(result).toEqual([['log', 'work', 'content'], 1, producer.events.slice(1).map(e => e.text).join('')]);
 });
 
+for (const variant of ['valid', 'wrong workload', 'missing body line']) {
+  test('late work binding for ' + variant, async ({ page }) => {
+    await setup(page, false, false, false, true);
+    const result = await page.evaluate(async ({ fixture: { pty, events }, variant }) => {
+      const { events: delivered, pages, send, frame } = window.pagesTest;
+      const [work, ...parts] = events;
+      if (variant === 'wrong workload') work.page.task_workload_id = 'another';
+      if (variant === 'missing body line') pty = pty.replace('<script>42</script>\r\n', '');
+      delivered.push(...parts.map((event, i) => ({ ...event, sequence: i + 1 })));
+      await send(pty);
+      const before = !!pages.mixed();
+      delivered.push({ ...work, sequence: delivered.length + 1 });
+      await send(frame('work_ready', { presentation_stream_id: 'stream', sequence: delivered.length }));
+      return [before, !!pages.mixed()];
+    }, { variant, fixture: producer });
+    expect(result).toEqual([false, variant === 'valid']);
+  });
+}
+
 test('WG4 incomplete, wrong and unavailable anchors keep ordinary text', async ({ page }) => {
   await setup(page, false, false, false, true);
   const result = await page.evaluate(async ({ events, pty }) => {
@@ -1079,6 +1099,98 @@ test('WG4 presents inert GFM from a producer receipt, then retires on a gap', as
   await expect(page.locator('.terminal-host .xterm-rows')).toContainText('<script>42</script>');
 });
 
+
+async function completedAnswer(page, combined, delayed) {
+  await setup(page, true, false, false, true);
+  const text = completedMarkdown(!combined);
+  if (!combined) {
+    expect(text.length).toBe(1296);
+    expect(Buffer.byteLength(text)).toBe(1298);
+  }
+  await page.evaluate(async ({ text, combined, delayed }) => {
+    const { stream, events, send, bind, packet, frame } = window.pagesTest;
+    const host = document.querySelector('.terminal-host');
+    let fiber = host[Object.keys(host).find(key => key.startsWith('__reactFiber$'))];
+    while (!fiber.memoizedProps?.session) fiber = fiber.return;
+    const view = window.pagesTest.mounted = fiber.memoizedProps.session.presentation;
+    view.resize(86, 25);
+    const start = bind(1, 'one') + packet('one', 'begin', { end: false });
+    const parts = [];
+    const range = (message, index) => {
+      const anchor = { stream_id: stream.streamId, writer_id: 'writer', batch: 2, index };
+      for (let offset = 0; offset < message.length; offset += 512) {
+        const end = Math.min(offset + 512, message.length);
+        parts.push({ anchor, execution_id: '1', turn_id: 't', content_id: 'item' + index, kind: 'agent_message',
+          type: 'content', text: message.slice(offset, end), start_offset: offset, end_offset: end,
+          final_fragment: end === message.length });
+      }
+      const body = '─'.repeat(60) + '\n\n' + message.replace(/`([^`]+)`/g, '\x1b[36m$1\x1b[0m') + '\n\n';
+      const source = { owner: { run_mode: 'task-run', repository_namespace: 'repo', task_number: '1' },
+        binding: { task_workload_id: '1' }, publication_identity: 'body' + index,
+        start_offset: 0, end_offset: body.replace(/\x1b\[\d+m/g, '').length,
+        final_fragment: true, acceptance_sequence: 3297 - Number(combined) + index, journal_sequence: null };
+      if (!combined && source.end_offset !== 1356) throw Error('Wrong styled contribution length');
+      return frame('range', { ...anchor, source, placed: true, origin: 'live' }) +
+        body.replaceAll('\n', '\r\n') + frame('end', anchor);
+    };
+    const bytes = (combined ? range('Earlier message', 0) : '') + range(text, Number(combined)) +
+      frame('commit', { batch: 2, count: combined ? 2 : 1 });
+    packet('unused', '', { start: false, end: false });
+    const publish = list => {
+      for (const part of list) events.push({ ...part, sequence: events.length + 1 });
+      return frame('work_ready', { presentation_stream_id: 'stream', sequence: events.length });
+    };
+    const tail = delayed ? parts.pop() : undefined;
+    await send(start + publish([...parts, parts.at(-1)]));
+    await view.drained();
+    await send(bytes + (delayed ? '\x1b[2A' : ''));
+    await view.drained();
+    if (tail) {
+      await send(publish([tail]));
+    }
+  }, { text, combined, delayed });
+}
+
+for (const scenario of ['combined', 'standalone', 'delayed']) test('completed Task Markdown ' + scenario, async ({ page }) => {
+  const combined = scenario === 'combined';
+  const delayed = scenario === 'delayed';
+  await completedAnswer(page, combined, delayed);
+  const mixed = page.locator('.mixed-output');
+  const verify = async () => {
+    await expect(mixed.locator('strong')).toHaveText(['WG4 Runner is implemented and partially verified.',
+      'Authenticated validation remains incomplete.']);
+    await expect(mixed.locator('th')).toHaveText(['Execution', 'Observed tokens', 'Outcome']);
+    await expect(mixed.locator('tbody tr').first().locator('td')).toHaveCount(3);
+    await expect(mixed).not.toContainText('|---|');
+    await expect(mixed).not.toContainText('**');
+    await expect(mixed.locator('code')).toHaveText(['sample.txt', 'sample_setting']);
+    await expect(mixed.locator('tbody')).toContainText('Codex visual processing');
+    if (combined) await expect(mixed.locator('article').first()).toHaveText('Earlier message');
+  };
+  await verify();
+  if (!delayed) {
+    await page.evaluate(async () => {
+      const { send, mounted } = window.pagesTest;
+      await send('\x1b[2A');
+      await mounted.drained();
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
+    await verify();
+  }
+  await page.evaluate(() => window.pagesTest.send('\x1b[2Bthread notice\r\nordinary output\r\n'));
+  await expect(mixed).toContainText('ordinary output');
+  await page.evaluate(() => window.pagesTest.mounted.resize(53, 17));
+  await verify();
+  await page.evaluate(() => {
+    const { send, bind, packet } = window.pagesTest;
+    return send(packet('one', 'done', { start: false }) + bind(2, 'two') + packet('two', 'next'));
+  });
+  for (const n of ['2', '1', '2']) {
+    await page.locator('.work-pages').getByText(n, { exact: true }).click();
+    if (n === '2') await verify();
+    else await expect(mixed).toHaveCount(0);
+  }
+});
 
 async function message(page, delayed = false, physical = 'single', mounted = true) {
   await setup(page, mounted, false, false, true);

@@ -411,6 +411,8 @@ def publish_mixed(runner, encoded, signals):
     publish(PresentationContent("agent_message", "summary", "task-7", "turn", markdown, references), markdown, 0)
     for index, image_id in enumerate(reversed(outputs), 1):
         publish(PresentationContent("generated_image", image_id, "task-7", "turn"), f"Completed sample {index}", index)
+    answer = (signals / "answer").read_text(encoding="utf-8")
+    publish(PresentationContent("agent_message", "final", "task-7", "turn", answer), answer, 4)
 
 
 def page_fixture(runner, case, signals):

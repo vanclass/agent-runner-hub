@@ -7,6 +7,7 @@ import { stageProducer } from './issue-sidebar-lifecycle.mjs';
 import { readyInstalledHub } from './runner-flow.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
 import { generatedFixture } from '../../e2e/generated-image-fixture.mjs';
+import { completedMarkdown } from '../../e2e/completed-markdown.mjs';
 
 async function checkControls(browser, hub) {
   const layout = () => browser.execute(() => {
@@ -39,6 +40,8 @@ async function observeMixed(browser, snapshot) {
     const photos = [...root.querySelectorAll('.output-image img')];
     return {
       urls: photos.map(photo => photo.src),
+      bold: [...root.querySelectorAll('article strong')].map(node => node.innerText),
+      headers: [...root.querySelectorAll('article table tr:first-child th')].slice(-3).map(node => node.innerText),
       placements: [...root.querySelectorAll('article h2')].map(h =>
         h.nextElementSibling?.querySelector('img')?.naturalWidth ? h.textContent : null),
       syntax: root.querySelector('article')?.innerText.includes('!['),
@@ -69,6 +72,9 @@ async function observeMixed(browser, snapshot) {
       if (!state || state[edge] > 2 || state.top + state.bottom < 100) return false;
       assert.deepEqual(state.urls, urls);
       assert.equal(state.decoded, 6);
+      assert.deepEqual(state.bold, ['Verified', 'WG4 Runner is implemented and partially verified.',
+        'Authenticated validation remains incomplete.']);
+      assert.deepEqual(state.headers, ['Execution', 'Observed tokens', 'Outcome']);
       assert.deepEqual(state.placements, ['Sol', 'Mira', 'Luna']);
       assert.equal(state.syntax, false);
       assert.deepEqual(state.rich, ['Results', 'Verified', 'Red', 'result 59']);
@@ -120,6 +126,7 @@ export function pageCase(source, coverage = false, mixed = false, latency = fals
       await stageProducer(source, root, true, './task-recovery-bootstrap.py');
       for (const name of ['availability', 'continuity', 'pages']) await signal(name);
       if (coverage) await signal('coverage');
+      if (mixed) await writeFile(path.join(root, 'signals/answer'), completedMarkdown(true));
       if (mixed) await writeFile(path.join(root, 'signals/mixed'), Buffer.from(generatedFixture().generatedPng).toString('base64'));
       await readyInstalledHub(browser, root);
     },
@@ -275,7 +282,29 @@ export function pageCase(source, coverage = false, mixed = false, latency = fals
         const { measurePages } = await import('./page-latency.mjs');
         return measurePages(browser, new HubActions(browser), identity, signal);
       }
-      if (mixed) return observeMixed(browser, snapshot);
+      if (mixed) {
+        const live = await observeMixed(browser, snapshot);
+        await signal('next-page');
+        const hub = new HubActions(browser);
+        await hub.wait(async () => (await inspect(browser)).output?.includes('independent eight'),
+          'Missing next work after mixed output');
+        for (const number of ['2', '1', '2']) {
+          await browser.execute(number => [...document.querySelectorAll('.work-pages button')]
+            .find(el => el.textContent === number).click(), number);
+          await hub.wait(async () => (await inspect(browser)).current === number, 'Wrong work page');
+          if (number === '1') {
+            assert.equal(await browser.execute(() => !!document.querySelector('.mixed-output')), false);
+            continue;
+          }
+          await hub.wait(() => browser.execute(() => {
+            const root = document.querySelector('.mixed-output');
+            return root?.querySelectorAll('article strong').length === 3 &&
+              [...root.querySelectorAll('article table tr')].at(-1)?.cells.length === 3 &&
+              root.querySelectorAll('.output-image img').length === 6;
+          }), 'Missing retained Markdown or images');
+        }
+        return { ...live, revisited: true };
+      }
       if (coverage) {
         const visible = () => browser.execute(() => {
           const rows = document.querySelector('.terminal-host > .xterm .xterm-rows');

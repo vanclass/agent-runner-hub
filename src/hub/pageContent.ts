@@ -20,10 +20,14 @@ export const sgr = /\x1b\[[\d;]*m/g;
 // Body geometry is verified only inside the complete committed publication. Runner's
 // completed presenter removes inline delimiters but keeps fenced code literal.
 function body(lines: string[] | LiveLines, start: number, end: number, content: Content): Block | undefined {
-  if (start < 0 || end > lines.length) return;
+  if (start < 0) return;
   // Supplemental blocks keep the whole witnessed publication as readable text.
-  if (content.kind === 'generated_image' || content.rich) return { start: end, end, content };
+  if (content.kind === 'generated_image' || content.rich)
+    return end <= lines.length ? { start: end, end, content } : undefined;
   if (content.kind !== 'agent_message' || !content.text) return;
+  // A cursor retreat can omit trailing blank rows from the snapshot. The
+  // committed range still bounds the match and every body line must exist.
+  end = Math.min(end, lines.length);
   const plain = (i: number) => lines.at(i)!.replace(sgr, '');
   const expected = content.text.replaceAll('\r\n', '\n').split('\n');
   while (start < end && !plain(start)) start++;
