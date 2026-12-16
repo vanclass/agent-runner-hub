@@ -12,6 +12,128 @@ const namedModels = [
   ...(id === 'Latest' && { agent_id: 'claude', effective_id: 'claude-opus-5-5', default_reasoning_effort: 'medium' }),
   ...(id === 'claude-opus-5-5' && { selection_aliases: ['opus'] }) }));
 
+async function watchPreferenceWrites(page) {
+  await page.evaluate(() => {
+    const setItem = Storage.prototype.setItem;
+    if (window.preferenceWrites !== undefined) {
+      window.preferenceWrites = 0;
+      return;
+    }
+    window.preferenceWrites = 0;
+    Storage.prototype.setItem = function (key, value) {
+      if (this === localStorage && key === 'agent-runner-hub.preferences.v1') window.preferenceWrites++;
+      return setItem.call(this, key, value);
+    };
+  });
+}
+
+async function expectCurrentModel(page, id) {
+  const rows = quickMenu(page).locator('.quick-option');
+  const checked = rows.getByText('✓', { exact: true });
+  await expect(rows.first()).toBeVisible();
+  await expect(quickMenu(page).locator('.quick-option[aria-current="true"]')).toHaveCount(id ? 1 : 0);
+  await expect(checked).toHaveCount(id ? 1 : 0);
+  if (id) {
+    const active = quickMenu(page).locator(`button[value="${id}"]`);
+    await expect(active).toHaveAttribute('aria-current', 'true');
+    await expect(active.getByText('✓', { exact: true })).toBeVisible();
+  }
+}
+
+for (const [requested, expected] of [
+  ['opus', 'claude-opus-5-5'], ['Latest', 'Latest'], ['default', 'default'],
+  ['fable', 'fable'], ['claude-opus-5-5', 'claude-opus-5-5'], ['haiku', 'haiku'],
+  ['missing', null], ['shared', null],
+]) test(`model checkmark for restored ${requested} on both surfaces`, async ({ page }) => {
+  const account = { agent_id: 'claude', profile_name: 'first' };
+  const models = namedModels.map(m => m.id === 'sonnet' || m.id === 'haiku'
+    ? { ...m, display_name: 'Same name', selection_aliases: ['shared', 'fable', 'default'] } : m);
+  const config = { provider: 'claude', models, current: { model: { id: requested, reasoning_effort: 'medium' } } };
+  const execution = { account, modelProvider: 'claude', model: requested, reasoning: 'medium', tier: 'default' };
+  await restore(page, [null], { latest: true, singleEntry: { provider: 'claude', execution },
+    startupConfig: { 'pty-1': config, 'pty-2': config } });
+  for (const [index, tab] of [page.locator('.single-entry'), runner(page, 0)].entries()) {
+    await tab.click();
+    if (requested === 'Latest' && index === 1) {
+      await page.evaluate(async () => {
+        const f = window.__nativeFixture;
+        const c = f.sessions.get('pty-1').feature.config;
+        c.latestId = 'claude-opus-5-5';
+        await f.publish('pty-1', true);
+      });
+      await expect(quickField(page, 'Model')).toHaveText('Opus 5.5');
+    }
+    await watchPreferenceWrites(page);
+    await quickField(page, 'Model').click();
+    await expect(quickMenu(page).locator('[value="claude-opus-5-5"]')).toBeVisible();
+    await expectCurrentModel(page, expected);
+    await page.keyboard.press('Escape');
+    expect(await page.evaluate(() => window.preferenceWrites)).toBe(0);
+  }
+  expect((await preferences(page)).singleEntry.execution).toMatchObject(execution);
+  expect((await evidence(page)).flatMap(effects)).toEqual([]);
+});
+
+test('open Runner menu follows refreshed alias metadata without changing settings', async ({ page }) => {
+  await setup(page, false, { latest: true, startupConfig: { 'pty-1': { provider: 'claude', models: namedModels,
+    current: { model: { id: 'opus', reasoning_effort: 'medium' } } } } });
+  const model = quickField(page, 'Model');
+  await watchPreferenceWrites(page);
+  await model.click();
+  await expectCurrentModel(page, 'claude-opus-5-5');
+  const before = await preferences(page);
+  const settings = (await evidence(page))[0].settings;
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture, session = f.sessions.get(window.__quickSession);
+    session.control.state = 'connecting';
+    await f.publish(window.__quickSession, true);
+    const c = session.feature.config, original = c.models();
+    c.models = () => [...original, { ...original[2], id: 'opus' }];
+    session.control.state = 'ready';
+    session.control.presentationGeneration++;
+    await f.publish(window.__quickSession, true);
+  });
+  await expect(model).toHaveAttribute('aria-expanded', 'true');
+  await expectCurrentModel(page, 'opus');
+  await page.keyboard.press('Escape');
+  await model.click();
+  await expectCurrentModel(page, 'opus');
+  expect(await preferences(page)).toEqual(before);
+  expect(await page.evaluate(() => window.preferenceWrites)).toBe(0);
+  expect((await evidence(page))[0].settings).toEqual(settings);
+  expect((await evidence(page)).flatMap(effects)).toEqual([]);
+});
+
+test('legacy menu uses the configured ID even with a different next execution', async ({ page }) => {
+  await setup(page);
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture, c = f.sessions.get(window.__quickSession).feature.config;
+    const configuration = c.configuration.bind(c);
+    c.configuration = () => ({ ...configuration(), next_execution: {
+      model: { id: 'm2', reasoning_effort: 'medium' }, service_tier: 'default' } });
+    await f.publish(window.__quickSession, true);
+  });
+  const model = quickField(page, 'Model');
+  await expect(model).toHaveText('m2');
+  await model.click();
+  await expectCurrentModel(page, 'm0');
+});
+
+test('pending choice leaves the active alias checked in the same account', async ({ page }) => {
+  await setup(page, false, { latest: true, startupConfig: { 'pty-1': { provider: 'claude', models: namedModels,
+    current: { model: { id: 'opus', reasoning_effort: 'medium' } } } } });
+  await quickField(page, 'Model').click();
+  await expectCurrentModel(page, 'claude-opus-5-5');
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture, c = f.sessions.get(window.__quickSession).feature.config;
+    const configuration = c.configuration.bind(c);
+    c.configuration = () => ({ ...configuration(), pending_settings: { model: { id: 'Latest' } } });
+    await f.publish(window.__quickSession, true);
+  });
+  await expect(quickMenu(page).locator('[value="Latest"] .quick-reserved')).toHaveCount(2);
+  await expectCurrentModel(page, 'claude-opus-5-5');
+});
+
 async function checkModelMenu(page, single) {
   const model = quickField(page, 'Model');
   await expect(model).toHaveAccessibleName('Model · Opus 5.5');
@@ -20,6 +142,8 @@ async function checkModelMenu(page, single) {
   const labels = quickMenu(page).locator('.quick-option-label');
   await expect(labels).toHaveText([...(single ? ['—'] : []), ...namedModels.map(m => m.display_name?.trim() || m.id)]);
   await expect(quickMenu(page).getByRole('button', { name: 'Fable 5.1', exact: true })).toBeVisible();
+  await expectCurrentModel(page, 'claude-opus-5-5');
+  await expect(quickMenu(page).locator('button[value="Latest"]')).toHaveAttribute('aria-current', 'false');
   expect(await labels.evaluateAll(rows => rows.every(row => row.getBoundingClientRect().right <= innerWidth))).toBe(true);
   await page.keyboard.press('Escape');
 }
@@ -43,7 +167,8 @@ for (const width of [800, 1280]) test(`Runner model names on both surfaces at ${
 
 test('Latest reservation registers, replaces, cancels and persists only after settlement', async ({ page }) => {
   await setup(page, false, { latest: true, destinationCatalogs: ['models'],
-    startupConfig: { 'pty-1': { modelNames: { second: { s2: 'Destination model' } } } } });
+    startupConfig: { 'pty-1': { current: { model: { id: 'Latest', reasoning_effort: 'low' } },
+      modelNames: { second: { s2: 'Destination model' } } } } });
   await page.evaluate(async () => {
     const f = window.__nativeFixture, s = f.sessions.get(window.__quickSession), c = s.feature.config;
     c.reservedAccount = c.accounts[1];
@@ -58,16 +183,23 @@ test('Latest reservation registers, replaces, cancels and persists only after se
   await expect(model).toHaveAttribute('aria-description', 'Reserved: Latest');
   await model.click();
   await expect(quickMenu(page).locator('button[value="Latest"] .quick-reserved')).toHaveCount(2);
+  await expectCurrentModel(page, null);
   await chooseQuick(page, 'Model', 'Destination model');
   await expect(model).toHaveAttribute('aria-description', 'Reserved: Destination model');
+  await model.click();
+  await expectCurrentModel(page, null);
+  await expect(quickMenu(page).locator('[value="s2"] .quick-reserved')).toHaveCount(2);
   expect(await page.evaluate(() => window.__nativeFixture.sessions.get(window.__quickSession)
     .feature.config.modelReservation.model.id)).toBe('s2');
   await chooseQuick(page, 'Model', 'Cancel reservation');
   await expect(model).not.toHaveAttribute('aria-description');
   await expect(quickField(page, 'Fast Mode')).toHaveAttribute('aria-description', 'Reserved: Fast on');
+  await model.click();
+  await expectCurrentModel(page, null);
+  await expect(quickMenu(page).locator('.quick-reserved')).toHaveCount(0);
   await chooseQuick(page, 'Model', 'Latest');
   await expect(model).toHaveAttribute('aria-description', 'Reserved: Latest');
-  await expect(model).toHaveAttribute('aria-label', 'Model · m0');
+  await expect(model).toHaveAttribute('aria-label', 'Model · fixture-concrete');
 
   const saved = async () => Object.values((await preferences(page))?.runnerSelections ?? {}).find(p => p.model)?.model;
   expect(await saved()).toBeUndefined();
@@ -85,6 +217,9 @@ test('Latest reservation registers, replaces, cancels and persists only after se
   await expect(model).toHaveText('fixture-concrete');
   await expect(model).not.toHaveAttribute('aria-description');
   await expect.poll(saved).toMatchObject({ model: 'Latest', reasoning_effort: 'max' });
+  await model.click();
+  await expectCurrentModel(page, 'Latest');
+  await expect(quickMenu(page).locator('.quick-reserved')).toHaveCount(0);
   const outcomes = await page.evaluate(() => window.__nativeFixture.sessions.get(window.__quickSession)
     .feature.features.results.flatMap(r => r.reply?.results?.map(step => step.reservation_outcome) ?? []));
   expect(outcomes).toEqual(['registered', 'replaced', 'cancelled', 'registered']);
@@ -167,6 +302,10 @@ test('Saved Claude alias uses the observed concrete model for Provider efforts',
     await f.publish(window.__quickSession, true);
   });
   await expect(quickField(page, 'Model')).toHaveText('fixture-opus');
+  await quickField(page, 'Model').click();
+  await expect(quickMenu(page).locator('[value="fixture-opus"]')).toBeVisible();
+  await expectCurrentModel(page, null);
+  await page.keyboard.press('Escape');
   const effort = quickField(page, 'Reasoning effort');
   await expect(effort).toHaveText('persistent');
   const size = await effort.evaluate(button => {
@@ -205,6 +344,8 @@ test('Latest stays qualified across Provider changes', async ({ page }) => {
     codex: { model: { agent_id: 'codex', model: 'Latest', reasoning_effort: 'max' } },
     claude: { model: { agent_id: 'claude', model: 'Latest' } },
   });
+  await quickField(page, 'Model').click();
+  await expectCurrentModel(page, 'Latest');
   const writes = (await evidence(page)).flatMap(s => effects(s))
     .filter(r => r.operation.endsWith('.apply') && r.desired.model?.id);
   expect(writes.map(r => r.desired.model)).toEqual([
@@ -578,6 +719,9 @@ test('Runner quick settings use scoped catalogs, confirmed receipts and originat
     return { account: current.account.profile_name, last: requests.filter(r => !r.operation.endsWith('.inspect')).slice(-2) };
   })).toMatchObject({ account: 'second' });
   await expect(bar.getByRole('button', { name: 'Account · second' })).toBeVisible();
+  await quickField(page, 'Model').click();
+  await expectCurrentModel(page, 's0');
+  await page.keyboard.press('Escape');
   await choose('Model · s0', 's1');
   await expect(bar).toHaveAttribute('aria-busy', 'false');
   const beforeDisabled = (await evidence(page)).flatMap(effects);

@@ -259,6 +259,11 @@ test('startup profile and saved model determine eligibility independently of ses
   await expect(menu.locator('.quick-option[value="s1"]')).toBeDisabled();
   await star(page, 's1').click();
   await expect(star(page, 's1')).toHaveAttribute('aria-pressed', 'true');
+  await expect(menu.locator('.quick-option[value="s1"]')).toHaveAttribute('aria-current', 'false');
+  const current = menu.locator('.quick-option[aria-current="true"]');
+  await expect(current).toHaveCount(1);
+  await expect(current).toHaveAttribute('value', 'm0');
+  await expect(current.getByText('✓', { exact: true })).toBeVisible();
   await trigger(page, 'fast').click();
   await expect(star(page, 'default')).toBeEnabled();
   await expect(star(page, 'fast')).toBeDisabled();

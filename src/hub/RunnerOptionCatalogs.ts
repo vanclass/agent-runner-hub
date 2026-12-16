@@ -29,13 +29,27 @@ export function optionLabel(option: EntryCatalog['models'][number], fallback = o
   return option.display_name?.trim() || fallback;
 }
 
-export function modelLabel(models: EntryCatalog['models'], id: string | null | undefined,
-  provider?: string, account?: ConfigAccount | null) {
-  if (!id || !provider && !account) return id;
+function modelMatches(models: EntryCatalog['models'], id: string, provider?: string, account?: ConfigAccount | null) {
   const inventory = models.filter(choice => (!provider || choice.account.agent_id === provider)
     && (!account || same(choice.account, account)));
   const exact = inventory.filter(choice => choice.id === id);
-  const matches = exact.length ? exact : inventory.filter(choice => choice.selection_aliases?.includes(id));
+  return exact.length ? exact : inventory.filter(choice => choice.selection_aliases?.includes(id));
+}
+
+export function modelSelectionId(models: EntryCatalog['models'], id: string | null | undefined,
+  provider?: string, account?: ConfigAccount | null) {
+  if (!id || !provider) return;
+  const matches = modelMatches(models, id, provider, account);
+  const candidate = matches[0]?.id;
+  if (candidate === id) return id;
+  if (id === 'Latest' || id === 'default' || candidate === 'Latest' || candidate === 'default') return;
+  if (matches.every(choice => choice.id === candidate)) return candidate;
+}
+
+export function modelLabel(models: EntryCatalog['models'], id: string | null | undefined,
+  provider?: string, account?: ConfigAccount | null) {
+  if (!id || !provider && !account) return id;
+  const matches = modelMatches(models, id, provider, account);
   const name = matches.length ? optionLabel(matches[0], id) : id;
   return matches.every(choice => optionLabel(choice, id) === name) ? name : id;
 }

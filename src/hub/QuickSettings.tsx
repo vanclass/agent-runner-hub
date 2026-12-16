@@ -8,7 +8,7 @@ import { accountAvatarKey, isAccountAvatarKey } from './accountAvatars';
 import type { RunnerTabAppearance } from './RunnerTabAppearance';
 import { DirectRootForm } from './DirectoryInput';
 import type { SubagentRole } from './runnerConfigContract';
-import { modelCapabilities, modelLabel, optionLabel, type EntryCatalog } from './RunnerOptionCatalogs';
+import { modelCapabilities, modelLabel, modelSelectionId, optionLabel, type EntryCatalog } from './RunnerOptionCatalogs';
 import { useStartupStars } from './StartupStars';
 import type { DefaultControl } from './startupDefaults';
 import './runnerQuickSettings.css';
@@ -160,7 +160,7 @@ type QuickSettingsProps = {
   roles?: { rows?: SubagentRole[]; committed?: SubagentRole;
     blocked: string; select: (row: SubagentRole, restart?: boolean) => void };
   catalog: EntryCatalog;
-  selection: ConfigDesired & { provider?: string; modelProvider?: string };
+  selection: ConfigDesired & { provider?: string; modelProvider?: string; requestedModelId?: string | null };
   onChange: (change: QuickChange) => void;
   installationRoot?: string;
   avatarPreview?: RunnerTabAppearance;
@@ -300,19 +300,26 @@ export function QuickSettings({ catalog, startupControl = catalog.startupControl
           </div>;
         }),
       ];
-      case 'model': return [
-        ...(preconfigure ? [unset(model?.id, () => apply({ model: { id: null } }))]
-          : reserved.model?.id ? [cancel('cancel', { model: { id: null } })] : []),
-        ...menuModels(models, stars.models).map(choice => {
-          const agent = choice.account.agent_id, id = choice.id;
-          const selected = id === model?.id && agent === (modelProvider ?? account?.agent_id ?? provider);
-          const label = optionLabel(choice);
-          return row(JSON.stringify([agent, id]), label, selected, () => apply({ model: { id } }, agent), {
-            agent, defaultOnly: !models.includes(choice),
-            value: id, description: scopeProvider || tuningAccount ? undefined : providerLabel(agent), reserved: id === reserved.model?.id,
-          });
-        }),
-      ];
+      case 'model': {
+        const currentProvider = modelProvider ?? account?.agent_id ?? provider;
+        const requested = preconfigure ? model?.id : selection.requestedModelId;
+        const currentId = modelSelectionId(models, requested, currentProvider, account);
+        const pendingId = modelSelectionId(models, reserved.model?.id, scopeProvider, tuningAccount);
+        return [
+          ...(preconfigure ? [unset(model?.id, () => apply({ model: { id: null } }))]
+            : reserved.model?.id ? [cancel('cancel', { model: { id: null } })] : []),
+          ...menuModels(models, stars.models).map(choice => {
+            const agent = choice.account.agent_id, id = choice.id;
+            const selectable = models.includes(choice);
+            const selected = selectable && agent === currentProvider && id === currentId;
+            const label = optionLabel(choice);
+            return row(JSON.stringify([agent, id]), label, selected, () => apply({ model: { id } }, agent), {
+              agent, defaultOnly: !selectable, reserved: selectable && agent === scopeProvider && id === pendingId,
+              value: id, description: scopeProvider || tuningAccount ? undefined : providerLabel(agent),
+            });
+          }),
+        ];
+      }
       case 'reasoning':
       case 'fast': return tuningOptions(field);
       case 'mode': {

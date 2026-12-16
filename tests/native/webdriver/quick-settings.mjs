@@ -77,6 +77,7 @@ export function quickSettings(runnerRoot, entryOnly = false, latestOnly = false)
           }));
         });
         return browser.execute(() => [...document.querySelectorAll('.quick-popover button.quick-option')].map(node => ({
+          id: node.value, checked: node.firstElementChild?.innerText === '✓',
           value: node.querySelector('.quick-option-label').textContent, selected: node.getAttribute('aria-current') === 'true',
           enabled: node.getAttribute('aria-disabled') === 'false',
           isAction: node.hasAttribute('aria-label')
@@ -195,11 +196,22 @@ export function quickSettings(runnerRoot, entryOnly = false, latestOnly = false)
         await close();
         await click(3);
         const models = await choices();
-        assert.ok(models.some(model => model.selected && model.value === before.current.model.id));
+        const requested = before.effective.model_selection?.id
+          ?? (before.effective.source === 'configuration' ? before.effective.model : undefined);
+        const inventory = before.options.models;
+        const exact = inventory.find(row => row.id === requested);
+        const aliases = inventory.filter(row => row.selection_aliases?.includes(requested));
+        const unique = aliases.length === 1 && !['Latest', 'default'].includes(requested)
+          && !['Latest', 'default'].includes(aliases[0].id) ? aliases[0] : undefined;
+        const expected = exact ?? unique;
+        const selectedIds = options => options.filter(row => row.selected).map(row => row.id);
+        assert.deepEqual(selectedIds(models), expected ? [expected.id] : []);
+        assert.ok(models.every(row => row.checked === row.selected));
         if (latestOnly) {
-          if (!connection.snapshot.features.sessionConfig.latest_model_selection || models[0].value !== 'Latest')
+          if (!connection.snapshot.features.sessionConfig.latest_model_selection || models[0].id !== 'Latest')
             throw new BlockedPrerequisite('Latest unavailable for the installed Runner account');
-          assert.equal((await hub.dom.state(button(3))).text, before.effective.model);
+          const modelText = id => inventory.find(row => row.id === id)?.display_name?.trim() || id;
+          assert.equal((await hub.dom.state(button(3))).text, modelText(before.effective.next_model));
           assert.equal((await hub.dom.state(button(4))).text, before.effective.reasoning_effort);
           const latest = inventorySource.options.models.find(choice => choice.id === 'Latest');
           assert.equal(latest.agent_id, before.current.account.agent_id);
@@ -211,9 +223,11 @@ export function quickSettings(runnerRoot, entryOnly = false, latestOnly = false)
           const { selection } = await observe(o => o.selection.model_selection?.id === 'Latest');
           assert.equal(selection.model_selection.reasoning_effort, before.current.model.reasoning_effort);
           await click(3);
-          assert.equal((await choices())[0].selected, true);
+          const latestChoices = await choices();
+          assert.deepEqual(selectedIds(latestChoices), ['Latest']);
+          assert.ok(latestChoices.every(row => row.checked === row.selected));
           await close();
-          assert.equal((await hub.dom.state(button(3))).text, selection.model);
+          assert.equal((await hub.dom.state(button(3))).text, modelText(selection.next_model));
           assert.equal((await hub.dom.state(button(4))).text, selection.reasoning_effort);
           if (!connection.snapshot.features.sessionConfig.latest_preference_restore)
             throw new BlockedPrerequisite('Installed Runner lacks saved Latest restoration support');
@@ -245,7 +259,7 @@ export function quickSettings(runnerRoot, entryOnly = false, latestOnly = false)
             id: plan.effective_model.id, reasoning_effort: plan.effective_model.reasoning_effort });
           const restored = await observe(o => o.selection.model_selection?.reasoning_effort === saved.reasoning_effort);
           assert.deepEqual(restored.selection.model_selection, saved);
-          assert.equal((await hub.dom.state(button(3))).text, restored.selection.model);
+          assert.equal((await hub.dom.state(button(3))).text, modelText(restored.selection.next_model));
           assert.equal((await hub.dom.state(button(4))).text, restored.selection.reasoning_effort);
           return { intent: saved, model: restored.selection.model, effort: restored.selection.reasoning_effort,
             restored: plan.desired.model, next: readback.next_execution.model };
@@ -291,7 +305,7 @@ export function quickSettings(runnerRoot, entryOnly = false, latestOnly = false)
         if (otherModel) {
           await click(3);
           const available = await choices();
-          const option = available.find(o => o.value === otherModel.id && o.enabled);
+          const option = available.find(o => o.id === otherModel.id && o.enabled);
           if (option) { await choose(available, option); await observe(o => (o.selection.model_selection?.id ?? o.selection.model) === otherModel.id); switchedModel = true; }
           else await close();
         }

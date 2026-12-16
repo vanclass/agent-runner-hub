@@ -16,13 +16,17 @@ export function RunnerQuickSettings({ session }: { session: RunnerSession }) {
   }, [config, i18n.language]);
   const observation = control.snapshot.state === 'ready' ? control.snapshot.observation : undefined;
   const settings = config.settings;
+  const observed = observation?.selection;
+  const requestedModelId = observed && !observed.model_selection && !config.capability?.latest_model_selection
+    ? observed.source === 'configuration' ? observed.model : undefined
+    : settings?.model?.id;
   const location = observation?.context_location;
   const pending = config.busy || quick.changeActive || confirmation.interactionBusy;
   const design = useDesignSelection(control, follow, pending);
   const reserved = { ...config.pendingSettings, account: config.reservedAccount, provider: config.reservedProvider };
   const locationLabel = location?.kind === 'target' && settings?.target ? location.label : undefined;
   return <QuickSettings startupControl={control} catalog={config.quickSettingsCatalog} installationRoot={session.installationRoot}
-    avatarPreview={session.tabView} selection={{ ...settings, provider: config.observedAgentId }}
+    avatarPreview={session.tabView} selection={{ ...settings, provider: config.observedAgentId, requestedModelId }}
     reserved={reserved} effectiveTier={observation?.selection.service_tier}
     nextModel={observation ? nextModel(observation) : config.actual?.next_execution?.model}
     roles={config.supportsRoles ? { rows: config.roles, committed: session.roles.committed,
