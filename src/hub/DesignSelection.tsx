@@ -10,11 +10,11 @@ function operationLabel(id?: string | null) {
   return id;
 }
 
-function ArtResult({ art, settled }: { art: ArtObservation; settled: boolean }) {
+function ArtResult({ art, settled, interrupted }: { art: ArtObservation; settled: boolean; interrupted: boolean }) {
   if (!art.workload_id) return null;
   const published = settled && !art.pending && art.outcome === 'corrected' && art.publication_revision;
   return <p>
-    {[art.inspection, art.correction, art.pending && art.pending + ' · /resume'].filter(Boolean).join(' · ')}
+    {[art.inspection, art.correction, art.pending, art.pending && interrupted && '/resume'].filter(Boolean).join(' · ')}
     {art.correction === 'corrected' && ('\n' + (published
       ? t('quick.published') + ' · ' + published : t('quick.artNotPublished')))}
     {'\n'}{art.workload_id}
@@ -51,6 +51,10 @@ export function useDesignSelection(control: RunnerControl, follow: () => void, p
   const invocation = typedRun.designRun;
   const recovered = recovery?.phase === 'completed' ? recovery.art : undefined;
   const evidence = recovered ?? invocation?.art ?? art;
+  const interrupted = !commands.designBusy && (recovered
+    ? recovery?.state === 'rejected' || recovery?.state === 'failure'
+    : invocation?.dispatch_status === 'returned' && !invocation.outcome_unknown
+      && invocation.owner_status !== 'SUCCESS' && !!invocation.art?.pending);
   const settled = recovered ? recovery?.state === 'accepted' && recovery.ownerStatus === 'SUCCESS'
     && recovery.outcome === recovered.outcome
     : invocation ? invocation.initiation_status === 'started' && invocation.dispatch_status === 'returned' && invocation.owner_status === 'SUCCESS'
@@ -109,7 +113,7 @@ export function useDesignSelection(control: RunnerControl, follow: () => void, p
     {artMode && <>
       {invocation && <p>{[invocation.initiation_status, invocation.dispatch_status, invocation.owner_status,
         invocation.outcome, invocation.code].filter(Boolean).join(' · ')}</p>}
-      {evidence && <ArtResult art={evidence} settled={settled} />}
+      {evidence && <ArtResult art={evidence} settled={settled} interrupted={interrupted} />}
       {result?.availability?.map(item => <p key={item.id}>{item.id} · {item.code}{'\n'}{item.reason}</p>)}
     </>}
     {status && <p>{resumed && revision && t('quick.resumed') + ' · '}{status}{'\n'}{revision}</p>}

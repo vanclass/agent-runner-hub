@@ -58,6 +58,28 @@ test('Single Entry holds the draft through selection and discusses without inspe
   expect((await requests(page, id)).filter(item => item.operation === 'run.invoke')).toHaveLength(1);
 });
 
+test('Active Art checkpoints show progress until the original invocation settles', async ({ page }) => {
+  const id = await open(page);
+  await select(page, true);
+  await send(page, '/run');
+  await expect.poll(() => requests(page, id)).toHaveLength(2);
+  await quickField(page, 'Design').click();
+  for (const pending of ['inventory', 'orders-ui', 'publication']) {
+    await page.evaluate(async ({ id, pending }) => {
+      const f = window.__nativeFixture;
+      Object.assign(f.sessions.get(id).control.observation.art_run, { workload_id: 'survey', pending });
+      await f.publish(id);
+    }, { id, pending });
+    await expect(quickMenu(page)).toContainText(pending);
+    await expect(quickMenu(page)).not.toContainText('/resume');
+  }
+  await result(page, id, { inspection: 'inspected', correction: 'corrected',
+    outcome: 'corrected', publication_revision: 'published-sha' });
+  await page.evaluate(id => window.__nativeFixture.sessions.get(id).run.publish(), id);
+  await expect(quickMenu(page)).toContainText('Published · published-sha');
+  expect((await requests(page, id)).filter(r => r.operation === 'run.invoke')).toHaveLength(1);
+});
+
 test('Art Run reconciles the same receipt on reconnect without sending another instruction', async ({ page }) => {
   const id = await open(page);
   await select(page);
@@ -76,6 +98,59 @@ test('Art Run reconciles the same receipt on reconnect without sending another i
   const [invoke, status, ...later] = await requests(page, id);
   expect(invoke.operation).toBe('run.invoke');
   expect(later).toEqual([status]);
+});
+
+test('Lost Art status keeps the receipt and reconciles publication without replay', async ({ page }) => {
+  const id = await open(page);
+  await select(page, true);
+  await page.evaluate(id => {
+    const { run } = window.__nativeFixture.sessions.get(id);
+    const submit = run.submit.bind(run);
+    run.submit = async request => {
+      const admission = await submit(request);
+      if (request.operation === 'run.status' && run.requests.length === 2) throw new Error('status transport lost');
+      return admission;
+    };
+  }, id);
+  await send(page, '/run');
+  await quickField(page, 'Design').click();
+  await expect(quickMenu(page)).toContainText('status transport lost');
+  await expect(quickMenu(page)).not.toContainText('/resume');
+  await expect(quickMenu(page)).not.toContainText('Published');
+  await page.keyboard.press('Escape');
+  await result(page, id, { outcome: 'corrected', correction: 'corrected', publication_revision: 'original' });
+  await send(page, '/resume');
+  await quickField(page, 'Design').click();
+  await expect(quickMenu(page)).toContainText('Published · original');
+  const [invoke, status, ...later] = await requests(page, id);
+  expect(invoke.operation).toBe('run.invoke');
+  expect(later).toEqual([status]);
+  expect(await page.evaluate(() => window.__nativeFixture.commands.some(c => c.command === '/resume'))).toBe(false);
+});
+
+test('Surveyor and repeated Artist turns do not announce overall completion', async ({ page }) => {
+  const { exportTransport } = await import('./work-notification-fixture.mjs');
+  await exportTransport(page, transport);
+  await page.addInitScript(() => localStorage.setItem('agent-runner-hub.preferences.v1', JSON.stringify({
+    version: 1, language: 'en', theme: 'light', singleEntry: {}, desktopWorkPopups: true,
+  })));
+  await configure(page);
+  await create(page);
+  const id = await activePty(page);
+  await expect.poll(() => page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.requests
+    .some(request => request.operation === 'work.list'), id)).toBe(true);
+  await page.evaluate(async id => {
+    const { terminalWork } = await import('/tests/fixtures/work.ts');
+    for (const [i, role_id] of ['art_surveyor', 'artist', 'artist', 'design_advisor'].entries()) {
+      const work = terminalWork(i + 1, i + 1, { run_mode: 'art-run', state: 'succeeded',
+        terminal: true, outcome: 'succeeded', owner: 'subagent_settlement',
+        work_id: { kind: 'subagent_turn', id: 'inspection', role_id,
+          workload_name: 'inspection_1', original_session_id: 'original' } });
+      window.__nativeFixture.notify(id, 'work.changed', { change: 'updated', work });
+    }
+  }, id);
+  await expect.poll(() => page.evaluate(() => window.exportFixture.cards.map(c => c.heading)))
+    .toEqual(['Work Completed']);
 });
 
 test('Art history renders separate retries, usage and one committed completion', async ({ page }) => {
@@ -148,6 +223,7 @@ for (const outcome of ['compliant', 'corrected', 'partial', 'interrupted']) {
     await quickField(page, 'Design').click();
     await expect(quickMenu(page)).toContainText('report.json');
     await expect(quickMenu(page)).toContainText(interrupted ? 'Publication unconfirmed' : outcome);
+    if (interrupted) await expect(quickMenu(page)).toContainText('publication · /resume');
     if (outcome === 'corrected') await expect(quickMenu(page)).toContainText('Published · published-sha');
     else await expect(quickMenu(page)).not.toContainText('Published');
   });

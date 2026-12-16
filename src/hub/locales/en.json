@@ -1242,7 +1242,7 @@
     "designDraft": "Select a registered project and a Design domain, then send your draft.",
     "artDraft": "Select a project, design domain and operation before sending.",
     "artPending": "Inspection pending",
-    "artUnknown": "Art Run unconfirmed. Check Runner or use /resume. {{reason}} {{status}}",
+    "artUnknown": "Art Run unconfirmed. Check Runner. {{reason}} {{status}}",
     "artResume": "Use /resume without instructions.",
     "inspect": "Full inspection",
     "inspectCorrect": "Full inspection and correction",

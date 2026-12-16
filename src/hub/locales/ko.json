@@ -1242,7 +1242,7 @@
     "designDraft": "등록된 프로젝트와 디자인 도메인을 선택한 후 초안을 보내세요.",
     "artDraft": "프로젝트, 디자인 분야와 작업을 선택한 후 보내세요.",
     "artPending": "전수조사 진행 대기 중",
-    "artUnknown": "Art Run 결과 미확인. Runner를 확인하거나 /resume을 사용하세요. {{reason}} {{status}}",
+    "artUnknown": "Art Run 결과 미확인. Runner를 확인하세요. {{reason}} {{status}}",
     "artResume": "새 지시 없이 /resume을 입력하세요.",
     "inspect": "전수조사",
     "inspectCorrect": "전수조사 및 교정",
