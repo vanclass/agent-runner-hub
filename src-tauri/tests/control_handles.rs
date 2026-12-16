@@ -115,6 +115,9 @@ while True:
         time.sleep(.1)
         send(request_id=request_id,status='accepted',phase='completed',reference=reference,recovery_status='recovered',outcome_unknown=False)
         continue
+    if packet['operation']=='session_config.inspect' and 'execution_context' not in packet:
+        send(request_id=request_id,status='accepted',phase='completed',api_version=1,current={'model':False})
+        continue
     if packet['operation']=='session_config.inspect':
         assert packet['api_version']==1 and packet['execution_context']=='test' and packet['agent_id']=='codex'
         assert not any(key in packet for key in ['offset','account','options_revision'])
@@ -328,6 +331,21 @@ fn authenticated_roundtrip(observation_failure: bool) {
             assert_eq!(reply.authoritative, Some(true)); assert_eq!(reply.terminal, Some(true)); break;
         }
         assert!(Instant::now() < deadline, "{snapshot:?}"); thread::sleep(Duration::from_millis(10));
+    }
+    let inspect = control::features::Request::SessionConfig(serde_json::from_value(serde_json::json!({
+        "operation":"session_config.inspect","api_version":1})).unwrap());
+    let control::features::Admission::Submitted { id, .. } = client.feature(inspect) else { panic!("Inspection not admitted") };
+    loop {
+        let snapshot = client.snapshot();
+        assert_eq!(snapshot.state, "ready");
+        if let Some(result) = snapshot.features.results.iter().find(|r| r.id == id && r.phase.as_deref() == Some("completed")) {
+            assert_eq!(result.state, "failure");
+            assert_eq!(result.code.as_deref(), Some("CONFIG_RECEIPT_UNVERIFIED"));
+            assert!(result.reply.is_none());
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(10));
     }
     let select = control::features::Request::SessionConfig(serde_json::from_value(serde_json::json!({
         "operation":"session_config.inspect","api_version":1,"execution_context":"test","agent_id":"codex"})).unwrap());

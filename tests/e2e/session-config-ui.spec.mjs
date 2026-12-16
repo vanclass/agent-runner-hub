@@ -1,5 +1,6 @@
 import { chooseQuick, expectQuickChoice, quickField, quickMenu, setQuickRoot } from './quick-settings-actions.mjs';
 import { chooseAppPreference } from './application-menu.mjs';
+import { generatedFixture } from './generated-image-fixture.mjs';
 import { drop } from './composer-drop.mjs';
 import { mountedRunner } from '../native/webdriver/mounted-runner.mjs';
 import { testBrowser } from './test-browser.mjs';
@@ -17,6 +18,83 @@ async function open(page, options = {}) {
   await quickField(page, 'Run Mode').focus();
   await expect(quickField(page, 'Run Mode')).toBeEnabled();
 }
+
+test('unreadable configuration receipts leave running tab and independent controls intact', async ({ page }) => {
+  await open(page, { quick: true, ...generatedFixture() });
+  await composer(page).fill('retain draft');
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture, session = f.sessions.get('pty-1');
+    session.control.activity = 'running';
+    const { terminalWork } = await import('/tests/fixtures/work.ts');
+    const work = terminalWork(7, 1, { run_mode: 'task-run', work_id: { kind: 'task', id: 't7' } });
+    session.feature.observations.set(work.observation_id, work);
+    f.notify('pty-1', 'work.changed', { work, change: 'created' });
+    const c = session.feature.config, notify = c.changed;
+    const failures = new Set(['session_config.plan', 'session_config.apply']);
+    c.changed = () => {
+      const result = c.features.results.at(-1);
+      if (result?.phase === 'completed' && failures.delete(result.operation)) {
+        result.reply = null;
+        result.state = result.operation.endsWith('.plan') ? 'failure' : 'outcome-unknown';
+        result.code = 'CONFIG_RECEIPT_UNVERIFIED';
+      }
+      notify();
+    };
+    await f.publish('pty-1');
+  });
+  const retained = async () => {
+    await expect(page.locator('.runner-row .status-dot').first()).toHaveAccessibleName('Running');
+    await expect(page.locator('.xterm-rows')).toContainText('pty-1:');
+    await expect(page.locator('.generated-image-preview img')).toHaveJSProperty('naturalWidth', 2);
+    await expect(composer(page)).toHaveValue('retain draft');
+    await expect(composer(page)).toBeEnabled();
+    await expect(page.getByRole('button', { name: 'Recover', exact: true })).toHaveCount(0);
+    await expect(quickField(page, 'Run Mode')).toHaveText('Task Run');
+    await expect(quickField(page, 'Account')).toBeEnabled();
+    await expectQuickChoice(page, 'Account', 'second');
+    expect(await page.evaluate(() => {
+      const s = window.__nativeFixture.sessions.get('pty-1');
+      return [s.control.state, s.feature.observations.get('terminal:7')?.state];
+    })).toEqual(['ready', 'active']);
+  };
+  await retained();
+  await chooseQuick(page, 'Model', 'm2');
+  await expect(page.locator('.runner-output-diagnostic')).toContainText('CONFIG_RECEIPT_UNVERIFIED');
+  await expect(quickField(page, 'Model')).toHaveText('m0');
+  await retained();
+  await chooseQuick(page, 'Model', 'm2');
+  await expect(page.locator('.runner-output-diagnostic').filter({ hasText: 'Runner inspection confirms' })).toBeVisible();
+  await expect(page.locator('.runner-output-diagnostic').filter({ hasText: /identity|terminated/i })).toHaveCount(0);
+  await expect(quickField(page, 'Model')).toHaveText('m2');
+  await retained();
+  await chooseQuick(page, 'Reasoning effort', 'high');
+  await expect(quickField(page, 'Reasoning effort')).toHaveText('high');
+});
+
+test('inconclusive configuration inspection still permits an independent change', async ({ page }) => {
+  await open(page, { quick: true });
+  await page.evaluate(() => {
+    const c = window.__nativeFixture.sessions.get('pty-1').feature.config, notify = c.changed;
+    c.changed = () => {
+      const result = c.features.results.at(-1);
+      if (result?.phase === 'completed' && result.operation === 'session_config.apply' && !c.postApplyFailure) {
+        c.postApplyFailure = true;
+        c.current.run_mode = 'task-run';
+        Object.assign(result, { reply: null, state: 'outcome-unknown', code: 'CONFIG_RECEIPT_UNVERIFIED' });
+      }
+      notify();
+    };
+  });
+  await chooseQuick(page, 'Run Mode', 'Issue Run');
+  await expect(page.locator('.runner-output-diagnostic')).toContainText('last known values');
+  await expect(quickField(page, 'Run Mode')).toHaveText('Task Run');
+  await chooseQuick(page, 'Account', 'second');
+  await expect(quickField(page, 'Account')).toHaveText('second');
+  await expect(composer(page)).toBeEnabled();
+  expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.config.requests
+    .filter(r => r.operation.endsWith('.apply')).map(r => r.desired))).toEqual([
+      { run_mode: 'issue-run' }, { account: { agent_id: 'codex', profile_name: 'second' } }]);
+});
 
 test('session submission uses confirmed Quick Settings on its own tab', async ({ page }) => {
   await open(page, { quick: true });

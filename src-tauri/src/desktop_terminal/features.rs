@@ -184,7 +184,14 @@ impl Features {
         result.code = super::result_code(packet);
         if finished {
             result.presentation_disposition = packet.get("presentation_disposition").cloned();
-            match request.response(packet, id) {
+            let reply = request.response(packet, id).and_then(|reply| {
+                if matches!(&reply, Response::SessionConfig(session_config::Response::TestSelection(_))) {
+                    let root = self.runner_root.as_deref().ok_or("Unbound Runner installation")?;
+                    session_config::verify_test_installation(packet, root)?;
+                }
+                Ok(reply)
+            });
+            match reply {
                 Ok(reply) => {
                     // Inspection is complete. The uncertainty belongs to the previous release.
                     if request.operation() == "workload.detach.inspect" && packet["status"] == "accepted" {
@@ -195,6 +202,19 @@ impl Features {
                         result.state = "outcome-unknown".into();
                     }
                     result.reply = Some(reply);
+                }
+                Err(_) if matches!(request, Request::SessionConfig(_)) => {
+                    let mutation = matches!(request, Request::SessionConfig(r) if r.mutates());
+                    result.state = if state == "rejected" {
+                        "rejected"
+                    } else if mutation && result.admission != "rejected" {
+                        "outcome-unknown"
+                    } else {
+                        "failure"
+                    }.into();
+                    if result.code.is_none() {
+                        result.code = Some("CONFIG_RECEIPT_UNVERIFIED".into());
+                    }
                 }
                 Err(_) if matches!(request, Request::Recovery(_)) => {
                     result.state = if request.recovery_mutation().is_some() && (result.admission != "rejected" || matches!(request, Request::Recovery(recovery::Request::Recover { .. })))

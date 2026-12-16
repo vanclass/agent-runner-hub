@@ -637,10 +637,10 @@ impl Protocol {
             }
         }
         if let Some(request) = &pending.feature {
-            if finished && state == "accepted" && matches!(request,
-                features::Request::SessionConfig(session_config::Request::Inspect { execution_context: Some(_), .. })) {
-                let root = self.snapshot.features.runner_root.as_deref().ok_or("Unbound Runner installation")?;
-                session_config::verify_test_installation(&packet, root)?;
+            if matches!(request, features::Request::SessionConfig(_)) && finished && status != "accepted"
+                && matches!(result_code(&packet).as_deref(), Some("AUTHENTICATION_FAILED"
+                    | "SESSION_IDENTITY_MISMATCH" | "REQUEST_ID_NOT_INCREASING" | "UNSUPPORTED_VERSION")) {
+                return Err("Runner rejected the control protocol");
             }
             self.snapshot.features.response(id, request, state, finished, &packet)?;
         }

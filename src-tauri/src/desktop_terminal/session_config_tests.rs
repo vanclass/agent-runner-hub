@@ -377,7 +377,21 @@ fn inspection_requires_a_valid_options_revision_even_on_a_single_page() {
         "options_page":{"offset":0,"totals":{},"next_offset":null}});
     reply["effective"] = json!({"account":"first","model":"m","reasoning_effort":"medium","service_tier":"default",
         "source":"session","next_model":"m","next_reasoning_effort":"medium","next_service_tier":"default"});
-    assert!(inspect().response(&reply, 2).is_ok());
+    reply["current"]["run_mode"] = json!("future-mode");
+    assert!(matches!(inspect().response(&reply, 2).unwrap(),
+        features::Response::SessionConfig(session_config::Response::Inspect(i)) if i.current.run_mode == "future-mode"));
+    let mut protocol = configured();
+    protocol.feature_request(inspect(), "private").unwrap();
+    let mut malformed = packet(2, "accepted", "completed");
+    malformed.as_object_mut().unwrap().extend(reply.as_object().unwrap().clone());
+    malformed["current"]["model"]["id"] = json!({});
+    assert_eq!(inspect().response(&malformed, 2).unwrap_err(), "Malformed session configuration completion");
+    protocol.response(malformed).unwrap();
+    assert_eq!(protocol.snapshot.features.results[0].state, "failure");
+    assert!(protocol.pending.is_empty());
+    protocol.feature_request(plan(), "private").unwrap();
+    protocol.response(planned(3)).unwrap();
+    assert_eq!(protocol.snapshot.features.results[0].state, "accepted");
     for invalid in [Value::Null, json!(""), json!("A".repeat(64)), json!(false)] {
         reply["options_revision"] = invalid;
         assert!(inspect().response(&reply, 2).is_err());
@@ -516,6 +530,56 @@ fn feature_completion_is_not_an_observation_and_keeps_exact_correlation() {
     assert!(protocol.pending.is_empty());
     let public = serde_json::to_value(protocol.public_snapshot()).unwrap().to_string();
     assert!(!public.contains("private")); assert!(!public.contains("connection_id")); assert!(!public.contains("session_id"));
+}
+#[test]
+fn malformed_config_results_settle_only_the_correlated_operation() {
+    for operation in ["apply", "confirm_reservation"] {
+        let mut protocol = configured();
+        let mut cap = capability();
+        cap["operations"].as_array_mut().unwrap().push(json!("session_config.confirm_reservation"));
+        protocol.snapshot.features.discover(&json!({"session_config":cap}));
+        let mutation: features::Request = serde_json::from_value(json!({"feature":"session_config",
+            "request":{"operation":format!("session_config.{operation}"),"api_version":1,
+            "desired":{"target":"workspace"},"revision":"a".repeat(64),"plan_id":"b".repeat(64)}})).unwrap();
+        protocol.feature_request(plan(), "private").unwrap();
+        protocol.feature_request(mutation.clone(), "private").unwrap();
+        let mut bad = planned(2);
+        bad["desired"]["target"] = json!([]);
+        protocol.response(bad).unwrap();
+        assert_eq!(protocol.snapshot.features.results[0].state, "failure");
+        assert!(protocol.pending.contains_key(&3));
+        protocol.response(packet(3, "accepted", "queued")).unwrap();
+        let mut malformed = packet(3, "accepted", "completed");
+        malformed.as_object_mut().unwrap().extend(json!({"api_version":1,"apply_status":"applied",
+            "atomic":false,"outcome_unknown":false,"results":[{"setting":"target","outcome":"success",
+            "committed":{"target":false}}]}).as_object().unwrap().clone());
+        protocol.response(malformed.clone()).unwrap();
+        let result = &protocol.snapshot.features.results[1];
+        assert_eq!(result.state, "outcome-unknown");
+        assert_eq!(result.code.as_deref(), Some("CONFIG_RECEIPT_UNVERIFIED"));
+        assert!(result.reply.is_none());
+        assert!(protocol.pending.is_empty());
+        protocol.feature_request(mutation, "private").unwrap();
+        malformed["request_id"] = json!(4);
+        malformed["status"] = json!("rejected");
+        protocol.response(malformed).unwrap();
+        assert_eq!(protocol.snapshot.features.results.last().unwrap().state, "rejected");
+        protocol.feature_request(plan(), "private").unwrap();
+        for field in ["session_id", "process_id", "connection_id", "request_id", "phase"] {
+            let mut wrong = planned(5);
+            wrong[field] = json!(999);
+            assert!(protocol.response(wrong).is_err());
+        }
+        for code in ["AUTHENTICATION_FAILED", "SESSION_IDENTITY_MISMATCH", "REQUEST_ID_NOT_INCREASING"] {
+            let mut rejected = packet(5, "rejected", "completed");
+            rejected["code"] = json!(code);
+            assert!(protocol.response(rejected).is_err());
+        }
+        protocol.response(planned(5)).unwrap();
+        assert!(protocol.pending.is_empty());
+        assert_eq!(protocol.snapshot.features.results.last().unwrap().state, "accepted");
+        assert_eq!(protocol.snapshot.state, "ready");
+    }
 }
 #[test]
 fn rejected_feature_request_does_not_close_a_healthy_control_channel() {

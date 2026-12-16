@@ -1,0 +1,35 @@
+# Session Report
+
+## 1. Task Info
+- Task Number: 783
+- Task Title: Isolate malformed Runner session configuration receipts
+- Task Title (KR): Runner 세션 설정 응답 오류 격리
+- Summary: Keep authenticated Local Control and tab state usable when a configuration result cannot be decoded. Verify uncertain changes through Runner inspection.
+- Summary (KR): 설정 응답을 읽지 못해도 인증된 로컬 제어 연결과 탭 상태를 유지하고 변경 결과는 Runner 조회로 확인합니다.
+
+## 2. Work Plan
+- Trace native envelope, receipt and pending request handling into Hub configuration, account and recovery consumers.
+- Isolate invalid receipts, preserve rejection and transport semantics, and reconcile uncertain mutations once without replay.
+- Exercise focused native and browser cases for settlement, connection integrity, retained tab state and related workflows. Record observations and remaining verification gaps.
+
+## 3. Work Summary
+- Reproduced the exact decoder error with an object in current.model.id. A valid unfamiliar run_mode string decodes unchanged. The reported older build and original wire reply were unavailable, so which field or build difference caused that incident is unknown.
+- Traced the previous failure path from session_config.rs through the uncaught features.rs error to Protocol::response in control.rs. The error returned before pending removal and FIFO advancement. The Windows serve loop propagated it to disconnect, clearing unrelated requests and capabilities. RunnerControl.stop then closed RunnerConfigService and invalidated tab consumers. Missing observations can remove Quick Settings values and expose recovery. This trace does not prove that the original process exited or that every reported UI symptom had the same cause.
+- Kept envelope and identity enforcement in Local Control. Moved test-installation validation under feature settlement and isolated malformed reads, rejections and uncertain writes. No partial reply is published. The existing pending and timeout owners finish normally. No reservation protocol, unsupported mode policy, interaction controls or automatic restart behavior changed.
+- RunnerConfigService owns readback for an unreadable completed Apply or confirmation. It requests a fresh scoped page because pre-change values and cached choices cannot verify the effect. The original receipt remains separate from current and reserved settings. Connection, Provider revision and request order fence readback. RunnerQuickConfig reports matches, differences or last-known values and can refresh divergent live observations. Dependent writes stay serialized. Work assignment still requires its own evidence. No mutation is replayed.
+- Checked AgentRunnerHub PROJECT_POLICY_INDEX.md and applied runner_information_retrieval_policy.md. Updated the existing docs/implementation_specs/runner_session_config.md contract reached through IMPLEMENTATION_SPEC_INDEX.md. The registered service, native and browser test routes still apply. Linked src-tauri/tests/control_handles.rs to the transport boundary and checked the affected headings, path and behavior against source.
+
+## 4. Validation Evidence
+- Native Windows validation used the managed Tauri staging tool with the control::tests filter (142 passed), then the control_handles integration target after adding explicit protocol rejection checks (158 passed, two opt-in tests omitted by default). Ran both omitted tests directly from that target with the fixture's Python interpreter, serially. Both passed. Build warnings concerned unused test-target imports and methods.
+- The protocol tests exercised malformed inspect, plan, Apply and confirm_reservation, nested model and target types, unfamiliar mode strings, queued mutation uncertainty, explicit rejection, pending removal and later valid replies. Invalid session, process, connection, phase and request IDs failed. AUTHENTICATION_FAILED, SESSION_IDENTITY_MISMATCH and REQUEST_ID_NOT_INCREASING remained fatal. The Windows child checked each outgoing key and identity. The private-pipe fixture stayed ready after a malformed inspect and completed a valid test-account read in the same generation. Real fixture EOF preserved disconnect uncertainty. These tests use a controlled peer, not a live account.
+- Final npm run test:e2e selection passed 102 cases. Report under test-results/web-app/059d3490-945e-4fef-b9ed-43337befc5c6/report/index.html. Included session-config, session-config-delivery, session-config-ui, quick-settings-startup, two Single Entry cases and the disconnected live tab recovery case. Matching, differing and inconclusive readback, subsequent inspection, unreadable confirmation, rejection, late delivery, normal changes, reservations, startup restoration, assignment and release passed without automatic mutation replay.
+- Chromium Runner tab with fixture transport showed Running before and after failure, ready control on the same tab, active work, retained terminal history, a decoded generated PNG preview and the unchanged editable draft. Quick Settings retained Task Run, Account and Model. Account choices opened. Model remained m0 after failed planning, became m2 after inspection and accepted a later reasoning change. No identity or termination diagnostic or Recover button appeared. A separate inconclusive mode change displayed last-known guidance and allowed a successful Account change. A simulated actual disconnect offered Recover and opened a new session.
+- First UI run matched two separate diagnostic cards. Inspected the screenshot and narrowed the assertion to the readback card. A broader run passed 95 and failed two catalog checks because optional roles were absent. Updated those checks to assert absent roles and empty inventories separately. Corrected shell filter quoting and test line selectors using Playwright discovery. Reran affected checks and the final selection above. TypeScript and Vite build passed with a chunk-size advisory. Four localization tests and catalog checks passed. Diff whitespace, UTF-8 and LF checks passed.
+- The original older Hub binary and incompatible payload were unavailable. The native pipe test and rendered Hub test exercise complementary boundaries. No installed production Runner fault injection, packaged native UI replay, real Provider work or genuine image generation was performed. The browser fixture supplied the active work and PNG. The actual historical field mismatch and full installed end-to-end incident remain unverified.
+
+## 5. User Verification Message
+- The controlled Runner tab stayed connected and usable through unreadable settings replies. A warning distinguishes last-known values from verified settings. The Hub did not repeat the mutation. Native transport and Chromium regression checks passed. The older build's exact incompatible payload remains unknown.
+
+<!-- TASK_END_RUNTIME_METADATA_BEGIN -->
+artifact_ref_json: {"repository_namespace":"project-d095b183621fc82fa74029d3","task_number":"783","task_workload_id":"714400c569b54b5c94d6fe873c21228c"}
+<!-- TASK_END_RUNTIME_METADATA_END -->

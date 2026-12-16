@@ -161,7 +161,8 @@ for (const fault of ['', 'token']) test(`destination models use a session-local 
     return { joined, offsets: a.fixture.requests.map(r => r.offset), peerRequests: b.fixture.requests.length,
       models: models.map(model => model.id),
       retained: options.models.filter(model => model.account.profile_name === 'second').map(model => model.id),
-      isolated: Object.values(other).every(rows => !rows.length), settings: b.fixture.current.account.agent_id };
+      isolated: other.roles === undefined && [other.providers, other.accounts, other.models, other.modes, other.targets]
+        .every(rows => rows.length === 0), settings: b.fixture.current.account.agent_id };
   }, fault);
   expect(result).toEqual({ joined: true, offsets: fault ? [0, 2] : [0, 2, 4], peerRequests: 6,
     models: fault ? [] : ['s0', 's1', 's2', 's3', 's4'], retained: ['s0', 's1', 's2', 's3', 's4'],
@@ -472,6 +473,76 @@ test('draft edits and fresh Runner state invalidate plans without silently repla
   });
   expect(result).toEqual({ edited: true, stale: true, applyCount: 1 });
 });
+
+test('unreadable confirmation uses reserved settings without manufacturing a commit', async ({ page }) => {
+  await page.goto('/');
+  const evidence = await page.evaluate(async () => {
+    const { fixture, service } = (await import('/tests/fixtures/sessionConfig.ts')).createConfigHarness();
+    const operation = 'session_config.confirm_reservation';
+    fixture.features.sessionConfig.operations.push(operation);
+    fixture.changed();
+    const plan = fixture.plan.bind(fixture);
+    fixture.plan = desired => ({ ...plan(desired), plan_status: 'confirmation_required',
+      continuation: { operation, interaction_owner: 'runner_terminal' }, reservations: { run_mode: desired } });
+    const inspect = fixture.inspection.bind(fixture);
+    fixture.inspection = () => ({ ...inspect(), pending_settings: fixture.rootReservation, post_run_actions: [] });
+    const notify = fixture.changed;
+    fixture.changed = () => {
+      const result = fixture.features.results.at(-1);
+      if (result?.operation === operation && result.phase === 'completed') result.reply.results[0].reserved = false;
+      notify();
+    };
+    service.setDraft({ run_mode: 'issue-run' });
+    await service.createPlan();
+    const application = await service.apply();
+    return [application.verification, !!application.result, service.settings.run_mode, service.pendingSettings.run_mode,
+      service.busy, service.uncertain, fixture.requests.map(request => request.operation)];
+  });
+  expect(evidence).toEqual(['observed', false, 'task-run', 'issue-run', false, false,
+    ['session_config.plan', 'session_config.confirm_reservation', 'session_config.inspect']]);
+});
+
+for (const outcome of ['observed', 'different', 'unknown', 'rejected']) {
+  test('unreadable apply settles as ' + outcome + ' without replay', async ({ page }) => {
+    await page.goto('/');
+    const evidence = await page.evaluate(async outcome => {
+      const { createConfigHarness } = await import('/tests/fixtures/sessionConfig.ts');
+      const { fixture, service } = createConfigHarness();
+      await service.inspect();
+      const before = structuredClone(fixture.current);
+      const notify = fixture.changed;
+      fixture.changed = () => {
+        const result = fixture.features.results.at(-1);
+        if (result?.operation === 'session_config.apply' && result.phase === 'completed' && result.reply) {
+          if (outcome === 'different' || outcome === 'rejected') fixture.current = before;
+          fixture.postApplyFailure = outcome === 'unknown';
+          result.reply = null;
+          result.state = outcome === 'rejected' ? 'rejected' : 'outcome-unknown';
+          result.code = 'CONFIG_RECEIPT_UNVERIFIED';
+        }
+        notify();
+      };
+      service.setDraft({ model: { id: 'm2' } });
+      await service.createPlan();
+      const application = await service.apply();
+      const requests = fixture.requests.slice(fixture.requests.findIndex(r => r.operation.endsWith('.apply')));
+      const initial = { verification: application.verification, uncertain: service.uncertain, idle: !service.busy,
+        receipt: application.receipt.state, result: !!application.result, model: service.settings.model.id,
+        before: before.model.id, requests: requests.map(r => r.operation),
+        modelBlocked: service.blocksSettings(['model']), targetBlocked: service.blocksSettings(['target']) };
+      if (outcome === 'unknown') {
+        fixture.postApplyFailure = false;
+        await service.inspect();
+      }
+      return { ...initial, remainsBlocked: service.uncertain };
+    }, outcome);
+    expect(evidence).toMatchObject({ verification: outcome === 'rejected' ? 'unavailable' : outcome,
+      uncertain: outcome === 'unknown', idle: true, result: false, modelBlocked: outcome === 'unknown',
+      targetBlocked: false, remainsBlocked: false, model: outcome === 'observed' ? 'm2' : evidence.before,
+      receipt: outcome === 'rejected' ? 'rejected' : 'outcome-unknown',
+      requests: outcome === 'rejected' ? ['session_config.apply'] : ['session_config.apply', 'session_config.inspect'] });
+  });
+}
 
 for (const outcome of ['partial', 'cancelled', 'failed', 'unknown']) {
   test(`session config preserves ${outcome} owner results and prior receipts`, async ({ page }) => {

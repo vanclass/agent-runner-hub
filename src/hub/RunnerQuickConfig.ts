@@ -159,7 +159,7 @@ export class RunnerQuickConfig {
   setting(key: SettingKey, assignment?: symbol) {
     const { config } = this.control;
     const application = config.settingApplication(key);
-    const reason = this.selectionBlocked(assignment);
+    const reason = this.selectionBlocked(assignment, key);
     if (reason) return { state: config.uncertain ? 'unverified' : 'blocked', application, reason } as const;
     if (this.confirmation.pendingConfigInteraction !== undefined || this.confirmation.interactionBusy)
       return { state: 'pending', application, reason: msg('quick.interactionPending') } as const;
@@ -175,10 +175,10 @@ export class RunnerQuickConfig {
     return { state: 'available', application, reason: '' } as const;
   }
 
-  private selectionBlocked(assignment?: symbol): HubText {
+  private selectionBlocked(assignment?: symbol, key?: SettingKey): HubText {
     const { config } = this.control;
     if (this.feedback.unavailableReason) return this.feedback.unavailableReason;
-    if (config.uncertain) return msg('config.receiptUnknown');
+    if (config.blocksSettings(key && assignment === undefined ? [key] : undefined)) return msg('config.receiptUnknown');
     const ownsConnection = assignment === undefined ? this.editable() && (!this.control.assignmentLocked || this.changeActive)
       : this.ownsAssignment(assignment);
     if (!ownsConnection || this.restoration.active || this.confirmation.blockingContinuation)
@@ -286,6 +286,16 @@ export class RunnerQuickConfig {
       }, () => (!initializing || initializing()) && keys.every(key => this.setting(key, assignment).state === 'available'));
       applied = !!application;
       if (application && !application.result && assignment === undefined) this.presentApplication(application);
+      if (application?.verification === 'observed' || application?.verification === 'different') {
+        const readback = config.actual;
+        const settings = config.settings;
+        const fields = Object.keys(desired) as (keyof ConfigDesired)[];
+        const current = readback && fields.every(key => same(settings?.[key], readback.current[key]))
+          && same(readback.reserved_account, config.reservedAccount)
+          && same(readback.pending_settings ?? {}, config.pendingSettings)
+          && same(readback.post_run_actions ?? [], config.postRunActions);
+        if (!this.control.observationFresh || !current) await this.control.fresh();
+      }
       const result = application?.result;
       if (result) {
         if (result.apply_status === 'applied') config.resetDraft();
@@ -334,8 +344,10 @@ export class RunnerQuickConfig {
   private applicationDiagnostic(application: ConfigApplication): HubText {
     const { receipt, result, verification } = application;
     if (receipt.state === 'not-sent') return msg('config.notSent');
+    if (verification === 'observed') return msg('config.readbackMatches');
+    if (verification === 'different') return msg('config.readbackDifferent');
     if (verification === 'unknown' || result?.apply_status === 'unknown') {
-      const status = msg('config.receiptUnknown');
+      const status = msg(!result && receipt.phase === 'completed' ? 'config.readbackUnknown' : 'config.receiptUnknown');
       const step = result?.results.find(item => item.outcome === 'unknown');
       const code = receipt.code ?? result?.code ?? step?.code;
       return code && !runnerOwnsPresentation(receipt.presentation_disposition ?? result?.presentation_disposition
@@ -359,6 +371,7 @@ export class RunnerQuickConfig {
   private presentApplication(application: ConfigApplication) {
     const { receipt, result, verification } = application;
     const independent = receipt.state === 'not-sent' || verification === 'unknown'
+      || verification === 'observed' || verification === 'different'
       || result?.apply_status === 'partial' || result?.apply_status === 'unknown' || result?.apply_status === 'applied';
     const redundant = independent ? undefined : () => {
       const { result, receipt } = application;

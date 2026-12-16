@@ -166,7 +166,14 @@ impl Request {
             Self::Providers { .. } => 420, Self::SelectProvider { .. } | Self::ReserveProvider { .. } => 1800,
         })
     }
+    pub fn mutates(&self) -> bool {
+        matches!(self, Self::Apply { .. } | Self::ConfirmReservation { .. }
+            | Self::SelectProvider { .. } | Self::ReserveProvider { .. })
+    }
     pub fn response(&self, packet: &Value) -> Result<Response, &'static str> {
+        if packet["status"] == "accepted" && packet["api_version"] != 1 {
+            return Err("Incompatible session configuration completion");
+        }
         let parse = || match self {
             Self::Inspect { execution_context: Some(_), agent_id, .. } if packet["status"] == "accepted" => {
                 let selection: TestSelection = serde_json::from_value(packet.clone())?;
@@ -203,6 +210,8 @@ impl Request {
                 serde_json::from_value(packet.clone()).map(Response::Providers),
             Self::SelectProvider { .. } | Self::ReserveProvider { .. } if packet.get("current_agent_id").is_some() =>
                 serde_json::from_value(packet.clone()).map(Response::ProviderSelection),
+            _ if packet["status"] == "accepted" =>
+                Err(serde::de::Error::custom("Missing session configuration result")),
             _ => serde_json::from_value(packet.clone()).map(Response::Error),
         };
         parse().map_err(|_| "Malformed session configuration completion")
