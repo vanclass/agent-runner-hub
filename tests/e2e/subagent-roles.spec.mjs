@@ -58,6 +58,16 @@ test('rejected role leaves the applied mode and draft intact', async ({ page }) 
   await expect(input).toBeEnabled();
 });
 
+async function handoff(page, mode, label) {
+  await mode.click();
+  await quickMenu(page).locator('[value="subagent-run"]').click();
+  await quickMenu(page).getByText(label, { exact: true }).click();
+  await expect(page.locator('.quick-interaction, .quick-feedback, .role-handoff')).toHaveCount(0);
+  const input = page.locator('textarea[data-instruction]');
+  await expect(input).toHaveAttribute('aria-label', 'Send response');
+  return input;
+}
+
 test('formal interaction cancellation preserves a draft and does not submit Work', async ({ page }) => {
   const mode = await open(page);
   await page.keyboard.press('Escape');
@@ -72,8 +82,7 @@ test('formal interaction cancellation preserves a draft and does not submit Work
   });
   await expect(mode).toHaveText('Choice 1');
   await expect(input).toHaveAttribute('placeholder', /investigate/);
-  await page.getByText('Formal input', { exact: true }).click();
-  await page.locator('.quick-interaction button').last().click();
+  await (await handoff(page, mode, 'Formal input')).press('Escape');
   await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.handoffResponse?.action))
     .toBe('cancel');
   await expect(input).toHaveValue('Keep these references');
@@ -97,10 +106,12 @@ test('report-only input passes the current structured choice and retains text', 
   });
   await expect(mode).toHaveText('Choice 3');
   await expect(input).toBeDisabled();
-  await page.getByText('Select report', { exact: true }).click();
-  await page.getByText('Report 7', { exact: true }).click();
-  await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.handoffResponse))
-    .toMatchObject({ action: 'select', interaction_id: 'current-handoff', choice_id: 'opaque-report' });
+  const answer = await handoff(page, mode, 'Select report');
+  await expect(page.locator('.xterm-rows')).toContainText('Report 7');
+  await answer.fill('1');
+  await answer.press('Enter');
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.handoffResponse?.action))
+    .toBe('select');
   await expect(page.locator('.quick-interaction')).toHaveCount(0);
   await expect(input).toHaveValue('Keep this draft');
   expect(await page.evaluate(() => window.__nativeFixture.commands.map(c => c.command))).toEqual(['/handoff']);
@@ -241,15 +252,14 @@ test('Single Entry restores specialist preselection without Run and opens formal
   expect(await page.evaluate(() => [...window.__nativeFixture.sessions.values()].flatMap(s => s.run.requests))).toEqual([]);
   await input.fill('Keep through cancellation');
   await roleInteraction(page, 'success');
-  await page.locator('.role-handoff').click();
-  await page.locator('.quick-interaction button').last().click();
+  await (await handoff(page, mode, 'Formal input')).press('Escape');
   await expect.poll(() => page.evaluate(() => [...window.__nativeFixture.sessions.values()]
     .some(s => s.feature.handoffResponse?.action === 'cancel'))).toBe(true);
   expect(await page.evaluate(() => window.__nativeFixture.commands.map(c => c.command))).toEqual(['/handoff']);
   await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
   await expect(input).toHaveValue('Keep through cancellation');
   await input.press('Enter');
-  await expect.poll(() => page.evaluate(() => window.__nativeFixture.deliveredSets.length)).toBe(1);
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.deliveredSets.length)).toBe(2);
 });
 
 test('Explicitly unbound Single Entry refuses the bound fixture before selecting any role', async ({ page }) => {
@@ -387,6 +397,15 @@ async function roleInteraction(page, outcome) {
     const fixture = window.__nativeFixture, bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
     fixture.answers = [];
     bridge.invoke = async (command, args) => {
+      if (command === 'pty_write' && outcome === 'ambiguous') {
+        const response = await invoke(command, args);
+        const { control, run } = fixture.sessions.get(args.id);
+        control.observation.attention.foreground_interaction_active = false;
+        Object.assign(run.run, { initiation_status: 'not_started', dispatch_status: 'returned', owner_status: 'CANCELLED' });
+        run.mode = 'role';
+        await fixture.publish(args.id);
+        return response;
+      }
       if (command !== 'runner_feature') return invoke(command, args);
       const { feature, request } = args.request;
       const session = fixture.sessions.get(args.id), { control, run } = session;
@@ -439,16 +458,21 @@ for (const outcome of ['success', 'ambiguous', 'stale', 'unknown']) test('owned 
   await quickMenu(page).locator('[value="role-0"]').click();
   const answers = () => page.evaluate(() => window.__nativeFixture.answers);
   if (outcome === 'ambiguous') {
-    await expect(page.getByText('Current choices')).toBeVisible();
+    const input = page.locator('textarea[data-instruction]');
+    await expect(input).toHaveAttribute('aria-label', 'Send response');
+    await expect(input).toBeEnabled();
     expect(await answers()).toEqual([]);
-    await page.locator('.quick-interaction button').last().click();
+    await input.press('Escape');
+    await expect.poll(() => page.evaluate(() => window.__nativeFixture.writes.length)).toBe(1);
+    await expect(input).not.toHaveAttribute('aria-label', 'Send response');
+    await expect(mode).toHaveAttribute('aria-disabled', 'false');
     await expect(mode).toHaveText('Subagent Run');
     return;
   }
   await expect.poll(answers).toEqual([{ operation: 'interaction.respond', api_version: 1,
     interaction_id: 'live', action: 'select', choice_id: 'opaque-0' }]);
   if (outcome === 'stale') {
-    await expect(page.getByText('Refresh Runner interaction', { exact: true })).toBeVisible();
+    await expect(page.locator('textarea[data-instruction]')).toBeEnabled();
     await expect(mode).toHaveText('Subagent Run');
     await expect(mode).toHaveAttribute('aria-disabled', 'true');
     expect(await answers()).toHaveLength(1);
@@ -500,7 +524,9 @@ for (const outcome of ['success', 'ambiguous', 'stale', 'unknown']) test('owned 
   });
   await expect(mode).toHaveText('Choice 3');
   await expect(page.locator('textarea[data-instruction]')).toBeDisabled();
-  await expect(page.getByText('Select report', { exact: true })).toBeVisible();
+  await quickField(page, 'Run Mode').click();
+  await quickMenu(page).locator('[value="subagent-run"]').click();
+  await expect(quickMenu(page).getByText('Select report', { exact: true })).toBeVisible();
   await page.evaluate(async () => {
     const fixture = window.__nativeFixture;
     fixture.sessions.get('pty-1').control.observation.subagent_run.role_id = '';

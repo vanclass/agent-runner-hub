@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile, stat } from 'node:fs/promises';
 import { defineNativeCase, BlockedPrerequisite, UnverifiedObservation } from '../../../tools/native-probe/case.mjs';
 import { startupMs, subagentCompletionMs } from '../../../tools/native-probe/limits.mjs';
-import { planRequest, readyInstalledHub, stopWatching, visibleConnection, visibleConfiguration, watchObservations } from './runner-flow.mjs';
+import { interaction, planRequest, readyInstalledHub, stopWatching, visibleConnection, visibleConfiguration, watchObservations } from './runner-flow.mjs';
 import { executionReleased, observeSession, workSubmissions, workObservations } from './runner-observations.mjs';
 import { HubActions } from './hub-actions.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
@@ -85,12 +85,12 @@ export async function reservationReceipt(browser, hub, connection, mode, { answe
       && ['session_config.confirm_reservation', 'session_config.apply'].includes(r.operation));
     if (answer === null) assert.notEqual(result?.operation, 'session_config.confirm_reservation');
     if (!answered && result?.state === 'pending-interaction') {
-      answered = await browser.execute(labels => {
-        const choice = [...document.querySelectorAll('.quick-interaction button')].find(button =>
-          !button.disabled && labels.includes(button.firstChild?.textContent.trim()));
-        choice?.click();
-        return !!choice;
-      }, answers[answer]);
+      const { interaction: view } = await interaction(hub, connection, { operation: 'interaction.observe' });
+      const choice = view?.choices?.find(c => c.enabled && answers[answer].includes(c.label));
+      if (!choice || !view.actions.includes('confirm')) return false;
+      answered = true;
+      await interaction(hub, connection, { operation: 'interaction.respond', action: 'confirm',
+        interaction_id: view.interaction_id, choice_id: choice.choice_id });
     }
     if (answer === 'no') return answered && result?.phase === 'completed' && result.state !== 'pending-interaction';
     const matches = typeof mode === 'function' ? mode : step => step.reserved?.run_mode === mode;
@@ -99,9 +99,8 @@ export async function reservationReceipt(browser, hub, connection, mode, { answe
   }, 'Run Mode reservation did not deliver an authoritative ' + (answer === 'no' ? 'declined' : 'registration') + ' receipt')
     .catch(async error => {
       const shown = await browser.execute(() => ({
-        interaction: [...document.querySelectorAll('.quick-interaction button')].map(b => [b.firstChild?.textContent, b.disabled]),
-        feedback: [...document.querySelectorAll('.runner-quick-settings [role="status"], .runner-quick-settings .quick-feedback button')]
-          .map(n => n.textContent) }));
+        composer: document.querySelector('.runner-composer textarea')?.disabled,
+        feedback: [...document.querySelectorAll('.runner-output-diagnostic')].map(n => n.textContent) }));
       throw new Error(error.message + ' ' + JSON.stringify({ answered, shown, result: result && {
         id: result.id, operation: result.operation, state: result.state, phase: result.phase, code: result.code,
         reply: result.reply && { status: result.reply.status, code: result.reply.code, apply_status: result.reply.apply_status } } }));

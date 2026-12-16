@@ -26,9 +26,10 @@ function win32Text(text: string) {
 }
 
 export function foregroundInteraction(control: Pick<RunnerControl,
-  'observationFresh' | 'snapshot' | 'config' | 'work' | 'taskTabActionPending'>,
+  'observationFresh' | 'snapshot' | 'config' | 'work' | 'taskTabActionPending' | 'recovery'>,
   references: Pick<RunnerReferenceSelection, 'results'>) {
   return control.observationFresh && !!control.snapshot.observation?.attention.foreground_interaction_active
+    || control.recovery.pendingInteraction !== undefined
     || control.config.progress?.state === 'pending-interaction'
     || control.work.progress?.state === 'pending-interaction'
     || control.snapshot.results.some(r => r.state === 'pending-interaction')

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { defineNativeCase } from '../../../tools/native-probe/case.mjs';
 import { HubActions } from './hub-actions.mjs';
 import { settlementMs } from '../../../tools/native-probe/limits.mjs';
-import { readyInstalledHub, stopWatching, visibleConnection } from './runner-flow.mjs';
+import { interaction, readyInstalledHub, stopWatching, visibleConnection } from './runner-flow.mjs';
 import { observeConnection } from './runner-observations.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
 import { stageProducer } from './issue-sidebar-lifecycle.mjs';
@@ -290,12 +290,14 @@ export function taskActivity(source, id = 'task-activity') {
           'Original workload unavailable after independent work');
         await browser.saveScreenshot(path.join(directory, 'original-recovery.png'));
         await hub.dom.click(recover);
-        await hub.wait(() => hub.dom.state('.quick-interaction'), 'Recovery confirmation unavailable');
+        await hub.wait(async () => (await hub.observations.snapshot(connection)).features.results
+          .some(r => r.operation === 'recovery.adopt' && r.state === 'pending-interaction'), 'Recovery confirmation unavailable');
         await browser.saveScreenshot(path.join(directory, 'recovery-confirm.png'));
-        const yes = await browser.execute(() => Array.from(document.querySelectorAll('.quick-interaction button'))
-          .findIndex(button => /^(Yes|예)$/i.test(button.firstChild.textContent.trim())));
-        assert.ok(yes >= 0, 'Missing affirmative choice');
-        await hub.dom.click('.quick-interaction button:nth-of-type(' + (yes + 1) + ')');
+        const { interaction: view } = await interaction(hub, connection, { operation: 'interaction.observe' });
+        const yes = view?.choices?.find(c => c.enabled && /^(Yes|예)$/i.test(c.label));
+        assert.ok(yes && view.actions.includes('confirm'), 'Missing affirmative choice');
+        await interaction(hub, connection, { operation: 'interaction.respond', interaction_id: view.interaction_id,
+          action: 'confirm', choice_id: yes.choice_id });
         await hub.wait(async () => {
           const current = await mountedRunner(browser, 'state');
           return current.identity.session === connection.session && current.sidebar === 'suspended'

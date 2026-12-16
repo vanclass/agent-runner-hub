@@ -5,7 +5,7 @@ import { defineNativeCase } from '../../../tools/native-probe/case.mjs';
 import { subagentCompletionMs } from '../../../tools/native-probe/limits.mjs';
 import { HubActions } from './hub-actions.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
-import { readConfigRequest, readyInstalledHub, stopWatching, visibleConnection } from './runner-flow.mjs';
+import { interaction, readConfigRequest, readyInstalledHub, stopWatching, visibleConnection } from './runner-flow.mjs';
 import { stageProducer } from './issue-sidebar-lifecycle.mjs';
 import { awaitActiveReservation, openQuickMenus } from './semantic-work.mjs';
 
@@ -105,14 +105,14 @@ async function settings(hub, connection) {
   return { receipts, targets, selection, rootPlan: rootPlan.reply.errors };
 }
 
-async function cancelConsent(hub, connection) {
-  const trigger = '.quick-grid button[name="location"]';
+async function cancelConsent(hub, connection, account = false) {
+  const prior = new Set((await hub.observations.snapshot(connection)).features.results.map(r => r.id));
+  const trigger = account ? '.quick-grid button[name="account"]' : '.quick-grid button[name="location"]';
   await hub.dom.click(trigger);
-  await hub.chooseQuickLabel('alpha');
-  const panel = '.quick-interaction';
-  await hub.wait(() => hub.dom.state(panel), 'Missing Direct context release interaction');
-  const buttons = await hub.browser.execute(() => [...document.querySelectorAll('.quick-interaction button')]
-    .map(button => button.firstChild.textContent.trim()));
+  await hub.chooseQuickLabel(account ? 'next' : 'Clear Direct Root');
+  await hub.wait(async () => (await hub.observations.snapshot(connection)).features.results.some(r =>
+    !prior.has(r.id) && r.operation === 'session_config.confirm_reservation' && r.state === 'pending-interaction'), 'Consent unavailable');
+  assert.equal(await hub.dom.state('.quick-interaction, .quick-feedback'), null);
   let activity;
   await hub.wait(async () => {
     const current = await mountedRunner(hub.browser, 'state');
@@ -120,20 +120,36 @@ async function cancelConsent(hub, connection) {
       native: (await hub.observations.snapshot(connection)).activity };
     return activity.marker === 'attention' && activity.native === 'attention';
   }, 'Missing attention while awaiting confirmation');
-  const index = buttons.indexOf('Cancel');
-  assert.ok(index >= 0, JSON.stringify(buttons));
-  await hub.browser.execute(index => document.querySelectorAll('.quick-interaction button')[index].click(), index);
+  const { interaction: view } = await interaction(hub, connection, { operation: 'interaction.observe' });
+  assert.equal(view.state, 'active');
+  assert.ok(view.actions.includes('cancel'));
+  if (account) {
+    const snapshot = await hub.observations.snapshot(connection);
+    // Starting confirmation retires the native plan. Only effect receipts persist.
+    const requests = snapshot.features.results.filter(r => !prior.has(r.id)
+      && ['session_config.apply', 'session_config.confirm_reservation'].includes(r.operation));
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].operation, 'session_config.confirm_reservation');
+    const plan = await hub.browser.execute(() => window.__wg3Observation.workSession.control.config.plan);
+    assert.deepEqual(plan.desired, { account: { agent_id: 'codex', profile_name: 'next' } });
+    assert.equal(plan.plan_status, 'confirmation_required');
+    assert.equal(plan.continuation.operation, requests[0].operation);
+    assert.match(JSON.stringify(view), /next/);
+    assert.ok(!snapshot.results.some(r => r.command === '/queue'));
+    assert.equal((await hub.dom.state('.runner-composer textarea[data-instruction]')).disabled, false);
+  }
+  await interaction(hub, connection, { operation: 'interaction.respond', interaction_id: view.interaction_id, action: 'cancel' });
   let receipt;
   await hub.wait(async () => {
     receipt = (await hub.observations.snapshot(connection)).features.results.findLast(r =>
-      r.operation === 'session_config.confirm_reservation');
+      !prior.has(r.id) && r.operation === 'session_config.confirm_reservation');
     return receipt?.phase === 'completed';
   }, 'No confirmation cancellation receipt');
   assert.equal(receipt.reply.code, 'CONFIG_CANCELLED');
   assert.equal(receipt.reply.apply_status, 'cancelled');
   assert.ok(!await hub.dom.state(trigger + ' .quick-reserved'));
   assert.equal((await hub.observations.snapshot(connection)).observation.target.owner, 'Workspace');
-  return { buttons, cancelled: receipt.reply.code, activity };
+  return { id: receipt.id, cancelled: receipt.reply.code, activity };
 }
 
 export function taskAvailability(source, consent = false, restartOnly = false) {
@@ -159,11 +175,14 @@ export function taskAvailability(source, consent = false, restartOnly = false) {
         const tab = await hub.tabs.add('runner');
         const original = await visibleConnection(browser, installation);
         if (consent) {
+          assert.equal(await mountedRunner(browser, 'retain-work-session',
+            { tab, session: original.session, generation: original.generation }), true);
+          const account = await cancelConsent(hub, original, true);
           const result = await cancelConsent(hub, original);
           const log = path.join(installation, 'signals', original.snapshot.runnerSessionId + '.jsonl');
           const events = (await fs.readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
           assert.ok(events.some(event => event.activity === 'attention'));
-          return { producer, ...result, events };
+          return { producer, account, ...result, events };
         }
         assert.equal(original.snapshot.observation.run_mode, 'task-run');
         await submit('Target\n- Owner: Project\n- Project: missing-project\n\nGoal\n- Reject mismatched Target.');

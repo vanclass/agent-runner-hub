@@ -6,7 +6,7 @@ import { BlockedPrerequisite, defineNativeCase } from '../../../tools/native-pro
 import { mountedRunner } from './mounted-runner.mjs';
 import { subagentCompletionMs } from '../../../tools/native-probe/limits.mjs';
 import { HubActions } from './hub-actions.mjs';
-import { readyInstalledHub, visibleConnection, stopWatching } from './runner-flow.mjs';
+import { interaction, readyInstalledHub, visibleConnection, stopWatching } from './runner-flow.mjs';
 
 async function exerciseInputs(hub, connection, choose, snapshot) {
   for (const [role, instruction] of [
@@ -35,40 +35,31 @@ async function exerciseInputs(hub, connection, choose, snapshot) {
   }
 }
 
+async function openHandoff(hub, label) {
+  await hub.dom.click('.quick-grid button[name="mode"]');
+  await hub.dom.click('.quick-option[value="subagent-run"]');
+  await hub.chooseQuickLabel(label);
+}
+
 async function exerciseHandoff(hub, choose, snapshot, project) {
   await choose('research');
-  const report = '.runner-composer button.role-handoff';
-  const cancel = async () => {
-    await hub.wait(async () => (await hub.dom.state(report))?.disabled === false, 'Formal input unavailable');
-    console.log('FORMAL_ACTION', (await hub.dom.state(report)).text);
-    await hub.dom.click(report);
-    let unsupported;
-    await hub.wait(async () => {
-      const s = await snapshot();
-      const view = s.features.results.findLast(r => r.operation === 'interaction.observe')?.reply?.interaction;
-      if (view?.state === 'unsupported') unsupported = view.code ?? 'unsupported';
-      return unsupported || !!await hub.dom.state('.quick-interaction button');
-    }, 'Handoff chooser unavailable').catch(async error => {
-      const s = await snapshot();
-      throw new Error(error.message + JSON.stringify({ role: s.observation.subagent_run?.role_id,
-        feedback: await hub.browser.execute(() => Array.from(document.querySelectorAll('.quick-feedback, .runner-quick-settings > button'),
-          node => node.innerText)), quick: await mountedRunner(hub.browser, 'quick-state'),
-        commands: s.results.filter(r => r.command === '/handoff').map(r => [r.state, r.code, r.ownerStatus]),
-        features: s.features.results.slice(-5).map(r => [r.operation, r.state, r.code, r.reply?.interaction?.state]) }));
-    });
-    if (unsupported) throw new BlockedPrerequisite('Runner /handoff ' + unsupported);
-    console.log('HANDOFF_CHOOSER', (await hub.dom.state('.quick-interaction strong')).text);
-    await hub.dom.click('.quick-interaction button:last-child');
+  const cancel = async label => {
+    await openHandoff(hub, label);
+    await hub.wait(async () => (await snapshot()).observation.attention.foreground_interaction_active,
+      'Handoff chooser unavailable');
+    assert.equal(await hub.dom.state('.quick-interaction, .quick-feedback'), null);
+    await hub.dom.key('.runner-composer textarea[data-instruction]', 'Escape');
     await hub.wait(async () => !(await snapshot()).observation.attention.foreground_interaction_active
-      && !(await hub.dom.state('.quick-interaction')), 'Handoff cancellation did not settle');
+      && (await snapshot()).results.findLast(r => r.command === '/handoff')?.phase === 'completed',
+      'Handoff cancellation did not settle');
   };
-  await cancel();
+  await cancel('Formal input');
   await choose('versioning');
   await hub.dom.click('.quick-grid button[name="location"]');
   await hub.chooseQuickLabel(project);
   await hub.wait(async () => (await snapshot()).observation.target.project === project, 'Missing Project');
   assert.equal((await hub.instructionState('runner')).disabled, true);
-  await cancel();
+  await cancel('Select report');
 }
 
 export async function verifyReportAdmission(root, live, report) {
@@ -101,23 +92,16 @@ async function entryReport(hub, root, project) {
   await hub.dom.click(option);
   await hub.selectEntrySetting('location', 'project:' + project);
   assert.equal((await hub.instructionState('single-entry')).disabled, true);
-  await hub.dom.click('.role-handoff');
+  await openHandoff(hub, 'Select report');
   const connection = await visibleConnection(browser, root);
   const snapshot = () => hub.observations.snapshot(connection);
-  const buttons = () => browser.execute(() => {
-    const panel = document.querySelector('.quick-interaction');
-    return Array.from(panel?.querySelectorAll(':scope > button') ?? [],
-      button => ({ label: button.firstChild.textContent, description: button.title }));
-  });
-  // A nested selector can be created after the previous interaction completed.
-  const refresh = async () => {
-    const selector = '.runner-quick-settings > button';
-    const state = await hub.dom.state(selector);
-    if (state?.text === 'Refresh Runner interaction' && !state.disabled) {
-      await hub.dom.click(selector);
-      console.log('REPORT_SELECTOR_REFRESH');
-      return true;
-    }
+  const buttons = async () => {
+    const { interaction: view } = await interaction(hub, connection, { operation: 'interaction.observe' });
+    if (view?.state === 'unsupported') throw new BlockedPrerequisite(view.code);
+    if (view?.state !== 'active') return [];
+    return [...view.choices.filter(c => c.enabled), ...view.actions.filter(a => ['back', 'cancel'].includes(a))
+      .map(action => ({ action, label: action === 'back' ? 'Back' : 'Cancel' }))]
+      .map(row => ({ ...row, interaction_id: view.interaction_id }));
   };
   const matches = (value, label) => value === label || value === ({
     'Next page': '다음 페이지', 'Previous page': '이전 페이지',
@@ -125,10 +109,8 @@ async function entryReport(hub, root, project) {
   })[label];
   const waitFor = async label => {
     let rows;
-    let nextRefresh = Date.now() + 2000;
     await hub.wait(async () => {
       rows = await buttons();
-      if (!rows.length && Date.now() >= nextRefresh && await refresh()) nextRefresh = Date.now() + 2000;
       return rows.some(row => matches(row.label, label));
     },
       'Missing report control ' + label, 60000).catch(async error => {
@@ -140,8 +122,9 @@ async function entryReport(hub, root, project) {
     return rows;
   };
   const click = async label => {
-    const index = (await waitFor(label)).findIndex(row => matches(row.label, label));
-    await hub.dom.click('.quick-interaction > button:nth-of-type(' + (index + 1) + ')');
+    const row = (await waitFor(label)).find(row => matches(row.label, label));
+    await interaction(hub, connection, { operation: 'interaction.respond', interaction_id: row.interaction_id,
+      ...(row.action ? { action: row.action } : { action: 'select', choice_id: row.choice_id }) });
   };
   const first = await waitFor('Next page');
   const before = (await snapshot()).observation;
@@ -165,9 +148,10 @@ async function entryReport(hub, root, project) {
   await hub.wait(async () => !(await snapshot()).observation.attention.foreground_interaction_active
     && !(await hub.dom.state('.quick-interaction')), 'Cancellation did not settle');
   assert.equal((await snapshot()).observation.subagent_run.invocation_id, '');
-  await hub.wait(async () => (await hub.dom.state('.role-handoff'))?.disabled === false, 'Picker unavailable');
+  await hub.wait(async () => (await snapshot()).results.findLast(r => r.command === '/handoff')?.phase === 'completed',
+    'Picker unavailable');
   console.log('REPORT_CANCELLED');
-  await hub.dom.click('.role-handoff');
+  await openHandoff(hub, 'Select report');
   await click('Next page');
   await waitFor('Previous page');
   console.log('REPORT_PAGE_TWO', first.length, second.length, report);

@@ -60,11 +60,11 @@ function useQuickPopover() {
 type QuickPanel = { contents: ReactNode; notice?: ReactNode; heading?: string };
 type FastSetting = SettingMarkers & { next?: string; tier?: string; blocked: boolean };
 
-function QuickSettingsView({ values, popover, panel, onOpen, fast, directRoot, labelWhenUnset, busy, feedback }: {
+function QuickSettingsView({ values, popover, panel, onOpen, fast, directRoot, labelWhenUnset, busy }: {
   values: Partial<Record<QuickField, FieldView>>;
   popover: ReturnType<typeof useQuickPopover>; panel?: QuickPanel;
   onOpen?: (field: QuickField) => void;
-  fast?: FastSetting; directRoot?: boolean; labelWhenUnset?: boolean; busy?: boolean; feedback?: ReactNode;
+  fast?: FastSetting; directRoot?: boolean; labelWhenUnset?: boolean; busy?: boolean;
 }) {
   const { open, close, toggle } = popover;
   const label = (field: QuickField) => t(field === 'location' && directRoot ? 'config.root' : fields[field]);
@@ -88,7 +88,6 @@ function QuickSettingsView({ values, popover, panel, onOpen, fast, directRoot, l
       {panel.contents}
       <QuickOptionsStatus {...panel} />
     </QuickPopover>}
-    {feedback}
   </section>;
 }
 
@@ -162,6 +161,7 @@ type QuickSettingsProps = {
   design?: import('./DesignSelection').DesignSelection;
   startupControl?: DefaultControl;
   roles?: { rows?: SubagentRole[]; committed?: SubagentRole;
+    handoff?: 'quick.chooseReport' | 'quick.formalInput'; handoffAvailable?: boolean; onHandoff?: () => void;
     blocked: string; select: (row: SubagentRole, restart?: boolean) => void };
   catalog: EntryCatalog;
   selection: ConfigDesired & { provider?: string; modelProvider?: string; requestedModelId?: string | null };
@@ -177,7 +177,6 @@ type QuickSettingsProps = {
   busy?: boolean;
   blocked?: (field: SettingKey) => string | undefined;
   releaseTarget?: { selected: boolean; reason: string; run: () => void };
-  feedback?: ReactNode;
 };
 
 function menuModels(models: EntryCatalog['models'], favorites: EntryCatalog['models']) {
@@ -199,7 +198,7 @@ const distinct = <T,>(values: readonly T[], key: (value: T) => string) =>
   [...new Map(values.map(value => [key(value), value])).values()];
 
 export function QuickSettings({ catalog, startupControl = catalog.startupControl, selection, onChange, installationRoot, avatarPreview, preconfigure,
-  reserved = {}, effectiveTier, nextModel, locationLabel, unavailable, busy, blocked, releaseTarget, feedback, roles, design }: QuickSettingsProps) {
+  reserved = {}, effectiveTier, nextModel, locationLabel, unavailable, busy, blocked, releaseTarget, roles, design }: QuickSettingsProps) {
   useHubTranslation();
   const popover = useQuickPopover();
   const { open, close } = popover;
@@ -341,6 +340,8 @@ export function QuickSettings({ catalog, startupControl = catalog.startupControl
               description={role.description} selected={roles.committed?.id === role.id}
               reason={reason(role)} onSelect={() => pick(role)} />) ?? []),
             !roles.rows?.length && <p key="empty" role="status">{roles.blocked || t('quick.noOptions')}</p>,
+            roles.handoff && <QuickOption key="handoff" label={t(roles.handoff)} selected={false} action
+              unavailable={!roles.handoffAvailable} onSelect={() => { close(true); roles.onHandoff?.(); }} />,
             !preconfigure && roles.committed && <QuickOption key="new" label={t('quick.newRoleSession', { role: roles.committed.label })}
               selected={false} action reason={reason(roles.committed)} onSelect={() => pick(roles.committed!, true)} />,
           ];
@@ -411,7 +412,7 @@ export function QuickSettings({ catalog, startupControl = catalog.startupControl
   const nextTier = effectiveTier && effectiveTier !== service_tier ? service_tier ?? undefined : undefined;
   const view = (value?: string | null, pending?: string | null) =>
     ({ value: value ?? undefined, unavailable, reserved: pending ?? undefined });
-  return <QuickSettingsView popover={popover} directRoot={direct} busy={busy} feedback={feedback}
+  return <QuickSettingsView popover={popover} directRoot={direct} busy={busy}
     labelWhenUnset={preconfigure} onOpen={key => {
       if (key === 'location') setDirectory(direct ? reserved.root ?? root ?? '' : undefined);
     }}

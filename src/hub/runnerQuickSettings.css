@@ -21,8 +21,8 @@
 }
 .quick-design { overflow-wrap: anywhere; white-space: pre-wrap; }
 .quick-grid > button,
-.runner-quick-settings button.quick-option, .quick-interaction button,
-.quick-popover form > button, .quick-feedback button, .runner-quick-settings > button {
+.runner-quick-settings button.quick-option,
+.quick-popover form > button, .runner-quick-settings > button {
   border: 1px solid var(--border);
   border-radius: 5px;
   background: var(--inset);
@@ -100,11 +100,11 @@
   text-shadow: none;
 }
 .quick-reserved { color: var(--attention); text-align: right; }
-.quick-option small, .quick-interaction small { display: block; color: var(--muted); }
-.quick-popover form, .quick-feedback, .quick-interaction { display: grid; gap: 5px; }
+.quick-option small { display: block; color: var(--muted); }
+.quick-popover form { display: grid; gap: 5px; }
 .quick-popover form label { display: grid; gap: 4px; }
-.quick-popover p, .quick-interaction p { margin: 3px 0; }
-.quick-popover form input, .quick-popover form select, .quick-interaction input {
+.quick-popover p { margin: 3px 0; }
+.quick-popover form input, .quick-popover form select {
   min-width: 0;
   border: 1px solid var(--border);
   border-radius: 5px;
@@ -112,11 +112,7 @@
   color: var(--text);
   padding: 5px;
 }
-.quick-popover form > button, .quick-interaction button, .quick-feedback button, .runner-quick-settings > button {
+.quick-popover form > button, .runner-quick-settings > button {
   justify-self: start;
   padding: 4px 8px;
 }
-.composer-area .role-handoff { padding: 4px 8px; margin: 4px 0; }
-.quick-interaction { max-height: 30vh; overflow: auto; }
-.quick-interaction [data-role='destructive'] { color: var(--attention); }
-.quick-feedback { font-size: 12px; overflow-wrap: anywhere; color: var(--attention); }

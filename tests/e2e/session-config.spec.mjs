@@ -474,6 +474,36 @@ test('draft edits and fresh Runner state invalidate plans without silently repla
   expect(result).toEqual({ edited: true, stale: true, applyCount: 1 });
 });
 
+test('Account continuation rejects mixed steps and crossed destinations before dispatch', async ({ page }) => {
+  await page.goto('/');
+  const requests = await page.evaluate(async () => {
+    const { createConfigHarness } = await import('/tests/fixtures/sessionConfig.ts');
+    const evidence = [];
+    for (const fault of ['mixed', 'crossed', 'invalid']) {
+      const { fixture, service } = createConfigHarness();
+      const operation = 'session_config.confirm_reservation';
+      fixture.features.sessionConfig.operations.push(operation);
+      fixture.reservationAvailable = true;
+      fixture.changed();
+      const plan = fixture.plan.bind(fixture);
+      fixture.plan = desired => {
+        const result = plan(desired);
+        if (fault === 'mixed') result.steps.push('model');
+        if (fault === 'crossed') result.changes.account.to = fixture.current.account;
+        if (fault === 'invalid') result.errors.push('ACCOUNT_UNKNOWN');
+        return { ...result, plan_status: 'confirmation_required',
+          continuation: { operation, interaction_owner: 'runner_terminal' } };
+      };
+      service.setDraft({ account: { agent_id: 'codex', profile_name: 'second' } });
+      await service.createPlan();
+      await service.apply();
+      evidence.push([service.canApply, fixture.requests.map(r => r.operation)]);
+    }
+    return evidence;
+  });
+  expect(requests).toEqual(Array(3).fill([false, ['session_config.plan']]));
+});
+
 test('unreadable confirmation uses reserved settings without manufacturing a commit', async ({ page }) => {
   await page.goto('/');
   const evidence = await page.evaluate(async () => {

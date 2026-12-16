@@ -398,9 +398,7 @@ export class RunnerSession {
       get recoveryInteraction() { return control.recovery.pendingInteraction; },
       config: control.config,
       commands: control.commands,
-      interactions: control.interactions,
       fresh: reuseCurrent => control.fresh(reuseCurrent),
-      when: (read, timeout) => control.when(read, timeout),
     }, () => this.hubSelections,
       () => !this.disposed && !this.reservation && !this.view.closing && this.view.status === 'running'
         && !this.recoveringCrash,
@@ -441,7 +439,7 @@ export class RunnerSession {
     if (!this.disposed && !this.process.exited && !this.view.closing) this.update({ detail: errorText(reason) });
   }
   get foregroundInteraction() { return this.submission.foregroundInteraction; }
-  respondToTabTask(text: string) { this.submission.respondToTabTask(text); }
+  respondForeground(text: string) { return this.submission.respondForeground(text); }
   get assignmentAvailable() { return this.actions.assignment === 'available'; }
   private get assignmentDecision() {
     const { control, view } = this;
@@ -656,6 +654,7 @@ export class RunnerSession {
       this.quick.retryMode();
       return Promise.resolve();
     }
+    if (this.foregroundInteraction && briefRun) return Promise.resolve();
     if (this.roles.pending || this.quick.confirmation.handoffPending
       || this.roles.inputBlocked && !this.foregroundInteraction && !isRunnerCommand(this.view.draft ?? '')) {
       this.quick.feedback.showCommandDetail(msg('runtime.control.finishPending'));

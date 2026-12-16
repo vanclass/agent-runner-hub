@@ -515,7 +515,10 @@ for (const single of [false, true]) for (const variant of [
     }
     if (unset) {
       await chooseQuick(page, 'Project / Target', '—');
-      await page.getByRole('button', { name: 'Release context', exact: true }).click();
+      const reply = page.locator('textarea[data-instruction]');
+      await expect(reply).toHaveAttribute('aria-label', 'Send response');
+      await reply.fill('1');
+      await reply.press('Enter');
       await expect(page.getByRole('button', { name: 'Project / Target · —', exact: true })).toHaveAttribute('aria-disabled', 'false');
     }
     const planCount = () => page.evaluate(() => [...window.__nativeFixture.sessions.values()].flatMap(s => s.feature.config.requests)
@@ -590,7 +593,8 @@ for (const single of [false, true]) for (const variant of [
         expect(await evidence()).toEqual([draft, draft]);
       }
     }
-    expect(await page.evaluate(() => window.__nativeFixture.writes)).toEqual([]);
+    expect(await page.evaluate(() => window.__nativeFixture.writes.map(w =>
+      new TextDecoder().decode(new Uint8Array(w.bytes))))).toEqual(unset ? ['\x1b[0;0;49;1;0;1_'] : []);
   });
 
 for (const single of [false, true]) for (const outcome of ['started', 'rejected', 'unknown', 'not-sent']) test(`compact retained composer ${single ? 'Single Entry' : 'Runner'} ${outcome}`, async ({ page }, info) => {

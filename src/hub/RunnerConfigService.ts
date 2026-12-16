@@ -103,14 +103,14 @@ export class RunnerConfigService {
     if (this.capability?.independent_quick_settings) {
       const mode = this.settingApplication('provider');
       if (mode === 'reservation' && this.supports('reserve_provider')) return 'reserve_provider';
-      if ((mode === 'immediate' || mode === 'next_execution') && this.supports('select_provider')) return 'select_provider';
-      return;
+      // Runner owns live eligibility, including rejection during work.
+      return this.supports('select_provider') ? 'select_provider' : undefined;
     }
     const reserve = this.supports('reserve_provider') && this.capability?.provider_reservation === true
       && (this.observation?.session_config ?? this.actual)?.provider_reservation_available === true;
     const immediate = this.supports('select_provider') && (this.availability?.provider ?? !this.observation?.session_config);
     if (reserve && (this.reservedProvider !== null || !immediate)) return 'reserve_provider';
-    if (immediate) return 'select_provider';
+    if (this.supports('select_provider')) return 'select_provider';
   }
   get dependentAccounts() {
     const scope = this.scope, provider = this.reservedProvider;
@@ -227,6 +227,12 @@ export class RunnerConfigService {
   get requestAvailable() { return this.transport.available(); }
   get canApply() {
     const operation = this.plan?.plan_status === 'ready' ? 'apply' : this.plan?.continuation && 'confirm_reservation';
+    const plan = this.plan;
+    if (operation === 'confirm_reservation' && plan && ('account' in plan.desired || plan.steps.includes('account'))) {
+      if (plan.impact.account_selection !== 'reservation' || plan.steps.length !== 1 || plan.steps[0] !== 'account'
+        || !plan.desired.account || Object.keys(plan.desired).length !== 1 || plan.errors.length
+        || !same(plan.changes.account?.to, plan.desired.account)) return false;
+    }
     return !!operation && this.supports(operation) && !this.busy && !!this.plan
       && [this.plan.desired.run_mode, this.plan.resolved?.run_mode, this.plan.reservations?.run_mode?.run_mode,
         this.plan.changes.run_mode?.to].every(mode => mode == null || supportsRunMode(mode))

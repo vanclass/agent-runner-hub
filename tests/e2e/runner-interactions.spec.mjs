@@ -77,6 +77,27 @@ test('unavailable control delivery retains the draft and does not replay on the 
   expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([]);
 });
 
+test('reconnecting with a foreground owner keeps one editor and no intermediate controls', async ({ page }) => {
+  await transport(page, undefined, { work: true, auto: true }); await configure(page); await create(page);
+  const input = page.locator('.runner-quick-settings + .composer-area textarea[data-instruction]');
+  const dimensions = () => page.locator('.runner-quick-settings').evaluate(row =>
+    [row.offsetHeight, row.nextElementSibling.getBoundingClientRect().top - row.getBoundingClientRect().bottom]);
+  const initial = await dimensions();
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture, c = f.sessions.get('pty-1').control;
+    // A successor hello rotates the presentation generation. Disconnected is terminal.
+    c.presentationGeneration++;
+    c.features.generation++;
+    c.observation.attention.foreground_interaction_active = true;
+    await f.publish('pty-1', true);
+  });
+  await expect(input).toBeEditable();
+  await expect(page.locator('.quick-feedback, .quick-interaction')).toHaveCount(0);
+  expect(await dimensions()).toEqual(initial);
+  await input.press('Escape');
+  await expect.poll(() => writes(page)).toEqual([['pty-1', '\x1b[27;0;27;1;0;1_']]);
+});
+
 test('Runner log discards user input while preserving terminal protocol replies', async ({ page }) => {
   await transport(page, undefined, { work: true, auto: true }); await configure(page); await create(page);
   const input = page.locator('.terminal-host textarea');

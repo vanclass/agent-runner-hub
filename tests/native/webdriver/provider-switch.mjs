@@ -4,7 +4,7 @@ import path from 'node:path';
 import { defineNativeCase, BlockedPrerequisite, UnverifiedObservation } from '../../../tools/native-probe/case.mjs';
 import { startupMs, subagentCompletionMs } from '../../../tools/native-probe/limits.mjs';
 import { HubActions } from './hub-actions.mjs';
-import { readyInstalledHub, visibleConnection, ownedConnection, inspectRequest, inspection, planRequest, receiptEvidence, stopWatching } from './runner-flow.mjs';
+import { interaction, readyInstalledHub, visibleConnection, ownedConnection, inspectRequest, inspection, planRequest, receiptEvidence, stopWatching } from './runner-flow.mjs';
 import { executionReleased, workSubmissions } from './runner-observations.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
 import { sameInstallation } from './config-contract.mjs';
@@ -35,21 +35,6 @@ export async function directPreference(runnerRoot) {
   return { file, bytes, root };
 }
 
-async function interaction(hub, connection, fields) {
-  const admission = await hub.browser.execute((id, fields) => window.__TAURI_INTERNALS__.invoke('runner_feature', { epoch: window.__HUB_EPOCH__,
-    id, request: { feature: 'interaction', request: { api_version: 1, ...fields } },
-  }), connection.session, fields);
-  assert.equal(admission.state, 'submitted', 'Foreground input request must be sent once');
-  assert.equal(admission.generation, connection.generation);
-  let result;
-  await hub.wait(async () => {
-    const snapshot = await hub.observations.snapshot(connection);
-    result = snapshot.features.results.find(r => r.id === admission.id && r.feature === 'interaction');
-    return result && ['accepted', 'rejected', 'failure', 'outcome-unknown'].includes(result.state);
-  }, 'Foreground input receipt unavailable');
-  assert.equal(result.state, 'accepted', result.code);
-  return result.reply;
-}
 
 const selectionLabels = ['Provider Selection', '공급자 선택'];
 const reasoningLabels = ['Reasoning Settings', '추론 설정'];
@@ -171,7 +156,7 @@ async function submitProbe(hub, connection, provider, surface, preference, durin
     const { observation, features } = await hub.observations.snapshot(connection);
     const selections = features.results.filter(r => r.operation === 'session_config.select_provider')
       .map(({ id, state, code, reply }) => ({ id, state, code, confirmations: reply?.required_confirmations }));
-    const detail = await hub.dom.state('.quick-feedback');
+    const detail = await hub.dom.state('.runner-output-diagnostic');
     throw new UnverifiedObservation(error.message + ' ' + JSON.stringify({
       effectiveProvider: observation.selection.agent_id, selections, detail: detail?.text,
     }));
@@ -579,7 +564,8 @@ export function providerNavigationCase(runnerRoot, isolated) {
             .find(line => /^\s*>/.test(line) && reasoningLabels.some(label => line.includes(label)));
           return !!focus;
         }, 'Back did not restore Reasoning Settings focus');
-        await select(returned);
+        if (!isolated) await hub.dom.key('.runner-composer textarea[data-instruction]', 'Escape');
+        else await select(returned);
         if (isolated) {
           assert.equal(await receipt(root.command), 'SUCCESS');
           const settings = JSON.parse(await readFile(path.join(runnerRoot, 'local/config/runner-settings.json'), 'utf8'));
@@ -721,16 +707,9 @@ async function observeDestination(hub, snapshot, active, reservation, destinatio
     modelReceipt: tuning.id, model, frozen: true, settlements, menuAfterCompletion: true };
 }
 
-async function confirmProviderReservation(hub, snapshot, destination) {
-  const continuation = '.quick-feedback button';
-  await hub.wait(() => hub.dom.state(continuation), 'Runner Provider consent continuation unavailable');
-  const before = Math.max(0, ...(await snapshot()).results.map(result => result.id));
-  await hub.dom.click(continuation);
-  let command;
-  await hub.wait(async () => {
-    command = (await snapshot()).results.find(result => result.id > before && result.command === '/provider');
-    return !!command;
-  }, 'Hub did not issue the Provider foreground command');
+async function confirmProviderReservation(hub, connection, snapshot, destination) {
+  const { command: opened } = await openProvider(hub, connection);
+  let command = opened;
   const commandId = command.id;
   const outstanding = async stage => {
     const current = (await snapshot()).results.find(result => result.id === commandId);
@@ -740,26 +719,14 @@ async function confirmProviderReservation(hub, snapshot, destination) {
   };
   const pending = [await outstanding('preparation')];
   const choose = async (stage, labels) => {
-    await hub.wait(() => hub.browser.execute(labels => {
-      const choice = [...document.querySelectorAll('.quick-interaction button')].find(button =>
-        !button.disabled && labels.includes(button.firstChild?.textContent.trim()));
-      if (!choice) {
-        [...document.querySelectorAll('.runner-quick-settings button')].find(button =>
-          !button.disabled && button.textContent === 'Refresh Runner interaction')?.click();
-      }
-      return !!choice;
-    }, labels), 'Runner interaction choice unavailable: ' + labels.join(' / ')).catch(async error => {
-      const state = await snapshot();
-      const command = state.results.find(result => result.id === commandId);
-      const interactions = state.features.results.filter(result => result.feature === 'interaction')
-        .map(({ id, operation, state, code, reply }) => ({ id, operation, state, code,
-          interaction: reply?.interaction?.state, choices: reply?.interaction?.choices?.map(({ label, enabled }) => ({ label, enabled })) }));
-      throw new UnverifiedObservation(error.message + ' ' + JSON.stringify({ command, interactions,
-        active: state.observation.attention.foreground_interaction_active }));
-    });
+    const back = stage === 'menu closure';
+    const view = await providerPage(hub, connection, back ? selectionLabels : labels);
     pending.push(await outstanding(stage));
-    await hub.browser.execute(labels => [...document.querySelectorAll('.quick-interaction button')]
-      .find(button => !button.disabled && labels.includes(button.firstChild?.textContent.trim())).click(), labels);
+    if (back) return respond(hub, connection, view);
+    const choice = view.choices.find(c => c.enabled && labels.includes(c.label));
+    assert.ok(choice);
+    await interaction(hub, connection, { operation: 'interaction.respond', interaction_id: view.interaction_id,
+      action: view.actions.includes('confirm') ? 'confirm' : 'select', choice_id: choice.choice_id });
   };
   await choose('expand Provider Selection', selectionLabels);
   await choose('menu selection', [providerLabels[destination]]);
@@ -802,7 +769,7 @@ async function observeReservation(hub, connection, destination) {
   const reservation = await reservationReceipt(hub, snapshot, 'session_config.reserve_provider', 0, true);
   assert.equal(reservation.code, 'CONFIG_CONFIRMATION_REQUIRED');
   assert.ok(reservation.reply.required_confirmations.includes('release_provider_context_in_runner_terminal'));
-  const confirmation = await confirmProviderReservation(hub, snapshot, destination);
+  const confirmation = await confirmProviderReservation(hub, connection, snapshot, destination);
   console.log('Provider reservation confirmed ' + JSON.stringify({ provider: destination,
     rejectedRequest: reservation.id, ...confirmation }));
   return { ...await observeDestination(hub, snapshot, active, reservation, destination, trigger, choice), confirmation };

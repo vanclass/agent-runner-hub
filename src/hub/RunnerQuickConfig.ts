@@ -1,24 +1,22 @@
 import type { RunnerStatusNotifications } from './RunnerStatusNotifications';
 import { runnerOwnsPresentation } from './runnerSubmission';
 import { errorText, HubError, msg, type HubText } from './i18n';
-import { copy, isDirectRunMode, locationFields, same, type ConfigDesired, type SettingKey } from './runnerConfigContract';
+import { copy, isDirectRunMode, locationFields, same, type ConfigDesired, type ConfigPlan, type SettingKey } from './runnerConfigContract';
 import type { RunMode } from './RunnerNavigation';
 import type { HubSelections } from './HubSelections';
 import { appliedRunMode, confirmedSettings, planDiagnostic, type ConfigApplication, type RunnerConfigService } from './RunnerConfigService';
 import type { ControlSnapshot } from './runnerControl';
 import type { RunnerControlConnection } from './runnerControlTransport';
 import type { RunnerCommands } from './RunnerCommands';
-import type { RunnerInteraction } from './RunnerInteraction';
 import { RunnerConfigConfirmation } from './RunnerConfigConfirmation';
 import { RunnerConfigProvider } from './RunnerConfigProvider';
 import { RunnerConfigReservations } from './RunnerConfigReservations';
 import { RunnerConfigRestoration } from './RunnerConfigRestoration';
 
-export interface QuickConfigSession extends Pick<RunnerControlConnection, 'snapshot' | 'when' | 'authenticated'> {
+export interface QuickConfigSession extends Pick<RunnerControlConnection, 'snapshot' | 'authenticated'> {
   assignmentLocked: boolean;
   readonly config: RunnerConfigService;
   readonly commands: Pick<RunnerCommands, 'command' | 'unresolved'>;
-  readonly interactions: Pick<RunnerInteraction, 'request'>;
   readonly busyExceptAssignment: boolean;
   readonly observationFresh: boolean;
   readonly workWriting: boolean;
@@ -70,6 +68,22 @@ export type ModeAssignmentFailure = {
 };
 export const modeAssignmentCode = (status: ModeAssignmentFailure['status']) => `RUNNER_ASSIGNMENT_${status.toUpperCase()}`;
 
+function confirmationDiagnostic(plan: ConfigPlan): HubText {
+  const requirement = plan.required_confirmations[0];
+  let command;
+  switch (requirement) {
+    case 'discard_staged_briefs_in_runner_terminal': command = '/run-mode'; break;
+    case 'release_provider_context_in_runner_terminal':
+    case 'install_provider_in_runner_terminal': command = '/provider'; break;
+    case 'release_context_in_runner_terminal':
+    case 'release_direct_context_in_runner_terminal':
+      command = plan.impact.account_selection === 'reservation' ? '/queue' : '/clear';
+      break;
+    default: return msg('assignment.confirmationRequired');
+  }
+  return msg('quick.openCommand', { command });
+}
+
 function modeFailure(application: ConfigApplication | undefined, mode: string): ModeAssignmentFailure | undefined {
   if (!application) return { status: 'failed' };
   const { result, receipt } = application;
@@ -98,11 +112,12 @@ export class RunnerQuickConfig {
     private readonly ownsAssignment: (token: symbol) => boolean = () => false,
     notifications?: RunnerStatusNotifications) {
     this.feedback = new QuickConfigFeedback(control, changed, notifications);
-    const blocked = (target?: boolean) => target ? this.setting('target').reason : this.selectionBlocked();
+    // Target release sends /clear. It needs the same ownership checks but no plan or Apply.
+    const blocked = () => this.settingAccess('target').reason;
     const reject = (detail: HubText, assigned?: boolean) => this.rejectBeforeDispatch(detail, assigned);
     this.confirmation = new RunnerConfigConfirmation(control, selections, this.feedback,
       blocked, () => this.restoration.finish(), reject);
-    this.provider = new RunnerConfigProvider(control, selections, this.feedback, this.confirmation,
+    this.provider = new RunnerConfigProvider(control, selections, this.feedback,
       assignment => this.setting('provider', assignment).reason, reject);
     this.restoration = new RunnerConfigRestoration(control, selections, this.confirmation, this.provider,
       this.feedback, editable, canRestore, application => this.presentApplication(application));
@@ -157,6 +172,14 @@ export class RunnerQuickConfig {
   }
 
   setting(key: SettingKey, assignment?: symbol) {
+    const access = this.settingAccess(key, assignment);
+    if (access.state !== 'available') return access;
+    const { config } = this.control;
+    const supported = key === 'provider' ? !!config.providerAction : config.supports('plan') && config.supports('apply');
+    return supported ? access : { ...access, state: 'unavailable', reason: msg('config.unsupported') } as const;
+  }
+
+  private settingAccess(key: SettingKey, assignment?: symbol) {
     const { config } = this.control;
     const application = config.settingApplication(key);
     const reason = this.selectionBlocked(assignment, key);
@@ -165,13 +188,13 @@ export class RunnerQuickConfig {
       return { state: 'pending', application, reason: msg('quick.interactionPending') } as const;
     if (config.capability?.independent_quick_settings && (!this.control.observationFresh || this.control.snapshot.deliveryIncomplete))
       return { state: 'unverified', application, reason: msg('runtime.entry.freshUnavailable') } as const;
-    const supported = key === 'provider' ? !!config.providerAction : config.supports('plan') && config.supports('apply');
     if (assignment === undefined && (key === 'target' || key === 'root') && !locationFields(config.settings?.run_mode)[key])
       return { state: 'unavailable', application, reason: msg('assignment.unavailable') } as const;
-    if (application === 'unavailable' || assignment !== undefined && key === 'provider'
-      && config.capability?.independent_quick_settings && application !== 'immediate')
+    if (key === 'automatic_art_director' && typeof config.settings?.automatic_art_director !== 'boolean'
+      || assignment !== undefined && application === 'unavailable'
+      || assignment !== undefined && key === 'provider'
+        && config.capability?.independent_quick_settings && application !== 'immediate')
       return { state: 'unavailable', application, reason: msg('assignment.unavailable') } as const;
-    if (!supported) return { state: 'unavailable', application, reason: msg('config.unsupported') } as const;
     return { state: 'available', application, reason: '' } as const;
   }
 
@@ -189,7 +212,6 @@ export class RunnerQuickConfig {
   rejectBeforeDispatch(detail: HubText, assigned = false) {
     this.feedback.detail = detail;
     if (!assigned) this.feedback.report(detail);
-    this.confirmation.clearRequirements();
     this.feedback.changed();
   }
 
@@ -227,11 +249,10 @@ export class RunnerQuickConfig {
     const owner = assignment === undefined ? this.selections() : undefined;
     if (assignment === undefined) this.control.assignmentLocked = true;
     this.feedback.changing = true;
-    this.feedback.detail = ''; this.confirmation.setRequirements([], false); this.feedback.changed();
+    this.feedback.detail = ''; this.feedback.changed();
     let applied = false;
     let planRedundant: (() => boolean) | undefined;
     try {
-      this.confirmation.clearDeferred();
       if (modelProvider && modelProvider !== (config.reservedProvider ?? config.observedAgentId))
         throw new HubError(msg('config.identityChanged'));
       config.resetDraft();
@@ -244,15 +265,11 @@ export class RunnerQuickConfig {
       const plan = config.plan;
       const planReceipt = config.progress;
       planRedundant = () => runnerOwnsPresentation(plan?.presentation_disposition ?? planReceipt?.presentation_disposition);
-      this.confirmation.setRequirements(plan?.plan_status === 'confirmation_required' ? plan.required_confirmations : [],
-        plan?.impact.account_selection === 'reservation', !!plan?.continuation);
-      if (!plan || !config.canApply || plan.continuation && !this.control.snapshot.features?.interaction
-        || assignment !== undefined && plan.plan_status !== 'ready') {
-        if (plan?.errors.length || plan?.recommended_next_action) this.feedback.detail = planDiagnostic(plan);
-        else if (plan?.continuation && !this.control.snapshot.features?.interaction
-          || this.confirmation.confirmations.length && !plan?.continuation && !this.confirmation.continuationCommand)
-          this.feedback.detail = msg('quick.unsupportedInteraction');
-        else if (!this.confirmation.confirmations.length) this.feedback.detail = config.error || msg('config.stalePlan');
+      if (!plan || !config.canApply || assignment !== undefined && plan.plan_status !== 'ready') {
+        const legacy = plan?.plan_status === 'confirmation_required'
+          && (!plan.continuation || !config.supports('confirm_reservation'));
+        this.feedback.detail = planDiagnostic(plan) || config.error
+          || (legacy ? confirmationDiagnostic(plan) : msg('config.stalePlan'));
         // A completed plan can carry validation or confirmation details in a rejected receipt.
         const planFailure = plan?.plan_status === 'confirmation_required' ? 'confirmation_required'
           : plan?.plan_status === 'invalid' ? 'failed'
@@ -312,13 +329,9 @@ export class RunnerQuickConfig {
           await this.control.fresh((!reserved || !!matchesReservation)
             && (!accountCommit || same(config.settings?.account, accountCommit)));
         }
-        this.confirmation.setRequirements(result.plan?.required_confirmations ?? [],
-          (result.plan ?? plan).impact.account_selection === 'reservation');
         if (application) this.feedback.detail = this.applicationDiagnostic(application);
       } else if (!application) this.feedback.detail = config.error || msg('config.stalePlan');
-      if (!this.confirmation.confirmations.length) {
-        if (config.error && !this.feedback.detail) this.feedback.detail = config.error;
-      }
+      if (config.error && !this.feedback.detail) this.feedback.detail = config.error;
       if (assignment !== undefined && desired.run_mode) {
         const failure = modeFailure(application, desired.run_mode);
         if (failure) {

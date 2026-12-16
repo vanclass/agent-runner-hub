@@ -14,7 +14,7 @@ export class RunnerConfigRestoration {
   constructor(private readonly control: Pick<QuickConfigSession, 'config' | 'snapshot' | 'assignmentLocked'
     | 'busyExceptAssignment' | 'workWriting' | 'commands' | 'observationFresh'>,
     private readonly selections: QuickConfigSelections,
-    private readonly confirmation: Pick<RunnerConfigConfirmation, 'interactionBusy' | 'hasContinuation' | 'clearRequirements'>,
+    private readonly confirmation: Pick<RunnerConfigConfirmation, 'interactionBusy' | 'hasContinuation'>,
     private readonly provider: Pick<RunnerConfigProvider, 'change'>, private readonly feedback: QuickConfigFeedback,
     private readonly editable: () => boolean, private readonly canRestore: () => boolean,
     private readonly presentApplication: (application: ConfigApplication) => void) {}
@@ -123,7 +123,7 @@ export class RunnerConfigRestoration {
       this.finished = true;
       this.feedback.detail = latest ? failure : '';
       if (this.feedback.detail) this.feedback.report(this.feedback.detail);
-      this.confirmation.clearRequirements(); this.feedback.changed();
+      this.feedback.changed();
     }
   }
 }

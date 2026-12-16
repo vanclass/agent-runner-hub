@@ -298,6 +298,31 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
       }
       if (command === 'pty_write') {
         writes.push({ id: args.id, bytes: args.bytes });
+        const { control, feature } = sessions.get(args.id);
+        const active = control?.results[0];
+        if (referenceOptions?.quickConfirm && active?.state === 'pending-interaction'
+          && ['/clear', '/queue', '/provider', '/handoff', '/account', '/run-mode'].includes(active.command)) {
+          const key = new TextDecoder().decode(new Uint8Array(args.bytes));
+          const digit = key === '1' || key === '\x1b[0;0;49;1;0;1_';
+          const cancel = key === '\x1b' || key === '\x1b[27;0;27;1;0;1_';
+          if (active.command === '/account' && digit) {
+            active.nested = true;
+            emit(args.id, 'Account details\r\n');
+          } else if (active.nested && cancel) {
+            active.nested = false;
+            emit(args.id, 'Back to accounts\r\n');
+          } else if (digit || cancel) {
+            if (active.command === '/handoff') feature.handoffResponse = { action: digit ? 'select' : 'cancel', key };
+            if (digit && active.command === '/clear' && referenceOptions.quickAccept) {
+              feature.config.current.target = '';
+              feature.config.planStatus = 'ready';
+            }
+            if (digit && active.command === '/queue') feature.config.reservedAccount = feature.config.accounts[1];
+            Object.assign(active, { state: 'accepted', phase: 'completed', ownerStatus: digit ? 'SUCCESS' : 'CANCELLED' });
+            control.observation.attention.foreground_interaction_active = false;
+            await publish(args.id, true);
+          }
+        }
         deliveredSets.push({ id: args.id, bytes: args.bytes, ids: sessions.get(args.id).items?.map(item => item.reference_id) ?? [] });
         if (writeGate) await writeGate;
         if (failWrite) { failWrite = false; throw new Error('fixture PTY write failed'); }
@@ -359,7 +384,8 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
         const control = sessions.get(args.id).control;
         control.results = [{ id: commands.length, command: args.command, state: 'queued', changed: true }];
         sessions.get(args.id).design?.command(control.results[0]);
-        if (referenceOptions?.quickConfirm && ['/provider', '/queue', '/clear', '/handoff'].includes(args.command)) {
+        if (referenceOptions?.quickConfirm && ['/provider', '/queue', '/clear', '/handoff', '/account', '/run-mode'].includes(args.command)) {
+          emit(args.id, (args.command === '/handoff' ? '1 Report 7' : 'Current context will be released.') + '\r\n');
           control.results[0].state = 'pending-interaction';
           control.observation.attention.foreground_interaction_active = true;
         }
@@ -372,55 +398,6 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
       }
       if (command === 'runner_feature') {
         const fixture = sessions.get(args.id).feature;
-        if (args.request.feature === 'interaction' && referenceOptions.quickConfirm) {
-          const request = args.request.request, control = sessions.get(args.id).control;
-          const configConfirmation = fixture.features.results.find(result => result.operation === 'session_config.confirm_reservation'
-            && result.state === 'pending-interaction');
-          const reservation = configConfirmation || control.results[0]?.command === '/queue';
-          const handoff = control.results[0]?.command === '/handoff';
-          const id = Math.max(1000, ...fixture.features.results.map(r => r.id)) + 1;
-          let accepted = false;
-          if (request.operation === 'interaction.respond') {
-            if (handoff) {
-              accepted = request.action === 'select' && request.choice_id === 'opaque-report';
-              if (request.interaction_id !== 'current-handoff' || (!accepted && request.action !== 'cancel'))
-                throw new Error('Expected an owned handoff response');
-              fixture.handoffResponse = request;
-            } else {
-              accepted = referenceOptions.quickAccept && request.choice_id === 'yes';
-              if (request.action !== 'confirm' || request.interaction_id !== 'fixture-confirmation'
-                || (!accepted && request.choice_id !== 'no')) throw new Error('Expected an explicit confirmation choice');
-            }
-            if (configConfirmation) {
-              fixture.config.confirmationChoice = request.choice_id;
-            } else {
-              if (accepted && reservation) fixture.config.reservedAccount = fixture.config.accounts[1];
-              if (accepted && !reservation) fixture.config.providerRejection = '';
-              if (accepted && control.results[0]?.command === '/clear') {
-                fixture.config.current.target = '';
-                fixture.config.planStatus = 'ready';
-              }
-              Object.assign(control.results[0], { state: 'accepted', phase: 'completed', ownerStatus: accepted ? 'SUCCESS' : 'CANCELLED' });
-            }
-            control.observation.attention.foreground_interaction_active = false;
-          }
-          const interaction = handoff ? { state: 'active', interaction_id: 'current-handoff', kind: 'selection',
-            prompt: 'Select input', context: '', actions: ['select', 'cancel'], text_input: null,
-            choices: [{ choice_id: 'opaque-report', label: 'Report 7', description: '', enabled: true, disabled_reason: '' }],
-          } : { state: 'active', interaction_id: 'fixture-confirmation', kind: 'confirmation',
-            prompt: configConfirmation ? 'Reserve this change after work?'
-              : reservation ? 'Release context when the reserved account switches?' : 'Release Provider context?',
-            context: '', actions: ['confirm'], text_input: null,
-            consequences: [{ role: 'destructive', text: reservation ? 'The switch will release the context after work.'
-              : 'Current context will be released.', details: [] }],
-            choices: [{ choice_id: 'no', label: 'Keep context', description: '', enabled: true, disabled_reason: '' },
-              ...(referenceOptions.quickAccept ? [{ choice_id: 'yes', label: 'Release context', description: '', enabled: true, disabled_reason: '' }] : [])] };
-          fixture.features.results.push({ id, feature: 'interaction', operation: request.operation, state: 'accepted',
-            admission: 'queued', phase: 'completed', reply: request.operation === 'interaction.observe'
-              ? { interaction: configConfirmation && fixture.config.confirmationChoice ? null : interaction } : { input_status: 'accepted',
-                interaction_status: accepted ? 'completed' : 'cancelled', outcome_unknown: false } });
-          return { state: 'submitted', id, generation: fixture.features.generation };
-        }
         if (args.request.feature === 'recovery') {
           const request = args.request.request, id = 9000 + (sessions.get(args.id).recoveries ??= []).length;
           sessions.get(args.id).recoveries.push(structuredClone(request));

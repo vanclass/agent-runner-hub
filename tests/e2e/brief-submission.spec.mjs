@@ -431,7 +431,7 @@ for (const tab of [false, true]) {
       await input(page).fill('/run'); await input(page).press('Enter');
       await expect(input(page)).toHaveValue('');
       await page.clock.fastForward(66000);
-      await expect(page.locator('.runner-output-diagnostic')).toContainText('Run initiation unconfirmed');
+      await expect(page.locator('.runner-output-diagnostic').filter({ hasText: 'Run initiation unconfirmed' })).toHaveCount(1);
       await expect(input(page)).toHaveValue('');
     }
     expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').run.requests.filter(r => r.operation === 'run.invoke').length)).toBe(1);

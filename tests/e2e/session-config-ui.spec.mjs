@@ -322,12 +322,12 @@ test('Quick Settings wait for the original reservation receipt and observe settl
   });
   const trigger = quickField(page, 'Run Mode');
   await chooseQuick(page, 'Run Mode', 'Issue Run');
-  await expect(page.getByText('Reserve this change after work?')).toBeVisible();
-  await page.getByRole('button', { name: 'Release context', exact: true }).click();
-  await expect.poll(() => page.evaluate(() =>
-    window.__nativeFixture.sessions.get('pty-1').feature.config.confirmationChoice)).toBe('yes');
+  await expect(composer(page)).toHaveAttribute('aria-label', 'Send response');
+  await composer(page).fill('1');
+  await send(page);
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.writes.length)).toBe(1);
   await expect(trigger).toHaveAccessibleName('Run Mode · Task Run');
-  await expect(trigger).toBeFocused();
+  await expect(composer(page)).toBeFocused();
   await expect(page.locator('.runner-quick-settings')).toHaveAttribute('aria-busy', 'true');
   await page.evaluate(async () => {
     const f = window.__nativeFixture, c = f.sessions.get('pty-1').feature.config;
@@ -353,7 +353,7 @@ test('Quick Settings wait for the original reservation receipt and observe settl
   await quickField(page, 'Project / Target').click();
   await expect(quickMenu(page).getByText('Cancel reservation')).toHaveCount(0);
   await expect(quickMenu(page).locator('form')).toHaveCount(0);
-  await expect(quickMenu(page).locator('[value="workspace"]')).toHaveAttribute('aria-disabled', 'true');
+  await expect(quickMenu(page).locator('[value="workspace"]')).toHaveAttribute('aria-disabled', 'false');
   await page.keyboard.press('Escape');
   await expect(page.locator('.runner-quick-settings')).toHaveAttribute('aria-busy', 'false');
   expect(await page.evaluate(() => window.__nativeFixture.observationReads)).toEqual([]);
@@ -569,54 +569,142 @@ test('Quick Settings reserve a Provider and its Account while keeping the effect
   });
 });
 
-test('reservation consent opens the canonical Account queue interaction', async ({ page }) => {
-  await open(page, { quick: true, quickConfirm: true, quickAccept: true });
+test('terminal menus and nested Back use the same composer without structured responses', async ({ page }) => {
+  await open(page, { quick: true, quickConfirm: true });
+  const commands = ['/account', '/provider', '/run-mode', '/clear', '/queue'];
+  const input = composer(page);
+  for (const command of commands) {
+    await input.fill(command);
+    await send(page);
+    const state = () => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').control.results[0]);
+    await expect.poll(state).toMatchObject({ command, state: 'pending-interaction' });
+    await expect(page.locator('.runner-quick-settings + .composer-area textarea[data-instruction]')).toBeEditable();
+    await expect(page.locator('.quick-interaction, .quick-feedback')).toHaveCount(0);
+    if (command === '/account') {
+      await input.fill('1');
+      await send(page);
+      await expect(page.locator('.xterm-rows')).toContainText('Account details');
+      await input.press('Escape');
+      await expect(page.locator('.xterm-rows')).toContainText('Back to accounts');
+      await expect.poll(state).toMatchObject({ command, state: 'pending-interaction' });
+    }
+    await input.press('Escape');
+    await expect.poll(state).toMatchObject({ command, ownerStatus: 'CANCELLED' });
+    await expect(input).toBeEditable();
+  }
+  expect(await page.evaluate(() => window.__nativeFixture.commands.map(c => c.command))).toEqual(commands);
+  expect(await page.evaluate(() => window.__nativeFixture.writes.length)).toBe(commands.length + 2);
+});
+
+test('legacy Account consent remains available via a user-entered queue command', async ({ page }) => {
+  await open(page, { quick: true, quickConfirm: true });
   await page.evaluate(async () => {
     const f = window.__nativeFixture, c = f.sessions.get('pty-1').feature.config;
-    c.reservationAvailable = true; c.availability.account = false; c.planStatus = 'confirmation_required';
+    c.reservationAvailable = true;
+    c.planStatus = 'confirmation_required';
     await f.publish('pty-1');
   });
   await chooseQuick(page, 'Account', 'second');
-  await page.getByRole('button', { name: 'Open Account reservation' }).click();
-  await expect(page.getByText('Release context when the reserved account switches?')).toBeVisible();
-  await page.getByRole('button', { name: 'Release context', exact: true }).click();
-  await expect(quickField(page, 'Account')).toHaveAccessibleName('Account · first');
-  await quickField(page, 'Account').click();
-  await expect(page.getByRole('button', { name: 'second Reserved', exact: true })).toBeVisible();
-  const commands = await page.evaluate(() => window.__nativeFixture.commands.map(item => item.command));
-  expect(commands).toEqual(['/queue']);
+  await expect(page.locator('.runner-output-diagnostic')).toContainText('/queue');
+  expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([]);
+  await composer(page).fill('/queue');
+  await send(page);
+  await expect(page.locator('.xterm-rows')).toContainText('Current context will be released.');
+  await composer(page).press('Escape');
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').control.results[0]?.ownerStatus))
+    .toBe('CANCELLED');
+  await expect(quickField(page, 'Account')).not.toHaveAttribute('aria-description', /Reserved/);
 });
 
-for (const [state, diagnostic] of [
-  ['rejected', 'Runner rejected or failed the request: INTERACTION_STALE'],
-  ['not-sent', 'Confirmed not sent. No setting change was requested.'],
-  ['outcome-unknown', 'Completion is unconfirmed. Do not repeat this apply'],
-]) {
-  test('Quick Settings show an upper diagnostic when an interaction response is ' + state, async ({ page }) => {
-    await open(page, { quick: true, quickConfirm: true, quickAccept: true });
-    await page.evaluate(async state => {
-      const f = window.__nativeFixture, c = f.sessions.get('pty-1').feature.config;
-      Object.assign(c, { reservationAvailable: true, planStatus: 'confirmation_required' });
+for (const outcome of ['registered', 'declined', 'cancelled', 'stale', 'unknown', 'not-sent']) {
+  test('active Account confirmation through the composer — ' + outcome, async ({ page }) => {
+    await open(page, { quick: true });
+    await composer(page).fill('Keep this instruction');
+    await page.evaluate(async outcome => {
+      const f = window.__nativeFixture, s = f.sessions.get('pty-1'), c = s.feature.config;
+      const operation = 'session_config.confirm_reservation';
+      s.control.observation.execution.owned_execution_alive = true;
+      s.feature.features.sessionConfig.operations.push(operation);
       c.availability.account = false;
-      const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
-      bridge.invoke = async (command, args) => {
-        if (command !== 'runner_feature' || args.request.request.operation !== 'interaction.respond')
-          return invoke(command, args);
-        if (state === 'not-sent') return { state, detail: 'INTERACTION_UNAVAILABLE' };
-        const { features } = f.sessions.get(args.id).feature;
-        const id = Math.max(...features.results.map(result => result.id)) + 1;
-        features.results.push({ id, feature: 'interaction', operation: 'interaction.respond', state,
-          phase: 'completed', code: 'INTERACTION_STALE',
-          presentation_disposition: state === 'outcome-unknown' ? 'runner_published' : 'client_required' });
-        await f.publish(args.id);
-        return { state: 'submitted', id, generation: features.generation };
+      c.reservationAvailable = true;
+      c.holdOperation = operation;
+      const plan = c.plan.bind(c);
+      c.plan = desired => ({ ...plan(desired), plan_status: 'confirmation_required',
+        required_confirmations: ['release_context_in_runner_terminal'],
+        continuation: { operation, interaction_owner: 'runner_terminal' } });
+      const submit = c.submit.bind(c);
+      c.submit = async (session, request) => {
+        if (request.operation !== operation) return submit(session, request);
+        if (outcome === 'not-sent') return { state: 'not-sent', detail: 'Unavailable' };
+        const admission = await submit(session, request);
+        const receipt = c.features.results.find(r => r.id === admission.id);
+        Object.assign(receipt, { phase: 'awaiting_interaction', state: 'pending-interaction' });
+        f.emit(session, 'Switch to second after work? Release context.\r\n');
+        c.changed();
+        return admission;
       };
-      await f.publish('pty-1');
-    }, state);
+      await f.publish('pty-1', true);
+    }, outcome);
     await chooseQuick(page, 'Account', 'second');
-    await page.getByRole('button', { name: 'Open Account reservation' }).click();
-    await page.getByRole('button', { name: 'Release context', exact: true }).click();
-    await expect(page.locator('.runner-output-diagnostic')).toContainText(diagnostic);
+    const bar = page.locator('.runner-quick-settings');
+    await expect(page.locator('.runner-quick-settings + .composer-area textarea[data-instruction]')).toHaveCount(1);
+    await expect(bar.locator('button:not(.quick-grid button), input')).toHaveCount(0);
+    if (outcome === 'not-sent') {
+      await expect(page.locator('.runner-output-diagnostic')).toContainText('not sent');
+      return;
+    }
+    await expect(composer(page)).toHaveValue('');
+    await expect(page.locator('.xterm-rows')).toContainText('Switch to second after work? Release context.');
+    await expect(bar).toHaveAttribute('aria-busy', 'true');
+    const requests = () => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.config.requests
+      .filter(r => !['session_config.inspect', 'session_config.providers'].includes(r.operation)));
+    const desired = { account: { agent_id: 'codex', profile_name: 'second' } };
+    const pair = [{ operation: 'session_config.plan', api_version: 1, desired },
+      { operation: 'session_config.confirm_reservation', api_version: 1, desired,
+        revision: 'a'.repeat(64), plan_id: 'c'.repeat(64) }];
+    expect(await requests()).toEqual(pair);
+    if (outcome === 'stale') await page.evaluate(async () => {
+      const f = window.__nativeFixture;
+      f.sessions.get('pty-1').control.observation.execution.owned_execution_alive = false;
+      await f.publish('pty-1', true);
+    });
+    const cancel = outcome === 'cancelled';
+    if (!cancel) await composer(page).fill(outcome === 'declined' ? '2' : '1');
+    await composer(page).press(cancel ? 'Escape' : 'Enter');
+    await expect.poll(() => page.evaluate(() => window.__nativeFixture.writes.map(w =>
+      new TextDecoder().decode(new Uint8Array(w.bytes))))).toEqual([cancel ? '\x1b[27;0;27;1;0;1_'
+        : outcome === 'declined' ? '\x1b[0;0;50;1;0;1_' : '\x1b[0;0;49;1;0;1_']);
+    await expect(bar).toHaveAttribute('aria-busy', 'true');
+    await page.evaluate(async outcome => {
+      const f = window.__nativeFixture, c = f.sessions.get('pty-1').feature.config;
+      if (outcome === 'registered') c.complete();
+      else {
+        const { result } = c.pending.shift();
+        const code = { declined: 'CONFIG_CONFIRMATION_DECLINED', cancelled: 'CONFIG_CANCELLED',
+          stale: 'CONFIG_CONFIRMATION_STALE', unknown: 'CONNECTION_LOST' }[outcome];
+        Object.assign(result, { phase: 'completed', state: outcome === 'unknown' ? 'outcome-unknown' : 'rejected', code,
+          reply: outcome === 'unknown' ? undefined : { api_version: 1, atomic: false,
+            apply_status: outcome === 'cancelled' ? 'cancelled' : 'rejected', results: [], outcome_unknown: false, code } });
+      }
+      await f.publish('pty-1', true);
+    }, outcome);
+    await expect(composer(page)).toHaveValue('Keep this instruction');
+    await expect(bar).toHaveAttribute('aria-busy', 'false');
+    await expect(quickField(page, 'Account')).toHaveAccessibleName('Account · first');
+    if (outcome === 'registered') {
+      await expect(quickField(page, 'Account')).toHaveAttribute('aria-description', /Reserved: second/);
+      await page.evaluate(async () => {
+        const f = window.__nativeFixture, c = f.sessions.get('pty-1').feature.config;
+        c.current.account = c.reservedAccount;
+        c.reservedAccount = undefined;
+        await f.publish('pty-1', true);
+      });
+      await expect(quickField(page, 'Account')).toHaveAccessibleName('Account · second');
+    } else await expect(quickField(page, 'Account')).not.toHaveAttribute('aria-description', /Reserved/);
+    if (outcome === 'stale') await expect(page.locator('.runner-output-diagnostic')).toContainText('CONFIG_CONFIRMATION_STALE');
+    if (outcome === 'unknown') await expect(page.locator('.runner-output-diagnostic')).toContainText(/unconfirmed|unknown|unreadable|could not verify/i);
+    expect(await requests()).toEqual(pair);
+    expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([]);
   });
 }
 
@@ -655,7 +743,7 @@ for (const fault of ['invalid', 'confirmation_required', 'unknown-config', 'root
     }
     await expect(composer(page)).toHaveValue('keep me');
     if (fault === 'confirmation_required')
-      await expect(page.locator('.runner-quick-settings')).toContainText('explicit confirmation');
+      await expect(page.locator('.runner-output-diagnostic')).toContainText('/clear');
     if (['invalid', 'confirmation_required', 'root', 'unsupported'].includes(fault))
       expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.config.requests
         .filter(r => r.operation.endsWith('.apply')))).toEqual([]);

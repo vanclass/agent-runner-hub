@@ -50,13 +50,16 @@ for (const confirm of [false, true]) test(`Runner Quick Settings ${confirm ? 'co
   const id = await page.evaluate(() => window.__quickSession);
   const before = effects((await evidence(page)).find(entry => entry.id === id));
   const field = quickField(page, 'Project / Target');
-  await page.evaluate(async id => {
+  await page.evaluate(async ({ id, confirm }) => {
     const fixture = window.__nativeFixture;
-    const clear = fixture.sessions.get(id).control.observation.commands.find(command => command.text === '/clear');
+    const { control } = fixture.sessions.get(id);
+    if (!confirm) control.features.sessionConfig.operations = control.features.sessionConfig.operations
+      .filter(operation => operation !== 'session_config.apply');
+    const clear = control.observation.commands.find(command => command.text === '/clear');
     clear.enabled = false;
     clear.disabled_reason = 'Earlier command projection';
     await fixture.publish(id);
-  }, id);
+  }, { id, confirm });
   const input = page.locator('textarea[data-instruction]');
   await input.fill('Retain this draft');
   await field.click();
@@ -66,10 +69,12 @@ for (const confirm of [false, true]) test(`Runner Quick Settings ${confirm ? 'co
   await expect(unset.locator('small')).toHaveCount(0);
   await expect(quickMenu(page)).not.toContainText('/clear');
   await unset.click();
-  const keep = page.getByRole('button', { name: 'Keep context' });
-  await expect(keep).toBeVisible();
+  await expect(input).toHaveValue('');
+  await expect(page.locator('.quick-interaction, .quick-feedback')).toHaveCount(0);
   expect(Object.values((await preferences(page))?.runnerSelections ?? {}).every(value => !value.target)).toBe(true);
-  await (confirm ? page.getByRole('button', { name: 'Release context', exact: true }) : keep).click();
+  if (confirm) await input.fill('1');
+  await input.press(confirm ? 'Enter' : 'Escape');
+  await expect(input).toHaveValue('Retain this draft');
   await expect(field).toHaveAttribute('aria-disabled', 'false');
   await expect(field).toHaveText(confirm ? '—' : /Exact/);
   await field.click();

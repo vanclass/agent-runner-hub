@@ -993,7 +993,6 @@
   "config": {
     "providerNone": "None",
     "testAccountFailed": "{{diagnostic}}. Configure the test account under Settings > Test settings in the opened Runner installation.",
-    "confirmation": "Use the supported Runner interaction controls for explicit confirmation, then inspect and plan again. Unsupported owners block input.",
     "receiptUnknown": "Completion is unconfirmed. Do not repeat this apply, even if a later value matches. Review this Runner's final receipts and logs.",
     "readbackMatches": "Runner inspection confirms the requested settings. The original receipt was unreadable.",
     "readbackDifferent": "Runner inspection shows different settings. The original receipt was unreadable.",
@@ -1263,7 +1262,6 @@
     "unsupportedReference": "Unsupported",
     "repairDesign": "Review before using /run reference accept PATH, /run reference remove PATH or /run reference replace PATH => NEW.",
     "newRoleSession": "New session with {{role}}",
-    "requestedRole": "Selecting {{role}}…",
     "reportHint": "Select a report from a registered Project.",
     "consultHint": "Ask a question or select a Target for source-bound work.",
     "researchHint": "Describe what to investigate and any sources to check.",
@@ -1289,9 +1287,7 @@
     "unknown": "Runner could not confirm the outcome.",
     "openCommand": "Open {{command}} in Runner",
     "releaseContext": "Release the current context and Target with /clear",
-    "unsupportedInteraction": "This Runner interaction is unavailable through Hub controls.",
     "interactionPending": "Waiting for Runner to present its interaction.",
-    "refreshInteraction": "Refresh Runner interaction",
     "reviewAgain": "Runner finished the interaction. Review settings before making another change.",
     "reserved": "Reserved",
     "reservedValue": "Reserved: {{value}}",
@@ -1303,10 +1299,8 @@
     "cancelReservation": "Cancel reservation",
     "reservationFailed": "{{setting}} reservation failed ({{code}}).",
     "reservationUncertain": "{{setting}} reservation outcome is unknown ({{code}}).",
-    "openReservation": "Open Account reservation",
     "respond": "Send response",
-    "back": "Back",
-    "cancelledAction": "Cancel"
+    "back": "Back"
   },
   "fields": {
     "model": "Model",

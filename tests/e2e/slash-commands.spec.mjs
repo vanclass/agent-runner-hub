@@ -327,6 +327,8 @@ for (const path of ['Runner', 'Single Entry']) {
       const input = page.getByRole('textbox', { name: path === 'Runner' ? 'Runner instructions' : 'Single Entry instructions', exact: true });
       if (path === 'Single Entry') await entry(page, text); else await input.fill(text);
       await input.press('Enter');
+      if (fault === 'transport-error')
+        await expect(page.locator('.runner-output-diagnostic')).toContainText('Delivery outcome unknown');
       if (path === 'Single Entry') {
         await expect(page.getByRole('main', { name: 'Runner workspace', exact: true })).toBeVisible();
         await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
@@ -345,8 +347,6 @@ for (const path of ['Runner', 'Single Entry']) {
       }
       const uncertain = ['outcome-unknown', 'transport-error', 'queued', 'disconnect'].includes(fault);
       await expect(input).toHaveValue('');
-      if (fault === 'transport-error')
-        await expect(page.locator('.runner-output-diagnostic')).toContainText('Delivery outcome unknown');
       if (uncertain) {
         await expect(input).toBeEditable();
         await input.dispatchEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true });

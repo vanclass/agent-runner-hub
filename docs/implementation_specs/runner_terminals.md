@@ -294,7 +294,7 @@ The assignment token and authenticated connection cover configuration, role sele
 
 The [native observation adapter](../../src-tauri/src/desktop_terminal/control.rs) and [frontend observation](../../src/hub/runnerControl.ts) preserve the optional `subagent_run.selection`, including its source and nullable Target. [Single Entry](../../src/hub/singleEntry.ts) skips retained candidates that cannot satisfy the [requested execution settings](runner_session_config.md#preferences-and-single-entry-boundary). It leaves the conversation attached and continues normal allocation. A role selected before its first run still uses ordinary configuration. Work admission after reference preflight and queued `/handoff` admission recheck the assigned run and its settings. A late mismatch keeps unsent text and references recoverable without replay.
 
-[RunnerConfigConfirmation](../../src/hub/RunnerConfigConfirmation.ts) waits for the original handoff command to enter structured interaction before reading its choices. If Runner returns `INTERACTION_TOO_LARGE` for a report list, the panel shows the unsupported code. Hub preserves the draft and leaves report selection with Runner. It cannot page that prompt or synthesize a report choice.
+The Subagent submenu offers formal input or report selection for eligible roles in Single Entry and Runner tabs. [RunnerConfigConfirmation](../../src/hub/RunnerConfigConfirmation.ts) tracks the original command through settlement. Runner renders the chooser and owns paging, Back and cancellation even when the report list exceeds the structured interaction limit.
 
 See [renderer checks](../../tests/e2e/subagent-roles.spec.mjs) and the [native window case](../../tests/native/webdriver/subagent.mjs).
 
@@ -530,11 +530,11 @@ Startup mode negotiation and terminal query replies emit protocol records, not `
 
 ## Structured foreground interactions
 
-When quick settings report required confirmation, the user can explicitly enter the applicable advertised Runner command. Quick Settings uses `RunnerConfigConfirmation` and the shared `RunnerInteraction` request owner for `interaction.observe` and `interaction.respond`, presenting the actual prompt, consequences, enabled choices and allowed actions. Responses carry the observed interaction identity and the user's explicit action. The command's completed receipt and fresh observation establish the outcome.
+Runner presents prompts, consequences and available choices in terminal output. For Quick Settings continuations, role selection, handoff and tab actions, [RunnerComposer](../../src/hub/RunnerComposer.tsx) temporarily uses the existing instruction field for foreground replies. Its reply buffer stays separate from the instruction draft, history and attachments. Settlement follows the original request. The user can also enter a canonical slash command for a setting without a direct continuation.
 
 For `/provider`, Runner owns the Provider Selection disclosure (Codex, Claude, None and Default Provider Settings), Version Management and Reasoning Settings. Reasoning Grades and Subagents are sections of the Runner page. Hub renders Runner's terminal output and forwards the current interaction's choices and Back action. The command stays outstanding across page changes and temporary gaps between prompts. The [provider-navigation probe](../../tests/native/webdriver/provider-switch.mjs) checks the terminal sections, return focus and cancellation through an owned session.
 
-The native bridge verifies the observed prompt, action and choice identity. Runner evaluates the live eligibility of that response and returns its result. Foreground owners without structured controls remain reachable over the existing PTY from the terminal and lower composer.
+For structured role selection the native bridge verifies the observed prompt, action and choice identity. Runner evaluates the live eligibility of that response and returns its result. Foreground owners without structured controls remain reachable over the existing PTY from the terminal and lower composer.
 
 Browser checks in `tests/e2e/runner-interactions.spec.mjs` cover exact PTY transport for general foreground input. Authenticated transport checks live in `interaction_tests.rs` and `tests/control_handles.rs`.
 

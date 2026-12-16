@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useHubTranslation, t } from './i18n';
 import { ComposerPresentation } from './ComposerPresentation';
 import type { RunnerSession } from './RunnerSession';
@@ -17,8 +17,20 @@ export function rolePresentation(role: RunnerSession['roles']['committed']) {
 export function RunnerComposer({ session }: { session: RunnerSession }) {
   useHubTranslation();
   const text = session.view.draft ?? '';
+  const { report, hint } = rolePresentation(session.roles.committed);
+  const foreground = session.foregroundInteraction;
+  const answering = foreground && (session.control.taskTabActionPending
+    || session.quick.confirmation.hasContinuation || session.quick.confirmation.pendingConfigInteraction !== undefined
+    || session.roles.pending || report);
+  const previous = useRef(false);
+  const waitingForRole = answering && session.roles.interactionBusy;
+  useLayoutEffect(() => {
+    if ((previous.current || answering) && !waitingForRole && document.activeElement === document.body)
+      document.querySelector<HTMLTextAreaElement>('.runner-composer textarea[data-instruction]')?.focus();
+    previous.current = !!answering;
+  }, [answering, waitingForRole]);
   function foregroundKey(event: KeyboardEvent, input = text) {
-    if (!session.foregroundInteraction || event.altKey || event.metaKey || event.shiftKey
+    if (!session.foregroundInteraction || session.roles.interactionBusy || event.altKey || event.metaKey || event.shiftKey
       || event.getModifierState('AltGraph')) return false;
     if (event.ctrlKey) {
       if (input || event.key.toLowerCase() !== 'c') return false;
@@ -36,14 +48,11 @@ export function RunnerComposer({ session }: { session: RunnerSession }) {
     try { await session.submit(briefRun); }
     catch { /* The session publishes delivery failures to the Hub log. */ }
   }
-  const { report, hint, action } = rolePresentation(session.roles.committed);
   return <ComposerPresentation text={text} compact={session.composerCompact} className="runner-composer">
-    {action && <button type="button" className="role-handoff" disabled={!session.roles.handoffAvailable}
-      onClick={() => { session.presentation.pages.follow(); void session.roles.handoff(); }}>{t(action)}</button>}
     <ComposerAttachments selection={session.references} disabled={!session.canCompose} draftEmpty={!text}
       restoreDraft={session.failedDrafts.pending ? () => session.restoreFailedDraft() : undefined}>
-      {readClipboardText => session.control.taskTabActionPending && session.foregroundInteraction
-        ? <TabTaskReply session={session} readClipboardText={readClipboardText} foregroundKey={foregroundKey} />
+      {readClipboardText => answering
+        ? <ForegroundReply key={session.view.id} session={session} readClipboardText={readClipboardText} foregroundKey={foregroundKey} />
         : <InstructionTextarea readClipboardText={readClipboardText}
         key={session.view.id} aria-label={t(session.requestedRunMode === 'issue-run' ? 'brief.input' : 'composer.runnerInstructions')} value={text} rows={3}
         disabled={!session.canCompose || !!report || session.roles.pending || session.quick.confirmation.handoffPending}
@@ -55,15 +64,14 @@ export function RunnerComposer({ session }: { session: RunnerSession }) {
   </ComposerPresentation>;
 }
 
-function TabTaskReply({ session, readClipboardText, foregroundKey }: { session: RunnerSession;
+function ForegroundReply({ session, readClipboardText, foregroundKey }: { session: RunnerSession;
   readClipboardText: () => Promise<string | undefined>; foregroundKey: (event: KeyboardEvent, input: string) => boolean }) {
   const [text, edit] = useState('');
   const history = useMemo(() => new InstructionHistory(), []);
   return <InstructionTextarea autoFocus aria-label={t('quick.respond')} rows={3} value={text}
-    readClipboardText={readClipboardText} disabled={!session.canCompose} history={history} edit={edit}
+    readClipboardText={readClipboardText} disabled={!session.canCompose || session.roles.interactionBusy} history={history} edit={edit}
     terminalKey={event => foregroundKey(event, text)} submit={briefRun => {
       if (briefRun) return;
-      session.respondToTabTask(text);
-      edit('');
+      if (session.respondForeground(text)) edit('');
     }} />;
 }

@@ -105,11 +105,12 @@ export class RunnerTabSubmission {
       this.update({ detail });
     }
   }
-  respondToTabTask(text: string) {
-    if (!this.canCompose || !this.control.taskTabActionPending || !this.foregroundInteraction) return;
+  respondForeground(text: string) {
+    if (!this.canCompose || !this.foregroundInteraction) return;
     try {
       this.input.submitForeground(text);
       this.presentation.pages.follow();
+      return true;
     } catch (reason) { this.submissionBlocked(reason); }
   }
   observe() {
@@ -155,7 +156,8 @@ export class RunnerTabSubmission {
     const text = this.host.read().view.draft ?? '';
     if (!this.canCompose) { this.submissionBlocked(new HubError(msg('runtime.session.inputUnavailable'))); return; }
     const foreground = this.foregroundInteraction;
-    if (!foreground && !text && this.control.typedRun.pending) return;
+    if (!foreground && !text && (this.control.typedRun.pending || this.uncertain
+      || this.control.snapshot.state === 'disconnected')) return;
     if (!briefRun && (foreground || !text)) {
       try {
         this.input.submitForeground(text);
@@ -262,6 +264,9 @@ export class RunnerTabSubmission {
       const latest = control.snapshot.observation;
       if (destination && (!latest || !same(destination, submissionDestination(latest))))
         throw new HubError(msg('runtime.session.ownershipChanged'));
+      if (latest?.run_mode === 'issue-run' && runnerCommandName(text) === '/run'
+        && (control.brief.blocked || control.typedRun.deliveryBlocked))
+        throw new HubError(msg('runtime.control.finishPending'));
       receipt = await control.commands.submitCommand(text, input.ticket);
     } else {
       const { observation } = control.snapshot;

@@ -211,7 +211,7 @@ async function runFromTabMenu(browser, connection) {
   assert.ok(!snapshot.results.some(r => r.command === '/run'));
   await hub.tabs.select(connection.tab);
   assert.equal((await hub.dom.state('.runner-composer textarea')).value, draft);
-  await hub.wait(async () => (await hub.dom.state('.quick-feedback'))?.text === 'Runner accepted the Run request.',
+  await hub.wait(async () => (await hub.dom.state('.runner-output-diagnostics'))?.text.includes('Runner accepted the Run request.'),
     'Invoking Runner tab did not display its acceptance receipt', commandMs);
   return { stagingId: stage.id, run };
 }

@@ -674,18 +674,11 @@ async function requireAdoptionConfirmation(page) {
     bridge.invoke = async (op, args) => {
       if (op !== 'runner_feature' || args.id !== id) return invoke(op, args);
       const { feature, request } = args.request, { operation } = request;
-      if (operation !== 'recovery.adopt' && feature !== 'interaction') return invoke(op, args);
-      const item = { id: 9500 + c.features.results.length, feature, operation, admission: 'queued' };
-      if (operation === 'recovery.adopt') {
-        window.__detach.recovery.push(request);
-        Object.assign(item, { state: 'pending-interaction', phase: 'awaiting_interaction' });
-      } else {
-        const interaction = { state: 'active', interaction_id: 'recover-exact', kind: 'confirmation',
-          prompt: 'Confirm exact recovery', context: '', actions: ['confirm'], choices: [
-            { choice_id: 'no', label: 'Decline adoption', enabled: true }] };
-        Object.assign(item, { state: 'accepted', phase: 'completed', reply: { interaction } });
-        if (operation === 'interaction.respond') window.__detach.answer = request;
-      }
+      if (operation !== 'recovery.adopt') return invoke(op, args);
+      const item = { id: 9500 + c.features.results.length, feature, operation, admission: 'queued',
+        state: 'pending-interaction', phase: 'awaiting_interaction' };
+      window.__detach.recovery.push(request);
+      f.emit(id, 'Confirm exact recovery. 2 Decline adoption\r\n');
       c.features.results.push(item);
       await f.publish(id);
       return { state: 'submitted', id: item.id, generation: c.features.generation };
@@ -699,13 +692,16 @@ test('Manual Task adoption binds the original project and keeps the candidate on
   const original = await detachedTask(page);
   await requireAdoptionConfirmation(page);
   await tabAction(row(page), 'recoverLast');
-  const decline = page.getByRole('button', { name: 'Decline adoption' });
-  await expect(decline).toBeVisible();
+  await expect(page.locator('.xterm-rows')).toContainText('Decline adoption');
+  const reply = page.getByRole('textbox', { name: 'Send response' });
+  await expect(reply).toBeEditable();
   expect(await page.evaluate(() => window.__detach.recovery.filter(r => r.operation === 'recovery.adopt')))
     .toEqual([expect.objectContaining({ project: original.project, reference: original.reference, connection_generation: 123 })]);
-  await decline.click();
-  await expect.poll(() => page.evaluate(() => window.__detach.answer)).toMatchObject({
-    action: 'confirm', choice_id: 'no', interaction_id: 'recover-exact' });
+  await reply.fill('2');
+  await reply.press('Enter');
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.writes.map(w =>
+    [w.id === window.__tabMenuTarget, new TextDecoder().decode(new Uint8Array(w.bytes))])))
+    .toEqual([[true, '\x1b[0;0;50;1;0;1_']]);
   await page.evaluate(async () => {
     const f = window.__nativeFixture, id = window.__tabMenuTarget, c = f.sessions.get(id).control;
     Object.assign(c.features.results.find(r => r.operation === 'recovery.adopt'), {
@@ -713,7 +709,7 @@ test('Manual Task adoption binds the original project and keeps the candidate on
         reference: window.__detach.reference, outcome_unknown: false } });
     await f.publish(id);
   });
-  await expect(decline).toHaveCount(0);
+  await expect(reply).toHaveCount(0);
   await expect.poll(() => detachedTask(page)).toEqual(original);
 });
 
@@ -1516,7 +1512,7 @@ test('Runner tab menu schedules and cancels a deferred restart without confirmat
   expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual([]);
 });
 
-test('Runner tab menu opens the structured Reset time, Custom interval and Off choices', async ({ page }) => {
+test('Runner tab menu opens the terminal Reset time, Custom interval and Off choices', async ({ page }) => {
   await setup(page);
   await state(page, { interrupt: false, exhausted: true, auto: { enabled: false, phase: 'off', mode: null } });
   await page.evaluate(() => {
@@ -1533,29 +1529,22 @@ test('Runner tab menu opens the structured Reset time, Custom interval and Off c
         await f.publish(args.id);
         return result;
       }
-      if (operation !== 'runner_feature' || args.request.feature !== 'interaction') return invoke(operation, args);
-      const request = args.request.request;
-      const id = Math.max(90000, ...c.features.results.map(result => result.id)) + 1;
-      const choices = [['reset_time', 'Reset time'], ['custom_interval', 'Custom interval'], ['off', 'Off']]
-        .map(([choice_id, label]) => ({ choice_id, label, enabled: true }));
-      let reply = { interaction: { state: 'active', interaction_id: stage,
-        prompt: stage === 'choice' ? 'Auto Resume' : 'Enter the interval (minutes)',
-        actions: [stage === 'choice' ? 'select' : 'text', 'cancel'], choices: stage === 'choice' ? choices : [] } };
-      if (request.operation === 'interaction.respond') {
-        window.__autoResumeResponses.push(request);
-        if (request.choice_id === 'custom_interval') stage = 'interval';
-        else {
-          const mode = request.choice_id ?? 'custom_interval';
-          c.observation.auto_resume = mode === 'off' ? { enabled: false, phase: 'off', mode: null }
-            : { enabled: true, phase: 'waiting', mode };
-          c.observation.attention.foreground_interaction_active = false;
-          Object.assign(c.results[0], { state: 'accepted', phase: 'completed', ownerStatus: 'SUCCESS' });
-        }
-        reply = { input_status: 'accepted' };
+      if (operation !== 'pty_write' || !c.observation.attention.foreground_interaction_active)
+        return invoke(operation, args);
+      const result = await invoke(operation, args);
+      const bytes = new TextDecoder().decode(new Uint8Array(args.bytes));
+      const key = bytes.replace(/^\x1b\[\d+;0;(\d+);1;0;1_$/, (_, code) => String.fromCharCode(Number(code)));
+      window.__autoResumeResponses.push(key);
+      if (key === '2') stage = 'interval';
+      else if (stage === 'choice' || key === '\r') {
+        const mode = stage === 'interval' ? 'custom_interval' : key === '1' ? 'reset_time' : 'off';
+        c.observation.auto_resume = mode === 'off' ? { enabled: false, phase: 'off', mode: null }
+          : { enabled: true, phase: 'waiting', mode };
+        c.observation.attention.foreground_interaction_active = false;
+        Object.assign(c.results[0], { state: 'accepted', phase: 'completed', ownerStatus: 'SUCCESS' });
       }
-      c.features.results.push({ id, feature: 'interaction', operation: request.operation, state: 'accepted', phase: 'completed', reply });
       await f.publish(args.id);
-      return { state: 'submitted', id, generation: c.features.generation };
+      return result;
     };
   });
   const tab = row(page);
@@ -1563,18 +1552,19 @@ test('Runner tab menu opens the structured Reset time, Custom interval and Off c
   for (const choice of ['Reset time', 'Custom interval', 'Off']) {
     await state(page, { auto: { enabled: false, phase: 'off', mode: null } });
     await tabAction(tab, 'configure');
-    const panel = page.locator('.quick-interaction');
-    await expect(panel.getByRole('button')).toHaveText(['Reset time', 'Custom interval', 'Off', 'Cancel']);
-    await panel.getByRole('button', { name: choice, exact: true }).click();
+    const input = page.locator('textarea[data-instruction]');
+    await expect(input).toHaveAttribute('aria-label', 'Send response');
+    await expect(page.locator('.quick-interaction, .quick-feedback')).toHaveCount(0);
+    await input.fill(choice === 'Reset time' ? '1' : choice === 'Custom interval' ? '2' : '3');
+    await input.press('Enter');
     if (choice === 'Custom interval') {
-      await panel.getByRole('textbox', { name: 'Enter the interval (minutes)' }).fill('17');
-      await panel.getByRole('button', { name: 'Send response' }).click();
+      await input.fill('17');
+      await input.press('Enter');
+      await input.press('Enter');
     }
-    await expect(panel).toHaveCount(0);
+    await expect(input).toHaveValue('Unsent configuration draft');
   }
-  const responses = await page.evaluate(() => window.__autoResumeResponses);
-  expect(responses.map(({ interaction_id, choice_id, text }) => [interaction_id, choice_id ?? text])).toEqual([
-    ['choice', 'reset_time'], ['choice', 'custom_interval'], ['interval', '17'], ['choice', 'off'],
-  ]);
+  expect(await page.evaluate(() => window.__autoResumeResponses))
+    .toEqual(['1', '2', '\x1b[200~17\x1b[201~', '\r', '3']);
   await expect(draft(page)).toHaveValue('Unsent configuration draft');
 });

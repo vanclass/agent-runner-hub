@@ -102,6 +102,14 @@ def direct_consent(case, runner, state, root):
     from runner.state import ExecRunRecord
     from tests.test_local_control_interaction import LocalControlInteractionTests
 
+    from runner.agents.codex.state import codex_target_session_envelope
+
+    profiles = runner._agent_provider.profiles
+    for name in ("bailesx", "next"):
+        (profiles.root(root) / name).mkdir(parents=True, exist_ok=True)
+    runner._resolve_agent_profile = lambda state, **_kw: profiles.resolve(root, state.agent.profile.profile_name)
+    runner._refresh_account_snapshot_after_action(state, action="add")
+    runner._session_pipeline.update_target(state, agent_session=codex_target_session_envelope(thread_id="retained"))
     runner._session_pipeline.update_configuration(state, run_mode="direct-run", direct_working_path=str(root))
     runner._persist_runner_state(state)
     runner._post_run_queue.accept(state)

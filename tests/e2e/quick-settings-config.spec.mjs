@@ -71,6 +71,21 @@ test('Art Director reconciles a stale revision without replaying the change', as
   expect(await applies()).toBe(1);
 });
 
+test('Art Director sends the inspected toggle to Runner during work despite an unavailable projection', async ({ page }) => {
+  await setup(page, false, artConfig);
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture, id = window.__quickSession, s = f.sessions.get(id);
+    s.feature.features.sessionConfig.independent_quick_settings = true;
+    s.control.observation.execution.owned_execution_alive = true;
+    const config = s.feature.config, read = config.configuration.bind(config);
+    config.configuration = () => ({ ...read(), setting_application: { automatic_art_director: 'unavailable' } });
+    await f.publish(id, true);
+  });
+  await chooseQuick(page, 'Run Mode', 'Art Director');
+  await expect.poll(async () => effects((await evidence(page))[0]).filter(r => r.desired?.automatic_art_director === false)
+    .map(r => r.operation)).toEqual(['session_config.plan', 'session_config.apply']);
+});
+
 test('Art Director is unavailable without an inspected Boolean', async ({ page }) => {
   await setup(page);
   await quickField(page, 'Run Mode').click();
@@ -585,7 +600,7 @@ test('Active Work keeps all controls open and gates Target and Root separately',
   await expect(bar.locator('.quick-grid button[aria-disabled="false"]')).toHaveCount(7);
   await quickField(page, 'Project / Target').click();
   const option = name => quickMenu(page).locator('button.quick-option').filter({ hasText: name });
-  await expect(option('Exact')).toHaveAttribute('aria-disabled', 'true');
+  await expect(option('Exact')).toHaveAttribute('aria-disabled', 'false');
   await expect(option('Direct / Pure Direct Root')).toHaveCount(0);
   await publish(true);
   await expect(option('Exact')).toHaveAttribute('aria-disabled', 'false');
@@ -763,16 +778,20 @@ test('Runner quick settings continue an advertised confirmation and preserve can
   });
   await bar.getByRole('button', { name: 'Provider · Codex' }).click();
   await bar.getByRole('dialog').getByRole('button', { name: 'Claude', exact: true }).click();
-  await bar.getByRole('button', { name: 'Open /provider in Runner' }).click();
-  await expect(bar.getByText('Current context will be released.')).toBeVisible();
+  await expect(page.locator('.quick-feedback, .quick-interaction')).toHaveCount(0);
+  const input = page.locator('textarea[data-instruction]');
+  await input.fill('/provider');
+  await input.press('Enter');
+  await expect(page.locator('.xterm-rows')).toContainText('Current context will be released.');
   expect(await page.evaluate(() => [...window.__nativeFixture.sessions.values()]
     .flatMap(session => session.feature.features.results.filter(result => result.operation === 'interaction.respond')))).toEqual([]);
-  await bar.getByRole('button', { name: 'Keep context' }).click();
-  await expect(page.locator('.runner-output-diagnostic').filter({ hasText: /CANCELLED/ })).toBeVisible();
+  await input.press('Escape');
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get(window.__quickSession)
+    .control.results[0]?.ownerStatus)).toBe('CANCELLED');
   await expect(bar.getByRole('button', { name: 'Provider · Codex' })).toBeVisible();
   expect(await page.evaluate(() => [...window.__nativeFixture.sessions.values()]
     .flatMap(session => session.feature.config.requests.filter(request => request.operation === 'session_config.select_provider')))).toHaveLength(1);
-  expect(await page.evaluate(() => window.__nativeFixture.writes)).toEqual([]);
+  expect(await page.evaluate(() => window.__nativeFixture.writes)).toHaveLength(1);
 });
 
 test('Runner quick settings use scoped catalogs, confirmed receipts and originating tab defaults', async ({ page }) => {

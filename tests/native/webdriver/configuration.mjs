@@ -262,6 +262,7 @@ async function observeAccountReservation(hub, connection, current, destination) 
   try {
     const registered = await observeAccountChange(hub, snapshot, current, destination,
       () => hub.edit('account', destination), /Account change scheduled:|계정 변경 예약:/u);
+    if (registered.declined) return { confirmation: registered };
     const cancelled = await observeAccountChange(hub, snapshot, current, null, async () => {
       await hub.dom.click('.quick-grid > button:nth-child(2)');
       await hub.chooseQuickLabel(current.profile_name);
@@ -287,15 +288,23 @@ async function observeAccountChange(hub, snapshot, current, destination, select,
     receipt = features.results.findLast(result => !before.has(result.id)
       && ['session_config.apply', 'session_config.confirm_reservation'].includes(result.operation));
     if (!answerSent && receipt?.state === 'pending-interaction') {
-      answerSent = await hub.browser.execute(() => {
-        const yes = [...document.querySelectorAll('.quick-interaction button')].find(button =>
-          !button.disabled && ['Yes', '예'].includes(button.firstChild?.textContent.trim()));
-        yes?.click();
-        return !!yes;
-      });
+      assert.equal(receipt.operation, 'session_config.confirm_reservation');
+      assert.equal(features.results.filter(item => !before.has(item.id)
+        && item.operation === receipt.operation).length, 1);
+      assert.equal(await hub.dom.state('.quick-interaction, .quick-feedback'), null);
+      if (!(await hub.terminal.buffer()).visible.includes(destination.profile_name)) return false;
+      answerSent = true;
+      await hub.dom.key('.runner-composer textarea[data-instruction]', 'Escape');
     }
     return receipt?.phase === 'completed';
   }, 'No completed account reservation receipt');
+  if (answerSent) {
+    assert.equal(receipt.reply.apply_status, 'cancelled');
+    const { observation } = await snapshot();
+    assert.deepEqual(observation.session_config.current_account, current);
+    assert.equal(observation.session_config.reserved_account ?? null, null);
+    return { id: receipt.id, declined: true, code: receipt.reply.code };
+  }
   assert.equal(receipt.state, 'accepted', receipt.code);
   assert.equal(receipt.reply.apply_status, 'applied');
   const step = receipt.reply.results.find(item => item.setting === 'account');

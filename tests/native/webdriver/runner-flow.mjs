@@ -132,6 +132,22 @@ export function finalReceipt(snapshot, connection, admission, operation = 'sessi
   if (result?.state === 'outcome-unknown') throw new UnverifiedObservation('Authoritative response unknown; do not replay.');
   return result;
 }
+export async function interaction(hub, connection, fields) {
+  const admission = await hub.browser.execute((id, fields) => window.__TAURI_INTERNALS__.invoke('runner_feature', { epoch: window.__HUB_EPOCH__,
+    id, request: { feature: 'interaction', request: { api_version: 1, ...fields } },
+  }), connection.session, fields);
+  assert.equal(admission.state, 'submitted', 'Foreground input request must be sent once');
+  assert.equal(admission.generation, connection.generation);
+  let result;
+  await hub.wait(async () => {
+    const snapshot = await hub.observations.snapshot(connection);
+    result = snapshot.features.results.find(r => r.id === admission.id && r.feature === 'interaction');
+    return result && ['accepted', 'rejected', 'failure', 'outcome-unknown'].includes(result.state);
+  }, 'Foreground input receipt unavailable');
+  assert.equal(result.state, 'accepted', result.code);
+  return result.reply;
+}
+
 export async function inspectRequest(browser, connection, request) {
   assert.equal(request.operation, 'session_config.inspect');
   return readConfigRequest(browser, connection, request);

@@ -1,9 +1,8 @@
 import { errorText, HubError, msg } from './i18n';
 import type { RunnerControl } from './runnerControl';
 import type { RunnerQuickConfig } from './RunnerQuickConfig';
-import type { Interaction } from './RunnerConfigConfirmation';
 import { appliedRunMode } from './RunnerConfigService';
-import { record, type InteractionAction, type SubagentRole } from './runnerConfigContract';
+import { record, type InteractionAction, type StructuredInteraction, type SubagentRole } from './runnerConfigContract';
 import { controlTiming } from './runnerControlTransport';
 
 const mode = 'subagent-run';
@@ -16,7 +15,7 @@ type Selection = {
   attempt?: Awaited<ReturnType<Control['commands']['runTyped']>>;
 };
 
-export function roleChoice(rows: SubagentRole[], requested: SubagentRole, view: Interaction) {
+export function roleChoice(rows: SubagentRole[], requested: SubagentRole, view: StructuredInteraction) {
   if (!view.actions.includes('select') || view.choices.length !== rows.length) return;
   const matches = (row: SubagentRole) => view.choices.filter(choice => choice.label === row.label);
   if (!rows.some(row => row.id === requested.id && row.label === requested.label)) return;
@@ -28,13 +27,10 @@ export function roleChoice(rows: SubagentRole[], requested: SubagentRole, view: 
 
 export class RunnerRoleSelection {
   private selection?: Selection;
-  interaction?: Interaction;
   interactionBusy = false;
   private uncertain = false;
   constructor(private readonly control: Control, private readonly quick: RunnerQuickConfig) {}
   get pending() { return !!this.selection; }
-  get canRefreshInteraction() { return this.pending && !this.interaction && !this.interactionBusy; }
-  get requested() { return this.selection?.requested; }
   get live() {
     const { observation, state } = this.control.snapshot;
     if (state === 'ready' && observation?.run_mode === mode) return observation.subagent_run;
@@ -51,7 +47,7 @@ export class RunnerRoleSelection {
   get handoffAvailable() { return this.canHandoff(); }
   private canHandoff(token?: symbol) {
     return !this.pending && !!this.committed?.handoff && !!this.live?.input_ready
-      && !!this.control.snapshot.features?.interaction && !this.quick.confirmation.hasContinuation
+      && !this.quick.confirmation.hasContinuation
       && this.control.tabCommand('/handoff', token).state === 'available';
   }
   handoff(assignment?: Assignment) {
@@ -63,7 +59,7 @@ export class RunnerRoleSelection {
   private selectionBlocked(token?: symbol) {
     const { config, commands, snapshot: { features, observation } } = this.control;
     if (!features?.interaction || !commands.canRunTyped || !features.run?.run_modes?.includes(mode))
-      return msg('quick.unsupportedInteraction');
+      return msg('runtime.control.unavailable');
     if (this.pending || this.quick.confirmation.hasContinuation || this.quick.changeActive || config.uncertain)
       return msg('runtime.control.finishPending');
     if (observation?.run_mode !== mode) return this.quick.setting('run_mode').reason;
@@ -103,7 +99,7 @@ export class RunnerRoleSelection {
       if (!restart && this.live?.role_id === row.id) { this.clear(); return; }
       request.previous = this.live?.role_id;
       request.attempt = await this.control.commands.runTyped('');
-      await this.read(request, true);
+      await this.read(request);
     });
     return request.confirmed;
   }
@@ -115,7 +111,6 @@ export class RunnerRoleSelection {
   }
   private clear() {
     this.selection = undefined;
-    this.interaction = undefined;
     this.uncertain = false;
   }
   private async perform(action: () => Promise<void>) {
@@ -142,7 +137,6 @@ export class RunnerRoleSelection {
     }
     const run = this.run(request);
     if (!run || run.initiation_status !== 'not_started') return;
-    this.interaction = undefined;
     const live = this.live;
     if (run.owner_status !== 'SUCCESS' || this.control.observationFresh && run.role_id && run.role_id === live?.role_id
       && run.session_state === live.session_state && !live.subagent_run_id && !live.invocation_id) {
@@ -151,7 +145,7 @@ export class RunnerRoleSelection {
       this.clear();
     }
   }
-  private async read(request: Selection, automatic = false) {
+  private async read(request: Selection) {
     this.observe();
     if (!this.current(request)) return;
     await this.control.when(() => !this.current(request) || this.run(request)?.initiation_status === 'not_started'
@@ -161,35 +155,17 @@ export class RunnerRoleSelection {
     const receipt = await this.control.interactions.request({ operation: 'interaction.observe' });
     const view = record(receipt.reply) ? receipt.reply.interaction : undefined;
     if (!this.ownsPrompt(request) || receipt.state !== 'accepted' || !record(view) || view.state !== 'active') return;
-    this.interaction = view as Interaction;
-    const choice = automatic && roleChoice(this.control.config.roles ?? [], request.requested, this.interaction);
-    if (choice) await this.send(request, { action: 'select', choice_id: choice });
+    const interaction = view as StructuredInteraction;
+    const choice = roleChoice(this.control.config.roles ?? [], request.requested, interaction);
+    if (choice) await this.send(request, interaction, { action: 'select', choice_id: choice });
   }
   private ownsPrompt(request: Selection) {
     return this.current(request) && !this.uncertain && this.control.observationFresh
       && this.run(request)?.initiation_status === 'pending'
       && !!this.control.snapshot.observation?.attention.foreground_interaction_active;
   }
-  async refreshInteraction() {
-    const request = this.selection;
-    if (!request || !this.canRefreshInteraction) return;
-    await this.perform(async () => {
-      const id = request.attempt?.admission?.id;
-      if (id) await this.control.typedRun.reconcile(id);
-      await this.control.fresh();
-      await this.read(request);
-    });
-  }
-  async respond(action: InteractionAction) {
-    const request = this.selection;
-    if (request && !this.interactionBusy) await this.perform(() => this.send(request, action));
-  }
-  private async send(request: Selection, action: InteractionAction) {
-    const view = this.interaction;
-    if (!this.ownsPrompt(request)) { this.interaction = undefined; return; }
-    if (!view || !view.actions.includes(action.action)
-      || 'choice_id' in action && !view.choices.some(c => c.choice_id === action.choice_id && c.enabled)) return;
-    this.interaction = undefined;
+  private async send(request: Selection, view: StructuredInteraction, action: InteractionAction) {
+    if (!this.ownsPrompt(request)) return;
     const receipt = await this.control.interactions.request({ operation: 'interaction.respond',
       interaction_id: view.interaction_id, ...action });
     if (!this.current(request)) return;
