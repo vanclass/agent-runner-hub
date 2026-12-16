@@ -127,7 +127,7 @@ export function taskActivity(source, id = 'task-activity') {
       host = view;
       return { revision: producer.revision, archive: producer.archiveSha256 };
     },
-    async observe(browser) {
+    async observe(browser, _snapshot, mark) {
       const hub = new HubActions(browser);
       const directory = await fs.mkdtemp(path.resolve('temp/native-probe/activity-'));
       console.log('Activity captures', directory);
@@ -190,8 +190,10 @@ export function taskActivity(source, id = 'task-activity') {
           await browser.saveScreenshot(path.join(directory, samples.length + '-' + expected + '.png'));
         };
         if (supervised) return await verifySupervision(hub, connection, read, directory);
+        mark('task-submit');
         await submit(goal);
         await capture('running');
+        mark('task-running');
         if (id === 'task-control-fault') {
           const first = samples[0], pid = first.inventory.pid;
           const refresh = async () => assert.equal(await mountedRunner(browser, 'refresh-control', connection.session), true);
@@ -330,20 +332,27 @@ export function taskActivity(source, id = 'task-activity') {
           assert.equal((await mountedRunner(browser, 'state')).sidebar, 'running');
           assert.equal((await read()).activity, 'running');
         }
+        mark('interrupt');
         await interruptTask(hub, read);
         await capture('suspended');
+        mark('suspended');
         await hub.tabs.openMenu(connection.tab);
         const detach = '.hub-context-menu [data-context-item="detach"]';
         await hub.wait(async () => (await hub.dom.state(detach))?.disabled === false, 'Detach unavailable');
         await browser.saveScreenshot(path.join(directory, 'detach.png'));
+        mark('detach');
         await hub.dom.click(detach);
         const confirm = '.tab-close-dialog[open] .tab-close-confirm';
         await hub.wait(() => hub.dom.state(confirm), 'Detach confirmation absent');
         await browser.saveScreenshot(path.join(directory, 'confirm.png'));
+        mark('detach-confirm');
         await hub.dom.click(confirm);
         await capture('idle');
+        mark('detached');
+        mark('independent-submit');
         await submit(goal);
         await capture('running');
+        mark('independent-running');
         assert.notEqual(samples.at(-1).published.workload, samples[0].published.workload);
         if (id === 'task-activity') {
           const concurrent = await backgroundTask(hub, connection, root, host, directory);
@@ -351,9 +360,11 @@ export function taskActivity(source, id = 'task-activity') {
         }
         const running = samples.at(-1);
         await watchActivity();
+        mark('independent-release');
         await signal('release');
         await hub.wait(async () => (await read()).activity === 'idle',
           'Independent Task did not finish settlement', settlementMs);
+        mark('independent-idle');
         await capture('idle');
         const changes = await browser.execute(() => window.__wg3Observation.finishActivityWatch());
         const idle = samples.at(-1);
@@ -364,18 +375,22 @@ export function taskActivity(source, id = 'task-activity') {
           .filter(event => event.sequence >= running.published.sequence && event.sequence <= idle.published.sequence);
         console.log('Turn settlement', JSON.stringify({ changes, events }));
         assert.ok(!changes.includes('status-dot suspended'), JSON.stringify(changes));
+        mark('recovery-menu');
         await hub.tabs.openMenu(connection.tab);
         const recover = '.hub-context-menu [data-context-item="recoverLast"]';
         await hub.wait(async () => (await hub.dom.state(recover))?.disabled === false,
           'Original workload unavailable after independent work');
         await browser.saveScreenshot(path.join(directory, 'original-recovery.png'));
+        mark('recover-last');
         await hub.dom.click(recover);
         await hub.wait(async () => (await hub.observations.snapshot(connection)).features.results
           .some(r => r.operation === 'recovery.adopt' && r.state === 'pending-interaction'), 'Recovery confirmation unavailable');
+        mark('recovery-prompt');
         await browser.saveScreenshot(path.join(directory, 'recovery-confirm.png'));
         const { interaction: view } = await interaction(hub, connection, { operation: 'interaction.observe' });
         const yes = view?.choices?.find(c => c.enabled && /^(Yes|예)$/i.test(c.label));
         assert.ok(yes && view.actions.includes('confirm'), 'Missing affirmative choice');
+        mark('recovery-confirm');
         await interaction(hub, connection, { operation: 'interaction.respond', interaction_id: view.interaction_id,
           action: 'confirm', choice_id: yes.choice_id });
         await hub.wait(async () => {
@@ -383,6 +398,7 @@ export function taskActivity(source, id = 'task-activity') {
           return current.identity.session === connection.session && current.sidebar === 'suspended'
             && current.connectedLifecycle?.reference.task_workload_id === samples[0].published.workload;
         }, 'Original workload was not recovered in the same tab');
+        mark('original-restored');
         await browser.saveScreenshot(path.join(directory, 'original-recovered.png'));
         return { directory, samples, changes, events, recovered: true };
       } catch (error) {

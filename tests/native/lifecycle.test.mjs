@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { startupMs } from '../../tools/native-probe/limits.mjs';
+import { noActivation } from '../../tools/native-probe/observations.mjs';
 import { executeCase } from '../../tools/native-probe/lifecycle.mjs';
 import { defineNativeCase, BlockedPrerequisite, UnverifiedObservation } from '../../tools/native-probe/case.mjs';
 import { platformAdapter } from '../../tools/native-probe/owner.mjs';
@@ -239,6 +244,87 @@ test('unsettled focus-required authority preserves driver, process and profile',
   assert.equal(result.cleanupErrors[0].stage, 'case-settlement');
   for (const call of ['request-exit', 'deleteSession', 'stop', 'release']) assert.ok(!f.calls.includes(call));
 });
+
+// Compile the owner's actual sampler without starting its timer or a Hub.
+function foregroundFixture(steps) {
+  const script = readFileSync(new URL('../../tools/native-probe/windows-owner.ps1', import.meta.url), 'utf8');
+  const [, source] = script.match(/Add-Type -TypeDefinition @"\r?\n([\s\S]*?)\r?\n"@/);
+  const powershell = path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe');
+  const command = `
+    $ErrorActionPreference = 'Stop'
+    Add-Type -TypeDefinition ([Console]::In.ReadToEnd())
+    $at = [DateTime]::new(2026, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)
+    function Sample($window, $processId) {
+      $null = [ProbeWindows]::Record($window, $processId, 7, $at)
+      $script:at = $at.AddMilliseconds(10)
+    }
+    ${steps}
+    $first = [ProbeWindows]::FirstActivation(42)
+    @{ activationObserved=($null -ne $first); firstActivation=$first
+       foregroundTransitions=[ProbeWindows]::History() } | ConvertTo-Json -Depth 5 -Compress
+  `;
+  return JSON.parse(execFileSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', command],
+    { input: source, encoding: 'utf8', windowsHide: true, timeout: startupMs }));
+}
+
+test('Windows sampler keeps pre-bind main activation and compacts stable external samples',
+  { skip: process.platform !== 'win32' }, () => {
+    const main = foregroundFixture('Sample 42 123; [ProbeWindows]::Bind(123); Sample 43 123');
+    assert.equal(main.firstActivation.relation, 'main');
+    assert.equal(main.firstActivation.hwnd, 42);
+    assert.throws(() => noActivation(main), /foreground activation/);
+    const external = foregroundFixture(`
+      [ProbeWindows]::Bind(123)
+      1..100 | ForEach-Object { Sample 91 900 }
+      Sample 92 900
+    `);
+    noActivation(external);
+    assert.equal(external.firstActivation, null);
+    assert.deepEqual(external.foregroundTransitions.map(t => [t.hwnd, t.relation]),
+      [[91, 'external'], [92, 'external']]);
+  });
+
+test('Windows auxiliary acquisition survives missing metadata, external foreground and failed cleanup assertion',
+  { skip: process.platform !== 'win32' }, async () => {
+    const trace = foregroundFixture(`
+      [ProbeWindows]::Bind(123)
+      Sample 43 900
+      Sample 43 123
+      Sample 91 900
+    `);
+    const first = trace.firstActivation;
+    assert.deepEqual(trace.foregroundTransitions.map(t => t.hwnd), [43, 43, 91]);
+    assert.deepEqual(first, trace.foregroundTransitions[1]);
+    assert.equal(first.relation, 'auxiliary');
+    assert.equal(first.pid, 123);
+    assert.equal(first.threadId, 7);
+    assert.equal(first.windowClass, null);
+    assert.equal(first.visible, null);
+    assert.equal(first.atUtc, '2026-01-01T00:00:00.0100000Z');
+    const f = fixture();
+    const { request, stop } = f.owner;
+    let active = false;
+    f.owner.request = async action => ({ ...await request(action), ...(active ? trace : {}) });
+    f.owner.stop = async () => ({ ...await stop(), ...trace });
+    await executeCase({
+      ...spec('activation', f.calls, 'nonactivating'),
+      async observe(browser, snapshot, mark) {
+        mark('recovery-confirm');
+        active = true;
+      }
+    }, { platform: 'win32' }, f.resources);
+    const [result] = f.records;
+    assert.equal(result.outcome, 'failed');
+    assert.equal(result.failure.stage, 'displayed-assertions');
+    assert.match(result.failure.message, /"hwnd":43/);
+    assert.deepEqual(result.stages.observed.firstActivation, first);
+    assert.deepEqual(result.teardown.firstActivation, first);
+    assert.equal(result.cleanupErrors[0].stage, 'native');
+    assert.equal(result.resourcesReleased, true);
+    assert.deepEqual(f.calls.slice(-4), ['request-exit', 'stop', 'release', 'record']);
+    assert.deepEqual(result.operations.slice(-7).map(m => m.operation),
+      ['recovery-confirm', 'final-capture', 'captured', 'teardown', 'exit-request', 'stop', 'stopped']);
+  });
 
 test('ordinary path still fails if actions activate the owned Hub', async () => {
   const f = fixture();

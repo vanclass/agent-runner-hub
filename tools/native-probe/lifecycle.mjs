@@ -61,6 +61,12 @@ export async function executeCase(spec, environment, resources) {
   const evidence = { schemaVersion: 2, caseId: testCase.id, environment,
     startedAt: new Date().toISOString(), stage: 'prerequisites', stages: {},
     focusRequired: focusRequired ? 'input requires existing Computer Use ownership' : 'not requested' };
+  // Same host UTC as the Windows sampler. Boundaries show timing, not causation.
+  function mark(operation) {
+    if (environment.platform === 'win32' && !focusRequired) {
+      (evidence.operations ??= []).push({ operation, atUtc: new Date().toISOString() });
+    }
+  }
   let owner, browser, failure;
   const peers = new Set();
   async function openPeer() {
@@ -105,8 +111,10 @@ export async function executeCase(spec, environment, resources) {
     return { ...peer, browser };
   }
   try {
+    mark('launch');
     owner = await resources.start();
     evidence.pid = owner.pid;
+    mark('started');
     evidence.stages.initial = await until(async () => {
       const state = await owner.request('snapshot');
       return state.hwnd && (owner.initialPresentation !== 'nonactivating' || state.visible) ? state : null;
@@ -128,7 +136,9 @@ export async function executeCase(spec, environment, resources) {
       const state = await owner.request('listener');
       return state.listeners.length ? state : null;
     }, resources.signal);
+    mark('connect');
     browser = await resources.connect();
+    mark('connected');
     evidence.stages.connected = await owner.request(testCase.replaceView ? 'browser' : 'snapshot');
     noActivation(evidence.stages.connected);
     evidence.stage = 'readiness';
@@ -147,6 +157,7 @@ export async function executeCase(spec, environment, resources) {
         displayed(evidence.stages.initial, evidence.stages.placed);
       }
     }
+    mark('ready');
     evidence.stage = 'assertions';
     evidence.observations = await testCase.run(browser, focusRequired
       ? Object.freeze({ pid: owner.pid, hwnd: evidence.stages.initial.hwnd,
@@ -218,11 +229,15 @@ export async function executeCase(spec, environment, resources) {
     resources.signal.throwIfAborted();
     if (testCase.presentation === 'nonactivating') {
       evidence.stage = 'presentation';
+      mark('place');
       evidence.stages.placed = await owner.request('show');
+      mark('placed');
       displayed(evidence.stages.replaced ?? evidence.stages.initial, evidence.stages.placed);
       evidence.stage = 'displayed-assertions';
-      evidence.displayedObservations = await testCase.observe(browser, () => owner.request('snapshot'));
+      evidence.displayedObservations = await testCase.observe(browser, () => owner.request('snapshot'), mark);
+      mark('final-capture');
       await resources.capture(browser);
+      mark('captured');
       evidence.stages.observed = await owner.request('snapshot');
       noActivation(evidence.stages.observed);
     }
@@ -231,6 +246,7 @@ export async function executeCase(spec, environment, resources) {
     failure = error;
     evidence.failure = { stage: evidence.stage, name: error.name, message: error.message };
   } finally {
+    mark('teardown');
     const cleanupErrors = [];
     for (const peer of peers) {
       try { await peer.close(); }
@@ -245,6 +261,7 @@ export async function executeCase(spec, environment, resources) {
       }
     }
     if (browser && mayTeardown) {
+      mark('exit-request');
       try { await endSession(browser, environment.platform); }
       catch (error) {
         cleanupErrors.push({ stage: environment.platform === 'win32' ? 'exit-request' : 'driver', message: error.message });
@@ -252,7 +269,9 @@ export async function executeCase(spec, environment, resources) {
     }
     if (owner && mayTeardown) {
       try {
+        mark('stop');
         evidence.teardown = await owner.stop();
+        mark('stopped');
         if (!focusRequired) noActivation(evidence.teardown);
         assert.equal(evidence.teardown.forced, false);
         assert.equal(evidence.teardown.exitCode, 0);

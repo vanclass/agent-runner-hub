@@ -13,7 +13,8 @@ export async function until(work, signal) {
   throw new Error('Native readiness timeout');
 }
 export function noActivation(state) {
-  assert.equal(state.activationObserved, false, 'Test Hub acquired foreground activation');
+  const detail = state.firstActivation ? ' ' + JSON.stringify(state.firstActivation) : '';
+  assert.equal(state.activationObserved, false, 'Test Hub acquired foreground activation' + detail);
 }
 export function displayed(before, after) {
   assert.equal(after.hwnd, before.hwnd, 'Owned main window changed');

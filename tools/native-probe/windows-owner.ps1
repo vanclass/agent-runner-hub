@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 Add-Type -TypeDefinition @"
 using System;
-using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -23,10 +23,93 @@ public static class ProbeWindows {
   [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint command);
   [DllImport("user32.dll", SetLastError=true)] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int height, uint flags);
   [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
-  public static ConcurrentQueue<uint> ForegroundPids = new ConcurrentQueue<uint>();
-  public static Timer Monitor;
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder text, int count);
+  public class Transition {
+    public string atUtc;
+    public long hwnd;
+    public uint pid, threadId;
+    public string windowClass, relation;
+    public long? ownerHwnd, mainHwnd;
+    public bool? visible;
+
+    public Transition Describe(uint hub, long main) {
+      var copy = (Transition)MemberwiseClone();
+      main = mainHwnd ?? main;
+      if (main != 0) copy.mainHwnd = main;
+      copy.relation = pid == 0 ? "unknown" : pid != hub ? "external" :
+        main == 0 ? "owned" : hwnd == main ? "main" : "auxiliary";
+      return copy;
+    }
+  }
+  static readonly List<Transition> changes = new List<Transition>();
+  static int first = -1;
+  static uint owned;
+  static long mainWindow;
+  static Timer sampler;
   public static void Begin() {
-    Monitor = new Timer(_ => { uint p; GetWindowThreadProcessId(GetForegroundWindow(), out p); ForegroundPids.Enqueue(p); }, null, 0, 10);
+    sampler = new Timer(_ => Sample(), null, 0, 10);
+  }
+  public static int Record(long hwnd, uint pid, uint tid, DateTime at) {
+    lock (changes) {
+      int index = changes.Count;
+      if (index > 0) {
+        var last = changes[index - 1];
+        if (last.hwnd == hwnd && last.pid == pid && last.threadId == tid) return -1;
+      }
+      changes.Add(new Transition { hwnd = hwnd, pid = pid, threadId = tid,
+        atUtc = at.ToString("o"), mainHwnd = mainWindow == 0 ? (long?)null : mainWindow });
+      if (first < 0 && owned != 0 && pid == owned) first = index;
+      return index;
+    }
+  }
+  static void Sample() {
+    IntPtr h;
+    uint pid, tid;
+    int index;
+    lock (changes) {
+      h = GetForegroundWindow();
+      var at = DateTime.UtcNow;
+      tid = GetWindowThreadProcessId(h, out pid);
+      index = Record(h.ToInt64(), pid, tid, at);
+    }
+    if (index < 0 || tid == 0) return;
+    // Enrich only transitions, outside the sampling lock. A vanished or
+    // recycled HWND cannot invalidate the original PID observation.
+    var name = new StringBuilder(256);
+    int length = GetClassName(h, name, name.Capacity);
+    long owner = GetWindow(h, 4).ToInt64(); // GW_OWNER
+    bool visible = IsWindowVisible(h);
+    uint check;
+    if (GetWindowThreadProcessId(h, out check) != tid || check != pid) return;
+    lock (changes) {
+      var item = changes[index];
+      item.windowClass = length == 0 ? null : name.ToString();
+      item.ownerHwnd = owner;
+      item.visible = visible;
+    }
+  }
+  public static void Bind(uint pid) {
+    lock (changes) {
+      owned = pid;
+      // The timer starts before Process.Start returns the owned PID.
+      first = changes.FindIndex(item => item.pid == pid);
+    }
+  }
+  public static Transition FirstActivation(long main) {
+    lock (changes) {
+      if (main != 0) mainWindow = main;
+      return first < 0 ? null : changes[first].Describe(owned, mainWindow);
+    }
+  }
+  public static void Finish() {
+    using (var done = new ManualResetEvent(false)) {
+      if (sampler.Dispose(done)) done.WaitOne();
+    }
+  }
+  public static Transition[] History() {
+    lock (changes) {
+      return changes.ConvertAll(item => item.Describe(owned, mainWindow)).ToArray();
+    }
   }
   public static IntPtr Window(int pid) {
     IntPtr found = IntPtr.Zero;
@@ -87,15 +170,18 @@ $started = $false
 function Snapshot {
   if ($owned.HasExited) { throw "Owned Hub exited: $($owned.ExitCode)" }
   $window = [ProbeWindows]::Window($owned.Id)
+  $first = [ProbeWindows]::FirstActivation($window.ToInt64())
   return @{ pid=$owned.Id; hwnd=$window.ToInt64(); title=[ProbeWindows]::Title($window); visible=[ProbeWindows]::IsWindowVisible($window);
     maximized=[ProbeWindows]::IsZoomed($window);
     foreground=[ProbeWindows]::GetForegroundWindow().ToInt64(); initialForeground=$initialForeground;
     foregroundAbove=[ProbeWindows]::ForegroundAbove($window);
-    activationObserved=([ProbeWindows]::ForegroundPids.ToArray() -contains [uint32]$owned.Id) }
+    activationObserved=($null -ne $first); firstActivation=$first; launchUtc=$launchUtc }
 }
 try {
+  $launchUtc = [DateTime]::UtcNow.ToString('o')
   if (-not $owned.Start()) { throw 'Hub process creation failed' }
   $started = $true
+  [ProbeWindows]::Bind($owned.Id)
   # Keep the original process handle open, including across exit/PID reuse.
   $null = $owned.Handle
   if (-not $viewPipe) { $stdout = $owned.StandardOutput.ReadToEndAsync() }
@@ -160,15 +246,19 @@ try {
     if (-not $owned.HasExited) {
       if (-not $owned.WaitForExit($BudgetMs)) { $owned.Kill(); $forced = $true; $owned.WaitForExit() }
     }
-    [ProbeWindows]::Monitor.Dispose()
+    [ProbeWindows]::Finish()
+    $transitions = [ProbeWindows]::History()
+    $first = [ProbeWindows]::FirstActivation(0)
+    $sampleEndUtc = [DateTime]::UtcNow.ToString('o')
     $remaining = @(Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue)
     @{ stopped=$owned.HasExited; forced=$forced; exitCode=$owned.ExitCode; listenerReleased=($remaining.Count -eq 0);
-      activationObserved=([ProbeWindows]::ForegroundPids.ToArray() -contains [uint32]$owned.Id);
-      foreground=[ProbeWindows]::GetForegroundWindow().ToInt64() } | ConvertTo-Json -Compress
+      activationObserved=($null -ne $first); firstActivation=$first; foregroundTransitions=$transitions;
+      launchUtc=$launchUtc; sampleEndUtc=$sampleEndUtc;
+      foreground=[ProbeWindows]::GetForegroundWindow().ToInt64() } | ConvertTo-Json -Depth 5 -Compress
     if ($browser) { $browser.Dispose() }
     $owned.Dispose()
   } else {
-    [ProbeWindows]::Monitor.Dispose()
+    [ProbeWindows]::Finish()
     $owned.Dispose()
   }
 }
