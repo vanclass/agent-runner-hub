@@ -118,6 +118,7 @@ export function taskActivity(source, id = 'task-activity') {
       await signal('availability');
       await signal('activity');
       if (supervised) await signal('supervised');
+      if (id === 'task-control-fault') await signal('control-fault');
       if (id === 'task-cleanup-failure') await signal('cleanup-failure');
       if (id === 'task-detach-recover') await signal('adoption');
       await readyInstalledHub(browser, root);
@@ -174,6 +175,72 @@ export function taskActivity(source, id = 'task-activity') {
         if (supervised) return await verifySupervision(hub, connection, read, directory);
         await submit(goal);
         await capture('running');
+        if (id === 'task-control-fault') {
+          const first = samples[0], pid = first.inventory.pid;
+          const refresh = async () => assert.equal(await mountedRunner(browser, 'refresh-control', connection.session), true);
+          const phases = [];
+          const check = async (phase, state, fresh) => {
+            const token = phase + '-' + Date.now();
+            const marker = path.join(root, 'signals', 'output-' + first.runner);
+            await fs.writeFile(marker + '.pending', token, { flag: 'wx' });
+            await fs.rename(marker + '.pending', marker);
+            await hub.wait(async () => (await mountedRunner(browser, 'buffer')).full.includes('Probe ' + pid + ' ' + token),
+              'Missing fresh PTY output at ' + phase);
+            const current = await mountedRunner(browser, 'state');
+            const row = (await host.activity()).find(item => item.id === connection.session);
+            assert.equal(row.pid, pid);
+            assert.equal(row.runner, first.runner);
+            assert.equal(row.failed, false);
+            assert.equal(row.state, 'live');
+            assert.equal(row.activity, 'running');
+            assert.equal(current.identity.session, connection.session);
+            assert.equal(current.process, 'running');
+            assert.equal(current.connection, state);
+            assert.equal(current.fresh, fresh);
+            assert.equal(current.sidebar, 'running');
+            assert.equal(current.activity, 'running');
+            assert.doesNotMatch(await browser.execute(() => document.body.innerText),
+              /Runner execution unverified|해당 Runner가 종료되었습니다|The owning Runner has ended|Runner terminated|Recover Runner/i);
+            phases.push({ phase, token, row, marker: current.sidebar });
+            await browser.saveScreenshot(path.join(directory, phase + '.png'));
+          };
+          await check('before', 'ready', true);
+          const baseline = await hub.logs.history();
+          assert.equal(baseline.issue, null);
+          const lastSequence = Math.max(0, ...baseline.records.map(record => record.sequence));
+          await signal('malform-' + first.runner);
+          await refresh();
+          await hub.wait(async () => (await read()).observationFailure?.code === 'OBSERVATION_RECEIPT_UNVERIFIED',
+            'Missing malformed observation incident');
+          await check('isolated', 'ready', false);
+          await refresh();
+          await hub.wait(async () => (await read()).observationCurrent, 'Observation did not recover');
+          await check('restored', 'ready', true);
+          assert.equal((await read()).features.results.filter(r => r.operation === 'work.submit').length, 1);
+          await signal('close-' + first.runner);
+          await hub.wait(async () => (await mountedRunner(browser, 'state')).connection === 'disconnected',
+            'Missing independent control loss');
+          await check('pipe-closed', 'disconnected', false);
+          let history;
+          await hub.wait(async () => {
+            history = await hub.logs.history();
+            return history.records.some(record => record.component === 'control' && record.actual === 'disconnected');
+          }, 'Missing persistent control incident');
+          assert.equal(history.issue, null);
+          const incidents = history.records.filter(record => record.sequence > lastSequence && record.component === 'control');
+          const diagnostics = incidents.map(({ code, expected, actual }) => [code, expected, actual]);
+          assert.deepEqual(diagnostics, [
+            ['OBSERVATION_RECEIPT_UNVERIFIED', 'validation', 'failure'],
+            ['CONTROL_OBSERVATION_RESTORED', 'observation', 'ready'],
+            ['CONTROL_PIPE_CLOSED', 'transport', 'disconnected'],
+          ]);
+          assert.ok(incidents[0].runner && incidents.every(record => record.runner === incidents[0].runner));
+          assert.ok(!history.records.some(record => record.operation === 'work-completion'));
+          await signal('release');
+          await hub.wait(async () => ['exited', 'failed'].includes((await mountedRunner(browser, 'state')).process),
+            'Missing actual process exit', settlementMs);
+          return { directory, phases, diagnostics, exited: true };
+        }
         if (id === 'task-cleanup-failure') {
           await signal('release');
           const initial = samples[0];

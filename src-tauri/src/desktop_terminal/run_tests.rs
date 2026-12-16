@@ -148,8 +148,14 @@ fn run_correlation_malformed_authority_and_transport_loss_fail_closed() {
         match field { "invocation_request_id" => reply["run"][field] = json!(99),
             "authority_digest" => reply["run"][field] = json!(""), "state_revision" => reply["run"][field] = json!(0),
             _ => reply[field] = json!("crossed") }
-        assert!(p.response(reply).is_err(), "{field}"); p.disconnect("invalid response");
-        assert_eq!(p.snapshot.features.results.last().unwrap().state, "outcome-unknown");
+        if matches!(field, "invocation_request_id" | "authority_digest" | "state_revision") {
+            p.response(reply).unwrap();
+            assert_eq!(p.snapshot.features.results.last().unwrap().state, "failure");
+            assert!(p.feature_request(status(2), "key").is_ok());
+        } else {
+            assert!(p.response(reply).is_err(), "{field}"); p.disconnect("invalid response");
+            assert_eq!(p.snapshot.features.results.last().unwrap().state, "outcome-unknown");
+        }
     }
     let mut p = run_ready(); p.feature_request(invoke(), "key").unwrap(); p.written_bytes = p.queued_bytes;
     p.disconnect("lost completion"); assert_eq!(p.snapshot.features.results[0].state, "outcome-unknown");

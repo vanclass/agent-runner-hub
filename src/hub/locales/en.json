@@ -824,8 +824,6 @@
     "failureDetailsUnavailable": "Runner failure details are unavailable.",
     "crashOutputTruncated": "Showing the most recent retained output.",
     "connecting": "Waiting for Runner to connect…",
-    "recoverDisconnected": "Replace the disconnected Runner?",
-    "recoverDisconnectedDetail": "Hub will stop this Runner. Any active work can be interrupted. Hub will check the saved workload with a fresh Runner.",
     "launch": "Runner launch failed.\n{{cause}}\n{{location}}\n{{code}}\n{{diagnostic}}",
     "missingInstallation": "The saved installation path is missing. Restore the installation at this path or remove the tab.",
     "installationUnavailable": "The installation is unavailable. Check that the drive or share is accessible.",

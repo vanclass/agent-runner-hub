@@ -428,14 +428,23 @@ for (const tab of [false, true]) {
     if (tab) {
       await feedback(page, tab, 'brief.runUnknown');
       await page.clock.install();
-      await input(page).fill('/run'); await input(page).press('Enter');
-      await expect(input(page)).toHaveValue('');
       await page.clock.fastForward(66000);
       await expect(page.locator('.runner-output-diagnostic').filter({ hasText: 'Run initiation unconfirmed' })).toHaveCount(1);
       await expect(input(page)).toHaveValue('');
     }
     expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').run.requests.filter(r => r.operation === 'run.invoke').length)).toBe(1);
     expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').briefRequests.length)).toBe(1);
+    if (tab) {
+      // A separate explicit command owns its own receipt and never stages the original Brief again.
+      await input(page).fill('/run'); await input(page).press('Enter');
+      await expect(input(page)).toHaveValue('');
+      await page.clock.fastForward(66000);
+      await expect(page.locator('.runner-output-diagnostic').filter({ hasText: 'Run initiation unconfirmed' })).toHaveCount(1);
+      await expect(page.locator('.runner-output-diagnostic').filter({ hasText: 'Run delivery is unconfirmed' })).toHaveCount(1);
+      expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').run.requests
+        .filter(r => r.operation === 'run.invoke').length)).toBe(2);
+      expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').briefRequests.length)).toBe(1);
+    }
   });
 }
 

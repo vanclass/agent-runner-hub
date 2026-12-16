@@ -2,7 +2,9 @@
 
 ## Lifetime and ownership
 
-`Hub.tsx` composes `HubLog` and its `HubLogCapture` adapter independently of the keyed Workspace. New records use stable `system`, `task`, `settings` and `project` components. Outcomes remain in actual/code fields. View detachment affects presentation only. The recorder neither launches processes nor sends or retries Runner instructions. `HubPreferences` owns retention selection; workspace restoration and Runner buffers remain separate owners.
+`Hub.tsx` composes `HubLog` and its `HubLogCapture` adapter independently of the keyed Workspace. New records use stable components including `system`, `control`, `task`, `settings` and `project`. Outcomes remain in actual/code fields. View detachment affects presentation only. The recorder neither launches processes nor sends or retries Runner instructions. `HubPreferences` owns retention selection. Workspace restoration and Runner buffers remain separate owners.
+
+[Control capture](../../src/hub/HubLogCapture.ts) records the first safe receipt error by session, generation and request ID. The expected field identifies the failed stage, actual describes the impact and next action distinguishes inspection from reconciliation without replay. Coverage and observation incidents record a separate restoration transition when confirmed. Connection loss remains distinct from process exit. [Capture checks](../../tests/e2e/hub-log.spec.mjs) exercise deduplication and redaction.
 
 The projection retains component/operation, relevant Runner and Target, expected/actual state, safe code and next action. Raw exceptions and interpolated user content, instruction bodies, credentials and media are excluded. Structured message identities remain visible when arbitrary details cannot safely be retained.
 

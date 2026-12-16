@@ -890,7 +890,7 @@ export class RunnerWork {
     this.closed = true;
     this.capability = undefined;
     for (const wait of this.waiting.values()) wait.finish({ id: wait.id ?? 0, feature: 'work', operation: wait.request.operation,
-      state: 'outcome-unknown', admission: 'unconfirmed', code: 'WORK_SESSION_EXITED' });
+      state: 'outcome-unknown', admission: 'unconfirmed', code: 'WORK_CONTROL_UNAVAILABLE' });
     for (const attempt of this.attempts) {
       if (!attempt.notSent && !rejectedBeforeWork(attempt.submission) && !attempt.work?.terminal)
         attempt.uncertain = true;

@@ -824,8 +824,6 @@
     "failureDetailsUnavailable": "Runner 오류 세부 정보를 확인할 수 없습니다.",
     "crashOutputTruncated": "보존된 출력 중 가장 최근 부분을 표시합니다.",
     "connecting": "Runner 연결 대기 중…",
-    "recoverDisconnected": "연결이 끊긴 Runner를 교체할까요?",
-    "recoverDisconnectedDetail": "Hub가 이 Runner를 종료하므로 진행 중인 작업이 중단될 수 있습니다. 새 Runner가 저장된 작업을 확인합니다.",
     "launch": "Runner를 시작하지 못했습니다.\n{{cause}}\n{{location}}\n{{code}}\n{{diagnostic}}",
     "missingInstallation": "저장된 설치 경로가 없습니다. 이 경로에 설치를 복원하거나 탭을 제거하세요.",
     "installationUnavailable": "설치 경로를 사용할 수 없습니다. 드라이브 또는 공유 폴더에 접근할 수 있는지 확인하세요.",

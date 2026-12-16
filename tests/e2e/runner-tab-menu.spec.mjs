@@ -793,7 +793,7 @@ test('Settle retires preparation when its connection disappears during discovery
   await state(page, { connection: 'disconnected' });
   await expect(page.locator('.hub-activity')).not.toContainText('Preparing settlement');
   await page.evaluate(() => window.__settle.release());
-  await expect(row(page).locator('.status-dot.failed')).toBeVisible();
+  await expect(row(page).locator('.status-dot.idle')).toBeVisible();
   expect(await page.evaluate(() => window.__settle.requests)).toEqual([]);
 });
 

@@ -112,7 +112,12 @@ fn missing_invalid_or_crossed_registration_receipts_remain_unknown_on_disconnect
         let mut response = committed(id, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
         if mutation == "reference_id" { response["reference"][mutation] = json!("filename.txt"); }
         else { response[mutation] = json!("invalid"); }
-        assert!(protocol.response(response).is_err()); protocol.disconnect("invalid receipt");
+        if mutation == "session_id" {
+            assert!(protocol.response(response).is_err()); protocol.disconnect("invalid identity");
+        } else {
+            protocol.response(response).unwrap();
+            assert_eq!(protocol.snapshot.state, "ready");
+        }
         assert_eq!(protocol.snapshot.references.results[0].state, "outcome-unknown");
         assert!(protocol.snapshot.references.results[0].reference.is_none());
         assert_eq!(protocol.next, id);
@@ -165,9 +170,8 @@ fn crossed_missing_or_ambiguous_removal_never_claims_success_or_replays() {
         receipt["reference_id"] = json!(if mode == "crossed" { "b".repeat(32) } else { "a".repeat(32) });
         if mode != "missing" { receipt["removal_status"] = json!(if mode == "unknown" { "unknown" }
             else if mode == "rejected" { "not_removed" } else { "removed" }); }
-        if matches!(mode, "crossed" | "missing") {
-            assert!(protocol.response(receipt).is_err()); protocol.disconnect("Invalid removal receipt");
-        } else { protocol.response(receipt).unwrap(); }
+        protocol.response(receipt).unwrap();
+        assert_eq!(protocol.snapshot.state, "ready");
         assert_eq!(protocol.next, id);
         assert_eq!(protocol.snapshot.references.results[0].state, if mode == "rejected" { "rejected" } else { "outcome-unknown" });
     }

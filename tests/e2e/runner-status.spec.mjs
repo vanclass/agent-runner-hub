@@ -50,7 +50,7 @@ test('runner sidebar follows reported activity through preparation, execution, s
   await set('attention', { partial: true, failure: true });
   await expect(marker).toHaveAccessibleName('Needs attention');
   await set('unknown', { partial: true, failure: true, incomplete: true });
-  await expect(marker).toHaveAccessibleName('Synchronizing status');
+  await expect(marker).toHaveAccessibleName('Needs attention');
   await set('running', { partial: true, incomplete: true });
   await expect(marker).toHaveAccessibleName('Running');
   await set('unknown');
@@ -74,8 +74,7 @@ test('runner sidebar follows reported activity through preparation, execution, s
   await set('mixed', { groups: { active: 1, suspended: 2 } });
   await expect(marker).toHaveAccessibleName('Mixed · Running 1 · Suspended 2');
   await set('unknown', { groups: { active: 1, suspended: 2 }, incomplete: true });
-  await expect(marker).toHaveAccessibleName('Synchronizing status');
-  await expect(marker).not.toHaveAttribute('title', /Mixed/);
+  await expect(marker).toHaveAccessibleName('Mixed · Running 1 · Suspended 2');
   await set('suspended');
   await expect(marker).toHaveAccessibleName('Suspended');
   await set('idle', { groups: { active: 2, suspended: 1 } });
@@ -162,6 +161,7 @@ for (const theme of ['light', 'black']) test(`runner circular status fixed coord
     await expect(marker).toHaveAttribute('aria-label', /.+/);
     if (state === 'mixed') await expect(marker).toHaveAttribute('title', 'Mixed · Running 1 · Suspended 1');
     else if (state === 'synchronizing') await expect(marker).toHaveAttribute('title', 'Synchronizing status');
+    else if (state === 'suspended') await expect(marker).toHaveAttribute('title', 'Suspended');
     else await expect(marker).not.toHaveAttribute('title', /.+/);
     const svg = marker.locator('svg');
     await expect(svg).toHaveAttribute('stroke-width', '2');

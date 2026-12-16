@@ -104,21 +104,12 @@ export class RunnerSession {
       && !this.recoveringCrash && !this.restoration.capturingFailure && (!this.view.closing || !!this.terminationIssue);
   }
   get showRecover() {
-    return !!this.tabRecord && (this.view.status === 'failed' ||
-      this.view.status === 'running' && this.control.connectionFailed);
+    return !!this.tabRecord && this.view.status === 'failed' && !this.process.running;
   }
   get canCompose() { return this.actions.compose; }
-  private retainConnectionFailure() {
-    if (!this.tabRecord || !this.control.connectionFailed || this.view.status !== 'running') return;
-    const notifications = this.presentation.notifications;
-    const diagnostic = this.connectionDiagnostic;
-    if (!diagnostic) return;
-    this.restoration.retainConnectionFailure(notifications, this.terminal, diagnostic, this.output.startLine);
-  }
   beginCrashRecovery() {
     const prior = this.tabRecord;
-    if (!prior) return false;
-    this.retainConnectionFailure();
+    if (!prior || !this.canRecover) return false;
     const notifications = this.presentation.notifications;
     for (const entry of notifications.entries) {
       if (entry.kind === 'termination') notifications.collapse(entry.id);
@@ -517,19 +508,17 @@ export class RunnerSession {
   }
   get tabView(): RunnerView {
     let activity: NonNullable<RunnerView['activity']>;
-    const { state, observation, deliveryIncomplete, activity: observedActivity } = this.control.snapshot;
+    const { state, deliveryIncomplete } = this.control.snapshot;
+    const { activity: observedActivity, observation } = this.control.activityPresentation;
     const { settlementActivity } = this.control;
     if (this.terminationIssue || this.view.status === 'failed' || this.view.status === 'exited'
       && (!!this.view.detail || typeof this.view.exitCode === 'number' && this.view.exitCode !== 0)) activity = 'failed';
     else if (this.view.status === 'exited') activity = 'unknown';
-    else if (state === 'disconnected' || (this.control.connectionFailed && !deliveryIncomplete
-      && !this.control.covers('runner.observation.changed') && (!observedActivity || observedActivity === 'unknown')))
-      activity = 'failed';
     else if (this.control.recovery.pendingInteraction !== undefined) activity = 'attention';
-    else if (this.view.status === 'starting' || state === 'connecting' || this.control.recovery.busy) activity = 'starting';
+    else if (this.view.status === 'starting' || state === 'connecting' && !deliveryIncomplete
+      || this.control.recovery.busy) activity = 'starting';
     else if (settlementActivity === 'activity.settlementResponse') activity = 'attention';
     else if (observedActivity === 'idle' && settlementActivity) activity = 'starting';
-    else if (observation && !this.control.observationFresh && observedActivity === 'running') activity = 'unknown';
     else if (stoppedTaskRecovery(this.control.snapshot)) activity = 'recovery';
     else activity = observedActivity ?? 'unknown';
     const groups = activity === 'mixed' ? observation?.issue_run_activity_groups : undefined;
@@ -627,7 +616,7 @@ export class RunnerSession {
       this.presentation.notifications.publish({}, { text: detail });
     const status = unexpected ? 'failed' : 'exited';
     this.view = { ...this.view, status, canSubmit: false, exitCode: event.code, detail };
-    this.control.stop(msg('runtime.control.processExited'), event.control);
+    this.control.stop(msg('runtime.control.processExited'), event.control, event.settled);
     this.quick.restoration.finish();
     this.references.dispose();
     this.changed();
@@ -688,8 +677,7 @@ export class RunnerSession {
     this.update({ detail });
   }
   showCrashRecoveryFailure(detail: ReturnType<typeof errorText>) {
-    const connection = this.connectionDiagnostic;
-    this.restoration.launchFailed(this.presentation.notifications, connection?.text ?? detail);
+    if (!this.connectionDiagnostic) this.restoration.launchFailed(this.presentation.notifications, detail);
     this.changed();
   }
   attach(container: HTMLElement) { return this.geometry.attach(container); }

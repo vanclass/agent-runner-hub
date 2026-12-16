@@ -114,11 +114,6 @@ export class RunnerTabRestoration {
     });
   }
 
-  retainConnectionFailure(notifications: RunnerStatusNotifications, terminal: Terminal,
-    diagnostic: FailureDiagnostic, startLine?: number) {
-    notifications.collapse(this.capture(notifications, terminal, null, diagnostic, startLine));
-  }
-
   private capture(notifications: RunnerStatusNotifications, terminal: Terminal, exitCode: number | null,
     diagnostic: FailureDiagnostic, start = 0, truncation = {}) {
     const buffer = terminal.buffer.active;

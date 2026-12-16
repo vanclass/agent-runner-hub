@@ -126,6 +126,46 @@ test('capture retains independent task and apply outcomes while ignoring inspect
   expect(events).toHaveLength(37); expect(JSON.stringify(events)).not.toContain('SECRET');
 });
 
+test('control incidents retain the original diagnostic once through refresh and recovery', async ({ page }) => {
+  await page.goto('/');
+  const events = await page.evaluate(async () => {
+    const { createHubLogCapture } = await import('/src/hub/HubLogCapture.ts');
+    const events = []; let refresh;
+    const snapshot = { state: 'ready', results: [], features: { generation: 1, results: [] } };
+    const session = { control: { snapshot, config: { applications: [] }, work: { attempts: [] }, recovery: {}, typedRun: {} } };
+    const stop = createHubLogCapture({ start() {}, record: event => events.push(event) })({
+      getSnapshot: () => [{ id: 'a', name: 'Runner 1', status: 'running' }], failures: [], get: () => session,
+      subscribe(fn) { refresh = fn; return () => {}; }, subscribeLifecycle: () => () => {},
+    });
+    snapshot.features.results.push({ id: 7, operation: 'brief.stage', state: 'outcome-unknown',
+      code: 'BRIEF_RECEIPT_UNVERIFIED', reply: { body: 'SECRET' } });
+    refresh(); refresh();
+    snapshot.observationFailure = { requestId: 8, status: 'timeout', code: 'CONTROL_COMPLETION_TIMEOUT' };
+    refresh(); refresh();
+    snapshot.observationFailure = null; snapshot.observationCurrent = true;
+    refresh(); refresh();
+    const submission = { id: 9, operation: 'work.submit', state: 'outcome-unknown', code: 'WORK_RECEIPT_UNVERIFIED' };
+    const receipt = { id: 10, operation: 'session_config.apply', state: 'outcome-unknown', code: 'CONFIG_RECEIPT_UNVERIFIED' };
+    snapshot.features.results.push(submission, receipt);
+    refresh();
+    session.control.work.attempts.push({ submission: { ...submission } });
+    session.control.config.applications.push({ receipt: { ...receipt } });
+    snapshot.observationFailure = { requestId: 11, status: 'failure', code: 'OBSERVATION_RECEIPT_UNVERIFIED' };
+    snapshot.observationCurrent = false;
+    refresh(); refresh();
+    snapshot.state = 'disconnected'; snapshot.controlFailure = 'CONTROL_PIPE_CLOSED'; snapshot.detail = 'SECRET';
+    refresh(); refresh(); stop();
+    return events.filter(e => e.component !== 'system');
+  });
+  expect(events.map(e => e.code)).toEqual(['BRIEF_RECEIPT_UNVERIFIED', 'CONTROL_COMPLETION_TIMEOUT',
+    'CONTROL_OBSERVATION_RESTORED', 'WORK_RECEIPT_UNVERIFIED', 'CONFIG_RECEIPT_UNVERIFIED',
+    'OBSERVATION_RECEIPT_UNVERIFIED', 'CONTROL_PIPE_CLOSED']);
+  expect(events[5]).toMatchObject({ operation: 'observe', expected: 'validation' });
+  expect(events[0]).toMatchObject({ runner: 'Runner 1', operation: 'brief.stage', expected: 'validation',
+    actual: 'outcome-unknown', nextAction: 'verify-without-replay' });
+  expect(JSON.stringify(events)).not.toContain('SECRET');
+});
+
 test('retention defaults migrate without rewriting, validate days and persist independently', async ({ page }) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {

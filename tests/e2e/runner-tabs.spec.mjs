@@ -258,7 +258,7 @@ for (const observation of ['fresh', 'unavailable', 'disconnected']) {
     const [state, label, color] = {
       fresh: ['idle', 'Verified idle', 'rgb(34, 197, 94)'],
       unavailable: ['unknown', 'Status unknown', 'rgb(156, 163, 175)'],
-      disconnected: ['failed', 'Failed', 'rgb(239, 68, 68)'],
+      disconnected: ['running', 'Running', 'rgb(59, 130, 246)'],
     }[observation];
     await expect(marker).toHaveClass(`status-dot ${state}`);
     await expect(marker).toHaveAttribute('aria-label', label);

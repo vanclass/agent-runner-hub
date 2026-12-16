@@ -41,6 +41,33 @@ fn pending_command_does_not_serialize_foreground_input_and_keeps_final_effect_se
     p.response(packet(2,"rejected","completed")).unwrap(); assert_eq!(p.snapshot.results[0].state,"rejected");
 }
 #[test]
+fn malformed_interaction_is_local_but_authentication_loss_is_fatal() {
+    let mut p = ready();
+    p.snapshot.features.discover(&json!({"interaction":capability()}));
+    p.feature_request(observe(), "key").unwrap();
+    p.response(packet(2, "accepted", "completed")).unwrap();
+    assert_eq!(p.snapshot.features.results[0].state, "failure");
+    assert!(p.pending.is_empty());
+    p.request(None, "key").unwrap();
+    let mut update = observed(3, "running");
+    update["capabilities"]["interaction"] = capability();
+    p.response(update).unwrap();
+    assert!(p.feature_request(selected(), "key").is_err());
+    p.feature_request(observe(), "key").unwrap();
+    let mut prompt = packet(4, "accepted", "completed");
+    prompt["interaction"] = view();
+    p.response(prompt).unwrap();
+    p.feature_request(selected(), "key").unwrap();
+    let mut reply = packet(5, "rejected", "completed");
+    reply["code"] = json!("AUTHENTICATION_FAILED");
+    let cause = p.response(reply).unwrap_err();
+    p.disconnect(cause);
+    assert_eq!(p.snapshot.state, "disconnected");
+    assert_eq!(p.snapshot.activity, Activity::Running);
+    assert!(!p.snapshot.observation_current);
+}
+
+#[test]
 fn changed_identity_choice_or_receipt_is_never_promoted() {
     let mut v=view();
     let features::Request::Interaction(r)=selected() else { unreachable!() };

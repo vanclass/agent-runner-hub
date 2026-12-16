@@ -51,8 +51,11 @@ fn brief_rejected_unknown_and_malformed_receipts_preserve_exact_request() {
             "malformed" => { reply["count"] = json!(0); }
             _ => { p.disconnect("EOF"); }
         }
-        if mode == "malformed" { assert!(p.response(reply).is_err()); p.disconnect("Malformed Brief receipt"); }
-        else if mode != "disconnected" { p.response(reply).unwrap(); }
+        if mode != "disconnected" { p.response(reply).unwrap(); }
+        if mode == "malformed" {
+            assert_eq!(p.snapshot.features.results[0].code.as_deref(), Some("BRIEF_RECEIPT_UNVERIFIED"));
+            assert!(p.request(None, "private").is_ok());
+        }
         let result = &p.snapshot.features.results[0];
         assert_eq!(result.id, 2);
         assert_eq!(result.state, if mode == "rejected" { "rejected" } else { "outcome-unknown" });

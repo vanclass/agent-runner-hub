@@ -86,7 +86,7 @@ export type ControlSnapshot = { task_operations?: TaskOperation[]; state: 'conne
   observationFailure?: { requestId: number; status: string; phase: string | null; code: string | null } | null;
   observationSerial?: number; observationAgeMs?: number | null; references?: ReferenceSnapshot; clipboardStaging?: boolean;
   observationCurrent?: boolean; coverage?: string[]; subscription?: number | null;
-  deliveryIncomplete?: boolean;
+  deliveryIncomplete?: boolean; controlFailure?: string | null;
   generatedImagesSupported?: boolean; presentationContent?: boolean; presentationSupported?: boolean; presentationGeneration?: number;
   terminalGeometrySupported?: boolean; terminalGeometryRecoverySupported?: boolean; features?: FeatureSnapshot };
 
@@ -99,6 +99,9 @@ export class RunnerControl {
   readonly typedRun: RunnerTypedRun;
   readonly recovery: RunnerRecovery;
   snapshot: ControlSnapshot = { state: 'connecting', results: [] };
+  // Presentation only. Admission always reads the current authenticated snapshot.
+  private retainedActivity?: Pick<ControlSnapshot, 'activity' | 'observation'>;
+  get activityPresentation() { return this.retainedActivity ?? this.snapshot; }
   private assignment = false;
   private closing = false;
   get assignmentLocked() { return this.assignment; }
@@ -311,26 +314,13 @@ export class RunnerControl {
       && !observation.attention.awaiting_user_command_reason && !this.otherControlBusyWithoutRecovery()
       && !this.assignmentLocked && !this.attachments.locked && !this.config.busy && !this.work.writing && !this.brief.busy;
   }
-  get connectionFailed() {
-    return this.snapshot.state === 'disconnected' || (this.snapshot.state === 'ready'
-      && !this.snapshot.observation && !!this.snapshot.observationFailure);
-  }
-  private connectionOccurrence?: { key: string; source: object };
+  get connectionFailed() { return this.snapshot.state === 'disconnected'; }
+  private readonly disconnectNotice = {};
 
   connectionNotice(active: boolean, installationRoot: string) {
-    if (!active || !this.connectionFailed) {
-      this.connectionOccurrence = undefined;
-      return;
-    }
-    const { state, detail, observationFailure, features } = this.snapshot;
-    const failure = state === 'ready' ? observationFailure : undefined;
-    const key = failure ? `${features?.generation}:${failure.requestId}` : 'disconnected';
-    if (this.connectionOccurrence?.key !== key) this.connectionOccurrence = { key, source: {} };
-    const diagnostic = failure
-      ? msg('lifecycle.observationDiagnostic', { request: failure.requestId, code: failure.code ?? failure.status })
-      : typeof detail === 'object' && detail.key === 'runtime.control.compatibility' ? detail.values?.detail : detail;
-    return { source: this.connectionOccurrence.source,
-      text: msg('lifecycle.connection', { diagnostic, location: installationRoot }) };
+    if (!active || !this.connectionFailed) return;
+    return { source: this.disconnectNotice,
+      text: msg('lifecycle.connection', { diagnostic: this.snapshot.detail, location: installationRoot }) };
   }
 
   get observationFailed() { return !this.snapshot.observationCurrent && !!this.snapshot.observationFailure; }
@@ -352,8 +342,14 @@ export class RunnerControl {
       snapshot.runnerSessionId && previous.runnerSessionId && snapshot.runnerSessionId !== previous.runnerSessionId
       || (snapshot.observationSerial ?? 0) < (previous.observationSerial ?? 0)
     )) return;
-    if (snapshot.state === 'disconnected') {
-      this.stop(snapshot.detail, snapshot);
+    const lost = snapshot.state === 'disconnected';
+    if (generation !== current || previous.runnerSessionId !== snapshot.runnerSessionId && !lost) {
+      this.retainedActivity = undefined;
+    } else if (lost || snapshot.activity === 'unknown' && (snapshot.deliveryIncomplete || snapshot.observationFailure)) {
+      if (previous.activity && previous.activity !== 'unknown') this.retainedActivity ??= previous;
+    } else this.retainedActivity = undefined;
+    if (lost) {
+      this.stop(snapshot.detail ?? msg('runtime.control.unavailable'), snapshot);
       return;
     }
     const before = previous.observation?.issue_run_user_action;
@@ -481,15 +477,13 @@ export class RunnerControl {
       || this.snapshot.results.some(result => result.state === 'sending' || result.state === 'pending-interaction'
         || (result.state === 'queued' && (tabCommand === undefined || result.command === tabCommand)));
   }
-  stop(detail: HubText = msg('runtime.control.processExited'), finalSnapshot?: ControlSnapshot) {
+  stop(detail: HubText, finalSnapshot?: ControlSnapshot, ownerEnded = false) {
     this.stopped = true;
     this.taskTabAction = undefined;
-    this.images.stop();
+    this.images.stop(ownerEnded);
     this.commands.stopSending();
     const final = finalSnapshot ?? this.snapshot;
-    const message = final.detail ?? (final.observation ? detail
-      : msg('runtime.control.compatibility', { detail }));
-    this.snapshot = { ...final, state: 'disconnected', detail: message,
+    this.snapshot = { ...final, state: 'disconnected', detail: final.detail ?? detail, observationCurrent: false,
       references: final.references && { ...final.references,
         results: final.references.results.map(result => ['sending', 'queued', 'pending-interaction'].includes(result.state)
           ? { ...result, state: 'outcome-unknown' } : result) },

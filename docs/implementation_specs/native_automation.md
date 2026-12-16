@@ -286,6 +286,13 @@ capacity recovery fixture, invokes Restart from the suspended tab and checks
 original PTY exit, same-tab replacement and recovery of the exact workload.
 The renderer suite separately injects the command completion timeout.
 
+The Windows `task-control-fault` case in [Task activity](../../tests/native/webdriver/task-activity.mjs)
+uses `--producer-source <Runner-checkout>` with an isolated scripted Task.
+It corrupts one observation receipt in the fixture, requests a fresh observation,
+then closes the inherited control channel. Each phase requests a new PTY token
+after its control transition and checks the owned PID, session, native activity
+and displayed sidebar. Releasing the scripted provider separately permits exit.
+
 The Windows background [Task availability case](../../tests/native/webdriver/task-availability.mjs)
 uses `--case task-availability --producer-source <Runner-checkout>` with an
 isolated Git archive, scripted Task App Server and disabled fixture delivery.

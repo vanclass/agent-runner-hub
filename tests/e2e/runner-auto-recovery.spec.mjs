@@ -210,7 +210,7 @@ test('manual Task recovery admits publication without another instruction', asyn
   expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
 });
 
-test('a disconnected live tab can recover through a fresh Runner', async ({ page }) => {
+test('a disconnected live tab keeps its Runner until genuine exit', async ({ page }) => {
   await seed(page, [undefined]);
   await page.locator('.runner-row .nav-row').click();
   await expect(page.locator('.runner-composer textarea')).toBeEnabled();
@@ -220,13 +220,14 @@ test('a disconnected live tab can recover through a fresh Runner', async ({ page
     fixture.sessions.get(session).control.state = 'disconnected';
     await fixture.publish(session);
   }, session);
-  await expect(page.getByRole('button', { name: 'Recover', exact: true })).toBeEnabled();
-  await tabAction(page.locator('.runner-row'), 'recover');
-  await page.getByRole('dialog').getByRole('button', { name: 'Recover', exact: true }).click();
-  await expect(page.locator('.runner-composer textarea')).toBeEnabled();
-  await expect.poll(async () => (await terminal(page))?.identity.session).toBeTruthy();
-  await expect.poll(async () => (await terminal(page))?.identity.session).not.toBe(session);
-  expect(await page.evaluate(() => window.__nativeFixture.closed)).toContain(session);
+  await expect(page.locator('.runner-output-diagnostic')).toContainText('Runner control is unavailable');
+  const recover = page.getByRole('button', { name: 'Recover', exact: true });
+  await expect(recover).toHaveCount(0);
+  await expect(page.locator('.runner-row .status-dot')).toHaveClass('status-dot idle');
+  expect((await terminal(page)).identity.session).toBe(session);
+  expect(await page.evaluate(() => window.__nativeFixture.closed)).not.toContain(session);
+  await page.evaluate(id => window.__nativeFixture.exit(id, 31), session);
+  await expect(recover).toBeEnabled();
 });
 
 test('terminal header dismissal retires saved evidence and a new identical incident appears', async ({ page }, info) => {

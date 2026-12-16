@@ -155,7 +155,8 @@ fn every_status_completion_must_correlate_the_original_submission() {
         let mut p=configured(); p.feature_request(status(2),"key").unwrap();
         let mut reply=packet(2,"accepted","completed"); reply["work"]=evidence(2,"active",4,3);
         reply["work"][field]=json!(if field == "event_id" { 0 } else { 999 });
-        assert!(p.response(reply).is_err(),"{field}");
+        p.response(reply).unwrap();
+        assert_eq!(p.snapshot.features.results[0].state, "failure", "{field}");
     }
     let mut p=configured(); p.feature_request(status(2),"key").unwrap();
     let mut absent=packet(2,"rejected","completed");
@@ -252,7 +253,8 @@ fn current_observations_require_explicit_matching_origin_and_identity() {
                 reply["receipt"] = json!("dispatch_received"); reply["work"] = evidence(2, "active", 4, 3);
                 if let Some(value) = value { reply["work"][field] = value; }
                 else { reply["work"].as_object_mut().unwrap().remove(field); }
-                assert!(p.response(reply).is_err(), "{field}");
+                p.response(reply).unwrap();
+                assert_ne!(p.snapshot.features.results[0].state, "accepted", "{field}");
                 assert!(p.snapshot.features.results[0].reply.is_none());
             }
         }
@@ -345,7 +347,8 @@ fn discovery_rejects_incomplete_pages_and_invalid_cursor_evidence() {
         let mut reply = packet(2, "accepted", "completed");
         reply["works"] = json!([terminal_evidence(2)]); reply["has_more"] = json!(false);
         reply["next_after_event_id"] = json!(2); reply["latest_event_id"] = json!(2);
-        reply[field] = bad; assert!(p.response(reply).is_err(), "{field}");
+        reply[field] = bad; p.response(reply).unwrap();
+        assert_eq!(p.snapshot.features.results[0].state, "failure", "{field}");
     }
 }
 #[test]

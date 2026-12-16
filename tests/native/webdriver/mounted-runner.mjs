@@ -17,6 +17,10 @@ export function mountedRunner(browser, operation, argument) {
       const identity = { tab, session: session.control.sessionId };
       switch (operation) {
         case 'identity': return identity;
+        case 'refresh-control':
+          if (argument !== identity.session) return false;
+          void session.control.fresh().catch(() => {});
+          return true;
         case 'hold-markdown': {
           const reader = session.presentation.pages.connection;
           if (!reader?.supportsContent) return false;

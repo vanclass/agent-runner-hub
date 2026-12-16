@@ -372,7 +372,7 @@ export class RunnerImages {
     item.changed();
   }
 
-  stop() {
+  stop(ownerEnded = false) {
     this.invalidate(true);
     // Verified resources transferred to their placements in clear(). An
     // unresolved placement may outlive this session, but owns no resource.
@@ -381,6 +381,7 @@ export class RunnerImages {
     }
     this.placements.clear();
     this.stopped = true; this.ready = false; this.active = false;
-    this.discovery = 'unavailable'; this.diagnostic = msg('runtime.images.ownerEnded');
+    this.discovery = 'unavailable';
+    this.diagnostic = msg(ownerEnded ? 'runtime.images.ownerEnded' : 'runtime.images.connectionUnavailable');
   }
 }

@@ -164,13 +164,13 @@ impl Sessions {
             let binding = session.binding.lock().unwrap();
             json!({ "id": id, "tab": binding.tab, "state": phase,
                 "standby": binding.tab.is_none() && binding.standby.is_some(),
-                "failed": session.stream.failed() || phase == "live" && snapshot.state == "disconnected",
+                "failed": session.stream.failed(), "current": available,
                 "pid": session.pid.load(Ordering::Acquire), "runner": snapshot.runner_session_id, "generation": snapshot.presentation_generation,
                 "high": session.stream.high(),
                 "connection": snapshot.state, "serial": snapshot.observation_serial,
                 "ageMs": snapshot.observation_age_ms, "coverage": snapshot.coverage,
                 "incomplete": snapshot.delivery_incomplete,
-                "activity": if available { snapshot.activity } else { control::Activity::Unknown } })
+                "activity": if phase == "live" { snapshot.activity } else { control::Activity::Unknown } })
         }).collect()
     }
 }

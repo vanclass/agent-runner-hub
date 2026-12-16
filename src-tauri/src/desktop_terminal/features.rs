@@ -203,46 +203,25 @@ impl Features {
                     }
                     result.reply = Some(reply);
                 }
-                Err(_) if matches!(request, Request::SessionConfig(_)) => {
-                    let mutation = matches!(request, Request::SessionConfig(r) if r.mutates());
-                    result.state = if state == "rejected" {
-                        "rejected"
-                    } else if mutation && result.admission != "rejected" {
-                        "outcome-unknown"
-                    } else {
-                        "failure"
-                    }.into();
-                    if result.code.is_none() {
-                        result.code = Some("CONFIG_RECEIPT_UNVERIFIED".into());
-                    }
+                Err(_) => {
+                    let (mutation, code) = match request {
+                        Request::SessionConfig(r) => (r.mutates(), "CONFIG_RECEIPT_UNVERIFIED"),
+                        Request::Recovery(_) => (request.recovery_mutation().is_some(), "RECOVERY_RECEIPT_UNVERIFIED"),
+                        Request::WorkloadActions(_) => (true, "WORKLOAD_RECEIPT_UNVERIFIED"),
+                        Request::WorkloadDetach(_) => (request.operation() == "workload.detach", "DETACH_RECEIPT_UNVERIFIED"),
+                        Request::StartupDefaults(_) => (request.operation() == "startup_defaults.set", "STARTUP_DEFAULT_UNCONFIRMED"),
+                        Request::AccountUsage(r) => (matches!(r, account_usage::Request::Consume { .. }), "ACCOUNT_USAGE_RECEIPT_UNVERIFIED"),
+                        Request::Work(r) => (matches!(r, work::Request::Submit { .. }), "WORK_RECEIPT_UNVERIFIED"),
+                        Request::Brief(_) => (true, "BRIEF_RECEIPT_UNVERIFIED"),
+                        Request::Run(r) => (matches!(r, run::Request::Invoke { .. }), "RUN_RECEIPT_UNVERIFIED"),
+                        Request::Interaction(r) => (matches!(r, interaction::Request::Respond { .. }), "INTERACTION_RECEIPT_UNVERIFIED"),
+                    };
+                    result.presentation_disposition = None;
+                    result.state = if state == "rejected" { "rejected" }
+                        else if mutation && result.admission != "rejected" { "outcome-unknown" }
+                        else { "failure" }.into();
+                    result.code.get_or_insert_with(|| code.into());
                 }
-                Err(_) if matches!(request, Request::Recovery(_)) => {
-                    result.state = if request.recovery_mutation().is_some() && (result.admission != "rejected" || matches!(request, Request::Recovery(recovery::Request::Recover { .. })))
-                        { "outcome-unknown" } else { "failure" }.into();
-                    if result.code.is_none() { result.code = Some("RECOVERY_RECEIPT_UNVERIFIED".into()); }
-                }
-                Err(_) if matches!(request, Request::WorkloadActions(_)) => {
-                    result.state = "outcome-unknown".into();
-                    if result.code.is_none() { result.code = Some("WORKLOAD_RECEIPT_UNVERIFIED".into()); }
-                }
-                Err(_) if matches!(request, Request::WorkloadDetach(_)) => {
-                    result.state = if request.operation() == "workload.detach" && result.admission != "rejected"
-                        { "outcome-unknown" } else { "failure" }.into();
-                    if result.code.is_none() { result.code = Some("DETACH_RECEIPT_UNVERIFIED".into()); }
-                }
-                Err(_) if matches!(request, Request::StartupDefaults(_)) => {
-                    result.state = if request.operation() == "startup_defaults.set" && result.admission != "rejected" {
-                        "outcome-unknown"
-                    } else { "failure" }.into();
-                    if result.code.is_none() { result.code = Some("STARTUP_DEFAULT_UNCONFIRMED".into()); }
-                }
-                Err(_) if matches!(request, Request::AccountUsage(_)) => {
-                    result.state = if matches!(request, Request::AccountUsage(account_usage::Request::Consume { .. })) {
-                        "outcome-unknown"
-                    } else { "failure" }.into();
-                    if result.code.is_none() { result.code = Some("ACCOUNT_USAGE_RECEIPT_UNVERIFIED".into()); }
-                }
-                Err(error) => return Err(error),
             }
         }
         Ok(())

@@ -12,11 +12,6 @@ fn retry_deadline(delay: &mut Duration) -> Instant {
     Instant::now() + *delay
 }
 
-pub(super) fn fatal_read_failure(packet: &Value) -> bool {
-    matches!(result_code(packet).as_deref(), Some("AUTHENTICATION_FAILED" | "SESSION_IDENTITY_MISMATCH"
-        | "UNSUPPORTED_VERSION" | "UNSUPPORTED_OPERATION" | "INVALID_REQUEST" | "REQUEST_ID_NOT_INCREASING"))
-}
-
 const TOPICS: &[(&str, &str, &str)] = &[
     ("runner.observation.changed", "runner", "observation"),
     ("work.changed", "runner", "work"),
@@ -191,6 +186,7 @@ impl Protocol {
             self.events.baseline_delay = Duration::ZERO;
             self.events.observe_at = None;
             self.snapshot.delivery_incomplete = false;
+            self.snapshot.control_failure = None;
         }
         if self.snapshot.activity != Activity::Unknown {
             self.cancel_unknown_refresh();
@@ -219,10 +215,10 @@ impl Protocol {
         if !matches!(self.events.subscription, Subscription::Pending(pending) if pending == id) {
             return Ok(());
         }
-        if fatal_read_failure(packet) { return Err("Runner rejected the event subscription protocol"); }
         if state != "accepted" {
+            self.snapshot.control_failure.get_or_insert_with(|| result_code(packet)
+                .unwrap_or_else(|| "CONTROL_SUBSCRIPTION_REJECTED".into()));
             self.snapshot.delivery_incomplete = true;
-            self.snapshot.activity = Activity::Unknown;
             self.retry_subscription();
             return Ok(());
         }
@@ -256,6 +252,7 @@ impl Protocol {
                 && source == &json!({"kind":kind, "owner":owner}));
         let event = valid.then(|| self.apply_event(topic, &packet["payload"])).flatten();
         let Some(event) = event else {
+            self.snapshot.control_failure.get_or_insert_with(|| "CONTROL_EVENT_GAP".into());
             self.retire_delivery();
             self.retry_subscription();
             return Ok(None);
@@ -317,7 +314,7 @@ impl Protocol {
     }
 
     fn retire_delivery(&mut self) {
-        self.snapshot.activity = Activity::Unknown;
+        // Coverage controls freshness. Only a new observation or successor changes activity.
         self.observation_request_cutoff = self.next;
         self.snapshot.delivery_incomplete |= matches!(self.events.subscription, Subscription::Active { .. });
         self.events.subscription = Subscription::Idle;
@@ -343,8 +340,8 @@ impl Protocol {
 
     pub(super) fn retire_timed_event_read(&mut self, id: u64) -> bool {
         if matches!(self.events.subscription, Subscription::Pending(pending) if pending == id) {
+            self.snapshot.control_failure.get_or_insert_with(|| "CONTROL_SUBSCRIPTION_TIMEOUT".into());
             self.snapshot.delivery_incomplete = true;
-            self.snapshot.activity = Activity::Unknown;
             self.retry_subscription();
         } else if self.timed_event_observation(id) {
             let superseded = id <= self.observation_request_cutoff;

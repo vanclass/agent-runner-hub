@@ -50,6 +50,12 @@ export function formatHubTimestamp(timestamp: number) {
 }
 
 export function formatHubRecord(record: HubEvent) {
+  if (record.component === 'control') {
+    const tone = record.actual === 'ready' ? 'success' : 'warning';
+    return { category: t('hubLog.categories.system'), tone, message: [record.runner, t('hubLog.events.connection'),
+      record.operation, record.expected, record.code, t(outcomeLabels[record.actual] ?? 'hubLog.outcomes.unknown'),
+      record.nextAction === 'none' ? '' : record.nextAction].filter(Boolean).join(' · ') };
+  }
   if (record.component === 'system' && record.operation === 'view-recovery') {
     const key = viewRecoveryLabels.get(record.code);
     const label = key && i18n.exists(key) ? t(key) : t('hubLog.events.other');

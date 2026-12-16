@@ -299,7 +299,7 @@ pub struct Snapshot {
     pub activity: Activity,
     pub observation_serial: u64, pub observation_age_ms: Option<u64>,
     pub observation_current: bool, pub coverage: Vec<String>, pub subscription: Option<u64>,
-    pub delivery_incomplete: bool,
+    pub delivery_incomplete: bool, pub control_failure: Option<String>,
     pub results: Vec<CommandResult>, pub detail: Option<String>,
     pub observation_failure: Option<ObservationFailure>,
     pub references: References,
@@ -317,7 +317,7 @@ impl Default for Snapshot {
         Self { state: "connecting".into(), observation: None, unavailable_operations: None, runner_session_id: None, activity: Activity::Unknown, observation_serial: 0,
             observation_age_ms: None, results: Vec::new(), detail: None, observation_failure: None,
             observation_current: false, coverage: Vec::new(), subscription: None,
-            delivery_incomplete: false,
+            delivery_incomplete: false, control_failure: None,
             references: References::default(),
             clipboard_staging: false, generated_images_supported: false, features: features::Features::default(),
             presentation_content: false, presentation_supported: false, presentation_generation: 0, terminal_geometry_supported: false,
@@ -556,6 +556,15 @@ impl Protocol {
         let phase = packet["phase"].as_str();
         let finished = phase == Some("completed") || (phase.is_none()
             && matches!(packet["status"].as_str(), Some("failure" | "rejected")));
+        if finished && packet["status"] != "accepted" {
+            match result_code(&packet).as_deref() {
+                Some("AUTHENTICATION_FAILED") => return Err("AUTHENTICATION_FAILED"),
+                Some("SESSION_IDENTITY_MISMATCH") => return Err("SESSION_IDENTITY_MISMATCH"),
+                Some("REQUEST_ID_NOT_INCREASING") => return Err("REQUEST_ID_NOT_INCREASING"),
+                Some("UNSUPPORTED_VERSION") => return Err("UNSUPPORTED_VERSION"),
+                _ => {}
+            }
+        }
         if self.discard_retired_read_reply(id, finished) { return Ok(()); }
         let status = packet["status"].as_str().ok_or("Malformed control result")?;
         let state = match (phase, status) {
@@ -596,21 +605,28 @@ impl Protocol {
             return Err("Unexpected Runner event subscription interaction");
         }
         let superseded = id <= self.observation_request_cutoff || self.awaiting_event_coverage();
-        let observation_code = (observing && finished && state != "accepted").then(|| result_code(&packet)).flatten();
-        if observing && finished && state != "accepted" && events::fatal_read_failure(&packet) {
-            return Err("Runner rejected the observation protocol");
-        }
-        if observing && finished && !superseded {
-            if state != "accepted" {
-                self.snapshot.observation_failure = Some(ObservationFailure {
-                    request_id: id, status: status.into(), phase: phase.map(str::to_owned), code: observation_code,
-                });
-                self.snapshot.observation_current = false;
-            } else {
+        let operation_observation = finished && !superseded && state == "accepted"
+            && (pending.command.is_some() || pending.reference.is_some())
+            && (!packet["observation"].is_null() || packet["observation_unavailable"] == true);
+        let mut observed = state == "accepted";
+        if (observing && finished && !superseded) || operation_observation {
+            if observed {
+                observed = Self::apply_observation(&mut self.snapshot, &mut self.observed_at,
+                    &packet["observation"], packet["observation_unavailable"] == true).is_ok();
+            }
+            if observed {
                 self.snapshot.observation_failure = None;
-                Self::apply_observation(&mut self.snapshot, &mut self.observed_at, &packet["observation"], false)?;
                 self.snapshot.observation_serial += 1;
                 self.observation_request_cutoff = id;
+                if self.snapshot.observation.is_none() { self.snapshot.observation_current = false; }
+            } else {
+                let malformed = state == "accepted";
+                self.snapshot.observation_failure = Some(ObservationFailure {
+                    request_id: id, status: if malformed { "failure" } else { status }.into(),
+                    phase: phase.map(str::to_owned),
+                    code: if malformed { Some("OBSERVATION_RECEIPT_UNVERIFIED".into()) } else { result_code(&packet) },
+                });
+                self.snapshot.observation_current = false;
             }
         }
         if observing && finished { self.snapshot.state = "ready".into(); }
@@ -622,32 +638,20 @@ impl Protocol {
                 let _ = completion.send(result);
             }
         }
-        let operation_observation = finished && !superseded && (pending.command.is_some() || pending.reference.is_some())
-            && (!packet["observation"].is_null() || packet["observation_unavailable"] == true);
-        let authoritative_operation_observation = operation_observation && state == "accepted";
-        if operation_observation {
-            Self::apply_observation(&mut self.snapshot, &mut self.observed_at, &packet["observation"],
-                packet["observation_unavailable"] == true)?;
-            if self.snapshot.observation.is_none() {
-                self.snapshot.observation_current = false;
-            }
-            if authoritative_operation_observation {
-                self.snapshot.observation_serial += 1;
-                self.observation_request_cutoff = id;
-            }
-        }
         if let Some(request) = &pending.feature {
-            if matches!(request, features::Request::SessionConfig(_)) && finished && status != "accepted"
-                && matches!(result_code(&packet).as_deref(), Some("AUTHENTICATION_FAILED"
-                    | "SESSION_IDENTITY_MISMATCH" | "REQUEST_ID_NOT_INCREASING" | "UNSUPPORTED_VERSION")) {
-                return Err("Runner rejected the control protocol");
-            }
             self.snapshot.features.response(id, request, state, finished, &packet)?;
         }
         let action_input_finished = finished && matches!(&pending.feature,
             Some(features::Request::Interaction(interaction::Request::Respond { .. })))
-            && state == "accepted" && matches!(packet["interaction_status"].as_str(), Some("completed" | "cancelled"));
-        self.snapshot.references.response(id, state, finished, &packet)?;
+            && self.snapshot.features.results.iter().any(|r| r.id == id && r.state == "accepted")
+            && matches!(packet["interaction_status"].as_str(), Some("completed" | "cancelled"));
+        if self.snapshot.references.response(id, state, finished, &packet).is_err() {
+            if let Some(result) = self.snapshot.references.results.iter_mut().find(|r| r.id == id) {
+                result.state = if state == "rejected" { "rejected" }
+                    else if result.operation == "references.list" { "failure" } else { "outcome-unknown" }.into();
+                result.code = Some("REFERENCE_RECEIPT_UNVERIFIED".into());
+            }
+        }
         if finished && pending.feature.as_ref().and_then(features::Request::recovery_mutation).is_some() {
             // Successor hello is only identity evidence. Fresh observe reestablishes readiness
             // after the original request has delivered its verified final result.
@@ -691,17 +695,17 @@ impl Protocol {
                 }
             }
         }
-        if (observing && finished && !superseded && state == "accepted") || operation_observation {
+        if observed && ((observing && finished && !superseded) || operation_observation) {
             self.accepted_reply();
         }
         if observing && finished {
-            self.observation_finished(id, state == "accepted", superseded);
-            if state == "accepted" && !(pending_expired && superseded) {
+            self.observation_finished(id, observed, superseded);
+            if observed && !(pending_expired && superseded) {
                 self.discover_capabilities(&packet["capabilities"]);
                 self.discover_events(&packet["capabilities"]);
             }
         }
-        if authoritative_operation_observation { self.refresh_unknown_observation(); }
+        if operation_observation && observed { self.refresh_unknown_observation(); }
         self.cancel_unknown_refresh();
         Ok(())
     }
@@ -763,6 +767,7 @@ impl Protocol {
         let (id, pending) = self.completion_head().unwrap();
         const CODE: &str = "CONTROL_COMPLETION_TIMEOUT";
         if pending.kind == RequestKind::Observe && id > self.observation_request_cutoff {
+            self.snapshot.observation_current = false;
             self.snapshot.observation_failure = Some(ObservationFailure {
                 request_id: id, status: "timeout".into(), phase: None, code: Some(CODE.into()),
             });
@@ -789,7 +794,20 @@ impl Protocol {
         true
     }
     fn disconnect(&mut self, detail: &str) {
-        let unverified = self.snapshot.observation.is_none();
+        let unverified = self.connection.is_none();
+        self.snapshot.control_failure = Some(match detail {
+            "Runner control pipe disconnected" => "CONTROL_PIPE_CLOSED",
+            "Runner control read failed" => "CONTROL_READ_FAILED",
+            "Runner control write failed" => "CONTROL_WRITE_FAILED",
+            "Runner control closed" => "CONTROL_CLOSED",
+            "AUTHENTICATION_FAILED" | "SESSION_IDENTITY_MISMATCH" | "REQUEST_ID_NOT_INCREASING"
+                | "UNSUPPORTED_VERSION" => detail,
+            "Runner control response identity mismatch" | "Recovery successor identity mismatch"
+                | "Runner control identity did not match the created process" => "CONTROL_IDENTITY_MISMATCH",
+            "Unexpected control response" => "CONTROL_CORRELATION_FAILED",
+            "Runner control frame exceeded v1 limit" | "Malformed Runner control response" => "CONTROL_INVALID_FRAME",
+            _ => "CONTROL_PROTOCOL_FAILED",
+        }.into());
         self.close_event_delivery();
         self.snapshot.state = "disconnected".into();
         self.snapshot.detail = Some(if unverified {

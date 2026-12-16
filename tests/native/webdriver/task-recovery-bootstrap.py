@@ -267,6 +267,16 @@ def run(args, installation, signals, case):
             lease = lifecycle_fixtures._ScriptedTaskAppServerLease
             receive = lease.next_notification
             activity_probe = (signals / "activity").is_file()
+            control_fault = (signals / "control-fault").is_file()
+            if control_fault:
+                send = channel._send
+                def inject(message):
+                    fault = signals / ("malform-" + session)
+                    if message.get("phase") == "completed" and "observation" in message and fault.exists():
+                        fault.unlink()
+                        message = dict(message, observation={"invalid": True})
+                    send(message)
+                case.enterContext(patch.object(channel, "_send", inject))
             if activity_probe or consent:
                 take = runner._local_events.take
                 def record_event():
@@ -298,7 +308,17 @@ def run(args, installation, signals, case):
                 nonlocal started
                 if activity_probe:
                     if getattr(peer, "held_completion", None):
-                        if channel.closed or (signals / "release").exists():
+                        if control_fault:
+                            close = signals / ("close-" + session)
+                            if close.exists():
+                                close.unlink()
+                                channel.close()
+                            marker = signals / ("output-" + session)
+                            if marker.exists():
+                                token = marker.read_text(encoding="ascii")
+                                marker.unlink()
+                                os.write(1, f"Probe {os.getpid()} {token}\r\n".encode())
+                        if (channel.closed and not control_fault) or (signals / "release").exists():
                             publish(peer, *peer.held_completion)
                             peer.held_completion = None
                         else:
