@@ -30,6 +30,7 @@ export function RunnerQuickSettings({ session }: { session: RunnerSession }) {
     reserved={reserved} effectiveTier={observation?.selection.service_tier}
     nextModel={observation ? nextModel(observation) : config.actual?.next_execution?.model}
     roles={config.supportsRoles ? { rows: config.roles, committed: session.roles.committed,
+      bound: !!session.roles.live?.subagent_run_id && !!session.roles.live.input_ready,
       handoff: rolePresentation(session.roles.committed).action || undefined,
       handoffAvailable: session.roles.handoffAvailable,
       onHandoff: () => { follow(); void session.roles.handoff(); },

@@ -2,33 +2,15 @@ import { errorText, HubError, msg } from './i18n';
 import type { RunnerControl } from './runnerControl';
 import type { RunnerQuickConfig } from './RunnerQuickConfig';
 import { appliedRunMode } from './RunnerConfigService';
-import { record, type InteractionAction, type StructuredInteraction, type SubagentRole } from './runnerConfigContract';
-import { controlTiming } from './runnerControlTransport';
+import type { SubagentRole } from './runnerConfigContract';
+import { selectSubject } from './RunnerCommands';
 
 const mode = 'subagent-run';
-type Control = Pick<RunnerControl, 'config' | 'snapshot' | 'typedRun' | 'commands' | 'interactions'
+type Control = Pick<RunnerControl, 'config' | 'snapshot' | 'commands'
   | 'when' | 'tabCommand' | 'fresh' | 'observationFresh'>;
 type Assignment = { token: symbol; current: () => boolean };
-type Selection = {
-  assignment?: Assignment; confirmed?: boolean;
-  provider?: string; generation?: number; requested: SubagentRole; previous?: string;
-  attempt?: Awaited<ReturnType<Control['commands']['runTyped']>>;
-};
-
-export function roleChoice(rows: SubagentRole[], requested: SubagentRole, view: StructuredInteraction) {
-  if (!view.actions.includes('select') || view.choices.length !== rows.length) return;
-  const matches = (row: SubagentRole) => view.choices.filter(choice => choice.label === row.label);
-  if (!rows.some(row => row.id === requested.id && row.label === requested.label)) return;
-  if (!rows.every(row => matches(row).length === 1)
-    || new Set(rows.map(row => matches(row)[0].choice_id)).size !== rows.length) return;
-  const choice = matches(requested)[0];
-  return choice?.enabled ? choice.choice_id : undefined;
-}
-
 export class RunnerRoleSelection {
-  private selection?: Selection;
-  interactionBusy = false;
-  private uncertain = false;
+  private selection?: { previous?: string };
   constructor(private readonly control: Control, private readonly quick: RunnerQuickConfig) {}
   get pending() { return !!this.selection; }
   get live() {
@@ -57,13 +39,13 @@ export class RunnerRoleSelection {
   }
   get blocked() { return this.selectionBlocked(); }
   private selectionBlocked(token?: symbol) {
-    const { config, commands, snapshot: { features, observation } } = this.control;
-    if (!features?.interaction || !commands.canRunTyped || !features.run?.run_modes?.includes(mode))
+    const { config, snapshot: { observation } } = this.control;
+    if (!config.supportsRoles)
       return msg('runtime.control.unavailable');
     if (this.pending || this.quick.confirmation.hasContinuation || this.quick.changeActive || config.uncertain)
       return msg('runtime.control.finishPending');
     if (observation?.run_mode !== mode) return this.quick.setting('run_mode').reason;
-    const run = this.control.tabCommand('/run', token);
+    const run = this.control.tabCommand('/subject', token);
     return run.state === 'available' ? '' : run.state === 'blocked' && run.reason || msg('runtime.control.unavailable');
   }
 
@@ -81,101 +63,49 @@ export class RunnerRoleSelection {
     if (!row.enabled || this.selectionBlocked(assignment?.token) || !this.control.config.roles?.includes(row)) return;
     if (!restart && this.live?.role_id === row.id) return;
     const { config, snapshot } = this.control;
-    const request: Selection = { provider: config.observedAgentId, generation: snapshot.features?.generation,
-      assignment, requested: row, previous: this.live?.role_id };
-    this.selection = request;
-    await this.perform(async () => {
+    const identity = () => {
+      const { runnerSessionId, presentationGeneration, features, observation } = this.control.snapshot;
+      return JSON.stringify([runnerSessionId, presentationGeneration, features?.generation,
+        config.observedAgentId, config.providerRevision, observation?.target]);
+    };
+    const original = identity();
+    const request = this.selection = { previous: this.live?.role_id };
+    let selecting = snapshot.observation?.run_mode === mode;
+    const current = () => identity() === original && (!assignment || assignment.current())
+      && (!selecting || this.control.snapshot.observation?.run_mode === mode);
+    this.quick.feedback.changed();
+    try {
       if (snapshot.observation?.run_mode !== mode) {
         const result = await this.quick.change({ run_mode: mode });
         if (!result?.application || appliedRunMode(result.application) !== mode
-          || result.application.result?.results.some(step => step.setting === 'run_mode' && step.reservation_outcome)) {
-          this.clear(); return;
-        }
+          || result.application.result?.results.some(step => step.setting === 'run_mode' && step.reservation_outcome))
+          return false;
         await this.control.fresh(true);
       }
-      if (!this.current(request) || this.control.snapshot.observation?.run_mode !== mode
-        || this.control.tabCommand('/run', assignment?.token).state !== 'available' || config.uncertain
-        || !config.roles?.includes(row)) throw new HubError(msg('quick.reviewAgain'));
-      if (!restart && this.live?.role_id === row.id) { this.clear(); return; }
+      selecting = true;
+      if (!current()) return false;
       request.previous = this.live?.role_id;
-      request.attempt = await this.control.commands.runTyped('');
-      await this.read(request);
-    });
-    return request.confirmed;
-  }
-
-  private current(request: Selection) {
-    return this.selection === request && request.generation === this.control.snapshot.features?.generation
-      && request.provider === this.control.config.observedAgentId
-      && (!request.assignment || request.assignment.current());
-  }
-  private clear() {
-    this.selection = undefined;
-    this.uncertain = false;
-  }
-  private async perform(action: () => Promise<void>) {
-    this.interactionBusy = true;
-    this.quick.feedback.changed();
-    try { await action(); }
-    catch (error) {
-      if (!this.selection?.attempt) this.clear();
-      this.quick.feedback.report(errorText(error));
-    } finally { this.interactionBusy = false; this.quick.feedback.changed(); }
-  }
-  private run(request: Selection) {
-    const id = request.attempt?.admission?.id;
-    return id === undefined ? undefined : this.control.typedRun.observation(id);
-  }
-  observe() {
-    const request = this.selection;
-    if (!request?.attempt) return;
-    if (this.control.observationFresh && this.control.snapshot.observation?.run_mode !== mode) { this.clear(); return; }
-    if (!this.current(request)) { this.clear(); return; }
-    const settlement = request.attempt.settlement;
-    if (settlement?.state === 'not-sent' || settlement?.state === 'rejected') {
-      this.clear(); this.quick.feedback.report(settlement.detail); return;
+      if (!restart && request.previous === row.id) return true;
+      const priorRun = this.live?.subagent_run_id;
+      const available = () => current()
+        && this.live?.role_id === request.previous && this.live?.subagent_run_id === priorRun
+        && !config.uncertain && !!config.roles?.includes(row) && row.enabled === true
+        && this.control.tabCommand('/subject', assignment?.token).state === 'available';
+      if (!available()) throw new HubError(msg('quick.reviewAgain'));
+      const command = '/subject ' + (restart ? '--new ' : '') + row.id;
+      if (!await selectSubject(this.control, command, available, current,
+        () => this.live?.role_id === row.id && !this.live.subagent_run_id && !restart)) return false;
+      const live = this.live;
+      if (!current() || !this.control.observationFresh || live?.role_id !== row.id
+        || live.session_state !== 'awaiting_input' || !live.input_ready || live.active
+        || live.subagent_run_id || live.invocation_id) throw new HubError(msg('quick.reviewAgain'));
+      return true;
+    } catch (error) {
+      if (current()) this.quick.feedback.report(errorText(error));
+      return false;
+    } finally {
+      this.selection = undefined;
+      this.quick.feedback.changed();
     }
-    const run = this.run(request);
-    if (!run || run.initiation_status !== 'not_started') return;
-    const live = this.live;
-    if (run.owner_status !== 'SUCCESS' || this.control.observationFresh && run.role_id && run.role_id === live?.role_id
-      && run.session_state === live.session_state && !live.subagent_run_id && !live.invocation_id) {
-      request.confirmed = run.owner_status === 'SUCCESS' && run.role_id === request.requested.id
-        && !run.outcome_unknown && settlement?.state === 'accepted' && !this.uncertain;
-      this.clear();
-    }
-  }
-  private async read(request: Selection) {
-    this.observe();
-    if (!this.current(request)) return;
-    await this.control.when(() => !this.current(request) || this.run(request)?.initiation_status === 'not_started'
-      || this.ownsPrompt(request) || undefined, controlTiming.refreshMs);
-    this.observe();
-    if (!this.current(request) || !this.ownsPrompt(request)) return;
-    const receipt = await this.control.interactions.request({ operation: 'interaction.observe' });
-    const view = record(receipt.reply) ? receipt.reply.interaction : undefined;
-    if (!this.ownsPrompt(request) || receipt.state !== 'accepted' || !record(view) || view.state !== 'active') return;
-    const interaction = view as StructuredInteraction;
-    const choice = roleChoice(this.control.config.roles ?? [], request.requested, interaction);
-    if (choice) await this.send(request, interaction, { action: 'select', choice_id: choice });
-  }
-  private ownsPrompt(request: Selection) {
-    return this.current(request) && !this.uncertain && this.control.observationFresh
-      && this.run(request)?.initiation_status === 'pending'
-      && !!this.control.snapshot.observation?.attention.foreground_interaction_active;
-  }
-  private async send(request: Selection, view: StructuredInteraction, action: InteractionAction) {
-    if (!this.ownsPrompt(request)) return;
-    const receipt = await this.control.interactions.request({ operation: 'interaction.respond',
-      interaction_id: view.interaction_id, ...action });
-    if (!this.current(request)) return;
-    if (receipt.state === 'outcome-unknown' || record(receipt.reply) && receipt.reply.outcome_unknown) {
-      this.uncertain = true;
-      throw new HubError(msg('config.receiptUnknown'));
-    }
-    if (receipt.state !== 'accepted') throw new HubError(msg('quick.reviewAgain'));
-    await this.control.when(() => !this.current(request) || this.run(request)?.initiation_status === 'not_started'
-      || undefined, controlTiming.refreshMs);
-    this.observe();
   }
 }

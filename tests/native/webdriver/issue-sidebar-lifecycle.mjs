@@ -211,8 +211,11 @@ async function runFromTabMenu(browser, connection) {
   assert.ok(!snapshot.results.some(r => r.command === '/run'));
   await hub.tabs.select(connection.tab);
   assert.equal((await hub.dom.state('.runner-composer textarea')).value, draft);
-  await hub.wait(async () => (await hub.dom.state('.runner-output-diagnostics'))?.text.includes('Runner accepted the Run request.'),
-    'Invoking Runner tab did not display its acceptance receipt', commandMs);
+  await hub.wait(async () => (await mountedRunner(browser, 'typed-run-observation', {
+    session: connection.session, generation: connection.generation,
+  }))?.some(item => item.invocation_request_id === run.id && item.request_status === 'accepted'),
+  'Invoking Runner tab did not observe its accepted Run', commandMs);
+  assert.equal(await hub.dom.state('.runner-output-diagnostic'), null);
   return { stagingId: stage.id, run };
 }
 
@@ -354,6 +357,17 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
         }
         if (settingsReservation) {
           const hub = new HubActions(browser);
+          await hub.wait(async () => {
+            const catalog = await mountedRunner(browser, 'quick-state', connection.session);
+            return catalog?.options.run_modes.includes('direct-run')
+              && catalog.options.targets.some(row => row.project === 'alpha');
+          }, 'Idle Issue fixture did not supply the mode and target catalog', 30000).catch(async error => {
+            const state = await hub.observations.snapshot(connection);
+            const receipts = state.features.results.filter(row => row.feature === 'session_config')
+              .map(({ operation, state, code }) => ({ operation, state, code }));
+            throw new Error(JSON.stringify({ message: error.message, receipts,
+              quick: await mountedRunner(browser, 'quick-state') }));
+          });
           await hub.draft('runner', 'Discuss the fixture goal.');
           await hub.submit('runner');
           const first = await waitSample(browser, connection, root, 'Live Interpretation', live, subagentCompletionMs);

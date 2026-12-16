@@ -11,7 +11,7 @@ export function installDesign(session, present, options) {
   feature.config.current.target = '';
   feature.features.run.run_modes = ['issue-run', 'design-run'];
   const view = control.observation;
-  for (const name of ['/domain', '/run', '/brief']) view.commands.push({
+  for (const name of ['/subject', '/run', '/brief']) view.commands.push({
     id: name.slice(1), text: name, visible: true, enabled: true, children: [], aliases: [],
   });
   Object.assign(view.commands.find(command => command.text === '/resume'), { enabled: true, disabled_reason: '' });
@@ -19,13 +19,18 @@ export function installDesign(session, present, options) {
   const state = session.design = {
     outcome: 'published',
     command(result) {
-      const [name, domain] = result.command.split(' ');
+      const [name, argument] = result.command.split(' ');
+      const domain = argument === '--list' ? undefined : argument;
       Object.assign(result, { state: 'accepted', phase: 'completed', ownerStatus: 'SUCCESS' });
-      if (name === '/domain') {
+      if (name === '/subject') {
         if (state.error || domain && !services.includes(domain)) {
           Object.assign(result, { state: 'rejected', code: 'DESIGN_RUN_REJECTED', ownerStatus: 'REJECTED' });
-          present(state.error || 'Unsupported /domain ' + domain);
-        } else if (!domain) result.domains = services;
+          present(state.error || 'Unsupported /subject ' + domain);
+        } else if (!domain) {
+          result.domains = services;
+          result.subjects = services.map(id => ({ id, registered: view.target.project === 'Second'
+            || (view.design_run?.domain === id && view.design_run.registered) }));
+        }
         else {
           const project = view.target.project;
           const registered = project === 'Second';

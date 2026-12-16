@@ -1,6 +1,6 @@
 import type { QuickConfigFeedback, QuickConfigSession, QuickConfigSelections } from './RunnerQuickConfig';
 import { runnerOwnsPresentation } from './runnerSubmission';
-import { errorText, HubError, msg, type HubText } from './i18n';
+import { errorText, HubError, msg, tr, type HubText } from './i18n';
 
 export class RunnerConfigProvider {
   constructor(private readonly control: Pick<QuickConfigSession, 'config' | 'assignmentLocked' | 'fresh'>,
@@ -35,6 +35,8 @@ export class RunnerConfigProvider {
       if (!result.confirmed) {
         this.feedback.detail = result.reason || (result.confirmations?.length ? msg('quick.openCommand', { command: '/provider' })
           : msg('config.requestFailed', { code: result.code ?? 'CONFIG_PROVIDER_REJECTED' }));
+        if (assignment && result.code && (result.reason || result.confirmations?.length))
+          this.feedback.detail = [tr(this.feedback.detail), result.code].join(' · ');
         redundant = () => runnerOwnsPresentation(result.receipt?.presentation_disposition);
         return;
       }

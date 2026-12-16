@@ -972,6 +972,18 @@ fn partial_observation_retires_full_view_without_disconnect_and_can_recover() {
     assert!(protocol.public_snapshot().observation_age_ms.is_some());
 }
 #[test]
+fn subject_discovery_projects_registration_from_completed_command() {
+    let mut p = ready();
+    p.request(Some("/subject --list".into()), "private").unwrap();
+    let mut reply = packet(2, "accepted", "completed");
+    reply["observation"] = observation();
+    reply["owner_status"] = json!("SUCCESS");
+    reply["subjects"] = json!([{"id":"one","registered":true},{"id":"two","registered":false}]);
+    p.response(reply.clone()).unwrap();
+    let public = serde_json::to_value(p.snapshot).unwrap();
+    assert_eq!(public["results"][0]["subjects"], reply["subjects"]);
+}
+#[test]
 fn unavailable_command_observation_preserves_acknowledgement_and_retires_freshness() {
     let mut p = ready();
     p.request(Some("/status".into()), "private").unwrap();

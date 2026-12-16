@@ -71,7 +71,8 @@ export type RunnerObservation = {
   commands: RunnerCommand[];
 };
 export type ControlResult = {
-  domains?: string[]; publicationRevision?: string; outcome?: string; userInputRequired?: boolean;
+  domains?: string[]; subjects?: { id: string; registered: boolean }[];
+  publicationRevision?: string; outcome?: string; userInputRequired?: boolean;
   task_operation?: TaskOperation; id: number; command: string; presentation_disposition?: unknown;
   phase?: string | null;
   state: 'sending' | 'queued' | 'pending-interaction' | 'accepted' | 'rejected' | 'failure' | 'not-sent' | 'outcome-unknown'; code?: string;

@@ -348,7 +348,6 @@ export class RunnerSession {
         if (this.connected && this.control.snapshot.state !== 'ready') this.quick.restoration.finish();
         this.quick.reservations.observe();
         this.quick.confirmation.observeConfigInteraction();
-        this.roles.observe();
         this.restoration.observe(this.control, this.tabRecord, this.canConfirmRestoration, this.recoveringCrash,
           tab => { this.tabRecord = tab; }, this.quick.restoration);
         this.captureVerified();

@@ -363,7 +363,7 @@ export class RunnerTypedRun {
       this.attempts.delete(attempt);
       if (!run || run.initiation_status === 'pending' || run.outcome_unknown) {
         notifications.publish({}, { text: msg('runtime.session.runStartUnconfirmed'), tone: 'warning' });
-      } else if (run.initiation_status === 'not_started' && !(attempt.design && run.user_input_required) && !(run.owner_status === 'SUCCESS' && run.role_id && run.session_state)
+      } else if (run.initiation_status === 'not_started' && !(attempt.design && run.user_input_required)
         && !runnerOwnsPresentation(run.presentation_disposition)) {
         notifications.publish({}, {
           text: msg('runtime.session.runNotStarted'), status: run.code || run.owner_status,

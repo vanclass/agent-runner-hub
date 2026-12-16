@@ -345,18 +345,56 @@ export function designSelection(runnerRoot, project = 'AgentRunnerHub', discuss 
           ?.getAttribute('aria-busy') === 'false'), 'Project selection is still pending');
         await hub.dom.click('.quick-grid [name="design"]');
         const result = await hub.wait(async () => (await snapshot()).results.find(item =>
-          item.command === '/domain' && item.phase === 'completed'), 'Domain discovery').catch(async error => {
+          item.command === '/subject --list' && item.phase === 'completed'), 'Domain discovery').catch(async error => {
           const state = await snapshot();
-          const command = state.observation.commands.find(item => item.text === '/domain');
+          const command = state.observation.commands.find(item => item.text === '/subject');
           const ui = await browser.execute(() => document.querySelector('.quick-design')?.textContent);
           throw new Error(JSON.stringify({ error: error.message, command, ui,
-            result: state.results.find(item => item.command === '/domain') }));
+            result: state.results.find(item => item.command === '/subject --list') }));
         });
         assert.equal(result.state, 'accepted', result.code);
-        assert.ok(result.domains.length);
-        await hub.chooseQuickLabel(result.domains[0]);
-        const design = await hub.wait(async () => (await snapshot()).observation?.design_run?.domain && (await snapshot()).observation.design_run, 'Domain binding');
+        assert.ok(result.subjects.length);
+        for (const { id, registered } of result.subjects) {
+          assert.equal(typeof registered, 'boolean');
+          const marker = await hub.wait(() => hub.dom.state('.quick-option[value="' + id + '"] small'), 'Missing service ' + id);
+          assert.equal(marker.text, registered ? 'Existing' : 'New');
+        }
+        console.log('DESIGN_SUBJECTS', result.subjects);
+        const open = () => hub.dom.click('.quick-grid [name="design"]');
+        const close = () => hub.dom.key('.runner-quick-settings .quick-popover', 'Escape');
+        await close();
+        assert.ok(!(await snapshot()).observation.design_run?.domain);
+        await open();
+        await hub.chooseQuickLabel('Refresh domains');
+        const listed = await hub.wait(async () => (await snapshot()).results.find(item =>
+          item.command === '/subject --list' && item.id > result.id && item.phase === 'completed'), 'Explicit refresh');
+        assert.deepEqual(listed.subjects, result.subjects);
+        await hub.chooseQuickLabel(result.subjects[0].id);
+        const receipt = await hub.wait(async () => (await snapshot()).results.find(item =>
+          item.command === '/subject ' + result.subjects[0].id && item.phase === 'completed'), 'Selection receipt', 15000);
+        assert.equal(receipt.ownerStatus, 'SUCCESS', JSON.stringify(receipt));
+        console.log('DESIGN_RECEIPT', receipt, (await snapshot()).observation.design_run);
+        const design = await hub.wait(async () => (await snapshot()).observation?.design_run?.domain && (await snapshot()).observation.design_run, 'Domain binding', 15000)
+          .catch(async error => {
+            const state = await snapshot();
+            throw new Error(JSON.stringify({ message: error.message, selection: state.observation?.design_run,
+              target: state.observation?.target, serial: state.observationSerial, current: state.observationCurrent,
+              commands: state.results.map(({ command, ownerStatus, code }) => ({ command, ownerStatus, code })),
+              quick: await browser.execute(() => document.querySelector('.runner-quick-settings').innerText) }));
+          });
         assert.equal(design.target.project, project);
+        assert.equal(design.domain, result.subjects[0].id);
+        assert.equal(design.registered, result.subjects[0].registered);
+        assert.equal((await snapshot()).features.results.some(r => ['run.invoke', 'work.submit'].includes(r.operation)), false);
+        if (result.subjects.length > 1) {
+          await open();
+          const next = result.subjects[1].id;
+          await hub.chooseQuickLabel(next);
+          const refusal = await hub.wait(async () => (await snapshot()).results.find(item =>
+            item.command === '/subject ' + next && item.phase === 'completed'), 'Bound change');
+          assert.notEqual(refusal.ownerStatus, 'SUCCESS');
+          assert.equal((await snapshot()).observation.design_run.domain, design.domain);
+        }
         if (discuss) {
           const instruction = 'For a back navigation control, give a concise English label. Start your reply with the word Navigation followed by a colon. Consultation only.';
           await hub.draft('runner', instruction);

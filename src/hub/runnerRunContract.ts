@@ -10,7 +10,6 @@ export type DesignObservation = {
 };
 export type RunObservation = {
   design?: DesignObservation; publication_revision?: string;
-  role_id?: string; session_state?: string;
   presentation_disposition?: unknown;
   revision?: number;
   invocation_request_id: number; request_status: 'accepted';
@@ -33,8 +32,6 @@ export function isRunObservation(v: unknown, original: number): v is RunObservat
     || typeof v.outcome_unknown !== 'boolean' || typeof v.lifecycle_terminal !== 'boolean'
     || !['issue_run_id', 'authority_digest', 'lifecycle_status', 'terminal_reason', 'outcome', 'owner_status'].every(k => typeof v[k] === 'string')
     || v.user_input_required !== undefined && typeof v.user_input_required !== 'boolean'
-    || v.role_id !== undefined && typeof v.role_id !== 'string'
-    || v.session_state !== undefined && typeof v.session_state !== 'string'
     || v.code !== undefined && typeof v.code !== 'string'
     || v.revision !== undefined && (!Number.isSafeInteger(v.revision) || Number(v.revision) < 1)) return false;
   if (v.design != null && (!record(v.design) || typeof v.design.domain !== 'string'

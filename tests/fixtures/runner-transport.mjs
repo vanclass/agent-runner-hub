@@ -235,7 +235,7 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
           if (referenceOptions.quick) fixture.features.sessionConfig.operations.push('session_config.providers', 'session_config.select_provider');
           if (referenceOptions.roles) {
             fixture.config.roles = referenceOptions.roles;
-            for (const text of ['/run', '/handoff']) sessions.get(id).control.observation.commands.push({
+            for (const text of ['/subject', '/handoff']) sessions.get(id).control.observation.commands.push({
               id: text.slice(1), text, visible: true, enabled: true, aliases: [], children: [] });
           }
           if (referenceOptions.destinationCatalogs) {
@@ -301,7 +301,7 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
         const { control, feature } = sessions.get(args.id);
         const active = control?.results[0];
         if (referenceOptions?.quickConfirm && active?.state === 'pending-interaction'
-          && ['/clear', '/queue', '/provider', '/handoff', '/account', '/run-mode'].includes(active.command)) {
+          && ['/clear', '/queue', '/provider', '/handoff', '/subject', '/account', '/run-mode'].includes(active.command)) {
           const key = new TextDecoder().decode(new Uint8Array(args.bytes));
           const digit = key === '1' || key === '\x1b[0;0;49;1;0;1_';
           const cancel = key === '\x1b' || key === '\x1b[27;0;27;1;0;1_';
@@ -384,7 +384,11 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
         const control = sessions.get(args.id).control;
         control.results = [{ id: commands.length, command: args.command, state: 'queued', changed: true }];
         sessions.get(args.id).design?.command(control.results[0]);
-        if (referenceOptions?.quickConfirm && ['/provider', '/queue', '/clear', '/handoff', '/account', '/run-mode'].includes(args.command)) {
+        if (referenceOptions?.roles && args.command.startsWith('/subject ')) {
+          Object.assign(control.results[0], { state: 'rejected', phase: 'completed', ownerStatus: 'REJECTED',
+            code: 'SUBAGENT_RUN_INVALID_ROLE' });
+        }
+        if (referenceOptions?.quickConfirm && ['/provider', '/queue', '/clear', '/handoff', '/subject', '/account', '/run-mode'].includes(args.command)) {
           emit(args.id, (args.command === '/handoff' ? '1 Report 7' : 'Current context will be released.') + '\r\n');
           control.results[0].state = 'pending-interaction';
           control.observation.attention.foreground_interaction_active = true;

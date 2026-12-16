@@ -1,5 +1,6 @@
 import { test, expect, useRunnerTestSettings, transport, configure, create, activePty } from './runner-test-setup.mjs';
 import { chooseQuick, quickField, quickMenu } from './quick-settings-actions.mjs';
+import { chooseAppPreference } from './application-menu.mjs';
 import { hoverDrop } from './runner-drag-fixture.mjs';
 import { display, domain, ids } from './runner-navigation-fixture.mjs';
 
@@ -22,7 +23,7 @@ async function open(page, design = {}, projects = []) {
 async function bind(page, project = 'Exact', service = 'web-app-ui') {
   await chooseQuick(page, 'Project / Target', project);
   await expect(quickField(page, 'Project / Target')).toContainText(project);
-  await chooseQuick(page, 'Design', service);
+  await chooseQuick(page, 'Design', service + (project === 'Second' ? ' Existing' : ' New'));
   await expect(quickField(page, 'Design')).toContainText(service);
 }
 const requests = (page, id) => page.evaluate(id => window.__nativeFixture.sessions.get(id).run.requests, id);
@@ -40,7 +41,7 @@ test('Single Entry keeps an unbound Design message in its new tab', async ({ pag
   await expect(quickField(page, 'Design')).toHaveText('—');
   await expect(input(page)).toHaveValue('Start with typography');
   await expect(page.locator('.xterm-rows')).not.toContainText('Advisor response');
-  await chooseQuick(page, 'Design', 'web-app-ui');
+  await chooseQuick(page, 'Design', 'web-app-ui New');
   await input(page).press('Enter');
   await expect(page.locator('.xterm-rows')).toContainText('Advisor response');
 });
@@ -138,6 +139,48 @@ test('Design Run rejects duplicate registration and permits correction after int
     .toEqual(['restart', 'reference replace sample => new', 'reference remove new']);
 });
 
+test('Design menu reuses rows, refreshes on demand and follows Project and language', async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 650 });
+  await open(page, {}, ['Second']);
+  await chooseQuick(page, 'Project / Target', 'Exact');
+  const commands = () => page.evaluate(() => window.__nativeFixture.commands.map(row => row.command));
+  const field = quickField(page, 'Design');
+  await field.click();
+  await expect(quickMenu(page).getByRole('button', { name: 'web-app-ui New' })).toBeVisible();
+  await page.keyboard.press('Home');
+  await expect(quickMenu(page).locator('[value="web-app-ui"]')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(field).toBeFocused();
+  await field.click();
+  await quickMenu(page).getByText('Refresh domains').click();
+  await expect.poll(commands).toEqual(['/subject --list', '/subject --list']);
+  await page.keyboard.press('Escape');
+  await chooseQuick(page, 'Project / Target', 'Second');
+  await chooseAppPreference(page, 'settings', 'language', 'ko');
+  await page.keyboard.press('Escape');
+  await quickField(page, '디자인 분야').click();
+  const option = quickMenu(page).locator('[value="web-app-ui"]');
+  await expect(option).toContainText('등록됨');
+  expect(await option.evaluate(node => node.getBoundingClientRect().right <= innerWidth)).toBe(true);
+  await option.click();
+  await expect.poll(commands).toEqual(['/subject --list', '/subject --list', '/subject --list', '/subject web-app-ui']);
+});
+
+test('rejected Design subject leaves the binding, discussion and draft intact', async ({ page }) => {
+  const id = await open(page);
+  await bind(page);
+  await input(page).fill('Keep discussing this project');
+  await quickField(page, 'Design').click();
+  await expect(quickMenu(page).locator('[value="editor-layout"]')).toBeVisible();
+  await page.evaluate(id => { window.__nativeFixture.sessions.get(id).design.error = 'Discussion bound'; }, id);
+  await quickMenu(page).locator('[value="editor-layout"]').click();
+  await expect(page.locator('.xterm-rows')).toContainText('Discussion bound');
+  await expect(quickField(page, 'Design')).toContainText('web-app-ui');
+  await expect(input(page)).toHaveValue('Keep discussing this project');
+  expect(await page.evaluate(() => window.__nativeFixture.commands.map(c => c.command)))
+    .toEqual(['/subject --list', '/subject web-app-ui', '/subject --list', '/subject editor-layout']);
+});
+
 test('Design Run discovery diagnostics, retry, invalid selection and cancellation', async ({ page }) => {
   const id = await open(page);
   await chooseQuick(page, 'Project / Target', 'Exact');
@@ -150,12 +193,12 @@ test('Design Run discovery diagnostics, retry, invalid selection and cancellatio
   }
   await page.evaluate(id => { window.__nativeFixture.sessions.get(id).design.error = ''; }, id);
   await quickField(page, 'Design').click();
-  await expect(quickMenu(page)).toContainText('web-app-ui');
+  await expect(quickMenu(page).getByRole('button', { name: 'web-app-ui New' })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(quickField(page, 'Design')).toHaveText('—');
-  await send(page, '/domain invalid');
-  await expect(page.locator('.xterm-rows')).toContainText('Unsupported /domain invalid');
-  await chooseQuick(page, 'Design', 'web-app-ui');
+  await send(page, '/subject invalid');
+  await expect(page.locator('.xterm-rows')).toContainText('Unsupported /subject invalid');
+  await chooseQuick(page, 'Design', 'web-app-ui New');
   await expect(quickField(page, 'Design')).toContainText('New');
 });
 
@@ -168,7 +211,7 @@ test('Design placement, delayed discovery and restored tabs keep separate identi
   const first = await group.locator('.runner-row').getAttribute('data-runner-id');
   await page.evaluate(() => window.__nativeFixture.pauseWrites());
   await quickField(page, 'Design').click();
-  await expect.poll(() => page.evaluate(() => window.__nativeFixture.commands.at(-1)?.command)).toBe('/domain');
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.commands.at(-1)?.command)).toBe('/subject --list');
   await page.keyboard.press('Escape');
   await group.locator('.add-runner').click();
   await expect(group.locator('.runner-row')).toHaveCount(2);

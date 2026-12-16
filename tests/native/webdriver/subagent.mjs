@@ -225,6 +225,10 @@ export function subagentRun(root, id = 'subagent-run', project) {
           quick: await browser.execute(() => document.querySelector('.runner-quick-settings').innerText) }));
       });
       assert.equal((await snapshot()).observation.subagent_run.invocation_id, '');
+      const selected = (await snapshot()).results.findLast(item => item.command === '/subject design_advisor');
+      assert.equal(selected?.phase, 'completed');
+      assert.equal(selected.ownerStatus, 'SUCCESS');
+      assert.equal((await snapshot()).observation.subagent_run.subagent_run_id, '');
       console.log('ROLE_MENU', descriptions.length, label, await browser.execute(() => [
         document.querySelector('.quick-grid button[name="mode"]').title,
         document.querySelector('.runner-composer textarea[data-instruction]').placeholder]));
@@ -237,6 +241,21 @@ export function subagentRun(root, id = 'subagent-run', project) {
         await hub.wait(async () => (await snapshot()).observation.subagent_run?.role_id === id
           && (await hub.dom.state(mode)).text === label, 'Unconfirmed role ' + id);
       };
+      if (id === 'subagent-run') {
+        await choose('design_advisor');
+        await hub.dom.click(mode);
+        await hub.dom.click(option('subagent-run'));
+        await hub.chooseQuickLabel('New session with ' + label);
+        await hub.wait(async () => (await snapshot()).results.some(r =>
+          r.command === '/subject --new design_advisor' && r.ownerStatus === 'SUCCESS'), 'Explicit restart');
+        await hub.wait(async () => await ready(mode + '[aria-disabled="false"]'), 'Restart not settled');
+        await choose('research');
+        const after = await snapshot();
+        assert.equal(after.observation.subagent_run.input_ready, true);
+        assert.equal(after.observation.subagent_run.session_state, 'awaiting_input');
+        assert.equal(after.features.results.some(r => ['run.invoke', 'work.submit'].includes(r.operation)), false);
+        assert.equal(after.results.findLast(r => r.command === '/subject research')?.ownerStatus, 'SUCCESS');
+      }
       if (id === 'subagent-input') await exerciseInputs(hub, connection, choose, snapshot);
       if (id === 'subagent-handoff') await exerciseHandoff(hub, choose, snapshot, project ?? 'AgentRunnerHub');
       return { descriptions };

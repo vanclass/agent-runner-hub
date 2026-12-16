@@ -4,7 +4,8 @@ import type { FeatureAdmission } from './runnerConfigContract';
 import { SubmissionQueue } from './runnerSubmission';
 import { supportsRun } from './runnerRunContract';
 import type { RunnerTypedRun } from './RunnerTypedRun';
-import type { ControlResult, ControlSnapshot, RunnerCommand } from './runnerControl';
+import { controlTiming } from './runnerControlTransport';
+import type { RunnerControl, ControlResult, ControlSnapshot, RunnerCommand } from './runnerControl';
 import type { RunnerControlConnection } from './runnerControlTransport';
 
 // Python str.isspace(), including its extra information separators and excluding BOM.
@@ -42,6 +43,24 @@ export function commandNamed(snapshot: ControlSnapshot, text: string) {
   return flattenCommands(snapshot.observation?.commands ?? []).find(command => command.text === text && command.visible);
 }
 
+export async function selectSubject(control: Pick<RunnerControl, 'commands' | 'when' | 'fresh'>,
+  command: string, available: () => boolean, current: () => boolean, observed: () => boolean) {
+  const attempt = await control.commands.command(command, available);
+  await control.when(() => !current() || attempt.state !== 'pending' || undefined, controlTiming.completionMs);
+  if (!current()) return false;
+  const result = attempt.result;
+  if (attempt.state !== 'completed' || result?.command !== command || result.state !== 'accepted'
+    || result.phase !== 'completed' || result.ownerStatus !== 'SUCCESS') {
+    const detail = control.commands.diagnostic || (result?.code || result?.ownerStatus
+      ? msg('config.requestFailed', { code: [result.code, result.ownerStatus].filter(Boolean).join(' · ') })
+      : msg('config.receiptUnknown'));
+    if (attempt.state === 'unknown') await control.fresh().catch(() => {});
+    throw new HubError(detail);
+  }
+  await control.fresh(observed());
+  return current();
+}
+
 export class RunnerCommands {
   private dispatching = false;
   private designKey?: string;
@@ -49,7 +68,13 @@ export class RunnerCommands {
   private designRequest?: { attempt?: CommandAttempt };
   private resumeAttempt?: CommandAttempt;
   get resumeResult() { return this.resumeAttempt?.result; }
-  domains?: string[];
+  get subjects() {
+    const result = this.designResult;
+    if (result?.command === '/subject --list' && result.state === 'accepted'
+      && result.phase === 'completed' && result.ownerStatus === 'SUCCESS'
+      && result.subjects?.every(row => row.id && !runnerWhitespace.test(row.id)
+        && typeof row.registered === 'boolean')) return result.subjects;
+  }
   get designResult() { return this.designRequest?.attempt?.result; }
   get designCommandPending() {
     const request = this.designRequest;
@@ -101,7 +126,7 @@ export class RunnerCommands {
   }
   blocks(tabCommand?: string) {
     if (this.connection.snapshot.observation?.run_mode === 'design-run'
-      && (tabCommand === '/resume' || tabCommand === '/domain' || tabCommand === '/settings' || tabCommand === '/clear'))
+      && (tabCommand === '/resume' || tabCommand === '/subject' || tabCommand === '/settings' || tabCommand === '/clear'))
       return this.unidentifiedCommand || [...this.commandAttempts.values()].some(item =>
         item.designEpoch === undefined || item.state !== 'unknown');
     return tabCommand === undefined ? this.unresolved
@@ -133,7 +158,7 @@ export class RunnerCommands {
   get canRunTyped() {
     const { features, observation } = this.connection.snapshot;
     const cap = features?.run;
-    return supportsRun(cap) && (observation?.run_mode !== 'design-run'
+    return observation?.run_mode !== 'subagent-run' && supportsRun(cap) && (observation?.run_mode !== 'design-run'
       || !!cap?.run_modes?.includes('design-run') && supportsRun(cap, 'run.status')
         && !this.designCommandPending && !this.typedRun.designBlocked && !this.workUnresolved);
   }
@@ -165,7 +190,7 @@ export class RunnerCommands {
       if (!design) return this.admitCommand(id, generation, text, ticket);
       if (epoch !== this.designEpoch) throw new HubError(msg('runtime.session.ownershipChanged'));
       const name = runnerCommandName(text);
-      if (!['/domain', '/resume', '/settings', '/clear'].includes(name))
+      if (!['/subject', '/resume', '/settings', '/clear'].includes(name))
         return this.admitCommand(id, generation, text, ticket);
       if (name === '/resume' && (this.typedRun.designBlocked || this.workUnresolved)) {
         const checking = this.typedRun.designBlocked;
@@ -185,7 +210,6 @@ export class RunnerCommands {
           : this.diagnostic || msg('runtime.control.unavailable'));
       const request: { attempt?: CommandAttempt } = {};
       this.designRequest = request;
-      if (name !== '/resume') this.domains = undefined;
       request.attempt = await this.admitCommand(id, generation, text, ticket, epoch);
       if (epoch === this.designEpoch && name === '/resume') {
         if (this.resumeAttempt?.state === 'unknown' && this.resumeAttempt.admission.state !== 'submitted')
@@ -193,7 +217,6 @@ export class RunnerCommands {
         this.resumeAttempt = request.attempt;
         this.settleResume();
       }
-      this.updateDomains();
       this.changed();
       return request.attempt;
     });
@@ -218,7 +241,7 @@ export class RunnerCommands {
           this.commandAttempts.set(admission.id, attempt);
         else attempt.state = 'unknown';
       }
-      if (attempt.state === 'unknown' && designEpoch === undefined) {
+      if (attempt.state === 'unknown' && designEpoch === undefined && runnerCommandName(text) !== '/subject') {
         this.unidentifiedCommand = true;
         this.unidentifiedWorkCommand ||= workDelivery;
       }
@@ -229,7 +252,7 @@ export class RunnerCommands {
       const attempt: CommandAttempt = { admission: { state: 'outcome-unknown', detail: String(reason) },
         workDelivery, state: 'unknown', designEpoch };
       this.commandAttempt = attempt;
-      if (designEpoch === undefined) {
+      if (designEpoch === undefined && runnerCommandName(text) !== '/subject') {
         this.unidentifiedCommand = true;
         this.unidentifiedWorkCommand ||= workDelivery;
       }
@@ -252,23 +275,17 @@ export class RunnerCommands {
       }
     }
   }
-  private updateDomains() {
-    const result = this.designResult;
-    if (result?.state === 'accepted' && result.phase === 'completed' && result.domains
-      && result.domains.every(id => typeof id === 'string' && !!id && !/\s/.test(id)))
-      this.domains = result.domains;
-  }
 
   observe() {
     const { runnerSessionId, features, observation, presentationGeneration, state } = this.connection.snapshot;
     const key = state === 'ready' && observation?.run_mode === 'design-run'
-      ? JSON.stringify([runnerSessionId, features?.generation, presentationGeneration, observation.target,
+      ? JSON.stringify([runnerSessionId, features?.generation, presentationGeneration, observation.selection.agent_id, observation.target,
         observation.design_run?.target, observation.design_run?.domain || '']) : undefined;
     if (this.designKey !== key) {
       this.designKey = key;
       this.designEpoch++;
       if (this.resumeAttempt?.state === 'unknown') this.resumeAttempt.retired = true;
-      this.resumeAttempt = this.domains = this.designRequest = undefined;
+      this.resumeAttempt = this.designRequest = undefined;
     }
     for (const [id, attempt] of this.commandAttempts) {
       if (attempt.designEpoch !== undefined && attempt.workDelivery && attempt.designEpoch !== this.designEpoch) {
@@ -292,9 +309,11 @@ export class RunnerCommands {
         || result.state === 'accepted' && result.phase === 'completed')) {
         attempt.state = 'completed';
         this.commandAttempts.delete(id);
-      } else if (result?.state === 'outcome-unknown' || this.connection.snapshot.state === 'disconnected') attempt.state = 'unknown';
+      } else if (result?.state === 'outcome-unknown' || this.connection.snapshot.state === 'disconnected') {
+        attempt.state = 'unknown';
+        if (result && runnerCommandName(result.command) === '/subject') this.commandAttempts.delete(id);
+      }
     }
     this.settleResume();
-    this.updateDomains();
   }
 }

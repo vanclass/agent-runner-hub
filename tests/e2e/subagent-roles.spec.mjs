@@ -25,6 +25,7 @@ async function open(page, runResult = 'rejected') {
 test('role page uses completed catalog, navigation and inert cancellation', async ({ page }) => {
   const mode = await open(page);
   const menu = quickMenu(page);
+  await expect(menu).toHaveAccessibleName('Run Mode · Subagent');
   await expect(menu.locator('[value="role-4"]')).toHaveAttribute('aria-disabled', 'true');
   await expect(menu.locator('[value="role-4"]')).toContainText('Details 4Missing definition');
   await page.keyboard.press('End');
@@ -51,7 +52,9 @@ test('rejected role leaves the applied mode and draft intact', async ({ page }) 
   await quickMenu(page).locator('[value="subagent-run"]').click();
   await quickMenu(page).locator('[value="role-0"]').click();
   await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').run.requests))
-    .toEqual([{ operation: 'run.invoke', api_version: 1 }]);
+    .toEqual([]);
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.commands.at(-1)?.command))
+    .toBe('/subject role-0');
   await expect(mode).toHaveText('Subagent Run');
   await expect(input).toHaveValue('Keep this');
   await expect(page.locator('.attachment-chip')).toContainText('image.png');
@@ -67,6 +70,24 @@ async function handoff(page, mode, label) {
   await expect(input).toHaveAttribute('aria-label', 'Send response');
   return input;
 }
+
+test('bare /subject stays with the foreground composer and can be cancelled', async ({ page }) => {
+  await open(page);
+  await page.keyboard.press('Escape');
+  await page.evaluate(async () => {
+    const fixture = window.__nativeFixture;
+    fixture.sessions.get('pty-1').feature.config.current.run_mode = 'subagent-run';
+    await fixture.publish('pty-1');
+  });
+  const input = page.locator('textarea[data-instruction]');
+  await input.fill('/subject');
+  await input.press('Enter');
+  const state = () => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').control.results[0]);
+  await expect.poll(state).toMatchObject({ command: '/subject', state: 'pending-interaction' });
+  await input.press('Escape');
+  await expect.poll(state).toMatchObject({ command: '/subject', ownerStatus: 'CANCELLED' });
+  expect(await page.evaluate(() => window.__nativeFixture.commands.map(c => c.command))).toEqual(['/subject']);
+});
 
 test('formal interaction cancellation preserves a draft and does not submit Work', async ({ page }) => {
   const mode = await open(page);
@@ -145,10 +166,10 @@ test('reserving a mode does not start or reserve a role interaction', async ({ p
   const result = await page.evaluate(async row => {
     const { RunnerRoleSelection } = await import('/src/hub/RunnerRoleSelection.ts');
     const calls = [], control = {
-      config: { roles: [row], observedAgentId: 'codex' },
+      config: { roles: [row], supportsRoles: true, observedAgentId: 'codex' },
       snapshot: { features: { generation: 1, interaction: {}, run: { run_modes: ['subagent-run'] } },
         observation: { run_mode: 'task-run' } },
-      commands: { canRunTyped: true, runTyped: () => calls.push('run') },
+      commands: { command: text => calls.push(text) },
     };
     const quick = { confirmation: {}, setting: () => ({ reason: '' }), feedback: { changed() {}, report() {} },
       change: desired => {
@@ -393,111 +414,74 @@ test('Single Entry compares retained execution at allocation and admission', asy
 });
 
 async function roleInteraction(page, outcome) {
-  await page.evaluate(({ roles, outcome }) => {
+  await page.evaluate(outcome => {
     const fixture = window.__nativeFixture, bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
     fixture.answers = [];
     bridge.invoke = async (command, args) => {
-      if (command === 'pty_write' && outcome === 'ambiguous') {
-        const response = await invoke(command, args);
-        const { control, run } = fixture.sessions.get(args.id);
-        control.observation.attention.foreground_interaction_active = false;
-        Object.assign(run.run, { initiation_status: 'not_started', dispatch_status: 'returned', owner_status: 'CANCELLED' });
-        run.mode = 'role';
-        await fixture.publish(args.id);
-        return response;
-      }
-      if (command !== 'runner_feature') return invoke(command, args);
-      const { feature, request } = args.request;
-      const session = fixture.sessions.get(args.id), { control, run } = session;
-      if (feature === 'run' && request.operation === 'run.invoke') {
-        const admission = await invoke(command, args);
-        control.observation.attention.foreground_interaction_active = true;
-        await fixture.publish(args.id);
-        return admission;
-      }
-      if (feature !== 'interaction' || control.results[0]?.command === '/handoff') return invoke(command, args);
-      if (outcome === 'stale' && request.operation === 'interaction.respond') {
-        fixture.answers.push(request);
-        const id = 10000 + control.features.results.length;
-        control.features.results.push({ id, feature, operation: request.operation, state: 'rejected',
-          admission: 'queued', phase: 'completed', code: 'STALE_INTERACTION', reply: { outcome_unknown: false } });
-        await fixture.publish(args.id);
-        return { state: 'submitted', id, generation: control.features.generation };
-      }
-      const choices = roles.map(({ id, ...row }, i) => ({ ...row, choice_id: 'opaque-' + i })).reverse();
-      choices[0].description = 'Other language';
-      if (outcome === 'ambiguous') choices[0].label = choices[1].label;
-      const result = { id: 10000 + control.features.results.length, feature, operation: request.operation,
-        admission: 'queued', phase: 'completed', state: 'accepted' };
-      if (request.operation === 'interaction.observe') result.reply = { interaction: {
-        state: 'active', interaction_id: 'live', prompt: 'Current choices', actions: ['select', 'cancel'], choices } };
-      else {
-        fixture.answers.push(request);
-        if (outcome === 'unknown') result.state = 'outcome-unknown';
-        else {
-          control.observation.attention.foreground_interaction_active = false;
-          const selected = request.action === 'select' && outcome !== 'cancelled';
-          const role = { role_id: outcome === 'wrong' ? 'role-1' : 'role-' + request.choice_id.slice(7), session_state: 'awaiting_input', subagent_run_id: '', invocation_id: '', input_ready: true };
-          if (selected) control.observation.subagent_run = role;
-          Object.assign(run.run, { ...role, initiation_status: 'not_started', dispatch_status: 'returned',
-            owner_status: selected ? 'SUCCESS' : 'CANCELLED' });
-          run.mode = 'role';
-          result.reply = { outcome_unknown: false };
-        }
-      }
-      control.features.results.push(result);
+      if (command !== 'runner_command' || !args.command.startsWith('/subject ')) return invoke(command, args);
+      fixture.answers.push(args.command);
+      const { control } = fixture.sessions.get(args.id);
+      const id = fixture.answers.length + 1000;
+      const result = { id, command: args.command, state: 'accepted', phase: 'completed', ownerStatus: 'SUCCESS' };
+      control.results = [result];
+      if (outcome === 'cancelled') result.ownerStatus = 'CANCELLED';
+      else if (outcome === 'unknown') result.state = 'outcome-unknown';
+      else if (outcome === 'pending') Object.assign(result, { state: 'queued', phase: 'queued' });
+      else control.observation.subagent_run = {
+        role_id: outcome === 'wrong' ? 'role-1' : args.command.split(' ').at(-1),
+        session_state: 'awaiting_input', subagent_run_id: '', invocation_id: '', input_ready: true,
+      };
       await fixture.publish(args.id);
-      return { state: 'submitted', id: result.id, generation: control.features.generation };
+      return { state: 'submitted', id, generation: control.features.generation };
     };
-  }, { roles, outcome });
+  }, outcome);
 }
 
-for (const outcome of ['success', 'ambiguous', 'stale', 'unknown']) test('owned role interaction ' + outcome, async ({ page }) => {
+test('queued selection waits for completion and ignores a changed target', async ({ page }) => {
   const mode = await open(page, 'pending');
-  await roleInteraction(page, outcome);
+  await roleInteraction(page, 'pending');
+  await quickMenu(page).locator('[value="role-0"]').click();
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.answers)).toEqual(['/subject role-0']);
+  await expect(mode).toHaveText('Subagent Run');
+  await page.evaluate(async () => {
+    const fixture = window.__nativeFixture, { control } = fixture.sessions.get('pty-1');
+    fixture.sessions.get('pty-1').feature.config.current.target = '';
+    Object.assign(control.results[0], { phase: 'completed', state: 'accepted' });
+    await fixture.publish('pty-1');
+  });
+  await expect(mode).toHaveText('Subagent Run');
+  expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
+});
+
+test('replacing a bound role explicitly starts a new session and preserves the draft', async ({ page }) => {
+  const mode = await open(page);
+  await page.keyboard.press('Escape');
+  await roleInteraction(page, 'success');
+  await page.evaluate(async () => {
+    const fixture = window.__nativeFixture, s = fixture.sessions.get('pty-1');
+    s.feature.config.current.run_mode = 'subagent-run';
+    s.control.observation.subagent_run = { role_id: 'role-0', session_state: 'awaiting_input',
+      subagent_run_id: 'original', invocation_id: 'turn', input_ready: true };
+    await fixture.publish('pty-1');
+  });
+  const input = page.locator('textarea[data-instruction]');
+  await input.fill('keep me');
+  await mode.click();
+  await quickMenu(page).locator('[value="subagent-run"]').click();
+  const choice = quickMenu(page).locator('[value="role-2"]');
+  await expect(choice).toContainText('New session with Choice 2');
+  await choice.click();
+  await expect(mode).toHaveText('Choice 2');
+  expect(await page.evaluate(() => window.__nativeFixture.answers)).toEqual(['/subject --new role-2']);
+  await expect(input).toHaveValue('keep me');
+});
+
+test('direct selection preserves discussions and explicit restart uses --new', async ({ page }) => {
+  const mode = await open(page, 'pending');
+  await roleInteraction(page, 'success');
   await quickMenu(page).locator('[value="role-0"]').click();
   const answers = () => page.evaluate(() => window.__nativeFixture.answers);
-  if (outcome === 'ambiguous') {
-    const input = page.locator('textarea[data-instruction]');
-    await expect(input).toHaveAttribute('aria-label', 'Send response');
-    await expect(input).toBeEnabled();
-    expect(await answers()).toEqual([]);
-    await input.press('Escape');
-    await expect.poll(() => page.evaluate(() => window.__nativeFixture.writes.length)).toBe(1);
-    await expect(input).not.toHaveAttribute('aria-label', 'Send response');
-    await expect(mode).toHaveAttribute('aria-disabled', 'false');
-    await expect(mode).toHaveText('Subagent Run');
-    return;
-  }
-  await expect.poll(answers).toEqual([{ operation: 'interaction.respond', api_version: 1,
-    interaction_id: 'live', action: 'select', choice_id: 'opaque-0' }]);
-  if (outcome === 'stale') {
-    await expect(page.locator('textarea[data-instruction]')).toBeEnabled();
-    await expect(mode).toHaveText('Subagent Run');
-    await expect(mode).toHaveAttribute('aria-disabled', 'true');
-    expect(await answers()).toHaveLength(1);
-    return;
-  }
-  if (outcome === 'unknown') {
-    await expect(mode).toHaveAttribute('aria-disabled', 'true');
-    await expect(mode).toHaveText('Subagent Run');
-    await page.evaluate(async () => {
-      const fixture = window.__nativeFixture, s = fixture.sessions.get('pty-1');
-      s.control.observation.subagent_run = { role_id: 'role-0', session_state: 'awaiting_input',
-        invocation_id: '', subagent_run_id: '', input_ready: true };
-      await fixture.publish('pty-1');
-    });
-    await expect(mode).toHaveText('Subagent Run');
-    await page.evaluate(() => {
-      const { run } = window.__nativeFixture.sessions.get('pty-1');
-      Object.assign(run.run, { role_id: 'role-0', session_state: 'awaiting_input',
-        initiation_status: 'not_started', dispatch_status: 'returned', owner_status: 'SUCCESS' });
-      run.mode = 'role';
-    });
-    await expect(mode).toHaveText('Choice 0');
-    expect(await answers()).toHaveLength(1);
-    return;
-  }
+  await expect.poll(answers).toEqual(['/subject role-0']);
   await expect(mode).toHaveText('Choice 0');
   await expect(mode).toHaveAttribute('title', /Subagent Run.*role-0/);
   await page.evaluate(async () => {
@@ -515,7 +499,7 @@ for (const outcome of ['success', 'ambiguous', 'stale', 'unknown']) test('owned 
   await mode.click();
   await quickMenu(page).locator('[value="subagent-run"]').click();
   await quickMenu(page).getByText('New session with Choice 0').click();
-  await expect.poll(answers).toHaveLength(2);
+  await expect.poll(answers).toEqual(['/subject role-0', '/subject --new role-0']);
   await expect(mode).toBeEnabled();
   await page.evaluate(async () => {
     const fixture = window.__nativeFixture;
@@ -535,25 +519,17 @@ for (const outcome of ['success', 'ambiguous', 'stale', 'unknown']) test('owned 
   await expect(mode).toHaveText('Subagent Run');
 });
 
-test('localized role pages and opaque choice matching reject ambiguity and crossed pages', async ({ page }) => {
+test('localized role pages reject crossed pages', async ({ page }) => {
   await page.goto('/');
   const result = await page.evaluate(async rows => {
     const { destinationPage } = await import('/src/hub/runnerConfigContract.ts');
-    const { roleChoice } = await import('/src/hub/RunnerRoleSelection.ts');
     const selector = { catalog: 'subagent_roles', locale: 'ko' };
     const page = { api_version: 1, agent_id: null, account: null, locale: 'ko', options_revision: 'a'.repeat(64),
       options: { subagent_roles: rows.map(({ enabled, disabled_reason, ...row }) => row) },
       options_page: { offset: 0, next_offset: null, totals: { subagent_roles: rows.length } } };
     const first = destinationPage(page, selector, 0, rows.length);
-    const view = { actions: ['select'], choices: rows.map((row, i) => ({ ...row, choice_id: 'token-' + i })).reverse() };
-    const match = () => roleChoice(rows, rows[0], view);
-    const exact = match();
-    view.choices.at(-1).enabled = false;
-    const disabled = match();
-    view.choices[0] = { ...view.choices.at(-1), enabled: true };
     return [first.roles.length, !!destinationPage(page, { ...selector, locale: 'en' }, 0, rows.length),
-      !!destinationPage(page, selector, 0, rows.length, { ...first, revision: 'b'.repeat(64) }),
-      exact, !!disabled, !!match()];
+      !!destinationPage(page, selector, 0, rows.length, { ...first, revision: 'b'.repeat(64) })];
   }, roles);
-  expect(result).toEqual([12, false, false, 'token-0', false, false]);
+  expect(result).toEqual([12, false, false]);
 });

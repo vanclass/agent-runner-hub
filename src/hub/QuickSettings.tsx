@@ -160,7 +160,7 @@ export type QuickChange = { provider: string | undefined } | { desired: ConfigDe
 type QuickSettingsProps = {
   design?: import('./DesignSelection').DesignSelection;
   startupControl?: DefaultControl;
-  roles?: { rows?: SubagentRole[]; committed?: SubagentRole;
+  roles?: { rows?: SubagentRole[]; committed?: SubagentRole; bound?: boolean;
     handoff?: 'quick.chooseReport' | 'quick.formalInput'; handoffAvailable?: boolean; onHandoff?: () => void;
     blocked: string; select: (row: SubagentRole, restart?: boolean) => void };
   catalog: EntryCatalog;
@@ -234,6 +234,13 @@ export function QuickSettings({ catalog, startupControl = catalog.startupControl
   const select = (change: QuickChange) => { close(true); onChange(change); };
   const apply = (desired: ConfigDesired, modelProvider?: string) => select({ desired, modelProvider });
 
+  function subjectOptions<T extends { id: string }>(rows: T[] | undefined, current: string | undefined,
+    describe: (row: T) => { label: string; description?: string; reason?: string; unavailable?: boolean },
+    choose: (row: T) => void) {
+    return rows?.map(row => <QuickOption key={row.id} value={row.id} selected={current === row.id}
+      {...describe(row)} onSelect={() => { close(true); choose(row); }} />) ?? [];
+  }
+
   const field = open?.field;
   const discovery = useRef<string>();
   useLayoutEffect(() => {
@@ -241,7 +248,7 @@ export function QuickSettings({ catalog, startupControl = catalog.startupControl
     if (!design) { close(); return; }
     if (discovery.current === design.key || design.busy || design.reason) return;
     discovery.current = design.key;
-    if (!design.domains) design.send();
+    if (!design.subjects) design.send();
   }, [field, design, close]);
   const stars = useStartupStars(startupControl, installationRoot, catalog,
     field && field !== 'location' && !(field === 'mode' && rolePage) ? settingKeys[field] : undefined,
@@ -278,9 +285,10 @@ export function QuickSettings({ catalog, startupControl = catalog.startupControl
       case 'design':
         return design && <>
           {design.details}
-          {design.domains?.map(id => <QuickOption key={id} value={id} label={id}
-            selected={id === design.current} unavailable={design.busy || !!design.reason}
-            onSelect={() => { close(true); design.send(id); }} />)}
+          {subjectOptions(design.subjects, design.current, row => ({
+            label: row.id, description: t(row.registered ? 'quick.existingDesign' : 'quick.newDesign'),
+            unavailable: design.busy || !!design.reason,
+          }), row => design.send(row.id))}
           {!design.busy && !design.reason && <QuickOption action label={t('quick.refreshDesign')}
             selected={false} onSelect={() => design.send()} />}
         </>;
@@ -328,22 +336,22 @@ export function QuickSettings({ catalog, startupControl = catalog.startupControl
       case 'fast': return tuningOptions(field);
       case 'mode': {
         if (roles && rolePage) {
-          const pick = (role: SubagentRole, restart = false) => {
-            close(true); roles.select(role, restart);
-          };
+          const replacing = (role: SubagentRole) => !!roles.bound && role.id !== roles.committed?.id;
           const reason = (role: SubagentRole) =>
             role.enabled || preconfigure && role.enabled === undefined ? roles.blocked : role.disabled_reason || t('assignment.unavailable');
           return [
             <QuickOption key="back" label={t('quick.back')} selected={false} action onSelect={() => showRoles(false)} />,
             reserved.run_mode && run_mode === 'subagent-run' && cancel('cancel-mode', { run_mode }),
-            ...(roles.rows?.map(role => <QuickOption key={role.id} value={role.id} label={role.label}
-              description={role.description} selected={roles.committed?.id === role.id}
-              reason={reason(role)} onSelect={() => pick(role)} />) ?? []),
+            ...subjectOptions(roles.rows, roles.committed?.id, role => ({
+              label: role.label, reason: reason(role),
+              description: replacing(role) && role.enabled
+                ? [t('quick.newRoleSession', { role: role.label }), role.description].join(' · ') : role.description,
+            }), role => roles.select(role, replacing(role))),
             !roles.rows?.length && <p key="empty" role="status">{roles.blocked || t('quick.noOptions')}</p>,
             roles.handoff && <QuickOption key="handoff" label={t(roles.handoff)} selected={false} action
               unavailable={!roles.handoffAvailable} onSelect={() => { close(true); roles.onHandoff?.(); }} />,
             !preconfigure && roles.committed && <QuickOption key="new" label={t('quick.newRoleSession', { role: roles.committed.label })}
-              selected={false} action reason={reason(roles.committed)} onSelect={() => pick(roles.committed!, true)} />,
+              selected={false} action reason={reason(roles.committed)} onSelect={() => { close(true); roles.select(roles.committed!, true); }} />,
           ];
         }
         const modes = new Set(catalog.modes);
@@ -417,7 +425,7 @@ export function QuickSettings({ catalog, startupControl = catalog.startupControl
       if (key === 'location') setDirectory(direct ? reserved.root ?? root ?? '' : undefined);
     }}
     panel={open ? { notice: stars.notice, contents: choices(), heading: field === 'mode' && roles && rolePage
-      ? runModeLabel('subagent-run') : undefined } : undefined}
+      ? [t('fields.runMode'), t('quick.subagent')].join(' · ') : undefined } : undefined}
     fast={{ tier: effectiveTier ?? service_tier ?? undefined, blocked: !!unavailable,
       reserved: reserved.service_tier ? quickTierLabel(reserved.service_tier) : undefined,
       next: nextTier && quickTierLabel(nextTier) }}

@@ -190,7 +190,7 @@ fn late_admission_reaches_only_the_replacement_attachment() {
     snapshot.features.generation = 4;
     snapshot.results.push(control::CommandResult {
         task_operation: None,
-        domains: None, publication_revision: None, outcome: None, user_input_required: None,
+        domains: None, subjects: None, publication_revision: None, outcome: None, user_input_required: None,
         id: 9, command: "/help".into(), state: "accepted".into(), phase: Some("completed".into()),
         presentation_disposition: None, code: None, owner_status: None, changed: None, settings_change_count: None,
     });

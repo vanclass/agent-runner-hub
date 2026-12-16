@@ -245,6 +245,7 @@ test('Single Entry keeps a fresh instruction unsent after a Provider consent req
   const editor = page.locator('textarea[data-instruction]');
   await editor.fill('Leave this instruction unsent');
   await assign(page);
+  await expect(page.locator('.runner-output-diagnostic')).toContainText('Open /provider in Runner');
   await expect(page.locator('.runner-output-diagnostic')).toContainText('CONFIG_CONFIRMATION_REQUIRED');
   await home(page);
   await page.getByRole('button', { name: /Restore failed draft/ }).click();

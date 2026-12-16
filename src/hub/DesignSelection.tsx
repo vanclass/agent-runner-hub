@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { errorText, t, tr } from './i18n';
+import { selectSubject } from './RunnerCommands';
+import { errorText, HubError, msg, t, tr } from './i18n';
 import type { RunnerControl } from './runnerControl';
 
 export type DesignSelection = NonNullable<ReturnType<typeof useDesignSelection>>;
@@ -11,8 +12,9 @@ export function useDesignSelection(control: RunnerControl, follow: () => void, p
   if (snapshot.state !== 'ready' || observation?.run_mode !== 'design-run') return;
   const { target, design_run: design } = observation;
   const current = design?.domain;
-  const key = JSON.stringify([snapshot.presentationGeneration, target, current]);
-  const command = control.tabCommand('/domain');
+  const key = JSON.stringify([snapshot.runnerSessionId, snapshot.features?.generation, snapshot.presentationGeneration,
+    observation.selection.agent_id, target, design?.target, current]);
+  const command = control.tabCommand('/subject');
   const reason = target.owner !== 'Project' || target.binding_state !== 'bound' ? t('quick.designTarget')
     : command.state === 'blocked' ? command.reason
     : command.state === 'unavailable' ? t('assignment.unavailable') : undefined;
@@ -46,9 +48,24 @@ export function useDesignSelection(control: RunnerControl, follow: () => void, p
     if (busy || reason) return;
     setFailure(undefined);
     follow();
-    void commands.command(id ? '/domain ' + id : '/domain',
-      () => control.tabCommand('/domain').state === 'available')
-      .catch(error => setFailure({ key, detail: tr(errorText(error)) }));
+    const currentScope = () => {
+      const next = control.snapshot;
+      return next.runnerSessionId === snapshot.runnerSessionId
+        && next.features?.generation === snapshot.features?.generation
+        && next.presentationGeneration === snapshot.presentationGeneration
+        && next.observation?.run_mode === 'design-run'
+        && next.observation.selection.agent_id === observation?.selection.agent_id
+        && JSON.stringify(next.observation.target) === JSON.stringify(target);
+    };
+    const available = () => currentScope() && control.tabCommand('/subject').state === 'available';
+    const observed = () => control.snapshot.observation?.design_run?.domain === id;
+    const action = id ? selectSubject(control, '/subject ' + id, available, currentScope, observed)
+      .then(valid => {
+        if (valid && !observed()) throw new HubError(msg('quick.reviewAgain'));
+      }) : commands.command('/subject --list', available);
+    void action.catch(error => {
+      if (currentScope()) setFailure({ key, detail: tr(errorText(error)) });
+    });
   }
 
   const details = <div className="quick-design" role="status">
@@ -64,5 +81,5 @@ export function useDesignSelection(control: RunnerControl, follow: () => void, p
       <p>{t('quick.repairDesign')}</p>
     </>}
   </div>;
-  return { key, current, value, domains: commands.domains, send, details, busy, reason };
+  return { key, current, value, subjects: commands.subjects, send, details, busy, reason };
 }

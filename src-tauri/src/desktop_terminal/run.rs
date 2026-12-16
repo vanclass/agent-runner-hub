@@ -46,7 +46,7 @@ impl Capability {
     pub fn read(value: &Value) -> Option<Self> {
         let cap: Self = serde_json::from_value(value.clone()).ok()?;
         (cap.version == 1 && cap.operations.iter().any(|op| matches!(op.as_str(), "run.invoke" | "run.status"))
-            && cap.run_modes.iter().any(|mode| matches!(mode.as_str(), "issue-run" | "design-run" | "subagent-run"))
+            && cap.run_modes.iter().any(|mode| matches!(mode.as_str(), "issue-run" | "design-run"))
             && value["observation_lifetime"] == "process_session" && value["automatic_retry"] == false
             && value["receipt"] == "request_accepted").then_some(cap)
     }
@@ -73,8 +73,6 @@ pub struct Observation {
     #[serde(skip_serializing_if = "Option::is_none")] pub presentation_disposition: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub revision: Option<u64>,
     pub invocation_request_id: u64, pub request_status: String, pub initiation_status: String,
-    #[serde(skip_serializing_if = "Option::is_none")] pub role_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub session_state: Option<String>,
     pub dispatch_status: String, pub issue_run_id: String, pub authority_digest: String, pub state_revision: u64,
     pub lifecycle_status: String, pub lifecycle_terminal: bool, pub terminal_reason: String,
     pub outcome: String, pub owner_status: String, pub outcome_unknown: bool,

@@ -66,14 +66,14 @@ async function advertiseRun(page, options = {}) {
   }, options);
 }
 
-test('Runner tab menu follows visible enabled Run with a typed transport independently of mode', async ({ page }) => {
+test('Runner tab menu follows visible enabled Run with a typed transport except in Subagent Run', async ({ page }) => {
   await setup(page, 1, { brief: 'unsupported' });
   for (const options of [{ mode: 'task-run' }, { mode: 'direct-run' }, { mode: 'subagent-run' },
     { enabled: false }, { visible: false }, { capability: false }, {}]) {
     await advertiseRun(page, options);
     const menu = await openTabMenu(row(page));
     await expect(menu).toBeVisible();
-    await expect(menu.getByRole('menuitem', { name: 'Run', exact: true })).toHaveCount(options.visible === false || options.enabled === false || options.capability === false ? 0 : 1);
+    await expect(menu.getByRole('menuitem', { name: 'Run', exact: true })).toHaveCount(options.mode === 'subagent-run' || options.visible === false || options.enabled === false || options.capability === false ? 0 : 1);
     await row(page).locator('.nav-row').click();
   }
 });

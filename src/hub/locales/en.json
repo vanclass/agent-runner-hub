@@ -1240,6 +1240,7 @@
     "artDirectorHelp": "Applies to new Task Run and Issue Run workloads only.",
     "unsupportedMode": "This version of Hub does not support this run mode.",
     "designDraft": "Select a registered project and a Design domain, then send your draft.",
+    "subagent": "Subagent",
     "design": "Design",
     "refreshDesign": "Refresh domains",
     "designTarget": "Choose a registered project in Target.",
