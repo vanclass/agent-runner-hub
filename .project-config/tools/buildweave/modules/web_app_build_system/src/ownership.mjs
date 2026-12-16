@@ -1,11 +1,10 @@
-import t from"node:fs/promises";import r from"node:path"
-;import{acquireLease as e,releaseLease as i,childWriter as o}from"./lease.mjs";const n=new Map
-;export function buildEnvironment(t){const r=n.get(t)?.owner.token;return r?{...process.env,RUNNER_WEB_APP_BUILD_LEASE:r
-}:process.env}export function buildWriter(t){return o(n.get(t))}
-export async function withBuildOwnership(o,a,c,s,u,l=!1){
-if(r.resolve(a)!==r.join(o,".project-config/managed/web-app-launch/cache"))throw new Error("Build coordination must stay in this checkout.")
-;if(await t.mkdir(a,{recursive:!0
-}),await t.realpath(a)!==r.resolve(a))throw new Error("Build cache must be a plain checkout directory.")
-;s("Waiting for this checkout's build","Let the current build/preparation finish, or cancel with Ctrl+C.")
-;const p=await e(o,a,c,s);try{n.set(o,p),c.throwIfAborted();const t=l?buildWriter(o):()=>{};try{return await u()
-}finally{t()}}finally{n.delete(o),await i(p)}}
+import e from"node:fs/promises";import t from"node:path";import{acquireLease as r,releaseLease as o}from"./lease.mjs"
+;import{activityStep as i,underLease as n}from"./command.mjs";const a=new Map;export function buildEnvironment(e){
+const t=a.get(e)?.owner.token;return t?{...process.env,RUNNER_WEB_APP_BUILD_LEASE:t}:process.env}
+export async function withBuildOwnership(c,s,h,l,p){
+if(t.resolve(s)!==t.join(c,".project-config/managed/web-app-launch/cache"))throw new Error("Build coordination must stay in this checkout.")
+;if(await e.mkdir(s,{recursive:!0
+}),await e.realpath(s)!==t.resolve(s))throw new Error("Build cache must be a plain checkout directory.")
+;l("Waiting for this checkout's build","Let the current build or preparation finish, or cancel this request."),i("lock")
+;const u=await r(c,s,h,l);let m;i("native");try{return a.set(c,u),await n(u,h,p)}catch(e){throw m=e,e}finally{
+a.delete(c),i("cleanup");try{await o(u)}catch(e){if(!m)throw e;m.releaseError=e}i("native")}}

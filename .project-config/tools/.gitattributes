@@ -3,6 +3,7 @@
 "/buildweave/modules/web_app_build_system/config.json" -text
 "/buildweave/modules/web_app_build_system/package.json" -text
 "/buildweave/modules/web_app_build_system/release-binding.json" -text
+"/buildweave/modules/web_app_build_system/src/command.mjs" -text
 "/buildweave/modules/web_app_build_system/src/entry.mjs" -text
 "/buildweave/modules/web_app_build_system/src/environment.mjs" -text
 "/buildweave/modules/web_app_build_system/src/execution.mjs" -text

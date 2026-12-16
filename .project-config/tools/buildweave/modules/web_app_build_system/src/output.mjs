@@ -21,13 +21,13 @@ let a=o[2].split(/[?#]/)[0];if(/^(https?:|data:|\/\/)/.test(a))continue;a.starts
 ;const l=await t.stat(n);if(!l.isFile()||!l.size)throw new Error("Missing or empty HTML asset: "+a)
 ;"script"===o[1].toLowerCase()&&s++}
 if(!s)throw new Error("Output verification failed: index.html must reference a generated local script.")}
-export async function publishResult(r,n,s,c,l,u,p=!1,d,f="snapshot"){const m=p?s:await o(r.output,u),{integrity:w}=s
-;if(m.integrity!==w)throw new Error("Staged product integrity changed after verification.");const h={schema:1,id:r.id,
-target:n.id,outputFormat:n.outputFormat,verificationStatus:"verified",integrity:w,build_method:f,input_provenance:{
-method:f},..."snapshot"===f?{inputs:c.id,snapshot:c}:{},createdAt:(new Date).toISOString(),product:"app"
-},g=JSON.stringify(h,null,2)+"\n";await t.writeFile(e.join(r.staging,"result.json"),g,{flag:"wx"}),await a(r,h,g,l,m)
-;const y=i("sha256").update(g).digest("hex");if(u?.throwIfAborted(),p)return{...h,location:r.staging,resultSha256:y}
-;const v=e.join(r.tool,"output");if(await t.mkdir(v,{recursive:!0
-}),await t.realpath(v)!==v)throw new Error("Result publication cannot use filesystem indirection.")
-;const b=e.join(v,r.id);return u?.throwIfAborted(),await t.rename(r.staging,b),{...h,location:b,resultSha256:y}}
+export async function publishResult(r,n,s,c,l,u,p=!1,d,f="snapshot",m){const w=p?s:await o(r.output,u),{integrity:h}=s
+;if(w.integrity!==h)throw new Error("Staged product integrity changed after verification.");const g={schema:1,id:r.id,
+target:n.id,outputFormat:n.outputFormat,verificationStatus:"verified",integrity:h,build_method:f,input_provenance:{
+method:f},...m?{build_context:m}:{},..."snapshot"===f?{inputs:c.id,snapshot:c}:{},createdAt:(new Date).toISOString(),
+product:"app"},y=JSON.stringify(g,null,2)+"\n";await t.writeFile(e.join(r.staging,"result.json"),y,{flag:"wx"}),
+await a(r,g,y,l,w);const v=i("sha256").update(y).digest("hex");if(u?.throwIfAborted(),p)return{...g,location:r.staging,
+resultSha256:v};const b=e.join(r.tool,"output");if(await t.mkdir(b,{recursive:!0}),
+await t.realpath(b)!==b)throw new Error("Result publication cannot use filesystem indirection.");const j=e.join(b,r.id)
+;return u?.throwIfAborted(),await t.rename(r.staging,j),{...g,location:j,resultSha256:v}}
 export async function discardResult(e){await t.rm(e.staging,{recursive:!0,force:!0})}

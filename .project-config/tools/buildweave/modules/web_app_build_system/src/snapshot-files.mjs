@@ -2,7 +2,7 @@ import t from"node:fs/promises";import{createHash as e}from"node:crypto";import 
 ;const r=t=>e("sha256").update(t).digest("hex"),n=(t,e)=>i.relative(t,e).split(i.sep).join("/")
 ;export const under=(t,e)=>t===e||t.startsWith(e+"/");async function a(r,a,o,s=!1){
 const c=new Map,d=e("sha256"),f=e("sha256");return await async function e(l,u=!1){if(o.throwIfAborted(),a.omit(l))return
-;const p=i.join(r,l),w=await t.lstat(p,{bigint:!0}).catch(t=>{if(u&&a.prefix&&"ENOENT"===t.code)return null;throw t})
+;const p=i.join(r,l),w=await t.lstat(p,{bigint:!0}).catch(t=>{if(u&&a.generated&&"ENOENT"===t.code)return null;throw t})
 ;if(!w)return
 ;if(u&&(!w.isDirectory()||await t.realpath(p)!==p))throw new Error("The input root must be a plain directory.")
 ;const h=w.isDirectory()?"directory":w.isFile()?"file":w.isSymbolicLink()?"link":null
@@ -11,7 +11,10 @@ const c=new Map,d=e("sha256"),f=e("sha256");return await async function e(l,u=!1
 ;if(".."===e||e.startsWith("../")||i.isAbsolute(e))throw new Error("An input link points outside this project.")
 ;Object.assign(y,{target:e,directory:(await t.stat(p)).isDirectory()})}else"file"===h&&(Object.assign(y,{mode:g,
 size:String(w.size)}),m.push(String(w.mtimeNs),String(w.ctimeNs)));if(c.set(l,y),d.update(JSON.stringify([...m,y])),
-"directory"===h)for(const i of(await t.readdir(p)).sort())await e(l?l+"/"+i:i);else s&&(f.update(JSON.stringify([l,y])),
+"directory"===h){const r=(await t.readdir(p)).sort()
+;if(!a.generated&&r.includes(".project-config")&&(!u||a.shared)&&await t.stat(i.join(p,".project-config/tools/buildweave/manifest.json")).then(()=>!0,t=>{
+if("ENOENT"!==t.code)throw t;return!1})){if(a.shared)throw new Error("Shared input contains another Project: "+l)
+;return void c.delete(l)}for(const t of r)await e(l?l+"/"+t:t)}else s&&(f.update(JSON.stringify([l,y])),
 "file"===h&&f.update(await t.readFile(p,{signal:o})))}(a.prefix,!0),{entries:c,generation:d.digest("hex"),
 digest:f.digest("hex")}}async function o(r,n,a,o){const s=e("sha256");for(const[e,c]of a){o.throwIfAborted()
 ;const a=i.join(n,e);if("directory"===c.kind)await t.mkdir(a,{recursive:!0});else if("file"===c.kind){
@@ -47,14 +50,15 @@ const w=i.join(l.local,"snapshot-dependencies"),h=(await t.stat(n)).dev===(await
 ;const y=new Set(g.flatMap(t=>[...t.entries.keys()]));for(const t of g){const{scope:a,entries:s,generation:f}=t
 ;await c(a,p,"acquisition",n,async()=>{const c=[...s.values()].filter(t=>"link"===t.kind)
 ;if(c.some(t=>!y.has(t.target)))throw new Error("An input link points outside the selected inputs.")
-;if(a.prefix&&s.size&&h&&("win32"!==process.platform||!c.length)){const e=r(a.prefix);t.slot=i.join(w,e),
+;if(a.generated&&s.size&&h&&("win32"!==process.platform||!c.length)){const e=r(a.prefix);t.slot=i.join(w,e),
 t.parked=i.join(l.staging,"dependency-"+e),t.destination=i.join(n,a.prefix)}
 t.cachedDigest=t.slot&&await d(t.slot,t.parked,t.destination,f),t.cachedDigest||(t.digest=await o(e,n,s,p))})}
 for(const i of g){const{scope:r,entries:d,cachedDigest:f}=i;f&&await c(r,p,"acquisition",n,async()=>{
 const c=await a(n,r,p,!0);f===c.digest&&s(d,c.entries)?i.digest=c.digest:(await t.rm(i.destination,{recursive:!0}),
 i.digest=await o(e,n,d,p))})}for(const{scope:t,generation:i,digest:r}of g)await c(t,p,"acquisition",n,async()=>{
 const n=await a(e,t,p,!0);if(n.generation!==i||n.digest!==r)throw new Error("Inputs changed during capture.")});let m=!1
-;return{source:g[0].digest,dependencies:g.slice(1).map(({scope:t,digest:e})=>[t.prefix,e]),async verify(){
+;const E=({scope:t,digest:e})=>[t.prefix,e],j=g.filter(({scope:t})=>!t.generated).map(E);return{
+source:1===j.length?j[0][1]:r(JSON.stringify(j)),dependencies:g.filter(({scope:t})=>t.generated).map(E),async verify(){
 for(const{scope:t,digest:e}of g)await c(t,p,"integrity verification",n,async()=>{
 if((await a(n,t,p,!0)).digest!==e)throw new Error("Captured inputs changed during execution.")});m=!0},async recycle(){
 if(m)for(const t of g)t.slot&&await f(t,n)}}}
