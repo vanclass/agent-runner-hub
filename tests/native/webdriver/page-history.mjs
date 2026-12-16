@@ -5,7 +5,8 @@ import path from 'node:path';
 import { defineNativeCase } from '../../../tools/native-probe/case.mjs';
 import { HubActions } from './hub-actions.mjs';
 import { stageProducer } from './issue-sidebar-lifecycle.mjs';
-import { readyInstalledHub } from './runner-flow.mjs';
+import { readyInstalledHub, visibleConnection } from './runner-flow.mjs';
+import { applyAccount } from './terminal-presentation.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
 
 async function displayed(hub, text) {
@@ -146,7 +147,19 @@ export function historyCase(source) {
           await hub.draft('runner', command);
           await hub.submit('runner');
         } else {
-          await hub.edit('account', destination);
+          const connection = await visibleConnection(browser, root);
+          assert.equal(connection.tab, result.identity.tab);
+          let config;
+          await hub.wait(async () => {
+            const active = await hub.observations.active();
+            if (active?.identity.session !== connection.session || !active.fresh || active.controlBusy) return false;
+            config = await mountedRunner(browser, 'quick-state', connection.session);
+            return config?.model_catalog_status === 'available' && !!config.current?.model;
+          }, 'Restored Runner account and model catalog readiness');
+          assert.deepEqual(config.current.account, { agent_id: 'codex', profile_name: 'bailesx' });
+          assert.ok(config.options.accounts.some(account => account.agent_id === destination.agent_id
+            && account.profile_name === destination.profile_name), 'Alternate fixture account missing');
+          await applyAccount(hub, connection, config.current, destination);
           await hub.wait(() => browser.execute(name =>
             document.querySelector('.runner-quick-settings .quick-grid > button[name="account"]')?.textContent === name,
             destination.profile_name), 'Account change');
@@ -158,6 +171,10 @@ export function historyCase(source) {
         assert.equal(active.attempts, 0);
         await hub.dom.click('.work-pages button:nth-of-type(4)');
         await hub.wait(async () => (await inspect(browser))?.text === result.text, 'Immutable history');
+        const reopened = await inspect(browser);
+        assert.equal(reopened.bold, result.bold);
+        assert.equal(reopened.headers, result.headers);
+        assert.equal(reopened.code, result.code);
       }
       return results;
     },

@@ -31,7 +31,7 @@ async function compatibleAccount(hub, connection, current) {
   throw new BlockedPrerequisite('Account change requires an enabled alternate account with verified support for the current model, reasoning effort and service tier');
 }
 
-async function applyAccount(hub, connection, current, account) {
+export async function applyAccount(hub, connection, current, account) {
   const before = await hub.observations.snapshot(connection);
   const previousIds = new Set(before.features.results.map(result => result.id));
   await hub.edit('account', account);
