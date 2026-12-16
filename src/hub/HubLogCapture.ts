@@ -1,6 +1,7 @@
 import { listen } from '@tauri-apps/api/event';
 import type { HubText } from './i18n';
-import { isInputAttempt } from './runnerWork';
+import { isInputAttempt, operationFailed } from './runnerWork';
+import { record } from './runnerConfigContract';
 import type { RunnerSessions } from './RunnerSessions';
 import type { HubEvent, HubLog } from './HubLog';
 import { projectLogEvent, projectResultKey } from './projectManagementResults';
@@ -82,6 +83,15 @@ export function createHubLogCapture(log: HubLog) {
           once(`command:${snapshot.features?.generation}:${result.id}:${result.state}`,
             event('delivery', 'command', result.state, diagnosticCode(result.code) || result.state));
       }
+      for (const result of snapshot.features?.results ?? []) {
+        if (result.feature !== 'workload_actions' && result.feature !== 'workload_detach') continue;
+        const op = record(result.reply) ? result.reply.task_operation : undefined;
+        const failure = record(op) && operationFailed(op) ? op : undefined;
+        if (!failure && !['failure', 'rejected', 'outcome-unknown', 'not-sent'].includes(result.state)) continue;
+        const state = failure ? token(failure.outcome) : result.state;
+        once(`feature:${snapshot.features?.generation}:${result.id}:${state}`,
+          event('task', token(result.operation), state, diagnosticCode(result.code || failure?.failure_code) || state));
+      }
       for (const application of session.control.config.applications) {
         const receipt = application.receipt;
         const outcome = application.result?.outcome_unknown ? 'unknown' : application.result?.apply_status
@@ -100,8 +110,9 @@ export function createHubLogCapture(log: HubLog) {
           if (work.started_event_id > 0) once('started', event('task', 'work-started', 'started'), attempt);
           if (attempt.completion) once(attempt.completion,
             event('task', 'work-completion', 'succeeded', attempt.completion), attempt);
-          if (work.terminal || ['unknown', 'incomplete', 'interrupted', 'rejected'].includes(work.state))
-            once(`${work.state}:${work.outcome}`, event('task', 'work-outcome', work.state, token(work.outcome)), attempt);
+          if (work.terminal || work.outcome === 'failed' || ['unknown', 'incomplete', 'interrupted', 'rejected'].includes(work.state))
+            once(`${work.state}:${work.outcome}:${work.owner_revision}:${work.operation_id ?? ''}`,
+              event('task', 'work-outcome', work.state, diagnosticCode(work.code) || token(work.outcome)), attempt);
         } else if (attempt.submission && ['rejected', 'failure', 'outcome-unknown', 'not-sent'].includes(attempt.submission.state)) {
           const receipt = attempt.submission;
           once(receipt.state, event(isInputAttempt(attempt) ? 'delivery' : 'task',

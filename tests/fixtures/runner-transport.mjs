@@ -48,7 +48,7 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
       termination_confirmation_active: false, account_setup_required: false,
       awaiting_user_command_reason: '', suspension_status: 'inactive', suspension_reason: '' },
     commands: ['/status', '/target', '/model', '/account', '/run-mode', '/files', '/resume'].map(text => ({
-      id: text, text, aliases: [], parent_id: null, visible: true, enabled: text !== '/resume',
+      id: text === '/resume' ? 'resume' : text, text, aliases: [], parent_id: null, visible: true, enabled: text !== '/resume',
       disabled_reason: text === '/resume' ? 'No suspended execution' : '', description: text,
       children: text === '/account' ? [
         { id: 'account.select', text: 'Select', aliases: [], parent_id: '/account', visible: true, enabled: true,

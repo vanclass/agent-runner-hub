@@ -4,6 +4,24 @@ import type { RecoveryCapability, RecoveryRequest } from './RunnerRecovery';
 import type { RunCapability, RunRequest } from './runnerRunContract';
 import type { WorkloadOperation as InventoryOperation } from './workloadManagement';
 
+// Keep selections, approval evidence, command arguments and private owner payloads out of details.
+export function workloadDetail(result: Pick<FeatureResult, 'code' | 'reply'>) {
+  const fields = ['failure_code', 'failed_step', 'failed_check', 'step', 'stage', 'operation', 'expected_result',
+    'actual_result', 'expected_condition', 'failure_detail', 'first_unproven_effect', 'child_code',
+    'child_operation', 'child_reason', 'recommended_next_action', 'path', 'relevant_path', 'identity',
+    'profile_id', 'resource_request_id', 'receipt', 'window_return_code', 'exception_type', 'owner',
+    'condition', 'owner_status', 'retained_reason'];
+  const reply = record(result.reply) ? result.reply : {};
+  const operation = record(reply.task_operation) ? reply.task_operation : {};
+  const describe = (source: Record<string, unknown>) => fields.flatMap(key => {
+    const value = source[key];
+    return typeof value === 'string' && value && value !== result.code ? [key + ' = ' + value] : [];
+  });
+  const nested = Array.isArray(reply.secondary_diagnostics)
+    ? reply.secondary_diagnostics.filter(record).map(item => describe(item).join(' · ')) : [];
+  return [result.code, ...new Set([...describe(operation), ...describe(reply)]), ...nested].filter(Boolean).join(' · ');
+}
+
 export type FinalizeRequest = { api_version: 1; connection_generation: number } & (
   { operation: 'workload.finalize.inspect' }
   | { operation: 'workload.finalize'; approved: true;

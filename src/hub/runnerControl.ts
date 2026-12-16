@@ -62,6 +62,7 @@ export type RunnerObservation = {
   selection: { agent_id?: string; model_selection?: QualifiedModel; account: string; model: string; reasoning_effort: string; service_tier: string; source: string;
     next_model: string; next_reasoning_effort: string; next_service_tier: string };
   execution: { lifecycle_state: string; owned_execution_alive: boolean; workflow_kind: string;
+    task_phase_active?: boolean; recovery_supervision_active?: boolean; task_authority_retained?: boolean;
     fresh_work_eligible?: boolean; work_disposition?: string; work_blocker?: string;
     work_blocking_reason?: string; work_next_command?: string };
   attention: { foreground_interaction_active: boolean; restart_confirmation_required: boolean;
@@ -204,8 +205,14 @@ export class RunnerControl {
       matchesAdmittedWork: (mode, reference) => this.work.matchesAdmittedWork(mode, reference),
       submit: request => submitRunnerFeature(this.id, 'recovery', request),
     }, changed);
-    this.commands = new RunnerCommands(connection, this.typedRun, changed, () => this.fresh());
-    this.detachments = new RunnerDetach(connection, this.recovery);
+    this.commands = new RunnerCommands(connection, this.typedRun, changed, () => this.fresh(), () => {
+      const ref = this.recovery.connectedReference;
+      return ref?.family === 'task-run' ? ref.task_number : undefined;
+    });
+    this.detachments = new RunnerDetach(connection, this.recovery, () =>
+      !this.observationFresh || this.taskTabActionPending || this.operations.processing || this.otherControlBusyWithoutRecovery()
+      || this.assignmentLocked || this.config.busy || this.work.writing || this.brief.busy
+      || this.snapshot.observation?.attention.termination_confirmation_active === true, changed);
     this.brief = new RunnerBrief({
       identity: () => this.id && this.snapshot.features
         ? { session: this.id, generation: this.snapshot.features.generation,
@@ -388,7 +395,6 @@ export class RunnerControl {
   }
   private syncViews() {
     const snapshot = this.snapshot, observation = snapshot.observation;
-    this.recovery.observeAllocation(this.work.latestLiveAllocation, snapshot.features?.generation);
     this.recovery.observe(snapshot.features, this.observationFresh && !this.tabClosing,
       !this.assignmentLocked && !this.attachments.locked && !this.otherControlBusyWithoutRecovery()
         && !observation?.attention.foreground_interaction_active && !this.config.busy && !this.work.busy && !this.brief.busy,
@@ -397,6 +403,7 @@ export class RunnerControl {
     void this.work.syncSubmission();
     const brief = this.brief.result;
     if (brief?.status === 'unknown') void this.brief.reconcile(brief, this.attachments.lease);
+    this.detachments.observe();
     if (!snapshot.deliveryIncomplete) this.work.syncInventory();
     this.images.observe(snapshot.generatedImagesSupported === true, snapshot.state === 'ready' && !snapshot.deliveryIncomplete,
       this.busy || !!observation?.attention.foreground_interaction_active);

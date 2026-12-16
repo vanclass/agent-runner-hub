@@ -835,7 +835,7 @@ for (const [disposition, terminal, authoritative, ownership, eligibility] of [
   expect(await calls(page)).toEqual([]);
 });
 
-test('Recover Last Workload is superseded by an allocation, after a draft and rejected submission', async ({ page }) => {
+test('Recover Last Workload survives a draft, rejection and independent allocation', async ({ page }) => {
   const detachedRecovery = { reference: contexts[2].reference, state: 'detached' };
   await seed(page, [undefined], { recoveryContexts: contexts, workMode: 'rejected-before-work' }, [{ detachedRecovery }]);
   await page.locator('.runner-row .nav-row').click();
@@ -849,7 +849,9 @@ test('Recover Last Workload is superseded by an allocation, after a draft and re
   await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-1').feature.mode = 'started'; });
   await draft.fill('New work allocation');
   await draft.press('Enter');
-  await expect.poll(async () => (await saved(page)).tabs[0].detachedRecovery).toBeUndefined();
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.work?.started_event_id))
+    .toBeGreaterThan(0);
+  expect((await saved(page)).tabs[0].detachedRecovery).toEqual(detachedRecovery);
 });
 
 test('Hub close preserves suspended, waiting and idle Direct recovery without resuming', async ({ page }) => {

@@ -32,7 +32,7 @@ export function isWorkDeliveryCommand(text: string) {
 }
 
 export type CommandAttempt = { admission: FeatureAdmission; result?: ControlResult; workDelivery: boolean;
-  designEpoch?: number; retired?: boolean;
+  designEpoch?: number; retired?: boolean; taskNumber?: string;
   state: 'pending' | 'completed' | 'not-sent' | 'unknown' };
 
 export function flattenCommands(commands: RunnerCommand[]): RunnerCommand[] {
@@ -70,7 +70,7 @@ export class RunnerCommands {
 
   constructor(private readonly connection: Pick<RunnerControlConnection, 'snapshot' | 'sessionId' | 'availableSession'>,
     private readonly typedRun: RunnerTypedRun, private readonly changed: () => void,
-    private readonly fresh: () => Promise<ControlSnapshot>) {}
+    private readonly fresh: () => Promise<ControlSnapshot>, private readonly taskNumber: () => string | undefined) {}
 
   get diagnostic(): HubText | undefined {
     const command = this.commandAttempt;
@@ -118,7 +118,8 @@ export class RunnerCommands {
   tabCommand(text: string) {
     const { snapshot } = this.connection;
     const commands = flattenCommands(snapshot.observation?.commands ?? []);
-    const exact = commands.find(command => command.text === text);
+    const exact = commands.find(command => command.text === text
+      && (text !== '/resume' && text !== '/finalize' || command.id === text.slice(1)));
     if (exact || text !== '/auto-resume' && text !== '/auto-resume off') return exact?.visible ? exact : undefined;
     return commands
       .find(command => command.id === 'auto_resume' && command.visible);
@@ -199,11 +200,12 @@ export class RunnerCommands {
   }
   private async admitCommand(id: string, generation: number | undefined, text: string, ticket?: string, designEpoch?: number) {
     const workDelivery = isWorkDeliveryCommand(text);
+    const taskNumber = ['/resume', '/finalize'].includes(runnerCommandName(text)) ? this.taskNumber() : undefined;
     if (workDelivery) this.workCommandsSending++;
     this.dispatching = true; this.changed();
     try {
       const admission = await invoke<FeatureAdmission>('runner_command', { id, command: text, ticket });
-      const attempt: CommandAttempt = { admission, workDelivery, designEpoch, state: admission.state === 'submitted' ? 'pending'
+      const attempt: CommandAttempt = { admission, workDelivery, designEpoch, taskNumber, state: admission.state === 'submitted' ? 'pending'
         : admission.state === 'not-sent' ? 'not-sent' : 'unknown' };
       if (designEpoch !== undefined && designEpoch !== this.designEpoch && workDelivery) {
         attempt.state = 'unknown';

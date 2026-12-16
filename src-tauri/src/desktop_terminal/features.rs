@@ -186,6 +186,10 @@ impl Features {
             result.presentation_disposition = packet.get("presentation_disposition").cloned();
             match request.response(packet, id) {
                 Ok(reply) => {
+                    // Inspection is complete. The uncertainty belongs to the previous release.
+                    if request.operation() == "workload.detach.inspect" && packet["status"] == "accepted" {
+                        result.state = "accepted".into();
+                    }
                     if request.operation() == "workload.detach"
                         && matches!(&reply, Response::WorkloadDetach(body) if body["detach_status"] == "unknown") {
                         result.state = "outcome-unknown".into();

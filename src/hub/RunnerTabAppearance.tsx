@@ -11,6 +11,7 @@ export type RunnerTabAppearance = Pick<RunnerView, 'provider' | 'name' | 'activi
 type MarkerState = SidebarActivity | 'synchronizing';
 const statusLabel = (state: Exclude<MarkerState, 'mixed'>) => t(({ idle: 'tabs.states.idle', running: 'tabs.states.running',
   attention: 'tabs.states.attention', failed: 'tabs.states.failed', starting: 'status.starting',
+  recovery: 'tabs.states.recovery',
   suspended: 'tabs.states.suspended', unknown: 'tabs.states.unknown', synchronizing: 'tabs.states.synchronizing' } as const)[state]);
 export function StatusMarker({ state: activity, label, groups, tooltip = false, description }: {
   state: MarkerState; label?: string; groups?: IssueRunActivityGroups; tooltip?: boolean; description?: string;
@@ -29,6 +30,7 @@ export function StatusMarker({ state: activity, label, groups, tooltip = false, 
       {state === 'running' && <path d="m10 8 6 4-6 4Z" />}
       {state === 'attention' && <path d="M12 7v6m0 4h.01" />}
       {state === 'suspended' && <path d="M10 8v8m4-8v8" />}
+      {state === 'recovery' && <path d="M8 12a4 4 0 1 1 1 3M8 8v4h4" />}
       {state === 'mixed' && <path d="m7 9 5 3-5 3Z M14.5 9v6m2.5-6v6" />}
       {state === 'failed' && <path d="m9 9 6 6m0-6-6 6" />}
       {state === 'unknown' && <path d="M9.5 9a2.5 2.5 0 0 1 5 0c0 2-2.5 2-2.5 4m0 4h.01" />}
@@ -46,7 +48,8 @@ export function RunnerTabMarker({ runner }: { runner: RunnerTabAppearance }) {
   const request = runner.requestKinds && requestLabel(runner.requestKinds);
   const browser = runner.requestKinds?.includes('browser_authentication');
   return <StatusMarker state={runner.synchronizing ? 'synchronizing' : runner.activity ?? 'unknown'}
-    groups={runner.issueRunActivityGroups} tooltip={runner.synchronizing || !!runner.settlementActivity}
+    groups={runner.issueRunActivityGroups} tooltip={runner.synchronizing || !!runner.settlementActivity
+      || runner.activity === 'recovery' || runner.activity === 'suspended'}
     description={browser ? t('notificationSounds.userRequest') : request || runner.freshWorkBlock || undefined}
     label={runner.settlementActivity ? t(runner.settlementActivity)
       : browser ? request : request ? t('tabs.states.userAction') : undefined} />;

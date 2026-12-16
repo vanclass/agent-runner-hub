@@ -5,7 +5,8 @@ import { projectSingleEntryDefaults } from './preferences';
 import type { RunnerSession } from './RunnerSession';
 import type { RunnerObservation } from './runnerControl';
 import { commandNamed, isRunnerCommand, isWorkDeliveryCommand, runnerCommandName } from './RunnerCommands';
-import { FailedSubmissionDrafts, SubmissionQueue, submitInstruction, submissionOutcome, type SubmissionReceipt } from './runnerSubmission';
+import { FailedSubmissionDrafts, retainsRejectedDraft, SubmissionQueue, submitInstruction,
+  submissionOutcome, type SubmissionReceipt } from './runnerSubmission';
 import { copy, isDirectRunMode, isSessionProvider, same, sameInstallation, type ConfigAccount, type ConfigDesired, type SessionProvider } from './runnerConfigContract';
 import { modelCapabilities, type EntryCatalog } from './RunnerOptionCatalogs';
 import type { QuickChange } from './QuickSettings';
@@ -533,7 +534,8 @@ export class SingleEntry {
       if (state === 'pending' || state === 'unknown') continue;
       if (submission.input && session.control.typedRun.holdsDesign(submission.input.ticket)) continue;
       this.receipts.delete(receipt);
-      this.settle(submission, session, state === 'delivered', !('brief' in receipt && receipt.staged), state === 'not-sent');
+      this.settle(submission, session, state === 'delivered', !('brief' in receipt && receipt.staged),
+        state === 'not-sent' || state === 'rejected' && retainsRejectedDraft(receipt));
     }
   }
 }

@@ -54,6 +54,19 @@ impl FinalizeSelection {
     }
 }
 
+pub(super) fn workload_diagnostics(packet: &Value) -> Value {
+    let fields = ["failure_code", "failed_step", "failed_check", "step", "stage", "operation", "expected_result",
+        "actual_result", "expected_condition", "failure_detail", "first_unproven_effect", "child_code",
+        "child_operation", "child_reason", "recommended_next_action", "path", "relevant_path", "identity",
+        "profile_id", "resource_request_id", "receipt", "window_return_code", "exception_type", "owner", "condition"];
+    let mut body = Value::Object(fields.into_iter().filter_map(|key|
+        packet[key].as_str().map(|text| (key.into(), Value::from(text)))).collect());
+    if let Some(items) = packet["secondary_diagnostics"].as_array() {
+        body["secondary_diagnostics"] = Value::Array(items.iter().map(workload_diagnostics).collect());
+    }
+    body
+}
+
 impl Request {
     pub fn matches_connection(&self, generation: u64, session: &str) -> bool {
         match self {
@@ -99,8 +112,9 @@ impl Request {
             return Ok(Value::Null);
         }
         if matches!(self, Self::InspectFinalize { .. } | Self::Finalize { .. }) {
+            let mut body = workload_diagnostics(packet);
             if packet["status"] == "rejected" && packet.get("task_operation").is_none() {
-                return Ok(Value::Null);
+                return Ok(body);
             }
             if packet["phase"] != "completed" { return Err("Incomplete Finalize receipt"); }
             if let Self::Finalize { selection, .. } = self {
@@ -109,7 +123,9 @@ impl Request {
                         && op.task_number.as_ref().is_none_or(|n| n == &selection.task_number)
                         && op.task_workload_id.as_ref().is_none_or(|id| id == &selection.task_workload_id))
                     .ok_or("Unverified Finalize receipt")?;
-                return Ok(serde_json::json!({"task_operation": item, "owner_status": packet["owner_status"]}));
+                body["task_operation"] = serde_json::json!(item);
+                body["owner_status"] = packet["owner_status"].clone();
+                return Ok(body);
             }
             let selection: FinalizeSelection = serde_json::from_value(packet["selection"].clone())
                 .map_err(|_| "Invalid Finalize selection")?;

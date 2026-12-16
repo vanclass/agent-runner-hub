@@ -87,6 +87,12 @@ pub struct Selection {
 pub struct Execution {
     pub lifecycle_state: String, pub owned_execution_alive: bool, pub workflow_kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_phase_active: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_supervision_active: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_authority_retained: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fresh_work_eligible: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_disposition: Option<String>,
@@ -491,7 +497,8 @@ impl Protocol {
             if detach.connection_generation() != self.snapshot.presentation_generation) {
             return Err("DETACH_CONNECTION_CHANGED");
         }
-        if matches!(&request, features::Request::Recovery(recovery::Request::Recover { connection_generation: Some(generation), .. })
+        if matches!(&request, features::Request::Recovery(recovery::Request::Recover { connection_generation: Some(generation), .. }
+            | recovery::Request::Adopt { connection_generation: Some(generation), .. })
             if *generation != self.snapshot.presentation_generation) {
             return Err("RECOVERY_CONNECTION_CHANGED");
         }

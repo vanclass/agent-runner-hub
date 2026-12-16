@@ -54,7 +54,8 @@ pub enum Request {
         #[serde(skip_serializing_if = "Option::is_none")] replay_history: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")] direct_turn_id: Option<String> },
     #[serde(rename = "recovery.adopt")]
-    Adopt { api_version: u32, reference: Reference, #[serde(skip_serializing_if = "Option::is_none")] project: Option<super::workload_actions::Target> ,
+    Adopt { api_version: u32, reference: Reference, #[serde(skip_serializing)] connection_generation: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")] project: Option<super::workload_actions::Target>,
         #[serde(skip_serializing_if = "Option::is_none")] replay_history: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")] direct_turn_id: Option<String> },
     #[serde(rename = "recovery.observe")]

@@ -22,6 +22,7 @@ export interface QuickConfigSession extends Pick<RunnerControlConnection, 'snaps
   readonly busyExceptAssignment: boolean;
   readonly observationFresh: boolean;
   readonly workWriting: boolean;
+  readonly recoveryInteraction?: number;
   fresh(reuseCurrent?: boolean): Promise<ControlSnapshot>;
 }
 

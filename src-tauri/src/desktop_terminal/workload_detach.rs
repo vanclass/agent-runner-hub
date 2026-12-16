@@ -1,6 +1,6 @@
 //! Authenticated release of the exact Task or Issue claim selected by the user.
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "operation", deny_unknown_fields)]
@@ -49,7 +49,9 @@ impl Request {
             return Ok(Value::Null);
         }
         let valid = packet["phase"] == "completed" && match self {
-            Self::Inspect { .. } => packet["status"] == "accepted" && packet["outcome_unknown"] == false
+            Self::Inspect { .. } if packet["status"] == "failure" =>
+                packet["outcome_unknown"] == false && packet["selection"].is_null(),
+            Self::Inspect { .. } => packet["status"] == "accepted" && packet["outcome_unknown"].is_boolean()
                 && match packet["available"].as_bool() {
                     Some(true) => serde_json::from_value::<Selection>(packet["selection"].clone())
                         .is_ok_and(|selection| selection.valid()),
@@ -71,11 +73,11 @@ impl Request {
             }
         };
         if !valid { return Err("Unverified workload detach receipt"); }
-        let allowed = ["available", "selection", "detach_status", "owner_status", "outcome_unknown",
-            "failed_step", "step", "operation", "actual_result", "recommended_next_action"];
-        Ok(Value::Object(allowed.into_iter()
-            .filter_map(|field| packet.get(field).map(|value| (field.to_owned(), value.clone())))
-            .collect::<Map<_, _>>()))
+        let mut body = super::workload_actions::workload_diagnostics(packet);
+        for field in ["available", "selection", "detach_status", "owner_status", "outcome_unknown"] {
+            if let Some(value) = packet.get(field) { body[field] = value.clone(); }
+        }
+        Ok(body)
     }
 }
 

@@ -1,10 +1,14 @@
 import { msg, type HubText } from './i18n';
 import { recoveryDetail, type RunnerRecovery } from './RunnerRecovery';
-import { same, record, type DetachRequest, type DetachSelection, type FeatureResult } from './runnerConfigContract';
+import { same, record, workloadDetail, type DetachRequest, type DetachSelection, type FeatureResult } from './runnerConfigContract';
 import { controlTiming, submitRunnerFeature, type AuthenticatedRunnerConnection, type RunnerControlConnection } from './runnerControlTransport';
 import type { ExportSelection } from './workloadManagement';
 
-export type DetachInspection = Readonly<{ connection: AuthenticatedRunnerConnection; selection: DetachSelection }>;
+export type DetachInspection = Readonly<{ connection: AuthenticatedRunnerConnection; selection: DetachSelection;
+  key: string; reconcile: boolean }>;
+export type DetachDecision = { kind: 'eligible'; inspection: DetachInspection; detail?: HubText }
+  | { kind: 'failed' | 'unavailable'; detail: HubText };
+
 type DetachDelivery = { result: FeatureResult } | { state: 'not-sent' | 'unknown'; detail?: HubText; recoveryFailure?: true };
 export function detachOutcome(delivery: DetachDelivery, selection: DetachSelection) {
   if (!('result' in delivery)) return delivery.state === 'not-sent' ? 'rejected' : 'unknown';
@@ -19,15 +23,40 @@ export function detachOutcome(delivery: DetachDelivery, selection: DetachSelecti
 }
 
 export class RunnerDetach {
-  private detachInspection?: { connection: AuthenticatedRunnerConnection; serial?: number; pending: boolean;
-    read: Promise<DetachInspection | undefined> };
+  private detachInspection?: { key: string; read: Promise<DetachDecision> };
   private detachPending = false;
   private uncertainDetach?: DetachInspection;
 
   constructor(private readonly connection: Pick<RunnerControlConnection, 'snapshot' | 'sessionId' | 'authenticated' | 'when'>,
-    private readonly recovery: RunnerRecovery) {}
+    private readonly recovery: RunnerRecovery, private readonly blocked: () => boolean, private readonly changed: () => void) {}
 
-  get unsettled() { return this.detachPending || !!this.uncertainDetach; }
+  get reference() {
+    const candidate = this.recovery.lastDetached;
+    return this.recovery.connectedReference ?? this.recovery.saved?.reference
+      ?? (candidate?.state === 'detaching' || this.connection.snapshot.observation?.execution.recovery_supervision_active
+        ? candidate?.reference : undefined);
+  }
+  get applicable() {
+    const { observation } = this.connection.snapshot;
+    const mode = observation?.run_mode;
+    return (mode === 'task-run' || mode === 'issue-run') && (this.reference?.family === mode
+      || observation?.execution.task_authority_retained === true
+      || mode === 'issue-run' && !!observation?.issue_run_execution?.issue_run_id);
+  }
+  get key() {
+    const connection = this.detachConnection;
+    const { observation, activity, subscription, observationCurrent, deliveryIncomplete } = this.connection.snapshot;
+    if (!connection || !this.applicable || !observationCurrent || deliveryIncomplete) return;
+    return JSON.stringify([connection, subscription, this.reference, activity, observation?.execution,
+      observation?.attention, observation?.auto_resume, observation?.issue_run_execution,
+      observation?.task_operations ?? this.connection.snapshot.task_operations, this.blocked()]);
+  }
+
+  get pending() { return this.detachPending; }
+  get unsettled() {
+    return this.detachPending || this.recovery.lastDetached?.state === 'detaching'
+      || !!this.uncertainDetach && this.connection.snapshot.observation?.execution.recovery_supervision_active === true;
+  }
 
   get detachConnection(): AuthenticatedRunnerConnection | undefined {
     const { features, observation } = this.connection.snapshot;
@@ -38,45 +67,47 @@ export class RunnerDetach {
         && (mode === 'task-run' || mode === 'issue-run'))) return;
     return this.connection.authenticated;
   }
+  private matches({ key, selection, reconcile }: DetachInspection) {
+    const ref = this.reference;
+    if (key !== this.key || ref?.family !== selection.run_mode) return false;
+    const id = ref.family === 'task-run' ? ref.task_workload_id : ref.issue_run_id;
+    return id === selection.workload_id && (!reconcile || !this.uncertainDetach
+      || this.uncertainDetach.selection.workload_id !== id
+      || same(selection, this.uncertainDetach.selection));
+  }
   canDetachInspected(inspection: DetachInspection) {
-    return !this.detachPending && !this.recovery.busy && same(this.detachConnection, inspection.connection)
-      && this.connection.snapshot.observation?.run_mode === inspection.selection.run_mode
-      && !same(inspection, this.uncertainDetach);
+    return !this.detachPending && !this.recovery.busy && !this.blocked() && this.matches(inspection);
   }
-  inspectDetach(): Promise<DetachInspection | undefined> {
-    const connection = this.detachConnection;
-    if (!connection || this.detachPending) return Promise.resolve(undefined);
-    const serial = this.connection.snapshot.observationSerial, prior = this.detachInspection;
-    if (prior && same(prior.connection, connection) && (prior.pending || prior.serial === serial)) return prior.read;
-    const observation = this.connection.snapshot.observation;
-    const entry = { connection, serial, pending: true, read: this.readDetach(connection) };
-    this.detachInspection = entry;
-    void entry.read.finally(() => {
-      entry.pending = false;
-      if (same(observation, this.connection.snapshot.observation)) entry.serial = this.connection.snapshot.observationSerial;
-    });
-    return entry.read;
+  inspectDetach(): Promise<DetachDecision | undefined> {
+    const connection = this.detachConnection, key = this.key;
+    if (!connection || !key || this.detachPending) return Promise.resolve(undefined);
+    if (this.detachInspection?.key === key) return this.detachInspection.read;
+    const read = this.readDetach(connection, key);
+    this.detachInspection = { key, read };
+    return read;
   }
-  private async readDetach(connection: AuthenticatedRunnerConnection): Promise<DetachInspection | undefined> {
-    const uncertain = this.uncertainDetach;
+  invalidate() { this.detachInspection = undefined; }
+  observe() {
+    if (this.detachInspection && this.detachInspection.key !== this.key) this.invalidate();
+  }
+  private async readDetach(connection: AuthenticatedRunnerConnection, key: string): Promise<DetachDecision> {
     const delivery = await this.sendDetachFeature(connection, { operation: 'workload.detach.inspect' });
     const result = 'result' in delivery ? delivery.result : undefined;
-    if (result?.phase !== 'completed' || result.state !== 'accepted' || !record(result.reply)
-      || result.reply.outcome_unknown !== false) {
-      if (this.detachInspection?.connection === connection) this.detachInspection = undefined;
-      return;
-    }
-    const selection = result.reply.selection;
-    if (result.reply.available !== true || !record(selection)
-      || !['task-run', 'issue-run'].includes(String(selection.run_mode))
+    const reply = record(result?.reply) ? result.reply : undefined;
+    const detail = result ? workloadDetail(result) : 'detail' in delivery ? delivery.detail : undefined;
+    const failed = { kind: 'failed' as const, detail: detail || 'DETACH_INSPECTION_FAILED' };
+    if (result?.phase !== 'completed' || result.state !== 'accepted' || typeof reply?.outcome_unknown !== 'boolean')
+      return failed;
+    if (reply.available === false) return { kind: 'unavailable', detail: detail || msg('tabMenu.detachUnavailable') };
+    const selection = reply.selection;
+    if (reply.available !== true || !record(selection) || Object.keys(selection).length !== 3
       || selection.run_mode !== this.connection.snapshot.observation?.run_mode
       || typeof selection.workload_id !== 'string' || !selection.workload_id
-      || typeof selection.claim_id !== 'string' || !selection.claim_id
-      || Object.keys(selection).length !== 3 || !same(this.detachConnection, connection)) return;
-    const inspected = { connection, selection: Object.freeze(selection) as DetachSelection };
-    if (!this.detachPending && this.uncertainDetach === uncertain && same(inspected, uncertain))
-      this.uncertainDetach = undefined;
-    if (this.canDetachInspected(inspected)) return inspected;
+      || typeof selection.claim_id !== 'string' || !selection.claim_id) return failed;
+    const inspection = { connection, selection: Object.freeze(selection) as DetachSelection,
+      reconcile: reply.outcome_unknown, key };
+    if (!this.matches(inspection)) return { kind: 'failed', detail: msg('tabMenu.detachStale') };
+    return { kind: 'eligible', inspection, detail };
   }
   async detach(inspection: DetachInspection, recent?: ExportSelection): Promise<DetachDelivery> {
     if (!this.canDetachInspected(inspection)) return { state: 'not-sent', detail: msg('tabMenu.detachStale') };
@@ -87,16 +118,22 @@ export class RunnerDetach {
       let delivery: DetachDelivery = { state: 'not-sent', detail: msg('tabMenu.detachStale') };
       const current = () => same(this.connection.authenticated, connection);
       const started = await this.recovery.release(selection, current, async () => {
-        if (!same(this.detachConnection, connection)) return 'rejected';
+        // The opaque claim has no expiry signal in the observation stream.
+        const checked = await this.readDetach(connection, inspection.key);
+        if (checked.kind !== 'eligible' || !same(checked.inspection, inspection) || !this.matches(inspection)
+          || this.blocked() || !inspection.reconcile && !same(this.recovery.connectedReference, this.reference)) {
+          delivery = { state: 'not-sent', detail: checked.kind === 'eligible' ? msg('tabMenu.detachStale') : checked.detail };
+          return 'rejected';
+        }
         delivery = await this.sendDetachFeature(connection, { operation: 'workload.detach', selection });
         const outcome = detachOutcome(delivery, selection);
-        if (outcome === 'unknown') this.uncertainDetach = inspection;
+        this.uncertainDetach = outcome === 'unknown' ? inspection : undefined;
         return outcome;
-      }, recent);
+      }, recent, inspection.reconcile);
       if (!started && this.recovery.code === 'RECOVERY_SAVE_FAILED')
         return { state: 'not-sent', detail: recoveryDetail(this.recovery.failure), recoveryFailure: true };
       return delivery;
-    } finally { this.detachPending = false; }
+    } finally { this.detachPending = false; this.changed(); }
   }
   private async sendDetachFeature(connection: AuthenticatedRunnerConnection, request: DetachRequest): Promise<DetachDelivery> {
     try {
@@ -116,11 +153,5 @@ export class RunnerDetach {
       }, controlTiming.completionMs);
       return result ? { result } : { state: 'unknown' };
     } catch { return { state: 'unknown' }; }
-  }
-  restoreDetachInspection(inspection: DetachInspection) {
-    if (inspection === this.uncertainDetach) {
-      this.uncertainDetach = undefined;
-      this.detachInspection = undefined;
-    }
   }
 }

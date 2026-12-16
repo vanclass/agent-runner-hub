@@ -77,6 +77,21 @@ fn workload_detach_binds_exact_claim_to_the_authenticated_connection() {
     p.response(inspected).unwrap();
     let reply = &p.snapshot.features.results.last().unwrap().reply;
     assert!(matches!(reply, Some(features::Response::WorkloadDetach(value)) if value["selection"] == selection));
+    for status in ["accepted", "failure"] {
+        p.feature_request(inspect(), "private").unwrap();
+        let mut event = packet(p.next, status, "completed");
+        event["outcome_unknown"] = json!(status == "accepted");
+        if status == "accepted" {
+            event["available"] = json!(true);
+            event["selection"] = selection.clone();
+        }
+        event["actual_result"] = json!("claim record");
+        p.response(event).unwrap();
+        let result = p.snapshot.features.results.last().unwrap();
+        assert_eq!(result.state, status);
+        assert!(matches!(&result.reply, Some(features::Response::WorkloadDetach(value))
+            if value["actual_result"] == "claim record" && (status == "failure" || value["selection"] == selection)));
+    }
     assert!(p.feature_request(request("workload.detach", generation + 1, true), "private").is_err());
     workload_detach_receipts(&mut p, || request("workload.detach", generation, true), selection.clone());
 }
@@ -187,6 +202,7 @@ fn work_disposition_survives_the_native_snapshot_independently_of_activity() {
     p.request(None, "private").unwrap();
     let mut reply = observed(p.next, "idle");
     let execution = json!({"lifecycle_state":"INTERACTIVE_READY","owned_execution_alive":false,"workflow_kind":"",
+        "task_phase_active":false,"recovery_supervision_active":true,"task_authority_retained":true,
         "fresh_work_eligible":false,"work_disposition":"continuation","work_blocker":"workload",
         "work_blocking_reason":"A retained workload needs recovery.","work_next_command":"/resume"});
     reply["observation"]["execution"] = execution.clone();

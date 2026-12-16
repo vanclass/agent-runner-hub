@@ -13,7 +13,7 @@ import type { RunnerRemovalRisk, RunnerView } from './model';
 import { runnerExitRisk } from './runnerExit';
 import { idleReason } from './singleEntry';
 import type { WorkCompletionUrl } from './workCompletionUrl';
-import type { SubmissionReceipt } from './runnerSubmission';
+import { presentWorkFailure, type SubmissionReceipt } from './runnerSubmission';
 import { RunnerTabSubmission } from './RunnerTabSubmission';
 import type { RunnerTabRecord } from './RunnerWorkspace';
 import type { StatusIncident } from './RunnerStatusNotifications';
@@ -266,6 +266,7 @@ export class RunnerSession {
   private restartDecision(reserved: boolean): RestartDecision {
     if (this.disposed || this.recoveringCrash || this.view.closing && !this.terminationIssue) return 'unavailable';
     if (this.terminationSettled) return 'available';
+    if (this.control.detachments.unsettled) return 'unverified';
     return restartDecision(this.control, reserved);
   }
   get restartReady() { return this.actions.restart === 'available'; }
@@ -362,7 +363,10 @@ export class RunnerSession {
         this.presentation.pages.observe(this.control);
         return this.changed();
       }
-    }, catalogs, observeAccountUsage, observationApplied, token => this.ownsAssignment(token));
+    }, catalogs, observeAccountUsage, (attempt, success) => {
+      presentWorkFailure(notifications, this.control, attempt);
+      observationApplied?.(attempt, success);
+    }, token => this.ownsAssignment(token));
     this.process = new RunnerProcess(this.control, event => {
       if (this.disposed) return;
       if (event.kind === 'exit') this.processExited(event.exit);
@@ -388,6 +392,7 @@ export class RunnerSession {
       get busyExceptAssignment() { return control.busyExceptAssignment; },
       get observationFresh() { return control.observationFresh; },
       get workWriting() { return control.work.writing; },
+      get recoveryInteraction() { return control.recovery.pendingInteraction; },
       config: control.config,
       commands: control.commands,
       interactions: control.interactions,
@@ -519,9 +524,15 @@ export class RunnerSession {
     else if (state === 'disconnected' || (this.control.connectionFailed && !deliveryIncomplete
       && !this.control.covers('runner.observation.changed') && (!observedActivity || observedActivity === 'unknown')))
       activity = 'failed';
+    else if (this.control.recovery.pendingInteraction !== undefined) activity = 'attention';
     else if (this.view.status === 'starting' || state === 'connecting' || this.control.recovery.busy) activity = 'starting';
     else if (settlementActivity === 'activity.settlementResponse') activity = 'attention';
     else if (observedActivity === 'idle' && settlementActivity) activity = 'starting';
+    else if (observation && !this.control.observationFresh && observedActivity === 'running') activity = 'unknown';
+    else if (observedActivity === 'suspended' && observation?.run_mode === 'task-run'
+      && observation.execution.recovery_supervision_active === true
+      && observation.execution.owned_execution_alive === false && observation.execution.task_phase_active === false)
+      activity = 'recovery';
     else activity = observedActivity ?? 'unknown';
     const groups = activity === 'mixed' ? observation?.issue_run_activity_groups : undefined;
     const issueRunActivityGroups = groups && Number.isSafeInteger(groups.active) && groups.active > 0

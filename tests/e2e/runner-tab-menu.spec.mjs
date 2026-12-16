@@ -80,7 +80,7 @@ test('Runner tab menu follows visible enabled Run with a typed transport indepen
 
 for (const [fault, detail] of [
   ['held', 'Runner accepted the Run request.'],
-  ['rejected', 'admission rejected'],
+  ['rejected', 'Runner rejected or failed the request: /run'],
   ['outcome-unknown', 'Run delivery is unconfirmed'],
 ]) test(`Runner tab menu Run preserves the composer after ${fault} delivery`, async ({ page }) => {
   const background = fault === 'held';
@@ -293,7 +293,7 @@ async function installDetach(page, mode, available = true, connected = true) {
         operation: request.operation, state: 'queued', phase: 'queued' };
       if (request.operation === 'workload.detach.inspect') Object.assign(response, { state: 'accepted',
         phase: 'completed', reply: { available: fixture.available, outcome_unknown: false,
-          ...(fixture.available ? { selection } : {}) } });
+          ...(fixture.available ? { selection } : {}) } }, fixture.inspection);
       c.features.results.push(response);
       await f.publish(id);
       return { state: 'submitted', id: response.id, generation: c.features.generation };
@@ -302,6 +302,132 @@ async function installDetach(page, mode, available = true, connected = true) {
     return selection;
   }, { mode, available, connected });
 }
+
+test('Stopped supervised Task uses recovery marker while Runner processing and suspension stay distinct', async ({ page }) => {
+  const id = await setup(page);
+  await installDetach(page, 'task-run');
+  const publish = (activity, supervised, active = false) => page.evaluate(async ({ id, activity, supervised, active }) => {
+    const f = window.__nativeFixture, c = f.sessions.get(id).control;
+    c.activity = activity;
+    Object.assign(c.observation.execution, { lifecycle_state: 'VALIDATING', owned_execution_alive: false,
+      task_phase_active: active, task_authority_retained: true, recovery_supervision_active: supervised });
+    await f.publish(id);
+  }, { id, activity, supervised, active });
+  const marker = row(page).locator('.status-dot');
+  await publish('running', false, true);
+  await expect(marker).toHaveClass(/running/);
+  await publish('suspended', true);
+  await expect(marker).toHaveAccessibleName('Recovery required');
+  expect(await marker.evaluate(node => node.getAnimations({ subtree: true }).length)).toBe(0);
+  await publish('attention', true);
+  await expect(marker).toHaveClass(/attention/);
+  await publish('running', true);
+  await expect(marker).toHaveClass(/running/);
+  await publish('suspended', false);
+  await expect(marker).toHaveAccessibleName('Suspended');
+});
+
+test('Authenticated unavailable detach decisions present their own code and remedy', async ({ page }) => {
+  const id = await setup(page);
+  await installDetach(page, 'task-run');
+  for (const reason of ['NOT_SETTLED', 'EXECUTION_UNPROVEN', 'OPERATION_ACTIVE', 'AUTO_RESUME_ENABLED',
+    'TERMINAL_RELEASE', 'CLAIM_UNPROVEN', 'BINDING_CHANGED', 'RECONCILIATION_REQUIRED']) {
+    const code = 'DETACH_' + reason;
+    await page.evaluate(async ({ id, code }) => {
+      const f = window.__nativeFixture;
+      window.__detach.inspection = { code, reply: { available: false, outcome_unknown: false,
+        actual_result: 'blocked by ' + code, recommended_next_action: 'action for ' + code } };
+      f.sessions.get(id).control.presentationGeneration++;
+      await f.publish(id);
+    }, { id, code });
+    const menu = await openTabMenu(row(page));
+    const button = menu.locator('[data-context-item="detach"]');
+    await expect(button).toBeDisabled();
+    await expect(button).toContainText('blocked by ' + code);
+    await expect(button).toContainText('action for ' + code);
+    await expect(menu.locator('[data-context-item="retryDetach"]')).toHaveCount(0);
+    await menu.press('Escape');
+  }
+});
+
+test('Pending inspection remains visible and dismissal cannot reopen a menu', async ({ page }) => {
+  const id = await setup(page);
+  await installDetach(page, 'task-run');
+  await page.evaluate(() => { window.__detach.inspection = { state: 'queued', phase: 'queued' }; });
+  const menu = await openTabMenu(row(page));
+  const action = menu.locator('[data-context-item="detach"]');
+  await expect(action).toContainText('Checking detach availability');
+  await expect(action).toBeDisabled();
+  await expect.poll(() => page.evaluate(() => window.__detach.calls.length)).toBe(1);
+  await menu.press('Escape');
+  await page.evaluate(async id => {
+    const f = window.__nativeFixture, c = f.sessions.get(id).control;
+    Object.assign(c.features.results.find(r => r.operation === 'workload.detach.inspect'),
+      { phase: 'completed', state: 'accepted' });
+    await f.publish(id);
+  }, id);
+  await expect(menu).toHaveCount(0);
+  await expect((await openTabMenu(row(page))).locator('[data-context-item="detach"]')).toBeEnabled();
+  expect(await page.evaluate(() => window.__detach.calls.length)).toBe(1);
+});
+
+test('Failed inspection retries explicitly and uncertain Task requires confirmation with the original claim', async ({ page }) => {
+  await setup(page);
+  const selection = await installDetach(page, 'task-run');
+  await page.evaluate(() => { window.__detach.inspection = { state: 'failure', code: 'DETACH_INSPECTION_FAILED',
+    reply: { actual_result: 'store offline', recommended_next_action: 'restore access' } }; });
+  const menu = await openTabMenu(row(page));
+  const action = menu.locator('[data-context-item="detach"]');
+  await expect(action).toContainText('store offline');
+  await expect(action).toContainText('restore access');
+  await expect(action).toBeDisabled();
+  await page.evaluate(() => { window.__detach.inspection = { reply: {
+    available: true, outcome_unknown: true, selection: window.__detach.selection } }; });
+  await menu.getByText('Retry detach inspection').click();
+  await expect(action).toContainText('Reconcile previous detach');
+  await action.click();
+  const calls = () => page.evaluate(() => window.__detach.calls.map(x => x.request));
+  expect((await calls()).every(x => x.operation === 'workload.detach.inspect')).toBe(true);
+  await page.getByRole('dialog').getByRole('button', { name: 'Reconcile previous detach' }).click();
+  await expect.poll(async () => (await calls()).at(-1)).toMatchObject({ operation: 'workload.detach', selection });
+});
+
+test('Connection replacement during inspection discards the late decision', async ({ page }) => {
+  const id = await setup(page);
+  await installDetach(page, 'task-run');
+  await page.evaluate(() => { window.__detach.inspection = { state: 'queued', phase: 'queued' }; });
+  const menu = await openTabMenu(row(page));
+  const item = menu.locator('[data-context-item="detach"]');
+  await expect(item).toContainText('Checking detach availability');
+  await expect.poll(() => page.evaluate(() => window.__detach.calls.length)).toBe(1);
+  await page.evaluate(async id => {
+    const f = window.__nativeFixture, c = f.sessions.get(id).control;
+    window.__detach.inspection = { code: 'DETACH_OPERATION_ACTIVE', reply: { available: false, outcome_unknown: false } };
+    c.presentationGeneration++;
+    await f.publish(id);
+  }, id);
+  await expect(item).toContainText('DETACH_OPERATION_ACTIVE');
+  await page.evaluate(async id => {
+    const f = window.__nativeFixture, c = f.sessions.get(id).control;
+    Object.assign(c.features.results.find(r => r.operation === 'workload.detach.inspect'),
+      { state: 'accepted', phase: 'completed' });
+    await f.publish(id);
+  }, id);
+  await expect(item).toBeDisabled();
+  await expect(item).toContainText('DETACH_OPERATION_ACTIVE');
+  expect(await page.evaluate(() => window.__detach.calls.length)).toBe(2);
+});
+
+test('Claim replacement during confirmation prevents detach', async ({ page }) => {
+  await setup(page);
+  await installDetach(page, 'task-run');
+  await tabAction(row(page), 'detach');
+  await page.evaluate(() => { window.__detach.selection.claim_id = 'replacement'; });
+  await page.getByRole('dialog').getByRole('button', { name: 'Detach Workload' }).click();
+  await expect(page.locator('.runner-output-diagnostic')).toContainText('Reopen the tab menu');
+  expect(await page.evaluate(() => window.__detach.calls.map(x => x.request.operation)))
+    .toEqual(['workload.detach.inspect', 'workload.detach.inspect']);
+});
 
 async function advertiseTaskActions(page, suspended) {
   await page.evaluate(async suspended => {
@@ -364,6 +490,35 @@ test('Runner tab menu Finalize approves once and preserves the suspended Runner 
   await expect(page.locator('.runner-output-diagnostic')).toHaveCount(0);
   await expect(draft(page)).toHaveValue('Unsent Task instruction');
   await expect(page.locator('.pending-attachments')).toContainText('keep.txt');
+});
+
+test('Separate Finalize failures retain each release diagnostic once', async ({ page }) => {
+  const id = await setup(page, 1, { captureHubLog: true });
+  await installDetach(page, 'task-run');
+  await advertiseTaskActions(page, true);
+  await approveFixture(page);
+  const code = 'TASK_TERMINATION_AUTHORITY_RELEASE_FAILED';
+  const cards = page.locator('.runner-output-diagnostic').filter({ hasText: code });
+  for (const n of [1, 2]) {
+    await tabAction(row(page), 'finalize');
+    await expect.poll(() => page.evaluate(() => window.finalizeCalls.length)).toBe(n * 2);
+    await page.evaluate(async ({ id, code, n }) => {
+      const f = window.__nativeFixture, c = f.sessions.get(id).control;
+      Object.assign(c.features.results.filter(r => r.operation === 'workload.finalize').at(-1),
+        { phase: 'completed', state: n === 1 ? 'failure' : 'accepted', code: n === 1 ? code : null, reply: {
+          task_operation: { operation_id: 'release-' + n, kind: 'finalize', outcome: 'retained', failure_code: code },
+          failed_step: 'release', expected_result: 'released',
+          actual_result: 'retained-' + n, recommended_next_action: 'inspect status',
+          secondary_diagnostics: [{ child_code: 'BROWSER_CLEANUP_UNCONFIRMED' }] } });
+      await f.publish(id);
+      await f.publish(id);
+    }, { id, code, n });
+    await expect(cards).toHaveCount(n);
+    await expect(cards.filter({ hasText: 'retained-' + n })).toContainText('BROWSER_CLEANUP_UNCONFIRMED');
+    await expect.poll(() => page.evaluate(code => window.__nativeFixture.logRecords
+      .filter(record => record.operation === 'workload.finalize' && record.code === code).length, code)).toBe(n);
+  }
+  await expect(page.getByText(/Instruction was not accepted/)).toHaveCount(0);
 });
 
 test('Finalize stale approval requires a new action and uncertain delivery only refreshes', async ({ page }) => {
@@ -504,12 +659,63 @@ async function detachProjectTask(page, prepare = false) {
   await advertiseTaskActions(page, true);
   await tabAction(row(page), 'detach');
   await page.getByRole('dialog').getByRole('button', { name: 'Detach Workload' }).click();
-  await expect.poll(() => page.evaluate(() => window.__detach.calls.length)).toBe(2);
+  await expect.poll(() => page.evaluate(() => window.__detach.calls.length)).toBe(3);
   if (prepare) await installSettlement(page, true);
   await completeTaskDetach(page);
   await expect.poll(() => detachedTask(page)).toMatchObject({ state: 'detached' });
   await expect(page.locator('.quick-feedback')).toHaveCount(0);
 }
+
+async function requireAdoptionConfirmation(page) {
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture, id = window.__tabMenuTarget, c = f.sessions.get(id).control;
+    c.features.recovery.operations.push('recovery.adopt');
+    const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    bridge.invoke = async (op, args) => {
+      if (op !== 'runner_feature' || args.id !== id) return invoke(op, args);
+      const { feature, request } = args.request, { operation } = request;
+      if (operation !== 'recovery.adopt' && feature !== 'interaction') return invoke(op, args);
+      const item = { id: 9500 + c.features.results.length, feature, operation, admission: 'queued' };
+      if (operation === 'recovery.adopt') {
+        window.__detach.recovery.push(request);
+        Object.assign(item, { state: 'pending-interaction', phase: 'awaiting_interaction' });
+      } else {
+        const interaction = { state: 'active', interaction_id: 'recover-exact', kind: 'confirmation',
+          prompt: 'Confirm exact recovery', context: '', actions: ['confirm'], choices: [
+            { choice_id: 'no', label: 'Decline adoption', enabled: true }] };
+        Object.assign(item, { state: 'accepted', phase: 'completed', reply: { interaction } });
+        if (operation === 'interaction.respond') window.__detach.answer = request;
+      }
+      c.features.results.push(item);
+      await f.publish(id);
+      return { state: 'submitted', id: item.id, generation: c.features.generation };
+    };
+    await f.publish(id);
+  });
+}
+
+test('Manual Task adoption binds the original project and keeps the candidate on cancellation', async ({ page }) => {
+  await detachProjectTask(page);
+  const original = await detachedTask(page);
+  await requireAdoptionConfirmation(page);
+  await tabAction(row(page), 'recoverLast');
+  const decline = page.getByRole('button', { name: 'Decline adoption' });
+  await expect(decline).toBeVisible();
+  expect(await page.evaluate(() => window.__detach.recovery.filter(r => r.operation === 'recovery.adopt')))
+    .toEqual([expect.objectContaining({ project: original.project, reference: original.reference, connection_generation: 123 })]);
+  await decline.click();
+  await expect.poll(() => page.evaluate(() => window.__detach.answer)).toMatchObject({
+    action: 'confirm', choice_id: 'no', interaction_id: 'recover-exact' });
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture, id = window.__tabMenuTarget, c = f.sessions.get(id).control;
+    Object.assign(c.features.results.find(r => r.operation === 'recovery.adopt'), {
+      state: 'rejected', phase: 'completed', reply: { recovery_status: 'cancelled',
+        reference: window.__detach.reference, outcome_unknown: false } });
+    await f.publish(id);
+  });
+  await expect(decline).toHaveCount(0);
+  await expect.poll(() => detachedTask(page)).toEqual(original);
+});
 
 const exactResolution = page => page.evaluate(() => {
   const { scope, row } = window.__settle;
@@ -681,7 +887,7 @@ scrollbarTest('Runner tab menu Settle uses Workload Management selection and ter
   await advertiseTaskActions(page, true);
   await tabAction(row(page), 'detach');
   await page.getByRole('dialog').getByRole('button', { name: 'Detach Workload' }).click();
-  await expect.poll(() => page.evaluate(() => window.__detach.calls.length)).toBe(2);
+  await expect.poll(() => page.evaluate(() => window.__detach.calls.length)).toBe(3);
   await completeTaskDetach(page);
   await expect.poll(() => detachedTask(page)).toMatchObject({ state: 'detached' });
   await installSettlement(page);
@@ -731,7 +937,8 @@ scrollbarTest('Runner tab menu Settle uses Workload Management selection and ter
   }, id);
   await draft(page).press('Enter');
   await expect.poll(() => page.evaluate(() =>
-    JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).tabs[0].detachedRecovery)).toBeUndefined();
+    JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).tabs[0].detachedRecovery))
+    .toMatchObject({ state: 'detached', reference: { task_workload_id: 'workload-1' } });
 });
 
 test('Workload Management Settle retires the exact detached Task on another tab', async ({ page }) => {
@@ -740,7 +947,7 @@ test('Workload Management Settle retires the exact detached Task on another tab'
   await advertiseTaskActions(page, true);
   await tabAction(row(page), 'detach');
   await page.getByRole('dialog').getByRole('button', { name: 'Detach Workload' }).click();
-  await expect.poll(() => page.evaluate(() => window.__detach.calls.length)).toBe(2);
+  await expect.poll(() => page.evaluate(() => window.__detach.calls.length)).toBe(3);
   await completeTaskDetach(page);
   await expect.poll(() => detachedTask(page)).toMatchObject({ state: 'detached' });
   await installSettlement(page);
@@ -781,7 +988,7 @@ test('late detach receipt cannot restore a Task already settled in Workload Mana
   await advertiseTaskActions(page, true);
   await tabAction(row(page), 'detach');
   await page.getByRole('dialog').getByRole('button', { name: 'Detach Workload' }).click();
-  await expect.poll(() => page.evaluate(() => window.__detach.calls.length)).toBe(2);
+  await expect.poll(() => page.evaluate(() => window.__detach.calls.length)).toBe(3);
   const tab = () => page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).tabs[0]);
   await expect.poll(tab).toMatchObject({ detachedRecovery: { state: 'detaching' },
     recovery: { reference: { task_workload_id: 'workload-1' } } });
@@ -836,6 +1043,7 @@ for (const [mode, outcome] of [['task-run', 'detached'], ['issue-run', 'detached
     await dialog.getByRole('button', { name: 'Detach Workload' }).click();
     await expect.poll(calls).toEqual([
       { id, request: { operation: 'workload.detach.inspect', api_version: 1, connection_generation: 123 } },
+      { id, request: { operation: 'workload.detach.inspect', api_version: 1, connection_generation: 123 } },
       { id, request: { operation: 'workload.detach', api_version: 1, connection_generation: 123, selection } },
     ]);
     await expect(neighbor.locator('.nav-row')).toHaveAttribute('aria-current', 'page');
@@ -868,7 +1076,7 @@ for (const [mode, outcome] of [['task-run', 'detached'], ['issue-run', 'detached
       f.notify(id, 'recovery.changed', fixture.connectedResult());
       await f.publish(id);
     });
-    expect(await calls()).toHaveLength(2);
+    expect(await calls()).toHaveLength(3);
     if (outcome === 'unknown') {
       const setAvailability = available => page.evaluate(available => {
         window.__detach.available = available;
@@ -878,18 +1086,18 @@ for (const [mode, outcome] of [['task-run', 'detached'], ['issue-run', 'detached
       await setAvailability(false);
       await state(page, { active: true });
       const menu = await openTabMenu(target);
-      await expect.poll(calls).toHaveLength(3);
-      await expect(menu.getByRole('menuitem', { name: 'Detach Workload' })).toHaveCount(0);
+      await expect.poll(calls).toHaveLength(4);
+      await expect(menu.getByRole('menuitem', { name: 'Detach Workload' })).toBeDisabled();
       await page.keyboard.press('Escape');
 
       await setAvailability(true);
       await state(page, { active: false });
       await tabAction(target, 'detach');
       await expect(feedback).toContainText('Detach outcome is unknown.');
-      expect((await calls()).slice(2).map(call => call.request.operation))
+      expect((await calls()).slice(3).map(call => call.request.operation))
         .toEqual(['workload.detach.inspect', 'workload.detach.inspect']);
       await dialog.getByRole('button', { name: 'Detach Workload' }).click();
-      await expect.poll(async () => (await calls())[4]).toEqual({
+      await expect.poll(async () => (await calls())[6]).toEqual({
         id, request: { operation: 'workload.detach', api_version: 1, connection_generation: 123, selection },
       });
       await expect(page.locator('.quick-feedback')).toHaveCount(0);
@@ -945,7 +1153,7 @@ test('Runner tab menu detach preserves existing actions when unavailable or the 
   await state(page, { auto: { enabled: true } });
   const menu = await openTabMenu(target);
   await expect.poll(calls).toHaveLength(1);
-  await expect(menu.getByRole('menuitem', { name: 'Detach Workload' })).toHaveCount(0);
+  await expect(menu.getByRole('menuitem', { name: 'Detach Workload' })).toBeDisabled();
   await expect(menu.getByRole('menuitem', { name: 'Cancel Auto Resume' })).toBeVisible();
   await page.keyboard.press('Escape');
   await page.evaluate(async () => {
@@ -965,7 +1173,7 @@ test('Runner tab menu detach preserves existing actions when unavailable or the 
   await state(page, { auto: { enabled: false }, active: true, interrupt: true });
   await openTabMenu(target);
   await expect.poll(calls).toHaveLength(2);
-  await expect(menu.getByRole('menuitem', { name: 'Detach Workload' })).toHaveCount(0);
+  await expect(menu.getByRole('menuitem', { name: 'Detach Workload' })).toBeDisabled();
   await expect(menu.getByRole('menuitem', { name: 'Interrupt' })).toBeVisible();
   await page.keyboard.press('Escape');
   await state(page, { active: false });

@@ -115,6 +115,32 @@ def direct_consent(case, runner, state, root):
     return case.enterContext(LocalControlInteractionTests().backend(False))
 
 
+def supervise(case, runner, state):
+    from runner.errors import RunnerError
+    from runner.interactive.failure_boundary import (
+        InteractiveDisposition, InteractiveFailureBoundaryOutput, InteractiveFailurePreparation,
+        InteractiveRunnerErrorProjection,
+    )
+    from tests.test_task_detach_settlement import TaskDetachSettlementTests
+    disposition = InteractiveDisposition.RECOVERY_REQUIRED
+    runner._interactive_controller._apply_recovery_required_disposition(
+        InteractiveFailureBoundaryOutput(result={"status": "FAILURE"},
+            operation="apply_recovery_required", disposition=disposition),
+        InteractiveFailurePreparation(projection=InteractiveRunnerErrorProjection(
+            error=RunnerError(failure_code="RECOVERY_REQUIRED_TEST", step="interactive",
+                              operation="apply_recovery_required"),
+            state=state, exec_run_relay=None, accepted_task_failure=True, disposition=disposition)))
+    dispatch = runner._local_task_detach
+    def interrupt_once(current, relay, expected):
+        if expected is None:
+            return dispatch(current, relay, expected)
+        runner._local_task_detach = dispatch
+        with TaskDetachSettlementTests._fault(runner._recoverable_task_detach_coordinator, runner,
+                                               runner._active_task_workload_store, "claim_after"):
+            return dispatch(current, relay, expected)
+    case.enterContext(patch.object(runner, "_local_task_detach", interrupt_once))
+
+
 def run(args, installation, signals, case):
     session = args.session_id
     assert Path(args.repo_root).resolve() == installation and args.command == "run"
@@ -132,7 +158,19 @@ def run(args, installation, signals, case):
     probe = (signals / "availability").is_file()
     continuity = probe and (signals / "continuity").is_file()
     create = availability if probe else fresh
-    if probe and (signals / "mixed").is_file():
+    supervised = (signals / "supervised").exists()
+    if supervised:
+        runner = case._runner(root, session)
+        with patch.object(runner, "_release_task_workload_recoverable") as departure:
+            case._incomplete_workload(runner, root, lifecycle_state="VALIDATING",
+                                      delivery_state="terminal_accepted", validator_passed=True)
+        state = departure.call_args.args[0]
+        assert state.validation.validator_status == "passed"
+        target = None
+        runner.session_ownership.claim()
+        case.addCleanup(runner.session_ownership.release)
+        case.addCleanup(runner.shutdown_interactive_startup)
+    elif probe and (signals / "mixed").is_file():
         runner, state, target = availability(case, root, session, mixed=args.hub_presentation)
     else:
         runner, state, target = (successor(case, root, session, retained) if restart else create(case, root, session))
@@ -158,12 +196,26 @@ def run(args, installation, signals, case):
     requests = Queue()
     if consent:
         backend = direct_consent(case, runner, state, root)
+    elif (signals / "adoption").exists():
+        from tests.test_local_control_interaction import LocalControlInteractionTests
+        backend = case.enterContext(LocalControlInteractionTests().backend(False))
+        publish_control = backend.publish_control_request
+
+        def route(self, item):
+            if getattr(getattr(item, "feature_request", None), "feature", None) == "interaction":
+                return publish_control(item)
+            requests.put(item)
+            return True
+
+        case.enterContext(patch.object(type(backend), "publish_control_request", route))
     else:
         backend = interactive_fakes.FakeInteractiveBackend()
         backend.selection_navigation = nullcontext
         backend.ingest_active_operation_stage_diagnostic = lambda *args: None
         backend.publish_control_request = lambda item: requests.put(item) or True
     controller.backend = backend
+    if supervised:
+        supervise(case, runner, state)
     supervisor = runner._auto_resume_supervisor
     reset = int(time.time()) + 60
     renewed = signals / "renew"

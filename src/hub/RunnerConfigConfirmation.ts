@@ -22,7 +22,7 @@ export class RunnerConfigConfirmation {
   private configInteractionRequest?: number;
 
   constructor(private readonly control: Pick<QuickConfigSession, 'snapshot' | 'config' | 'commands' | 'interactions'
-    | 'observationFresh' | 'fresh' | 'when'>, private readonly selections: QuickConfigSelections,
+    | 'observationFresh' | 'fresh' | 'when' | 'recoveryInteraction'>, private readonly selections: QuickConfigSelections,
     private readonly feedback: QuickConfigFeedback,
     private readonly selectionBlocked: (target?: boolean) => HubText, private readonly finishRestoration: () => void,
     private readonly rejectBeforeDispatch: (detail: HubText) => void) {}
@@ -206,6 +206,7 @@ export class RunnerConfigConfirmation {
   get pendingConfigInteraction() {
     const { progress } = this.control.config;
     if (progress?.state === 'pending-interaction') return progress.id;
+    return this.control.recoveryInteraction;
   }
 
   observeConfigInteraction() {

@@ -9,6 +9,7 @@ type ContextMenuAction = {
   icon?: ReactNode;
   disabled?: boolean;
   disabledReason?: string;
+  keepOpen?: boolean;
   select: () => void;
 };
 export type ContextMenuItem = ContextMenuAction | (Omit<ContextMenuAction, 'select'> & {
@@ -139,7 +140,11 @@ export function HubContextMenu({ anchor, label, groups, onDismiss }: {
             }}
             onClick={event => {
               if (submenu) open(item, event.currentTarget, true);
-              else { restoreFocus(); onDismiss(); item.select(); }
+              else {
+                if (item.keepOpen) enabledItems().find(button => button !== event.currentTarget)?.focus();
+                else { restoreFocus(); onDismiss(); }
+                item.select();
+              }
             }}>
             <span className="hub-context-menu-icon" aria-hidden="true">{item.icon}</span>
             <span>{item.label}

@@ -3,7 +3,7 @@ import type { AccountAvatarIdentity } from './accountAvatars';
 import type { SessionProvider } from './runnerConfigContract';
 import type { IssueRunActivityGroups, RunnerActivity } from './runnerControl';
 
-export type SidebarActivity = RunnerActivity | 'starting' | 'failed';
+export type SidebarActivity = RunnerActivity | 'starting' | 'failed' | 'recovery';
 export type RunnerRemovalRisk = 'settled' | 'active' | 'unknown';
 export type RunnerRemovalTarget = { id: string; name: string; risk: Exclude<RunnerRemovalRisk, 'settled'> };
 

@@ -392,7 +392,9 @@ export class RunnerTypedRun {
     } else if ((result?.state === 'rejected' || result?.state === 'failure')
       && record(result.reply) && result.reply.outcome_unknown === false) {
       attempt.presentationDisposition = result.presentation_disposition;
-      this.finish(attempt, { state: 'rejected', detail: msg('work.rejected', { code: [result.code, result.reply.reason].filter(Boolean).join(' · ') }) });
+      this.finish(attempt, { state: 'rejected', detail: msg('config.requestFailed', {
+        code: ['/run', result.code, result.reply.reason].filter(Boolean).join(' · '),
+      }) });
     } else if (snapshot.state === 'disconnected' || result?.state === 'outcome-unknown'
       || result?.phase === 'completed') {
       const reply = record(result?.reply) ? result.reply : undefined;

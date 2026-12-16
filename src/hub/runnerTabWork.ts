@@ -1,9 +1,10 @@
 import { errorText, msg } from './i18n';
 import { autoResumeOff } from './runnerControl';
 import { controlTiming, submitRunnerFeature, type AuthenticatedRunnerConnection } from './runnerControlTransport';
-import type { FinalizeRequest } from './runnerConfigContract';
+import type { FeatureResult, FinalizeRequest } from './runnerConfigContract';
+import { operationFailed } from './runnerWork';
 import { detachOutcome, type DetachInspection } from './RunnerDetach';
-import { record, same } from './runnerConfigContract';
+import { record, same, workloadDetail } from './runnerConfigContract';
 import type { RunnerSession } from './RunnerSession';
 import { runnerOwnsPresentation, submissionOutcome } from './runnerSubmission';
 import type { WorkloadActionResult } from './RunnerWorkloadAction';
@@ -22,7 +23,7 @@ export type TabWorkAction = keyof typeof commands;
 export async function detachTabWork(session: RunnerSession, inspection: DetachInspection, recent?: ExportSelection) {
   const { control, quick } = session;
   const { selection, connection } = inspection;
-  const reference = control.recovery.connectedReference ?? control.recovery.saved?.reference;
+  const reference = control.detachments.reference;
   const exact = reference?.family === 'task-run' && selection.run_mode === reference.family
     ? reference.task_workload_id === selection.workload_id
     : reference?.family === 'issue-run' && selection.run_mode === reference.family
@@ -34,12 +35,11 @@ export async function detachTabWork(session: RunnerSession, inspection: DetachIn
     && control.snapshot.runnerSessionId === connection.runnerSessionId
     && control.snapshot.presentationGeneration === connection.connectionGeneration;
   const result = 'result' in delivery ? delivery.result : undefined;
-  const reply = record(result?.reply) ? result.reply : undefined;
-  const detail = [result?.code || reply?.owner_status || (!('result' in delivery) ? delivery.detail : undefined),
-    reply?.failed_step ?? reply?.step, reply?.actual_result, reply?.recommended_next_action]
-    .filter((value): value is string => typeof value === 'string' && !!value).join(' · ');
+  const detail = result ? workloadDetail(result) : 'detail' in delivery ? delivery.detail : undefined;
   const outcome = detachOutcome(delivery, selection);
   if (outcome === 'detached') {
+    session.presentation.notifications.remove(control.detachments);
+    if (sameConnection() && !control.recovery.contextReconciled) await control.recovery.refreshConnected();
     const detached = control.recovery.lastDetachedTask;
     if (detached?.project && same(detached.reference, reference) && same(connection, control.authenticatedConnection)
       && control.snapshot.features?.workloadActions?.operations.includes('workload.settle'))
@@ -52,7 +52,7 @@ export async function detachTabWork(session: RunnerSession, inspection: DetachIn
     return quick.feedback.showCommandDetail(detail ? msg('tabMenu.detachFailedDetail', { detail })
       : (notSent && delivery.detail) || msg('tabMenu.detachFailed'));
   }
-  const notice = result ?? delivery;
+  const notice = control.detachments;
   quick.feedback.showCommandDetail(detail ? msg('tabMenu.detachUnknownDetail', { detail }) : msg('tabMenu.detachUnknown'), notice);
   if (!sameConnection() || control.snapshot.state !== 'ready') return;
   if (!control.observationFresh || serial === control.snapshot.observationSerial)
@@ -62,8 +62,6 @@ export async function detachTabWork(session: RunnerSession, inspection: DetachIn
   if (!sameConnection() || !exact || !reference) return;
   const ownership = await control.recovery.inspectOwnership(reference);
   if (!sameConnection() || !ownership) return;
-  if (ownership === 'in_use' && same(reference, control.recovery.connectedReference))
-    control.detachments.restoreDetachInspection(inspection);
   quick.feedback.showCommandDetail(msg('tabMenu.detachOwnership', {
     result: detail ? msg('tabMenu.detachUnknownDetail', { detail }) : msg('tabMenu.detachUnknown'),
     ownership: msg(ownership === 'available' ? 'tabMenu.detachRecoveryAvailable' : 'tabMenu.detachRecoveryInUse'),
@@ -89,7 +87,7 @@ export function projectTabWork(control: Pick<RunnerSession['control'], 'snapshot
   return {
     run: !designBusy && !!control.authenticatedConnection && control.commands.canRunTyped && enabled('run'),
     interrupt: enabled('interrupt'),
-    resume: !designBusy && enabled('resume'),
+    resume: !designBusy && (observation?.run_mode !== 'task-run' || taskFree) && enabled('resume'),
     finalize: !!control.authenticatedConnection && taskFree && enabled('finalize') && approvalAvailable(control),
     settle: taskFree && recoveryIdle && control.snapshot.features?.workloadActions?.operations.includes('workload.settle')
       ? control.recovery.lastDetachedTask : undefined,
@@ -111,14 +109,16 @@ export function interruptContext(session: RunnerSession) {
 }
 
 export function presentTabSettlement({ presentation, quick }: RunnerSession, source: object, result: WorkloadActionResult) {
-  if (result.outcome === 'settled' || result.outcome === 'cancelled' || result.outcome === 'retained') {
+  if (result.outcome === 'settled' || result.outcome === 'cancelled') {
     presentation.notifications.remove(source);
     return quick.feedback.showCommandDetail('');
   }
   const code = result.diagnostic?.failure_code ?? result.diagnostic?.actual_result;
   if (result.outcome === 'outcome_unknown' && code === 'CONTROL_COMPLETION_TIMEOUT')
     return quick.feedback.showCommandDetail(msg('runtime.session.deliveryFailure', { diagnostic: code }), source);
-  quick.feedback.showCommandDetail(typeof code === 'string' ? msg('config.requestFailed', { code }) : msg('config.receiptUnknown'), source);
+  const detail = ['workload.settle', result.outcome, code, result.diagnostic?.actual_result,
+    result.diagnostic?.recommended_next_action].filter(Boolean).join(' · ');
+  quick.feedback.showCommandDetail(msg('config.requestFailed', { code: detail }), source);
 }
 
 async function finalizeReceipt(control: RunnerSession['control'], connection: AuthenticatedRunnerConnection,
@@ -146,13 +146,16 @@ export async function runTabFinalize(session: RunnerSession, connection: Authent
   session.presentation.pages.follow();
   const fields = { api_version: 1, connection_generation: connection.connectionGeneration } as const;
   const feedback = session.quick.feedback;
+  const failed = (result: FeatureResult) => result.state !== 'accepted'
+    || record(result.reply) && operationFailed(result.reply.task_operation);
   const fail = (code?: string | null) => feedback.showCommandDetail(code
-    ? msg('config.requestFailed', { code }) : msg('runtime.references.receiptUnknown'));
+    ? msg('config.requestFailed', { code: 'Task ' + reference.task_number + ' · /finalize · ' + code })
+    : msg('runtime.references.receiptUnknown'));
   try {
     const inspection = await finalizeReceipt(control, connection, { ...fields, operation: 'workload.finalize.inspect' });
     if (!current()) return;
     if (!inspection) return fail();
-    if (inspection.state !== 'accepted' || inspection.phase !== 'completed') return fail(inspection.code);
+    if (inspection.state !== 'accepted' || inspection.phase !== 'completed') return fail(workloadDetail(inspection));
     const selection = record(inspection.reply) && inspection.reply.selection;
     if (!record(selection) || Object.keys(selection).length !== 4 || selection.session_id !== connection.runnerSessionId
       || selection.task_number !== reference.task_number || selection.task_workload_id !== reference.task_workload_id
@@ -168,7 +171,7 @@ export async function runTabFinalize(session: RunnerSession, connection: Authent
       // A local timeout can precede both publication and the final receipt. Keep
       // observing the original request without flagging confirmed work as unsent.
       const notice = {};
-      if (!control.operations.processing)
+      if (!control.operations.observedPending)
         feedback.showCommandDetail(msg('runtime.references.receiptUnknown'), notice);
       if (result && result.phase === 'queued') {
         void control.when(() => {
@@ -180,11 +183,11 @@ export async function runTabFinalize(session: RunnerSession, connection: Authent
         }).then(late => {
           if (!late || !current() || late.state === 'outcome-unknown') return;
           session.presentation.notifications.remove(notice);
-          if (late.state !== 'accepted') fail(late.code || 'FINALIZE_REJECTED');
+          if (failed(late)) fail(workloadDetail(late) || 'FINALIZE_REJECTED');
         });
       }
       await control.fresh().catch(() => {});
-    } else if (result.state !== 'accepted') fail(result.code || 'FINALIZE_REJECTED');
+    } else if (failed(result)) fail(workloadDetail(result) || 'FINALIZE_REJECTED');
   } catch {
     if (current()) {
       fail();

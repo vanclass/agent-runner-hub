@@ -22,6 +22,10 @@ export type TaskOperation = {
   failure_code?: string; first_unproven_effect?: string;
 };
 
+export function operationFailed(operation: unknown) {
+  return record(operation) && ['retained', 'failed', 'rejected'].includes(String(operation.outcome));
+}
+
 export class TaskOperations {
   private scope?: string;
   private subscription?: number | null;
@@ -82,7 +86,8 @@ export class TaskOperations {
   takeOutcomes() {
     return this.returned.splice(0);
   }
-  get processing() { return [...this.observed.values()].some(item => item.outcome === 'pending'); }
+  get observedPending() { return [...this.observed.values()].some(item => item.outcome === 'pending'); }
+  get processing() { return this.outstanding.size > 0 || this.observedPending; }
 
   receive(value: unknown, historical = false) {
     if (!this.scope || !record(value) || typeof value.operation_id !== 'string' || !value.operation_id.trim()
@@ -218,7 +223,7 @@ export function attemptExecution(attempt: WorkAttempt) {
   if (attempt.uncertain || !work || work.state === 'unknown' || work.outcome === 'unknown'
     || work.admission === 'unknown') return 'unverified';
   if (work.terminal) return 'settled';
-  if (work.state === 'suspended' || work.state === 'incomplete') return 'attention';
+  if (work.state === 'suspended' || work.state === 'incomplete' || work.outcome === 'failed') return 'attention';
   return work.admission === 'admitted' && !isInputAttempt(attempt) ? 'running' : 'unverified';
 }
 
@@ -387,8 +392,13 @@ export class RunnerWork {
     const work = attempt.work;
     if (this.hasConfirmedStart(attempt) || observation && this.hasLiveIssueStart(attempt, observation)
       || work?.state === 'delivered' && !attempt.uncertain) return 'delivered';
+    if (work?.admission === 'admitted' && !isInputDelivery(work)) {
+      if (attempt.uncertain) return 'unknown';
+      return work.terminal || ['suspended', 'failed', 'incomplete'].includes(work.state) ? 'delivered' : 'pending';
+    }
     if (attempt.notSent || rejectedBeforeWork(attempt.submission)
-      || !attempt.uncertain && (work?.admission === 'rejected' || work?.terminal)) return 'rejected';
+      || !attempt.uncertain && (work?.admission === 'rejected' || isInputDelivery(work) && work?.terminal)) return 'rejected';
+    if (work?.terminal) return 'unknown';
     return attempt.uncertain ? 'unknown' : 'pending';
   }
   hasLiveObservation(attempt: WorkAttempt) {
@@ -511,6 +521,7 @@ export class RunnerWork {
     if (work.terminal) return work.outcome === 'succeeded' ? 'completed'
       : work.outcome === 'failed' || work.outcome === 'rejected' ? 'failed'
         : work.outcome === 'interrupted' ? 'interrupted' : work.outcome === 'incomplete' ? 'attention' : 'unknown';
+    if (work.outcome === 'failed') return 'failed';
     return ['suspended', 'incomplete'].includes(work.state) ? 'attention' : 'running';
   }
   setViewed(viewed: boolean) {

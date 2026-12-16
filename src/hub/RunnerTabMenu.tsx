@@ -1,12 +1,12 @@
 import { useEffect, useId, useState } from 'react';
 import { ConfirmationDialog } from './ConfirmationDialog';
 import { HubContextMenu, type ContextMenuAnchor, type ContextMenuItem } from './HubContextMenu';
-import { t, type MessageKey } from './i18n';
+import { t, tr, type MessageKey } from './i18n';
 import type { RunnerSession } from './RunnerSession';
 import type { RunnerSessions } from './RunnerSessions';
 import { RunnerRecoveryConfirmation } from './RunnerRecoveryAction';
 import { detachTabWork, interruptContext, runTabFinalize, runTabWork } from './runnerTabWork';
-import type { DetachInspection } from './RunnerDetach';
+import type { DetachDecision, DetachInspection } from './RunnerDetach';
 import { same } from './runnerConfigContract';
 import type { DetachedRecovery } from './RunnerRecovery';
 import { projectManagementAvailable } from './projectManagement';
@@ -19,6 +19,7 @@ const icons = {
   finalize: 'M5 12l4 4L19 6M5 21h14',
   settle: 'M4 12h4l2 3h4l2-3h4M4 12l3-6h10l3 6v7H4z',
   detach: 'M8 5H4v14h4m8-14h4v14h-4M8 12h8m-3-3 3 3-3 3',
+  retryDetach: 'M4 12a8 8 0 1 1 2 5M4 5v7h7',
   export: 'M12 3v12m-4-4 4 4 4-4M5 16v5h14v-5',
   configure: 'M12 7v5l3 2M21 12a9 9 0 1 1-9-9',
   cancel: 'M4 4l16 16M5.6 5.6a9 9 0 0 1 12.8 12.8M3 12a9 9 0 0 0 9 9',
@@ -52,7 +53,8 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
   onSettle: (source: SettlementSource) => void;
 }) {
   const [confirmation, setConfirmation] = useState<Confirmation>();
-  const [detach, setDetach] = useState<{ anchor: ContextMenuAnchor; inspection: DetachInspection }>();
+  const [attempt, retry] = useState(0);
+  const [detach, setDetach] = useState<{ anchor: ContextMenuAnchor; session: RunnerSession; key: string; decision: DetachDecision }>();
   const [manualRecovery, setManualRecovery] = useState<{
     anchor: ContextMenuAnchor; candidate: DetachedRecovery; connection: string;
   }>();
@@ -62,15 +64,16 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
     ? session.control.recovery.recoverableLast : undefined;
   const authenticated = session?.control.authenticatedConnection;
   const recoveryConnection = authenticated && JSON.stringify(authenticated);
-  const connection = session?.actions.detachConnection?.connectionGeneration;
+  const connection = anchor && !session?.control.detachments.pending && session?.control.detachments.key;
   useEffect(() => {
-    if (!anchor || !session || connection === undefined) return;
+    if (!anchor || !session || !connection) return;
     let open = true;
-    void session.control.detachments.inspectDetach().then(inspection => {
-      if (open && inspection) setDetach({ anchor, inspection });
+    void session.control.detachments.inspectDetach().then(decision => {
+      if (open && decision && controls.get(id) === session && session.control.detachments.key === connection)
+        setDetach({ anchor, session, decision, key: connection });
     });
     return () => { open = false; };
-  }, [anchor, session, connection]);
+  }, [anchor, session, connection, attempt, id, controls]);
   useEffect(() => {
     if (!anchor || !session || !candidate || !recoveryConnection) return;
     let open = true;
@@ -85,9 +88,11 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
     const current = () => controls.get(id) === session;
     if (confirmation.kind === 'recover') return <RunnerRecoveryConfirmation invoker={invoker}
       onCancel={closeConfirmation} onConfirm={() => { closeConfirmation(); if (current()) controls.restarts.recover(id); }} />;
-    if (confirmation.kind === 'detach') return <ConfirmationDialog title={t('tabMenu.detach')} describedBy={descriptionId} invoker={invoker}
-      description={<p id={descriptionId}>{t('tabMenu.detachDetail', { name })}</p>}
-      cancelLabel={t('tabMenu.no')} confirmLabel={t('tabMenu.detach')} onCancel={closeConfirmation}
+    if (confirmation.kind === 'detach') return <ConfirmationDialog
+      title={t(confirmation.inspection.reconcile ? 'tabMenu.reconcile' : 'tabMenu.detach')} describedBy={descriptionId} invoker={invoker}
+      description={<p id={descriptionId}>{t(confirmation.inspection.reconcile ? 'tabMenu.reconcileDetail' : 'tabMenu.detachDetail',
+        { name, workload: confirmation.inspection.selection.workload_id })}</p>}
+      cancelLabel={t('tabMenu.no')} confirmLabel={t(confirmation.inspection.reconcile ? 'tabMenu.reconcile' : 'tabMenu.detach')} onCancel={closeConfirmation}
       onConfirm={() => {
         closeConfirmation();
         if (current()) void detachTabWork(session, confirmation.inspection, controls.recentWork.eligible(id)?.selection);
@@ -140,9 +145,28 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
     }));
     if (work.cancel) autoResume.push(item('cancel', 'tabMenu.cancelAutoResume', () => { if (current()) void runTabWork(session, 'cancel'); }));
   }
-  if (session && detach?.anchor === anchor && session.actions.canDetach(detach.inspection))
-    workItems.push(item('detach', 'tabMenu.detach', () =>
-      setConfirmation({ kind: 'detach', session, inspection: detach.inspection, invoker: anchor.invoker })));
+  const owner = session?.control.detachments;
+  if (session && owner?.applicable) {
+    const decision = detach?.anchor === anchor && detach.key === connection && detach.session === session
+      ? detach.decision : undefined;
+    const inspection = decision?.kind === 'eligible' ? decision.inspection : undefined;
+    const enabled = inspection && session.actions.canDetach(inspection);
+    const detail = !connection ? t('tabMenu.detachUnavailable') : !decision ? t('tabMenu.detachPending')
+      : decision.kind === 'failed' ? t('tabMenu.detachInspectionFailed', { detail: tr(decision.detail) })
+      : decision.kind === 'unavailable' ? tr(decision.detail)
+      : !enabled ? t('tabMenu.detachBusy') : inspection?.reconcile ? t('tabMenu.reconcile') : undefined;
+    workItems.push({ ...item('detach', 'tabMenu.detach', () => {
+      if (inspection && current() && session.actions.canDetach(inspection))
+        setConfirmation({ kind: 'detach', session, inspection, invoker: anchor.invoker });
+    }, !enabled), secondaryText: detail, disabledReason: !enabled ? detail : undefined });
+    if (decision?.kind === 'failed') workItems.push({
+      ...item('retryDetach', 'tabMenu.retryDetach', () => {
+        owner.invalidate();
+        setDetach(undefined);
+        retry(value => value + 1);
+      }), keepOpen: true,
+    });
+  }
   if (session && authenticated && candidate && manualRecovery?.anchor === anchor && manualRecovery.candidate === candidate
     && manualRecovery.connection === recoveryConnection && restart !== 'running') {
     const connection = authenticated;

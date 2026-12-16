@@ -44,7 +44,10 @@ for (const single of [false, true]) test('Command rejection receipts stay visibl
       Object.assign(result, { state: 'rejected', phase: 'completed', code });
       return fixture.publish(id);
     }, { command, code });
-    await expect(page.locator('.runner-output-diagnostic').filter({ hasText: code })).toBeVisible();
+    const card = page.locator('.runner-output-diagnostic').filter({ hasText: code });
+    await expect(card).toBeVisible();
+    await expect(card).toContainText(command.split(' ')[0]);
+    await expect(card).not.toContainText('Instruction was not accepted');
     await expect(page.locator('.hub-activity')).toBeEmpty();
   }
 });
@@ -93,6 +96,31 @@ test('Late presentation retires only its own repeated Work rejection', async ({ 
   await page.getByRole('button', { name: 'Restore failed draft', exact: true }).click();
   await expect(input).toHaveValue(instruction);
   await expect(page.locator('.attachment-chip')).toContainText('draft.txt');
+});
+
+test('Admitted Task validation failure keeps the work identity without restoring or resending the draft', async ({ page }) => {
+  await transport(page, undefined, { work: true, auto: true, workMode: 'dispatch' });
+  await configure(page); await create(page);
+  const { session } = await mountedRunner(testBrowser(page, expect), 'identity');
+  const input = page.locator('.runner-composer textarea');
+  await input.fill('Validate once'); await input.press('Enter');
+  await expect.poll(() => page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.work?.state, session))
+    .toBe('dispatching');
+  await page.evaluate(id => {
+    const f = window.__nativeFixture, feature = f.sessions.get(id).feature;
+    const work = { ...feature.work, run_mode: 'task-run', work_id: { kind: 'task', id: 'test-workload' },
+      state: 'failed', admission: 'admitted', outcome: 'failed', terminal: true, owner: 'task_lifecycle',
+      event_id: feature.work.event_id + 2, started_event_id: feature.work.event_id + 1,
+      code: 'BROWSER_CLEANUP_UNCONFIRMED', result: { stage: 'validation', recommended_next_action: 'inspect status' } };
+    f.notify(id, 'work.changed', { change: 'updated', work });
+  }, session);
+  const card = page.locator('.runner-output-diagnostic').filter({ hasText: 'BROWSER_CLEANUP_UNCONFIRMED' });
+  await expect(card).toContainText('test-workload');
+  await expect(card).toContainText('validation');
+  await expect(input).toHaveValue('');
+  await expect(page.getByText(/Instruction was not accepted/)).toHaveCount(0);
+  expect(await page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.requests
+    .filter(r => r.operation === 'work.submit').length, session)).toBe(1);
 });
 
 test('Terminal not_started retires uncertainty and the same composer sends again', async ({ page }) => {
@@ -162,6 +190,7 @@ for (const mode of ['Pure Direct Run', 'Direct Run', 'Issue Run', 'Subagent Run'
     await editor.press('Enter');
     const diagnostic = page.locator('.runner-output-diagnostic');
     await expect(diagnostic).toContainText('FIXTURE_TARGET_REQUIRED');
+    await expect(page.getByRole('button', { name: 'Restore failed draft' })).toBeVisible();
     const attempt = await mountedRunner(browser, 'submission-state', { session, instruction });
     expect(attempt.work).toEqual([expect.objectContaining({ matchesInstruction: true,
       requestId: expect.any(Number), receiptState: 'rejected', notSent: false, uncertain: false })]);

@@ -1,12 +1,12 @@
 import { msg, type HubText } from './i18n';
 import type { RunnerStatusNotifications } from './RunnerStatusNotifications';
-import { failedBeforeExecution, isInputDelivery, type WorkAttempt } from './runnerWork';
+import { failedBeforeExecution, isInputDelivery, matchesWorkReference, operationFailed, rejectedBeforeWork, type WorkAttempt } from './runnerWork';
 import type { RunnerControl, RunnerObservation } from './runnerControl';
 import type { CommandAttempt } from './RunnerCommands';
 import type { BriefResult } from './RunnerBrief';
 import type { RunnerTypedRun } from './RunnerTypedRun';
 import type { RunnerReferenceSelection } from './referenceSelection';
-import { same } from './runnerConfigContract';
+import { record, same, workloadDetail } from './runnerConfigContract';
 
 
 export type SubmissionReceipt = WorkAttempt | BriefResult | CommandAttempt
@@ -37,11 +37,11 @@ export function runnerOwnsPresentation(disposition: unknown) {
 export function retainsRejectedDraft(receipt: SubmissionReceipt) {
   if (!('notSent' in receipt) || receipt.notSent || receipt.uncertain) return false;
   const { submission, work } = receipt;
+  if (rejectedBeforeWork(submission) && !work) return true;
   return submission?.phase === 'completed' && submission.state === 'accepted'
     && work?.origin === 'api' && work.submission_request_id === submission.id
-    && work.owner === 'input_admission' && work.admission === 'rejected' && work.state === 'rejected'
-    && work.terminal && work.run_mode === 'task-run' && work.work_id === null
-    && work.started_event_id === 0 && work.code === 'TARGET_BINDING_MISMATCH';
+    && work.admission === 'rejected' && work.state === 'rejected' && work.terminal
+    && !isInputDelivery(work) && work.started_event_id === 0;
 }
 
 function submissionDisposition(control: RunnerControl, receipt: SubmissionReceipt) {
@@ -90,6 +90,8 @@ export function submissionOutcome(control: RunnerControl, receipt: SubmissionRec
     if (receipt.notSent) return { state: 'not-sent' as const,
       detail: msg('runtime.entry.unsent', { reason: receipt.submission?.code || msg('work.unavailable') }) };
     const state = control.work.delivery(receipt, control.observationFresh ? control.snapshot.observation : undefined);
+    if (state === 'delivered' && receipt.work?.outcome === 'failed')
+      return { state, detail: admittedFailure(control, receipt.work) };
     if (state === 'rejected' && failedBeforeExecution(receipt.work))
       return { state, detail: msg('work.failedBeforeExecution', { code: receipt.work?.code }) };
     if (isInputDelivery(receipt.work) && (state === 'delivered' || state === 'rejected')) {
@@ -107,10 +109,15 @@ export function submissionOutcome(control: RunnerControl, receipt: SubmissionRec
   }
   if ('state' in receipt) {
     if (receipt.retired) return { state: 'delivered' as const, detail: '' };
-    const rejected = receipt.state === 'completed' && receipt.result?.state !== 'accepted';
+    const rejected = receipt.state === 'completed' && (receipt.result?.state !== 'accepted'
+      || operationFailed(receipt.result.task_operation));
+    const task = receipt.result?.task_operation?.task_number ?? receipt.taskNumber;
     return { state: rejected ? 'rejected' as const
       : receipt.state === 'completed' ? 'delivered' as const : receipt.state,
-    detail: rejected ? msg('work.rejected', { code: receipt.result?.code || '' })
+    detail: rejected ? msg('config.requestFailed', { code: [receipt.result?.command.split(/\s+/)[0],
+      task && 'Task ' + task, receipt.result?.code || receipt.result?.task_operation?.failure_code
+        || receipt.result?.ownerStatus,
+      receipt.result?.task_operation?.first_unproven_effect].filter(Boolean).join(' · ') })
       : receipt.admission.state === 'not-sent' ? receipt.admission.detail
         : receipt.state === 'not-sent' ? msg('runtime.entry.unsent', { reason: receipt.result?.code || '' })
         : receipt.state === 'unknown' ? msg('runtime.session.deliveryFailure', {
@@ -122,6 +129,27 @@ export function submissionOutcome(control: RunnerControl, receipt: SubmissionRec
   return { state: !result ? 'pending' as const : result.state === 'accepted' ? 'delivered' as const : result.state,
   detail: !result ? msg('brief.runRequesting') : result.state === 'accepted'
     ? msg('interaction.runDelivered') : result.detail };
+}
+
+function admittedFailure(control: RunnerControl, work: NonNullable<WorkAttempt['work']>) {
+  const result = record(work.result) ? work.result : {};
+  const details = workloadDetail({ code: work.code, reply: result });
+  const reference = control.recovery.connectedReference;
+  const matched = reference && matchesWorkReference(work, reference);
+  const task = matched && reference.family === 'task-run' ? 'Task ' + reference.task_number : undefined;
+  const next = matched && control.observationFresh && control.snapshot.observation?.execution.work_next_command;
+  const code = [task ?? work.work_id?.kind, work.work_id?.id, work.owner, details,
+    !result.recommended_next_action && next].filter(Boolean).join(' · ');
+  return msg(result.execution_outcome === 'not_started' ? 'work.failedBeforeExecution' : 'work.admittedFailure', { code });
+}
+
+export function presentWorkFailure(notifications: RunnerStatusNotifications, control: RunnerControl, attempt: WorkAttempt) {
+  const { work } = attempt;
+  if (!work || work.admission !== 'admitted' || work.outcome !== 'failed' || work.operation_id
+    || work.termination_action || isInputDelivery(work) || attempt.uncertain) return;
+  const redundant = () => same(workOutcome(work), workOutcome(attempt.work))
+    && runnerOwnsPresentation(attempt.work?.presentation_disposition);
+  if (!redundant()) notifications.publish(work, { text: admittedFailure(control, work) }, undefined, redundant);
 }
 
 function workOutcome(work: WorkAttempt['work']) {
@@ -139,7 +167,7 @@ export function presentSubmission(notifications: RunnerStatusNotifications, cont
       && runnerOwnsPresentation(submissionDisposition(control, receipt));
     if (redundant()) notifications.remove(receipt);
     else notifications.publish(receipt, {
-      text: ('notSent' in receipt || 'state' in receipt) && typeof detail === 'object' && detail.key === 'work.rejected'
+      text: 'notSent' in receipt && typeof detail === 'object' && detail.key === 'work.rejected'
         ? msg('lifecycle.submissionRejected', { code: detail.values?.code }) : msg('lifecycle.submissionResult', { detail }),
     }, undefined, redundant);
   } else if (state === 'not-sent') {

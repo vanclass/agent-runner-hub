@@ -203,7 +203,7 @@ fn exact_direct_successor_requires_owned_process_reference_and_original_final_re
 #[test]
 fn selected_direct_adoption_keeps_the_original_request_across_confirmation_and_successor() {
     direct_successor(features::Request::Recovery(recovery::Request::Adopt {
-        api_version: 1, reference: reference(), replay_history: None, direct_turn_id: None, project: None,
+        api_version: 1, reference: reference(), replay_history: None, direct_turn_id: None, project: None, connection_generation: None,
     }), true);
 }
 fn direct_successor(request: features::Request, selected: bool) {
