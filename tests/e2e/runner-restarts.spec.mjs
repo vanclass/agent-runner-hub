@@ -199,6 +199,36 @@ for (const kind of ['task', 'issue']) {
   });
 }
 
+test('Stopped recovery supersedes active lifecycle Work only for the supervised Task', async ({ page }) => {
+  await owner(page, 1, { recoveryContexts: [] }, true);
+  const result = await page.evaluate(async () => {
+    const { terminalWork } = await import('/tests/fixtures/work.ts');
+    const [session] = window.__originals, { control } = session;
+    const f = window.__nativeFixture, native = f.sessions.get(control.sessionId);
+    native.feature.config.current.run_mode = 'task-run';
+    native.control.activity = 'suspended';
+    Object.assign(native.control.observation.execution, { lifecycle_state: 'VALIDATING', owned_execution_alive: false,
+      task_phase_active: false, task_authority_retained: true, recovery_supervision_active: true });
+    await control.fresh();
+    const work = terminalWork(1, 12, { run_mode: 'task-run', work_id: { kind: 'task', id: 'original' },
+      started_event_id: 5, owner: 'task_lifecycle' });
+    control.work.receive({ change: 'created', work });
+    const sample = () => [control.work.observedActivity, control.work.hasExecution('task-run'), session.actions.restart];
+    const before = sample();
+    native.connectedRecovery = { runMode: 'task-run', disposition: 'incomplete', reference: {
+      version: 1, family: 'task-run', repository_namespace: 'fixture', task_number: '1', task_workload_id: 'original' } };
+    f.notify(control.sessionId, 'recovery.changed', f.connectedRecovery(native));
+    const stopped = sample();
+    native.control.activity = 'running';
+    native.control.observation.execution.task_phase_active = true;
+    await control.fresh();
+    return [before, stopped, sample()];
+  });
+  const running = ['running', true, 'deferred'];
+  expect(result).toEqual([running, ['attention', false, 'available'], running]);
+  await cleanup(page);
+});
+
 test('detach does not revive an older allocation or release conflicting owner evidence', async ({ page }) => {
   await owner(page);
   expect(await page.evaluate(async () => {

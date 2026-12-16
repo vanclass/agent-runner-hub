@@ -217,14 +217,10 @@ function detached(attempt: WorkAttempt) {
     && (work.run_mode === 'task-run' || work.run_mode === 'issue-run');
 }
 
-export function attemptExecution(attempt: WorkAttempt) {
-  if (attempt.notSent || rejectedBeforeWork(attempt.submission) || detached(attempt)) return 'settled';
-  const work = attempt.work;
-  if (attempt.uncertain || !work || work.state === 'unknown' || work.outcome === 'unknown'
-    || work.admission === 'unknown') return 'unverified';
-  if (work.terminal) return 'settled';
-  if (work.state === 'suspended' || work.state === 'incomplete' || work.outcome === 'failed') return 'attention';
-  return work.admission === 'admitted' && !isInputAttempt(attempt) ? 'running' : 'unverified';
+export function stoppedTaskRecovery({ activity, observation }: ControlSnapshot) {
+  return activity === 'suspended' && observation?.run_mode === 'task-run'
+    && observation.execution.recovery_supervision_active === true
+    && observation.execution.owned_execution_alive === false && observation.execution.task_phase_active === false;
 }
 
 function unresolved(attempt: WorkAttempt) {
@@ -268,6 +264,7 @@ export function issueUserAction(attempt: WorkAttempt | undefined, observation: R
 const nonempty = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
 
 export interface WorkTransport {
+  supervisedTask?(): RecoveryReference | undefined;
   identity(): ConfigIdentity | undefined;
   available(operation: WorkRequest['operation'], attachmentLease?: symbol): boolean;
   submit(session: string, request: WorkRequest, ticket?: string): Promise<FeatureAdmission>;
@@ -383,10 +380,26 @@ export class RunnerWork {
     return this.latest(this.attempts.filter(attempt => !isInputAttempt(attempt) && !detached(attempt)
       && (attempt.work || !rejectedBeforeWork(attempt.submission))));
   }
+  // A validation checkpoint can publish active again after the recovery failure.
+  // Only the corresponding supervised Task has stopped executing.
+  private supervised(work: WorkObservation) {
+    if (work.run_mode !== 'task-run' || work.owner !== 'task_lifecycle' || work.state !== 'active') return false;
+    const reference = this.transport.supervisedTask?.();
+    return reference?.family === 'task-run' && matchesWorkReference(work, reference);
+  }
+  attemptExecution(attempt: WorkAttempt) {
+    if (attempt.notSent || rejectedBeforeWork(attempt.submission) || detached(attempt)) return 'settled';
+    const work = attempt.work;
+    if (attempt.uncertain || !work || work.state === 'unknown' || work.outcome === 'unknown'
+      || work.admission === 'unknown') return 'unverified';
+    if (work.terminal) return 'settled';
+    if (this.supervised(work) || work.state === 'suspended' || work.state === 'incomplete' || work.outcome === 'failed') return 'attention';
+    return work.admission === 'admitted' && !isInputAttempt(attempt) ? 'running' : 'unverified';
+  }
   hasExecution(mode: string) {
     return this.attempts.some(attempt => attempt.work?.run_mode === mode && !attempt.work.terminal && !detached(attempt)
       && ['execution_started', 'active'].includes(attempt.work.state)
-      && this.hasConfirmedStart(attempt));
+      && !this.supervised(attempt.work) && this.hasConfirmedStart(attempt));
   }
   delivery(attempt: WorkAttempt, observation?: RunnerObservation) {
     const work = attempt.work;
@@ -522,7 +535,7 @@ export class RunnerWork {
       : work.outcome === 'failed' || work.outcome === 'rejected' ? 'failed'
         : work.outcome === 'interrupted' ? 'interrupted' : work.outcome === 'incomplete' ? 'attention' : 'unknown';
     if (work.outcome === 'failed') return 'failed';
-    return ['suspended', 'incomplete'].includes(work.state) ? 'attention' : 'running';
+    return this.supervised(work) || ['suspended', 'incomplete'].includes(work.state) ? 'attention' : 'running';
   }
   setViewed(viewed: boolean) {
     this.viewed = viewed;
@@ -534,7 +547,7 @@ export class RunnerWork {
       || !this.discoverySupported || !this.coverage || !this.inventoryVerified;
     let attention = false;
     for (const attempt of this.attempts) {
-      const state = attemptExecution(attempt);
+      const state = this.attemptExecution(attempt);
       if (state === 'running') return state;
       if (state === 'attention') attention = true;
       if (state === 'unverified') uncertain = true;

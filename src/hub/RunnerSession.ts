@@ -25,7 +25,7 @@ import { same } from './runnerConfigContract';
 import { RunnerTabIdentity } from './RunnerTabIdentity';
 import type { CatalogDestination } from './RunnerOptionCatalogs';
 import { defaultsFor } from './startupDefaults';
-import { browserAuthentication, issueUserAction, type WorkObservationListener } from './runnerWork';
+import { browserAuthentication, issueUserAction, stoppedTaskRecovery, type WorkObservationListener } from './runnerWork';
 import type { HubSelections } from './HubSelections';
 import { RunnerRoleSelection } from './RunnerRoleSelection';
 import { RunnerQuickConfig } from './RunnerQuickConfig';
@@ -529,10 +529,7 @@ export class RunnerSession {
     else if (settlementActivity === 'activity.settlementResponse') activity = 'attention';
     else if (observedActivity === 'idle' && settlementActivity) activity = 'starting';
     else if (observation && !this.control.observationFresh && observedActivity === 'running') activity = 'unknown';
-    else if (observedActivity === 'suspended' && observation?.run_mode === 'task-run'
-      && observation.execution.recovery_supervision_active === true
-      && observation.execution.owned_execution_alive === false && observation.execution.task_phase_active === false)
-      activity = 'recovery';
+    else if (stoppedTaskRecovery(this.control.snapshot)) activity = 'recovery';
     else activity = observedActivity ?? 'unknown';
     const groups = activity === 'mixed' ? observation?.issue_run_activity_groups : undefined;
     const issueRunActivityGroups = groups && Number.isSafeInteger(groups.active) && groups.active > 0

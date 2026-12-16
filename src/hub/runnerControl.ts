@@ -4,7 +4,7 @@ import type { ReferenceSnapshot } from './referenceSelection';
 import { RunnerImages } from './runnerImages';
 import { RunnerConfigService } from './RunnerConfigService';
 import type { CatalogDestination } from './RunnerOptionCatalogs';
-import { issueUserAction, RunnerWork, TaskOperations, type TaskOperation, type WorkObservationListener } from './runnerWork';
+import { issueUserAction, RunnerWork, stoppedTaskRecovery, TaskOperations, type TaskOperation, type WorkObservationListener } from './runnerWork';
 import { RunnerBrief } from './RunnerBrief';
 import { RunnerTypedRun } from './RunnerTypedRun';
 import type { RunRequest } from './runnerRunContract';
@@ -240,6 +240,8 @@ export class RunnerControl {
       submit: (id, request) => submitRunnerFeature(id, 'session_config', request),
     }, changed, catalogs);
     this.work = new RunnerWork({
+      supervisedTask: () => this.observationFresh && !this.snapshot.deliveryIncomplete && stoppedTaskRecovery(this.snapshot)
+        ? this.recovery.connectedReference : undefined,
       identity: () => this.id && this.snapshot.features
         ? { session: this.id, generation: this.snapshot.features.generation } : undefined,
       available: (operation, lease) => !this.stopped && (!this.tabClosing || operation === 'work.list') && this.snapshot.state === 'ready'

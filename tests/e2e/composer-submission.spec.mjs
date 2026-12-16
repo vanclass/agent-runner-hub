@@ -52,6 +52,28 @@ for (const single of [false, true]) test('Command rejection receipts stay visibl
   }
 });
 
+test('Separate Resume failures keep their own Task diagnostics after repeated snapshots', async ({ page }) => {
+  await transport(page, undefined, { work: true, auto: true, captureHubLog: true });
+  await configure(page); await create(page);
+  const input = page.locator('.runner-composer textarea');
+  const cards = page.locator('.runner-output-diagnostic').filter({ hasText: '/resume' });
+  for (const n of [1, 2]) {
+    await input.fill('/resume'); await input.press('Enter');
+    await page.waitForFunction(n => window.__nativeFixture.commands.filter(c => c.command === '/resume').length === n, n);
+    await page.evaluate(async n => {
+      const f = window.__nativeFixture, { id } = f.commands.at(-1);
+      const result = f.sessions.get(id).control.results.filter(item => item.command === '/resume').at(-1);
+      Object.assign(result, { state: 'failure', phase: 'completed', code: 'RESUME_FAILED_' + n,
+        presentation_disposition: 'client_required' });
+      await f.publish(id);
+      await f.publish(id);
+    }, n);
+    await expect(cards).toHaveCount(n);
+    await expect(cards.filter({ hasText: 'RESUME_FAILED_' + n })).toHaveCount(1);
+  }
+  await expect(page.getByText(/Instruction was not accepted/)).toHaveCount(0);
+});
+
 test('Late presentation retires only its own repeated Work rejection', async ({ page }) => {
   await transport(page, undefined, { work: true, auto: true, workMode: 'dispatch', clipboard: true });
   await configure(page); await create(page);
@@ -119,6 +141,61 @@ test('Admitted Task validation failure keeps the work identity without restoring
   await expect(card).toContainText('validation');
   await expect(input).toHaveValue('');
   await expect(page.getByText(/Instruction was not accepted/)).toHaveCount(0);
+  expect(await page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.requests
+    .filter(r => r.operation === 'work.submit').length, session)).toBe(1);
+});
+
+for (const sequence of ['validation', 'already incomplete'])
+test('Admitted Task recovery records one failure without rejection during ' + sequence, async ({ page }) => {
+  await transport(page, undefined, { work: true, auto: true, workMode: 'dispatch', captureHubLog: true });
+  await configure(page); await create(page);
+  const browser = testBrowser(page, expect);
+  const { session } = await mountedRunner(browser, 'identity');
+  const input = page.locator('.runner-composer textarea');
+  await input.fill('Validate once'); await input.press('Enter');
+  await page.waitForFunction(id => window.__nativeFixture.sessions.get(id).feature.work?.state === 'dispatching', session);
+  const publish = changes => page.evaluate(({ session, changes }) => {
+    const f = window.__nativeFixture, feature = f.sessions.get(session).feature;
+    const work = { ...feature.work, ...changes, event_id: feature.work.event_id + 1 };
+    feature.work = work;
+    feature.observations.set(work.observation_id, work);
+    f.notify(session, 'work.changed', { change: 'updated', work });
+    return work;
+  }, { session, changes });
+  const code = 'BROWSER_CLEANUP_UNCONFIRMED';
+  await publish({ admission: 'admitted', run_mode: 'task-run', state: 'instruction_admitted', owner: 'input_admission',
+    result: null, presentation_disposition: null, interruption_event_id: 0, termination_action: '', operation_id: '' });
+  await publish({ work_id: { kind: 'task', id: 'cleanup-workload' }, owner: 'task' });
+  const bound = await publish({ owner: 'task_lifecycle' });
+  await publish({ state: 'execution_started', started_event_id: bound.event_id + 1,
+    execution_id: 'exec', owner: 'execution_turn' });
+  await publish({ state: 'active' });
+  await publish({ owner: 'task_lifecycle' });
+  const cards = page.locator('.runner-output-diagnostic');
+  const outcomes = () => page.evaluate(() => window.__nativeFixture.logRecords
+    .filter(record => record.operation === 'work-outcome').map(record => record.code));
+  if (sequence === 'validation') {
+    await publish({ state: 'unknown', outcome: 'unknown', code: 'WORK_OUTCOME_UNKNOWN', owner: 'submission_result' });
+    await publish({ state: 'active', outcome: 'pending', owner: 'task_lifecycle', code: '' });
+    await publish({ presentation_disposition: 'runner_published' });
+  } else {
+    await publish({ state: 'suspended', owner: 'task_suspension' });
+    await publish({ state: 'incomplete', outcome: 'incomplete', owner: 'task_lifecycle' });
+    await expect.poll(outcomes).toContain('incomplete');
+  }
+  await expect(cards).toHaveCount(0);
+  await publish({ state: 'incomplete', outcome: 'incomplete', code, presentation_disposition: null });
+  await publish({});
+  await expect.poll(outcomes).toEqual([sequence === 'validation' ? 'WORK_OUTCOME_UNKNOWN' : 'incomplete', code]);
+  await expect(cards).toHaveCount(0);
+  await expect(input).toHaveValue('');
+  await expect(page.getByRole('button', { name: 'Restore failed draft' })).toHaveCount(0);
+  expect((await mountedRunner(browser, 'state')).work).toMatchObject({
+    code, terminal: false, admission: 'admitted', outcome: 'incomplete', work_id: { id: 'cleanup-workload' },
+  });
+  await publish({ state: 'active', outcome: 'pending', code: '' });
+  await expect(cards).toHaveCount(0);
+  expect((await outcomes()).filter(item => item === code)).toHaveLength(1);
   expect(await page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.requests
     .filter(r => r.operation === 'work.submit').length, session)).toBe(1);
 });

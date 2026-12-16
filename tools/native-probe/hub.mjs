@@ -151,6 +151,7 @@ export async function runProbe(args, { smoke = false } = {}) {
   if (process.platform === 'win32') cases.push(taskDeferredRestart(runnerRoot),
     taskActivity(values.get('--producer-source')),
     taskActivity(values.get('--producer-source'), 'task-supervision'),
+    taskActivity(values.get('--producer-source'), 'task-cleanup-failure'),
     taskActivity(values.get('--producer-source'), 'task-detach-recover'),
     taskAvailability(values.get('--producer-source'), false, true),
     taskAvailability(values.get('--producer-source')), taskAvailability(values.get('--producer-source'), true));

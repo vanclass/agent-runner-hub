@@ -174,8 +174,24 @@ def run(args, installation, signals, case):
         runner, state, target = availability(case, root, session, mixed=args.hub_presentation)
     else:
         runner, state, target = (successor(case, root, session, retained) if restart else create(case, root, session))
-    if cold_task:
+    cleanup_failure = (signals / "cleanup-failure").exists()
+    if cold_task or cleanup_failure:
         runner.console.stdout = sys.stdout
+    if cleanup_failure:
+        runner.console.stderr = sys.stderr
+        from runner.errors import RunnerError
+
+        failure = RunnerError("BROWSER_CLEANUP_UNCONFIRMED", "browser_execution",
+            "observe_chrome_window_return", actual_result="WINDOW_RETURN_UNVERIFIED",
+            recommended_next_action="Inspect the retained window receipt before retrying.",
+            retryable=True, details=dict(window_return_code="WINDOW_RETURN_UNVERIFIED",
+                cleanup_verified=False, assignment_retained=True, receipt="retained.window.json",
+                secondary_diagnostics=[dict(child_code="WINDOW_RETURN_UNVERIFIED")]))
+        # Keep cleanup unproven at the accepted Task boundary. Current Runner can
+        # otherwise settle a retained browser return as an ordinary suspension.
+        case.enterContext(patch.object(runner, "_release_browser_workload", side_effect=failure))
+        case.enterContext(patch.object(runner._task_pipeline, "_cleanup_attempt_already_failed",
+                                      side_effect=lambda error: error is failure))
     preparation_failure = (signals / "preparation-failure").is_file()
     if preparation_failure:
         from runner.errors import RunnerError
@@ -249,6 +265,9 @@ def run(args, installation, signals, case):
                     packet = take()
                     if packet:
                         event = json.loads(packet)
+                        if cleanup_failure and event["event_type"] == "work.changed":
+                            with (signals / (session + ".work")).open("a", encoding="utf-8") as out:
+                                print(json.dumps(event["payload"]["work"]), file=out)
                         if event["event_type"] == "runner.observation.changed":
                             sample = event["payload"]["observation"]
                             with (signals / (session + ".jsonl")).open("a", encoding="utf-8") as out:
@@ -352,7 +371,16 @@ def run(args, installation, signals, case):
                 except Empty:
                     request = None
                 if request:
-                    if preparation_failure:
+                    if cleanup_failure:
+                        try:
+                            controller._consume_live_input_request(request)
+                        except RunnerError as error:
+                            if error is not failure:
+                                raise
+                            output, preparation = controller._handle_runner_error(error)
+                            controller._apply_recovery_required_disposition(output, preparation)
+                            state = controller.state
+                    elif preparation_failure:
                         try:
                             controller._consume_live_input_request(request)
                         except RunnerError as error:

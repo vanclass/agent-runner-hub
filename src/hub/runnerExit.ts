@@ -1,6 +1,6 @@
 import { executionActive } from './RunnerRestarts';
 import type { RunnerControl } from './runnerControl';
-import { attemptExecution, matchesWorkReference } from './runnerWork';
+import { matchesWorkReference } from './runnerWork';
 
 type ExitEvidence = Pick<RunnerControl, 'snapshot' | 'observationFresh' | 'work' | 'recovery'>;
 
@@ -23,7 +23,7 @@ export function runnerExitRisk({ snapshot, observationFresh, work, recovery }: E
   const retained = durable && recovery.saved?.runMode === mode && reference;
   let waiting = false;
   for (const attempt of work.attempts) {
-    const state = attemptExecution(attempt);
+    const state = work.attemptExecution(attempt);
     if (state === 'unverified') return 'unknown';
     if (state === 'running') return 'active';
     if (state !== 'attention') continue;

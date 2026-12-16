@@ -118,6 +118,7 @@ export function taskActivity(source, id = 'task-activity') {
       await signal('availability');
       await signal('activity');
       if (supervised) await signal('supervised');
+      if (id === 'task-cleanup-failure') await signal('cleanup-failure');
       if (id === 'task-detach-recover') await signal('adoption');
       await readyInstalledHub(browser, root);
     },
@@ -173,6 +174,65 @@ export function taskActivity(source, id = 'task-activity') {
         if (supervised) return await verifySupervision(hub, connection, read, directory);
         await submit(goal);
         await capture('running');
+        if (id === 'task-cleanup-failure') {
+          await signal('release');
+          const initial = samples[0];
+          await hub.wait(async () => {
+            const current = await mountedRunner(browser, 'state');
+            return current?.sidebar === 'recovery' && current.observation?.execution.recovery_supervision_active;
+          }, 'Missing supervised browser failure');
+          const events = (await fs.readFile(path.join(root, 'signals', initial.runner + '.work'), 'utf8'))
+            .trim().split('\n').map(line => JSON.parse(line));
+          const current = await mountedRunner(browser, 'state');
+          const receipt = await mountedRunner(browser, 'submission-state', { session: connection.session, instruction: goal });
+          const code = 'BROWSER_CLEANUP_UNCONFIRMED';
+          const failure = events.find(w => w.code === code);
+          assert.equal(failure?.work_id.id, initial.published.workload);
+          assert.equal(failure.observation_id, initial.work);
+          assert.equal(failure.owner, 'task_lifecycle');
+          assert.equal(failure.result, null);
+          assert.equal(failure.presentation_disposition, null);
+          const earlier = events.filter(w => w.observation_id === initial.work && w.event_id < failure.event_id);
+          assert.ok(earlier.some(w => w.state === 'execution_started' && w.event_id === failure.started_event_id));
+          assert.equal(earlier.at(-1).presentation_disposition, 'runner_published');
+          assert.equal(failure.admission, 'admitted');
+          assert.equal(failure.state, 'incomplete');
+          assert.equal(failure.outcome, 'incomplete');
+          assert.equal(failure.terminal, false);
+          assert.equal(current.work.work_id.id, failure.work_id.id);
+          assert.equal(receipt.work.length, 1);
+          assert.equal(receipt.work[0].receiptState, 'accepted');
+          assert.equal(receipt.work[0].requestId, failure.submission_request_id);
+          assert.equal(receipt.work[0].uncertain, false);
+          assert.equal(receipt.work[0].notSent, false);
+          assert.equal(current.identity.session, connection.session);
+          assert.equal(current.connectedLifecycle.reference.task_workload_id, failure.work_id.id);
+          assert.ok(current.connectedLifecycle.reference.task_number);
+          assert.equal(current.observation.execution.work_next_command, '/resume');
+          assert.equal(receipt.draft, '');
+          const buffer = (await mountedRunner(browser, 'buffer')).full;
+          assert.equal(buffer.split(code).length, 2);
+          assert.match(buffer, /WINDOW_RETURN_UNVERIFIED/);
+          assert.match(buffer, /observe_chrome_window_return/);
+          assert.match(buffer, /Inspect the retained window receipt/);
+          assert.match(buffer, /\/resume/);
+          assert.equal(await browser.execute(() => document.querySelectorAll('.runner-output-diagnostic').length), 0);
+          assert.equal(current.activity, 'recovery');
+          assert.equal((await read()).activity, 'suspended');
+          assert.equal(current.observation.execution.task_phase_active, false);
+          assert.equal(current.observation.execution.owned_execution_alive, false);
+          assert.equal(current.observation.execution.recovery_supervision_active, true);
+          await hub.wait(async () => (await mountedRunner(browser, 'history-status')).work === 'attention',
+            'Supervision left running Work after execution stopped');
+          await browser.saveScreenshot(path.join(directory, 'cleanup.png'));
+          await hub.tabs.openMenu(connection.tab);
+          for (const name of ['detach', 'resume', 'finalize']) {
+            const action = '.hub-context-menu [data-context-item="' + name + '"]';
+            await hub.wait(async () => (await hub.dom.state(action))?.disabled === false, 'Unavailable ' + name);
+          }
+          await browser.saveScreenshot(path.join(directory, 'actions.png'));
+          return { directory, events, work: current.work, execution: current.observation.execution };
+        }
         for (let attempt = 0; id === 'task-activity' && attempt < 2; attempt++) {
           await interruptTask(hub, read);
           await capture('suspended');

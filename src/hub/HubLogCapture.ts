@@ -110,9 +110,12 @@ export function createHubLogCapture(log: HubLog) {
           if (work.started_event_id > 0) once('started', event('task', 'work-started', 'started'), attempt);
           if (attempt.completion) once(attempt.completion,
             event('task', 'work-completion', 'succeeded', attempt.completion), attempt);
-          if (work.terminal || work.outcome === 'failed' || ['unknown', 'incomplete', 'interrupted', 'rejected'].includes(work.state))
-            once(`${work.state}:${work.outcome}:${work.owner_revision}:${work.operation_id ?? ''}`,
-              event('task', 'work-outcome', work.state, diagnosticCode(work.code) || token(work.outcome)), attempt);
+          if (work.terminal || work.outcome === 'failed' || ['unknown', 'incomplete', 'interrupted', 'rejected'].includes(work.state)) {
+            // Recovery can supply a code after the lifecycle already reported incomplete.
+            const diagnostic = diagnosticCode(work.code) || token(work.outcome);
+            once(`${work.state}:${work.outcome}:${work.owner_revision}:${work.operation_id ?? ''}:${diagnostic}`,
+              event('task', 'work-outcome', work.state, diagnostic), attempt);
+          }
         } else if (attempt.submission && ['rejected', 'failure', 'outcome-unknown', 'not-sent'].includes(attempt.submission.state)) {
           const receipt = attempt.submission;
           once(receipt.state, event(isInputAttempt(attempt) ? 'delivery' : 'task',
