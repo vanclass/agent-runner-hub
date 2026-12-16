@@ -140,6 +140,22 @@ export function taskActivity(source, id = 'task-activity') {
         await hub.addRunner();
         const connection = await visibleConnection(browser, root);
         const read = () => observeConnection(browser, connection);
+        const watchActivity = () => browser.execute(() => {
+          const row = document.querySelector('.runner-row.active');
+          const states = [];
+          const observer = new MutationObserver(records => {
+            for (const record of records) {
+              if (record.target.matches('.status-dot')) states.push(record.oldValue);
+            }
+            states.push(row.querySelector('.status-dot')?.className);
+          });
+          observer.observe(row, { attributes: true, attributeFilter: ['class'], attributeOldValue: true,
+            childList: true, subtree: true });
+          window.__wg3Observation.finishActivityWatch = () => {
+            observer.disconnect();
+            return states;
+          };
+        });
         const capture = async expected => {
           let native, current;
           await hub.wait(async () => {
@@ -167,7 +183,8 @@ export function taskActivity(source, id = 'task-activity') {
           assert.equal(published.activity, expected);
           assert.equal(icon.label, { idle: 'Verified idle', running: 'Running', suspended: 'Suspended' }[expected]);
           samples.push({ published, inventory, ...current.identity, generation: current.generation, runner: native.runnerSessionId,
-            serial: current.serial, activity: native.activity, icon, execution: native.observation.execution,
+            subscription: native.subscription, serial: current.serial, activity: native.activity, icon,
+            execution: native.observation.execution,
             work: current.work?.observation_id, tray: await host.tray() });
           console.log('Activity', expected, current.serial, icon);
           await browser.saveScreenshot(path.join(directory, samples.length + '-' + expected + '.png'));
@@ -305,22 +322,7 @@ export function taskActivity(source, id = 'task-activity') {
           await capture('suspended');
           await submit('/resume');
           await capture('running');
-          await browser.execute(() => {
-            const row = document.querySelector('.runner-row.active');
-            const states = [];
-            const observer = new MutationObserver(records => {
-              for (const record of records) {
-                if (record.target.matches('.status-dot')) states.push(record.oldValue);
-              }
-              states.push(row.querySelector('.status-dot')?.className);
-            });
-            observer.observe(row, { attributes: true, attributeFilter: ['class'], attributeOldValue: true,
-              childList: true, subtree: true });
-            window.__wg3Observation.finishActivityWatch = () => {
-              observer.disconnect();
-              return states;
-            };
-          });
+          await watchActivity();
           // Observation window for delayed regressions, after verified execution.
           await new Promise(resolve => setTimeout(resolve, 10000));
           const changes = await browser.execute(() => window.__wg3Observation.finishActivityWatch());
@@ -347,10 +349,21 @@ export function taskActivity(source, id = 'task-activity') {
           const concurrent = await backgroundTask(hub, connection, root, host, directory);
           return { directory, samples, concurrent };
         }
+        const running = samples.at(-1);
+        await watchActivity();
         await signal('release');
         await hub.wait(async () => (await read()).activity === 'idle',
           'Independent Task did not finish settlement', settlementMs);
         await capture('idle');
+        const changes = await browser.execute(() => window.__wg3Observation.finishActivityWatch());
+        const idle = samples.at(-1);
+        assert.equal(idle.runner, running.runner);
+        assert.equal(idle.subscription, running.subscription);
+        const log = path.join(root, 'signals', running.runner + '.jsonl');
+        const events = (await fs.readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line))
+          .filter(event => event.sequence >= running.published.sequence && event.sequence <= idle.published.sequence);
+        console.log('Turn settlement', JSON.stringify({ changes, events }));
+        assert.ok(!changes.includes('status-dot suspended'), JSON.stringify(changes));
         await hub.tabs.openMenu(connection.tab);
         const recover = '.hub-context-menu [data-context-item="recoverLast"]';
         await hub.wait(async () => (await hub.dom.state(recover))?.disabled === false,
@@ -371,7 +384,7 @@ export function taskActivity(source, id = 'task-activity') {
             && current.connectedLifecycle?.reference.task_workload_id === samples[0].published.workload;
         }, 'Original workload was not recovered in the same tab');
         await browser.saveScreenshot(path.join(directory, 'original-recovered.png'));
-        return { directory, samples, recovered: true };
+        return { directory, samples, changes, events, recovered: true };
       } catch (error) {
         await browser.saveScreenshot(path.join(directory, 'failure.png')).catch(() => {});
         const state = await mountedRunner(browser, 'state');

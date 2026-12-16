@@ -3,6 +3,51 @@ import { test, expect, useRunnerTestSettings, transport, configure, createWork a
 
 useRunnerTestSettings();
 
+for (const [agent, mode] of [['codex', 'task-run'], ['claude', 'task-run'], ['claude', 'direct-run'],
+  ['codex', 'pure-direct-run'], ['claude', 'subagent-run']]) {
+  test(`running marker across Turn and Yield boundaries for ${agent} ${mode}`, async ({ page }) => {
+    await transport(page, undefined, { auto: true, work: true, startupConfig: { 'pty-1': { provider: agent } } });
+    await configure(page); await create(page);
+    const marker = page.locator('.runner-row .status-dot');
+    const publish = (stage, alive, activity = 'running') => page.evaluate(async ({ mode, stage, alive, activity }) => {
+      const fixture = window.__nativeFixture;
+      const { control, feature } = fixture.sessions.get('pty-1');
+      feature.config.current.run_mode = mode;
+      control.activity = activity;
+      Object.assign(control.observation.execution, {
+        owned_execution_alive: alive, fresh_work_eligible: false, work_blocker: stage,
+        ...(mode === 'task-run' && { lifecycle_state: activity === 'suspended' ? 'TASK_SUSPENDED' : 'TASK_RUNNING',
+          task_authority_retained: true,
+          task_phase_active: alive, recovery_supervision_active: false }),
+      });
+      await fixture.publish('pty-1');
+    }, { mode, stage, alive, activity });
+    await publish('Turn', true);
+    await expect(marker).toHaveAccessibleName('Running');
+    const watch = await marker.evaluateHandle(node => {
+      const changes = [];
+      const observer = new MutationObserver(records => changes.push(...records.map(record => record.oldValue)));
+      observer.observe(node, { attributes: true, attributeOldValue: true, attributeFilter: ['class', 'aria-label'] });
+      return () => {
+        observer.disconnect();
+        return { connected: node.isConnected, changes };
+      };
+    });
+    for (const stage of ['Turn complete', 'Successor selection', 'Yield entry', 'Waiting', 'Successor']) {
+      await publish(stage, stage === 'Successor');
+      await expect(marker).toHaveAttribute('aria-description', stage);
+      await expect(marker).toHaveClass('status-dot running');
+      await expect(marker).toHaveAccessibleName('Running');
+      await expect(marker.locator('.starting-dots')).toHaveCount(0);
+    }
+    expect(await watch.evaluate(finish => finish())).toEqual({ connected: true, changes: [] });
+    await publish('Stopped', false, 'suspended');
+    await expect(marker).toHaveAccessibleName('Suspended');
+    await publish('Resumed', true);
+    await expect(marker).toHaveAccessibleName('Running');
+  });
+}
+
 test('runner sidebar follows reported activity through preparation, execution, suspension and settlement', async ({ page }) => {
   await transport(page, undefined, { auto: true, work: true });
   await configure(page); await create(page);
@@ -94,6 +139,41 @@ test('runner sidebar follows reported activity through preparation, execution, s
   }
   await page.evaluate(() => window.__nativeFixture.exit('pty-1', 1));
   await expect(marker).toHaveAccessibleName('Failed');
+});
+
+test('IssueRun keeps mixed counts with the accepted activity when an older revision arrives', async ({ page }) => {
+  await transport(page, undefined, { auto: true, work: true });
+  await configure(page); await create(page);
+  const marker = page.locator('.runner-row .status-dot');
+  const publish = (revision, activity, groups) => page.evaluate(async ({ revision, activity, groups }) => {
+    const fixture = window.__nativeFixture;
+    const { control, feature } = fixture.sessions.get('pty-1');
+    feature.config.current.run_mode = 'issue-run';
+    control.activity = activity;
+    control.observation.issue_run_user_action = { schema_version: 'issue-run-user-action-v1',
+      status: 'not_required', issue_run_id: 'ir-mixed', state_revision: revision, requirements: [] };
+    control.observation.issue_run_activity_groups = groups;
+    Object.assign(control.observation.execution, { fresh_work_eligible: false, work_blocker: 'sample ' + revision });
+    await fixture.publish('pty-1');
+  }, { revision, activity, groups });
+  await publish(12, 'mixed', { active: 2, suspended: 1 });
+  await expect(marker).toHaveAccessibleName('Mixed · Running 2 · Suspended 1');
+  await publish(11, 'running');
+  await expect(marker).toHaveAttribute('aria-description', 'sample 11');
+  await expect(marker).toHaveAccessibleName('Mixed · Running 2 · Suspended 1');
+  await publish(10, 'mixed', { active: 1, suspended: 3 });
+  await expect(marker).toHaveAttribute('aria-description', 'sample 10');
+  await expect(marker).toHaveAccessibleName('Mixed · Running 2 · Suspended 1');
+  await publish(13, 'running');
+  await expect(marker).toHaveAccessibleName('Running');
+  // A root pause can clear before the scheduler advances. No terminal Work or Run receipt arrived.
+  await publish(60, 'suspended');
+  await expect(marker).toHaveAccessibleName('Suspended');
+  await publish(61, 'idle');
+  await expect(marker).toHaveAccessibleName('Verified idle');
+  await expect(page.locator('.unread-completion')).toHaveCount(0);
+  await publish(62, 'running');
+  await expect(marker).toHaveAccessibleName('Running');
 });
 
 test('IssueRun independently sampled revisions retain identity and freshness checks', async ({ page }) => {

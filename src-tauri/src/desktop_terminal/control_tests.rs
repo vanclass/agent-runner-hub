@@ -636,6 +636,34 @@ fn observation_events_publish_each_new_snapshot_and_keep_explicit_observe() {
     assert!(p.snapshot.observation_current && p.observed_at.is_some());
 }
 #[test]
+fn queued_resume_waits_for_activity_and_late_receipt_cannot_restore_suspension() {
+    let mut p = event_control();
+    let subscribe = follow_up(&mut p, Instant::now()).unwrap();
+    p.response(subscription_accepted(&subscribe)).unwrap();
+    let baseline = follow_up(&mut p, Instant::now()).unwrap();
+    p.response(observed(baseline["request_id"].as_u64().unwrap(), "suspended")).unwrap();
+    p.request(Some("/resume".into()), "private-key").unwrap();
+    let resume = p.next;
+    p.written_bytes = p.queued_bytes;
+    p.response(packet(resume, "accepted", "queued")).unwrap();
+    assert_eq!(p.snapshot.activity, Activity::Suspended);
+
+    let mut event = hello();
+    event["subscription_id"] = subscribe["request_id"].clone();
+    event["source"] = json!({"kind":"runner","owner":"observation"});
+    event["event_type"] = json!("runner.observation.changed");
+    event["sequence"] = json!(1);
+    event["payload"]["observation"] = observed(1, "running")["observation"].clone();
+    p.notification(event).unwrap();
+    assert_eq!(p.snapshot.activity, Activity::Running);
+    let serial = p.snapshot.observation_serial;
+    p.response(observed(resume, "suspended")).unwrap();
+    assert_eq!(p.snapshot.results[0].state, "accepted");
+    assert_eq!(p.snapshot.observation_serial, serial);
+    assert_eq!(p.snapshot.activity, Activity::Running);
+}
+
+#[test]
 fn queued_activity_after_priority_reply_requires_current_observation() {
     let mut p = event_control();
     let subscribe = follow_up(&mut p, Instant::now()).unwrap();

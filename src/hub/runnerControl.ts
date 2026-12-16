@@ -338,6 +338,7 @@ export class RunnerControl {
     }
     const { snapshot } = update;
     const previous = this.snapshot;
+    const previousPresentation = this.activityPresentation;
     // A successor hello rotates presentationGeneration even when feature
     // receipts survive. Equal serials still carry independent control updates.
     const generation = snapshot.presentationGeneration ?? 0;
@@ -365,6 +366,8 @@ export class RunnerControl {
       && issueUserAction(undefined, previous.observation) !== 'unknown') {
       snapshot.observation = { ...snapshot.observation, issue_run_user_action: before };
       snapshot.activity = previous.activity;
+      // Mixed counts belong to the accepted revision. Keep them out of command and restart decisions.
+      if (previous.activity === 'mixed') this.retainedActivity = previousPresentation;
     }
     this.snapshot = snapshot;
     if (this.taskTabAction?.settlement && !same(this.taskTabAction.settlement, this.authenticatedConnection))
