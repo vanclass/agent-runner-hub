@@ -19,6 +19,61 @@ fn call(harness: &mut Harness, session: &Arc<Session>, request: config::Request)
         harness.pump_for(Duration::from_millis(20));
     }
 }
+fn check_art_selection(harness: &mut Harness, session: &Arc<Session>) {
+    let domains = art_command(harness, session, "/subject --list");
+    println!("Art subjects {:?} {:?} {:?}", domains.code, domains.availability, domains.subjects);
+    if std::env::var_os("HUB_ART_EMPTY").is_some() {
+        assert_eq!(domains.state, "rejected");
+        assert!(domains.subjects.is_none_or(|rows| rows.is_empty()));
+        return;
+    }
+    assert_eq!(domains.stage.as_deref(), Some("domain"));
+    assert!(domains.subjects.unwrap().iter().any(|s| s.id == "web-app-ui" && s.registered));
+    assert_eq!(art_command(harness, session, "/subject web-app-ui").state, "accepted");
+    let operations = art_command(harness, session, "/subject --list");
+    assert_eq!(operations.stage.as_deref(), Some("operation"));
+    let rows = operations.subjects.unwrap();
+    for operation in ["inspect", "inspect-with-correction"] {
+        assert!(rows.iter().any(|s| s.id == operation && s.label.is_some()));
+        let result = art_command(harness, session, &format!("/subject {operation}"));
+        let art = result.art.unwrap();
+        assert_eq!(art["operation"], operation);
+        assert!(art.get("workload_id").is_none());
+        let current = session.control_snapshot().unwrap().observation.and_then(|view| view.art_run);
+        if !current.is_some_and(|value| value["operation"] == operation) {
+            session.refresh_observation().unwrap();
+        }
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let snapshot = session.control_snapshot().unwrap();
+            if let Some(observed) = snapshot.observation.and_then(|view| view.art_run) {
+                if observed["operation"] == operation {
+                    assert_eq!(observed["domain"], "web-app-ui");
+                    assert!(observed.get("workload_id").is_none());
+                    break;
+                }
+            }
+            assert!(Instant::now() < deadline, "Art observation missing for {operation}, failure {:?}, serial {}",
+                snapshot.observation_failure, snapshot.observation_serial);
+            harness.pump_for(Duration::from_millis(50));
+        }
+    }
+}
+
+fn art_command(harness: &mut Harness, session: &Arc<Session>, command: &str) -> control::CommandResult {
+    let admission = session.control_command(command.into()).unwrap();
+    let features::Admission::Submitted { id, .. } = admission else { panic!("No command admission") };
+    let deadline = Instant::now() + Duration::from_secs(45);
+    loop {
+        let snapshot = session.control_snapshot().unwrap();
+        if let Some(result) = snapshot.results.into_iter().find(|r| r.id == id && r.phase.as_deref() == Some("completed")) {
+            return result;
+        }
+        assert!(snapshot.state == "ready" && Instant::now() < deadline, "{command}");
+        harness.pump_for(Duration::from_millis(50));
+    }
+}
+
 fn inspect(harness: &mut Harness, session: &Arc<Session>) -> config::Inspection {
     let result = call(harness, session, config::Request::Inspect { api_version:1, account:None, offset:Some(0), options_revision:None, execution_context:None, agent_id:None });
     match result.reply.unwrap() { features::Response::SessionConfig(config::Response::Inspect(value)) => value, value => panic!("inspect: {value:?}") }
@@ -182,6 +237,40 @@ fn installed_destination_catalog_discovery() {
         println!("DESTINATION_CATALOG_UNAVAILABLE: installed Runner did not advertise session_config.catalog");
     }
     session.close().unwrap(); harness.exited(&id);
+}
+
+#[test]
+#[ignore = "Authenticated Art selection in a dedicated Runner session"]
+fn installed_art_selection() {
+    let root = std::env::var("HUB_RUNNER_ACCEPTANCE_ROOT").unwrap();
+    let project = std::env::var("HUB_ART_PROJECT").unwrap();
+    let mut harness = Harness::new();
+    let id = harness.open_runner(&root);
+    let session = harness.sessions.owned(&id, "main").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(45);
+    while session.control_snapshot().unwrap().state == "connecting" {
+        assert!(Instant::now() < deadline);
+        harness.pump_for(Duration::from_millis(50));
+    }
+    let before = inspect(&mut harness, &session);
+    assert!(before.options.run_modes.iter().any(|mode| mode == "art-run"));
+    let target = before.options.targets.iter().find(|t| t.owner == "Project" && t.project == project).unwrap();
+    let planned = plan(&mut harness, &session, config::Desired {
+        run_mode: Some(Some("art-run".into())), target: Some(Some(target.id.clone())), ..Default::default()
+    });
+    assert_eq!(call(&mut harness, &session, apply_request(&planned)).state, "accepted");
+    let after = inspect(&mut harness, &session);
+    assert_eq!(after.current.run_mode, "art-run");
+    assert_eq!(after.current.target, target.id);
+    check_art_selection(&mut harness, &session);
+    if std::env::var_os("HUB_ART_EMPTY").is_some() {
+        harness.pump_for(Duration::from_secs(1));
+        let output = String::from_utf8_lossy(&harness.output[&id]);
+        assert!(output.contains("No registered concepts") || output.contains("등록된 콘셉트가 없습니다"),
+            "Runner did not present its empty registration reason");
+    }
+    session.close().unwrap();
+    harness.exited(&id);
 }
 
 #[test]

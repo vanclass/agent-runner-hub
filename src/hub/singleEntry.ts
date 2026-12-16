@@ -16,6 +16,7 @@ import { modeAssignmentMessages } from './RunnerQuickConfig';
 import { RunnerReferenceSelection } from './referenceSelection';
 import { InstructionHistory } from './instructionHistory';
 import { runModes, supportsRunMode } from './runnerWork';
+import { selectedArt } from './runnerRunContract';
 import type { RunMode } from './RunnerNavigation';
 import type { WorkCompletionUrl } from './workCompletionUrl';
 
@@ -124,8 +125,9 @@ export class SingleEntry {
       if (provider && control.config.observedAgentId !== provider || mode && control.snapshot.observation?.run_mode !== mode)
         continue;
       if (submission.roleId && !this.compatibleRole(submission, candidate)) continue;
-      if (!command && control.snapshot.observation?.run_mode === 'design-run'
-        && control.snapshot.observation.design_run?.domain) continue;
+      const observed = control.snapshot.observation;
+      if (!command && (observed?.run_mode === 'design-run' && observed.design_run?.domain
+        || observed?.run_mode === 'art-run' && observed.art_run?.domain)) continue;
       if (!candidate.actions.reuse(command)) {
         if (!command) blocked ||= candidate.actions.freshWork.reason;
         continue;
@@ -328,7 +330,8 @@ export class SingleEntry {
           return;
         }
       }
-      if (!submission.command && verifiedMode === 'design-run' && !control.snapshot.observation?.design_run?.domain) {
+      if (!submission.command && (verifiedMode === 'design-run' && !control.snapshot.observation?.design_run?.domain
+        || verifiedMode === 'art-run' && !selectedArt(control.snapshot.observation)?.operation)) {
         if (!session.ownsAssignment(token) || !connection || !same(connection, control.authenticatedConnection)
           || session.view.draft || session.references.prepared || session.foregroundInteraction)
           throw new HubError(msg('runtime.entry.inputUnsettled'));
@@ -338,7 +341,7 @@ export class SingleEntry {
         this.inputs.finish(submission.input!);
         submission.selection!.dispose();
         session.release(token);
-        this.detail = msg('quick.designDraft');
+        this.detail = msg(verifiedMode === 'art-run' ? 'quick.artDraft' : 'quick.designDraft');
         session.showDiagnostic(this.detail);
         return;
       }

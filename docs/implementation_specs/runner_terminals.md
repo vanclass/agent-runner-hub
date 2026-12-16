@@ -216,7 +216,7 @@ An unexpected exit leaves the existing tab Failed. `RunnerTabRestoration.ts` cap
 
 Recover in the terminal diagnostics commits launch intent and any retained reference before cleanup of a failed Runner. A live process with a disconnected channel keeps its terminal and offers no crash recovery action. Intentional restart retains its interruption warning. If shutdown interrupts cleanup or adoption, the next Hub starts the original tab and reconciles its saved context. Each retained termination incident carries its own bounded plain-text output and remains accessible during recovery, after replacement, and after cold restoration until dismissal.
 
-An authenticated observation outside the connected recovery modes, including Subagent Run, Design Run or an unfamiliar mode, leaves the previous scoped reference available for reconciliation and skips automatic adoption and the unsupported connected-context lookup. A historical mode and Target without work evidence do not trigger a restoration warning.
+An authenticated observation outside the connected recovery modes, including Subagent Run, Design Run, Art Run or an unfamiliar mode, leaves the previous scoped reference available for reconciliation and skips automatic adoption and the unsupported connected-context lookup. A historical mode and Target without work evidence do not trigger a restoration warning.
 
 Native `recovery.rs` validates requests, references, capabilities and final results through the existing feature transport. Lifecycle observations validate the complete reference, version, disposition/flag/ownership consistency and the family-owned nonsecret revision/digest evidence projection. Only an outstanding exact Direct recovery reference admits a successor hello on the same owned private pipe and PID. Its exact session and fresh connection replace transport identity without resetting request IDs or completing the original request. Only the verified original final result establishes recovery; EOF remains uncertain. Fresh observation restores current session presentation after handoff.
 
@@ -266,7 +266,7 @@ IssueRun Discussion follow-ups use `issue_input` with the original IssueRun ID, 
 
 Runner work states preserve admission, active execution, suspension, incomplete work, rejection and unknown outcomes independently from `terminal` and `outcome`. A Task or Issue is complete only when its whole-work owner establishes that terminal outcome; an Agent Turn result cannot substitute. Internal read-only Work reconciliation continues independently of semantic presentation and its coverage, without a manual refresh action. Single Entry contains allocation and verified start evidence only; output text never establishes work facts.
 
-Work admission is per advertised operation and selected known mode, including subagent-run and design-run. Additional advertised modes do not disable known modes. Native capability validation retains the process-session lifetime and no-automatic-retry contract. Work pages validate envelope identity, ordering and cursors before projecting supported observations; well-formed unknown-mode observations do not discard known entries or become executable support. Invalid identities still reject the page. Run capability admission likewise tolerates additional advertised modes and checks the requested operation; IssueRun Brief staging remains independent.
+Work admission is per advertised operation and selected known mode, including subagent-run, design-run and art-run. Additional advertised modes do not disable known modes. Native capability validation retains the process-session lifetime and no-automatic-retry contract. Work pages validate envelope identity, ordering and cursors before projecting supported observations; well-formed unknown-mode observations do not discard known entries or become executable support. Invalid identities still reject the page. Run capability admission likewise tolerates additional advertised modes and checks the requested operation; IssueRun Brief staging remains independent.
 
 ### Design Run
 
@@ -281,6 +281,14 @@ Only one status check can be outstanding for the registration. Coverage restorat
 After interruption use `/resume` in the original discussion or an empty one with the same Project and domain. [Command admission](../../src/hub/RunnerCommands.ts) checks the current selection and Runner availability before uncertain recovery. [Command completion](../../src-tauri/src/desktop_terminal/control.rs) carries the recovery outcome. Runner owns the journal, discussion ownership checks, rejection reasons and concept writes. See the [mounted recovery checks](../../tests/e2e/design-run.spec.mjs) and [native protocol tests](../../src-tauri/src/desktop_terminal/run_tests.rs).
 
 See [mounted interaction fixtures](../../tests/e2e/design-run.spec.mjs), [native receipts](../../src-tauri/src/desktop_terminal/run_tests.rs) and the [installed Runner probe](../../tests/native/webdriver/configuration.mjs).
+
+### Art Run
+
+Manual Art Run uses one registered Project independently of the automatic Art Director setting. The [Design control](../../src/hub/DesignSelection.tsx) opens the authenticated subject list. Selecting a registered domain advances the same menu to Runner's operation choices. Only the current Project's `art_run` supplies the selection. Availability diagnostics stay separate from selectable rows. Runner presents the reason in terminal output when the command returns only an error code.
+
+Single Entry retains an unbound message as a draft. Work submission and `/brief` discuss scope. Only explicit Run confirmation invokes the selected inspection or inspection with correction. [Typed Run](../../src/hub/RunnerTypedRun.ts) tracks the original request ID with the same receipt and status mechanism as Design Run. The [native adapter](../../src-tauri/src/desktop_terminal/run.rs) preserves the Art evidence even when an inspection started but the owner returned a failure. The result distinguishes pending work, findings in Runner output, correction, and publication. A compliant result needs no revision. A corrected candidate alone cannot establish publication.
+
+Use bare `/resume` with the original Runner and matching Project, domain and operation. A lost reply keeps another invocation blocked. Status reconciliation never invokes the work. Surveyor and Artist output follows the existing terminal and [history](../../src/hub/runnerPageHistory.ts) paths. See [mounted Art interactions](../../tests/e2e/art-run.spec.mjs) and [authenticated selection](../../src-tauri/src/desktop_terminal/session_config_acceptance.rs).
 
 ### Runner tab Subagent roles
 
@@ -300,7 +308,7 @@ See [renderer checks](../../tests/e2e/subagent-roles.spec.mjs) and the [native w
 
 `RunnerWork` retains exact original requests and canonical attempts for submission, recovery, allocation and tab lifecycle; their instruction history, attempt/start-event and work/result presentation is removed. Internal `refreshStatus`, `work.status`, `work.observe` and discovery/reconciliation remain authoritative. No user-facing refresh action or UI-only refresh error handler remains. No Hub instruction, status, diagnostic or result content is projected into PTY output.
 
-Both composers send slash commands unchanged to Runner, including partial, unknown and disabled commands. With typed Run support in the destination Issue Run or Design Run session, canonical `/run` uses `run.invoke` and preserves all text after the parser's argument separator. The native adapter bounds the complete serialized Local Control frame, including LF, to 64 KiB. Runner owns command acceptance and availability. Foreground composer responses use the [PTY input path](#input-and-process-observations).
+Both composers send slash commands unchanged to Runner, including partial, unknown and disabled commands. With typed Run support in the destination Issue Run, Design Run or Art Run session, canonical `/run` uses `run.invoke` and preserves all text after the parser's argument separator. The native adapter bounds the complete serialized Local Control frame, including LF, to 64 KiB. Runner owns command acceptance and availability. Foreground composer responses use the [PTY input path](#input-and-process-observations).
 
 Both composers leave staged attachments in their editor when dispatching a slash command. Command dispatch neither registers those attachments nor transfers them to its destination Runner. The next instruction still owns the staged files.
 
@@ -310,7 +318,7 @@ Command delivery advances on native request admission. Typed Run keeps the match
 
 Enter delivers ordinary instruction text unchanged through Runner's Work API. IssueRun sends Discussion to its Interpreter. IssueRun Ctrl+Enter stages the exact draft as Brief, including text beginning with `/run`. Empty input, repeated keys, IME composition, disabled inputs and open dialogs retain their existing submission behavior.
 
-The Runner-tab composer binds work to the originating session and retains destination and reference ownership checks for attached work. Authenticated slash commands send the original draft. Runner handles availability, with an additional check for [uncertain Design Run recovery](#design-run). Foreground input goes directly to the session PTY. Navigation never retargets a submission.
+The Runner-tab composer binds work to the originating session and retains destination and reference ownership checks for attached work. Authenticated slash commands send the original draft. Runner handles availability, with an additional check for [uncertain Design Run recovery](#design-run) and [Art Run recovery](#art-run). Foreground input goes directly to the session PTY. Navigation never retargets a submission.
 
 Single Entry option loading and destination allocation can overlap editing. Work delivery still needs the applicable captured settings and their configuration receipts.
 

@@ -11,6 +11,7 @@ const fields: Record<string, string> = {
   'pure-direct-run': 'session_id direct_generation_id direct_turn_id',
   'issue-run': 'issue_run_id',
   'subagent-run': 'workload_name role_id subagent_run_id original_session_id invocation_id',
+  'art-run': 'workload_name role_id subagent_run_id original_session_id invocation_id',
 };
 
 export function selector(page: PageSelector) {

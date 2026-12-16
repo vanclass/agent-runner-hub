@@ -55,6 +55,7 @@ export type RunnerObservation = {
       turn_id: string; instance_id: string } | null;
   };
   design_run?: import('./runnerRunContract').DesignObservation | null;
+  art_run?: import('./runnerRunContract').ArtObservation | null;
   run_mode: string;
   target: { binding_state: string; owner: string; project: string };
   context_location?: { kind: 'direct_root'; path: string }
@@ -71,7 +72,9 @@ export type RunnerObservation = {
   commands: RunnerCommand[];
 };
 export type ControlResult = {
-  domains?: string[]; subjects?: { id: string; registered: boolean }[];
+  domains?: string[]; subjects?: { id: string; label?: string; registered: boolean }[];
+  stage?: string; availability?: { id: string; code: string; reason: string }[];
+  art?: import('./runnerRunContract').ArtObservation;
   publicationRevision?: string; outcome?: string; userInputRequired?: boolean;
   task_operation?: TaskOperation; id: number; command: string; presentation_disposition?: unknown;
   phase?: string | null;

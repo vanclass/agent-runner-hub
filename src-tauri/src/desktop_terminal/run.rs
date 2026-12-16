@@ -46,7 +46,7 @@ impl Capability {
     pub fn read(value: &Value) -> Option<Self> {
         let cap: Self = serde_json::from_value(value.clone()).ok()?;
         (cap.version == 1 && cap.operations.iter().any(|op| matches!(op.as_str(), "run.invoke" | "run.status"))
-            && cap.run_modes.iter().any(|mode| matches!(mode.as_str(), "issue-run" | "design-run"))
+            && cap.run_modes.iter().any(|mode| matches!(mode.as_str(), "issue-run" | "design-run" | "art-run"))
             && value["observation_lifetime"] == "process_session" && value["automatic_retry"] == false
             && value["receipt"] == "request_accepted").then_some(cap)
     }
@@ -69,6 +69,7 @@ const MAX_SAFE: u64 = 9_007_199_254_740_991;
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Observation {
     #[serde(skip_serializing_if = "Option::is_none")] pub design: Option<Design>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub art: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")] pub publication_revision: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub presentation_disposition: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub revision: Option<u64>,
@@ -89,6 +90,13 @@ impl Observation {
             && self.invocation_request_id > 0 && self.invocation_request_id <= MAX_SAFE && self.request_status == "accepted"
             && matches!(self.dispatch_status.as_str(), "dispatching" | "returned" | "unknown")
             && match self.initiation_status.as_str() {
+                "started" if self.art.is_some() => {
+                    let art = self.art.as_ref().unwrap();
+                    self.design.is_none() && self.dispatch_status == "returned" && !self.outcome_unknown
+                        && self.issue_run_id.is_empty() && self.authority_digest.is_empty() && self.state_revision == 0
+                        && self.lifecycle_status.is_empty() && !self.lifecycle_terminal
+                        && art["domain"].is_string() && art["operation"].is_string() && art["target"].is_object()
+                },
                 "started" if self.design.is_some() => {
                     let design = self.design.as_ref().unwrap();
                     self.dispatch_status == "returned" && self.owner_status == "SUCCESS" && !self.outcome_unknown

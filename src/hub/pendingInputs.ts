@@ -27,7 +27,7 @@ function outcome(input: Input, control: RunnerControl) {
   if (input.designBinding && (!receipt || receipt.operation === 'run.invoke') && receipt?.outcome !== 'not-sent') {
     const run = control.typedRun;
     if (run.currentDesignBinding !== input.designBinding) return;
-    if (!control.commands.resumeResult?.publicationRevision)
+    if (!control.commands.resumeResult?.publicationRevision && !control.commands.resumeResult?.art?.outcome)
       run.restoreDesign(input.designBinding, input.ticket, receipt?.id);
     if (!run.holdsDesign(input.ticket)) return 'retired';
   }

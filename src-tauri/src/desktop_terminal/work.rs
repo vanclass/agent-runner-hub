@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::Duration;
 
-pub const RUN_MODES: [&str; 6] = ["pure-direct-run", "direct-run", "task-run", "issue-run", "subagent-run", "design-run"];
+pub const RUN_MODES: [&str; 7] = ["pure-direct-run", "direct-run", "task-run", "issue-run", "subagent-run", "design-run", "art-run"];
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "operation", deny_unknown_fields)]
 pub enum Request {
@@ -32,7 +32,7 @@ impl Request {
                     Some("task-run") => "repository_namespace task_number task_workload_id",
                     Some("direct-run" | "pure-direct-run") => "session_id direct_generation_id direct_turn_id",
                     Some("issue-run") => "issue_run_id",
-                    Some("subagent-run") => "workload_name role_id subagent_run_id original_session_id invocation_id",
+                    Some("subagent-run" | "art-run") => "workload_name role_id subagent_run_id original_session_id invocation_id",
                     _ => return Err("INVALID_WORK_REQUEST"),
                 };
                 *api_version == 1 && identifier(cursor) && page.len() == keys.split_whitespace().count() + 1

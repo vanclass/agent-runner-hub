@@ -236,9 +236,9 @@ export function QuickSettings({ catalog, startupControl = catalog.startupControl
 
   function subjectOptions<T extends { id: string }>(rows: T[] | undefined, current: string | undefined,
     describe: (row: T) => { label: string; description?: string; reason?: string; unavailable?: boolean },
-    choose: (row: T) => void) {
+    choose: (row: T) => void, advance = false) {
     return rows?.map(row => <QuickOption key={row.id} value={row.id} selected={current === row.id}
-      {...describe(row)} onSelect={() => { close(true); choose(row); }} />) ?? [];
+      {...describe(row)} onSelect={() => { if (!advance) close(true); choose(row); }} />) ?? [];
   }
 
   const field = open?.field;
@@ -286,10 +286,11 @@ export function QuickSettings({ catalog, startupControl = catalog.startupControl
         return design && <>
           {design.details}
           {subjectOptions(design.subjects, design.current, row => ({
-            label: row.id, description: t(row.registered ? 'quick.existingDesign' : 'quick.newDesign'),
+            label: design.artMode ? row.label || row.id : row.id,
+            description: design.artMode ? undefined : t(row.registered ? 'quick.existingDesign' : 'quick.newDesign'),
             unavailable: design.busy || !!design.reason,
-          }), row => design.send(row.id))}
-          {!design.busy && !design.reason && <QuickOption action label={t('quick.refreshDesign')}
+          }), row => design.send(row.id), design.nextStage)}
+          {!design.busy && !design.reason && <QuickOption action label={t(design.artMode ? 'quick.artRefresh' : 'quick.refreshDesign')}
             selected={false} onSelect={() => design.send()} />}
         </>;
       case 'provider': return [
@@ -412,7 +413,7 @@ export function QuickSettings({ catalog, startupControl = catalog.startupControl
         <QuickOption label={t('quick.unset')} selected={releaseTarget.selected} action reason={releaseTarget.reason}
           description={run_mode === 'design-run' && !releaseTarget.selected ? t('quick.releaseContext') : undefined}
           onSelect={() => { close(true); releaseTarget.run(); }} />}
-      {distinct(catalog.targets, choice => choice.id).map(choice => row(choice.id, choice.project || choice.id,
+      {distinct(run_mode === 'art-run' ? catalog.targets.filter(item => item.owner === 'Project') : catalog.targets, choice => choice.id).map(choice => row(choice.id, choice.project || choice.id,
         choice.id === target, () => apply({ target: choice.id }), { reserved: choice.id === reserved.target }))}
     </>;
   }

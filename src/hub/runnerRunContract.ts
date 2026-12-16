@@ -8,7 +8,32 @@ export type DesignObservation = {
   domain: string; registered: boolean; concept: string | null; revision: string | null;
   reference_integrity: { path: string; purpose: string; expected: string; observed: string | null; status: string }[];
 };
+export type ArtObservation = DesignObservation & {
+  stage: 'domain' | 'operation';
+  operation: string | null;
+  workload_id?: string;
+  pending?: string | null;
+  completed?: string[];
+  inspection?: string | null;
+  correction?: string | null;
+  publication_revision?: string | null;
+  result_path?: string;
+  outcome?: string | null;
+};
+
+export function isDesignMode(mode?: string | null): mode is 'design-run' | 'art-run' {
+  return mode === 'design-run' || mode === 'art-run';
+}
+
+export function selectedArt(observation?: import('./runnerControl').RunnerObservation) {
+  if (observation?.run_mode !== 'art-run') return;
+  const { art_run, target } = observation;
+  if (target.owner === 'Project' && target.binding_state === 'bound'
+    && art_run?.target?.project === target.project) return art_run;
+}
+
 export type RunObservation = {
+  art?: ArtObservation;
   design?: DesignObservation; publication_revision?: string;
   presentation_disposition?: unknown;
   revision?: number;
@@ -36,6 +61,13 @@ export function isRunObservation(v: unknown, original: number): v is RunObservat
     || v.revision !== undefined && (!Number.isSafeInteger(v.revision) || Number(v.revision) < 1)) return false;
   if (v.design != null && (!record(v.design) || typeof v.design.domain !== 'string'
     || typeof v.design.registered !== 'boolean' || !Array.isArray(v.design.reference_integrity))) return false;
+  if (v.art != null && (!record(v.art) || typeof v.art.domain !== 'string'
+    || v.art.operation !== null && typeof v.art.operation !== 'string' || v.design != null)) return false;
+  if (v.initiation_status === 'started' && record(v.art)) {
+    return v.dispatch_status === 'returned' && !v.outcome_unknown && record(v.art.target)
+      && v.issue_run_id === '' && v.authority_digest === '' && v.state_revision === 0
+      && v.lifecycle_status === '' && !v.lifecycle_terminal;
+  }
   if (v.initiation_status === 'started' && record(v.design)) {
     return v.dispatch_status === 'returned' && !v.outcome_unknown && v.owner_status === 'SUCCESS'
       && v.issue_run_id === '' && v.authority_digest === '' && v.state_revision === 0

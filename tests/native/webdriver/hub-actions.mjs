@@ -15,7 +15,7 @@ const popup = row + ' .quick-popover';
 const trigger = name => row + ' .quick-grid > button:nth-child(' + configuration[name] + ')';
 const providers = { Codex: 'codex', Claude: 'claude', None: 'none' };
 const modes = { 'Pure Direct Run': 'pure-direct-run', 'Direct Run': 'direct-run', 'Task Run': 'task-run',
-  'Issue Run': 'issue-run', 'Subagent Run': 'subagent-run', 'Design Run': 'design-run' };
+  'Issue Run': 'issue-run', 'Subagent Run': 'subagent-run', 'Design Run': 'design-run', 'Art Run': 'art-run' };
 export class HubActions {
   constructor(browser) {
     this.browser = browser;

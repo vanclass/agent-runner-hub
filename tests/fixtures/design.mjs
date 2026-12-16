@@ -4,12 +4,12 @@ export function installDesign(session, present, options) {
   const inspect = feature.config.inspection.bind(feature.config);
   feature.config.inspection = (...args) => {
     const page = inspect(...args);
-    page.options.run_modes.push('design-run');
+    page.options.run_modes.push('design-run', 'art-run');
     return page;
   };
   if (options.noSubmit) feature.features.work.operations = ['work.status', 'work.observe'];
   feature.config.current.target = '';
-  feature.features.run.run_modes = ['issue-run', 'design-run'];
+  feature.features.run.run_modes = ['issue-run', 'design-run', 'art-run'];
   const view = control.observation;
   for (const name of ['/subject', '/run', '/brief']) view.commands.push({
     id: name.slice(1), text: name, visible: true, enabled: true, children: [], aliases: [],
@@ -22,6 +22,28 @@ export function installDesign(session, present, options) {
       const [name, argument] = result.command.split(' ');
       const domain = argument === '--list' ? undefined : argument;
       Object.assign(result, { state: 'accepted', phase: 'completed', ownerStatus: 'SUCCESS' });
+      if (view.run_mode === 'art-run' && name === '/subject') {
+        const project = view.target.project;
+        if (view.art_run?.target.project !== project) view.art_run = null;
+        if (domain) {
+          if (view.art_run) view.art_run.operation = domain;
+          else view.art_run = { target: { project, generation: project }, domain, registered: true,
+            stage: 'operation', operation: '', revision: 'source', concept: 'concept.json', reference_integrity: [] };
+          result.art = view.art_run;
+        } else if (view.art_run) {
+          result.stage = 'operation';
+          result.subjects = [{ id: 'inspect', label: 'Full inspection', registered: true },
+            { id: 'inspect-with-correction', label: 'Full inspection and correction', registered: true }];
+        } else if (project === 'Empty') {
+          Object.assign(result, { state: 'rejected', ownerStatus: 'REJECTED', code: 'ART_RUN_FAILED' });
+          present('No registered design concepts');
+        } else {
+          result.stage = 'domain';
+          result.subjects = [{ id: 'shop', registered: true, label: 'Store UI' }, { id: 'draft', registered: false }];
+          result.availability = [{ id: 'retired', code: 'unsupported_service', reason: 'Restore service' }];
+        }
+        return;
+      }
       if (name === '/subject') {
         if (state.error || domain && !services.includes(domain)) {
           Object.assign(result, { state: 'rejected', code: 'DESIGN_RUN_REJECTED', ownerStatus: 'REJECTED' });
@@ -40,6 +62,11 @@ export function installDesign(session, present, options) {
         }
       }
       if (name === '/brief') present('Advisor brief: keep the sidebar');
+      if (name === '/resume' && view.run_mode === 'art-run') {
+        result.art = { ...view.art_run, ...state.art };
+        result.outcome = result.art.outcome;
+        return;
+      }
       if (name === '/resume') {
         Object.assign(result, { publicationRevision: 'resumed-rev', outcome: 'published' });
         Object.assign(view.design_run, { registered: true, concept: 'concept.json' });
@@ -55,6 +82,12 @@ export function installDesign(session, present, options) {
   const project = run.project.bind(run);
   run.project = () => {
     const response = project();
+    if (view.run_mode === 'art-run') {
+      if (!state.art) return response;
+      return { ...response, initiation_status: 'started', dispatch_status: 'returned',
+        owner_status: state.owner || 'SUCCESS', outcome: state.art.outcome ?? '',
+        art: { ...view.art_run, ...state.art } };
+    }
     if (state.outcome === 'pending') return response;
     const success = ['published', 'unchanged'].includes(state.outcome);
     if (success) Object.assign(view.design_run, { registered: true, concept: 'concept.json' });

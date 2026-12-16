@@ -223,6 +223,8 @@ pub struct Observation {
     pub subagent_run: Option<SubagentRunObservation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub design_run: Option<run::Design>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub art_run: Option<Value>,
     pub run_mode: String, pub target: Target, pub selection: Selection,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_location: Option<ContextLocation>,
@@ -255,11 +257,15 @@ pub struct BriefStaging { pub revision: u64, pub count: u64 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct DesignSubject {
     pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")] pub label: Option<String>,
     pub registered: bool,
 }
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandResult {
+    #[serde(skip_serializing_if = "Option::is_none")] pub stage: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub availability: Option<Vec<Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub art: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")] pub domains: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")] pub subjects: Option<Vec<DesignSubject>>,
     #[serde(skip_serializing_if = "Option::is_none")] pub publication_revision: Option<String>,
@@ -469,6 +475,7 @@ impl Protocol {
         if let Some(text) = &command {
             self.snapshot.results.retain(|r| !matches!(r.state.as_str(), "accepted" | "rejected" | "failure"));
             self.snapshot.results.push(CommandResult { task_operation: None, id: self.next, command: text.clone(), state: "sending".into(), code: None, phase: None,
+                stage: None, availability: None, art: None,
                 domains: None, subjects: None, publication_revision: None, outcome: None, user_input_required: None,
                 owner_status: None, changed: None, settings_change_count: None, presentation_disposition: None });
         }
@@ -674,6 +681,9 @@ impl Protocol {
                         b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')).map(str::to_owned);
                 let acknowledgement = |field: &str| packet.get(field).filter(|value|
                     value.is_boolean() || value.as_i64().is_some()).cloned();
+                result.stage = packet["stage"].as_str().map(str::to_owned);
+                result.availability = packet["availability"].as_array().cloned();
+                result.art = packet.get("art").filter(|art| art.is_object()).cloned();
                 if state == "accepted" && result.owner_status.as_deref() == Some("SUCCESS") {
                     result.domains = serde_json::from_value(packet["domains"].clone()).ok();
                     result.subjects = serde_json::from_value(packet["subjects"].clone()).ok();

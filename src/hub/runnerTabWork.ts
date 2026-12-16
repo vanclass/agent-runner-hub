@@ -81,7 +81,7 @@ export function projectTabWork(control: Pick<RunnerSession['control'], 'snapshot
   command: RunnerSession['control']['tabCommand'], submitting: boolean, recoveryIdle: boolean, autoResumeInteraction: boolean) {
   const { observation } = control.snapshot;
   const enabled = (action: TabWorkAction) => command(commands[action]).state === 'available';
-  const designBusy = observation?.run_mode === 'design-run'
+  const designBusy = (observation?.run_mode === 'design-run' || observation?.run_mode === 'art-run')
     && (submitting || control.commands.designCommandPending || control.commands.designWorkPending);
   const taskFree = !control.taskTabActionPending && !control.operations.processing && !submitting;
   return {

@@ -114,6 +114,7 @@ export function settledPage(page: PageSelector, attempt: WorkAttempt, control?: 
       // A settled native turn may still own a recoverable Direct generation.
       return work.owner === 'direct_settlement' && !!recovery?.contextReconciled
         && (work.state === 'failed' || work.state === 'interrupted');
+    case 'art-run':
     case 'subagent-run': {
       const signal = control?.snapshot.observation?.subagent_run;
       return !!(control?.observationFresh && !control.snapshot.deliveryIncomplete && signal
@@ -148,7 +149,7 @@ export function settledForHistory(control: RunnerControl, page: PageSelector) {
   }
   const lifecycle = recovery.connectedLifecycle;
   if (lifecycle) return lifecycle.terminal || !!lifecycle.idleConversation;
-  return !recovery.saved?.reference && (recovery.contextReconciled || observation.run_mode === 'subagent-run');
+  return !recovery.saved?.reference && (recovery.contextReconciled || ['subagent-run', 'art-run'].includes(observation.run_mode));
 }
 
 const styles: Record<string, string> = {

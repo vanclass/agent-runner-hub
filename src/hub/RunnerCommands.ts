@@ -2,7 +2,7 @@ import { sessionInvoke as invoke } from './hubAttachment';
 import { HubError, msg, type HubText } from './i18n';
 import type { FeatureAdmission } from './runnerConfigContract';
 import { SubmissionQueue } from './runnerSubmission';
-import { supportsRun } from './runnerRunContract';
+import { isDesignMode, selectedArt, supportsRun } from './runnerRunContract';
 import type { RunnerTypedRun } from './RunnerTypedRun';
 import { controlTiming } from './runnerControlTransport';
 import type { RunnerControl, ControlResult, ControlSnapshot, RunnerCommand } from './runnerControl';
@@ -73,7 +73,13 @@ export class RunnerCommands {
     if (result?.command === '/subject --list' && result.state === 'accepted'
       && result.phase === 'completed' && result.ownerStatus === 'SUCCESS'
       && result.subjects?.every(row => row.id && !runnerWhitespace.test(row.id)
-        && typeof row.registered === 'boolean')) return result.subjects;
+        && typeof row.registered === 'boolean')) {
+      if (this.connection.snapshot.observation?.run_mode !== 'art-run') return result.subjects;
+      if (result.stage !== 'domain' && result.stage !== 'operation') return [];
+      return result.subjects.filter(row => row.registered && (result.stage === 'domain'
+        ? !result.availability?.some(item => item.id === row.id)
+        : row.id === 'inspect' || row.id === 'inspect-with-correction'));
+    }
   }
   get designResult() { return this.designRequest?.attempt?.result; }
   get designCommandPending() {
@@ -121,11 +127,11 @@ export class RunnerCommands {
       || [...this.commandAttempts.values()].some(attempt => attempt.workDelivery)
       || this.connection.snapshot.results.some(result => isWorkDeliveryCommand(result.command)
         && (['sending', 'queued', 'pending-interaction'].includes(result.state)
-          || result.state === 'outcome-unknown' && !(this.resumeResult?.publicationRevision
+          || result.state === 'outcome-unknown' && !((this.resumeResult?.publicationRevision || this.resumeResult?.art?.outcome)
             && result.id < this.resumeResult.id && runnerCommandName(result.command) === '/resume')));
   }
   blocks(tabCommand?: string) {
-    if (this.connection.snapshot.observation?.run_mode === 'design-run'
+    if (isDesignMode(this.connection.snapshot.observation?.run_mode)
       && (tabCommand === '/resume' || tabCommand === '/subject' || tabCommand === '/settings' || tabCommand === '/clear'))
       return this.unidentifiedCommand || [...this.commandAttempts.values()].some(item =>
         item.designEpoch === undefined || item.state !== 'unknown');
@@ -158,14 +164,28 @@ export class RunnerCommands {
   get canRunTyped() {
     const { features, observation } = this.connection.snapshot;
     const cap = features?.run;
-    return observation?.run_mode !== 'subagent-run' && supportsRun(cap) && (observation?.run_mode !== 'design-run'
-      || !!cap?.run_modes?.includes('design-run') && supportsRun(cap, 'run.status')
+    if (observation?.run_mode === 'art-run') {
+      const art = selectedArt(observation);
+      if (!art?.operation || art.workload_id || this.typedRun.designRun?.art?.workload_id) return false;
+    }
+    return observation?.run_mode !== 'subagent-run' && supportsRun(cap) && (!isDesignMode(observation?.run_mode)
+      || !!cap?.run_modes?.includes(observation.run_mode) && supportsRun(cap, 'run.status')
         && !this.designCommandPending && !this.typedRun.designBlocked && !this.workUnresolved);
   }
+  artCommandError(text: string) {
+    const { observation } = this.connection.snapshot;
+    if (observation?.run_mode !== 'art-run') return;
+    const name = runnerCommandName(text);
+    if (name === '/resume' && text.trim() !== '/resume') return msg('quick.artResume');
+    if ((name === '/resume' || name === '/run') && !selectedArt(observation)?.operation)
+      return msg('quick.artDraft');
+  }
   submitCommand(text: string, ticket?: string) {
+    const error = this.artCommandError(text);
+    if (error) throw new HubError(error);
     const run = typedRunArguments(text);
     const mode = this.connection.snapshot.observation?.run_mode;
-    if (mode === 'design-run' && run !== undefined) return this.runTyped(run, ticket);
+    if (isDesignMode(mode) && run !== undefined) return this.runTyped(run, ticket);
     return run !== undefined && mode === 'issue-run' && this.canRunTyped
       ? this.runTyped(run, ticket) : this.command(text, undefined, ticket);
   }
@@ -174,7 +194,7 @@ export class RunnerCommands {
     const features = this.connection.snapshot.features;
     if (!features || !this.canRunTyped)
       throw new HubError(msg('runtime.control.unavailable'));
-    if (this.connection.snapshot.observation?.run_mode === 'design-run') this.resumeAttempt = this.designRequest = undefined;
+    if (isDesignMode(this.connection.snapshot.observation?.run_mode)) this.resumeAttempt = this.designRequest = undefined;
     return this.typedRun.submit({ session, generation: features.generation }, text, ticket);
   }
   async command(text: string, stillAvailable?: () => boolean, ticket?: string) {
@@ -182,7 +202,7 @@ export class RunnerCommands {
     const generation = this.connection.snapshot.features?.generation;
     const connection = this.connection.snapshot.presentationGeneration;
     const epoch = this.designEpoch;
-    const design = this.connection.snapshot.observation?.run_mode === 'design-run';
+    const design = isDesignMode(this.connection.snapshot.observation?.run_mode);
     return this.commandAdmissions.enqueue(async () => {
       if (this.commandSession() !== id || generation !== this.connection.snapshot.features?.generation
         || connection !== this.connection.snapshot.presentationGeneration || stillAvailable && !stillAvailable())
@@ -199,14 +219,23 @@ export class RunnerCommands {
         if (this.commandSession() !== id || epoch !== this.designEpoch || stillAvailable && !stillAvailable()
           || !this.typedRun.designMatches)
           throw new HubError(msg('runtime.session.ownershipChanged'));
-        if (checking && this.typedRun.designRun?.initiation_status === 'started')
-          throw new HubError(msg(this.typedRun.designRun.outcome === 'unchanged' ? 'quick.unchanged' : 'quick.published'));
+        const settled = this.typedRun.designRun;
+        if (checking && settled?.art && settled.owner_status === 'SUCCESS' && settled.outcome)
+          throw new HubError(settled.outcome);
+        if (checking && settled?.design && settled.initiation_status === 'started')
+          throw new HubError(msg(settled.outcome === 'unchanged' ? 'quick.unchanged' : 'quick.published'));
         const command = this.tabCommand(name);
         if (!command?.enabled || this.connection.snapshot.deliveryIncomplete)
           throw new HubError(command?.disabled_reason || msg('runtime.control.freshUnavailable'));
       }
+      if (name === '/resume' && this.connection.snapshot.observation?.run_mode === 'art-run') {
+        const error = this.artCommandError(text);
+        if (error) throw new HubError(error);
+        if (!this.typedRun.designMatches)
+          throw new HubError(msg('quick.artDraft'));
+      }
       if (this.designBusy || name === '/resume' && this.designWorkPending)
-        throw new HubError(this.typedRun.designPending ? msg('quick.registering')
+        throw new HubError(this.typedRun.designPending ? msg(this.connection.snapshot.observation?.run_mode === 'art-run' ? 'quick.artPending' : 'quick.registering')
           : this.diagnostic || msg('runtime.control.unavailable'));
       const request: { attempt?: CommandAttempt } = {};
       this.designRequest = request;
@@ -266,7 +295,7 @@ export class RunnerCommands {
   private settleResume() {
     const result = this.resumeResult;
     if (result?.state === 'accepted' && result.phase === 'completed' && result.ownerStatus === 'SUCCESS'
-      && (result.userInputRequired || result.publicationRevision && ['published', 'unchanged'].includes(result.outcome || ''))) {
+      && (result.art?.outcome || result.userInputRequired || result.publicationRevision && ['published', 'unchanged'].includes(result.outcome || ''))) {
       this.typedRun.retireDesign();
       for (const [id, attempt] of this.commandAttempts) {
         if (attempt.designEpoch !== this.designEpoch || !attempt.workDelivery || attempt.state !== 'unknown') continue;
@@ -278,9 +307,9 @@ export class RunnerCommands {
 
   observe() {
     const { runnerSessionId, features, observation, presentationGeneration, state } = this.connection.snapshot;
-    const key = state === 'ready' && observation?.run_mode === 'design-run'
-      ? JSON.stringify([runnerSessionId, features?.generation, presentationGeneration, observation.selection.agent_id, observation.target,
-        observation.design_run?.target, observation.design_run?.domain || '']) : undefined;
+    const key = state === 'ready' && isDesignMode(observation?.run_mode)
+      ? JSON.stringify([runnerSessionId, features?.generation, presentationGeneration, observation.selection.agent_id,
+        this.typedRun.currentDesignBinding, observation.target, selectedArt(observation)?.revision]) : undefined;
     if (this.designKey !== key) {
       this.designKey = key;
       this.designEpoch++;

@@ -67,14 +67,14 @@ export class WorkFixture {
         const previous = copy(this.work);
         const state = this.mode === 'started' ? 'active' : this.mode === 'admitted' ? 'instruction_admitted' : this.mode;
         const started = ['active', 'suspended', 'succeeded', 'failed', 'interrupted', 'incomplete', 'unknown'].includes(state);
-        const kind = ['subagent-run', 'design-run'].includes(this.work.run_mode) ? 'subagent_turn'
+        const kind = ['subagent-run', 'design-run', 'art-run'].includes(this.work.run_mode) ? 'subagent_turn'
           : this.work.run_mode === 'task-run' ? 'task' : this.work.run_mode === 'issue-run' ? 'issue' : 'direct_turn';
         const priorWork = [...this.observations.values()].some(work => work.work_id?.kind === kind
           && work.observation_id !== this.work?.observation_id);
         const workId = previous.work_id?.id ?? (priorWork ? `fixture-work-${this.work.submission_request_id}` : 'fixture-work');
         Object.assign(this.work, { state, admission: state === 'rejected' ? 'rejected' : started || state === 'instruction_admitted' ? 'admitted' : 'unknown',
           event_id: 4, started_event_id: started && state !== 'unknown' ? 3 : 0,
-          work_id: started ? { kind, id: workId, ...(this.work.run_mode === 'design-run'
+          work_id: started ? { kind, id: workId, ...(['design-run', 'art-run'].includes(this.work.run_mode)
             ? { role_id: 'design_advisor', workload_name: workId, original_session_id: 'fixture' }
             : kind === 'subagent_turn' ? { role_id: 'interpreter' } : {}) } : null,
           terminal: ['rejected', 'succeeded', 'failed', 'interrupted'].includes(state),

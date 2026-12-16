@@ -145,7 +145,7 @@ export function quickSettings(runnerRoot, entryOnly = false, latestOnly = false)
         });
         const entryModes = (await choices()).filter(option => option.id !== 'automatic_art_director');
         const labels = new Map([['pure-direct-run', 'Pure Direct Run'], ['direct-run', 'Direct Run'],
-          ['task-run', 'Task Run'], ['issue-run', 'Issue Run'], ['subagent-run', 'Subagent Run'], ['design-run', 'Design Run']]);
+          ['task-run', 'Task Run'], ['issue-run', 'Issue Run'], ['subagent-run', 'Subagent Run'], ['design-run', 'Design Run'], ['art-run', 'Art Run']]);
         assert.equal(entryModes[0].value, '—');
         assert.deepEqual(entryModes.slice(1).map(option => option.id), inventorySource.options.run_modes);
         for (const option of entryModes.slice(1)) {

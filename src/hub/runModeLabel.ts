@@ -23,6 +23,7 @@ export function runModeLabel(mode: string): string {
     case 'task-run': return 'Task Run';
     case 'issue-run': return 'Issue Run';
     case 'design-run': return 'Design Run';
+    case 'art-run': return 'Art Run';
     case 'subagent-run': return 'Subagent Run';
     default: return mode;
   }

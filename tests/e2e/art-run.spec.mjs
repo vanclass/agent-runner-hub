@@ -1,0 +1,154 @@
+import { test, expect, useRunnerTestSettings, transport, configure, create, activePty } from './runner-test-setup.mjs';
+import { chooseQuick, quickField, quickMenu } from './quick-settings-actions.mjs';
+
+useRunnerTestSettings();
+const input = page => page.locator('textarea[data-instruction]');
+async function send(page, text) {
+  await input(page).fill(text);
+  await input(page).press('Enter');
+}
+async function open(page, projects = [], single = false) {
+  await transport(page, undefined, { auto: true, work: true, quick: true, brief: true,
+    runResult: 'pending', workMode: 'succeeded', extraTargetProjects: projects, design: {} });
+  await configure(page);
+  if (!single) await create(page);
+  await chooseQuick(page, 'Run Mode', 'Art Run');
+  await chooseQuick(page, 'Project / Target', 'Exact');
+  if (single) await send(page, 'Preserve controls');
+  await expect(quickField(page, 'Design')).toHaveText('—');
+  return activePty(page);
+}
+async function select(page, correction = false) {
+  await quickField(page, 'Design').click();
+  await expect(quickMenu(page)).toContainText('Restore service');
+  await expect(quickMenu(page).locator('button[value="draft"],button[value="retired"]')).toHaveCount(0);
+  await chooseQuick(page, 'Design', 'Store UI');
+  const label = correction ? 'Full inspection and correction' : 'Full inspection';
+  await expect(quickMenu(page).getByRole('button', { name: label, exact: true })).toBeVisible();
+  await chooseQuick(page, 'Design', label);
+  await expect(quickField(page, 'Design')).toContainText(label);
+}
+const requests = (page, id) => page.evaluate(id => window.__nativeFixture.sessions.get(id).run.requests, id);
+const result = (page, id, art, owner) => page.evaluate(({ id, art, owner }) => {
+  Object.assign(window.__nativeFixture.sessions.get(id).design, { owner, art: {
+    workload_id: 'survey', pending: null, completed: ['header'], result_path: 'report.json', ...art } });
+}, { id, art, owner });
+
+test('Single Entry holds the draft through selection and discusses without inspection', async ({ page }) => {
+  const id = await open(page, [], true);
+  await expect(input(page)).toHaveValue('Preserve controls');
+  await select(page);
+  await input(page).press('Enter');
+  await expect(page.locator('.xterm-rows')).toContainText('Advisor response');
+  await send(page, '/brief');
+  await expect(page.locator('.xterm-rows')).toContainText('Advisor brief');
+  expect(await requests(page, id)).toEqual([]);
+  await send(page, '/run  keep checkout');
+  await expect.poll(async () => (await requests(page, id)).length).toBe(2);
+  const [invoke, status] = await requests(page, id);
+  expect(invoke).toEqual({ operation: 'run.invoke', api_version: 1, text: ' keep checkout' });
+  expect(status).toEqual({ operation: 'run.status', api_version: 1, invocation_request_id: 8001 });
+  await quickField(page, 'Design').click();
+  await expect(quickMenu(page)).toContainText('dispatching');
+  await page.keyboard.press('Escape');
+  await result(page, id, { inspection: 'inspected', outcome: 'inspected' });
+  await send(page, '/resume');
+  await quickField(page, 'Design').click();
+  await expect(quickMenu(page)).toContainText('report.json');
+  expect((await requests(page, id)).filter(item => item.operation === 'run.invoke')).toHaveLength(1);
+});
+
+test('Art Run reconciles the same receipt on reconnect without sending another instruction', async ({ page }) => {
+  const id = await open(page);
+  await select(page);
+  await send(page, '/run');
+  await expect.poll(async () => (await requests(page, id)).length).toBe(2);
+  await result(page, id, { inspection: 'inspected', outcome: 'inspected' });
+  await page.evaluate(async id => {
+    const f = window.__nativeFixture;
+    const { control } = f.sessions.get(id);
+    control.features.generation++;
+    control.presentationGeneration++;
+    await f.publish(id);
+  }, id);
+  await quickField(page, 'Design').click();
+  await expect(quickMenu(page)).toContainText('report.json');
+  const [invoke, status, ...later] = await requests(page, id);
+  expect(invoke.operation).toBe('run.invoke');
+  expect(later).toEqual([status]);
+});
+
+test('Art history renders separate retries, usage and one committed completion', async ({ page }) => {
+  await transport(page);
+  await page.goto('/');
+  const restored = await page.evaluate(async () => {
+    const { selector } = await import('/src/hub/runnerPageStream.ts');
+    const { readHistory } = await import('/src/hub/runnerPageHistory.ts');
+    const key = selector({ run_mode: 'art-run', workload_name: 'inspection_1', role_id: 'artist',
+      subagent_run_id: 'inspection', original_session_id: 'original', invocation_id: 'second' });
+    const lines = ['Art Surveyor · started', 'Artist · retry', 'Artist · 125 tokens', 'Inspection complete'];
+    return readHistory(key, async cursor => ({
+      state: 'accepted', phase: 'completed', reply: {
+        next_cursor: cursor ? '' : 'second', coverage: 'observed',
+        items: (cursor ? [2, 3] : [0, 1]).map(index => ({
+          sequence: index + 1, kind: index === 3 ? 'completion' : 'agent_message',
+          text: lines[index], style: '', final_fragment: true, terminate_line: true,
+        })),
+      },
+    }));
+  });
+  expect(restored.incomplete).toBe(false);
+  expect(restored.text.trim().split('\r\n')).toEqual([
+    'Art Surveyor · started', 'Artist · retry', 'Artist · 125 tokens', 'Inspection complete']);
+});
+
+test('Art selection follows Shared and an empty project', async ({ page }) => {
+  await open(page, ['Shared', 'Empty']);
+  await select(page);
+  await chooseQuick(page, 'Project / Target', 'Shared');
+  await expect(quickField(page, 'Design')).toHaveText('—');
+  await select(page, true);
+  await chooseQuick(page, 'Project / Target', 'Empty');
+  await quickField(page, 'Design').click();
+  await expect(quickMenu(page)).toContainText('ART_RUN_FAILED');
+  await expect(page.locator('.xterm-rows')).toContainText('No registered design concepts');
+});
+
+test('Unknown Art admission allows only explicit recovery with the original selection', async ({ page }) => {
+  const id = await open(page);
+  await select(page, true);
+  await page.evaluate(id => { window.__nativeFixture.sessions.get(id).run.mode = 'lost-admission'; }, id);
+  await send(page, '/run');
+  await quickField(page, 'Design').click();
+  await expect(quickMenu(page)).toContainText('Run admission receipt lost');
+  await page.keyboard.press('Escape');
+  await send(page, '/run');
+  await expect(input(page)).toHaveValue('/run');
+  await send(page, '/resume new text');
+  await expect(input(page)).toHaveValue('/resume new text');
+  await result(page, id, { outcome: 'compliant', inspection: 'inspected', correction: 'compliant' });
+  await send(page, '/resume');
+  await expect(input(page)).toHaveValue('');
+  await quickField(page, 'Design').click();
+  await expect(quickMenu(page)).toContainText('compliant');
+  expect((await requests(page, id)).map(r => r.operation)).toEqual(['run.invoke']);
+  expect(await page.evaluate(() => window.__nativeFixture.commands.map(c => c.command)
+    .filter(text => text.startsWith('/resume')))).toEqual(['/resume']);
+});
+
+for (const outcome of ['compliant', 'corrected', 'partial', 'interrupted']) {
+  test('Art correction · ' + outcome, async ({ page }) => {
+    const id = await open(page);
+    await select(page, true);
+    const interrupted = outcome === 'interrupted';
+    await result(page, id, { inspection: 'inspected', correction: interrupted ? 'corrected' : outcome,
+      pending: interrupted ? 'publication' : null, publication_revision: outcome === 'corrected' ? 'published-sha' : null,
+      outcome: interrupted ? null : outcome }, interrupted ? 'REJECTED' : 'SUCCESS');
+    await send(page, '/run');
+    await quickField(page, 'Design').click();
+    await expect(quickMenu(page)).toContainText('report.json');
+    await expect(quickMenu(page)).toContainText(interrupted ? 'Publication unconfirmed' : outcome);
+    if (outcome === 'corrected') await expect(quickMenu(page)).toContainText('Published · published-sha');
+    else await expect(quickMenu(page)).not.toContainText('Published');
+  });
+}

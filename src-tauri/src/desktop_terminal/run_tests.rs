@@ -31,6 +31,24 @@ fn response(id: u64, original: u64, started: bool) -> Value {
     reply
 }
 #[test]
+fn art_status_retains_interrupted_and_no_change_results() {
+    let mut reply = response(7, 2, false);
+    let request = run::Request::Status { api_version: 1, invocation_request_id: 2 };
+    for (owner, outcome) in [("REJECTED", ""), ("SUCCESS", "compliant"), ("SUCCESS", "partial")] {
+        let run = &mut reply["run"];
+        run["initiation_status"] = json!("started");
+        run["dispatch_status"] = json!("returned");
+        run["owner_status"] = json!(owner);
+        run["outcome"] = json!(outcome);
+        run["art"] = json!({"target":{"project":"App","generation":"g"},"domain":"web-app-ui",
+            "operation":"inspect-with-correction","workload_id":"w","pending":null,"completed":["body"],
+            "inspection":"inspected","correction":outcome,"publication_revision":null,"result_path":"result"});
+        let public = serde_json::to_value(request.response(&reply, 7).unwrap()).unwrap();
+        assert_eq!(public["run"], reply["run"]);
+    }
+}
+
+#[test]
 fn design_registration_has_publication_without_issue_authority() {
     let mut reply = response(7, 2, false);
     let run = &mut reply["run"];

@@ -3,7 +3,7 @@ import type { RunnerStatusNotifications } from './RunnerStatusNotifications';
 import { runnerOwnsPresentation } from './runnerSubmission';
 import type { ControlSnapshot } from './runnerControl';
 import { record, type ConfigIdentity, type FeatureAdmission } from './runnerConfigContract';
-import { isRunObservation, isRunReceipt, supportsRun, type RunObservation, type RunRequest } from './runnerRunContract';
+import { isDesignMode, selectedArt, isRunObservation, isRunReceipt, supportsRun, type RunObservation, type RunRequest } from './runnerRunContract';
 
 type Settlement =
   | { state: 'accepted' }
@@ -32,6 +32,10 @@ type Attempt = {
 
 function designBinding(snapshot: ControlSnapshot) {
   const { target, design_run, run_mode } = snapshot.observation ?? {};
+  if (run_mode === 'art-run') {
+    const art = selectedArt(snapshot.observation);
+    return JSON.stringify([run_mode, target, art?.target, art?.domain, art?.operation]);
+  }
   return JSON.stringify([run_mode, target?.owner, target?.project, target?.binding_state,
     design_run?.target?.project, design_run?.target?.generation, design_run?.domain || '']);
 }
@@ -80,7 +84,15 @@ export class RunnerTypedRun {
   private readonly attempts = new Set<Attempt>();
   private latest?: Attempt;
   private matchesRegistration(run: RunObservation) {
-    if (run.initiation_status === 'started' && !run.design) return false;
+    const observation = this.current().snapshot.observation;
+    if (observation?.run_mode === 'art-run') {
+      if (!run.art) return !run.design && run.initiation_status !== 'started';
+      const selected = selectedArt(observation);
+      return this.designMatches && !!selected && run.art.domain === selected.domain
+        && run.art.operation === selected.operation && run.art.target?.project === selected.target?.project
+        && run.art.target?.generation === selected.target?.generation;
+    }
+    if (run.art || run.initiation_status === 'started' && !run.design) return false;
     if (!run.design) return true;
     const snapshot = this.current().snapshot;
     const selected = snapshot.observation?.design_run;
@@ -103,7 +115,7 @@ export class RunnerTypedRun {
   }
   get currentDesignBinding() {
     const { snapshot } = this.current();
-    if (snapshot.observation?.run_mode === 'design-run') return designBinding(snapshot);
+    if (isDesignMode(snapshot.observation?.run_mode)) return designBinding(snapshot);
   }
 
   restoreDesign(binding: string, ticket: string, id?: number) {
@@ -158,7 +170,7 @@ export class RunnerTypedRun {
   async submit(identity: ConfigIdentity, text: string, ticket?: string) {
     const { snapshot } = this.current();
     const attempt: Attempt = { identity };
-    if (snapshot.observation?.run_mode === 'design-run') {
+    if (isDesignMode(snapshot.observation?.run_mode)) {
       attempt.design = { runner: snapshot.runnerSessionId, connection: snapshot.presentationGeneration,
         binding: designBinding(snapshot), ticket, checkDue: true };
     }
@@ -202,7 +214,7 @@ export class RunnerTypedRun {
     const run = this.designRun;
     const reason = run?.code || (attempt.settlement?.state === 'unknown' ? attempt.settlement.detail : '');
     if (this.designPending && !reason) return;
-    return msg('quick.designUnknown', { reason, status: attempt.design.failure || '' });
+    return msg(this.current().snapshot.observation?.run_mode === 'art-run' ? 'quick.artUnknown' : 'quick.designUnknown', { reason, status: attempt.design.failure || '' });
   }
 
   retireDesign() {
@@ -294,11 +306,23 @@ export class RunnerTypedRun {
       this.runSubscription = undefined;
       this.needsReconciliation = false;
     }
+    if (ready && this.latest?.design && snapshot.observation?.run_mode === 'art-run') {
+      const attempt = this.latest;
+      if (!this.designMatches && !this.attempts.has(attempt)) this.retireDesign();
+      else if (this.designMatches && attempt.admission && attempt.design && this.attempts.has(attempt)
+        && snapshot.features && !this.ownsDesign(attempt) && snapshot.runnerSessionId
+        && attempt.design.runner === snapshot.runnerSessionId && attempt.identity.session === session) {
+        // Receipts belong to the original Runner process. Only rebind the status request.
+        attempt.identity = { session, generation: snapshot.features.generation };
+        attempt.design.connection = snapshot.presentationGeneration;
+        attempt.design.checkDue = true;
+      }
+    }
     if (this.latest?.design && !this.ready && ready) this.latest.design.checkDue = true;
     this.ready = ready;
     for (const result of snapshot.features?.results ?? [])
       if (result.feature === 'run' && result.state === 'accepted' && result.phase === 'completed' && record(result.reply)
-        && (result.operation === 'run.status' ? snapshot.observation?.run_mode !== 'design-run'
+        && (result.operation === 'run.status' ? !isDesignMode(snapshot.observation?.run_mode)
           : isRunReceipt(result.reply, result.id))) this.receive(result.reply.run, false);
     const subscription = !snapshot.deliveryIncomplete && snapshot.coverage?.includes('run.changed')
       ? snapshot.subscription ?? undefined : undefined;
@@ -317,7 +341,7 @@ export class RunnerTypedRun {
       this.needsReconciliation = false;
       // Reconcile only outstanding invocation identities when authenticated event coverage returns.
       for (const run of this.observations.values()) {
-        if (run.initiation_status !== 'started' || run.lifecycle_terminal || run.design) continue;
+        if (run.initiation_status !== 'started' || run.lifecycle_terminal || run.design || run.art) continue;
         const connection = this.connection;
         void this.reconcile(run.invocation_request_id).catch(error => {
           if (this.connection !== connection || this.observation(run.invocation_request_id)?.lifecycle_terminal) return;

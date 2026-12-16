@@ -14,9 +14,12 @@ import type { RunnerView } from './model';
 import { FailedSubmissionDrafts, presentSubmission, retainsRejectedDraft, SubmissionQueue, submitInstruction, submissionOutcome,
   type SubmissionReceipt } from './runnerSubmission';
 
-function submissionDestination({ design_run, run_mode, target, context_location, subagent_run }: RunnerObservation) {
+import { isDesignMode, selectedArt } from './runnerRunContract';
+
+function submissionDestination({ art_run, design_run, run_mode, target, context_location, subagent_run }: RunnerObservation) {
   return { run_mode, target, root: context_location?.kind === 'direct_root' ? context_location.path : undefined,
     ...(run_mode === 'design-run' && { domain: design_run?.domain, binding: design_run?.target }),
+    ...(run_mode === 'art-run' && { domain: art_run?.domain, binding: art_run?.target, operation: art_run?.operation }),
     ...(run_mode === 'subagent-run' && { role: subagent_run?.role_id, session: subagent_run?.subagent_run_id }) };
 }
 type SubmissionDestination = ReturnType<typeof submissionDestination>;
@@ -178,19 +181,25 @@ export class RunnerTabSubmission {
       this.submissionBlocked(new HubError(msg('runtime.control.freshUnavailable')));
       return;
     }
-    if (!command && observation?.run_mode === 'design-run' && !observation.design_run?.domain) {
-      this.submissionBlocked(new HubError(msg('quick.designDraft')));
+    const error = command && this.control.commands.artCommandError(text);
+    if (error) {
+      this.submissionBlocked(new HubError(error));
       return;
     }
-    if (observation?.run_mode === 'design-run' && isWorkDeliveryCommand(text)
+    if (!command && (observation?.run_mode === 'design-run' && !observation.design_run?.domain
+      || observation?.run_mode === 'art-run' && !selectedArt(observation)?.operation)) {
+      this.submissionBlocked(new HubError(msg(observation.run_mode === 'art-run' ? 'quick.artDraft' : 'quick.designDraft')));
+      return;
+    }
+    if (isDesignMode(observation?.run_mode) && isWorkDeliveryCommand(text)
       && (this.hasPendingWork || this.control.commands.designCommandPending || this.control.commands.designWorkPending
         || runnerCommandName(text) !== '/resume' && (this.control.typedRun.designBlocked || this.control.commands.workUnresolved))) {
       const { typedRun, commands } = this.control;
       if (runnerCommandName(text) === '/run' && typedRun.designBlocked) void typedRun.checkDesign();
-      this.submissionBlocked(new HubError(typedRun.designDiagnostic || commands.diagnostic || msg('quick.registering')));
+      this.submissionBlocked(new HubError(typedRun.designDiagnostic || commands.diagnostic || msg(observation?.run_mode === 'art-run' ? 'quick.artPending' : 'quick.registering')));
       return;
     }
-    const destination = observation && (!command || observation.run_mode === 'design-run')
+    const destination = observation && (!command || isDesignMode(observation.run_mode))
       ? copy(submissionDestination(observation)) : undefined;
     const generation = features?.generation || undefined;
     const duringStartup = !this.host.read().connected;
