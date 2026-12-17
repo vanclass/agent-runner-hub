@@ -2,9 +2,10 @@ import t from"node:fs/promises";import e from"node:path";import{createHash as i,
 ;import{productInventory as o,writeReleaseEvidence as a}from"./release-evidence.mjs"
 ;export async function beginResult(i,o){if(await t.mkdir(i,{recursive:!0
 }),await t.realpath(i)!==e.resolve(i))throw new Error("Build System local state must be a plain tool-owned directory.")
-;const a=r(),n=e.dirname(e.resolve(i)),s=o??e.join(n,"temp","staging");if(await t.mkdir(s,{recursive:!0}),
-await t.realpath(s)!==s)throw new Error("Result staging cannot use filesystem indirection.");const c=e.join(s,a)
-;return await t.mkdir(c),{id:a,staging:c,output:e.join(c,"app"),local:i,tool:n}}
+;const a=r(),n=e.dirname(e.resolve(i)),s=process.env.BUILDWEAVE_WEB_GUARD&&process.env.BUILDWEAVE_CANCEL_FILE,c=o??e.join(s?e.dirname(s):e.join(n,"temp"),"staging")
+;if(await t.mkdir(c,{recursive:!0
+}),await t.realpath(c)!==c)throw new Error("Result staging cannot use filesystem indirection.");const l=e.join(c,a)
+;return await t.mkdir(l),{id:a,staging:l,output:e.join(l,"app"),local:i,tool:n}}
 export async function verifyOutput(i,r="/",o="ViteVanillaTS"){let a=0;await async function r(o){
 for(const n of await t.readdir(o)){const s=e.join(o,n),c=await t.lstat(s)
 ;if(c.isSymbolicLink())throw new Error("Build products cannot contain filesystem indirection.")
@@ -25,9 +26,9 @@ export async function publishResult(r,n,s,c,l,u,p=!1,d,f="snapshot",m){const w=p
 ;if(w.integrity!==h)throw new Error("Staged product integrity changed after verification.");const g={schema:1,id:r.id,
 target:n.id,outputFormat:n.outputFormat,verificationStatus:"verified",integrity:h,build_method:f,input_provenance:{
 method:f},...m?{build_context:m}:{},..."snapshot"===f?{inputs:c.id,snapshot:c}:{},createdAt:(new Date).toISOString(),
-product:"app"},y=JSON.stringify(g,null,2)+"\n";await t.writeFile(e.join(r.staging,"result.json"),y,{flag:"wx"}),
-await a(r,g,y,l,w);const v=i("sha256").update(y).digest("hex");if(u?.throwIfAborted(),p)return{...g,location:r.staging,
-resultSha256:v};const b=e.join(r.tool,"output");if(await t.mkdir(b,{recursive:!0}),
-await t.realpath(b)!==b)throw new Error("Result publication cannot use filesystem indirection.");const j=e.join(b,r.id)
-;return u?.throwIfAborted(),await t.rename(r.staging,j),{...g,location:j,resultSha256:v}}
+product:"app"},v=JSON.stringify(g,null,2)+"\n";await t.writeFile(e.join(r.staging,"result.json"),v,{flag:"wx"}),
+await a(r,g,v,l,w);const y=i("sha256").update(v).digest("hex");if(u?.throwIfAborted(),p)return{...g,location:r.staging,
+resultSha256:y};const E=e.join(r.tool,"output");if(await t.mkdir(E,{recursive:!0}),
+await t.realpath(E)!==E)throw new Error("Result publication cannot use filesystem indirection.");const b=e.join(E,r.id)
+;return u?.throwIfAborted(),await t.rename(r.staging,b),{...g,location:b,resultSha256:y}}
 export async function discardResult(e){await t.rm(e.staging,{recursive:!0,force:!0})}

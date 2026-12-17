@@ -33,9 +33,9 @@ generated:e.generated?.map(s),omit:t=>e.omit(r?t.slice(r.length+1):t)}));for(con
 ;const t=e+"/node_modules";i.push({prefix:e,label:"shared source "+e,shared:!0,
 omit:o=>o.split("/").includes(".git")||p(o,t)||p(o,e+"/.project-config")}),i.push(m(t,"shared npm dependencies "+e))}
 return i}export async function acquireWebSnapshot(r,s,i,n,p,d){
-const u=await e.realpath(o.tmpdir()),h=d?.shared_dependency_paths??[],m=h.length?d.repository_root:r,y=h.length?d.project_path:".",j=l(m,u)
+const u=await e.realpath(process.env.BUILDWEAVE_WEB_TEMP||o.tmpdir()),h=d?.shared_dependency_paths??[],m=h.length?d.repository_root:r,y=h.length?d.project_path:".",j=l(m,u)
 ;if(!j||!t.isAbsolute(j)&&".."!==j&&!j.startsWith("../"))throw new Error("Build snapshot workspace would be inside the project. Set TEMP/TMPDIR to a directory outside the checkout.")
-;let b;try{b=await e.mkdtemp(t.join(u,"bw-"));const o=[w(n,i),...f(i,n)],r=await c(m,b,s,g(o,y,h),p),a=t.join(b,y)
+;let v;try{v=await e.mkdtemp(t.join(u,"bw-"));const o=[w(n,i),...f(i,n)],r=await c(m,v,s,g(o,y,h),p),a=t.join(v,y)
 ;return await checkSharedPaths(a,d),{root:a,source:r.source,dependencies:r.dependencies,verify:r.verify,async dispose(){
-try{await r.recycle()}finally{await e.rm(b,{recursive:!0,force:!0})}}}}catch(t){if(b&&await e.rm(b,{recursive:!0,
-force:!0}),"ENOSPC"===t.code)throw p.throwIfAborted(),a(t,b??u,"snapshot storage");throw t}}
+try{await r.recycle()}finally{await e.rm(v,{recursive:!0,force:!0})}}}}catch(t){if(v&&await e.rm(v,{recursive:!0,
+force:!0}),"ENOSPC"===t.code)throw p.throwIfAborted(),a(t,v??u,"snapshot storage");throw t}}

@@ -30,8 +30,8 @@ if(!(l.isFile()&&t.has(c)&&(await r.readFile(d)).equals(t.get(c))))throw new Err
 ;n.add(c)}}}(e),n.size!==t.size)throw new Error("NSIS tool tree has missing pinned files.")}
 async function I(a,n,o,l=i.join(a,"NSIS")){
 const w=f(await r.readFile(i.join(a,"nsis-3.11.zip")),await r.readFile(i.join(a,"nsis_tauri_utils.dll")));await p(l,w,o)
-;const h=await r.mkdtemp(i.join(await r.realpath(t.tmpdir()),"runner-nsis-"));try{const e=i.join(h,"NSIS")
-;await r.cp(l,e,{recursive:!0,errorOnExist:!0,force:!1}),await p(e,w,o)
+;const h=await r.mkdtemp(i.join(await r.realpath(process.env.BUILDWEAVE_WEB_TEMP||t.tmpdir()),"runner-nsis-"));try{
+const e=i.join(h,"NSIS");await r.cp(l,e,{recursive:!0,errorOnExist:!0,force:!1}),await p(e,w,o)
 ;const t=await s(i.join(e,"makensis.exe"),["/VERSION"],h,o)
 ;if(0!==t.code||!/^v?3\.11\s*$/.test(t.stdout))throw new Error("Pinned NSIS compiler /VERSION did not report 3.11. Check application-control/permissions.")
 }finally{e(o)&&await r.rm(h,{recursive:!0,force:!0})}return{cache:a,folder:l,integrity:u(c.sha256+d.sha256),
