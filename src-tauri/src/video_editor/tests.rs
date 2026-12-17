@@ -56,4 +56,19 @@ fn installed_runner_export_and_existing_destination() {
     assert_eq!(diagnostic["error"]["phase"], "publish");
     assert_eq!(fs::read(&destination).unwrap(), original_output);
     assert_eq!(fs::read(&source).unwrap(), original);
+
+    let protected = output.path().join("protected.mp4");
+    fs::write(&protected, &original).unwrap();
+    let conflict = service.run(Operation::Edit {
+        source: &protected,
+        destination: &protected,
+        ranges: &ranges,
+        source_sha256: &probe.metadata.sha256,
+        mode: ExportMode::Exact,
+        output_format: "mp4",
+    }).unwrap();
+    assert!(!conflict.ok);
+    let diagnostic = serde_json::to_value(conflict).unwrap();
+    assert_eq!(diagnostic["error"]["code"], "SOURCE_DESTINATION_CONFLICT");
+    assert_eq!(fs::read(&protected).unwrap(), original);
 }

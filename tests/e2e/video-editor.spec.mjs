@@ -66,7 +66,7 @@ async function simulateMedia(page, status = 'ready', originalStreamCopy = false,
           video_frame_pts: [7, 7.05, 7.18, 8, 8.12, 8.84, 9, 9.2, 10, 10.9, 11, 12, 12.8],
           fast: {
             formats: [{ format: 'mkv', byte_copy: true, stream_copy: originalStreamCopy },
-              { format: 'mov', byte_copy: false, stream_copy: true }],
+              { format: 'mov', byte_copy: false, stream_copy: !window.byteOnly }],
             preferred_format: 'mkv', boundary_error: null,
             boundary_precision_seconds: .000001, decode_join_min_gap_seconds: .000002,
             boundaries: (window.fastPoints ?? [7, 8, 9, 10, 11, 12, 13]).map(time =>
@@ -119,11 +119,15 @@ async function holdMedia(page, ...kinds) {
     const bridge = window.__TAURI_INTERNALS__;
     const invoke = bridge.invoke;
     window.finishMedia = {};
+    window.startedMedia = [];
     bridge.invoke = (command, args) => command === 'video_editor' && kinds.includes(args.action.kind)
       ? new Promise((resolve, reject) => {
+        window.startedMedia.push(args.action.kind);
         window.finishMedia[args.action.kind] = outcome => {
           delete window.finishMedia[args.action.kind];
           if (outcome === 'cancel') resolve(null);
+          else if (outcome === 'conflict') resolve({ ok: false, result: null,
+            error: { code: 'SOURCE_DESTINATION_CONFLICT', phase: 'publish' }, cleanup_errors: [] });
           else if (outcome === 'fail') reject({ code: 'SOURCE_INVALID' });
           else resolve(invoke(command, args));
         };
@@ -150,6 +154,239 @@ async function timelineFixture(page, boundaries) {
     cut: track.locator('.video-editor-cut'), label: track.locator('.video-editor-cut-label'),
     clock: () => video.evaluate(element => element.currentTime) };
 }
+
+async function recordCanceledExports(page) {
+  await page.evaluate(() => {
+    window.exports = [];
+    const bridge = window.__TAURI_INTERNALS__;
+    const invoke = bridge.invoke;
+    bridge.invoke = async (command, args) => {
+      if (command !== 'video_editor' || args.action.kind !== 'save') return invoke(command, args);
+      window.exports.push(args.action);
+      return null;
+    };
+  });
+  return () => page.evaluate(() => window.exports);
+}
+
+async function markInterval(dialog, video, start, end) {
+  const buttons = dialog.locator('.video-editor-range button');
+  await position(video, start);
+  await buttons.first().click();
+  await position(video, end);
+  await buttons.nth(1).click();
+}
+
+test('export scope follows timeline order with independent full and selection formats', async ({ page }) => {
+  const { dialog, video, segments, split } = await timelineFixture(page);
+  for (const point of [8, 9, 10, 11]) {
+    await position(video, point);
+    await split.click();
+  }
+  const calls = await recordCanceledExports(page);
+  const button = dialog.locator('.video-editor-export-selection');
+  const all = dialog.locator('.video-editor-save');
+  const toggle = index => segments.nth(index).click({ modifiers: ['Control'], position: { x: 20, y: 20 } });
+  await toggle(4);
+  await expect(button).toBeDisabled();
+  await expect(all).toBeEnabled();
+  await segments.nth(3).click();
+  await expect(button).toContainText('.mov');
+  await button.click();
+  await toggle(1);
+  await button.click();
+  await all.click();
+  await expect(segments).toHaveCount(5);
+  expect(await segments.evaluateAll(nodes => nodes.map(node => node.ariaPressed)))
+    .toEqual(['false', 'true', 'false', 'true', 'false']);
+  await toggle(2);
+  await button.click();
+  await toggle(0);
+  await toggle(4);
+  await expect(button).toContainText('.mkv');
+  await button.click();
+  const b = { start: 8, end: 9 }, d = { start: 10, end: 11 };
+  const whole = { output_format: 'mkv', ranges: [{ start: 7, end: 13 }] };
+  expect(await calls()).toMatchObject([
+    { output_format: 'mov', ranges: [d] }, { output_format: 'mov', ranges: [b, d] }, whole,
+    { output_format: 'mov', ranges: [{ start: 8, end: 11 }] }, whole,
+  ]);
+});
+
+test('marks block fallback and Fast adjustment reviews only the proposed export', async ({ page }) => {
+  const { dialog, video, segments } = await timelineFixture(page);
+  const calls = await recordCanceledExports(page);
+  const button = dialog.locator('.video-editor-export-selection');
+  await dialog.locator('.video-editor-range button').first().click();
+  await expect(button).toBeDisabled();
+  for (const pair of [[9, 9], [11, 9], [8.3, 8.9]]) {
+    await markInterval(dialog, video, ...pair);
+    await expect(button).toBeDisabled();
+    await expect(dialog.locator('.video-editor-save')).toBeEnabled();
+  }
+  await markInterval(dialog, video, 7.3, 10.6);
+  await expect(button).toContainText('In/Out');
+  await button.click();
+  const proposal = dialog.locator('.video-editor-proposal');
+  await expect(proposal).toContainText('Requested 00:00.300–00:03.600 → Effective 00:01.000–00:03.000');
+  await expect(proposal).toContainText('Duration 00:02.000');
+  await expect(dialog.locator('.video-editor-save')).toBeDisabled();
+  await proposal.getByText('Cancel').click();
+  expect(await calls()).toEqual([]);
+  await button.click();
+  await proposal.getByText('Accept and Save As…').click();
+  await dialog.locator('.video-editor-save').click();
+  expect(await calls()).toMatchObject([
+    { ranges: [{ start: 8, end: 10 }], mode: 'fast', output_format: 'mov' },
+    { ranges: [{ start: 7, end: 13 }], mode: 'fast', output_format: 'mkv' },
+  ]);
+  await expect(segments).toHaveCount(1);
+  await expect(segments).toHaveAttribute('aria-pressed', 'true');
+  await expect(dialog.locator('.video-editor-range')).toContainText('Duration 00:03.300');
+});
+
+test('Exact marks intersect retained material and survive canceled structural projection', async ({ page }) => {
+  const { dialog, video, segments, split } = await timelineFixture(page);
+  const calls = await recordCanceledExports(page);
+  const modes = dialog.locator('.video-editor-modes button');
+  const button = dialog.locator('.video-editor-export-selection');
+  await modes.last().click();
+  await position(video, 8);
+  await split.click();
+  await markInterval(dialog, video, 7.14, 10.89);
+  await button.click();
+  await markInterval(dialog, video, 8.12, 9.2);
+  await dialog.getByText('Delete Selected Range').click();
+  await markInterval(dialog, video, 7, 13);
+  await button.click();
+  await markInterval(dialog, video, 7.05, 11);
+  const snapshot = () => segments.evaluateAll(nodes => nodes.map(node => [node.ariaLabel, node.ariaPressed]));
+  const before = await snapshot();
+  await modes.first().click();
+  const review = dialog.locator('.video-editor-proposal');
+  await review.getByText('Cancel').click();
+  expect(await snapshot()).toEqual(before);
+  await expect(modes.last()).toHaveAttribute('aria-pressed', 'true');
+  await button.click();
+  expect(await calls()).toMatchObject([
+    { ranges: [{ start: 7.18, end: 10.9 }] },
+    { ranges: [{ start: 7, end: 8.12 }, { start: 9.2, end: 13 }] },
+    { ranges: [{ start: 7.05, end: 8.12 }, { start: 9.2, end: 11 }] },
+  ]);
+  await modes.first().click();
+  await review.getByText('Apply').click();
+  await expect(modes.first()).toHaveAttribute('aria-pressed', 'true');
+  await expect(button).toContainText('In/Out');
+  await expect(button).toBeDisabled();
+  await markInterval(dialog, video, 7, 11);
+  await button.click();
+  expect((await calls()).at(-1).ranges).toEqual([{ start: 7, end: 8 }, { start: 10, end: 11 }]);
+});
+
+test('unsafe decode joins and byte-only trims block only selection export', async ({ page }) => {
+  const { dialog, video, segments, split } = await timelineFixture(page);
+  const reopen = () => dialog.getByRole('button', { name: 'Open video…' }).click();
+  const button = dialog.locator('.video-editor-export-selection');
+  const all = dialog.locator('.video-editor-save');
+  await page.evaluate(() => { window.rejectJoin = true; });
+  await reopen();
+  for (const point of [8, 10]) {
+    await position(video, point);
+    await split.click();
+  }
+  await segments.first().click({ modifiers: ['Control'] });
+  await expect(button).toBeDisabled();
+  await expect(dialog.locator('.video-editor-issue')).toContainText('cannot be joined');
+  await expect(all).toBeEnabled();
+  await page.evaluate(() => { window.byteOnly = true; });
+  await reopen();
+  await markInterval(dialog, video, 8, 10);
+  await expect(button).toBeDisabled();
+  await expect(dialog.locator('.video-editor-issue')).toContainText('Choose Exact');
+  await expect(all).toBeEnabled();
+  await dialog.locator('.video-editor-modes button').last().click();
+  await expect(button).toBeEnabled();
+});
+
+test('a selection request owns saving through failure, retry and result review', async ({ page }) => {
+  const { dialog, video, split, segments } = await timelineFixture(page);
+  await position(video, 9);
+  await split.click();
+  await markInterval(dialog, video, 8, 10);
+  const button = dialog.locator('.video-editor-export-selection');
+  await holdMedia(page, 'save');
+  await button.evaluate(node => {
+    node.click();
+    node.click();
+    document.querySelector('.video-editor-save').click();
+  });
+  await expect(button).toBeDisabled();
+  await expect(dialog.locator('.video-editor-save')).toBeDisabled();
+  await expect(dialog.getByText('Fast save · Preserves original quality')).toBeVisible();
+  await finishMedia(page, 'save');
+  await expect(dialog.locator('.video-editor-issue')).toContainText('DESTINATION_EXISTS');
+  expect(await page.evaluate(() => window.startedMedia)).toEqual(['save']);
+  await button.click();
+  await finishMedia(page, 'save', 'conflict');
+  await expect(dialog.locator('.video-editor-issue')).toContainText('SOURCE_DESTINATION_CONFLICT');
+  await expect(dialog.locator('.video-editor-range')).toContainText('Duration 00:02.000');
+  await expect(segments).toHaveCount(2);
+  await expect(segments.last()).toHaveAttribute('aria-pressed', 'true');
+  await button.click();
+  await finishMedia(page, 'save');
+  await page.waitForFunction(() => !!window.finishSave);
+  await page.evaluate(() => window.finishSave());
+  await expect(dialog.locator('.video-editor-result')).toContainText('00:02.000');
+  await expect(dialog.locator('.video-editor-range')).toContainText('Duration 00:02.000');
+  await expect(segments.last()).toHaveAttribute('aria-pressed', 'true');
+  expect(await page.evaluate(() => window.mediaCalls.filter(call => call.kind === 'save').map(call => call.ranges)))
+    .toEqual([[{ start: 8, end: 10 }], [{ start: 8, end: 10 }]]);
+});
+
+test('replacing a source discards export review and blocks stale acceptance', async ({ page }) => {
+  const { dialog, video } = await timelineFixture(page);
+  const calls = await recordCanceledExports(page);
+  await markInterval(dialog, video, 7.2, 10.6);
+  await dialog.locator('.video-editor-export-selection').click();
+  await expect(dialog.locator('.video-editor-proposal')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Open video…' }).click();
+  await expect(dialog.locator('.video-editor-proposal')).toHaveCount(0);
+  await expect(dialog.locator('.video-editor-export-selection')).toContainText('Export selection');
+  await expect(dialog.locator('.video-editor-range')).not.toContainText('Duration');
+  expect(await calls()).toHaveLength(0);
+});
+
+test('a Fast adjustment removing both marks cannot expose a wider segment export', async ({ page }) => {
+  const { dialog, video } = await timelineFixture(page);
+  const modes = dialog.locator('.video-editor-modes button');
+  await modes.last().click();
+  await markInterval(dialog, video, 7, 7.18);
+  await dialog.getByText('Delete Selected Range').click();
+  await markInterval(dialog, video, 7.18, 7.18);
+  await modes.first().click();
+  await dialog.locator('.video-editor-proposal').getByText('Apply').click();
+  await expect(dialog.locator('.video-editor-export-selection')).toBeDisabled();
+  await expect(dialog.locator('.video-editor-save')).toBeEnabled();
+});
+
+test('compatible mode changes preserve marks and empty selection across repeated switches', async ({ page }) => {
+  const { dialog, video, segments } = await timelineFixture(page);
+  await segments.first().click({ modifiers: ['Control'] });
+  const range = dialog.locator('.video-editor-range');
+  await position(video, 7.14);
+  await range.locator('button').first().click();
+  await position(video, 10.89);
+  await range.locator('button').nth(1).click();
+  const original = await range.innerText();
+  for (let i = 0; i < 2; i++) {
+    await dialog.locator('.video-editor-modes button').last().click();
+    await expect(range).toContainText('00:00.180', { timeout: 1500 });
+    await expect(range).toContainText('00:03.900');
+    await dialog.locator('.video-editor-modes button').first().click();
+    expect(await range.innerText()).toBe(original);
+    await expect(segments.first()).toHaveAttribute('aria-pressed', 'false');
+  }
+});
 
 test('range marks protect segments and Escape dismisses one layer at a time', async ({ page }, testInfo) => {
   const { dialog, track, segments, split } = await timelineFixture(page);
@@ -573,7 +810,7 @@ test('Video Editor uses its own timeline, retains source order and preserves a p
   await expect.poll(() => video.evaluate(element => element.currentTime)).toBe(11);
   await dialog.getByRole('button', { name: 'Pause', exact: true }).click();
 
-  const save = dialog.getByRole('button', { name: 'Save', exact: true });
+  const save = dialog.getByRole('button', { name: 'Save full video', exact: true });
   const loader = dialog.locator('.video-editor-loading');
   const status = dialog.locator('.video-editor-status');
   const stage = dialog.locator('.video-editor-stage');

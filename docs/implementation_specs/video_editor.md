@@ -22,7 +22,9 @@ A primary thumbnail click selects and seeks from the release position in edited 
 
 [EditedVideo](../../src/hub/videoEditor/EditedVideo.tsx) owns independent In and Out marks for the mounted source. I and O sample the player clock. Exact uses the nearest retained frame timestamp or the sequence endpoint. Displayed times and duration exclude removed gaps. The timeline intersects the half-open interval with retained segments, preserving source precision and existing splits outside the cut.
 
-Either mark blocks segment deletion until cleared. Delete Selected Range requires a positive interval and submits its complement to the normal edit proposal flow. Fast adjustments show the requested removal and resulting retained intervals before acceptance. Cancellation keeps the marks. Committing an edit or replacing the source clears them. Save still uses the entire retained sequence.
+Either mark blocks segment deletion until cleared. Delete Selected Range requires a positive interval and submits its complement to the normal edit proposal flow. Fast adjustments show the requested removal and resulting retained intervals before acceptance. Cancellation keeps the marks. Committing a cut or replacing the source clears them.
+
+Mode changes on an unchanged timeline preserve selection and the original marks. Exact displays any alignment to frame timestamps. A structural Fast proposal leaves the original mode and edit active until accepted. Acceptance keeps surviving marks and selects only segments fully covered by the previous selection.
 
 The timeline renders a width-bounded set of thumbnails using a separate decoder and a cache tied to the selected source. Thumbnail work yields while the main video is playing. Transport controls and the localized keyboard list cover edited-sequence seeking, segment jumps, paused frame navigation, speed, volume and muting. Preview speed and volume stay on the HTML5 player.
 
@@ -32,7 +34,9 @@ F and the transport fullscreen button toggle Tauri's Windows borderless window m
 
 The editor resolves the Hub's configured Runner installation. Each status, authorized install, probe, or edit uses that installation's managed Python to run `src/runner/media/hub_service.py` with `-I -B --request … --response …`. The one-shot version 1 exchange uses fresh files in an editor-owned temporary directory. Installation requires the user to select Download and install media tools.
 
-Save uses the selected extension for the native chooser and version 1 edit request. Fast defaults to the original extension when available. The format selector distinguishes unchanged byte copy from editable stream copy and filters out byte-copy-only options after a trim. Exact encodes MP4. The bridge sends explicit mode and format, the source SHA-256 and the joined absolute source ranges. Runner owns encoding or copy, result verification, no-replace publication, and operation release.
+Save full video uses the entire retained sequence. Export selection uses selected segments in timeline order. Either mark gives In/Out exclusive priority, so incomplete or invalid marks disable that action. The [export plan](../../src/hub/videoEditor/exportPlan.ts) uses the selected intersections of the marked range. It coalesces adjacent material and checks Fast boundaries, join safety and formats for that target. A changed projection requires separate export confirmation. Acceptance submits the displayed effective intervals without committing an edit.
+
+Both actions use native Save As with the proposed name `{source_stem}-edited.{output_format}`. Fast prefers the original extension when eligible. The selector distinguishes unchanged byte copy from editable stream copy. The selection button displays its effective extension, excluding byte-copy-only options for trims and joins. Exact encodes MP4. The bridge sends explicit mode and format, the source SHA-256 and the joined absolute source ranges. Runner owns encoding or copy, result verification, no-replace publication, and operation release.
 
 While a save is pending, the shared preview overlay covers the paused frame and shows the submitted Fast or Exact mode. The overlay clears on success, failure or cancellation. The lower status area shows the review prompt and export result when applicable, with diagnostics in the issue area.
 

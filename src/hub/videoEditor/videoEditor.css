@@ -245,7 +245,7 @@
 .video-editor-in { border-radius: 0 6px 0 0; bottom: 22px; }
 .video-editor-out { translate: -100% 0; border-radius: 6px 0 0 0; }
 .video-editor-transport, .video-editor-toolbar { flex-wrap: wrap; }
-.video-editor-export { margin-inline-start: auto; }
+.video-editor-export { margin-inline-start: auto; flex-wrap: wrap; }
 .video-editor-export select { max-width: clamp(100px, 24vw, 175px); }
 .video-editor-modes { gap: 0; }
 .video-editor .video-editor-modes button:first-child { border-radius: 6px 0 0 6px; }

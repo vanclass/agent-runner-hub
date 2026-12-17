@@ -1,13 +1,16 @@
 import { useHubTranslation } from '../i18n';
-import type { ExportFormat, ExportMode, MediaExport } from './mediaService';
+import type { ExportMode, MediaExport } from './mediaService';
+import type { ExportPlan } from './exportPlan';
 import { timeLabel } from './timeline';
 
-export function ExportControls({ mode, format, formats, disabled, canSave, changeMode, changeFormat, save }: {
-  mode: ExportMode; format: string | undefined; formats: readonly ExportFormat[];
-  disabled: boolean; canSave: boolean; changeMode: (mode: ExportMode) => void;
-  changeFormat: (format: string) => void; save: () => void;
+export function ExportControls({ mode, whole, selected, disabled, changeMode, changeFormat, save, exportSelection }: {
+  mode: ExportMode; whole: ExportPlan; selected: ExportPlan;
+  disabled: boolean; changeMode: (mode: ExportMode) => void;
+  changeFormat: (format: string) => void; save: () => void; exportSelection: () => void;
 }) {
   const { t } = useHubTranslation();
+  const { formats } = whole;
+  const format = whole.output?.outputFormat;
   return <div className="video-editor-export">
     <div className="video-editor-modes" role="group" aria-label={t('videoEditor.exportMode')}>
       {(['fast', 'exact'] as const).map(value => <button type="button" key={value}
@@ -23,8 +26,13 @@ export function ExportControls({ mode, format, formats, disabled, canSave, chang
           : item.byte_copy ? ' · ' + t('videoEditor.byteCopy') : item.stream_copy ? ' · ' + t('videoEditor.streamCopy') : '')}
       </option>)}
     </select>
-    <button type="button" className="video-editor-save" disabled={disabled || !canSave || !format} onClick={save}>
+    <button type="button" className="video-editor-save" disabled={disabled || !whole.output} onClick={save}>
       {t('videoEditor.save')}
+    </button>
+    <button type="button" className="video-editor-export-selection" disabled={disabled || !selected.output}
+      onClick={exportSelection}>
+      {t(selected.target === 'marked' ? 'videoEditor.exportMarked' : 'videoEditor.exportSelection')}
+      {selected.output && ' · .' + selected.output.outputFormat}
     </button>
   </div>;
 }
