@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useHubTranslation } from '../i18n';
 import { videoAssetUrl, type MediaRange } from './mediaService';
-import { duration, timeLabel } from './timeline';
+import { duration, splitDifference, timeLabel } from './timeline';
 
 function useThumbnails(assetKey: string, points: readonly number[], offset: number | undefined, suspended: boolean) {
   const cache = useRef(new Map<number, string | null>());
@@ -55,13 +55,14 @@ function useThumbnails(assetKey: string, points: readonly number[], offset: numb
 }
 
 export function TimelineView({ assetKey, segments, selected, position, total, splitAt, disabled, mediaOffset,
-  thumbnailsSuspended, select, selectSpan, seek }: {
+  thumbnailsSuspended, select, selectSpan, seek, inspectSplit }: {
   assetKey: string;
   segments: readonly MediaRange[];
   selected: ReadonlySet<number>;
   position: number;
   total: number;
   splitAt: number | undefined;
+  inspectSplit: (() => void) | undefined;
   disabled: boolean;
   mediaOffset: number | undefined;
   thumbnailsSuspended: boolean;
@@ -72,9 +73,19 @@ export function TimelineView({ assetKey, segments, selected, position, total, sp
   const { t } = useHubTranslation();
   const track = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
-  const drag = useRef<{ pointer: number; x: number; start: number }>();
+  const gesture = useRef<{
+    pointer: number; x: number; start: number; dragging: boolean; inspect?: () => void;
+  }>();
   const [dragSpan, setDragSpan] = useState<[number, number]>();
-  const suppressClick = useRef(false);
+
+  function cancelGesture() {
+    gesture.current = undefined;
+    setDragSpan(undefined);
+  }
+
+  useEffect(() => {
+    cancelGesture();
+  }, [disabled, segments, assetKey]);
   useEffect(() => {
     const resize = new ResizeObserver(entries => setWidth(entries[0].contentRect.width));
     resize.observe(track.current!);
@@ -94,47 +105,64 @@ export function TimelineView({ assetKey, segments, selected, position, total, sp
   const ticks = Math.max(2, Math.min(8, Math.floor(width / 120)));
   const percent = (time: number) => total ? (100 * time / total) + '%' : '0%';
 
+  function timeAt(element: Element, x: number) {
+    const { left, width } = element.getBoundingClientRect();
+    return Math.max(0, Math.min(1, (x - left) / width)) * total;
+  }
+
   function segmentAt(x: number) {
     const buttons = [...track.current!.querySelectorAll('button')];
     const index = buttons.findIndex(button => button.getBoundingClientRect().right >= x);
     return index < 0 ? buttons.length - 1 : index;
   }
 
+  const time = splitAt === undefined ? '' : timeLabel(splitAt, true);
+  const difference = splitAt === undefined ? '' : splitDifference(splitAt, position);
   let elapsed = 0;
   return <section className="video-editor-timeline" aria-label={t('videoEditor.timeline')}>
     <div className="video-editor-ruler" onClick={event => {
       if (disabled) return;
-      const rect = event.currentTarget.getBoundingClientRect();
-      seek((event.clientX - rect.left) / rect.width * total);
+      seek(timeAt(event.currentTarget, event.clientX));
     }}>
       {Array.from({ length: ticks + 1 }, (_, index) => <span key={index}>{timeLabel(total * index / ticks)}</span>)}
     </div>
     <div ref={track} className="video-editor-track"
       onPointerDown={event => {
-        suppressClick.current = false;
-        if (disabled || event.button !== 0 || !(event.target as Element).closest('button')) return;
-        drag.current = { pointer: event.pointerId, x: event.clientX, start: segmentAt(event.clientX) };
+        if (disabled || event.button !== 0 || !event.isPrimary || gesture.current) return;
+        const target = event.target as Element;
+        const inspect = target.closest('.video-editor-cut') ? inspectSplit : undefined;
+        if (!inspect && !target.closest('button')) return;
+        gesture.current = {
+          pointer: event.pointerId, x: event.clientX, start: segmentAt(event.clientX),
+          dragging: false, inspect,
+        };
+        event.currentTarget.setPointerCapture(event.pointerId);
       }}
       onPointerMove={event => {
-        const current = drag.current;
+        const current = gesture.current;
         if (!current || current.pointer !== event.pointerId || event.buttons !== 1) return;
-        if (!event.currentTarget.hasPointerCapture(event.pointerId)) {
-          if (Math.abs(event.clientX - current.x) < 5) return;
-          event.currentTarget.setPointerCapture(event.pointerId);
-        }
-        setDragSpan([current.start, segmentAt(event.clientX)]);
+        if (!current.dragging && Math.abs(event.clientX - current.x) < 5) return;
+        current.dragging = true;
+        if (!current.inspect) setDragSpan([current.start, segmentAt(event.clientX)]);
       }}
       onPointerUp={event => {
-        const current = drag.current;
-        if (current && event.currentTarget.hasPointerCapture(event.pointerId)) {
+        const current = gesture.current;
+        if (!current || current.pointer !== event.pointerId) return;
+        cancelGesture();
+        if (disabled || event.button !== 0) return;
+        if (current.inspect) {
+          if (!current.dragging) current.inspect();
+        } else if (current.dragging) {
           selectSpan(current.start, segmentAt(event.clientX));
-          suppressClick.current = true;
+        } else {
+          const toggle = event.ctrlKey || event.metaKey;
+          const time = timeAt(event.currentTarget, event.clientX);
+          select(current.start, event.shiftKey, toggle);
+          if (!event.shiftKey && !toggle) seek(time);
         }
-        drag.current = undefined;
-        setDragSpan(undefined);
       }}
-      onLostPointerCapture={() => { drag.current = undefined; setDragSpan(undefined); }}
-      onPointerCancel={() => { drag.current = undefined; setDragSpan(undefined); }}>
+      onLostPointerCapture={event => { if (gesture.current?.pointer === event.pointerId) cancelGesture(); }}
+      onPointerCancel={event => { if (gesture.current?.pointer === event.pointerId) cancelGesture(); }}>
       {segments.map((range, index) => {
         const start = elapsed;
         elapsed += duration(range);
@@ -144,8 +172,7 @@ export function TimelineView({ assetKey, segments, selected, position, total, sp
           style={{ flexGrow: duration(range) }} aria-pressed={active}
           aria-label={t('videoEditor.segment', { number: index + 1, start: timeLabel(start), end: timeLabel(elapsed) })}
           onClick={event => {
-            if (suppressClick.current && event.detail) return;
-            select(index, event.shiftKey, event.ctrlKey || event.metaKey);
+            if (!event.detail) select(index, event.shiftKey, event.ctrlKey || event.metaKey);
           }}>
           {tiles[index].map(point => {
             const thumbnail = thumbnails.get(point);
@@ -156,12 +183,20 @@ export function TimelineView({ assetKey, segments, selected, position, total, sp
       })}
       {!segments.length && <span>{t('videoEditor.noSegments')}</span>}
       {!!total && <span className="video-editor-cursor" aria-hidden="true" style={{ left: percent(position) }} />}
-      {splitAt !== undefined && <span className="video-editor-cut" data-time={splitAt}
-        style={{ left: percent(splitAt) }}>
-        <span className={splitAt / total > .8 ? 'video-editor-cut-label align-end' : 'video-editor-cut-label'}>
-          {timeLabel(splitAt, true)}
+      {splitAt !== undefined && <>
+        <span className="video-editor-cut" role="button" tabIndex={0} data-time={splitAt}
+          aria-label={t('videoEditor.previewSplit', { time, difference })} style={{ left: percent(splitAt) }}
+          onClick={event => { if (!event.detail) inspectSplit?.(); }}
+          onKeyDown={event => {
+            if (event.key !== 'Enter' && event.key !== ' ') return;
+            event.preventDefault();
+            inspectSplit?.();
+          }} />
+        <span className="video-editor-cut-label" aria-hidden="true"
+          style={{ left: percent(splitAt), translate: '-' + percent(splitAt) }}>
+          {t('videoEditor.splitLabel', { time, difference })}
         </span>
-      </span>}
+      </>}
     </div>
   </section>;
 }

@@ -274,7 +274,22 @@ async function checkFrameSequence(hub, points, offset) {
 
   await hub.dom.click(editor + ' .video-editor-modes button:last-child');
   for (const index of [3, 6]) {
-    await seek(hub, points[index] - points[0], points[index] - offset);
+    const target = points[index];
+    const start = target - (target - points[index - 1]) / 4;
+    await seek(hub, start - points[0], start - offset);
+    const cut = editor + ' .video-editor-cut';
+    const proposal = await hub.browser.execute(selector => ({
+      elapsed: Number(document.querySelector(selector).dataset.time),
+      label: document.querySelector(selector + '-label').textContent,
+    }), cut);
+    assert.ok(Math.abs(proposal.elapsed - (target - points[0])) < .000001);
+    await hub.dom.click(cut);
+    await hub.wait(async () => {
+      const state = await presentedFrames(hub.browser);
+      return !state.seeking && state.paused && Math.abs(state.clock + offset - target) < .001
+        && Math.abs(state.frames.at(-1).mediaTime + offset - target) < .001;
+    }, 'Preview did not present the proposed frame');
+    steps.push({ start, proposal, presented: (await presentedFrames(hub.browser)).frames.at(-1).mediaTime });
     await hub.dom.click(split);
   }
   const clickSegment = index => hub.browser.execute((selector, index) => {

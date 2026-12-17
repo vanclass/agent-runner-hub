@@ -88,6 +88,8 @@
     "streamCopy": "스트림 복사",
     "copyAndEdit": "바이트 / 스트림 복사",
     "splitAt": "{{time}}에서 분할",
+    "splitLabel": "{{time}} ({{difference}}초)",
+    "previewSplit": "분할 지점 {{time}} 미리보기, 재생 위치와의 차이 {{difference}}초",
     "fastUnavailable": "현재 선택 영역은 빠른 저장을 지원하지 않습니다. MP4로 인코딩하려면 정밀 저장을 선택하세요.",
     "fastNoCuts": "Runner가 안전한 빠른 분할 지점을 찾지 못했습니다. 프레임 단위로 분할하려면 정밀 저장을 선택하세요.",
     "fastBoundary": "안전한 빠른 저장 경계 사이에 유지할 구간이 없습니다.",

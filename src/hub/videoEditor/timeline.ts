@@ -17,6 +17,14 @@ export function sourceTime(ranges: readonly MediaRange[], elapsed: number) {
   return ranges.at(-1)?.end ?? 0;
 }
 
+export function splitDifference(split: number, playback: number) {
+  const micros = Math.round(Math.abs(split - playback) * 1_000_000);
+  if (!micros) return '0.000';
+  const millis = Math.round(micros / 1000);
+  const magnitude = millis ? (millis / 1000).toFixed(3) : (micros / 1_000_000).toFixed(6);
+  return (split < playback ? '-' : '+') + magnitude;
+}
+
 export function timeLabel(seconds: number, precise = false): string {
   if (precise) {
     const micros = Math.round(Math.max(0, seconds) * 1_000_000);

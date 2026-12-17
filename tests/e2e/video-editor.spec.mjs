@@ -69,7 +69,7 @@ async function simulateMedia(page, status = 'ready', originalStreamCopy = false,
               { format: 'mov', byte_copy: false, stream_copy: true }],
             preferred_format: 'mkv', boundary_error: null,
             boundary_precision_seconds: .000001, decode_join_min_gap_seconds: .000002,
-            boundaries: [7, 8, 9, 10, 11, 12, 13].map(time =>
+            boundaries: (window.fastPoints ?? [7, 8, 9, 10, 11, 12, 13]).map(time =>
               ({ time, previous_video_dts_offset: -.1, next_video_dts_offset: -.05 })),
             audio: { sample_rate: 48000, max_packet_duration_seconds: .021334, source_range: { start: 6.979, end: 13 } },
           } }),
@@ -136,6 +136,170 @@ async function finishMedia(page, kind, outcome) {
   await page.evaluate(({ kind, outcome }) => window.finishMedia[kind](outcome), { kind, outcome });
 }
 
+async function timelineFixture(page, boundaries) {
+  await simulateMedia(page);
+  await page.evaluate(points => { window.fastPoints = points; }, boundaries);
+  await openAppEntry(page, 'tools', 'video-editor');
+  const dialog = page.locator('.video-editor');
+  await dialog.getByRole('button', { name: 'Open video…' }).click();
+  const track = dialog.locator('.video-editor-track');
+  const video = dialog.locator('video');
+  const split = dialog.locator('.video-editor-split');
+  await expect(split).toBeEnabled();
+  return { dialog, track, video, split, segments: track.locator('button'),
+    cut: track.locator('.video-editor-cut'), label: track.locator('.video-editor-cut-label'),
+    clock: () => video.evaluate(element => element.currentTime) };
+}
+
+test('thumbnail navigation follows the edited clock, including both sides of a deleted interval', async ({ page }) => {
+  const { dialog, track, segments, video, split, clock, cut } = await timelineFixture(page);
+  const bounds = await track.boundingBox();
+  async function navigate(fraction, total, start, index) {
+    const x = Math.floor(bounds.x + bounds.width * fraction);
+    const elapsed = (x - bounds.x) / bounds.width * total;
+    await page.mouse.click(x, bounds.y + 30);
+    await expect.poll(clock).toBeCloseTo(start + elapsed, 5);
+    await expect(segments.nth(index)).toHaveAttribute('aria-pressed', 'true');
+    await expect(track.locator('[aria-pressed=true]')).toHaveCount(1);
+    const cursor = await track.locator('.video-editor-cursor').boundingBox();
+    expect(Math.abs(cursor.x - x)).toBeLessThan(1);
+    const ms = Math.round(elapsed * 1000);
+    await expect(dialog.locator('.video-editor-time').first()).toHaveText(
+      '00:0' + Math.floor(ms / 1000) + '.' + String(ms % 1000).padStart(3, '0'));
+  }
+  for (const fraction of [.02, .49, .98]) await navigate(fraction, 6, 7, 0);
+  for (const time of [9, 11]) {
+    await position(video, time);
+    await split.click();
+  }
+  await segments.nth(1).press('Enter');
+  await dialog.locator('.video-editor-remove').click();
+  await navigate(.48, 4, 7, 0);
+  await navigate(.52, 4, 9, 1);
+  await expect(cut).toHaveAttribute('data-time', '3');
+  await dialog.locator('.video-editor-ruler').click({ position: { x: bounds.width / 4, y: 5 } });
+  await expect.poll(clock).toBeCloseTo(8, 2);
+});
+
+
+test('Fast proposal keeps source precision and wins only the narrow marker hit area', async ({ page }) => {
+  const { track, video, split, segments, cut, label, clock } = await timelineFixture(page, [7, 9.033333, 12, 13]);
+  await position(video, 8.112);
+  await expect(label).toHaveText('00:02.033333 (+0.921 s)');
+  await expect(cut).toHaveAccessibleName(/Preview split at 00:02.033333/);
+  const box = await cut.boundingBox();
+  const x = box.x + box.width / 2;
+  await page.mouse.click(x + 11, box.y + 10);
+  expect(await clock()).toBeGreaterThan(9.033333);
+  await expect(label).toHaveText(/\(-0\./);
+  await position(video, 8.112);
+  await page.mouse.move(x + 5, box.y + 30);
+  await page.mouse.down();
+  await position(video, 12.7);
+  await expect(label).toHaveText('00:05.000 (-0.700 s)');
+  await page.mouse.up();
+  await expect.poll(clock).toBeCloseTo(9.033333, 6);
+  await expect(label).toHaveText('00:02.033333 (0.000 s)');
+  await position(video, 9.033334);
+  await expect(label).toHaveText('00:02.033333 (-0.000001 s)');
+  await position(video, 9.0333331);
+  await expect(label).toHaveText('00:02.033333 (0.000 s)');
+  await cut.click();
+  await expect(segments).toHaveCount(1);
+  await split.click();
+  await expect(segments).toHaveCount(2);
+  await expect(cut).toHaveAttribute('data-time', '5');
+  await segments.last().press('Enter');
+  await track.locator('.video-editor-cut').press('Space');
+  await expect.poll(clock).toBe(12);
+  await expect(segments.last()).toHaveAttribute('aria-pressed', 'true');
+  await split.click();
+  await expect(cut).toHaveCount(0);
+  await expect(label).toHaveCount(0);
+  await expect(split).toBeDisabled();
+  await segments.first().press('Enter');
+  await page.keyboard.press('Delete');
+  await expect.poll(clock).toBe(12);
+  await page.keyboard.press('Home');
+  await expect.poll(clock).toBeCloseTo(9.033333, 6);
+});
+
+test('Exact proposed frames stay readable near both edges in both layouts', async ({ page }, testInfo) => {
+  const { dialog, track, video, cut, label, clock, split, segments } = await timelineFixture(page);
+  await dialog.getByRole('button', { name: 'Exact', exact: true }).click();
+  for (const fullscreen of [false, true]) {
+    if (fullscreen) {
+      await page.keyboard.press('F');
+      await expect(dialog).toHaveClass(/video-editor-fullscreen/);
+    }
+    for (const [pts, text] of [[7.03, '00:00.050 (+0.020 s)'], [12.91, '00:05.800 (-0.110 s)']]) {
+      await position(video, pts);
+      await expect(label).toHaveText(text);
+      const rect = await label.boundingBox();
+      const bounds = await track.boundingBox();
+      expect(rect.x).toBeGreaterThanOrEqual(bounds.x - 1);
+      expect(rect.x + rect.width).toBeLessThanOrEqual(bounds.x + bounds.width + 1);
+      expect(rect.y + rect.height).toBeLessThan(bounds.y + bounds.height);
+      await track.screenshot({ path: testInfo.outputPath('edge-' + fullscreen + '-' + pts + '.png') });
+    }
+  }
+  await position(video, 9.6);
+  await expect(label).toHaveText('00:02.200 (-0.400 s)');
+  await position(video, 7.15);
+  await expect(label).toHaveText('00:00.180 (+0.030 s)');
+  await cut.click();
+  await expect.poll(clock).toBe(7.18);
+  await split.click();
+  await expect(segments.first()).toHaveAccessibleName('Segment 1, 00:00.000 to 00:00.180');
+});
+
+
+test('timeline modifiers, keyboard, drags and cancellation preserve the preview', async ({ page }) => {
+  const { track, video, segments, split, clock } = await timelineFixture(page);
+  for (const time of [9, 11]) {
+    await position(video, time);
+    await split.click();
+  }
+  const selected = track.locator('[aria-pressed=true]');
+  await segments.first().press('Space');
+  await segments.last().click({ position: { x: 30, y: 25 }, modifiers: ['Meta'] });
+  await expect(selected).toHaveCount(2);
+  await segments.last().click({ position: { x: 30, y: 25 }, modifiers: ['Control'] });
+  await expect(selected).toHaveCount(1);
+  await segments.first().press('Enter');
+  await segments.last().click({ position: { x: 30, y: 25 }, modifiers: ['Shift'] });
+  await expect(selected).toHaveCount(3);
+  const { x, y, width } = await track.boundingBox();
+  const drag = async (from, to) => {
+    await page.mouse.move(x + width * from, y + 30);
+    await page.mouse.down();
+    await page.mouse.move(x + width * to, y + 30, { steps: 5 });
+  };
+  for (const [from, to] of [[.1, .5], [.9, .5]]) {
+    await drag(from, to);
+    await page.mouse.up();
+    await expect(selected).toHaveCount(2);
+    await expect(segments.nth(from < .5 ? 0 : 2)).toHaveAttribute('aria-pressed', 'true');
+    expect(await clock()).toBe(11);
+  }
+  await track.evaluate(node => node.addEventListener('pointerdown', event => {
+    node.dataset.pointer = String(event.pointerId);
+  }));
+  for (const cancel of ['pointercancel', 'lostpointercapture']) {
+    await drag(.1, .9);
+    await expect(selected).toHaveCount(3);
+    await track.evaluate((node, type) => {
+      const pointerId = Number(node.dataset.pointer);
+      if (type === 'pointercancel') node.dispatchEvent(new PointerEvent(type, { pointerId, bubbles: true }));
+      else node.releasePointerCapture(pointerId);
+    }, cancel);
+    await page.mouse.up();
+    await expect(selected).toHaveCount(2);
+    expect(await clock()).toBe(11);
+  }
+});
+
+
 test('Video Editor uses its own timeline, retains source order and preserves a published result with cleanup errors', async ({ page }) => {
   await page.setViewportSize({ width: 1000, height: 700 });
   await simulateMedia(page, 'ready', false, true);
@@ -143,6 +307,8 @@ test('Video Editor uses its own timeline, retains source order and preserves a p
   const runnerRows = await page.locator('.runner-row').count();
 
   await appTrigger(page, 'tools').focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(appItem(page, 'process-management')).toBeFocused();
   await page.keyboard.press('ArrowDown');
   await expect(appItem(page, 'video-editor')).toBeFocused();
   await page.keyboard.press('Enter');
@@ -432,11 +598,12 @@ test('scripted Tauri file drops exclusively reach the editor and preserve edits 
   await expect(page.locator('.attachment-chip')).toHaveCount(1);
 });
 
-test('compact Tools opens the localized editor and install requires an explicit click', async ({ page }) => {
+test('compact Tools opens the localized editor and install requires an explicit click', async ({ page }, testInfo) => {
   // Initialize on the desktop layout, then exercise the compact entry.
   await page.setViewportSize({ width: 800, height: 620 });
   await simulateMedia(page, 'installation_required', false, true);
   await holdMedia(page, 'install');
+  await chooseAppPreference(page, 'view', 'theme', 'black');
   await chooseAppPreference(page, 'settings', 'language', 'ko');
   await page.setViewportSize({ width: 390, height: 620 });
   await openAppEntry(page, 'tools', 'video-editor');
@@ -458,6 +625,12 @@ test('compact Tools opens the localized editor and install requires an explicit 
   await expect(dialog.getByRole('button', { name: '비디오 열기…' })).toBeEnabled();
   await expect(loader).toBeHidden();
   expect(await page.evaluate(() => window.mediaCalls.find(call => call.kind === 'install').authorized)).toBe(true);
+  await dialog.getByRole('button', { name: '비디오 열기…' }).click();
+  const track = dialog.locator('.video-editor-track');
+  await expect(track.locator('.video-editor-cut')).toHaveAccessibleName(
+    '분할 지점 00:01.000 미리보기, 재생 위치와의 차이 +1.000초');
+  await expect(track.locator('.video-editor-cut-label')).toHaveText('00:01.000 (+1.000초)');
+  await track.screenshot({ path: testInfo.outputPath('edge-black-ko.png') });
   await page.keyboard.press('Escape');
   await expect(appTrigger(page, 'compact')).toBeFocused();
 });
@@ -528,6 +701,8 @@ test('Video Editor previews inward Fast adjustments and preserves edited state a
   await page.keyboard.press('Control+ArrowLeft');
   await expect.poll(clock).toBeCloseTo(11, 6);
   await segments.last().click();
+  const clicked = await clock();
+  expect(clicked).toBeCloseTo(12.5, 2);
   await page.keyboard.press('F');
   await expect(dialog).toHaveClass(/video-editor-fullscreen/);
   await expect(dialog.locator('h1')).toBeHidden();
@@ -537,7 +712,7 @@ test('Video Editor previews inward Fast adjustments and preserves edited state a
   await page.keyboard.press('Escape');
   await expect(dialog).not.toHaveClass(/video-editor-fullscreen/);
   await expect(segments.last()).toHaveAttribute('aria-pressed', 'true');
-  await expect.poll(clock).toBeCloseTo(11, 6);
+  await expect.poll(clock).toBe(clicked);
 
   await dialog.getByRole('button', { name: 'Open video…' }).click();
   await expect(segments).toHaveCount(1);

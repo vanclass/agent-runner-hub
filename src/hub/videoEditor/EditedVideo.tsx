@@ -150,6 +150,10 @@ export function EditedVideo({ source, busy, activity, fullscreen, toggleFullscre
     <Transport player={player} enabled={playable} fullscreen={fullscreen} toggleFullscreen={toggleFullscreen} />
     <TimelineView assetKey={source.assetKey} segments={segments} selected={selection.starts} total={player.total}
       position={player.playhead} splitAt={split === undefined || !playable ? undefined : sequenceTime(joined, split)}
+      inspectSplit={split === undefined ? undefined : () => {
+        player.pause();
+        player.seekSource(split);
+      }}
       disabled={!playable} mediaOffset={player.mediaOffset} thumbnailsSuspended={player.playing || busy}
       select={select} selectSpan={selectSpan} seek={player.seek} />
     {pending && <div className="video-editor-proposal" role="status">

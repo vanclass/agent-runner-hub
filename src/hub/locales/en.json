@@ -88,6 +88,8 @@
     "streamCopy": "Stream copy",
     "copyAndEdit": "Byte / stream copy",
     "splitAt": "Split at {{time}}",
+    "splitLabel": "{{time}} ({{difference}} s)",
+    "previewSplit": "Preview split at {{time}}, {{difference}} seconds from playback",
     "fastUnavailable": "Fast export is unavailable for this selection. Choose Exact to encode MP4.",
     "fastNoCuts": "Runner found no safe Fast split points. Choose Exact for frame cuts.",
     "fastBoundary": "This edit has no positive range between safe Fast boundaries.",
