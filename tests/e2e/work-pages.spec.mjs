@@ -288,7 +288,7 @@ const producer = JSON.parse(readFileSync(new URL('./runner-content.json', import
 async function imagePage(page, order, { delayed = false, invalid = false, fail = false, markdown = '# Result',
   references, split, characters } = {}) {
   const fixture = generatedFixture();
-  const count = order.filter(Number.isInteger).length;
+  const count = characters?.length ?? order.filter(Number.isInteger).length;
   fixture.generatedImages = Array.from({ length: count }, (_, i) => ({
     ...fixture.generatedImages[0], sourceSequence: i + 1,
   }));
@@ -297,8 +297,9 @@ async function imagePage(page, order, { delayed = false, invalid = false, fail =
     sha256: createHash('sha256').update(large).digest('hex'), byteLength: large.length });
   if (characters) {
     fixture.generatedPng = [...characters[0].bytes];
-    characters.forEach(({ width, height, bytes }, i) => Object.assign(fixture.generatedImages[i],
-      { width, height, byteLength: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') }));
+    characters.forEach(({ width, height, bytes, source }, i) => Object.assign(fixture.generatedImages[i],
+      { source: source ?? fixture.generatedImages[i].source, width, height,
+        byteLength: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') }));
   }
   await setup(page, true, false, false, true, fixture);
   const pty = await activePty(page);
@@ -324,19 +325,24 @@ async function imagePage(page, order, { delayed = false, invalid = false, fail =
       }
       return result;
     };
-    let data = bind(1, 'one') + packet('one', 'begin', { end: false });
+    const design = images[0]?.source === 'design-run.mockup';
+    const owner = design ? { run_mode: 'subagent-run', role_id: 'design_advisor',
+      workload_name: 'design-1', subagent_run_id: 'run', original_session_id: 'session' }
+      : { run_mode: 'task-run', repository_namespace: 'repo', task_number: '1' };
+    const binding = design ? { invocation_id: '1' } : { task_workload_id: '1' };
+    let data = bind(1, 'one', { ...owner, ...binding }) + packet('one', 'begin', { end: false });
     const publications = [];
     for (const [i, index] of order.entries()) {
       const batch = i + 2;
       const anchor = { stream_id: stream.streamId, writer_id: 'writer', batch, index: 0 };
       const rich = typeof index === 'object' && index;
       const text = rich ? rich.raw ?? JSON.stringify(rich.data) : index === null ? markdown : '';
-      const body = (rich ? 'Record ' + i : text.replaceAll('\n', '\r\n') || 'Completed ' + i) + '\r\n';
-      const source = { owner: { run_mode: 'task-run', repository_namespace: 'repo', task_number: '1' },
-        binding: { task_workload_id: '1' }, publication_identity: 'output' + i, start_offset: 0,
+      const agent = index === null || rich?.kind === 'agent_message';
+      const body = (rich && !agent ? 'Record ' + i : text.replaceAll('\n', '\r\n') || 'Completed ' + i) + '\r\n';
+      const source = { owner, binding, publication_identity: 'output' + i, start_offset: 0,
         end_offset: body.length, final_fragment: true, acceptance_sequence: batch, journal_sequence: null };
       if (!i) {
-        const prefix = 'publication\r\n';
+        const prefix = agent ? '─'.repeat(60) + '\r\n' : 'publication\r\n';
         data += frame('range', { ...anchor, placed: true, origin: 'live',
           source: { ...source, end_offset: prefix.length, final_fragment: false } }) + prefix + frame('end', anchor);
         anchor.index++;
@@ -353,9 +359,10 @@ async function imagePage(page, order, { delayed = false, invalid = false, fail =
         kind: rich ? rich.kind : text ? 'agent_message' : 'generated_image',
         text, start_offset: 0, end_offset: Array.from(text).length, final_fragment: !rich?.incomplete,
       };
-      if (!rich && text && references) {
+      const spans = agent && (rich?.references ?? references);
+      if (text && spans) {
         const chars = Array.from(text);
-        const refs = references.map(([start_offset, end_offset, index]) =>
+        const refs = spans.map(([start_offset, end_offset, index]) =>
           ({ start_offset, end_offset, image_id: images[index]?.imageId ?? index }));
         const fragment = (start, end) => ({
           ...publication, text: chars.slice(start, end).join(''), start_offset: start, end_offset: end,
@@ -631,6 +638,86 @@ function occurrences(text, expression, index) {
     return [start, start + Array.from(expression).length, index];
   });
 }
+
+const mockup = index => ({ ...portrait(index), source: 'design-run.mockup' });
+
+async function trackRevocations(page) {
+  await page.addInitScript(() => {
+    const revoke = URL.revokeObjectURL.bind(URL);
+    window.revoked = [];
+    URL.revokeObjectURL = url => { window.revoked.push(url); revoke(url); };
+  });
+}
+
+test('Design Run single inline mockup distinguishes expiry from connection loss', async ({ page }) => {
+  await trackRevocations(page);
+  const expr = '![1](<D:/drafts/render.png>)';
+  const markdown = '1. 시안 — 크림 배경\n\n' + expr;
+  const { pty, original } = await imagePage(page, [null], {
+    markdown, references: occurrences(markdown, expr, 0), characters: [mockup(0)],
+  });
+  const inline = page.locator('.output-message .output-image');
+  await expect(inline.locator('img')).toHaveAttribute('src', original);
+  await page.evaluate(id => {
+    const fixture = window.__nativeFixture;
+    const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    bridge.invoke = async (name, args) => {
+      if (name === 'runner_image_read' && args.id === id)
+        throw { state: 'unavailable', code: 'GENERATED_IMAGE_UNAVAILABLE', detail: 'Expired image handle' };
+      return invoke(name, args);
+    };
+    fixture.notify(id, 'generated_images.changed', { images: [], incomplete: null });
+  }, pty);
+  await expect(inline.locator('img')).toHaveCount(0);
+  await page.evaluate(id => window.__nativeFixture.notify(id, 'generated_images.changed',
+    { images: window.__nativeFixture.sessions.get(id).images, incomplete: null }), pty);
+  await expect(inline).toContainText('Expired image handle');
+  expect(await page.evaluate(url => window.revoked.includes(url), original)).toBe(true);
+  await page.evaluate(id => {
+    window.__nativeFixture.sessions.get(id).control.state = 'disconnected';
+    return window.__nativeFixture.publish(id);
+  }, pty);
+  await expect(inline).toContainText('Runner image connection is unavailable');
+});
+
+test('Design Run keeps labeled mockups and their refinement together across remounts', async ({ page }) => {
+  const characters = [0, 1, 2].map(mockup);
+  const candidate = (position, caption, id) =>
+    `\n\n${position}. ${caption}\n\n![${position}](<D:/시안 & drafts/${id}.png>)`;
+  const first = '시안 비교 ✨\n\n|안|색|\n|---|---|\n|1|크림|\n\n```txt\nA & B\n```'
+    + candidate(1, 'Quiet editorial — 크림 배경', 'a')
+    + candidate(2, 'Neo Brutalism — 보라색', 'b');
+  const revision = '수정안 🎨' + candidate(1, 'Neo Brutalism on cream — 둥근 버튼', 'c');
+  const message = (raw, start) => ({ kind: 'agent_message', raw,
+    references: [...raw.matchAll(/!\[\d+\]\(<[^>]+>\)/g)].flatMap(([expr], i) => occurrences(raw, expr, start + i)) });
+  await imagePage(page, [message(first, 0), message(revision, 2)], { characters });
+  const articles = page.locator('.output-message');
+  await expect(articles).toHaveCount(2);
+  await expect(articles.first().locator('table')).toContainText('크림');
+  await expect(articles.first().locator('pre')).toContainText('A & B');
+  await expect(articles.locator('li')).toHaveText(['Quiet editorial — 크림 배경', 'Neo Brutalism — 보라색',
+    'Neo Brutalism on cream — 둥근 버튼']);
+  await expect(articles.first().locator('img')).toHaveCount(2);
+  await expect(articles.last().locator('img')).toHaveCount(1);
+  await expect(page.locator('.generated-images')).toHaveCount(0);
+  const inspect = () => articles.locator('img').evaluateAll(nodes => nodes.map(n => [n.src, n.naturalWidth]));
+  await expect.poll(async () => (await inspect()).map(row => row[1])).toEqual([240, 272, 304]);
+  const initial = await inspect();
+  await articles.last().locator('.output-image-open').click();
+  await expect(page.locator('.focused-image-viewport img')).toHaveAttribute('src', initial[2][0]);
+  await page.keyboard.press('Escape');
+  await page.setViewportSize({ width: 910, height: 630 });
+  await page.evaluate(() => {
+    const { send, bind, packet } = window.pagesTest;
+    return send(bind(2, 'two') + packet('two', 'second'));
+  });
+  await page.locator('.work-pages').getByText('2').click();
+  await expect.poll(inspect).toEqual(initial);
+  await create(page);
+  await page.locator('.runner-row').first().locator('.nav-row').click();
+  await expect.poll(inspect).toEqual(initial);
+  expect(await page.evaluate(() => window.pagesTest.reads.length)).toBe(2);
+});
 
 test('Agent images follow exact fragmented Unicode spans and share completion previews', async ({ page }) => {
   const names = ['솔', '미라', '루나'];
@@ -1059,11 +1146,7 @@ for (const search of ['closed', 'empty', 'no match']) test(`mixed output keeps f
 });
 
 test('WG5 bounds reads and cache, follows output and discards retired URLs', async ({ page }) => {
-  await page.addInitScript(() => {
-    const revoke = URL.revokeObjectURL.bind(URL);
-    window.revoked = [];
-    URL.revokeObjectURL = url => { window.revoked.push(url); revoke(url); };
-  });
+  await trackRevocations(page);
   const { pty, original } = await imagePage(page, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
   const mixed = page.locator('.mixed-output');
   await expect(mixed.locator('img')).toHaveCount(8);

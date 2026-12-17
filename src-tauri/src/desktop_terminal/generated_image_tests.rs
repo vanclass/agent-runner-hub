@@ -157,6 +157,51 @@ fn catalog(images: &Images, image: &Metadata) {
     images.list(|_| Ok(Reply::Page { images: vec![image.clone()], total: 1, next: None, incomplete: None }), || true).unwrap();
 }
 #[test]
+fn mixed_sources_share_list_event_and_verified_reads() {
+    let (codex, bytes) = fixture();
+    let mockup = Metadata { image_id: "b".repeat(32), source: "design-run.mockup".into(), ..codex.clone() };
+    let packet = json!({"status":"accepted","phase":"completed","offset":0,"next_offset":null,
+        "total_count":2,"images":[wire(&codex),wire(&mockup)]});
+    let images = Images::default();
+    let listed = images.list(|request| response(&request, &cap(), &packet, "accepted"), || true).unwrap();
+    assert!(listed.incomplete.is_none());
+    assert_eq!(listed.images, [codex, mockup.clone()]);
+    let pushed = event_inventory(&packet, &cap()).unwrap();
+    assert_eq!(pushed.images, listed.images);
+    images.publish(pushed);
+    let verified = images.read(&mockup.image_id, |request| {
+        let Request::Read { image, offset, .. } = request else { panic!() };
+        let packet = chunk(&image, &bytes, offset, 17);
+        response(&Request::Read { image, offset, length: 17 }, &cap(), &packet, "accepted")
+    }, || true).unwrap();
+    assert_eq!(verified.image, mockup);
+    assert_eq!(verified.bytes, bytes);
+}
+
+#[test]
+fn mockup_source_format_identity_and_digest_are_enforced() {
+    let (mut image, bytes) = fixture();
+    image.source = "design-run.mockup".into();
+    let request = Request::Read { image: image.clone(), offset: 0, length: 17 };
+    let mut packet = chunk(&image, &bytes, 0, 17);
+    packet["source"] = json!("codex.imageGeneration");
+    assert!(response(&request, &cap(), &packet, "accepted").is_err());
+    packet["source"] = json!("other");
+    assert_eq!(Metadata::read(&packet, &cap()).unwrap_err().detail, "Unsupported generated image source");
+    assert!(response(&request, &cap(), &packet, "accepted").is_err());
+    assert!(event_inventory(&json!({"status":"accepted","total_count":1,"images":[packet]}), &cap()).is_none());
+    let mut advertised = cap();
+    advertised.mime_types.push("image/gif".into());
+    let mut gif = wire(&gif_fixture().0);
+    gif["source"] = json!("design-run.mockup");
+    assert!(Metadata::read(&gif, &advertised).is_err());
+    image.sha256 = "0".repeat(64);
+    assert!(verify(&image, &bytes).unwrap_err().detail.contains("SHA-256"));
+    image.width = 0;
+    assert!(Metadata::read(&wire(&image), &cap()).is_err());
+}
+
+#[test]
 fn complete_ordered_chunks_produce_verified_png_only_after_sha_and_decode() {
     let images = Images::default(); let (image, bytes) = fixture(); catalog(&images, &image);
     let mut offsets = Vec::new();

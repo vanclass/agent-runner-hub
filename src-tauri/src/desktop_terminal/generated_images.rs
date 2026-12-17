@@ -64,8 +64,14 @@ fn hex(value: &str, length: usize) -> bool {
 impl Metadata {
     fn read(value: &Value, cap: &Capability) -> Result<Self> {
         let item: Self = serde_json::from_value(value.clone()).map_err(|_| Failure::failed("Malformed image metadata"))?;
+        match item.source.as_str() {
+            "codex.imageGeneration" => {}
+            "design-run.mockup" if item.mime_type == "image/png" => {}
+            "design-run.mockup" => return Err(Failure::failed("Design Run mockups require PNG")),
+            _ => return Err(Failure::failed("Unsupported generated image source")),
+        }
         if !hex(&item.image_id, 32) || !hex(&item.sha256, 64) || item.source_sequence == 0
-            || item.output_index != 0 || item.source != "codex.imageGeneration" || !cap.mime_types.contains(&item.mime_type)
+            || item.output_index != 0 || !cap.mime_types.contains(&item.mime_type)
             || !(1..=cap.max_image_bytes).contains(&item.byte_length)
             || item.width == 0 || item.height == 0 || u64::from(item.width) * u64::from(item.height) > MAX_PIXELS {
             return Err(Failure::failed("Unsupported or invalid image metadata"));

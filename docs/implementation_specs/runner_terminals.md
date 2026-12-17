@@ -654,6 +654,8 @@ Help → File Preview Guide opens `PreviewHelp.tsx`. It takes extensions and rec
 
 ## Verified generated-image previews
 
+The same native metadata check covers change events, list pages and read chunks. It admits `codex.imageGeneration` for negotiated PNG or GIF and `design-run.mockup` for reviewed PNGs only. Other sources are unsupported. [Design Run](#design-run) captions and alternatives stay in the Agent message. Its [anchored references](#work-pages) select verified images by handle even when a later revision repeats a candidate number.
+
 `desktop_terminal/generated_images.rs` owns connection-scoped discovery metadata, complete ordered retrieval and PNG/GIF verification. Authenticated protocol v1 accepts exactly `mime_types: ["image/png"]` or `["image/png", "image/gif"]`; each inventory item's MIME must be advertised by that capability. `control.rs` discovers the optional extension only on completed authenticated observations and correlates image operations through the existing v1 identity, increasing request sequence and private Windows pipes. Paginated discovery preserves Runner order without inventing a global sequence across App Server generations. Malformed pages, changed metadata, incorrect offsets, incomplete chunks, size limits, SHA-256 mismatch and unsupported formats fail before byte publication. Native catalog metadata expires with that client; no media files or durable image store are created.
 
 The generated verifier uses the PNG and GIF decode checks in `image_validation.rs` with its own dimensions and format constraints. Generated metadata, exact PNG termination, integrity verification and authenticated transport remain with the generated image owner.
