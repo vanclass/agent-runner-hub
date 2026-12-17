@@ -1,5 +1,7 @@
 mod pty;
 #[cfg(windows)]
+mod unity_pool;
+#[cfg(windows)]
 #[path = "desktop_terminal/job.rs"]
 pub(crate) mod job;
 pub(crate) use pty::runner as installation;
@@ -44,6 +46,7 @@ pub fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
         desktop_notifications::desktop_notifications_region, desktop_notifications::desktop_notifications_click,
         desktop_notifications::desktop_notifications_client_failure,
         crate::work_completion_url::work_completion_url,
+        unity_pool::unity_sandbox_count, unity_pool::save_unity_sandbox_count,
         shutdown_hub, hub_window::configure_hub_tray, hub_window::activate_hub, project_management::project_management_open,
         project_management::project_management_appearance, project_management::project_management_destination,
         project_management::project_management_set_title,

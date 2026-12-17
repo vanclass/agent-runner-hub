@@ -8,6 +8,7 @@ import { PreviewHelp } from './PreviewHelp';
 import { VideoEditor } from './videoEditor/VideoEditor';
 import type { VideoDropDestination } from './hubFileDrop';
 import { ShortcutSettings } from './ShortcutSettings';
+import { useUnitySandboxCount } from './useUnitySandboxCount';
 import { NumericPreferencePopover, RetentionPopover } from './RetentionPopover';
 import { NotificationPopupSettings, NotificationSoundSettings,
   type NotificationPopupSettingsProps, type NotificationSoundSettingsProps } from './NotificationSoundSettings';
@@ -51,8 +52,8 @@ const groups = Object.keys(groupLabels) as Group[];
 type Trigger = Group | 'compact';
 type Editor = 'installation' | 'shortcuts' | 'preview' | 'video-editor';
 type Submenu = 'allocation' | 'theme' | 'terminal-theme' | 'domain' | 'language' | 'close-behavior' | 'retention'
-  | 'page-retention' | 'external-runners' | 'notification-sounds' | 'desktop-notification-settings';
-const numericEditor = (id?: Submenu) => id === 'retention' || id === 'page-retention' || id === 'external-runners';
+  | 'page-retention' | 'external-runners' | 'unity-sandboxes' | 'notification-sounds' | 'desktop-notification-settings';
+const numericEditor = (id?: Submenu) => id === 'retention' || id === 'page-retention' || id === 'external-runners' || id === 'unity-sandboxes';
 type MenuPath = {
   trigger: Trigger; group?: Group; submenu?: Submenu; focusItem?: string;
   mouse?: 'click' | 'hover'; flyout?: Submenu;
@@ -92,6 +93,8 @@ export function ApplicationMenu({ workspace, projectStatus, videoDrop, onRestart
   const activeTrigger = path?.trigger;
   const activeFlyout = path?.flyout;
   const menuOpen = !!path;
+  const poolAvailable = !!props.installation && projectManagementAvailable();
+  const pool = useUnitySandboxCount(poolAvailable && group === 'settings', submenu === 'unity-sandboxes', goBack);
 
   useLayoutEffect(() => {
     const element = workspace.current;
@@ -140,11 +143,13 @@ export function ApplicationMenu({ workspace, projectStatus, videoDrop, onRestart
   }, [path, editor]);
 
   function close() {
+    if (pool.saving) return;
     restore.current = path?.trigger ?? editor?.trigger;
     setPath(undefined);
     setEditor(undefined);
   }
   function open(trigger: Trigger, mouse?: MenuPath['mouse']) {
+    if (pool.saving) return;
     setProcessIssue(undefined);
     setPath({ trigger, group: trigger === 'compact' ? undefined : trigger, mouse });
   }
@@ -165,6 +170,7 @@ export function ApplicationMenu({ workspace, projectStatus, videoDrop, onRestart
     const items = [...(target.closest('[role="menu"]')?.querySelectorAll<HTMLButtonElement>('[role^="menuitem"]') ?? [])];
     const item = items.find(button => button === target);
     const key = event.key;
+    if (pool.saving) return;
     if (path && key === 'Escape') { event.preventDefault(); event.stopPropagation(); goBack(); return; }
     if (numericEditor(submenu)) return;
     if (path && key === 'Tab') {
@@ -336,6 +342,8 @@ export function ApplicationMenu({ workspace, projectStatus, videoDrop, onRestart
       {projectManagementAvailable() && <MenuItem id="external-runners" label={t('preferences.externalRunnerCount')} dialog
         value={new Intl.NumberFormat(language).format(props.externalRunnerCount)}
         onSelect={() => setPath({ ...path!, flyout: undefined, submenu: 'external-runners' })} />}
+      {poolAvailable && <MenuItem id="unity-sandboxes" label={t('preferences.unitySandboxCount')} dialog
+        value={pool.value} onSelect={() => setPath({ ...path!, flyout: undefined, submenu: 'unity-sandboxes' })} />}
       {editorItem('shortcuts', 'shortcuts.title', '⌨')}
     </>,
     help: () => editorItem('preview', 'preview.help', '?'),
@@ -352,6 +360,10 @@ export function ApplicationMenu({ workspace, projectStatus, videoDrop, onRestart
       invalidMessage={t('preferences.invalidPageRetention')} valid={validRunnerPageRetentionCount}
       max={Number.MAX_SAFE_INTEGER} onCancel={goBack}
       onApply={value => { props.onRunnerPageRetentionCount(value); goBack(); }} />;
+    if (id === 'unity-sandboxes') return <NumericPreferencePopover decimal id="unity-sandbox-count"
+      label={t('preferences.unitySandboxCount')} description={t('preferences.poolDescription')}
+      value={pool.value} pending={pool.pending} error={pool.error} retry={pool.retry}
+      invalidMessage={t('preferences.invalidSandboxCount')} onApply={pool.apply} onCancel={goBack} />;
     if (id === 'external-runners') return <NumericPreferencePopover id="external-runners-count"
       value={props.externalRunnerCount} label={t('preferences.externalRunnerCount')}
       invalidMessage={t('preferences.invalidExternalRunnerCount', { max: maxExternalRunnerCount })}

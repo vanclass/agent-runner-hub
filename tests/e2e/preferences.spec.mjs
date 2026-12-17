@@ -6,7 +6,7 @@ test.use({ locale: 'ko-KR', navigationTimeout: 60_000 });
 test.setTimeout(90_000);
 const key = 'agent-runner-hub.preferences.v1';
 const defaults = { version: 1, language: 'en', theme: 'light', singleEntry: {}, confirmRunnerRemoval: true };
-const defaultSounds = { projectFailed: null, projectRequest: null, workloadCompleted: null, workloadFailed: null };
+const defaultSounds = { projectCompleted: null, projectFailed: null, projectRequest: null, workloadCompleted: null, workloadFailed: null };
 
 test('external Runner count starts after verification, resizes live, and restores after reload', async ({ page }) => {
   await seed(page, JSON.stringify(defaults));
@@ -161,7 +161,7 @@ test('account avatar overrides round-trip and reset independently in legacy v1 p
       afterReset: resolveAccountAvatar(identity, reloaded.value.accountAvatars[keys[0]]),
       persisted: JSON.parse(localStorage.getItem(hubPreferencesKey)) };
   });
-  const restoredLegacy = { ...legacy, notificationSounds: { ...defaultSounds, projectCompleted: null } };
+  const restoredLegacy = { ...legacy, notificationSounds: defaultSounds };
   expect(result.before).toEqual(restoredLegacy);
   const [primary, otherRoot, otherProvider, otherProfile] = result.keys;
   expect(new Set(result.keys).size).toBe(4);
@@ -327,7 +327,7 @@ test('saved Korean is ready for the first rendered shell and survives a new page
   await next.goto('/');
   await expect(next.getByRole('combobox', { name: 'Language', exact: true })).toHaveValue('en');
   await expect(next.locator('.hub')).toHaveAttribute('data-theme', 'light');
-  expect(await next.evaluate(key => JSON.parse(localStorage.getItem(key)), key)).toEqual(defaults);
+  expect(await next.evaluate(key => JSON.parse(localStorage.getItem(key)), key)).toEqual({ ...defaults, notificationSounds: defaultSounds });
   await testInfo.attach('korean-cold-start', { body: await page.screenshot(), contentType: 'image/png' });
   await next.close();
 });

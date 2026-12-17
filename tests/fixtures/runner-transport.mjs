@@ -107,6 +107,16 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
       if (command === 'shutdown_hub') command = 'plugin:window|destroy';
       if (command === 'hub_instance_language') return;
       if (command === 'hub_process_update') return;
+      if (command === 'unity_sandbox_count') {
+        if (window.poolReadFailure) throw window.poolReadFailure;
+        return sessionStorage.getItem('fixture.pool') ?? '1';
+      }
+      if (command === 'save_unity_sandbox_count') {
+        (window.poolWrites ??= []).push(args.count);
+        if (window.poolWriteFailure) throw window.poolWriteFailure;
+        sessionStorage.setItem('fixture.pool', args.count);
+        return args.count;
+      }
       if (command === 'external_work_configure') {
         (window.externalWorkConfigurations ??= []).push(args);
         return;

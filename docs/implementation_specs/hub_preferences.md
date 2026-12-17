@@ -76,6 +76,16 @@ Settings → External Runner count controls the [shared Workload and Project poo
 
 `RunnerWorkspace.ts` owns the independent workspace record, and `runnerInstallation.ts` owns the installation verification and storage handoff. The preference projection includes no authentication material, PTY identity, terminal contents, drafts, instruction bodies, reference state or uncertain execution outcomes.
 
+## Unity Sandbox Count
+
+On Windows after installation verification, Settings → Unity Sandbox Count (Unity 샌드박스 수) follows External Runner Count. The [menu](../../src/hub/ApplicationMenu.tsx) shows the host value. [The setting](../../src/hub/useUnitySandboxCount.ts) reads it again when the numeric editor opens so another participant’s changes become visible. Editing, cancelling and dismissing a draft leave the pool untouched. Apply waits for native confirmation before returning to the menu. A failed read offers retry and a failed save keeps the draft.
+
+The main window uses [two Windows commands](../../src-tauri/src/desktop_terminal/unity_pool.rs) with a fixed path under the ProgramData known folder, `UnityTestPerformance/local/pool.json`. Only an absent configuration defaults to one. The file contains one positive integer property, `sandbox_count`. Decimal digits cross the bridge intact. Saves stage and flush a sibling file, publish atomically and check the saved value. Invalid content, legacy profile conflicts, inaccessible storage and insufficient permissions surface as errors. Hub preferences and Project settings store no copy.
+
+Runner checks this host-wide limit across installations and Projects at managed validation admission. An increase allows eligible waiters to claim slots on demand. A decrease lets current allocations drain. Retained Libraries and independently launched Editors consume no allocation. Installation, identity, exclusive and ownership checks still apply. Neither Hub nor Runner needs a restart.
+
+See the [renderer scenarios](../../tests/e2e/unity-sandbox-count.spec.mjs) for simulated desktop interactions and the native module’s disposable configuration tests for file handling.
+
 ## Notification sounds
 
 The first item in Work → Notification Sounds is the global sound toggle (알림음). HubPreferences stores `notificationSoundsEnabled` independently of category selections. New and older records without this flag enable automatic playback. Switching it off skips new automatic playback while current sounds finish. Editing, saving and previewing a category remain available. Switching it on uses the current selections for future events.

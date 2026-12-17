@@ -199,6 +199,10 @@ impl ExternalWorkManager {
         });
     }
 
+    pub(crate) fn has_verified_installation(&self) -> bool {
+        self.schedule.lock().unwrap().verified.is_some()
+    }
+
     pub(crate) fn remember_installation(&self, value: Installation) {
         self.schedule.lock().unwrap().verified = Some(Arc::new(value));
     }
