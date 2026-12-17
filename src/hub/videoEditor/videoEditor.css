@@ -130,7 +130,7 @@
 .video-editor-track {
   display: flex;
   position: relative;
-  min-height: 52px;
+  min-height: 56px;
   background: var(--hover);
   border-radius: 5px;
   touch-action: none;
@@ -140,7 +140,6 @@
   flex-basis: 0;
   min-width: 0;
   border: 0;
-  border-right: 1px solid var(--border);
   border-radius: 0;
   padding: 0;
   position: relative;
@@ -157,6 +156,13 @@
 .video-editor .video-editor-track > button[aria-pressed="true"] {
   box-shadow: inset 0 0 0 2px var(--accent);
   background: color-mix(in srgb, var(--accent) 29%, var(--inset));
+}
+.video-editor-track button:not([aria-pressed="true"])::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-inline-end: 1px solid var(--border);
+  pointer-events: none;
 }
 .video-editor-track button[aria-pressed="true"]::after {
   content: '';
@@ -215,7 +221,30 @@
   color: var(--accent);
   font: 10px ui-monospace, monospace;
 }
-.video-editor-toolbar { flex-wrap: wrap; }
+.video-editor-range { flex-wrap: wrap; font-size: 12px; font-variant-numeric: tabular-nums; }
+.video-editor-fullscreen .video-editor-range { padding-inline: 8px; }
+.video-editor-interval, .video-editor-in, .video-editor-out {
+  position: absolute;
+  pointer-events: none;
+  bottom: 0;
+}
+.video-editor-interval {
+  height: 100%;
+  box-sizing: border-box;
+  background: #35eac227;
+  border-bottom: 5px solid #35eac2;
+}
+.video-editor-in, .video-editor-out {
+  color: #092520;
+  background: #35eac2;
+  font: bold 12px/16px monospace;
+  text-align: center;
+  width: 14px;
+  box-shadow: 0 0 0 1px #092520;
+}
+.video-editor-in { border-radius: 0 6px 0 0; bottom: 22px; }
+.video-editor-out { translate: -100% 0; border-radius: 6px 0 0 0; }
+.video-editor-transport, .video-editor-toolbar { flex-wrap: wrap; }
 .video-editor-export { margin-inline-start: auto; }
 .video-editor-export select { max-width: clamp(100px, 24vw, 175px); }
 .video-editor-modes { gap: 0; }
@@ -253,6 +282,7 @@
 .video-editor-issue details, .video-editor-result details { margin-top: 4px; color: var(--text); }
 .video-editor-issue ul { margin-block: 6px; padding-inline-start: 20px; }
 .video-editor-proposal { max-height: 20dvh; overflow: auto; }
+.video-editor-proposal > span { display: block; }
 .video-editor-proposal button { margin-inline-start: 6px; }
 .video-editor-status, .video-editor-issue { max-height: 20dvh; overflow: auto; }
 

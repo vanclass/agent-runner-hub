@@ -72,6 +72,8 @@ export function VideoEditor({ installation, videoDrop, onClose }: {
   const { t, tr } = useHubTranslation();
   const [media] = useState(() => new VideoMedia());
   const available = videoEditorAvailable() && !!installation;
+  const [help, setHelp] = useState(false);
+  const dismissEdit = useRef<(() => void) | null>(null);
   const started = useRef(false);
   const pending = useRef<{ stage: Operation['stage']; task: Promise<void> }>();
   const closing = useRef(false);
@@ -221,7 +223,7 @@ export function VideoEditor({ installation, videoDrop, onClose }: {
       disabled={!canOpen} onClick={() => acquire(() => media.open(t('videoEditor.openTitle'), t('videoEditor.videos')))}>
       <span aria-hidden="true">📂</span><span className="video-editor-open-label">{t('videoEditor.open')}</span>
     </button>
-    <ShortcutList />
+    <ShortcutList open={help} toggle={() => setHelp(value => !value)} />
   </div>;
   const feedback = <>
     <div className="video-editor-status" role="status">
@@ -246,7 +248,20 @@ export function VideoEditor({ installation, videoDrop, onClose }: {
     + (dropHighlighted ? ' video-editor-drop-active' : '')}
     title={t('videoEditor.title')} onClose={() => void (fullscreen ? toggleFullscreen() : close())}
     onKeyDown={event => {
-      if (event.defaultPrevented || event.nativeEvent.isComposing) return;
+      if (event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+      if (event.key === 'Escape') {
+        if (event.repeat || help || dismissEdit.current) {
+          event.preventDefault();
+          event.stopPropagation();
+          if (event.repeat) return;
+          if (help) setHelp(false);
+          else if (!event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
+            && !(event.target as HTMLElement).closest('textarea, [contenteditable], input:not([type="range"])')) {
+            dismissEdit.current?.();
+          }
+          return;
+        }
+      }
       const escape = fullscreen && event.key === 'Escape';
       const shortcut = event.key.toLowerCase() === 'f' && !event.ctrlKey && !event.metaKey && !event.altKey;
       if (escape || shortcut && source) {
@@ -260,6 +275,7 @@ export function VideoEditor({ installation, videoDrop, onClose }: {
       <span className="video-editor-length">{t('videoEditor.sourceDuration', { duration: timeLabel(duration(source.probe.source_range)) })}</span>
     </div>}
     {source ? <EditedVideo key={source.assetKey} source={source} busy={busy} save={save} activity={activity}
+      dismissEdit={dismissEdit}
       tools={tools} feedback={feedback} fullscreen={fullscreen} toggleFullscreen={() => void toggleFullscreen()} />
       : <div className="video-editor-stage video-editor-empty">
         <PreviewLoading activity={activity ?? undefined} />

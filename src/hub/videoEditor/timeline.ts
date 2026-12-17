@@ -8,13 +8,48 @@ export function sequenceTime(ranges: readonly MediaRange[], sourceTime: number) 
   return ranges.reduce((total, range) => total + Math.max(0, Math.min(sourceTime - range.start, duration(range))), 0);
 }
 
-export function sourceTime(ranges: readonly MediaRange[], elapsed: number) {
-  for (const range of ranges) {
-    const length = duration(range);
-    if (elapsed < length) return range.start + Math.max(0, elapsed);
-    elapsed -= length;
+export function sequenceLocation(ranges: readonly MediaRange[], elapsed: number) {
+  let start = 0;
+  for (const [index, range] of ranges.entries()) {
+    const end = start + duration(range);
+    if (elapsed < end) return { index, pts: range.start + Math.max(0, elapsed - start) };
+    start = end;
   }
-  return ranges.at(-1)?.end ?? 0;
+  return { index: ranges.length - 1, pts: ranges.at(-1)?.end ?? 0 };
+}
+
+export function sourceTime(ranges: readonly MediaRange[], elapsed: number) {
+  return sequenceLocation(ranges, elapsed).pts;
+}
+
+export type RangeMarks = { start?: number; end?: number };
+
+export function markPoint(position: number, retained: readonly MediaRange[], frames?: readonly number[]) {
+  const range = retained.find(item => position < item.end);
+  if (!range) return retained.at(-1)?.end;
+  if (position <= range.start || !frames) return Math.max(position, range.start);
+  const index = lowerBound(frames, position);
+  const candidates = [frames[index - 1], frames[index]]
+    .filter(point => point >= range.start && point < range.end);
+  return candidates.sort((a, b) => Math.abs(a - position) - Math.abs(b - position))[0];
+}
+
+export function resolveRange(segments: readonly MediaRange[], { start, end }: RangeMarks) {
+  if (start === undefined || end === undefined || end <= start) return;
+  const selected: MediaRange[] = [];
+  const remaining: MediaRange[] = [];
+  for (const segment of segments) {
+    const left = Math.max(start, segment.start);
+    const right = Math.min(end, segment.end);
+    if (right <= left) {
+      remaining.push(segment);
+      continue;
+    }
+    selected.push({ start: left, end: right });
+    if (segment.start < left) remaining.push({ start: segment.start, end: left });
+    if (right < segment.end) remaining.push({ start: right, end: segment.end });
+  }
+  if (selected.length) return { ranges: joinedRanges(selected), remaining };
 }
 
 export function splitDifference(split: number, playback: number) {

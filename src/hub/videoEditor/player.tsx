@@ -61,12 +61,19 @@ export function useEditedPlayer(assetKey: string, probe: MediaProbe, ranges: rea
     sync();
   }
 
+  function currentPosition() {
+    if (!video.current || offset.current === undefined) return position;
+    const bounds = probe.source_range;
+    const pts = video.current.currentTime - offset.current;
+    return heldEnd.current ?? Math.max(bounds.start, Math.min(bounds.end, pts));
+  }
+
   function sync() {
     window.clearTimeout(cut.current);
     const element = video.current;
     if (!element || offset.current === undefined || element.seeking) return;
     const bounds = probe.source_range;
-    const pts = heldEnd.current ?? Math.max(bounds.start, Math.min(bounds.end, element.currentTime - offset.current));
+    const pts = currentPosition();
     setPosition(pts);
     if (element.paused || element.ended || !ranges.length) return;
     const next = ranges.find(range => range.end > pts);
@@ -145,7 +152,7 @@ export function useEditedPlayer(assetKey: string, probe: MediaProbe, ranges: rea
     onRateChange: sync,
   };
   return {
-    elementProps, position, ready, playing, issue, total, playhead, seek, seekSource, toggle, frame,
+    elementProps, position, currentPosition, ready, playing, issue, total, playhead, seek, seekSource, toggle, frame,
     volume, muted, speed, adjustSpeed, adjustVolume, toggleMute, pause: () => video.current?.pause(),
     mediaOffset: offset.current,
   };

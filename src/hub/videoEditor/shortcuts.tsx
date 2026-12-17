@@ -1,4 +1,4 @@
-import { useState, type KeyboardEvent } from 'react';
+import type { KeyboardEvent } from 'react';
 import { useHubTranslation } from '../i18n';
 import type { useEditedPlayer } from './player';
 import { duration } from './timeline';
@@ -6,10 +6,10 @@ import type { MediaRange } from './mediaService';
 
 const mac = () => /Mac/.test(navigator.platform);
 
-export function ShortcutList() {
+export function ShortcutList({ open, toggle }: { open: boolean; toggle: () => void }) {
   const { t } = useHubTranslation();
-  const [open, setOpen] = useState(false);
   const shortcuts = [
+    ['I', t('videoEditor.markIn')], ['O', t('videoEditor.markOut')], ['Esc', t('videoEditor.clearRange')],
     ['K / Space', t('videoEditor.shortcutPlay')], ['← / →', t('videoEditor.shortcutSeek5')],
     ['J / L', t('videoEditor.shortcutSeek10')], ['0–9', t('videoEditor.shortcutPercent')],
     ['Home / End', t('videoEditor.shortcutEnds')],
@@ -18,15 +18,10 @@ export function ShortcutList() {
     ['↑ / ↓', t('videoEditor.shortcutVolume')], ['M', t('videoEditor.shortcutMute')],
     ['F / Esc', t('videoEditor.shortcutFullscreen')], ['Delete', t('videoEditor.shortcutDelete')],
   ] as const;
-  return <div className="video-editor-shortcuts" onKeyDown={event => {
-    if (open && event.key === 'Escape' && !event.currentTarget.closest('.video-editor-fullscreen')) {
-      event.preventDefault();
-      setOpen(false);
-    }
-  }}>
+  return <div className="video-editor-shortcuts">
     <button type="button" aria-expanded={open} aria-controls="video-editor-shortcut-list"
       aria-label={t('videoEditor.shortcuts')} title={t('videoEditor.shortcuts')}
-      onClick={() => setOpen(value => !value)}>⌨</button>
+      onClick={toggle}>⌨</button>
     {open && <section className="video-editor-shortcut-list" id="video-editor-shortcut-list"
       aria-label={t('videoEditor.shortcuts')}>
       <dl>{shortcuts.map(([keys, label]) => <div key={keys}>
@@ -37,8 +32,8 @@ export function ShortcutList() {
 }
 
 export function editorShortcut(event: KeyboardEvent, player: ReturnType<typeof useEditedPlayer>,
-  segments: readonly MediaRange[], remove: () => void) {
-  if (event.defaultPrevented || event.nativeEvent.isComposing) return;
+  segments: readonly MediaRange[], remove: () => void, mark: (edge: 'start' | 'end') => void) {
+  if (event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
   const target = event.target as HTMLElement;
   const key = event.key.toLowerCase();
   const arrow = key === 'arrowleft' || key === 'arrowright';
@@ -67,6 +62,7 @@ export function editorShortcut(event: KeyboardEvent, player: ReturnType<typeof u
   else if (key === ',' || key === '.') player.frame(key === ',' ? -1 : 1);
   else if (key === 'arrowup' || key === 'arrowdown') player.adjustVolume(player.volume + (key === 'arrowup' ? .05 : -.05));
   else if (key === 'm') { if (!event.repeat) player.toggleMute(); }
+  else if (key === 'i' || key === 'o') { if (!event.repeat) mark(key === 'i' ? 'start' : 'end'); }
   else if (key === 'delete') { if (!event.repeat) remove(); }
   else return;
   event.preventDefault();

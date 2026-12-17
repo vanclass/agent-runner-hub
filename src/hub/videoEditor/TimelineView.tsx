@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useHubTranslation } from '../i18n';
 import { videoAssetUrl, type MediaRange } from './mediaService';
-import { duration, splitDifference, timeLabel } from './timeline';
+import { duration, sequenceLocation, splitDifference, timeLabel } from './timeline';
 
 function useThumbnails(assetKey: string, points: readonly number[], offset: number | undefined, suspended: boolean) {
   const cache = useRef(new Map<number, string | null>());
@@ -55,7 +55,9 @@ function useThumbnails(assetKey: string, points: readonly number[], offset: numb
 }
 
 export function TimelineView({ assetKey, segments, selected, position, total, splitAt, disabled, mediaOffset,
-  thumbnailsSuspended, select, selectSpan, seek, inspectSplit }: {
+  startMark, endMark, thumbnailsSuspended, select, selectSpan, seek, inspectSplit }: {
+  startMark?: number;
+  endMark?: number;
   assetKey: string;
   segments: readonly MediaRange[];
   selected: ReadonlySet<number>;
@@ -111,9 +113,8 @@ export function TimelineView({ assetKey, segments, selected, position, total, sp
   }
 
   function segmentAt(x: number) {
-    const buttons = [...track.current!.querySelectorAll('button')];
-    const index = buttons.findIndex(button => button.getBoundingClientRect().right >= x);
-    return index < 0 ? buttons.length - 1 : index;
+    const time = timeAt(track.current!, x);
+    return { time, index: sequenceLocation(segments, time).index };
   }
 
   const time = splitAt === undefined ? '' : timeLabel(splitAt, true);
@@ -133,7 +134,7 @@ export function TimelineView({ assetKey, segments, selected, position, total, sp
         const inspect = target.closest('.video-editor-cut') ? inspectSplit : undefined;
         if (!inspect && !target.closest('button')) return;
         gesture.current = {
-          pointer: event.pointerId, x: event.clientX, start: segmentAt(event.clientX),
+          pointer: event.pointerId, x: event.clientX, start: segmentAt(event.clientX).index,
           dragging: false, inspect,
         };
         event.currentTarget.setPointerCapture(event.pointerId);
@@ -143,7 +144,7 @@ export function TimelineView({ assetKey, segments, selected, position, total, sp
         if (!current || current.pointer !== event.pointerId || event.buttons !== 1) return;
         if (!current.dragging && Math.abs(event.clientX - current.x) < 5) return;
         current.dragging = true;
-        if (!current.inspect) setDragSpan([current.start, segmentAt(event.clientX)]);
+        if (!current.inspect) setDragSpan([current.start, segmentAt(event.clientX).index]);
       }}
       onPointerUp={event => {
         const current = gesture.current;
@@ -153,11 +154,11 @@ export function TimelineView({ assetKey, segments, selected, position, total, sp
         if (current.inspect) {
           if (!current.dragging) current.inspect();
         } else if (current.dragging) {
-          selectSpan(current.start, segmentAt(event.clientX));
+          selectSpan(current.start, segmentAt(event.clientX).index);
         } else {
           const toggle = event.ctrlKey || event.metaKey;
-          const time = timeAt(event.currentTarget, event.clientX);
-          select(current.start, event.shiftKey, toggle);
+          const { time, index } = segmentAt(event.clientX);
+          select(index, event.shiftKey, toggle);
           if (!event.shiftKey && !toggle) seek(time);
         }
       }}
@@ -169,7 +170,7 @@ export function TimelineView({ assetKey, segments, selected, position, total, sp
         const active = dragSpan ? index >= Math.min(...dragSpan) && index <= Math.max(...dragSpan)
           : selected.has(range.start);
         return <button type="button" key={range.start} disabled={disabled}
-          style={{ flexGrow: duration(range) }} aria-pressed={active}
+          style={{ flexGrow: 100 * duration(range) / total }} aria-pressed={active}
           aria-label={t('videoEditor.segment', { number: index + 1, start: timeLabel(start), end: timeLabel(elapsed) })}
           onClick={event => {
             if (!event.detail) select(index, event.shiftKey, event.ctrlKey || event.metaKey);
@@ -182,6 +183,14 @@ export function TimelineView({ assetKey, segments, selected, position, total, sp
         </button>;
       })}
       {!segments.length && <span>{t('videoEditor.noSegments')}</span>}
+      {startMark !== undefined && endMark !== undefined && endMark > startMark &&
+        <span className="video-editor-interval" aria-hidden="true"
+          style={{ left: percent(startMark), width: percent(endMark - startMark) }} />}
+      {startMark !== undefined && <span aria-hidden="true" className="video-editor-in"
+        style={{ left: `min(${percent(startMark)}, 100% - 14px)` }}>I</span>}
+      {endMark !== undefined && <span aria-hidden="true" className="video-editor-out"
+        style={{ left: `max(${percent(endMark)}, 14px)`,
+          bottom: startMark !== undefined && Math.abs(endMark - startMark) * width / total < 32 ? 1 : 22 }}>O</span>}
       {!!total && <span className="video-editor-cursor" aria-hidden="true" style={{ left: percent(position) }} />}
       {splitAt !== undefined && <>
         <span className="video-editor-cut" role="button" tabIndex={0} data-time={splitAt}
