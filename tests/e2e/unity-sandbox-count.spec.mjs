@@ -29,7 +29,8 @@ test('Unity Sandbox Count reads on open, dismisses drafts and saves independentl
   await page.keyboard.press('Enter');
   await expect(field).toBeFocused();
   await expect(field).toHaveValue('1');
-  await expect(page.getByRole('dialog')).toContainText('memory and disk space');
+  await expect(page.getByRole('dialog')).toContainText('CPU, memory and disk space');
+  await expect(page.getByRole('dialog')).toContainText('Editors you start separately');
   await field.press('ArrowUp');
   await expect(field).toHaveValue('2');
   await field.press('Shift+Tab');
@@ -104,7 +105,7 @@ test('Unity 샌드박스 수 shows read errors and retries without overwriting',
   await page.evaluate(() => { window.poolReadFailure = 'invalid'; });
   await openAppEntry(page, 'settings', 'unity-sandboxes');
   const dialog = page.getByRole('dialog', { name: 'Unity 샌드박스 수' });
-  await expect(dialog.getByRole('alert')).toContainText('sandbox_count');
+  await expect(dialog.getByRole('alert')).toContainText('설정이 잘못');
   await expect(dialog).toContainText('메모리와 디스크 사용량이 증가합니다.');
   await page.evaluate(() => { window.poolReadFailure = 'storage'; });
   await dialog.getByText('다시 시도', { exact: true }).click();
@@ -115,3 +116,57 @@ test('Unity 샌드박스 수 shows read errors and retries without overwriting',
   await expect(dialog.getByRole('spinbutton')).toBeFocused();
   expect(await page.evaluate(() => window.poolWrites ?? [])).toEqual([]);
 });
+
+test('settings shares pending reads, ignores stale results and avoids startup probes', async ({ page }) => {
+  await setup(page, 'en');
+  await openAppMenu(page, 'help');
+  expect(await page.evaluate(() => window.poolReads ?? 0)).toBe(0);
+  await page.keyboard.press('Escape');
+  await page.evaluate(() => { window.delayRead = true; });
+  await openAppEntry(page, 'settings', 'unity-sandboxes');
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('status')).toContainText('Reading');
+  expect(await page.evaluate(() => window.poolReads)).toBe(1);
+  await page.keyboard.press('Escape');
+  await expect(appItem(page, 'unity-sandboxes')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await openAppMenu(page, 'settings');
+  await page.keyboard.press('Escape');
+  await openAppEntry(page, 'settings', 'unity-sandboxes');
+  await page.evaluate(() => {
+    sessionStorage.setItem('fixture.pool', '7');
+    window.releaseRead('99');
+  });
+  await expect(dialog.getByRole('spinbutton')).toHaveValue('7');
+  expect(await page.evaluate(() => window.poolReads)).toBe(2);
+  expect(await page.evaluate(() => window.poolWrites ?? [])).toEqual([]);
+});
+
+test('uncertain writes keep drafts until an explicit refresh and never repeat', async ({ page }) => {
+  await setup(page, 'en');
+  await openAppEntry(page, 'settings', 'unity-sandboxes');
+  const dialog = page.getByRole('dialog');
+  const field = dialog.getByRole('spinbutton');
+  for (const cause of ['changed', 'unconfirmed']) {
+    await page.evaluate(cause => { window.poolWriteFailure = cause; }, cause);
+    await field.fill('9007199254740993');
+    await field.press('Enter');
+    await expect(dialog.getByRole('alert')).toContainText('Refresh');
+    await expect(field).toHaveValue('9007199254740993');
+    await page.evaluate(() => sessionStorage.setItem('fixture.pool', '5'));
+    await dialog.getByRole('button', { name: 'Refresh' }).click();
+    await expect(field).toHaveValue('5');
+    await expect(field).toBeFocused();
+  }
+  expect(await page.evaluate(() => window.poolWrites)).toEqual(['9007199254740993', '9007199254740993']);
+});
+
+for (const [language, guidance] of [['ko', 'Runner를 업데이트'], ['en', 'Update Runner']]) {
+  test('unsupported command guidance in ' + language, async ({ page }) => {
+    await setup(page, language);
+    await page.evaluate(() => { window.poolReadFailure = 'unsupported'; });
+    await openAppEntry(page, 'settings', 'unity-sandboxes');
+    await expect(page.getByRole('dialog').getByRole('alert')).toContainText(guidance);
+    await expect(page.getByRole('spinbutton')).toHaveCount(0);
+  });
+}

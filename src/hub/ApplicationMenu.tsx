@@ -94,7 +94,8 @@ export function ApplicationMenu({ workspace, projectStatus, videoDrop, onRestart
   const activeFlyout = path?.flyout;
   const menuOpen = !!path;
   const poolAvailable = !!props.installation && projectManagementAvailable();
-  const pool = useUnitySandboxCount(poolAvailable && group === 'settings', submenu === 'unity-sandboxes', goBack);
+  const pool = useUnitySandboxCount(poolAvailable && group === 'settings' ? props.installation?.root : undefined,
+    submenu === 'unity-sandboxes', goBack);
 
   useLayoutEffect(() => {
     const element = workspace.current;
@@ -362,7 +363,7 @@ export function ApplicationMenu({ workspace, projectStatus, videoDrop, onRestart
       onApply={value => { props.onRunnerPageRetentionCount(value); goBack(); }} />;
     if (id === 'unity-sandboxes') return <NumericPreferencePopover decimal id="unity-sandbox-count"
       label={t('preferences.unitySandboxCount')} description={t('preferences.poolDescription')}
-      value={pool.value} pending={pool.pending} error={pool.error} retry={pool.retry}
+      value={pool.value} pending={pool.pending} error={pool.error} retry={pool.retry} refresh={pool.refresh}
       invalidMessage={t('preferences.invalidSandboxCount')} onApply={pool.apply} onCancel={goBack} />;
     if (id === 'external-runners') return <NumericPreferencePopover id="external-runners-count"
       value={props.externalRunnerCount} label={t('preferences.externalRunnerCount')}

@@ -80,6 +80,20 @@ pub fn resolve(location: &str) -> Result<Installation, LaunchFailure> {
     Ok(Installation { root: installation_path(&root), python: installation_path(&python), interpreter })
 }
 
+pub(crate) fn wait_for_exit(child: &mut std::process::Child) -> Result<std::process::ExitStatus, String> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            result => {
+                let _ = child.kill(); let _ = child.wait();
+                return Err(format!("{result:?}"));
+            }
+        }
+    }
+}
+
 fn verify_python(root: &Path, python: &Path) -> Result<String, LaunchFailure> {
     const PROBE: &str = "import os,sys,runner; from pathlib import Path; root=Path(sys.argv[1]); assert os.path.samefile(sys.prefix,root/'local/runtime/python-env'), 'wrong managed Python environment'; assert os.path.samefile(runner.__file__,root/'src/runner/__init__.py'), 'Runner source registration points to another installation'; print('HUB_RUNNER_RUNTIME_OK'); print(sys._base_executable)";
     let mut command = Command::new(python);
@@ -94,17 +108,8 @@ fn verify_python(root: &Path, python: &Path) -> Result<String, LaunchFailure> {
         let code = if e.kind() == std::io::ErrorKind::PermissionDenied { "permission" } else { "managed-python" };
         LaunchFailure::new(code, e.to_string())
     })?;
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-            result => {
-                let _ = child.kill(); let _ = child.wait();
-                return Err(LaunchFailure::new("managed-python", format!("Managed Python verification did not settle: {result:?}")));
-            }
-        }
-    }
+    wait_for_exit(&mut child).map_err(|detail| LaunchFailure::new("managed-python",
+        format!("Managed Python verification did not settle: {detail}")))?;
     let result = child.wait_with_output().map_err(|e| LaunchFailure::new("managed-python", e.to_string()))?;
     let output = String::from_utf8(result.stdout)
         .map_err(|_| LaunchFailure::new("managed-python", "Managed Python returned invalid runtime identification"))?;

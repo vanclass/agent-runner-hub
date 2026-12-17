@@ -18,7 +18,7 @@ type NumericPreference = {
   decimal?: false;
 } | {
   decimal: true; value?: string; onApply: (value: string) => void;
-  description: string; error?: string; pending?: string; retry: () => void;
+  description: string; error?: string; pending?: string; retry: () => void; refresh?: () => void;
 });
 
 export function NumericPreferencePopover(props: NumericPreference) {
@@ -37,7 +37,10 @@ export function NumericPreferencePopover(props: NumericPreference) {
     }
   }
   useLayoutEffect(() => {
-    if (unavailable) cancel.current?.focus();
+    if (unavailable) {
+      setInvalid(false);
+      cancel.current?.focus();
+    }
     else {
       const field = input.current!;
       if (props.decimal) field.setAttribute('aria-valuenow', field.value);
@@ -96,6 +99,8 @@ export function NumericPreferencePopover(props: NumericPreference) {
     {invalid && <p id={id + '-error'} className="runner-error" role="alert">{invalidMessage}</p>}
     <div className="retention-actions">
       <button type="button" ref={cancel} disabled={!!pending && !unavailable} onClick={onCancel}>{t('menu.cancel')}</button>
+      {props.decimal && props.refresh &&
+        <button type="button" onClick={props.refresh}>{t('preferences.poolRefresh')}</button>}
       <button type="submit" disabled={!!pending}>{unavailable ? t('preferences.retryPool') : t('menu.apply')}</button>
     </div>
   </form>;
