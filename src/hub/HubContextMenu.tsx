@@ -18,7 +18,8 @@ export type ContextMenuItem = ContextMenuAction | (Omit<ContextMenuAction, 'sele
 
 export type ContextMenuAnchor = { x: number; y: number; invoker: HTMLElement };
 
-export function HubContextMenu({ anchor, label, groups, onDismiss }: {
+export function HubContextMenu({ anchor, label, groups, onDismiss, modal }: {
+  modal?: HTMLDialogElement | null;
   anchor: ContextMenuAnchor;
   label: string;
   groups: readonly (readonly ContextMenuItem[] | { heading: string; items: readonly ContextMenuItem[] })[];
@@ -96,7 +97,12 @@ export function HubContextMenu({ anchor, label, groups, onDismiss }: {
   });
 
   return createPortal(<div onContextMenu={event => { event.preventDefault(); event.stopPropagation(); }}
+    style={modal ? { display: 'contents' } : undefined}
+    onBlur={event => {
+      if (modal && !event.currentTarget.contains(event.relatedTarget)) onDismiss();
+    }}
     onKeyDown={event => {
+      if (modal) event.stopPropagation();
       const inFlyout = flyout.current?.contains(event.target as Node);
       if (event.key === 'ArrowLeft' && branch) {
         event.preventDefault();
@@ -162,5 +168,5 @@ export function HubContextMenu({ anchor, label, groups, onDismiss }: {
         key={item.id} data-context-item={item.id} disabled={item.disabled}
         onClick={() => { restoreFocus(); onDismiss(); item.select(); }}>{item.label}</button>)}
     </div>}
-  </div>, invoker.closest('.hub') ?? document.body);
+  </div>, modal ?? invoker.closest('.hub') ?? document.body);
 }

@@ -1,4 +1,5 @@
 import { useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref } from 'react';
+import { HubContextMenu, type ContextMenuAnchor, type ContextMenuItem } from '../HubContextMenu';
 import { useHubTranslation } from '../i18n';
 import { ExportControls } from './ExportControls';
 import { prepareExport, type ExportPlan } from './exportPlan';
@@ -6,10 +7,34 @@ import { type ExportMode, type ExportSelection, type MediaProbe, type MediaRange
 import { Transport, useEditedPlayer } from './player';
 import { PreviewLoading, type PreviewActivity } from './PreviewLoading';
 import { editorShortcut } from './shortcuts';
-import { TimelineView } from './TimelineView';
+import { TimelineView, type TimelineTarget } from './TimelineView';
 import { contiguousSelection, duration, fastProjection, formatsFor, joinedRanges,
   markPoint, type RangeMarks, resolveRange,
   sameRanges, sequenceTime, splitPoint, timeLabel } from './timeline';
+
+type Menu = { anchor: ContextMenuAnchor; target: TimelineTarget };
+
+function TimelineMenu({ menu, plan, actions, dismiss }: {
+  menu: Menu; plan: ExportPlan; actions: ContextMenuItem[]; dismiss: () => void;
+}) {
+  const { t } = useHubTranslation();
+  const [openedPlan] = useState(plan);
+  const dismissed = useRef(false);
+  function dismissOnce() {
+    if (dismissed.current) return;
+    dismissed.current = true;
+    dismiss();
+  }
+  const valid = openedPlan === plan && actions.length > 0;
+  useEffect(() => {
+    if (!valid) {
+      dismissOnce();
+      menu.anchor.invoker.focus({ preventScroll: true });
+    }
+  }, [valid, dismiss, menu]);
+  return valid ? <HubContextMenu anchor={menu.anchor} label={t('videoEditor.timeline')}
+    modal={menu.anchor.invoker.closest('dialog')} groups={[actions]} onDismiss={dismissOnce} /> : null;
+}
 
 export type SelectedVideo = { assetKey: string; name: string; probe: MediaProbe };
 type Edit = { mode: ExportMode; segments: MediaRange[] };
@@ -33,6 +58,7 @@ export function EditedVideo({ source, busy, activity, fullscreen, toggleFullscre
   const [selection, setSelection] = useState<Selection>({
     starts: new Set([probe.source_range.start]), anchor: probe.source_range.start,
   });
+  const [menu, setMenu] = useState<Menu>();
   const [rawMarks, setMarks] = useState<RangeMarks>({});
   const [requestedFormat, setFormat] = useState<string>();
   const [proposal, setPending] = useState<Edit | { plan: ExportPlan }>();
@@ -214,6 +240,28 @@ export function EditedVideo({ source, busy, activity, fullscreen, toggleFullscre
     apply({ mode, segments: next }, { starts: new Set([start]), anchor: start });
   }
 
+  function deleteRange() {
+    if (playable && resolved) propose({ mode, segments: resolved.remaining });
+  }
+
+  function menuActions(target: TimelineTarget): ContextMenuItem[] {
+    if (!playable) return [];
+    if (typeof target === 'object') return target.split === split
+      ? [{ id: 'split', label: t('videoEditor.split'), select: splitSegment }] : [];
+    if (target === 'marked') return resolved && selected.target === 'marked' ? [
+      { id: 'export', label: t('videoEditor.menuExportRange'), disabled: !selected.output,
+        select: () => requestExport(selected) },
+      { id: 'delete', label: t('videoEditor.deleteRange'), select: deleteRange },
+      { id: 'clear', label: t('videoEditor.menuClearRange'), select: clearMarks },
+    ] : [];
+    return [
+      { id: 'export', label: t('videoEditor.menuExportSelection'), disabled: marked || !selected.output,
+        select: () => requestExport(selected) },
+      { id: 'merge', label: t('videoEditor.merge'), disabled: !merge, select: mergeSegments },
+      { id: 'delete', label: t('videoEditor.remove'), disabled: marked || !selection.starts.size, select: remove },
+    ];
+  }
+
   function sourceIntervals(ranges: readonly MediaRange[]) {
     const label = (pts: number) => timeLabel(pts - probe.source_range.start, true);
     return ranges.map(range => label(range.start) + '–' + label(range.end)).join(', ');
@@ -232,12 +280,16 @@ export function EditedVideo({ source, busy, activity, fullscreen, toggleFullscre
     </div>
     {player.issue && <p role="alert" className="video-editor-issue">{t(player.issue)}</p>}
     <Transport player={player} enabled={playable} fullscreen={fullscreen} toggleFullscreen={toggleFullscreen} />
+    {menu && <TimelineMenu menu={menu} plan={selected} actions={menuActions(menu.target)}
+      dismiss={() => setMenu(undefined)} />}
     <TimelineView assetKey={source.assetKey} segments={segments} selected={selection.starts} total={player.total}
+      mode={mode} openMenu={(anchor, target) => setMenu({ anchor, target })}
       startMark={start} endMark={end}
       position={player.playhead} splitAt={split === undefined || !playable ? undefined : sequenceTime(joined, split)}
       inspectSplit={split === undefined ? undefined : () => {
         player.pause();
         player.seekSource(split);
+        return split;
       }}
       disabled={!playable} mediaOffset={player.mediaOffset} thumbnailsSuspended={player.playing || busy}
       select={select} selectSpan={selectSpan} seek={player.seek} />
@@ -248,7 +300,7 @@ export function EditedVideo({ source, busy, activity, fullscreen, toggleFullscre
         {t('videoEditor.clearRange')}
       </button>
       <button type="button" disabled={!playable || !resolved}
-        onClick={() => { if (resolved) propose({ mode, segments: resolved.remaining }); }}>
+        onClick={deleteRange}>
         {t('videoEditor.deleteRange')}
       </button>
       <span role="status">

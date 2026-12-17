@@ -177,6 +177,250 @@ async function markInterval(dialog, video, start, end) {
   await buttons.nth(1).click();
 }
 
+async function fiveSegments(page) {
+  const fixture = await timelineFixture(page);
+  for (const point of [8, 9, 10, 11]) {
+    await position(fixture.video, point);
+    await fixture.split.click();
+  }
+  const menu = fixture.dialog.getByRole('menu');
+  const selected = () => fixture.segments.evaluateAll(nodes =>
+    nodes.flatMap((node, index) => node.ariaPressed === 'true' ? ['ABCDE'[index]] : []).join(''));
+  const { x, y, width } = await fixture.track.boundingBox();
+  const at = elapsed => [Math.round(x + width * elapsed / 6), y + 30];
+  const right = elapsed => page.mouse.click(...at(elapsed), { button: 'right' });
+  return { ...fixture, at, right, selected, menu, items: menu.getByRole('menuitem') };
+}
+
+test('secondary clicks use committed selections, preserve the anchor and submit once', async ({ page }) => {
+  const { selected, at, right, clock, items, menu, segments } = await fiveSegments(page);
+  const calls = await recordCanceledExports(page);
+  await page.mouse.click(...at(1.5));
+  await page.keyboard.down('Control');
+  await right(3.5);
+  await page.keyboard.up('Control');
+  expect(await selected()).toBe('BD');
+  expect(await clock()).toBeCloseTo(8.5, 2);
+  await page.keyboard.press('Escape');
+  await right(1.4);
+  await expect(items).toHaveText(['Export Selection', 'Merge', 'Delete']);
+  await expect(items.nth(1)).toBeDisabled();
+  expect(await selected()).toBe('BD');
+  const time = await clock();
+  expect(time).toBeCloseTo(8.4, 2);
+  for (const key of ['Delete', 'k', '.', 'ArrowDown', 'Home']) await page.keyboard.press(key);
+  expect(await clock()).toBe(time);
+  await page.keyboard.press('Enter');
+  await expect(menu).toHaveCount(0);
+  await expect.poll(calls).toMatchObject([{ ranges: [{ start: 8, end: 9 }, { start: 10, end: 11 }] }]);
+  expect(await selected()).toBe('BD');
+  await page.keyboard.down('Shift');
+  await right(4.5);
+  await page.keyboard.up('Shift');
+  expect(await selected()).toBe('DE');
+  expect(await clock()).toBe(time);
+  await right(2.5);
+  expect(await selected()).toBe('C');
+  await page.keyboard.down('Meta');
+  await right(2.5);
+  await page.keyboard.up('Meta');
+  expect(await selected()).toBe('');
+  await expect(items).toHaveCount(3);
+  await expect(menu.locator(':enabled')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(segments).toHaveCount(5);
+});
+
+test('secondary span feedback, release coordinates, cancellation and merge', async ({ page }) => {
+  const { at, selected, clock, menu, items, segments, track } = await fiveSegments(page);
+  const time = await clock();
+  const button = 'right';
+  for (const [from, to] of [[2.5, 4.5], [4.5, 2.5]]) {
+    await page.mouse.move(...at(from));
+    await page.mouse.down({ button });
+    await expect(menu).toHaveCount(0);
+    await page.mouse.move(...at(to), { steps: 5 });
+    expect(await selected()).toBe('CDE');
+    await expect(menu).toHaveCount(0);
+    await page.mouse.up({ button });
+    await expect(menu).toHaveCount(1);
+    expect(await selected()).toBe('CDE');
+    expect(await clock()).toBe(time);
+    const box = await menu.boundingBox();
+    expect(Math.abs(box.x - Math.min(at(to)[0], page.viewportSize().width - box.width - 4))).toBeLessThan(1);
+    await page.keyboard.press('Escape');
+    await expect(track).toBeFocused();
+  }
+  for (const event of ['pointercancel', 'lostpointercapture']) {
+    await page.mouse.move(...at(.5));
+    await page.mouse.down({ button });
+    await page.mouse.move(...at(1.5));
+    await track.dispatchEvent(event, { pointerId: 1 });
+    await page.mouse.up({ button });
+    await expect(menu).toHaveCount(0);
+    expect(await selected()).toBe('CDE');
+  }
+  await page.mouse.move(...at(2.5));
+  await page.mouse.down({ button });
+  await page.mouse.move(page.viewportSize().width - 1, 10);
+  await page.mouse.up({ button });
+  await items.nth(1).click();
+  await expect(segments).toHaveCount(3);
+  await expect(menu).toHaveCount(0);
+});
+
+test('secondary and primary clicks resolve the same final side of a boundary', async ({ page }) => {
+  const { track, at, selected, menu, clock, video } = await fiveSegments(page);
+  const bounds = await track.boundingBox();
+  const x = Math.round(bounds.x + bounds.width / 3);
+  const y = at(0)[1];
+  for (const button of ['left', 'right']) {
+    await position(video, 11.2);
+    await page.mouse.move(x - 2, y);
+    await page.mouse.down({ button });
+    await page.mouse.move(x + 2, y);
+    await page.mouse.up({ button });
+    expect(await selected()).toBe('C');
+    expect(await clock()).toBeCloseTo(7 + (x + 2 - bounds.x) * 6 / bounds.width, 6);
+    await expect(menu).toHaveCount(button === 'right' ? 1 : 0);
+  }
+  await page.mouse.click(...at(.4));
+  await expect(menu).toHaveCount(0);
+  expect(await selected()).toBe('A');
+});
+
+test('secondary split captures the proposal above marks and invalidates on change', async ({ page }) => {
+  const { dialog, video, segments, cut, clock } = await timelineFixture(page);
+  await markInterval(dialog, video, 8, 11);
+  await position(video, 8.8);
+  const box = await cut.boundingBox();
+  const menu = dialog.getByRole('menu');
+  await page.mouse.move(box.x + box.width - 2, box.y + 30);
+  await page.mouse.down({ button: 'right' });
+  await position(video, 11.7);
+  await page.mouse.up({ button: 'right' });
+  await expect(menu).toHaveText('Split');
+  expect(await clock()).toBe(9);
+  await expect(segments).toHaveCount(1);
+  await position(video, 10);
+  await expect(menu).toHaveCount(0);
+  await expect(segments).toHaveCount(1);
+  await cut.click({ button: 'right' });
+  await menu.getByText('Split').click();
+  await expect(segments).toHaveCount(2);
+  await expect(segments.first()).toHaveAccessibleName(/00:03/);
+});
+
+test('secondary interval export reviews Fast, preserves marks and uses dedicated commands', async ({ page }) => {
+  const { dialog, video, segments, clock, track } = await timelineFixture(page);
+  const calls = await recordCanceledExports(page);
+  const items = dialog.getByRole('menuitem');
+  const range = dialog.locator('.video-editor-range');
+  const box = await track.boundingBox();
+  const right = () => page.mouse.click(box.x + box.width / 4, box.y + 30, { button: 'right' });
+  await range.locator('button').first().click();
+  await right();
+  await expect(items.first()).toBeDisabled();
+  await expect(items.last()).toBeDisabled();
+  await markInterval(dialog, video, 11, 8);
+  await right();
+  await expect(items.last()).toBeDisabled();
+  await markInterval(dialog, video, 7.3, 10.6);
+  await right();
+  expect(await clock()).toBeCloseTo(8.5, 2);
+  await expect(items).toHaveText(['Export Selected Range', 'Delete Selected Range', 'Clear Range']);
+  await items.first().click();
+  await expect(dialog.locator('.video-editor-proposal')).toContainText('Effective 00:01.000–00:03.000');
+  await right();
+  await expect(items).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await right();
+  await items.first().click();
+  await dialog.getByText('Accept and Save As…').click();
+  expect(await calls()).toMatchObject([{ ranges: [{ start: 8, end: 10 }] }]);
+  await right();
+  await items.last().click();
+  await expect(track.locator('.video-editor-interval')).toHaveCount(0);
+  await markInterval(dialog, video, 8, 10);
+  await right();
+  await items.nth(1).click();
+  await expect(segments).toHaveCount(2);
+  await expect(track.locator('.video-editor-interval')).toHaveCount(0);
+});
+
+test('secondary menu stays visible at edges and consumes Escape before fullscreen', async ({ page }, testInfo) => {
+  const { dialog, track, menu, right, items, video, segments } = await fiveSegments(page);
+  for (const fullscreen of [false, true]) {
+    if (fullscreen) await page.keyboard.press('f');
+    await position(video, 8.5);
+    for (const t of [.1, 5.9]) {
+      const before = await track.boundingBox();
+      await right(t);
+      await expect(items.last()).toBeInViewport({ ratio: 1 });
+      expect(await track.boundingBox()).toEqual(before);
+      await expect(items.first()).toBeFocused();
+      await menu.screenshot({ path: testInfo.outputPath('menu-' + fullscreen + '-' + t + '.png') });
+      await page.keyboard.press('Escape');
+      await expect(menu).toHaveCount(0);
+      await expect(track).toBeFocused();
+    }
+  }
+  await expect(dialog).toHaveClass(/video-editor-fullscreen/);
+  await right(.5);
+  await items.last().click();
+  await expect(segments).toHaveCount(4);
+});
+
+test('secondary compact Korean menu keeps dark theme, focus and mark priority', async ({ page }, testInfo) => {
+  await simulateMedia(page);
+  await chooseAppPreference(page, 'view', 'theme', 'black');
+  await chooseAppPreference(page, 'settings', 'language', 'ko');
+  await page.setViewportSize({ width: 390, height: 620 });
+  await openAppEntry(page, 'tools', 'video-editor');
+  const dialog = page.locator('.video-editor');
+  await dialog.locator('.video-editor-tools > button').first().click();
+  const track = dialog.locator('.video-editor-track');
+  const menu = dialog.getByRole('menu');
+  await track.locator('button').click({ button: 'right' });
+  await expect(menu.getByRole('menuitem')).toHaveText(['선택 구간 내보내기', '병합', '삭제']);
+  await dialog.screenshot({ path: testInfo.outputPath('compact-menu.png') });
+  await dialog.locator('.video-editor-split').focus();
+  await expect(menu).toHaveCount(0);
+  await markInterval(dialog, dialog.locator('video'), 8, 11);
+  await track.locator('button').click({ button: 'right' });
+  await expect(menu.getByRole('menuitem').first()).toHaveText('선택 범위 내보내기');
+  await page.keyboard.press('Escape');
+  await expect(track.locator('.video-editor-interval')).toHaveCount(1);
+});
+
+test('secondary ownership ends on interruption, source replacement and close', async ({ page }) => {
+  const { dialog, track, at, right, menu, selected, segments } = await fiveSegments(page);
+  const calls = await recordCanceledExports(page);
+  await page.mouse.move(...at(.5));
+  await page.mouse.down({ button: 'right' });
+  await page.mouse.move(...at(2.5));
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+  await page.mouse.up({ button: 'right' });
+  expect(await selected()).toBe('E');
+  await expect(menu).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Keyboard shortcuts' }).click();
+  await right(4.5);
+  await expect(menu).toHaveCount(1);
+  await page.keyboard.press('Escape');
+  await expect(dialog.locator('.video-editor-shortcut-list')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(track).toBeVisible();
+  await right(3.5);
+  await dialog.getByRole('button', { name: 'Open video…' }).evaluate(button => button.click());
+  await expect(segments).toHaveCount(1);
+  await expect(menu).toHaveCount(0);
+  await right(2.5);
+  await expect(menu).toHaveCount(1);
+  await dialog.locator('.settings-close').evaluate(button => button.click());
+  await expect(dialog).toHaveCount(0);
+  expect(await calls()).toEqual([]);
+});
+
 test('export scope follows timeline order with independent full and selection formats', async ({ page }) => {
   const { dialog, video, segments, split } = await timelineFixture(page);
   for (const point of [8, 9, 10, 11]) {

@@ -20,6 +20,10 @@ Fast split markers and edits use the nearest eligible interior Runner boundary. 
 
 A primary thumbnail click selects and seeks from the release position in edited time. A boundary belongs to the following segment, with the final endpoint belonging to the last segment. Ctrl or Meta toggles, Shift ranges, keyboard activation and drags change selection without seeking. The proposed cut takes priority within its narrow hit area. Its label shows edited time and the signed difference from playback. Activating it pauses and previews the captured source timestamp. Only Split commits the boundary.
 
+Secondary gestures use the same five-pixel horizontal drag threshold and release coordinates. A plain secondary click on a selected segment seeks without replacing the selection or its anchor. A click on the proposed cut inspects that captured proposal first. Otherwise a click inside a highlighted In/Out interval seeks without changing the marks and offers range commands. Segment export and deletion stay disabled while either mark exists.
+
+Only a completed secondary gesture opens the [shared menu](../../src/hub/HubContextMenu.tsx) inside the modal dialog. It uses the resulting selection and the existing edit and export commands. Canceled gestures discard their live span. A changed export plan or split proposal invalidates the corresponding menu.
+
 [EditedVideo](../../src/hub/videoEditor/EditedVideo.tsx) owns independent In and Out marks for the mounted source. I and O sample the player clock. Exact uses the nearest retained frame timestamp or the sequence endpoint. Displayed times and duration exclude removed gaps. The timeline intersects the half-open interval with retained segments, preserving source precision and existing splits outside the cut.
 
 Either mark blocks segment deletion until cleared. Delete Selected Range requires a positive interval and submits its complement to the normal edit proposal flow. Fast adjustments show the requested removal and resulting retained intervals before acceptance. Cancellation keeps the marks. Committing a cut or replacing the source clears them.
@@ -28,7 +32,7 @@ Mode changes on an unchanged timeline preserve selection and the original marks.
 
 The timeline renders a width-bounded set of thumbnails using a separate decoder and a cache tied to the selected source. Thumbnail work yields while the main video is playing. Transport controls and the localized keyboard list cover edited-sequence seeking, segment jumps, paused frame navigation, speed, volume and muting. Preview speed and volume stay on the HTML5 player.
 
-F and the transport fullscreen button toggle Tauri's Windows borderless window mode for the same editor. The fullscreen presentation hides the dialog title, source header and upper close button, while keeping the preview, transport, full-width timeline and toolbar. F restores the window. Escape dismisses one layer at a time, starting with shortcut help, then a pending proposal, marks, fullscreen and finally the dialog. The player and timeline remain mounted through both transitions.
+F and the transport fullscreen button toggle Tauri's Windows borderless window mode for the same editor. The fullscreen presentation hides the dialog title, source header and upper close button, while keeping the preview, transport, full-width timeline and toolbar. F restores the window. Escape dismisses one layer at a time, starting with the timeline menu, then shortcut help, a pending proposal, marks, fullscreen and finally the dialog. The player and timeline remain mounted through both transitions.
 
 ## Export and settlement
 

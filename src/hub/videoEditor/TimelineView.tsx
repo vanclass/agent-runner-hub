@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import type { ContextMenuAnchor } from '../HubContextMenu';
 import { useHubTranslation } from '../i18n';
 import { videoAssetUrl, type MediaRange } from './mediaService';
 import { duration, sequenceLocation, splitDifference, timeLabel } from './timeline';
@@ -54,8 +55,12 @@ function useThumbnails(assetKey: string, points: readonly number[], offset: numb
   return cache.current;
 }
 
+export type TimelineTarget = 'segments' | 'marked' | { split: number };
+
 export function TimelineView({ assetKey, segments, selected, position, total, splitAt, disabled, mediaOffset,
-  startMark, endMark, thumbnailsSuspended, select, selectSpan, seek, inspectSplit }: {
+  startMark, endMark, thumbnailsSuspended, select, selectSpan, seek, inspectSplit, openMenu, mode }: {
+  mode: string;
+  openMenu: (anchor: ContextMenuAnchor, target: TimelineTarget) => void;
   startMark?: number;
   endMark?: number;
   assetKey: string;
@@ -64,7 +69,7 @@ export function TimelineView({ assetKey, segments, selected, position, total, sp
   position: number;
   total: number;
   splitAt: number | undefined;
-  inspectSplit: (() => void) | undefined;
+  inspectSplit: (() => number) | undefined;
   disabled: boolean;
   mediaOffset: number | undefined;
   thumbnailsSuspended: boolean;
@@ -76,18 +81,22 @@ export function TimelineView({ assetKey, segments, selected, position, total, sp
   const track = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   const gesture = useRef<{
-    pointer: number; x: number; start: number; dragging: boolean; inspect?: () => void;
+    pointer: number; button: number; x: number; start: number; dragging: boolean; inspect?: () => number;
   }>();
   const [dragSpan, setDragSpan] = useState<[number, number]>();
 
   function cancelGesture() {
+    const pointer = gesture.current?.pointer;
     gesture.current = undefined;
+    if (pointer !== undefined && track.current?.hasPointerCapture(pointer)) track.current.releasePointerCapture(pointer);
     setDragSpan(undefined);
   }
 
   useEffect(() => {
     cancelGesture();
-  }, [disabled, segments, assetKey]);
+    window.addEventListener('blur', cancelGesture);
+    return () => window.removeEventListener('blur', cancelGesture);
+  }, [disabled, segments, assetKey, mode, startMark, endMark]);
   useEffect(() => {
     const resize = new ResizeObserver(entries => setWidth(entries[0].contentRect.width));
     resize.observe(track.current!);
@@ -120,28 +129,32 @@ export function TimelineView({ assetKey, segments, selected, position, total, sp
   const time = splitAt === undefined ? '' : timeLabel(splitAt, true);
   const difference = splitAt === undefined ? '' : splitDifference(splitAt, position);
   let elapsed = 0;
-  return <section className="video-editor-timeline" aria-label={t('videoEditor.timeline')}>
+  return <section className="video-editor-timeline" aria-label={t('videoEditor.timeline')}
+    onContextMenu={event => { event.preventDefault(); event.stopPropagation(); }}>
     <div className="video-editor-ruler" onClick={event => {
       if (disabled) return;
       seek(timeAt(event.currentTarget, event.clientX));
     }}>
       {Array.from({ length: ticks + 1 }, (_, index) => <span key={index}>{timeLabel(total * index / ticks)}</span>)}
     </div>
-    <div ref={track} className="video-editor-track"
+    <div ref={track} className="video-editor-track" tabIndex={-1}
       onPointerDown={event => {
-        if (disabled || event.button !== 0 || !event.isPrimary || gesture.current) return;
+        if (disabled || !event.isPrimary) return;
+        if (gesture.current) cancelGesture();
+        if (event.button !== 0 && event.button !== 2) return;
         const target = event.target as Element;
         const inspect = target.closest('.video-editor-cut') ? inspectSplit : undefined;
         if (!inspect && !target.closest('button')) return;
         gesture.current = {
           pointer: event.pointerId, x: event.clientX, start: segmentAt(event.clientX).index,
-          dragging: false, inspect,
+          button: event.button, dragging: false, inspect,
         };
         event.currentTarget.setPointerCapture(event.pointerId);
       }}
       onPointerMove={event => {
         const current = gesture.current;
-        if (!current || current.pointer !== event.pointerId || event.buttons !== 1) return;
+        if (!current || current.pointer !== event.pointerId) return;
+        if (event.buttons !== (current.button === 2 ? 2 : 1)) return cancelGesture();
         if (!current.dragging && Math.abs(event.clientX - current.x) < 5) return;
         current.dragging = true;
         if (!current.inspect) setDragSpan([current.start, segmentAt(event.clientX).index]);
@@ -150,17 +163,28 @@ export function TimelineView({ assetKey, segments, selected, position, total, sp
         const current = gesture.current;
         if (!current || current.pointer !== event.pointerId) return;
         cancelGesture();
-        if (disabled || event.button !== 0) return;
+        if (disabled || event.button !== current.button) return;
+        const secondary = current.button === 2;
+        const dragging = current.dragging || Math.abs(event.clientX - current.x) >= 5;
+        const { time, index } = segmentAt(event.clientX);
+        let target: TimelineTarget = 'segments';
         if (current.inspect) {
-          if (!current.dragging) current.inspect();
-        } else if (current.dragging) {
-          selectSpan(current.start, segmentAt(event.clientX).index);
+          if (dragging) return;
+          target = { split: current.inspect() };
+        } else if (dragging) {
+          selectSpan(current.start, index);
+        } else if (secondary && startMark !== undefined && endMark !== undefined &&
+          startMark < endMark && time >= startMark && time <= endMark) {
+          target = 'marked';
+          seek(time);
         } else {
           const toggle = event.ctrlKey || event.metaKey;
-          const { time, index } = segmentAt(event.clientX);
-          select(index, event.shiftKey, toggle);
+          if (!secondary || event.shiftKey || toggle || !selected.has(segments[index].start)) {
+            select(index, event.shiftKey, toggle);
+          }
           if (!event.shiftKey && !toggle) seek(time);
         }
+        if (secondary) openMenu({ x: event.clientX, y: event.clientY, invoker: event.currentTarget }, target);
       }}
       onLostPointerCapture={event => { if (gesture.current?.pointer === event.pointerId) cancelGesture(); }}
       onPointerCancel={event => { if (gesture.current?.pointer === event.pointerId) cancelGesture(); }}>
