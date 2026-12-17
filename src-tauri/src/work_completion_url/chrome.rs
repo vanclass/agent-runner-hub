@@ -386,15 +386,24 @@ impl Automation {
         }).collect()
     }
 
-    fn selected_tab(&self, window: &IUIAutomationElement) -> Result<ChromeTab, &'static str> {
-        let elements = unsafe {
+    fn selected_tab_condition(&self) -> Result<IUIAutomationCondition, &'static str> {
+        unsafe {
             let tabs = self.client.CreatePropertyCondition(UIA_ControlTypePropertyId,
                 &VARIANT::from(UIA_TabItemControlTypeId.0)).map_err(|_| "incomplete")?;
             let active = self.client.CreatePropertyCondition(UIA_SelectionItemIsSelectedPropertyId,
                 &VARIANT::from(true)).map_err(|_| "incomplete")?;
-            let condition = self.client.CreateAndCondition(&tabs, &active).map_err(|_| "incomplete")?;
-            self.elements(window, TreeScope_Descendants, &condition).map_err(|_| "incomplete")?
-        };
+            self.client.CreateAndCondition(&tabs, &active).map_err(|_| "incomplete")
+        }
+    }
+
+    fn selected_tab(&self, window: &IUIAutomationElement) -> Result<ChromeTab, &'static str> {
+        let elements = self.elements(window, TreeScope_Descendants, &self.selected_tab_condition()?)
+            .map_err(|_| "incomplete")?;
+        self.unique_native_tab(window, elements)
+    }
+
+    fn unique_native_tab(&self, window: &IUIAutomationElement, elements: Vec<IUIAutomationElement>)
+        -> Result<ChromeTab, &'static str> {
         let mut active = None;
         for element in elements {
             if !self.native_branch(&element, window, false).ok_or("incomplete")? { continue; }
@@ -424,8 +433,13 @@ impl Automation {
     }
 
     fn visible_documents(&self, window: &IUIAutomationElement) -> Option<Vec<IUIAutomationElement>> {
+        self.native_documents(window, self.controls_of_type(window, UIA_DocumentControlTypeId).ok()?)
+    }
+
+    fn native_documents(&self, window: &IUIAutomationElement, candidates: Vec<IUIAutomationElement>)
+        -> Option<Vec<IUIAutomationElement>> {
         let mut documents = Vec::new();
-        for document in self.controls_of_type(window, UIA_DocumentControlTypeId).ok()? {
+        for document in candidates {
             if !unsafe { document.CurrentIsOffscreen().ok()?.as_bool() }
                 && self.native_branch(&document, window, false)? {
                 documents.push(document);
@@ -443,8 +457,13 @@ impl Automation {
     }
 
     fn address_bar(&self, window: &IUIAutomationElement) -> Option<IUIAutomationElement> {
+        self.toolbar_edit(window, self.controls_of_type(window, UIA_EditControlTypeId).ok()?)
+    }
+
+    fn toolbar_edit(&self, window: &IUIAutomationElement, edits: Vec<IUIAutomationElement>)
+        -> Option<IUIAutomationElement> {
         let mut bar = None;
-        for edit in self.controls_of_type(window, UIA_EditControlTypeId).ok()? {
+        for edit in edits {
             if self.native_branch(&edit, window, true)? && bar.replace(edit).is_some() { return None; }
         }
         bar
@@ -529,6 +548,37 @@ impl Automation {
             ready |= composer_action_ready(&name, || enabled(button))?;
         }
         ready.then_some(()).ok_or(CONVERSATION_NOT_READY)
+    }
+
+    // The outer failure follows the polling rules. Ambiguity is terminal
+    // even though it is not a destination interruption.
+    fn observe_send(&self, destination: &Destination, composer: Composer, saw_content: &mut bool)
+        -> Result<Result<IUIAutomationInvokePattern, BrowserFailure>, BrowserFailure> {
+        let (document, edit, pattern) = composer;
+        check_focus(&edit)?;
+        let content = composer_has_content(&edit, &pattern)
+            .map_err(|_| BrowserFailure::interrupt("revision_entry", "incomplete"))?;
+        if !content {
+            return if *saw_content { Err(BrowserFailure::interrupt("revision_entry", "empty")) } else { Err(INPUT_NOT_OBSERVED) };
+        }
+        *saw_content = true;
+        let buttons = self.enabled_send(&document).map_err(|_| BrowserFailure::interrupt("send", "incomplete"))?;
+        let button = match buttons.as_slice() {
+            [] => return Err(SEND_NOT_READY),
+            [button] => button,
+            _ => return Ok(Err(SEND_AMBIGUOUS)),
+        };
+        let invoke = unsafe { button.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) }
+            .map_err(|_| SEND_NOT_READY)?;
+        if !composer_has_content(&edit, &pattern)
+            .map_err(|_| BrowserFailure::interrupt("revision_entry", "incomplete"))? {
+            return Err(BrowserFailure::interrupt("revision_entry", "empty"));
+        }
+        let enabled = unsafe { button.CurrentIsEnabled() }.ok().map(|value| value.as_bool());
+        require_match(enabled, "not_enabled").map_err(|why| BrowserFailure::interrupt("send", why))?;
+        check_focus(&edit)?;
+        destination.active().map_err(|why| BrowserFailure::interrupt("send", why))?;
+        Ok(Ok(invoke))
     }
 
     fn enabled_send(&self, document: &IUIAutomationElement)
@@ -616,11 +666,53 @@ impl Destination {
         require_match(selected(&self.tab.selection), "departed")
     }
 
-    fn verify(&self, uia: &Automation) -> Result<(), &'static str> {
+    fn current_window(&self, uia: &Automation) -> Result<IUIAutomationElement, &'static str> {
         self.active()?;
         let current = unsafe { uia.client.ElementFromHandle(self.hwnd) }.map_err(|_| "incomplete")?;
         require_match(uia.compare(&self.window, &current), "identity_mismatch")?;
-        let tab = uia.selected_tab(&current)?;
+        Ok(current)
+    }
+
+    // One window traversal still sees competing native tabs, toolbar edits and
+    // renderers. Reading just the pinned elements cannot exclude a second match.
+    fn submission_page(&self, uia: &Automation)
+        -> Result<(String, bool, Vec<IUIAutomationElement>), &'static str> {
+        let window = self.current_window(uia)?;
+        let control = |kind: UIA_CONTROLTYPE_ID| unsafe {
+            uia.client.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(kind.0))
+                .map_err(|_| "incomplete")
+        };
+        let conditions = [Some(uia.selected_tab_condition()?), Some(control(UIA_EditControlTypeId)?),
+            Some(control(UIA_DocumentControlTypeId)?)];
+        let condition = unsafe { uia.client.CreateOrConditionFromNativeArray(&conditions) }
+            .map_err(|_| "incomplete")?;
+        let mut tabs = Vec::new();
+        let mut edits = Vec::new();
+        let mut documents = Vec::new();
+        for element in uia.elements(&window, TreeScope_Descendants, &condition).map_err(|_| "incomplete")? {
+            let kind = unsafe { element.CurrentControlType() }.map_err(|_| "incomplete")?;
+            if kind == UIA_TabItemControlTypeId {
+                tabs.push(element);
+            } else if kind == UIA_EditControlTypeId {
+                edits.push(element);
+            } else if kind == UIA_DocumentControlTypeId {
+                documents.push(element);
+            } else {
+                return Err("incomplete");
+            }
+        }
+        let tab = uia.unique_native_tab(&window, tabs)?;
+        require_match(uia.compare(&self.tab.element, &tab.element), "departed")?;
+        self.active()?;
+        let bar = uia.toolbar_edit(&window, edits).ok_or("incomplete")?;
+        let address = value(&bar).ok_or("incomplete")?;
+        let editing = focused(&bar).ok_or("incomplete")?;
+        let documents = uia.native_documents(&window, documents).ok_or("incomplete")?;
+        Ok((address, editing, documents))
+    }
+
+    fn verify(&self, uia: &Automation) -> Result<(), &'static str> {
+        let tab = uia.selected_tab(&self.current_window(uia)?)?;
         require_match(uia.compare(&self.tab.element, &tab.element), "departed")?;
         self.active()
     }
@@ -804,10 +896,7 @@ impl SubmissionTarget<'_> {
             _ => BrowserFailure::interrupt("renderer", why),
         };
         let composer = |why| BrowserFailure::interrupt("composer", why);
-        self.destination.verify(uia).map_err(renderer)?;
-        let window = &self.destination.window;
-        let (address, editing) = uia.omnibox(window).ok_or_else(|| renderer("incomplete"))?;
-        let documents = uia.visible_documents(window).ok_or_else(|| renderer("incomplete"))?;
+        let (address, editing, documents) = self.destination.submission_page(uia).map_err(renderer)?;
         if self.document.is_none() && !editing
             && (temporary_address(&address) || (documents.is_empty()
                 && displayed_address_matches(&address, self.url) != Some(false))) {
@@ -848,17 +937,21 @@ fn submit(uia: &Automation, mut target: SubmissionTarget<'_>, revision: &str)
     let mut focus_requested = false;
     let deadline = Instant::now() + Duration::from_secs(30);
     let (pattern, has_draft) = wait_for_submission("composer", deadline, || {
-        let (_, edit, _) = target.composer(uia)?;
-        uia.conversation_ready(&edit)?;
-        let has_focus = focused(&edit).ok_or_else(|| BrowserFailure::interrupt("focus", "incomplete"))?;
-        if !has_focus {
+        let current = target.composer(uia)?;
+        let edit = &current.1;
+        uia.conversation_ready(edit)?;
+        let has_focus = focused(edit).ok_or_else(|| BrowserFailure::interrupt("focus", "incomplete"))?;
+        let (document, edit, pattern) = if has_focus {
+            current
+        } else {
             if focus_requested { return Err(FOCUS_NOT_ACQUIRED); }
-            target.composer(uia)?;
+            let (_, edit, _) = target.composer(uia)?;
             if Instant::now() >= deadline { return Err(BrowserFailure::interrupt("focus", "timeout")); }
             focus_composer(&edit, &mut focus_requested)?;
-        }
-        let (document, edit, pattern) = target.composer(uia)?;
-        uia.conversation_ready(&edit)?;
+            let refreshed = target.composer(uia)?;
+            uia.conversation_ready(&refreshed.1)?;
+            refreshed
+        };
         let draft = unsafe { pattern.CurrentValue() }.ok().and_then(|value| String::try_from(&value).ok())
             .ok_or_else(|| BrowserFailure::interrupt("revision_entry", "incomplete"))?;
         let buttons = uia.enabled_send(&document).map_err(|_| BrowserFailure::interrupt("send", "incomplete"))?;
@@ -896,32 +989,8 @@ fn invoke_send(uia: &Automation, target: &mut SubmissionTarget<'_>)
     -> Result<BrowserActionOutcome, BrowserFailure> {
     let mut saw_content = false;
     let send = wait_for_submission("send", Instant::now() + Duration::from_secs(25), || {
-        let (_, edit, pattern) = target.composer(uia)?;
-        check_focus(&edit)?;
-        let content = composer_has_content(&edit, &pattern)
-            .map_err(|_| BrowserFailure::interrupt("revision_entry", "incomplete"))?;
-        if !content {
-            return if saw_content { Err(BrowserFailure::interrupt("revision_entry", "empty")) } else { Err(INPUT_NOT_OBSERVED) };
-        }
-        saw_content = true;
-        let (document, edit, pattern) = target.composer(uia)?;
-        let buttons = uia.enabled_send(&document).map_err(|_| BrowserFailure::interrupt("send", "incomplete"))?;
-        let button = match buttons.as_slice() {
-            [] => return Err(SEND_NOT_READY),
-            [button] => button,
-            _ => return Ok(Err(SEND_AMBIGUOUS)),
-        };
-        let invoke = unsafe { button.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) }
-            .map_err(|_| SEND_NOT_READY)?;
-        if !composer_has_content(&edit, &pattern)
-            .map_err(|_| BrowserFailure::interrupt("revision_entry", "incomplete"))? {
-            return Err(BrowserFailure::interrupt("revision_entry", "empty"));
-        }
-        let enabled = unsafe { button.CurrentIsEnabled() }.ok().map(|value| value.as_bool());
-        require_match(enabled, "not_enabled").map_err(|why| BrowserFailure::interrupt("send", why))?;
-        check_focus(&edit)?;
-        target.destination.active().map_err(|why| BrowserFailure::interrupt("send", why))?;
-        Ok(Ok(invoke))
+        let composer = target.composer(uia)?;
+        uia.observe_send(&target.destination, composer, &mut saw_content)
     })??;
     activate_send(&send)
 }
@@ -954,10 +1023,11 @@ mod tests {
         };
         let uia = Automation::connect().unwrap();
         let deadline = Instant::now() + DISCOVERY_WAIT;
-        let destination = wait(deadline, || {
+        let destination = wait_for_submission("destination", deadline, || {
             let hwnd = unsafe { GetForegroundWindow() };
-            let target = uia.selected_destination(hwnd, &url, false).ok()?;
-            (!target.request_pending).then_some(target)
+            let target = uia.selected_destination(hwnd, &url, false)
+                .map_err(|why| TARGET_FAILED.at("destination", why))?;
+            (!target.request_pending).then_some(target).ok_or(DOCUMENT_NOT_READY)
         }).expect("owned foreground fixture");
         let window = &destination.window;
         let documents = || {
@@ -971,22 +1041,41 @@ mod tests {
         let (page, _) = documents();
         wait(deadline, || (documents().1 == panel).then_some(())).expect("panel state");
         let case = std::env::var("HUB_LOOPBACK_CASE").unwrap_or_default();
-        assert!(matches!(case.as_str(), "" | "draft" | "reuse" | "departure"));
+        assert!(matches!(case.as_str(), "" | "draft" | "reuse" | "departure" | "reject" | "ambiguous"
+            | "disabled" | "switch" | "replace"));
         if case == "reuse" {
             let tab = reuse_or_open(None, Some(window), |w| uia.scan_tabs(w, &url),
                 || panic!("fixture must not launch Chrome")).unwrap();
             assert_eq!(uia.compare(&destination.tab.element, &tab.element), Some(true));
         }
         let (edit, pattern) = uia.composer(&page).unwrap();
+        if case == "reject" {
+            // The fixture can prove refusal by the actual submission path.
+            // It must never qualify as a conversation, even with a writable editor.
+            let initial = value(&edit).unwrap();
+            let target = SubmissionTarget {
+                destination, url: &url, document: Some(page), editor: Some(edit.clone()),
+            };
+            let failure = submit(&uia, target, REVISION).unwrap_err();
+            assert!(failure.interrupted && !failure.submission_uncertain);
+            assert_eq!(failure.diagnostic.stage, "renderer");
+            assert_eq!(failure.diagnostic.condition, "identity_mismatch");
+            assert_eq!(value(&edit).as_deref(), Some(initial.as_str()));
+            return;
+        }
         let verify = || {
-            let (current, open) = documents();
-            assert_eq!(open, panel);
-            assert_eq!(uia.compare(&page, &current), Some(true));
-            assert_eq!(uia.compare(&edit, &uia.composer(&current).unwrap().0), Some(true));
+            let (address, editing, docs) = destination.submission_page(&uia).unwrap();
+            assert!(!destination_evidence(&address, editing, &url, docs.iter().map(value), false).unwrap());
+            assert_eq!(docs.len(), 1 + usize::from(panel));
+            let current = unique(docs.iter().filter(|d| value(d).as_deref() == Some(url.as_str()))).unwrap();
+            assert_eq!(uia.compare(&page, current), Some(true));
+            let (editor, writable) = uia.composer(current).unwrap();
+            assert_eq!(uia.compare(&edit, &editor), Some(true));
             assert_eq!(unsafe { edit.CurrentAutomationId().unwrap() }, "prompt-textarea");
             assert_eq!(unsafe { edit.CurrentName().unwrap() }, nonce.as_str());
             uia.conversation_ready(&edit).unwrap();
             destination.active().unwrap();
+            (current.clone(), editor, writable)
         };
         if case == "departure" {
             verify();
@@ -1026,18 +1115,40 @@ mod tests {
             return;
         }
         enter_revision(&pattern, draft, REVISION).unwrap();
-        let button = wait(Instant::now() + Duration::from_secs(25), || {
-            verify();
-            check_focus(&edit).unwrap();
-            let buttons = uia.enabled_send(&page).unwrap();
-            assert!(buttons.len() <= 1);
-            buttons.into_iter().next()
-        }).expect("one enabled Send");
-        let send = unsafe { button.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) }.unwrap();
+        if case == "switch" {
+            wait(deadline, || (selected(&destination.tab.selection) == Some(false)).then_some(()))
+                .expect("fixture switched tabs");
+            let mut target = SubmissionTarget { destination, url: &url, document: Some(page), editor: Some(edit) };
+            let failure = invoke_send(&uia, &mut target).map_err(BrowserFailure::after_entry).unwrap_err();
+            assert!(failure.interrupted && failure.submission_uncertain);
+            assert_eq!(failure.diagnostic.condition, "departed");
+            return;
+        }
+        if case == "replace" {
+            let replacement = wait(deadline, || {
+                let current = uia.composer(&page)?.0;
+                (uia.compare(&edit, &current) == Some(false)).then_some(current)
+            }).expect("replacement editor");
+            let mut pinned = Some(edit.clone());
+            assert_eq!(retain(&mut pinned, replacement, |a, b| uia.compare(a, b)).err(), Some("identity_mismatch"));
+            assert!(check_focus(&edit).unwrap_err().interrupted);
+            return;
+        }
+        let mut seen = false;
+        let mut observe = || uia.observe_send(&destination, verify(), &mut seen);
+        if case == "disabled" {
+            assert_eq!(observe().unwrap_err().diagnostic.condition, "not_ready");
+            assert!(seen);
+            return;
+        }
+        let result = wait_for_submission("send", Instant::now() + Duration::from_secs(25), observe).unwrap();
+        if case == "ambiguous" {
+            assert_eq!(result.unwrap_err().diagnostic.condition, "ambiguous");
+            return;
+        }
+        let send = result.unwrap();
         assert!(composer_has_content(&edit, &pattern).unwrap());
         assert_eq!(value(&edit).as_deref(), Some(REVISION));
-        verify();
-        assert!(enabled(&button));
         check_focus(&edit).unwrap();
         destination.active().unwrap();
         activate_send(&send).unwrap();
