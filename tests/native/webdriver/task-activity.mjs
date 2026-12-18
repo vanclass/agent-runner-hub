@@ -141,6 +141,17 @@ export function taskActivity(source, id = 'task-activity') {
         await hub.submit('runner');
       };
       try {
+        if (id === 'task-instruction-routing') {
+          await hub.draft('single-entry', 'Single Entry\nedit');
+          assert.ok((await hub.instructionState('single-entry')).rect.height > 0);
+          await hub.dom.key('textarea[data-instruction]', 'z', { ctrlKey: true });
+          assert.equal((await hub.instructionState('single-entry')).value, '');
+          await hub.dom.key('textarea[data-instruction]', 'y', { ctrlKey: true });
+          assert.equal((await hub.instructionState('single-entry')).value, 'Single Entry\nedit');
+          assert.ok(!await browser.execute(() => document.querySelector('.composer-area').innerText.includes('Restore failed draft')));
+          await browser.saveScreenshot(path.join(directory, 'entry.png'));
+          await hub.draft('single-entry', '');
+        }
         await hub.addRunner();
         const connection = await visibleConnection(browser, root);
         const read = () => observeConnection(browser, connection);
@@ -218,9 +229,8 @@ export function taskActivity(source, id = 'task-activity') {
           const rejected = (await mountedRunner(browser, 'state')).work;
           assert.equal(rejected.started_event_id, 0);
           assert.equal(rejected.admission, 'rejected');
-          await hub.wait(() => browser.execute(() => Array.from(document.querySelectorAll('button'))
-            .some(node => node.textContent.includes('Restore failed draft') && node.checkVisibility())),
-          'Missing visible draft recovery');
+          await hub.wait(() => browser.execute(() => document.querySelector('.runner-output-status[role=status]')
+            ?.innerText === 'TARGET_REQUIRED'), 'Missing rejection code');
           const atGate = name => fs.access(path.join(root, 'signals', name)).then(() => true, () => false);
           await hub.wait(() => atGate('writer-entered'), 'No delayed output');
           const delayed = await cursor();
@@ -228,11 +238,17 @@ export function taskActivity(source, id = 'task-activity') {
           assert.equal(delayed.high, before.high);
           assert.equal(delayed.selectedKey, before.liveKey);
           assert.ok(await browser.execute(() => {
-            const label = document.querySelector('.runner-composer .draft-rejection');
+            const label = document.querySelector('.runner-output-status[role=status]');
             return label?.checkVisibility() && label.innerText === 'TARGET_REQUIRED'
               && !document.querySelector('.runner-output-diagnostic');
           }));
           await browser.saveScreenshot(path.join(directory, 'rejected.png'));
+          assert.ok(!await browser.execute(() => document.querySelector('.runner-composer').innerText.includes('Restore failed draft')));
+          assert.equal((await hub.instructionState('runner')).value, '');
+          await hub.dom.key('.runner-composer textarea', 'z', { ctrlKey: true });
+          assert.equal((await hub.instructionState('runner')).value, 'Context before Target\n' + goal);
+          await hub.dom.key('.runner-composer textarea', 'y', { ctrlKey: true });
+          assert.equal((await hub.instructionState('runner')).value, '');
           await mountedRunner(browser, 'hold-parser');
           await signal('publish-output');
           await hub.wait(() => mountedRunner(browser, 'parser-held'), 'No pending parse');

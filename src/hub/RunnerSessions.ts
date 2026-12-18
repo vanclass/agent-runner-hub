@@ -214,7 +214,6 @@ export class RunnerSessions {
   private swapSession(session: RunnerSession, tab: RunnerTabRecord, defaults: EntryDefaults, manual: boolean) {
     const replacement = this.newSession(tab, true, undefined, undefined, session.transferPresentation());
     replacement.setDraft(session.view.draft ?? '');
-    session.failedDrafts.transferTo(replacement.failedDrafts);
     if (manual) replacement.recoveringCrash = true;
     this.sessions.set(tab.id, replacement);
     this.selectionBindings.bind(replacement, defaults);

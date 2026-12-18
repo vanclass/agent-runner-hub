@@ -74,9 +74,9 @@ test('fresh draft cannot register or change destination during inventory', async
   await expect(cards.filter({ hasText: 'ownership changed' })).toHaveCount(1);
   await expect(input).toHaveValue('New edit');
   await input.fill('');
-  await page.getByRole('button', { name: 'Restore failed draft', exact: true }).click();
-  await expect(input).toHaveValue('Unsent fresh draft');
-  await expect(page.locator('.attachment-chip')).toContainText('unsent.txt');
+  await expect(page.getByRole('button', { name: /Restore failed draft|실패한 초안 복원/ })).toHaveCount(0);
+  await expect(input).toHaveValue('');
+  await expect(page.locator('.attachment-chip')).toHaveCount(0);
   expect(await trace()).toEqual({ work: [], references: ['references.list'], writes: 0 });
 });
 
@@ -100,7 +100,9 @@ test('inventory refusal retains operation and diagnostic without dispatch', asyn
   await expect(cards).toHaveCount(1);
   await expect(cards).toContainText('references.list · rejected · COMMAND_NOT_ALLOWED_IN_STATE · Runner is binding');
   await expect(cards).not.toContainText('Pending inventory is unverified');
-  await page.getByRole('button', { name: 'Restore failed draft', exact: true }).click();
+  await expect(page.getByRole('button', { name: /Restore failed draft|실패한 초안 복원/ })).toHaveCount(0);
+  await expect(input).toHaveValue('');
+  await input.press('Control+z');
   await expect(input).toHaveValue('Preserve unsent inventory refusal');
   expect((await trace()).work).toEqual([]);
 });
@@ -208,8 +210,8 @@ for (const phase of ['preparing', 'paused', 'replacement']) test('queued Task in
   if (phase === 'replacement') {
     await input.fill('');
     await attachments.remove('runner', 0);
-    await page.getByRole('button', { name: 'Restore failed draft', exact: true }).click();
-    await expect(input).toHaveValue('second input');
+    await expect(page.getByRole('button', { name: /Restore failed draft|실패한 초안 복원/ })).toHaveCount(0);
+    await expect(input).toHaveValue('');
     expect((await trace()).work).toEqual(['first input']);
   }
 });

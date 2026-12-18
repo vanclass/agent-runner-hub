@@ -218,7 +218,7 @@ test('Single Entry unavailable discovery offers no fabricated roles', async ({ p
   await expect(quickMenu(page).locator('.quick-option')).toHaveCount(1);
 });
 
-test('Single Entry rejects unavailable Provider definition and restores unsent references', async ({ page }) => {
+test('Single Entry rejects unavailable Provider definition without retaining unsent references', async ({ page }) => {
   const mode = await entryRole(page, 4);
   const input = page.locator('textarea[data-instruction]');
   await input.fill('Unsatisfied definition');
@@ -227,10 +227,10 @@ test('Single Entry rejects unavailable Provider definition and restores unsent r
   await input.press('Enter');
   await page.getByRole('main', { name: 'Runner workspace', exact: true }).waitFor();
   await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
-  await page.getByRole('button', { name: /Restore failed draft/ }).click();
+  await expect(page.getByRole('button', { name: /Restore failed draft|실패한 초안 복원/ })).toHaveCount(0);
   await expect(mode).toHaveText('Choice 4');
-  await expect(input).toHaveValue('Unsatisfied definition');
-  await expect(page.locator('.attachment-chip')).toContainText('image.png');
+  await expect(input).toHaveValue('');
+  await expect(page.locator('.attachment-chip')).toHaveCount(0);
   expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
 });
 
@@ -258,8 +258,8 @@ for (const outcome of ['success', 'unknown', 'cancelled', 'wrong']) test('Single
   } else {
     await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
     await expect(mode).toHaveText('Choice 0');
-    await page.getByRole('button', { name: /Restore failed draft/ }).click();
-    await expect(input).toHaveValue('Ask once');
+    await expect(page.getByRole('button', { name: /Restore failed draft|실패한 초안 복원/ })).toHaveCount(0);
+    await expect(input).toHaveValue('');
     expect(await page.evaluate(() => window.__nativeFixture.deliveredSets.length)).toBe(0);
   }
 });
@@ -297,8 +297,8 @@ test('Explicitly unbound Single Entry refuses the bound fixture before selecting
   await input.press('Enter');
   await page.getByRole('main', { name: 'Runner workspace', exact: true }).waitFor();
   await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
-  await page.getByRole('button', { name: /Restore failed draft/ }).click();
-  await expect(input).toHaveValue('Require no Target');
+  await expect(page.getByRole('button', { name: /Restore failed draft|실패한 초안 복원/ })).toHaveCount(0);
+  await expect(input).toHaveValue('');
   expect(await page.evaluate(() => [...window.__nativeFixture.sessions.values()].flatMap(s => s.run.requests))).toEqual([]);
   expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
 });
@@ -352,6 +352,7 @@ test('Single Entry compares retained execution at allocation and admission', asy
   const results = await page.evaluate(async roles => {
     const { SingleEntry } = await import('/src/hub/singleEntry.ts');
     const { RunnerRoleSelection } = await import('/src/hub/RunnerRoleSelection.ts');
+    const { RunnerReferenceSelection } = await import('/src/hub/referenceSelection.ts');
     const account = { agent_id: 'codex', profile_name: 'first' };
     const pin = { profile: 'first', model: 'resolved', reasoning_effort: 'high', service_tier: 'fast',
       source: 'pinned', target: null };
@@ -376,6 +377,7 @@ test('Single Entry compares retained execution at allocation and admission', asy
         return outcome === 'handoff';
       } } };
       const session = { control, quick, roles: new RunnerRoleSelection(control, quick),
+        references: new RunnerReferenceSelection(undefined, () => {}),
         view: { id: 'original', status: 'running' }, assignmentAvailable: true, actions: { reuse: () => true },
         reserve: owner => !!(token = owner), ownsAssignment: owner => token === owner,
         release: () => { token = undefined; }, showDiagnostic: () => {} };
@@ -386,7 +388,6 @@ test('Single Entry compares retained execution at allocation and admission', asy
       if (late === 'work') {
         entry.attachments.select(['/fixture/reference.txt']);
         await entry.submit(undefined, () => { live.selection = { ...pin, model: 'changed' }; });
-        entry.restoreFailedDraft();
         return [entry.runnerId, entry.draft, entry.attachments.checkpoint().map(item => item.path), !!token];
       }
       await entry.handoff(undefined, () => {});
@@ -410,7 +411,7 @@ test('Single Entry compares retained execution at allocation and admission', asy
   }, roles);
   expect(results).toEqual({ match: 'handoff', omitted: 'handoff', mismatch: Array(8).fill('excluded'),
     absent: 'excluded', latest: 'handoff', changed: 'excluded', unresolved: 'excluded',
-    formal: 'blocked', work: ['original', 'keep me', ['/fixture/reference.txt'], false] });
+    formal: 'blocked', work: ['original', '', [], false] });
 });
 
 async function roleInteraction(page, outcome) {

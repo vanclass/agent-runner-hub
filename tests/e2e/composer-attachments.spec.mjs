@@ -132,7 +132,7 @@ test('background composer helpers preserve text edits and isolate attachment own
   expect(await page.evaluate(() => window.__nativeFixture.clipboardReads)).toEqual([]);
 });
 
-for (const outcome of ['unknown', 'rejected']) test(`IssueRun retains original image and draft on ${outcome}`, async ({ page }) => {
+for (const outcome of ['unknown', 'rejected']) test(`IssueRun clears submitted text and preserves image ownership on ${outcome}`, async ({ page }) => {
   await ready(page, { workMode: outcome });
   await chooseQuick(page, 'Run Mode', 'Issue Run');
   await paste(page);
@@ -143,6 +143,12 @@ for (const outcome of ['unknown', 'rejected']) test(`IssueRun retains original i
   await expect(input).toBeEditable();
   await expect(input).toHaveValue('');
   if (outcome === 'rejected') {
+    await expect(page.locator('.attachment-chip')).toHaveCount(1);
+    await expect(page.getByRole('button', { name: /Restore failed draft|실패한 초안 복원/ })).toHaveCount(0);
+    await input.press('Control+z');
+    await expect(input).toHaveValue(draft);
+    await input.press('Control+y');
+    await expect(input).toHaveValue('');
     await expect(page.locator('.attachment-chip')).toHaveCount(1);
     return;
   }

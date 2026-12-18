@@ -90,12 +90,15 @@ for (const mode of ['design-run', 'art-run']) {
     await expect(input(page)).toHaveValue(note);
   });
 
-  test(mode + ' rejected invocation keeps the exact unsent instruction recoverable', async ({ page }) => {
+  test(mode + ' rejected invocation leaves submitted text in Undo history', async ({ page }) => {
     await setup(page);
     const id = await open(page, mode);
     await page.evaluate(id => { window.__nativeFixture.sessions.get(id).run.mode = 'rejected'; }, id);
     await input(page).press('Control+Enter');
-    await page.getByRole('button', { name: 'Restore failed draft', exact: true }).click();
+    await expect(page.locator('.runner-output-diagnostic')).toBeVisible();
+    await expect(page.getByRole('button', { name: /Restore failed draft|실패한 초안 복원/ })).toHaveCount(0);
+    await expect(input(page)).toHaveValue('');
+    await input(page).press('Control+z');
     await expect(input(page)).toHaveValue(note);
     expect(await deliveries(page, id)).toEqual({ work: [], runs: [{ ...bare, text: note }], brief: [] });
   });

@@ -6,7 +6,7 @@ import type { RunnerSession } from './RunnerSession';
 import type { RunnerObservation } from './runnerControl';
 import { commandNamed, isRunnerCommand, isWorkDeliveryCommand, runnerCommandName } from './RunnerCommands';
 import { instructionRoute, verifyRoute } from './instructionRoute';
-import { FailedSubmissionDrafts, retainsRejectedDraft, SubmissionQueue, submitInstruction,
+import { rejectedInstruction, SubmissionQueue, submitInstruction,
   submissionOutcome, type SubmissionReceipt } from './runnerSubmission';
 import { copy, isDirectRunMode, isSessionProvider, same, sameInstallation, type ConfigAccount, type ConfigDesired, type SessionProvider } from './runnerConfigContract';
 import { modelCapabilities, type EntryCatalog } from './RunnerOptionCatalogs';
@@ -85,7 +85,6 @@ export class SingleEntry {
   detail: HubText = '';
   runnerId?: string;
   private readonly submissions = new SubmissionQueue();
-  readonly failedDrafts = new FailedSubmissionDrafts();
   private reported?: symbol;
   private draftRevision = 0;
   private completionUrl?: WorkCompletionUrl;
@@ -175,14 +174,6 @@ export class SingleEntry {
     this.draft = value;
     this.changed();
   }
-  restoreFailedDraft() {
-    if (this.draft) return;
-    const text = this.failedDrafts.restore(this.attachments);
-    if (text !== undefined) {
-      this.instructionHistory.record('', text);
-      this.setDraft(text);
-    }
-  }
   selectQuickSetting(change: QuickChange) {
     let { provider, runMode } = this.defaults;
     const execution = { ...this.defaults.execution };
@@ -224,7 +215,7 @@ export class SingleEntry {
 
   private readonly inputs = new PendingInputs();
   private edits() {
-    return { inputs: this.inputs.checkpoint(), draft: this.draft, references: this.attachments.checkpoint(), failed: this.failedDrafts.checkpoint() };
+    return { inputs: this.inputs.checkpoint(), draft: this.draft, references: this.attachments.checkpoint() };
   }
   checkpoint() { return checkpoint('entry', this.edits()); }
   restoreEdits() {
@@ -233,7 +224,6 @@ export class SingleEntry {
     this.inputs.hydrate(saved.inputs);
     this.draft = saved.draft;
     this.attachments.restore(saved.references);
-    this.failedDrafts.hydrate(saved.failed, this.attachments);
   }
 
   async handoff(location: string | undefined, focus: (id: string) => void) {
@@ -286,7 +276,6 @@ export class SingleEntry {
     let session: RunnerSession | undefined;
     let settlePlacement: ((verifiedMode?: string) => void) | undefined;
     let verifiedMode: string | undefined;
-    let configuring = false;
     this.reported = token;
     this.runnerId = undefined;
     this.detail = msg('runtime.entry.checking'); this.changed();
@@ -307,12 +296,10 @@ export class SingleEntry {
       const connection = control.authenticatedConnection;
       verifiedMode = control.snapshot.observation?.run_mode;
       if (!submission.command) {
-        configuring = true;
         try { await this.configureAssignment(submission, session); }
         finally {
           if (control.observationFresh) verifiedMode = control.snapshot.observation?.run_mode;
         }
-        configuring = false;
       }
       if (submission.roleId) {
         const current = () => session!.ownsAssignment(token) && !!connection
@@ -358,7 +345,7 @@ export class SingleEntry {
       this.detail = submissionOutcome(session.control, receipt, session.view.name).detail;
       this.observe(candidate => candidate === session);
     } catch (reason) {
-      this.settle(submission, session, false, !configuring, true);
+      this.settle(submission, session, false, false);
       const detail = errorText(reason);
       this.detail = msg('runtime.entry.unsent', { reason: detail });
       session?.showDiagnostic(msg('lifecycle.submissionBlocked', { reason: detail }));
@@ -513,25 +500,25 @@ export class SingleEntry {
     return deliver();
   }
 
-  private settle(submission: EntrySubmission, session: RunnerSession | undefined, delivered: boolean, restore = true,
-    retainText = false, receipt?: SubmissionReceipt) {
+  private settle(submission: EntrySubmission, session: RunnerSession | undefined, delivered: boolean, returnAttachments: boolean) {
     if (!submission.input) { session?.release(submission.token); return; }
     this.inputs.finish(submission.input);
     const { selection, token } = submission;
     selection?.finishSubmission(delivered, true);
-    if (delivered || restore && !retainText && !selection?.hasDraft && !selection?.otherPending.length) selection?.dispose();
-    else if (restore && !retainText && selection && this.draftRevision === submission.revision
-      && this.attachments.available && !this.attachments.hasDraft && selection.unbind()) {
-      this.attachments.takeFrom(selection);
-      selection.dispose();
-    } else this.failedDrafts.retain(submission.text, selection, session?.references, receipt);
+    if (!delivered && selection) {
+      if (returnAttachments && this.draftRevision === submission.revision
+        && this.attachments.available && !this.attachments.hasDraft && selection.unbind())
+        this.attachments.takeFrom(selection);
+      else if (session) session.references.retainPendingReferences(selection);
+    }
+    selection?.dispose();
     session?.release(token);
   }
 
   observe(includesSession: (session: RunnerSession) => boolean = () => true) {
     if (this.inputs.uncertain) {
       const sessions = this.list();
-      this.inputs.reconcile(this.failedDrafts, this.attachments, id =>
+      this.inputs.reconcile(id =>
         sessions.find(session => session.view.id === id)?.control);
       for (const session of sessions) session.restoredAssignment = this.inputs.holds(session.view.id);
       this.detail = this.inputs.uncertain ? msg('lifecycle.submissionUnverified') : '';
@@ -545,8 +532,8 @@ export class SingleEntry {
       if (state === 'pending' || state === 'unknown') continue;
       if (submission.input && session.control.typedRun.holdsDesign(submission.input.ticket)) continue;
       this.receipts.delete(receipt);
-      this.settle(submission, session, state === 'delivered', !('brief' in receipt && receipt.staged),
-        state === 'not-sent' || state === 'rejected' && retainsRejectedDraft(receipt), receipt);
+      this.settle(submission, session, state === 'delivered',
+        state === 'rejected' && !rejectedInstruction(receipt) && !('brief' in receipt && receipt.staged));
     }
   }
 }

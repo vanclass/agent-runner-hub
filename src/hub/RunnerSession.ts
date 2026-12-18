@@ -57,7 +57,6 @@ export class RunnerSession {
   }
   private readonly submission: RunnerTabSubmission;
   get instructionHistory() { return this.submission.instructionHistory; }
-  get failedDrafts() { return this.submission.failedDrafts; }
   get composerCompact() { return this.submission.composerCompact; }
 
   readonly input: RunnerInput;
@@ -467,7 +466,7 @@ export class RunnerSession {
     if (this.disposed || this.recoveringCrash || !this.process.running || !this.pty || !this.input.canSubmit
       || this.view.status !== 'running' || !control.observationFresh || !control.snapshot.observation
       || this.reservation || this.submissionUncertain || this.view.submitting
-      || this.view.draft || this.failedDrafts.pending
+      || this.view.draft
       || control.pending || control.config.busy || control.config.uncertain || control.config.reservationPending || control.work.busy
       || control.work.blocked || !this.references.capable || this.references.prepared) return false;
     return !this.restartConfigurationUnsettled && !idleReason(this);
@@ -569,7 +568,7 @@ export class RunnerSession {
   }
   private edits() {
     return { inputs: this.submission.inputs.checkpoint(), draft: this.view.draft,
-      references: this.references.checkpoint(), failed: this.failedDrafts.checkpoint(),
+      references: this.references.checkpoint(),
       reservations: this.quick.reservations.checkpoint(),
       settings: this.control.config.draft, connection: this.control.authenticatedConnection };
   }
@@ -583,7 +582,6 @@ export class RunnerSession {
     await this.open(this.installationRoot, member);
     if (!saved || !saved.inputs) return;
     this.setDraft(saved.draft ?? '');
-    this.failedDrafts.hydrate(saved.failed, this.references);
     this.submission.inputs.hydrate(saved.inputs);
     this.submission.observe();
     if (!saved.connection || same(saved.connection, this.control.authenticatedConnection)) {
@@ -651,7 +649,6 @@ export class RunnerSession {
   }
   rename(name: string) { this.tabRecord = { ...this.tab, name }; this.update({ name }); }
   setDraft(draft: string) { this.submission.setDraft(draft); }
-  restoreFailedDraft() { this.submission.restoreFailedDraft(); }
   presentSubmission(receipt: SubmissionReceipt) { this.submission.presentSubmission(receipt); }
   submit(briefRun = false) {
     if (this.initializingMode && !this.foregroundInteraction) {

@@ -33,8 +33,7 @@ export function runnerOwnsPresentation(disposition: unknown) {
   return disposition === 'runner_published' || disposition === 'silent';
 }
 
-// Draft retention is independent of where the rejection is presented.
-export function retainsRejectedDraft(receipt: SubmissionReceipt) {
+export function rejectedInstruction(receipt: SubmissionReceipt) {
   if (!('notSent' in receipt) || receipt.notSent || receipt.uncertain) return false;
   const { submission, work } = receipt;
   if (rejectedBeforeWork(submission) && !work) return true;
@@ -42,6 +41,13 @@ export function retainsRejectedDraft(receipt: SubmissionReceipt) {
     && work?.origin === 'api' && work.submission_request_id === submission.id
     && work.admission === 'rejected' && work.state === 'rejected' && work.terminal
     && !isInputDelivery(work) && work.started_event_id === 0;
+}
+
+// Runner publication can precede visible terminal output. Show just the correlated code.
+export function publishedRejection(attempt?: WorkAttempt) {
+  if (!attempt || !rejectedInstruction(attempt)) return;
+  const result = attempt.work ?? attempt.submission;
+  if (result?.presentation_disposition === 'runner_published') return result.code || undefined;
 }
 
 function submissionDisposition(control: RunnerControl, receipt: SubmissionReceipt) {
@@ -211,49 +217,4 @@ export class SubmissionQueue {
     this.tail = next;
     return result;
   }
-}
-
-export class FailedSubmissionDrafts {
-  private readonly drafts: { text: string; selection?: RunnerReferenceSelection; rejection?: string }[] = [];
-  get rejection() { return this.drafts[0]?.rejection; }
-  get pending() { return this.drafts.length > 0; }
-  checkpoint() {
-    return this.drafts.map(({ text, selection }) => ({ text, items: selection?.checkpoint() }));
-  }
-  hydrate(drafts: ReturnType<FailedSubmissionDrafts['checkpoint']>, origin: RunnerReferenceSelection) {
-    for (const { text, items } of drafts) {
-      const selection = items && origin.restoredDraft(items);
-      this.drafts.push({ text, selection });
-    }
-  }
-
-  retain(text: string, selection?: RunnerReferenceSelection, origin?: RunnerReferenceSelection, receipt?: SubmissionReceipt) {
-    if (selection && !selection.unbind()) {
-      origin?.retainFailed(selection);
-      selection.unbind();
-    }
-    // Publication ownership does not establish delivery to this viewport.
-    // Label the recoverable draft without replaying the Runner diagnostic.
-    const result = receipt && 'notSent' in receipt && retainsRejectedDraft(receipt)
-      ? receipt.work ?? receipt.submission : undefined;
-    const rejection = result?.presentation_disposition === 'runner_published' ? result.code ?? undefined : undefined;
-    this.drafts.push({ text, selection, rejection });
-  }
-
-  restore(into: RunnerReferenceSelection) {
-    if (into.hasDraft || !into.available) return;
-    const draft = this.drafts[0];
-    if (draft?.selection) {
-      into.takeFrom(draft.selection);
-      draft.selection.dispose();
-    }
-    this.drafts.shift();
-    return draft?.text;
-  }
-
-  transferTo(destination: FailedSubmissionDrafts) {
-    destination.drafts.push(...this.drafts.splice(0));
-  }
-
-  dispose() { for (const draft of this.drafts.splice(0)) draft.selection?.dispose(); }
 }

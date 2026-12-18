@@ -114,9 +114,16 @@ export function registerAttachmentOutcomes({ test, expect, ready, paste, request
     expect((await requests(page)).map(r => r.id)).toEqual([id]);
   });
   for (const entry of [false, true]) {
-    test('attachment outcomes preserves failed draft and unregistered attachments in ' + (entry ? 'Single Entry' : 'Runner'), async ({ page }) => {
+    test('attachment outcomes discards superseded unregistered attachments after late failure in ' + (entry ? 'Single Entry' : 'Runner'), async ({ page }) => {
       await ready(page);
-      await page.evaluate(() => {
+      await page.evaluate(async () => {
+        const { RunnerReferenceSelection } = await import('/src/hub/referenceSelection.ts');
+        const takeDraft = RunnerReferenceSelection.prototype.takeDraft;
+        RunnerReferenceSelection.prototype.takeDraft = function () {
+          const selection = takeDraft.call(this);
+          window.__capturedSelection = selection;
+          return selection;
+        };
         const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
         bridge.invoke = async (command, args) => {
           if (command === 'runner_reference' && args.request.operation === 'references.register') {
@@ -134,28 +141,30 @@ export function registerAttachmentOutcomes({ test, expect, ready, paste, request
       await paste(page, entry ? 'single-entry' : 'runner');
       await input.fill(failed); await input.press('Enter');
       await page.waitForFunction(() => window.__rejectRegistration);
+      expect(await page.evaluate(() => window.__capturedSelection.candidates.some(item => !!item.image))).toBe(true);
       if (entry) await home.click();
       await input.fill('Independent newer draft');
       await drop(page, ['/fixture/next.txt']);
       await page.evaluate(() => window.__rejectRegistration());
-      const restore = page.getByRole('button', { name: 'Restore failed draft', exact: true });
-      await expect(restore).toBeVisible();
-      await expect(restore).toBeDisabled();
+      await expect(page.locator(entry ? '.hub-activity' : '.runner-output-diagnostic'))
+        .toContainText('Attachment registration did not complete');
+      expect(await page.evaluate(() => {
+        const selection = window.__capturedSelection;
+        return { available: selection.available, locked: selection.locked,
+          images: selection.candidates.some(item => item.image || item.thumbnail) };
+      })).toEqual({ available: false, locked: false, images: false });
+      await expect(page.getByRole('button', { name: /Restore failed draft|실패한 초안 복원/ })).toHaveCount(0);
       await expect(input).toHaveValue('Independent newer draft');
       await expect(page.locator('.attachment-open')).toHaveAttribute('title', '/fixture/next.txt');
       await input.fill('');
-      await expect(restore).toBeDisabled();
       await page.locator('.attachment-tile').hover();
       await page.getByRole('button', { name: 'Remove attachment /fixture/next.txt', exact: true }).click();
-      await restore.click();
-      await expect(input).toHaveValue(failed);
-      await expect(page.locator('.attachment-open').first()).toHaveAttribute('title', '/fixture/original.txt');
-      await expect(page.locator('.attachment-open img')).toHaveAttribute('src', /^blob:/);
-      await input.press('Control+z');
+      await expect(page.locator('.attachment-chip')).toHaveCount(0);
       await expect(input).toHaveValue('');
-      await expect(page.locator('.attachment-open').first()).toHaveAttribute('title', '/fixture/original.txt');
+      await input.press('Control+z');
+      await expect(input).toHaveValue('Independent newer draft');
       await input.press('Control+y');
-      await expect(input).toHaveValue(failed);
+      await expect(input).toHaveValue('');
       expect(await requests(page)).toEqual([]);
     });
 

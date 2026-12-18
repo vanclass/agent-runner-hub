@@ -13,7 +13,7 @@ import type { RunnerProcess } from './RunnerProcess';
 import type { RunnerConfigRestoration } from './RunnerConfigRestoration';
 import type { RunnerTerminalPresentation } from './RunnerTerminalPresentation';
 import type { RunnerView } from './model';
-import { FailedSubmissionDrafts, presentSubmission, retainsRejectedDraft, SubmissionQueue, submitInstruction, submissionOutcome,
+import { presentSubmission, rejectedInstruction, SubmissionQueue, submitInstruction, submissionOutcome,
   type SubmissionReceipt } from './runnerSubmission';
 
 import { isDesignMode, selectedArt } from './runnerRunContract';
@@ -34,13 +34,12 @@ type SubmissionHost = {
 export class RunnerTabSubmission {
   readonly inputs = new PendingInputs();
   readonly instructionHistory = new InstructionHistory();
-  readonly failedDrafts = new FailedSubmissionDrafts();
   composerCompact = false;
   private readonly submissions = new SubmissionQueue();
   private workSubmissionsPending = 0;
   private executingProduct = false;
   private readonly receipts = new Map<SubmissionReceipt, { input: ReturnType<PendingInputs['begin']>; selection?: RunnerReferenceSelection;
-    inline?: boolean; restore: (staged?: boolean, retainText?: boolean, receipt?: SubmissionReceipt) => void; detail: RunnerView['detail'] }>();
+    inline?: boolean; revision?: number; detail: RunnerView['detail'] }>();
   private draftRevision = 0;
   private latestTicket?: string;
 
@@ -84,15 +83,6 @@ export class RunnerTabSubmission {
     this.composerCompact = false;
     this.update({ draft });
   }
-  restoreFailedDraft() {
-    const { disposed, view } = this.host.read();
-    if (view.draft || view.closing || disposed) return;
-    const text = this.failedDrafts.restore(this.references);
-    if (text !== undefined) {
-      this.instructionHistory.record('', text);
-      this.setDraft(text);
-    }
-  }
   private clearSubmittedDraft(text: string) {
     this.instructionHistory.finishComposition(text);
     this.instructionHistory.record(text, '');
@@ -126,13 +116,13 @@ export class RunnerTabSubmission {
   }
   observe() {
     if (this.inputs.uncertain) {
-      this.inputs.reconcile(this.failedDrafts, this.references, () => this.control);
+      this.inputs.reconcile(() => this.control);
       if (this.inputs.uncertain) this.presentation.notifications.publish(this.inputs,
         { text: msg('lifecycle.submissionUnverified'), tone: 'warning' }, true);
       else this.presentation.notifications.remove(this.inputs);
     }
     for (const [receipt, submission] of this.receipts) {
-      const { selection, restore } = submission;
+      const { selection, revision } = submission;
       const { state, detail } = submissionOutcome(this.control, receipt, this.host.read().view.name);
       this.presentSubmission(receipt);
       if (state === 'pending' || state === 'unknown') {
@@ -151,10 +141,23 @@ export class RunnerTabSubmission {
         && !receipt.design.retired && this.control.typedRun.designRun;
       const refused = run && run.initiation_status === 'not_started' && !run.user_input_required && !run.outcome_unknown;
       selection?.finishSubmission(state === 'delivered' && !refused);
-      if (refused || state === 'rejected' || state === 'not-sent') restore('brief' in receipt && receipt.staged,
-        !!submission.inline || state === 'not-sent' || retainsRejectedDraft(receipt), receipt);
-      else selection?.dispose();
+      if (refused || state === 'rejected' || state === 'not-sent') {
+        const eligible = !submission.inline && state !== 'not-sent' && !rejectedInstruction(receipt)
+          && !('brief' in receipt && receipt.staged);
+        this.releaseSelection(selection, eligible ? revision : undefined);
+      } else selection?.dispose();
     }
+  }
+
+  private releaseSelection(selection?: RunnerReferenceSelection, revision?: number) {
+    if (!selection) return;
+    const { disposed, view } = this.host.read();
+    if (!disposed && !view.closing && !this.control.tabClosing) {
+      if (revision === this.draftRevision && this.references.available && !this.references.hasDraft)
+        this.references.takeFrom(selection);
+      else this.references.retainPendingReferences(selection);
+    }
+    selection.dispose();
   }
 
   private async deliveryReady(instruction: boolean) {
@@ -244,21 +247,6 @@ export class RunnerTabSubmission {
     this.latestTicket = input.ticket;
     this.clearSubmittedDraft(text);
     const revision = this.draftRevision;
-    const restore = (staged = false, retainText = false, receipt?: SubmissionReceipt) => {
-      const { disposed, view } = this.host.read();
-      if (disposed || view.closing || this.control.tabClosing || !selection && !retainText) {
-        selection?.dispose();
-        return;
-      }
-      if (!retainText && !staged && this.references.available
-        && this.draftRevision === revision && !this.references.hasDraft) {
-        if (selection) {
-          this.references.takeFrom(selection);
-          this.failedDrafts.retain(text);
-        }
-        selection?.dispose();
-      } else this.failedDrafts.retain(text, selection, this.references, receipt);
-    };
     const deliversWork = !command || isWorkDeliveryCommand(text);
     if (productRun) this.executingProduct = true;
     if (deliversWork) this.workSubmissionsPending++;
@@ -279,11 +267,11 @@ export class RunnerTabSubmission {
         checkpointing = false;
         if (this.host.delivery(!command) !== 'available' || !same(input.connection, this.control.authenticatedConnection))
           throw new HubError(msg('runtime.session.ownershipChanged'));
-        await this.deliverSubmission(text, briefRun, destination, captured, selection, restore, input);
+        await this.deliverSubmission(text, briefRun, destination, captured, selection, revision, input);
       } catch (reason) {
         selection?.finishSubmission(false);
         this.inputs.finish(input);
-        restore(false, checkpointing || startup || reason instanceof RouteError);
+        this.releaseSelection(selection, checkpointing || startup || reason instanceof RouteError ? undefined : revision);
         this.submissionBlocked(reason, input);
       }
     };
@@ -300,7 +288,7 @@ export class RunnerTabSubmission {
   private async deliverSubmission(text: string, brief: boolean,
     destination: SubmissionDestination | undefined, captured: InstructionRoute | undefined,
     selection: RunnerReferenceSelection | undefined,
-    restore: (staged?: boolean, retainText?: boolean, receipt?: SubmissionReceipt) => void, input: ReturnType<PendingInputs['begin']>) {
+    revision: number, input: ReturnType<PendingInputs['begin']>) {
     const { control } = this;
     let receipt: SubmissionReceipt;
     if (!selection) {
@@ -359,7 +347,7 @@ export class RunnerTabSubmission {
       } else receipt = await submitInstruction(control, text, brief, selection, prepare, verify, undefined, input.ticket);
     }
     const { detail } = submissionOutcome(this.control, receipt, this.host.read().view.name);
-    this.receipts.set(receipt, { input, selection, restore, detail, inline: brief && !!input.designBinding });
+    this.receipts.set(receipt, { input, selection, revision, detail, inline: brief && !!input.designBinding });
     if (this.latestTicket === input.ticket) this.update({ detail });
     this.observe();
     this.host.changed();
@@ -399,7 +387,7 @@ export class RunnerTabSubmission {
         || control.work.hasUnresolvedAttempts || control.tabCommand('/run').state !== 'available')
         throw new HubError(msg('runtime.session.ownershipChanged'));
       const receipt = await control.commands.runTyped('', input.ticket);
-      this.receipts.set(receipt, { input, restore: () => {}, detail: undefined });
+      this.receipts.set(receipt, { input, detail: undefined });
       this.observe();
     } catch (reason) {
       this.inputs.finish(input);
@@ -410,6 +398,5 @@ export class RunnerTabSubmission {
   dispose() {
     for (const { selection } of this.receipts.values()) selection?.dispose();
     this.receipts.clear();
-    this.failedDrafts.dispose();
   }
 }

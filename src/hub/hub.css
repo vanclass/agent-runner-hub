@@ -368,7 +368,6 @@
 .attachment-composer { position: relative; }
 .attachment-pick { margin: 6px 10px 0; padding: 3px 8px; border: 1px solid var(--border); border-radius: 5px; background: transparent; color: var(--text); }
 .composer-reference-content { overflow-y: auto; overscroll-behavior: contain; }
-.draft-rejection { display: inline-block; margin: 6px 10px; font-weight: 500; overflow-wrap: anywhere; }
 .instruction-editor { position: relative; --instruction-action-size: 30px; --instruction-action-inset: 6px; }
 .composer-area textarea[data-instruction] {
   min-height: 0; height: auto; line-height: 1.5; padding: 8px 12px;

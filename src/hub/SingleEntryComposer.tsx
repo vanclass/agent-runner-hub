@@ -11,9 +11,7 @@ export function SingleEntryComposer({ entry, location, onSelectRunner }: {
   useHubTranslation();
   const { report, hint } = rolePresentation(entry.role);
   return <ComposerPresentation text={entry.draft} compact={entry.composerCompact}>
-    <ComposerAttachments selection={entry.attachments} disabled={false} draftEmpty={!entry.draft}
-      rejection={entry.failedDrafts.rejection}
-      restoreDraft={entry.failedDrafts.pending ? () => entry.restoreFailedDraft() : undefined}>
+    <ComposerAttachments selection={entry.attachments} disabled={false}>
       {readClipboardText => <InstructionTextarea readClipboardText={readClipboardText}
         aria-label={t(entry.defaults.runMode === 'issue-run' ? 'brief.input' : 'entry.instructions')} rows={3} value={entry.draft}
         history={entry.instructionHistory} edit={value => entry.setDraft(value)}

@@ -47,15 +47,18 @@ function StatusIncident({ entry, toggle, dismiss }: {
   </div>;
 }
 
-export function RunnerStatusStack({ notifications }: { notifications: RunnerStatusNotifications }) {
+export function RunnerStatusStack({ notifications, rejectionCode }: {
+  notifications: RunnerStatusNotifications; rejectionCode?: string;
+}) {
   const { tr } = useHubTranslation();
   const [, redraw] = useReducer(value => value + 1, 0);
   const { entries, progress } = notifications;
-  if (!entries.length && !progress) return null;
+  if (!entries.length && !progress && !rejectionCode) return null;
   return <div className="runner-output-diagnostics">
     {entries.map(entry => <StatusIncident key={entry.id} entry={entry}
       toggle={() => { notifications.toggle(entry.id); redraw(); }}
       dismiss={() => { notifications.dismiss(entry.id); redraw(); }} />)}
+    {rejectionCode && <div className="runner-output-status" role="status">{rejectionCode}</div>}
     {progress && <div className="runner-output-status"><div role="status">{tr(progress)}</div></div>}
   </div>;
 }

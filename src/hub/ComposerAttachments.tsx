@@ -64,10 +64,10 @@ function AttachmentIcon({ item }: { item: Candidate }) {
   </svg>;
 }
 
-export function ComposerAttachments({ selection, disabled, restoreDraft, rejection, draftEmpty, chooseFiles, children }: {
+export function ComposerAttachments({ selection, disabled, chooseFiles, children }: {
   selection: RunnerReferenceSelection; disabled: boolean;
   children: (readClipboardText: () => Promise<string | undefined>) => ReactNode;
-  restoreDraft?: () => void; rejection?: string; draftEmpty?: boolean; chooseFiles?: boolean;
+  chooseFiles?: boolean;
 }) {
   const [focusedKey, setFocusedKey] = useState<number>();
   const [clipboardFailure, setClipboardFailure] = useState<RunnerReferenceSelection>();
@@ -104,9 +104,6 @@ export function ComposerAttachments({ selection, disabled, restoreDraft, rejecti
     <div className="composer-reference-content">
     {chooseFiles && <button type="button" className="attachment-pick" disabled={!available}
       onClick={() => void selection.choose(false)}>{t('attachments.chooseFiles')}</button>}
-    {restoreDraft && rejection && <span className="draft-rejection" role="status">{rejection}</span>}
-    {restoreDraft && <button type="button" disabled={!available || !draftEmpty || selection.hasDraft}
-      onClick={restoreDraft}>{t('composer.restoreFailedDraft')}</button>}
     {!!items.length && <ul className="pending-attachments" aria-label={t('attachments.pending')}>
       {items.map(item => { const state = selection.state(item), thumbnail = selection.thumbnail(item);
         const name = item.image ? t('references.clipboardNumber', { index: item.key }) : attachmentName(item.path);

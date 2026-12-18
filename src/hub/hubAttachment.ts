@@ -55,12 +55,12 @@ export function reportRendering(workspace: HTMLElement) {
   return () => { host.__HUB_RENDER__ = undefined; };
 }
 
-// Composer projections include immutable base64 strings, also in pending and failed
+// Composer projections include immutable base64 strings, also in pending
 // submissions. Keep those strings by reference between writes, in JSON traversal order.
 function project(key: string, data: unknown): Edit {
-  const composer = data as { references?: unknown[]; inputs?: unknown[]; failed?: unknown[] } | undefined;
+  const composer = data as { references?: unknown[]; inputs?: unknown[] } | undefined;
   if ((key !== 'entry' && !key.startsWith('tab:')) ||
-      !(composer?.references?.length || composer?.inputs?.length || composer?.failed?.length))
+      !(composer?.references?.length || composer?.inputs?.length))
     return JSON.stringify(data) ?? '';
   const images: string[] = [];
   const json = JSON.stringify(data, (name, value) => {

@@ -49,9 +49,7 @@ export function RunnerComposer({ session }: { session: RunnerSession }) {
     catch { /* The session publishes delivery failures to the Hub log. */ }
   }
   return <ComposerPresentation text={text} compact={session.composerCompact} className="runner-composer">
-    <ComposerAttachments selection={session.references} disabled={!session.canCompose} draftEmpty={!text}
-      rejection={session.failedDrafts.rejection}
-      restoreDraft={session.failedDrafts.pending ? () => session.restoreFailedDraft() : undefined}>
+    <ComposerAttachments selection={session.references} disabled={!session.canCompose}>
       {readClipboardText => answering
         ? <ForegroundReply key={session.view.id} session={session} readClipboardText={readClipboardText} foregroundKey={foregroundKey} />
         : <InstructionTextarea readClipboardText={readClipboardText}

@@ -52,6 +52,38 @@ for (const single of [false, true]) test('Command rejection receipts stay visibl
   }
 });
 
+for (const single of [false, true]) test('Late published rejection releases only the submitted selection in '
+  + (single ? 'Single Entry' : 'Runner'), async ({ page }) => {
+  await transport(page, undefined, { work: true, auto: true, workMode: 'dispatch', clipboard: true });
+  await configure(page); await create(page);
+  const home = page.getByRole('button', { name: 'Single Entry', exact: true });
+  if (single) { await home.click(); await chooseQuick(page, 'Run Mode', 'Task Run'); }
+  const browser = testBrowser(page, expect);
+  const surface = single ? 'single-entry' : 'runner';
+  const { attachments } = new HubActions(browser);
+  const input = page.locator('textarea[data-instruction]');
+  await attachments.dropPaths(surface, ['/fixture/first.txt']);
+  await input.fill('First request'); await input.press('Enter');
+  await page.waitForFunction(() => window.__nativeFixture.deliveredSets.length === 1);
+  const session = await page.evaluate(() => window.__nativeFixture.deliveredSets[0].id);
+  const state = () => mountedRunner(browser, 'submission-state', session);
+  await expect.poll(state).toMatchObject({ attachmentLocked: true });
+  if (single) await home.click();
+  await input.fill('Keep this edit');
+  await attachments.dropPaths(surface, ['/fixture/new.txt']);
+  await publishSubmissionOutcome(page, session, undefined, 'TARGET_REQUIRED', 'runner_published');
+  await expect(page.locator(single ? '.hub-activity' : '.runner-output-status')).toContainText('TARGET_REQUIRED');
+  await expect(input).toHaveValue('Keep this edit');
+  await expect(page.locator('.attachment-open[title="/fixture/new.txt"]')).toBeVisible();
+  await expect(page.getByRole('button', { name: /Restore failed draft|실패한 초안 복원/ })).toHaveCount(0);
+  if (single) await page.locator('.runner-row .nav-row').last().click();
+  await expect.poll(state).toMatchObject({ attachmentLocked: false });
+  await expect(page.locator('.runner-output-status')).toHaveText('TARGET_REQUIRED');
+  await expect(page.locator('.runner-output-diagnostic')).toHaveCount(0);
+  await expect(page.locator('.attachment-chip').filter({ hasText: 'first.txt' })).toContainText('Registered');
+  expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toHaveLength(1);
+});
+
 test('Separate Resume failures keep their own Task diagnostics after repeated snapshots', async ({ page }) => {
   await transport(page, undefined, { work: true, auto: true, captureHubLog: true });
   await configure(page); await create(page);
@@ -115,7 +147,9 @@ test('Late presentation retires only its own repeated Work rejection', async ({ 
   await expect(unsent.locator('.runner-status-detail')).toBeVisible();
   await unsent.locator('.runner-status-dismiss').click();
   await expect(unsent).toHaveCount(0);
-  await page.getByRole('button', { name: 'Restore failed draft', exact: true }).click();
+  await expect(page.getByRole('button', { name: /Restore failed draft|실패한 초안 복원/ })).toHaveCount(0);
+  await expect(input).toHaveValue('');
+  await input.press('Control+z');
   await expect(input).toHaveValue(instruction);
   await expect(page.locator('.attachment-chip')).toContainText('draft.txt');
 });
@@ -244,14 +278,20 @@ for (const disposition of ['runner_published', 'silent', 'client_required', 'una
       { session, instruction: 'Keep this exact request' }))?.work.at(-1)?.evidence)
       .toMatchObject({ code, presentation_disposition: disposition });
     if (disposition === 'runner_published') {
-      const recovery = page.locator('.runner-composer .composer-reference-content');
-      await expect(recovery).toContainText(code);
+      const status = page.locator('.runner-output-status[role=status]');
+      await expect(status).toHaveText(code);
+      await expect(status).toBeVisible();
       await page.evaluate(({ session, code }) => window.__nativeFixture.emit(session, '\r\n' + code + '\r\n'), { session, code });
       await expect(page.locator('.terminal-host .xterm-rows')).toContainText(code);
-      await page.getByRole('button', { name: 'Restore failed draft', exact: true }).click();
+      await expect(input).toHaveValue('');
+      await input.press('Control+z');
       await expect(input).toHaveValue('Keep this exact request');
-      await expect(recovery).not.toContainText(code);
+      await input.press('Control+y');
+      await expect(input).toHaveValue('');
     }
+    await expect(page.getByRole('button', { name: /Restore failed draft|실패한 초안 복원/ })).toHaveCount(0);
+    if (disposition !== 'runner_published')
+      await expect(page.locator('.runner-output-status').filter({ hasText: code })).toHaveCount(0);
     await expect(page.locator('.runner-output-diagnostic').filter({ hasText: code }))
       .toHaveCount(['runner_published', 'silent'].includes(disposition) ? 0 : 1);
     await expect(page.locator('.hub-activity')).toBeEmpty();
@@ -276,7 +316,7 @@ for (const mode of ['Pure Direct Run', 'Direct Run', 'Issue Run', 'Subagent Run'
     await editor.press('Enter');
     const diagnostic = page.locator('.runner-output-diagnostic');
     await expect(diagnostic).toContainText('FIXTURE_TARGET_REQUIRED');
-    await expect(page.getByRole('button', { name: 'Restore failed draft' })).toBeVisible();
+    await expect(page.getByRole('button', { name: /Restore failed draft|실패한 초안 복원/ })).toHaveCount(0);
     const attempt = await mountedRunner(browser, 'submission-state', { session, instruction });
     expect(attempt.work).toEqual([expect.objectContaining({ matchesInstruction: true,
       requestId: expect.any(Number), receiptState: 'rejected', notSent: false, uncertain: false })]);
@@ -366,7 +406,7 @@ test('Runner startup queues commands and instructions with their original attach
   await expect(input).toHaveValue('next draft while startup is pending');
 });
 
-test('Runner startup failure retains unsent text for recovery without replay', async ({ page }) => {
+test('Runner startup failure clears submitted text and replacement does not replay it', async ({ page }) => {
   await transport(page, undefined, { work: true, auto: true, pendingStartups: ['pty-1'] });
   await configure(page);
   await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.has('pty-1'))).toBe(true);
@@ -379,8 +419,9 @@ test('Runner startup failure retains unsent text for recovery without replay', a
   await page.getByRole('button', { name: /^Runner launch failed/ }).click();
   await expect(page.getByText(/fixture process launch failed/).first()).toBeVisible();
   await page.getByRole('button', { name: 'Recover', exact: true }).click();
-  await page.getByRole('button', { name: 'Restore failed draft', exact: true }).click();
-  await expect(input).toHaveValue('/help');
+  await expect(input).toBeEditable();
+  await expect(page.getByRole('button', { name: /Restore failed draft|실패한 초안 복원/ })).toHaveCount(0);
+  await expect(input).toHaveValue('');
   expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([]);
 });
 

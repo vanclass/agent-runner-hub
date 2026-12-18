@@ -19,7 +19,7 @@ test('image checkpoints compare exact bytes and preserve native JSON through rol
       if (writes.length === 3) throw failure;
     };
     const data = { draft: 'imageData', references: [{ imageData: 'YQ==' }],
-      inputs: [{ items: [{ imageData: 'Yg==' }] }], failed: [{ items: [{ imageData: 'Yw==' }] }] };
+      inputs: [{ items: [{ imageData: 'Yg==' }] }] };
     const first = JSON.stringify(data);
     await checkpoint(key, data);
     await checkpoint(key, structuredClone(data));
@@ -46,6 +46,28 @@ test('image checkpoints compare exact bytes and preserve native JSON through rol
   expect(result.saved).toEqual(JSON.parse(result.second));
   expect(result.rollback).toEqual(result.saved);
   expect(result.cleared).toBe(true);
+});
+
+test('Single Entry ignores obsolete checkpoint data and settles only confirmed requests', async ({ page }) => {
+  await transport(page);
+  await page.goto('/');
+  await expect.poll(() => page.evaluate(() => window.__HUB_EPOCH__)).toBe(1);
+  const saved = await page.evaluate(async () => {
+    const { checkpoint, retained } = await import('/src/hub/hubAttachment.ts');
+    const { SingleEntry } = await import('/src/hub/singleEntry.ts');
+    await checkpoint('entry', { draft: 'current', failed: { invalid: true },
+      references: [{ path: '/fixture/keep.txt', phase: 'staged' }],
+      inputs: [{ ticket: 'queued', text: 'unsent' },
+        { ticket: 'waiting', text: 'pending', tab: 'busy', connection: { id: 'live' } }] });
+    const entry = new SingleEntry(() => [], () => { throw Error('Unexpected launch'); }, () => {});
+    entry.restoreEdits();
+    entry.observe();
+    await entry.checkpoint();
+    return retained('entry');
+  });
+  expect(saved).not.toHaveProperty('failed');
+  expect(saved).toMatchObject({ draft: 'current', references: [{ path: '/fixture/keep.txt' }],
+    inputs: [{ ticket: 'waiting', text: 'pending' }] });
 });
 
 test('a replacement reconciles the original command without dispatching the draft or answering replay queries', async ({ page }) => {
@@ -100,7 +122,7 @@ test('a replacement reconciles the original command without dispatching the draf
   await expect.poll(() => page.evaluate(() => window.lost?.ticket?.length)).toBe(36);
   await expect.poll(() => page.evaluate(() => window.original.poolSnapshot.state)).toBe('ready');
   const initial = await page.evaluate(async () => {
-    const { inventory } = await import('/src/hub/hubAttachment.ts');
+    const { inventory, retained, checkpoint } = await import('/src/hub/hubAttachment.ts');
     const { RunnerSessions } = await import('/src/hub/RunnerSessions.ts');
     const { __nativeFixture: fixture, original, tab } = window;
     const installation = original.poolSnapshot.installation;
@@ -108,13 +130,20 @@ test('a replacement reconciles the original command without dispatching the draf
     const writes = fixture.writes.length;
     inventory().push({ id: 'pty-1', binding: { tab, root }, state: 'live', high: 1 },
       { id: 'pty-2', binding: { standby: 'reserve', root }, state: 'live', high: 1 });
+    const key = 'tab:' + tab;
+    const saved = retained(key);
+    await checkpoint(key, { ...saved, failed: [{ text: 'obsolete', items: [{ imageData: '!' }] }],
+      references: [{ path: '/fixture/ordinary.txt', phase: 'staged' }] });
     const replacement = new RunnerSessions();
     await replacement.attach(installation);
     const session = window.restoredSession = replacement.get(tab);
-    return { draft: session.view.draft, held: session.submissionUncertain, count: fixture.count(),
+    await session.checkpoint();
+    if ('failed' in retained(key)) throw Error('Obsolete state was written');
+    return { references: session.references.checkpoint().map(item => item.path),
+      draft: session.view.draft, held: session.submissionUncertain, count: fixture.count(),
       replies: fixture.writes.length - writes, line: session.terminal.buffer.active.getLine(0).translateToString(true) };
   });
-  expect(initial).toEqual({ draft: 'keep editing', held: true, count: 2, replies: 0, line: 'restored' });
+  expect(initial).toEqual({ references: ['/fixture/ordinary.txt'], draft: 'keep editing', held: true, count: 2, replies: 0, line: 'restored' });
   await page.evaluate(async () => {
     const fixture = window.__nativeFixture;
     const { results } = fixture.sessions.get('pty-1').control;

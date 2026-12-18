@@ -89,11 +89,6 @@ export class RunnerReferenceSelection {
     this.candidates.forEach(item => { item.sessionId = undefined; item.path = item.image ? '' : item.path; });
     return true;
   }
-  restoredDraft(items: ReturnType<RunnerReferenceSelection['checkpoint']>) {
-    const selection = new RunnerReferenceSelection(this.owner, this.changed);
-    selection.restore(items);
-    return selection;
-  }
   takeDraft() {
     if (this.locked || this.picking || this.staging || this.registering || this.listing)
       throw new HubError(msg('runtime.references.finishEditing'));
@@ -101,7 +96,7 @@ export class RunnerReferenceSelection {
     selection.takeFrom(this, item => !item.retryRequired, false, false);
     return selection;
   }
-  retainFailed(source: RunnerReferenceSelection) {
+  retainPendingReferences(source: RunnerReferenceSelection) {
     this.takeFrom(source, item => source.state(item) === 'outcome-unknown'
       || item.requestId !== undefined && !inactive(source.state(item)), true);
   }

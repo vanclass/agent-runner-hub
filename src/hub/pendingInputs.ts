@@ -2,7 +2,6 @@ import { rejectedBeforeWork } from './runnerWork';
 import { inventory } from './hubAttachment';
 import type { RunnerControl } from './runnerControl';
 import type { RunnerReferenceSelection } from './referenceSelection';
-import type { FailedSubmissionDrafts } from './runnerSubmission';
 
 type Input = {
   text: string;
@@ -70,12 +69,10 @@ export class PendingInputs {
   finish(input: Input) { this.active.delete(input); }
   checkpoint() { return [...this.restored, ...this.active]; }
   hydrate(inputs: Input[]) { this.restored = inputs; }
-  reconcile(failed: FailedSubmissionDrafts, origin: RunnerReferenceSelection,
-    lookup: (tab?: string) => RunnerControl | undefined) {
+  reconcile(lookup: (tab?: string) => RunnerControl | undefined) {
     this.restored = this.restored.filter(input => {
       const control = lookup(input.tab);
       const state = !input.connection ? 'rejected' : control && outcome(input, control);
-      if (state === 'rejected') failed.hydrate([input], origin);
       return state !== 'delivered' && state !== 'rejected' && state !== 'retired';
     });
   }

@@ -364,7 +364,11 @@ for (const tab of [false, true]) {
     const staged = () => page.evaluate(() => [...window.__nativeFixture.sessions.values()].flatMap(s => s.briefRequests ?? []));
     expect(await runs()).toHaveLength(1);
     expect(await staged()).toHaveLength(1);
-    await expect(page.getByRole('button', { name: 'Restore failed draft', exact: true })).toBeEnabled();
+    await expect(page.getByRole('button', { name: /Restore failed draft|실패한 초안 복원/ })).toHaveCount(0);
+    await input(page).press('Control+z');
+    await expect(input(page)).toHaveValue('staged draft');
+    await input(page).press('Control+y');
+    await expect(input(page)).toHaveValue('');
     if (tab) {
       await input(page).fill('/run'); await input(page).press('Enter');
       await expect.poll(runs).toEqual([
@@ -435,12 +439,23 @@ for (const tab of [false, true]) {
     expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').run.requests.filter(r => r.operation === 'run.invoke').length)).toBe(1);
     expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').briefRequests.length)).toBe(1);
     if (tab) {
+      // The original unresolved invocation blocks a second Run until it settles.
+      await input(page).fill('/run'); await input(page).press('Enter');
+      const diagnostics = page.locator('.runner-output-diagnostic');
+      await expect(diagnostics.filter({ hasText: 'Finish the pending interaction' })).toHaveCount(1);
+      await expect(diagnostics.filter({ hasText: 'Run initiation unconfirmed' })).toHaveCount(1);
+      expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').run.requests
+        .filter(r => r.operation === 'run.invoke').length)).toBe(1);
+      await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-1').run.mode = 'not-started'; });
+      await feedback(page, tab, 'brief.notStarted');
+      await expect(diagnostics.filter({ hasText: 'Run initiation unconfirmed' })).toHaveCount(0);
+      await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-1').run.mode = 'outcome-unknown'; });
       // A separate explicit command owns its own receipt and never stages the original Brief again.
       await input(page).fill('/run'); await input(page).press('Enter');
       await expect(input(page)).toHaveValue('');
       await page.clock.fastForward(66000);
-      await expect(page.locator('.runner-output-diagnostic').filter({ hasText: 'Run initiation unconfirmed' })).toHaveCount(1);
-      await expect(page.locator('.runner-output-diagnostic').filter({ hasText: 'Run delivery is unconfirmed' })).toHaveCount(1);
+      await expect(diagnostics.filter({ hasText: 'Runner confirms Run did not start' })).toHaveCount(1);
+      await expect(diagnostics.filter({ hasText: 'Run delivery is unconfirmed' })).toHaveCount(1);
       expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').run.requests
         .filter(r => r.operation === 'run.invoke').length)).toBe(2);
       expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').briefRequests.length)).toBe(1);

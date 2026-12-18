@@ -248,7 +248,9 @@ test('Single Entry keeps a fresh instruction unsent after a Provider consent req
   await expect(page.locator('.runner-output-diagnostic')).toContainText('Open /provider in Runner');
   await expect(page.locator('.runner-output-diagnostic')).toContainText('CONFIG_CONFIRMATION_REQUIRED');
   await home(page);
-  await page.getByRole('button', { name: /Restore failed draft/ }).click();
+  await expect(page.getByRole('button', { name: /Restore failed draft|실패한 초안 복원/ })).toHaveCount(0);
+  await expect(editor).toHaveValue('');
+  await editor.press('Control+z');
   await expect(editor).toHaveValue('Leave this instruction unsent');
   expect(await page.evaluate(() => [...window.__nativeFixture.sessions.values()].flatMap(session => [
     ...session.feature.config.requests.filter(r => /\.apply$/.test(r.operation)),
@@ -402,7 +404,7 @@ for (const field of ['Account', 'Fast Mode', 'Reasoning effort']) test(`Single E
     : field === 'Fast Mode' ? { service_tier: 'fast' } : { model: { reasoning_effort: 'high' } } });
 });
 
-test('Single Entry retains the instruction after partial configuration without registering references', async ({ page }) => {
+test('Single Entry leaves the editor clear after partial configuration without registering references', async ({ page }) => {
   const partial = { applyOutcome: 'partial' };
   await ready(page, { quick: true, startupConfig: { 'pty-1': partial, 'pty-2': partial } });
   await page.evaluate(() => {
@@ -440,9 +442,11 @@ test('Single Entry retains the instruction after partial configuration without r
   expect(await page.evaluate(() => [...window.__nativeFixture.sessions.values()].flatMap(session =>
     session.feature.requests.filter(r => r.operation === 'work.submit')))).toEqual([]);
   await home(page);
-  await page.getByRole('button', { name: /Restore failed draft/ }).click();
+  await expect(page.getByRole('button', { name: /Restore failed draft|실패한 초안 복원/ })).toHaveCount(0);
+  await expect(page.locator('textarea[data-instruction]')).toHaveValue('');
+  await page.locator('textarea[data-instruction]').press('Control+z');
   await expect(page.locator('textarea[data-instruction]')).toHaveValue('Unsent after a partial apply');
-  await expect(page.getByRole('button', { name: 'Open attachment not-admitted.png' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Open attachment not-admitted.png' })).toHaveCount(0);
 });
 
 test('Single Entry preserves independently configured Direct Root and Target across mode changes', async ({ page }) => {
@@ -820,15 +824,14 @@ test('confirmed-unsent Single Entry keeps the registered image on its Runner wit
   await expect(input).toHaveValue('');
   const selected = page.locator('.attachment-chip').filter({ hasText: 'selected.png' });
   await expect(selected).toHaveCount(0);
-  const restore = page.getByRole('button', { name: 'Restore failed draft', exact: true });
-  await expect(restore).toBeEnabled();
+  await expect(page.getByRole('button', { name: /Restore failed draft|실패한 초안 복원/ })).toHaveCount(0);
   await peer.click();
   await expect(input).toHaveValue('Peer draft');
   await expect(page.locator('.attachment-chip')).toContainText('peer.png');
   await page.locator('.runner-row .nav-row').nth(1).click();
   await expect(selected).toContainText('Registered');
   await home(page);
-  await restore.click();
+  await input.press('Control+z');
   await expect(input).toHaveValue('Keep the rejected origin');
   await expect(selected).toHaveCount(0);
   const evidence = await page.evaluate(() => {
@@ -935,7 +938,7 @@ test('Single Entry command uncertainty blocks replay or reassignment', async ({ 
   expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(2);
 });
 
-test('Single Entry launch failure retains its draft without retry', async ({ page }) => {
+test('Single Entry launch failure clears submission without retry', async ({ page }) => {
   await transport(page); await configure(page);
   await page.getByRole('textbox', { name: 'Single Entry instructions' }).fill('/status');
   await page.evaluate(async () => {
@@ -947,7 +950,9 @@ test('Single Entry launch failure retains its draft without retry', async ({ pag
   await page.locator('textarea[data-instruction]').press('Enter');
   await expect(page.locator('.runner-output-diagnostic').filter({ hasText: 'Instruction not sent' })).toContainText('Runner launch failed');
   await home(page);
-  await page.getByRole('button', { name: /Restore failed draft/ }).click();
+  await expect(page.getByRole('button', { name: /Restore failed draft|실패한 초안 복원/ })).toHaveCount(0);
+  await expect(page.getByRole('textbox', { name: 'Single Entry instructions' })).toHaveValue('');
+  await page.getByRole('textbox', { name: 'Single Entry instructions' }).press('Control+z');
   await expect(page.getByRole('textbox', { name: 'Single Entry instructions' })).toHaveValue('/status');
   expect(await page.evaluate(() => window.__nativeFixture.writes)).toEqual([]);
   expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(2);
@@ -1066,7 +1071,9 @@ test('Single Entry leaves an instruction unsent when a fresh inventory reveals t
   await assignedEntry(page);
   await expect(page.getByRole('status').filter({ hasText: 'Runner pending references are present or unverified' })).toBeVisible();
   expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([]);
-  await page.getByRole('button', { name: /Restore failed draft/ }).click();
+  await expect(page.getByRole('button', { name: /Restore failed draft|실패한 초안 복원/ })).toHaveCount(0);
+  await expect(page.getByRole('textbox', { name: 'Single Entry instructions', exact: true })).toHaveValue('');
+  await page.getByRole('textbox', { name: 'Single Entry instructions', exact: true }).press('Control+z');
   await expect(page.getByRole('textbox', { name: 'Single Entry instructions', exact: true })).toHaveValue('/resume');
 });
 
