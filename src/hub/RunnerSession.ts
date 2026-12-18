@@ -1,4 +1,4 @@
-import { msg, errorText, HubError, type HubText } from './i18n';
+import { t, msg, errorText, HubError, type HubText } from './i18n';
 import { RunnerTerminalPresentation } from './RunnerTerminalPresentation';
 import type { PtyExit } from '../../.project-config/managed/web-app-desktop/terminal/bridge';
 import { RunnerProcess, processExitDetail } from './RunnerProcess';
@@ -14,6 +14,7 @@ import { runnerExitRisk } from './runnerExit';
 import { idleReason } from './singleEntry';
 import type { WorkCompletionUrl } from './workCompletionUrl';
 import { presentWorkFailure, type SubmissionReceipt } from './runnerSubmission';
+import { instructionRoute } from './instructionRoute';
 import { RunnerTabSubmission } from './RunnerTabSubmission';
 import type { RunnerTabRecord } from './RunnerWorkspace';
 import type { StatusIncident } from './RunnerStatusNotifications';
@@ -171,7 +172,8 @@ export class RunnerSession {
     if (!this.view.id || this.presentationTransferred) return;
     const { recovery, snapshot } = this.control;
     this.presentation.notifications.setProgress(this.recoveringCrash || recovery.busy && snapshot.state === 'ready'
-      ? msg('lifecycle.recovering') : startupProgress(this.startupCacheWait, this.view.status, snapshot.state === 'connecting'));
+      ? msg('lifecycle.recovering') : startupProgress(this.startupCacheWait, this.view.status, snapshot.state === 'connecting')
+        || this.submission?.progress);
   }
 
   private changed() {
@@ -535,7 +537,13 @@ export class RunnerSession {
     const synchronizing = activity === 'unknown' && this.view.status === 'running' && deliveryIncomplete === true;
     if (this.pendingProduct && activity !== 'failed') activity = this.quick.initializationFailed
       || state === 'disconnected' || this.view.status === 'exited' ? 'failed' : 'starting';
-    return { ...this.view, ...this.tabIdentity.display, activity, synchronizing, freshWorkBlock: this.actions.freshWork.reason,
+    const phase = activity === 'running' && observation === this.control.snapshot.observation
+      ? instructionRoute(this.control)?.phase : undefined;
+    const stage = phase === 'admission' || phase === 'preparation' && observation?.execution.lifecycle_state === 'TASK_STARTING'
+      ? t('runtime.session.preparingWork') : phase === 'execution' && observation?.execution.work_blocker === 'execution'
+        ? t('runtime.session.executingWork') : undefined;
+    const freshWorkBlock = [stage, this.actions.freshWork.reason].filter(Boolean).join('\n');
+    return { ...this.view, ...this.tabIdentity.display, activity, synchronizing, freshWorkBlock,
       productLabel: this.pendingProduct?.product ?? this.tabIdentity.display.productLabel,
       issueRunActivityGroups, requestKinds, removalRisk: this.removalRisk,
       settlementActivity: activity === 'starting' ? settlementActivity : undefined,

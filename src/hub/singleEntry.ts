@@ -5,6 +5,7 @@ import { projectSingleEntryDefaults } from './preferences';
 import type { RunnerSession } from './RunnerSession';
 import type { RunnerObservation } from './runnerControl';
 import { commandNamed, isRunnerCommand, isWorkDeliveryCommand, runnerCommandName } from './RunnerCommands';
+import { instructionRoute, verifyRoute } from './instructionRoute';
 import { FailedSubmissionDrafts, retainsRejectedDraft, SubmissionQueue, submitInstruction,
   submissionOutcome, type SubmissionReceipt } from './runnerSubmission';
 import { copy, isDirectRunMode, isSessionProvider, same, sameInstallation, type ConfigAccount, type ConfigDesired, type SessionProvider } from './runnerConfigContract';
@@ -350,8 +351,9 @@ export class SingleEntry {
       submission.input!.connection = connection;
       if (submission.command && runnerCommandName(submission.text) === '/run')
         submission.input!.designBinding = control.typedRun.currentDesignBinding;
+      const destination = submission.command ? undefined : verifyRoute(instructionRoute(control));
       await this.checkpoint();
-      const receipt = await this.dispatch(submission, session, assigned.reused, connection);
+      const receipt = await this.dispatch(submission, session, assigned.reused, connection, destination);
       this.receipts.set(receipt, { submission, session });
       this.detail = submissionOutcome(session.control, receipt, session.view.name).detail;
       this.observe(candidate => candidate === session);
@@ -473,7 +475,7 @@ export class SingleEntry {
   }
 
   private async dispatch(submission: EntrySubmission, session: RunnerSession, reused: boolean,
-    connection: RunnerSession['control']['authenticatedConnection']) {
+    connection: RunnerSession['control']['authenticatedConnection'], destination: ReturnType<typeof instructionRoute>) {
     const { text, command, brief, token, selection, completionUrl } = submission;
     const { control } = session;
     if (session.foregroundInteraction || !session.ownsAssignment(token)
@@ -492,12 +494,12 @@ export class SingleEntry {
     const attachments = selection!;
     attachments.bind(control.attachments);
     const providerRevision = control.config.providerRevision;
-    const mode = control.snapshot.observation?.run_mode;
     const verify = () => {
-      if (!session.ownsAssignment(token, attachments.deliveryLease) || session.foregroundInteraction
+      verifyRoute(instructionRoute(control), destination);
+      if (!session.ownsAssignment(token, attachments.preparationLease) || session.foregroundInteraction
         || !same(connection, control.authenticatedConnection)
         || session.actions.freshWork.state !== 'available'
-        || control.config.providerRevision !== providerRevision || control.snapshot.observation?.run_mode !== mode)
+        || control.config.providerRevision !== providerRevision)
         throw new HubError(msg('runtime.session.ownershipChanged'));
       this.verifyRole(submission, session);
     };

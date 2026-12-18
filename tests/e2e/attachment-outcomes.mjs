@@ -202,7 +202,29 @@ export function registerAttachmentOutcomes({ test, expect, ready, paste, request
         await page.evaluate(() => { const f = window.__nativeFixture, r = f.referenceRequests.find(r => r.request.operation === 'references.remove'); f.finishReference(r.id, r.requestId, 'outcome-unknown'); });
       }
       await expect(page.locator('.attachment-chip').first()).toContainText('Outcome unknown');
-      await page.getByRole('textbox', { name: 'Runner instructions', exact: true }).press('Enter');
+      const input = page.getByRole('textbox', { name: 'Runner instructions', exact: true });
+      const channels = () => page.evaluate(() => {
+        const f = window.__nativeFixture, session = f.sessions.get('pty-1');
+        return { raw: f.writes.map(w => w.bytes), work: session.feature.requests.filter(r => r.operation === 'work.submit'),
+          pending: session.items.map(item => item.reference_id), operations: f.referenceRequests.length };
+      });
+      const before = await channels();
+      expect(before.pending).toHaveLength(1);
+      expect(before.work).toEqual([]);
+      await input.press('Enter');
+      expect(await channels()).toEqual(before);
+      await send(page, 'Retry while removal is uncertain');
+      await expect(input).toHaveValue('');
+      await expect(page.locator('.attachment-chip').first()).toContainText('Outcome unknown');
+      expect(await channels()).toEqual(before);
+      await page.evaluate(async () => {
+        const f = window.__nativeFixture;
+        f.sessions.get('pty-1').control.observation.attention.foreground_interaction_active = true;
+        await f.publish('pty-1');
+      });
+      await input.press('Enter');
+      await expect.poll(channels).toEqual({ ...before, raw: [...before.raw,
+        [...new TextEncoder().encode('\x1b[13;0;13;1;0;1_')]] });
       expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
       expect((await requests(page)).filter(r => r.request.operation === 'references.remove')).toHaveLength(mode === 'unknown' ? 1 : 0);
       if (mode === 'unknown') {

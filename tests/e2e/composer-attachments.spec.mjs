@@ -6,6 +6,7 @@ import { registerLocalPreviews } from './local-previews.mjs';
 import { registerPreviewViews } from './preview-views.mjs';
 import { HubActions } from '../native/webdriver/hub-actions.mjs';
 import { testBrowser } from './test-browser.mjs';
+import { mountedRunner } from '../native/webdriver/mounted-runner.mjs';
 import { test, expect as managedExpect, useRunnerTestSettings, transport, configure, createWork as create } from './runner-test-setup.mjs';
 import { drop } from './composer-drop.mjs';
 
@@ -407,11 +408,13 @@ for (const outcome of ['registered', 'cancelled', 'failure', 'disconnected']) {
       }
       fixture.finishReference(id, requestId, state);
     }, { ...registration, state });
-    await expect(quickField(page, 'Model')).toBeDisabled();
+    const lease = () => mountedRunner(testBrowser(page, expect), 'submission-state', registration.id);
+    await expect.poll(lease).toMatchObject({ attachmentLocked: true });
     await finish('pending-interaction');
     const input = page.locator('.runner-composer textarea');
     const unsent = page.locator('.runner-output-diagnostic').filter({ hasText: 'Instruction not sent' });
     await page.clock.fastForward(66_000);
+    await expect.poll(lease).toMatchObject({ attachmentLocked: true });
     await expect(unsent).toHaveCount(0);
     expect(await requests(page)).toEqual([registration]);
     expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
@@ -424,7 +427,6 @@ for (const outcome of ['registered', 'cancelled', 'failure', 'disconnected']) {
     }
     await finish(outcome);
     const deliveries = () => page.evaluate(() => window.__nativeFixture.deliveredSets
-      .filter(item => !item.bytes)
       .map(item => [item.instruction, item.ids.length]));
     if (outcome === 'registered') {
       await expect.poll(deliveries).toEqual([['submit final attachments', 1]]);
@@ -458,7 +460,7 @@ test('composer waits for full video registration before delivering the original 
     fixture.finishReference(item.id, item.requestId, state);
   }, { index, state });
   await expect(page.getByRole('button', { name: 'Continue attachment in Runner' })).toHaveCount(0);
-  expect(await page.evaluate(() => window.__nativeFixture.deliveredSets.filter(item => !item.bytes))).toEqual([]);
+  expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
   expect(await requests(page)).toHaveLength(1);
   await finish(0, 'registered');
   await expect.poll(async () => (await requests(page)).length).toBe(2);

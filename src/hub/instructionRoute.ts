@@ -1,0 +1,67 @@
+import type { RunnerControl, RunnerObservation } from './runnerControl';
+import { browserAuthentication, issueUserAction, matchesWorkReference } from './runnerWork';
+import { HubError, msg } from './i18n';
+import { copy, same } from './runnerConfigContract';
+
+export function submissionDestination({ art_run, design_run, run_mode, target, context_location, subagent_run }: RunnerObservation) {
+  return { run_mode, target, root: context_location?.kind === 'direct_root' ? context_location.path : undefined,
+    ...(run_mode === 'design-run' && { domain: design_run?.domain, binding: design_run?.target, operation: design_run?.operation }),
+    ...(run_mode === 'art-run' && { domain: art_run?.domain, binding: art_run?.target, operation: art_run?.operation }),
+    ...(run_mode === 'subagent-run' && { role: subagent_run?.role_id, session: subagent_run?.subagent_run_id }) };
+}
+
+type Evidence = Pick<RunnerControl, 'snapshot' | 'observationFresh' | 'freshWork' | 'work' | 'recovery'>;
+
+export function instructionRoute(control: Evidence) {
+  const { observation, deliveryIncomplete, activity } = control.snapshot;
+  if (!control.observationFresh || deliveryIncomplete || !observation) return;
+  const { execution, run_mode: mode, attention } = observation;
+  const fresh = control.freshWork;
+  const blocker = fresh.state === 'blocked' ? execution.work_blocker : undefined;
+  const admission = blocker === 'admission';
+  const owner = control.work.instructionOwner(mode);
+  const reference = control.recovery.connectedRunMode === mode && !control.recovery.connectedLifecycle?.terminal
+    ? control.recovery.connectedReference : undefined;
+  const task = mode === 'task-run';
+  const direct = mode === 'direct-run' || mode === 'pure-direct-run';
+  const issue = mode === 'issue-run';
+  const auth = browserAuthentication(observation);
+  const action = issue && issueUserAction(undefined, observation) === 'required' ? observation.issue_run_user_action : undefined;
+  const live = execution.owned_execution_alive;
+  const paused = activity === 'suspended' || attention.suspension_status === 'active';
+  const bound = task && (execution.task_phase_active || execution.task_authority_retained
+    || execution.lifecycle_state === 'TASK_STARTING' || !!owner || !!reference && fresh.state === 'blocked');
+  const followup = (task || direct) && (bound || live || !!auth || !!owner?.started
+    || direct && !!reference && paused);
+  const observedId = action?.issue_run_id || (issue && observation.issue_run_execution?.status === 'running'
+    ? observation.issue_run_execution.issue_run_id : undefined);
+  const referenceId = reference?.family === 'task-run' ? reference.task_workload_id
+    : reference?.family === 'issue-run' ? reference.issue_run_id : reference?.source_exec_run_id;
+  const workId = direct && owner?.work.execution_id || owner?.work.work_id?.id;
+  const conflict = owner?.uncertain || reference && owner && !matchesWorkReference(owner.work, reference)
+    || observedId && referenceId && observedId !== referenceId
+    || observedId && workId && observedId !== workId;
+  const phase = admission ? 'admission' : conflict ? 'uncertain'
+    : auth || action || attention.foreground_interaction_active ? 'response'
+    : paused ? 'suspended' : live ? 'execution' : bound ? 'preparation'
+    : fresh.state === 'available' && !owner && activity === 'idle' ? 'idle' : 'unverified';
+  return { phase, followup: !!followup, owner: observedId || workId || (followup || issue ? referenceId : undefined),
+    response: auth?.request_id ?? action?.state_revision, destination: copy(submissionDestination(observation)),
+    blocker: blocker && ['admission', 'control', 'post_run_action', 'release', 'confirmation', 'foreground'].includes(blocker)
+      ? fresh.reason || blocker : undefined };
+}
+
+export type InstructionRoute = NonNullable<ReturnType<typeof instructionRoute>>;
+
+export class RouteError extends HubError {}
+
+export function verifyRoute(current: InstructionRoute | undefined, captured?: InstructionRoute) {
+  if (current?.phase === 'admission')
+    throw new RouteError(msg('runtime.session.admissionPending', { reason: current.blocker }));
+  if (current?.blocker) throw new RouteError(current.blocker);
+  if (!current || current.phase === 'uncertain'
+    || captured && (!same(current.destination, captured.destination) || captured.followup !== current.followup
+      || captured.owner !== current.owner || captured.response !== current.response))
+    throw new RouteError(msg('runtime.session.ownershipChanged'));
+  return current;
+}

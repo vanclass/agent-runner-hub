@@ -65,9 +65,13 @@ export function registerLocalPreviews({ test, expect, ready, paste, requests, dr
       await expect.poll(() => page.evaluate(id => window.__nativeFixture.deliveredSets.filter(x => x.id === id).length, id)).toBe(1);
       expect((await requests(page)).filter(x => x.request.operation === 'references.register').map(x => [x.id,x.request.path]))
         .toEqual([[id,path],[id,expect.stringContaining('/clipboard/session-' + id + '/')],[id,archivePath]]);
-      expect(await page.evaluate(() => window.__nativeFixture.revokedUrls)).not.toContain(selectedURL);
-      expect(await page.evaluate(() => window.__nativeFixture.revokedUrls)).not.toContain(pastedURL);
-      await expect(page.locator('.attachment-chip img')).toHaveCount(2);
+      // Capture releases editor previews. The pending input owns the registered originals.
+      await expect.poll(() => page.evaluate(() => window.__nativeFixture.revokedUrls))
+        .toEqual(expect.arrayContaining([selectedURL, pastedURL, cancelURL]));
+      await expect(page.locator('.attachment-chip img')).toHaveCount(0);
+      const sent = await page.evaluate(id => window.__nativeFixture.deliveredSets.find(item => item.id === id), id);
+      expect(new Set(sent.ids).size).toBe(3);
+      expect(sent.instruction).toBe('one exact request');
       await page.evaluate(id => { window.__nativeFixture.sessions.get(id).feature.mode = 'started'; }, id);
       if (entry) await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
       await expect(input).toHaveValue('');

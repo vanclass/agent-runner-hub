@@ -338,7 +338,6 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
             await publish(args.id, true);
           }
         }
-        deliveredSets.push({ id: args.id, bytes: args.bytes, ids: sessions.get(args.id).items?.map(item => item.reference_id) ?? [] });
         if (writeGate) await writeGate;
         if (failWrite) { failWrite = false; throw new Error('fixture PTY write failed'); }
         return;

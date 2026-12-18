@@ -17,7 +17,7 @@ export async function submitInstruction(control: RunnerControl, text: string, br
   assignment?: { beforeDelivery: () => void }, ticket?: string) {
   assertDestination();
   if (prepare) {
-    await selection.preflight(!!assignment);
+    await selection.preflight(!!assignment, assertDestination);
     selection.assertReadyForDelivery();
     assertDestination();
   }
@@ -89,7 +89,8 @@ export function submissionOutcome(control: RunnerControl, receipt: SubmissionRec
   if ('notSent' in receipt) {
     if (receipt.notSent) return { state: 'not-sent' as const,
       detail: msg('runtime.entry.unsent', { reason: receipt.submission?.code || msg('work.unavailable') }) };
-    const state = control.work.delivery(receipt, control.observationFresh ? control.snapshot.observation : undefined);
+    const observation = control.observationFresh ? control.snapshot.observation : undefined;
+    const state = control.work.delivery(receipt, observation);
     if (state === 'delivered' && receipt.work?.outcome === 'failed')
       return { state, detail: admittedFailure(control, receipt.work) };
     if (state === 'rejected' && failedBeforeExecution(receipt.work))
@@ -104,7 +105,8 @@ export function submissionOutcome(control: RunnerControl, receipt: SubmissionRec
       ? msg('work.rejected', { code: receipt.work?.code || receipt.submission?.code || '' })
       : state === 'delivered' ? receipt.work?.started_event_id
         ? msg('work.started', { name, event: receipt.work.started_event_id })
-        : receipt.work?.state === 'delivered' ? '' : msg('work.liveStarted', { name })
+        : observation && control.work.hasLiveIssueStart(receipt, observation) ? msg('work.liveStarted', { name })
+          : msg('work.accepted', { name, state: receipt.work?.state })
         : msg('work.retained', { state: state === 'unknown' ? state : receipt.work?.state || 'pending' }) };
   }
   if ('state' in receipt) {
@@ -143,13 +145,21 @@ function admittedFailure(control: RunnerControl, work: NonNullable<WorkAttempt['
   return msg(result.execution_outcome === 'not_started' ? 'work.failedBeforeExecution' : 'work.admittedFailure', { code });
 }
 
+const failureSources = new WeakMap<WorkAttempt, { outcome: ReturnType<typeof workOutcome> }>();
+
 export function presentWorkFailure(notifications: RunnerStatusNotifications, control: RunnerControl, attempt: WorkAttempt) {
   const { work } = attempt;
   if (!work || work.admission !== 'admitted' || work.outcome !== 'failed' || work.operation_id
     || work.termination_action || isInputDelivery(work) || attempt.uncertain) return;
   const redundant = () => same(workOutcome(work), workOutcome(attempt.work))
     && runnerOwnsPresentation(attempt.work?.presentation_disposition);
-  if (!redundant()) notifications.publish(work, { text: admittedFailure(control, work) }, undefined, redundant);
+  const outcome = workOutcome(work);
+  let source = failureSources.get(attempt);
+  if (!source || !same(outcome, source.outcome)) {
+    source = { outcome };
+    failureSources.set(attempt, source);
+  }
+  if (!redundant()) notifications.publish(source, { text: admittedFailure(control, work) }, undefined, redundant);
 }
 
 function workOutcome(work: WorkAttempt['work']) {

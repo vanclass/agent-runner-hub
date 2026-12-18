@@ -1005,7 +1005,8 @@
     "failedBeforeExecution": "Runner could not start work.\n{{code}}",
     "admittedFailure": "Accepted work failed.\n{{code}}",
     "retained": "Runner work: {{state}}. Ownership retained; do not resend. Continue in the owning Runner tab.",
-    "rejected": "Instruction unsent or admission rejected: {{code}}. Draft retained.",
+    "accepted": "{{name}} · Work accepted ({{state}}). No execution start confirmed.",
+    "rejected": "Runner admission rejected: {{code}}. Draft retained.",
     "unavailable": "Work is unavailable, busy or owns unfinished work. Verify that Runner supports submit, status and API/terminal discovery, or review the existing work. Instruction was not resubmitted.",
     "status": "Runner work"
   },
@@ -1091,7 +1092,11 @@
       "compatibility": "{{detail}}. This installation did not establish verified Runner control; check local-control launch compatibility."
     },
     "session": {
-      "ownershipChanged": "Runner input ownership changed. Instruction unsent.",
+      "admissionPending": "Earlier work is awaiting admission. Check its status before sending again.\n{{reason}}",
+      "preparingWork": "Preparing work",
+      "executingWork": "Executing work",
+      "deliveryPending": "Waiting for Runner to confirm delivery",
+      "ownershipChanged": "Runner input ownership changed. Instruction unsent. Check the destination before restoring the draft.",
       "inputUnavailable": "Runner input is unavailable. Instruction unsent.",
       "framingUnavailable": "The Runner terminal cannot carry this draft as literal input.",
       "deliveryUnknown": "Run delivery is unconfirmed. Check the Runner terminal for the outcome.",

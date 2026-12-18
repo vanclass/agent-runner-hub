@@ -135,8 +135,10 @@ test('Admitted Task validation failure keeps the work identity without restoring
       event_id: feature.work.event_id + 2, started_event_id: feature.work.event_id + 1,
       code: 'BROWSER_CLEANUP_UNCONFIRMED', result: { stage: 'validation', recommended_next_action: 'inspect status' } };
     f.notify(id, 'work.changed', { change: 'updated', work });
+    f.notify(id, 'work.changed', { change: 'updated', work: { ...work, event_id: work.event_id + 1 } });
   }, session);
   const card = page.locator('.runner-output-diagnostic').filter({ hasText: 'BROWSER_CLEANUP_UNCONFIRMED' });
+  await expect(card).toHaveCount(1);
   await expect(card).toContainText('test-workload');
   await expect(card).toContainText('validation');
   await expect(input).toHaveValue('');

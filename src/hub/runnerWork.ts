@@ -403,6 +403,12 @@ export class RunnerWork {
     if (this.supervised(work) || work.state === 'suspended' || work.state === 'incomplete' || work.outcome === 'failed') return 'attention';
     return work.admission === 'admitted' && !isInputAttempt(attempt) ? 'running' : 'unverified';
   }
+  instructionOwner(mode: string) {
+    const attempt = this.latest(this.attempts.filter(a => a.work?.run_mode === mode && allocatedWork(a.work)
+      && !a.notSent && !detached(a) && same(a.identity, this.identity)), workStartOrder);
+    if (!attempt?.work || attempt.work.terminal) return;
+    return { work: attempt.work, uncertain: attempt.uncertain, started: this.hasConfirmedStart(attempt) };
+  }
   hasExecution(mode: string) {
     return this.attempts.some(attempt => attempt.work?.run_mode === mode && !attempt.work.terminal && !detached(attempt)
       && ['execution_started', 'active'].includes(attempt.work.state)

@@ -117,6 +117,7 @@ export function taskActivity(source, id = 'task-activity') {
       producer = await stageProducer(source, root, true, './task-recovery-bootstrap.py');
       await signal('availability');
       await signal('activity');
+      if (id === 'task-instruction-routing') await signal('cold-task');
       if (supervised) await signal('supervised');
       if (id === 'task-control-fault') await signal('control-fault');
       if (id === 'task-cleanup-failure') await signal('cleanup-failure');
@@ -190,6 +191,39 @@ export function taskActivity(source, id = 'task-activity') {
           await browser.saveScreenshot(path.join(directory, samples.length + '-' + expected + '.png'));
         };
         if (supervised) return await verifySupervision(hub, connection, read, directory);
+        if (id === 'task-instruction-routing') {
+          const initial = await read();
+          assert.ok(initial.observationCurrent && initial.observation.execution.fresh_work_eligible);
+          assert.equal((await mountedRunner(browser, 'state')).sidebar, 'idle');
+          await submit('Context before Target\n' + goal);
+          await hub.wait(async () => (await mountedRunner(browser, 'state')).work?.code === 'TARGET_REQUIRED',
+            'Expected the prefixed Target rejection');
+          const rejected = (await mountedRunner(browser, 'state')).work;
+          assert.equal(rejected.started_event_id, 0);
+          assert.equal(rejected.admission, 'rejected');
+          await hub.wait(() => browser.execute(() => Array.from(document.querySelectorAll('button'))
+            .some(node => node.textContent.includes('Restore failed draft') && node.checkVisibility())),
+          'Missing visible draft recovery');
+          await browser.saveScreenshot(path.join(directory, 'rejected.png'));
+          await submit(goal);
+          await hub.wait(async () => {
+            const current = await mountedRunner(browser, 'state');
+            return current.sidebar === 'running' && current.observation?.execution.owned_execution_alive
+              && current.work?.admission === 'admitted' && current.work.started_event_id > 0;
+          }, 'Missing corrected Task execution', settlementMs);
+          const active = await read();
+          assert.ok(active.observationCurrent && active.observation.execution.owned_execution_alive);
+          await browser.saveScreenshot(path.join(directory, 'executing.png'));
+          const trace = await mountedRunner(browser, 'submission-state', { session: connection.session, instruction: goal });
+          assert.deepEqual(trace.work.map(w => w.matchesInstruction), [false, true]);
+          assert.equal(trace.work[1].evidence.admission, 'admitted');
+          assert.ok(trace.work[1].evidence.started_event_id > 0);
+          const tooltip = await browser.execute(() => document.querySelector('.runner-row.active .status-dot').title);
+          assert.match(tooltip, /Executing work/);
+          assert.equal(new Set(trace.work.map(w => w.requestId)).size, 2);
+          return { directory, tooltip, requests: trace.work.map(w => w.requestId), rejection: rejected.code,
+            references: active.references.results.map(r => [r.operation, r.state]), start: trace.work[1].evidence.started_event_id };
+        }
         mark('task-submit');
         await submit(goal);
         await capture('running');

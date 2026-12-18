@@ -15,7 +15,7 @@ export type Inventory = { total_count: number; offset: number; next_offset: numb
 export type ReferenceResult = { id: number; operation: string; offset: number;
   state: 'sending' | 'queued' | 'pending-interaction' | 'registered' | 'removed' | 'accepted' | 'rejected' | 'failure' | 'outcome-unknown';
   code?: string | null; registrationStatus?: string | null; reference?: Reference | null; inventory?: Inventory | null;
-  referenceId?: string | null; removalStatus?: string | null };
+  referenceId?: string | null; removalStatus?: string | null; detail?: string; diagnostic?: string };
 export type ReferenceSnapshot = { capability: { version: number; inventory_page_size: number; image_details: string[] } | null;
   mediaCapability?: { version: number; operations: string[]; media_selections: string[] } | null;
   removalCapability?: { version: number } | null; results: ReferenceResult[] };
@@ -142,6 +142,7 @@ export class RunnerReferenceSelection {
   get capable() { return !!this.owner?.references?.capability; }
   get removable() { return !!this.control.references?.removalCapability; }
   get locked() { return !!this.submission; }
+  get preparationLease() { return this.submission?.lease; }
   get deliveryLease() { return this.submission?.verified ? this.submission.lease : undefined; }
   get results() { return this.owner?.references?.results ?? []; }
   get inventoryResult() { return [...this.results].reverse().find(result => !!result.inventory); }
@@ -308,15 +309,20 @@ export class RunnerReferenceSelection {
     const admission = await this.control.reference({ operation: 'references.list', offset }, this.control.sessionId, lease);
     if (admission.state !== 'admitted') throw new HubError(admission.detail);
     const result = await this.settled(admission.id);
-    if (result.state !== 'accepted' || !result.inventory) throw new HubError(msg('runtime.references.inventoryUnverified'));
+    if (result.state !== 'accepted') {
+      const diagnostic = [result.operation, result.state, result.code, result.detail, result.diagnostic].filter(Boolean).join(' · ');
+      throw new HubError(diagnostic);
+    }
+    if (!result.inventory) throw new HubError(msg('runtime.references.inventoryUnverified'));
     return result.inventory;
   }
-  private async stableInventory(lease?: symbol) {
+  private async stableInventory(lease?: symbol, verify?: () => void) {
     const pageSize = this.control.references?.capability?.inventory_page_size ?? 0;
     const scan = async () => {
       const references: Reference[] = [];
       let total: number | undefined;
       for (;;) {
+        verify?.();
         const page = await this.readInventory(references.length, lease);
         if (!pageSize || page.total_count > 4096 || (total !== undefined && page.total_count !== total)
           || page.offset !== references.length || page.references.length > pageSize
@@ -368,7 +374,7 @@ export class RunnerReferenceSelection {
       return !this.candidates.some(item => item.removalId === result.id && item.reconciled);
     });
   }
-  async preflight(requireEmpty = false) {
+  async preflight(requireEmpty = false, verify?: () => void) {
     this.bind(this.control);
     if (this.picking || this.staging || this.registering || this.listing || this.submission)
       throw new HubError(msg('runtime.references.finishEditing'));
@@ -386,7 +392,7 @@ export class RunnerReferenceSelection {
     this.submission = { lease, candidates: selected, verified: false }; this.changed();
     if (selected.some(item => !['staged', 'registered'].includes(this.state(item))))
       throw new HubError(msg('runtime.references.cancelFailed'));
-    const before = await this.stableInventory(lease);
+    const before = await this.stableInventory(lease, verify);
     if (requireEmpty && before.length) throw new HubError(msg('runtime.references.assignmentPending'));
     const excluded = this.candidates.filter(item => item.cancelRequested || inactive(this.state(item)))
       .map(item => this.referenceId(item)).filter((id): id is string => !!id);
@@ -403,19 +409,21 @@ export class RunnerReferenceSelection {
     try {
       for (const candidate of selected) {
         if (candidate.image && !candidate.path) {
+          verify?.();
           const source = await this.control.stageImage(candidate.image, lease);
           if (source.sessionId !== candidate.sessionId) throw new HubError(msg('runtime.references.originChanged'));
           candidate.path = source.path;
         }
       }
       for (const candidate of selected) {
+        verify?.();
         await this.register(candidate, lease);
         if (this.state(candidate) !== 'registered' || !this.referenceId(candidate))
           throw new HubError(msg('runtime.references.registrationIncomplete'));
       }
     } finally { this.registering = false; this.changed(); }
     // Empty selection performs no registration; the lease-protected inventory is still applicable.
-    const after = needsRegistration ? await this.stableInventory(lease) : before;
+    const after = needsRegistration ? await this.stableInventory(lease, verify) : before;
     const intended = selected.map(item => this.referenceId(item)!);
     const expected = [...this.otherPending.map(item => item.reference_id), ...intended];
     if (new Set(intended).size !== intended.length || intended.some(id => !after.some(item => item.reference_id === id))
