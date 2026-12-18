@@ -284,6 +284,7 @@
 .video-editor-proposal { max-height: 20dvh; overflow: auto; }
 .video-editor-proposal > span { display: block; }
 .video-editor-proposal button { margin-inline-start: 6px; }
+.video-editor-playback-issue button { margin-inline-start: 8px; }
 .video-editor-status, .video-editor-issue { max-height: 20dvh; overflow: auto; }
 
 .hub-dialog.video-editor-fullscreen {

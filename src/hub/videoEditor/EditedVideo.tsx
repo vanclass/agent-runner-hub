@@ -77,7 +77,7 @@ export function EditedVideo({ source, busy, activity, fullscreen, toggleFullscre
   const joined = useMemo(() => joinedRanges(segments), [segments]);
   const player = useEditedPlayer(source.assetKey, probe, joined, busy);
   const previewActivity = activity === undefined && !player.ready && !player.issue
-    ? { message: t('videoEditor.opening') } : activity ?? undefined;
+    ? { message: t(player.recovering ? 'videoEditor.recovering' : 'videoEditor.opening') } : activity ?? undefined;
   const points = useMemo(() => mode === 'fast' ? probe.fast.boundaries.map(edge => edge.time)
     : probe.video_frame_pts, [mode, probe]);
   const enabled = player.ready && !player.issue && !busy && !proposal;
@@ -278,7 +278,19 @@ export function EditedVideo({ source, busy, activity, fullscreen, toggleFullscre
         hidden={!segments.length} />
       <PreviewLoading activity={previewActivity} />
     </div>
-    {player.issue && <p role="alert" className="video-editor-issue">{t(player.issue)}</p>}
+    {player.issue && <div role="alert" className="video-editor-issue video-editor-playback-issue">
+      <span>{t(player.issue)}</span>
+      {player.canRetry && <button type="button" disabled={busy} onClick={() => {
+        // Keep keyboard focus inside the editor when the alert unmounts on recovery.
+        workspace.current?.focus();
+        player.retry();
+      }}>{t('videoEditor.retryPlayback')}</button>}
+      {player.failure && <details>
+        <summary>{t('videoEditor.details')}</summary>
+        <ul><li><strong>{player.failure.diagnostic.code}</strong> · {player.failure.diagnostic.phase}
+          {player.failure.diagnostic.detail && <div>{player.failure.diagnostic.detail}</div>}</li></ul>
+      </details>}
+    </div>}
     <Transport player={player} enabled={playable} fullscreen={fullscreen} toggleFullscreen={toggleFullscreen} />
     {menu && <TimelineMenu menu={menu} plan={selected} actions={menuActions(menu.target)}
       dismiss={() => setMenu(undefined)} />}

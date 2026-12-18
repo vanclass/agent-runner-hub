@@ -5,6 +5,7 @@ async function simulateMedia(page, status = 'ready', originalStreamCopy = false,
   await page.addInitScript(() => {
     // Playback events are controlled here. Windows WebView2 and the service have separate checks.
     Object.defineProperty(navigator, 'userAgent', { value: 'Windows Hub renderer fixture' });
+    window.hubFixtureEvents = true;
     const media = HTMLMediaElement.prototype;
     const clocks = new WeakMap();
     const clock = element => {
@@ -1437,4 +1438,270 @@ test('Video Editor previews inward Fast adjustments and preserves edited state a
   await expect.poll(clock).toBeCloseTo(7, 6);
   expect(await page.evaluate(() => window.mediaCalls.map(action => action.kind)))
     .toEqual(['status', 'open', 'fullscreen', 'fullscreen', 'open']);
+});
+
+// Seeks on the preview stay pending until the test settles them, like a slow WebView2 seek.
+async function controlSeeks(video) {
+  await video.evaluate(element => {
+    let time = element.currentTime, seeking = false;
+    window.seekLog = [];
+    Object.defineProperty(element, 'currentTime', { configurable: true, get: () => time,
+      set: value => { window.seekLog.push({ value, overlapping: seeking }); time = value; seeking = true; } });
+    Object.defineProperty(element, 'seeking', { configurable: true, get: () => seeking });
+    window.settleSeek = () => { seeking = false; element.dispatchEvent(new Event('seeked')); };
+  });
+  return {
+    log: () => video.evaluate(() => window.seekLog.map(entry => entry.value)),
+    overlapping: () => video.evaluate(() => window.seekLog.filter(entry => entry.overlapping).length),
+    settle: () => video.evaluate(() => window.settleSeek()),
+  };
+}
+
+async function scrubTo(slider, ...values) {
+  await slider.evaluate((node, values) => {
+    for (const value of values) {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(node, String(value));
+      node.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  }, values);
+}
+
+// A MediaError is visible only during the synchronous error dispatch, as for a transient failure.
+async function mediaFailure(video, code = 3, message = 'PIPELINE_ERROR_DECODE') {
+  await video.evaluate((element, { code, message }) => {
+    Object.defineProperty(element, 'error', { configurable: true, get: () => ({ code, message }) });
+    element.dispatchEvent(new Event('error'));
+    delete element.error;
+  }, { code, message });
+}
+
+test('continuous seek-bar input keeps one seek in flight and settles at the final release', async ({ page }) => {
+  const { dialog, video, clock } = await timelineFixture(page);
+  const slider = dialog.locator('.video-editor-seek');
+  const time = dialog.locator('.video-editor-time').first();
+  const seeks = await controlSeeks(video);
+  await scrubTo(slider, 1, 4.5, .2, 5.9, 3.1, 3.2, 3.15);
+  // The first input seeks immediately; later input only replaces the single pending destination.
+  expect(await seeks.log()).toEqual([8]);
+  await expect(time).toHaveText('00:03.150');
+  await expect(slider).toHaveValue('3.15');
+  await seeks.settle();
+  expect(await seeks.log()).toEqual([8, 10.15]);
+  await seeks.settle();
+  await seeks.settle();
+  expect(await seeks.log()).toEqual([8, 10.15]);
+  expect(await seeks.overlapping()).toBe(0);
+  await expect.poll(clock).toBe(10.15);
+  await expect(time).toHaveText('00:03.150');
+  await expect(dialog.locator('.video-editor-transport button').first()).toBeEnabled();
+
+  // A ruler click or frame command supersedes pending scrubbing without a later overwrite.
+  await scrubTo(slider, 2, 5);
+  const ruler = dialog.locator('.video-editor-ruler');
+  const box = await ruler.boundingBox();
+  await page.mouse.click(box.x + box.width / 4, box.y + box.height / 2);
+  const [scrubbed, ruled] = (await seeks.log()).slice(2);
+  expect(scrubbed).toBe(9);
+  expect(ruled).toBeCloseTo(8.5, 1);
+  await seeks.settle();
+  expect((await seeks.log()).length).toBe(4);
+  await expect(time).toHaveText('00:01.' + String(Math.round((ruled - 7) * 1000)).slice(-3));
+  await dialog.locator('.video-editor-workspace').focus();
+  await scrubTo(slider, 4, 2.2);
+  await page.keyboard.press('.');
+  // The frame step starts from the pending 9.2 s destination and lands on the next frame.
+  expect((await seeks.log()).slice(4)).toEqual([11, 10]);
+  await seeks.settle();
+  expect((await seeks.log()).length).toBe(6);
+  await expect(time).toHaveText('00:03.000');
+});
+
+test('scrubbing an edited sequence maps across retained boundaries and the exclusive end', async ({ page }) => {
+  const { dialog, video, split, segments } = await timelineFixture(page);
+  await dialog.locator('.video-editor-modes button').last().click();
+  for (const point of [8, 10, 12]) {
+    await position(video, point);
+    await split.click();
+  }
+  await segments.nth(1).click();
+  await segments.nth(3).click({ modifiers: ['Control'] });
+  await dialog.locator('.video-editor-remove').click();
+  await expect(dialog.locator('.video-editor-transport .video-editor-length')).toHaveText('Edited duration 00:03.000');
+  const slider = dialog.locator('.video-editor-seek');
+  const seeks = await controlSeeks(video);
+  await scrubTo(slider, .5, 2.9, .99, 1.25);
+  await seeks.settle();
+  await scrubTo(slider, 2.5, 3);
+  await seeks.settle();
+  await seeks.settle();
+  // 1.25 s skips the deleted 8–10 s interval; the end shows the last frame before the exclusive 12 s.
+  expect(await seeks.log()).toEqual([7.5, 10.25, 11]);
+  await expect(dialog.locator('.video-editor-time').first()).toHaveText('00:03.000');
+  expect(await seeks.overlapping()).toBe(0);
+});
+
+test('playback recovers automatically after a runtime failure and preserves the editing session', async ({ page }) => {
+  const { dialog, video, split, segments, clock } = await timelineFixture(page);
+  for (const point of [8, 9, 10]) {
+    await position(video, point);
+    await split.click();
+  }
+  await segments.nth(0).click();
+  await segments.nth(2).click({ modifiers: ['Control'] });
+  await position(video, 8.5);
+  await page.keyboard.press('i');
+  await position(video, 11.5);
+  await page.keyboard.press('o');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('>');
+  await page.keyboard.press('m');
+  await dialog.locator('.video-editor-export select').first().selectOption('mov');
+  await position(video, 9.5);
+  const snapshot = () => dialog.evaluate(node => ({
+    pressed: [...node.querySelectorAll('.video-editor-track button')].map(button => button.ariaPressed),
+    range: node.querySelector('.video-editor-range [role="status"]').textContent,
+    mode: [...node.querySelectorAll('.video-editor-modes button')].map(button => button.ariaPressed),
+    format: node.querySelector('.video-editor-export select').value,
+    volume: node.querySelector('.video-editor-volume').value,
+    speed: node.querySelector('.video-editor-transport select').value,
+    muted: node.querySelector('.video-editor-stage video').muted,
+    time: node.querySelector('.video-editor-time').textContent,
+  }));
+  const before = await snapshot();
+  expect(before.pressed).toEqual(['true', 'false', 'true', 'false']);
+  expect(before.range).toContain('00:01.500');
+  const calls = await page.evaluate(() => window.mediaCalls.length);
+  const play = dialog.locator('.video-editor-transport button').first();
+  await page.evaluate(() => { window.holdPreview = true; });
+  await mediaFailure(video);
+  const loader = dialog.locator('.video-editor-loading');
+  await expect(loader).toHaveAttribute('data-active', 'true');
+  await expect(loader).toContainText('Restoring playback');
+  await expect(play).toBeDisabled();
+  await expect(segments).toHaveCount(4);
+  await page.evaluate(() => window.previewLoaded());
+  await page.evaluate(() => window.previewSeeked());
+  await expect(play).toBeEnabled();
+  await expect(loader).toHaveAttribute('data-active', 'false');
+  await expect(dialog.getByRole('alert')).toHaveCount(0);
+  expect(await snapshot()).toEqual(before);
+  await expect.poll(clock).toBe(9.5);
+  expect(await video.evaluate(element => element.playbackRate)).toBe(1.25);
+  expect(await video.evaluate(element => element.paused)).toBe(true);
+  // Recovery neither reopens nor exports the source.
+  expect(await page.evaluate(calls => window.mediaCalls.slice(calls).map(call => call.kind), calls)).toEqual([]);
+});
+
+test('a failed automatic recovery offers Retry Playback without an automatic loop', async ({ page }) => {
+  const { dialog, video, segments, clock } = await timelineFixture(page);
+  await position(video, 10.4);
+  const play = dialog.locator('.video-editor-transport button').first();
+  const retry = dialog.getByRole('button', { name: 'Retry playback' });
+  const loader = dialog.locator('.video-editor-loading');
+  await page.evaluate(() => { window.holdPreview = true; });
+  await mediaFailure(video, 2, 'PIPELINE_ERROR_READ');
+  await expect(loader).toContainText('Restoring playback');
+  await mediaFailure(video);
+  const alert = dialog.getByRole('alert');
+  await expect(alert).toContainText('Playback stopped unexpectedly. Your edits are kept.');
+  await expect(alert).not.toContainText('H.264');
+  await expect(retry).toBeEnabled();
+  await expect(play).toBeDisabled();
+  await alert.locator('summary').click();
+  await expect(alert).toContainText('MEDIA_ERR_DECODE · recovery');
+  await expect(alert).toContainText('previously playable');
+  await page.waitForTimeout(300);
+  await expect(retry).toBeVisible();
+  await expect(loader).toHaveAttribute('data-active', 'false');
+  await expect(dialog.locator('.video-editor-tools > button')).toBeEnabled();
+
+  await retry.focus();
+  await page.keyboard.press('Enter');
+  await expect(loader).toContainText('Restoring playback');
+  await page.evaluate(() => window.previewLoaded());
+  await page.evaluate(() => window.previewSeeked());
+  await expect(play).toBeEnabled();
+  await expect.poll(clock).toBe(10.4);
+  await expect(segments).toHaveCount(1);
+  await expect(dialog.locator('.video-editor-workspace')).toBeFocused();
+
+  // Without user-driven playback since recovery, a repeated failure is not retried automatically.
+  await mediaFailure(video);
+  await expect(retry).toBeVisible();
+  await expect(play).toBeDisabled();
+  await retry.click();
+  await page.evaluate(() => window.previewLoaded());
+  await page.evaluate(() => window.previewSeeked());
+  await expect(play).toBeEnabled();
+  // Successful playback restores the automatic attempt; superseded play requests are not failures.
+  await play.click();
+  await play.click();
+  await video.evaluate(element => {
+    element.play = () => Promise.reject(new DOMException('The play() request was interrupted', 'AbortError'));
+  });
+  await play.click();
+  await page.waitForTimeout(200);
+  await expect(dialog.getByRole('alert')).toHaveCount(0);
+  await video.evaluate(element => { delete element.play; });
+  await mediaFailure(video);
+  await expect(loader).toContainText('Restoring playback');
+});
+
+test('unavailable and never-playable sources give accurate guidance and keep replacement', async ({ page }) => {
+  await simulateMedia(page);
+  await page.evaluate(() => {
+    window.__TAURI_INTERNALS__.convertFileSrc = key => 'http://asset.localhost/' + key;
+    window.fetch = async () => new Response(null, { status: 404 });
+  });
+  await openAppEntry(page, 'tools', 'video-editor');
+  const dialog = page.locator('.video-editor');
+  await dialog.getByRole('button', { name: 'Open video…' }).click();
+  const video = dialog.locator('video');
+  const play = dialog.locator('.video-editor-transport button').first();
+  await expect(play).toBeEnabled();
+  await mediaFailure(video, 2, 'PIPELINE_ERROR_NETWORK');
+  const alert = dialog.getByRole('alert');
+  await expect(alert).toContainText('could not read the video file');
+  await expect(alert).not.toContainText('H.264');
+  await expect(dialog.getByRole('button', { name: 'Retry playback' })).toBeEnabled();
+  await alert.locator('summary').click();
+  await expect(alert).toContainText('asset unavailable (404)');
+
+  await page.evaluate(() => {
+    window.fetch = async () => new Response(null, { status: 200 });
+    window.holdPreview = true;
+  });
+  await dialog.getByRole('button', { name: 'Open video…' }).click();
+  await expect(dialog.locator('.video-editor-loading')).toHaveAttribute('data-active', 'true');
+  await mediaFailure(dialog.locator('video'), 4, 'MEDIA_ELEMENT_ERROR: Format error');
+  await expect(alert).toContainText('Try a local H.264 MP4');
+  await expect(dialog.getByRole('button', { name: 'Retry playback' })).toHaveCount(0);
+  await expect(dialog.locator('.video-editor-tools > button')).toBeEnabled();
+  await dialog.locator('.settings-close').click();
+  await expect(dialog).toBeHidden();
+});
+
+test('replacing or closing during recovery cannot revive the previous player', async ({ page }) => {
+  const { dialog, video } = await timelineFixture(page);
+  await page.evaluate(() => { window.holdPreview = true; });
+  await mediaFailure(video);
+  await expect(dialog.locator('.video-editor-loading')).toContainText('Restoring playback');
+  await page.evaluate(() => {
+    window.staleLoaded = window.previewLoaded;
+    window.holdPreview = false;
+  });
+  await dialog.getByRole('button', { name: 'Open video…' }).click();
+  const play = dialog.locator('.video-editor-transport button').first();
+  await expect(play).toBeEnabled();
+  await page.evaluate(() => window.staleLoaded());
+  await expect(dialog.locator('video')).toHaveCount(1);
+  await expect(dialog.getByRole('alert')).toHaveCount(0);
+  await expect(play).toBeEnabled();
+
+  await page.evaluate(() => { window.holdPreview = true; });
+  await mediaFailure(dialog.locator('video'));
+  await expect(dialog.locator('.video-editor-loading')).toContainText('Restoring playback');
+  await dialog.locator('.settings-close').click();
+  await expect(dialog).toBeHidden();
+  expect(await page.evaluate(() => window.mediaCalls.at(-1).kind)).toBe('close');
 });

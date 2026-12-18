@@ -7,8 +7,14 @@ import type { RunnerView } from '../../src/hub/model';
 import '../../src/style.css';
 
 // Shell-only fixture: simulated verification, with no process or native picker acceptance.
-Object.assign(window, { isTauri: true, __TAURI_INTERNALS__: {
+// Specs that opt in let event listeners (for example Product Run requests) register without
+// native delivery. The callback bridge also advertises event capability to feature checks.
+const events = (window as Window & { hubFixtureEvents?: boolean }).hubFixtureEvents === true;
+Object.assign(window, { isTauri: true, __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} },
+  __TAURI_INTERNALS__: {
+  ...(events ? { transformCallback: () => 0 } : {}),
   invoke: async (command: string) => {
+    if (command === 'plugin:event|listen' || command === 'plugin:event|unlisten') return 0;
     if (command === 'hub_process_update') return;
     if (command === 'runner_location_read') return '/fixture/install';
     if (command === 'runner_resolve') return { root: '/fixture/install', python: '/fixture/python' };
