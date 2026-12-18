@@ -143,6 +143,7 @@ for (const outcome of ['unknown', 'rejected']) test(`IssueRun clears submitted t
   await expect(input).toBeEditable();
   await expect(input).toHaveValue('');
   if (outcome === 'rejected') {
+    const mutations = await requests(page);
     await expect(page.locator('.attachment-chip')).toHaveCount(1);
     await expect(page.getByRole('button', { name: /Restore failed draft|실패한 초안 복원/ })).toHaveCount(0);
     await input.press('Control+z');
@@ -150,6 +151,8 @@ for (const outcome of ['unknown', 'rejected']) test(`IssueRun clears submitted t
     await input.press('Control+y');
     await expect(input).toHaveValue('');
     await expect(page.locator('.attachment-chip')).toHaveCount(1);
+    expect(await requests(page)).toEqual(mutations);
+    expect(await page.evaluate(() => window.__nativeFixture.deliveredSets.length)).toBe(1);
     return;
   }
   await input.fill('New draft before late matching start');

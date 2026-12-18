@@ -48,11 +48,13 @@ test('Pure Direct distinguishes the same code on current and recover', async ({ 
       }, () => true);
       const result = { id: 1, feature: 'recovery', phase: 'completed', ...restore
         ? { operation: 'recovery.recover', state: 'rejected',
-          reply: { reference, recovery_status: 'unverified', code, outcome_unknown: false } }
+          reply: { reference, recovery_status: 'unverified', code, outcome_unknown: false,
+            historical_replay: { disposition: 'unavailable', reason: 'no_committed_output' } } }
         : { operation: 'recovery.current', state: 'accepted',
           reply: { connected_version: 1, run_mode: runMode, reference_status: 'unverified', code } } };
       owner.observe({ generation: 1, recovery, results: [result] }, true, true);
       await new Promise(resolve => setTimeout(resolve, 0));
+      if (owner.history) throw Error('A failed recovery cannot confirm history');
       return [owner.saved.state, owner.failure?.code ?? null, owner.saved.reference.source_exec_run_id];
     }));
   });

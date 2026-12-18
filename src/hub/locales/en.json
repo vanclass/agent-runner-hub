@@ -868,6 +868,10 @@
     "historyIncomplete": "Runner restored only part of the terminal history.",
     "historyFailed": "Runner could not replay terminal history.",
     "historyUnavailable": "Terminal history is unavailable from Runner.",
+    "workRecovered": "Work recovered",
+    "historyEmpty": "No earlier terminal output was saved.",
+    "historyUnsupported": "This Runner does not support terminal history for this work.",
+    "historyBinding": "Runner could not match the terminal history to this work.",
     "historyCoverageIncomplete": "Runner reports incomplete history coverage. Some log entries may be missing.",
     "historyUnverified": "Terminal history restoration could not be confirmed.",
     "outputGap": "Terminal history is incomplete. Output batches {{first}}–{{last}} are unavailable.",
@@ -1095,7 +1099,7 @@
       "compatibility": "{{detail}}. This installation did not establish verified Runner control; check local-control launch compatibility."
     },
     "session": {
-      "admissionPending": "Earlier work is awaiting admission. Check its status before sending again.\n{{reason}}",
+      "admissionPending": "Earlier work was awaiting admission. Check its status before sending again.\n{{reason}}",
       "preparingWork": "Preparing work",
       "executingWork": "Executing work",
       "deliveryPending": "Waiting for Runner to confirm delivery",

@@ -455,7 +455,7 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
               const tabs = JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1'))?.tabs ?? [];
               session.recoveryAtAdmission = tabs.find(tab => JSON.stringify(tab.recovery?.reference) === JSON.stringify(reference))?.recovery;
               reply = { reference, run_mode: exact.runMode, recovery_status: outcome, outcome_unknown: false,
-                ...(exact.history === null ? {} : { historical_replay: { status: exact.history ?? 'displayed', diagnostics: [] } }) };
+                ...(exact.history === null ? {} : { historical_replay: exact.replay ?? { status: exact.history ?? 'displayed', diagnostics: [] } }) };
             } else {
               state = ['partial', 'unverified'].includes(outcome) ? 'outcome-unknown' : 'rejected';
               const code = { absent: 'RECOVERY_NOT_FOUND', blocked: 'RECOVERY_IN_USE',

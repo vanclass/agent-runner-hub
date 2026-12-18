@@ -8,6 +8,7 @@ type Notice = {
   kind?: 'termination' | 'truncation' | 'replacement' | 'recovery';
   output?: string;
   recoveryTarget?: string;
+  historyTarget?: string;
 };
 
 export type StatusIncident = Notice & { id: string };
@@ -35,6 +36,7 @@ export function statusIncidents(value: unknown): StatusIncident[] | undefined {
       ...(['termination', 'replacement', 'truncation', 'recovery'].includes(kind) ? { kind } : {}),
       ...(kind === 'termination' && typeof output === 'string' ? { output: output.slice(-64 * 1024) } : {}),
       ...(kind === 'recovery' && typeof recoveryTarget === 'string' ? { recoveryTarget } : {}),
+      ...(typeof candidate.historyTarget === 'string' ? { historyTarget: candidate.historyTarget } : {}),
     });
   }
   return [...incidents.values()];
@@ -64,7 +66,9 @@ export class RunnerStatusNotifications {
 
   publish(source: object, notice: Notice, transient?: true, redundant?: () => boolean) {
     const known = this.sources.get(source);
-    const id = known ?? crypto.randomUUID();
+    const prior = notice.historyTarget && !known
+      ? this.entries.find(entry => entry.historyTarget === notice.historyTarget) : undefined;
+    const id = known ?? prior?.id ?? crypto.randomUUID();
     if (!known) this.sources.set(source, id);
     const current = this.incidents.get(id);
     if (!known || current && (!current.kind || notice.kind)) this.update(id, notice, transient, redundant);

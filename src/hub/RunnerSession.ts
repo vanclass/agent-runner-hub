@@ -148,6 +148,8 @@ export class RunnerSession {
     const timeout = this.control.snapshot.state === 'ready'
       && this.control.snapshot.observationFailure?.code === 'CONTROL_COMPLETION_TIMEOUT';
     if (connection && !timeout) notifications.publish(connection.source, { text: connection.text });
+    else if (this.replacementReady) notifications.reconcilePresentation(entry =>
+      entry.kind === 'replacement' || typeof entry.text === 'object' && entry.text.key === 'lifecycle.connection');
     const communication = this.view.status === 'running' && !this.view.closing && (!connection || timeout)
       && (connection?.text ?? this.control.observationDiagnostic);
     const { features, observationFailure } = this.control.snapshot;

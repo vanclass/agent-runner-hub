@@ -868,6 +868,10 @@
     "historyIncomplete": "터미널 기록의 일부만 복원되었습니다.",
     "historyFailed": "Runner가 터미널 기록을 재생하지 못했습니다.",
     "historyUnavailable": "Runner에서 터미널 기록을 가져올 수 없습니다.",
+    "workRecovered": "작업 복구 완료",
+    "historyEmpty": "저장된 이전 터미널 출력이 없습니다.",
+    "historyUnsupported": "이 Runner는 해당 작업의 터미널 기록 조회를 지원하지 않습니다.",
+    "historyBinding": "Runner가 이 작업에 해당하는 터미널 기록을 찾지 못했습니다.",
     "historyCoverageIncomplete": "Runner가 기록의 전체 범위를 확인하지 못했습니다. 일부 로그가 누락되었을 수 있습니다.",
     "historyUnverified": "터미널 기록의 복원 여부를 확인할 수 없습니다.",
     "outputGap": "터미널 기록이 불완전합니다. 출력 {{first}}~{{last}} 구간이 누락되었습니다.",
@@ -1095,7 +1099,7 @@
       "compatibility": "{{detail}}. 이 설치에서 검증된 Runner 제어 연결을 설정하지 못했습니다. 로컬 제어 실행 호환성을 확인하세요."
     },
     "session": {
-      "admissionPending": "이전 작업이 접수 대기 중입니다. 다시 전송하기 전에 상태를 확인하세요.\n{{reason}}",
+      "admissionPending": "전송 당시 이전 작업이 접수 대기 중이었습니다. 다시 전송하기 전에 상태를 확인하세요.\n{{reason}}",
       "preparingWork": "작업 준비 중",
       "executingWork": "작업 실행 중",
       "deliveryPending": "Runner 전송 확인 대기 중",

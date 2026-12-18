@@ -329,7 +329,7 @@ test('terminal header dismissal retires saved evidence and a new identical incid
   await expect(header).toHaveCount(1);
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await toggle.click();
-  await expect(connection).toHaveAttribute('aria-expanded', 'true');
+  await expect(connection).toHaveCount(0);
   await expect(terminationDetail(page).filter({ hasText: 'Identical native error' })).toBeVisible();
   await tabs.last().click();
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
@@ -625,11 +625,9 @@ for (const scenario of ['adopts the exact context', 'retains failed evidence',
     expect((await saved(page)).tabs[0]).not.toHaveProperty('manualRecoveryRequired');
     await expect(page.locator('.runner-output-diagnostic').filter({ hasText: 'Terminal history restoration could not be confirmed' }))
       .toHaveCount(1);
-    await page.getByRole('button', { name: /^Terminal history restoration could not be confirmed/ }).click();
-    await page.getByRole('button', { name: /Dismiss message: Terminal history restoration could not be confirmed/ }).click();
-    await expect(recoveryReceipt).toHaveCount(1);
-    await recoveryReceipt.locator('.runner-status-toggle').click();
-    await recoveryReceipt.locator('.runner-status-dismiss').click();
+    await page.getByRole('button', { name: /^Work recovered.*Terminal history restoration could not be confirmed/ }).click();
+    await page.getByRole('button', { name: /Dismiss message: Work recovered/ }).click();
+    await expect(recoveryReceipt).toHaveCount(0);
     await expect(page.locator('.runner-output-diagnostic')).toHaveCount(0);
     expect((await saved(page)).tabs[0].recovery).toEqual(released);
     await expect(page.locator('.hub-activity')).toHaveText('');
@@ -657,6 +655,64 @@ for (const scenario of ['adopts the exact context', 'retains failed evidence',
   });
 }
 
+for (const [name, replay, expected] of [
+  ['empty', { disposition: 'unavailable', reason: 'no_committed_output', diagnostics: ['plain_history_missing'] },
+    'No earlier terminal output was saved.'],
+  ['damaged', { disposition: 'unavailable', reason: 'no_committed_output', diagnostics: ['journal_unreadable'] },
+    'Terminal history is unavailable'],
+  ['binding', { disposition: 'unavailable', diagnostics: ['replay_binding_unavailable:ValueError'] },
+    'could not match the terminal history'],
+  ['failed', { disposition: 'failed' }, 'could not replay terminal history'],
+  ['missing', null, 'restoration could not be confirmed'],
+]) test('paused work recovery separates history ' + name, async ({ page }) => {
+  await seed(page, [restoreRecords[2]], { recoveryContexts: [{ ...contexts[2], replay, history: replay ? undefined : null }] });
+  await page.locator('.runner-row .nav-row').click();
+  const header = page.locator('.runner-status-header').filter({ hasText: 'Work recovered' });
+  await expect(header).toHaveCount(1);
+  await expect(header).toContainText(expected);
+  await expect(header).not.toContainText('ValueError');
+  if (name === 'empty') {
+    await chooseAppPreference(page, 'settings', 'language', 'ko');
+    const translated = page.locator('.runner-status-header').filter({ hasText: '작업 복구 완료' });
+    await expect(translated).toContainText('저장된 이전 터미널 출력이 없습니다.');
+    await chooseAppPreference(page, 'settings', 'language', 'en');
+    await page.keyboard.press('Escape');
+  }
+  await expect(page.locator('.runner-status-incident')).toHaveAttribute('data-tone', name === 'empty' ? 'result' : 'warning');
+  await header.locator('.runner-status-toggle').click();
+  await header.locator('.runner-status-dismiss').click();
+  await expect(header).toHaveCount(0);
+  expect((await saved(page)).tabs[0].recovery).toEqual(restoreRecords[2]);
+  expect(await calls(page)).toHaveLength(1);
+});
+
+test('late replay refines its own incident without retiring unrelated notices', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async targets => {
+    const { RunnerRecovery } = await import('/src/hub/RunnerRecovery.ts');
+    const { RunnerStatusNotifications } = await import('/src/hub/RunnerStatusNotifications.ts');
+    const stack = new RunnerStatusNotifications();
+    const recovery = new RunnerRecovery(undefined, false, {}, () => {});
+    const show = (target, value) => {
+      recovery.replayReceipt(target, { replay_history: true }, value);
+      recovery.presentNotices(stack, true);
+      return stack.entries.map(e => e.id);
+    };
+    stack.publish({}, { text: 'retry' });
+    const [a, b] = targets;
+    const initial = show(a);
+    const both = show(b, { disposition: 'failed' });
+    const updated = show(a, { disposition: 'unavailable', reason: 'replay_binding_unavailable' });
+    const resolved = show(a, { disposition: 'displayed', source: 'journal', scope: 'numbered_task',
+      diagnostics: [], provenance_coverage: 'observed' });
+    return { initial, both, updated, resolved };
+  }, [reference(1), reference(2)]);
+  expect(result.initial).toHaveLength(2);
+  expect(result.both).toHaveLength(3);
+  expect(result.updated).toEqual(result.both);
+  expect(result.resolved).toEqual([result.initial[0], result.both[2]]);
+});
+
 test('replay negotiation and diagnostics are independent of recovery success', async ({ page }) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {
@@ -676,12 +732,20 @@ test('replay negotiation and diagnostics are independent of recovery success', a
       return recovery.history;
     });
     recovery.replayReceipt(reference, scoped, { ...receipt, disposition: 'displayed', scope: 'direct_generation' });
-    return { options, statuses, crossed: recovery.history };
+    const crossed = recovery.history;
+    const skips = ['already_displayed', 'already_connected', 'suppressed'].map(reason => {
+      recovery.replayReceipt(reference, { replay_history: false }, { disposition: 'skipped', reason });
+      return recovery.history;
+    });
+    recovery.replayReceipt(reference, scoped, { disposition: 'skipped', reason: 'suppressed' });
+    return { options, statuses, crossed, skips, unsolicited: recovery.history };
   });
   expect(result.options).toEqual([{ replay_history: true }, { replay_history: true, direct_turn_id: 'semantic' },
     { replay_history: false }, {}]);
   expect(result.statuses).toEqual(['displayed', 'incomplete', 'unavailable', 'failed', 'skipped']);
   expect(result.crossed).toBe('unverified');
+  expect(result.skips).toEqual(['skipped', 'skipped', 'skipped']);
+  expect(result.unsolicited).toBe('unverified');
 });
 
 test('exact references use Runner mode and need only the recover capability', async ({ page }) => {
@@ -908,7 +972,7 @@ test('Pure Direct capture clears only the obsolete connected observation after r
 test('connected recovery preserves four exact contexts and replays only in their original tabs', async ({ page }) => {
   await seed(page, restoreRecords, { recoveryContexts: contexts });
   const initial = await saved(page);
-  async function verify(launches, replayNotices = launches) {
+  async function verify(launches) {
     await expect.poll(() => calls(page)).toHaveLength(launches * 4);
     await expect.poll(async () => (await saved(page)).tabs.map(tab => tab.recovery)).toEqual(restoreRecords);
     for (const [index, context] of contexts.entries()) {
@@ -923,7 +987,7 @@ test('connected recovery preserves four exact contexts and replays only in their
       expect(full.split(second)).toHaveLength(launches + 1);
       if (context.history === 'incomplete')
         await expect(page.locator('.runner-output-diagnostic').filter({ hasText: 'only part of the terminal history' }))
-          .toHaveCount(replayNotices);
+          .toHaveCount(1);
     }
     expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
   }
@@ -931,7 +995,7 @@ test('connected recovery preserves four exact contexts and replays only in their
   await openAppEntry(page, 'runner', 'restart-all');
   await verify(2);
   await page.reload();
-  await verify(1, 3);
+  await verify(1);
 });
 
 test('an independent completed Task survives active Issue recovery and retired Task discovery', async ({ page }) => {

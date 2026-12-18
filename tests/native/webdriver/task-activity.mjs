@@ -108,6 +108,8 @@ async function interruptAndReconcile(hub, connection, read, capture, action, ena
 
 export function taskActivity(source, id = 'task-activity') {
   const supervised = id === 'task-supervision';
+  const incident = id === 'task-interrupted-recovery';
+  const routing = incident || id === 'task-instruction-routing';
   let root, producer, host;
   const signal = name => fs.writeFile(path.join(root, 'signals', name), '');
   return defineNativeCase({
@@ -117,7 +119,8 @@ export function taskActivity(source, id = 'task-activity') {
       producer = await stageProducer(source, root, true, './task-recovery-bootstrap.py');
       await signal('availability');
       await signal('activity');
-      if (id === 'task-instruction-routing') {
+      if (routing) {
+        if (incident) await signal('incident');
         await signal('cold-task');
         await signal('routing');
       }
@@ -141,7 +144,7 @@ export function taskActivity(source, id = 'task-activity') {
         await hub.submit('runner');
       };
       try {
-        if (id === 'task-instruction-routing') {
+        if (routing) {
           await hub.draft('single-entry', 'Single Entry\nedit');
           assert.ok((await hub.instructionState('single-entry')).rect.height > 0);
           await hub.dom.key('textarea[data-instruction]', 'z', { ctrlKey: true });
@@ -205,7 +208,7 @@ export function taskActivity(source, id = 'task-activity') {
           await browser.saveScreenshot(path.join(directory, samples.length + '-' + expected + '.png'));
         };
         if (supervised) return await verifySupervision(hub, connection, read, directory);
-        if (id === 'task-instruction-routing') {
+        if (routing) {
           const initial = await read();
           assert.ok(initial.observationCurrent && initial.observation.execution.fresh_work_eligible);
           assert.equal((await mountedRunner(browser, 'state')).sidebar, 'idle');
@@ -263,6 +266,7 @@ export function taskActivity(source, id = 'task-activity') {
           await hub.wait(() => visible('TARGET_REQUIRED'), 'Rejection was not rendered after publication');
           assert.equal((await cursor()).selectedKey, before.liveKey);
           await browser.saveScreenshot(path.join(directory, 'published.png'));
+          if (incident) await signal('stall');
           await submit(goal);
           await hub.wait(() => atGate('binding'), 'No held admission');
           const pending = await mountedRunner(browser, 'state');
@@ -289,6 +293,85 @@ export function taskActivity(source, id = 'task-activity') {
           }
           await browser.saveScreenshot(path.join(directory, 'blocked.png'));
           await signal('bind');
+          if (incident) {
+            await hub.wait(async () => await atGate('prepared') || await atGate('error') || await atGate('waiting.json'),
+              'No preparation gate', settlementMs);
+            assert.ok(await atGate('prepared'), 'Expected a materialized Task awaiting delivery');
+            await hub.wait(() => atGate('stalled'), 'Writer was not held');
+            const trace = await mountedRunner(browser, 'submission-state', { session: connection.session, instruction: goal });
+            assert.deepEqual(trace.work.map(w => w.matchesInstruction), [false, true]);
+            assert.deepEqual((await read()).references.results.map(r => r.operation), ['references.list', 'references.list']);
+            console.log('Before interrupt', trace.work.map(w => w.requestId), await cursor());
+            await submit('/interrupt');
+            await hub.wait(async () => await atGate('waiting.json') || await atGate('error'),
+              'Missing suspended state');
+            const suspended = await read();
+            const interrupts = suspended.results.filter(r => r.command === '/interrupt');
+            console.log('Interrupted', interrupts.map(r => [r.id, r.state, r.code]), suspended.activity);
+            assert.equal(interrupts.length, 1);
+            assert.ok(await atGate('cancelled'));
+            await hub.wait(async () => (await read()).observation?.execution.lifecycle_state === 'TASK_SUSPENDED'
+              && (await mountedRunner(browser, 'state')).sidebar === 'suspended', 'Suspension not observed');
+            const paused = JSON.parse(await fs.readFile(path.join(root, 'signals/waiting.json')));
+            assert.deepEqual(paused.executions, []);
+            await hub.wait(async () => (await pages()).target?.task_workload_id === paused.workload,
+              'Paused workload was not bound to the tab');
+            console.log('Paused target', paused, (await pages()).target);
+            await browser.saveScreenshot(path.join(directory, 'interrupted.png'));
+            await hub.draft('runner', goal);
+            await signal('restart');
+            await hub.tabs.openMenu(connection.tab);
+            await hub.dom.click('.hub-context-menu [data-context-item="ready"]');
+            await hub.wait(() => hub.observations.exited(connection.session), 'Original process did not exit');
+            await hub.wait(async () => !(await hub.tabs.restartStatus()).pending, 'Restart did not settle', settlementMs);
+            const after = await visibleConnection(browser, root);
+            assert.equal(after.tab, connection.tab);
+            assert.notEqual(after.session, connection.session);
+            await hub.wait(async () => await atGate('error') || await atGate('recovery.json'), 'Recovery receipt missing');
+            const receipt = JSON.parse(await fs.readFile(path.join(root, 'signals/recovery.json')));
+            console.log('Recovery decision', receipt, await pages());
+            assert.equal(receipt.reference.task_workload_id, paused.workload);
+            assert.equal(receipt.recovery_status, 'recovered');
+            assert.equal(receipt.historical_replay.reason, 'no_committed_output');
+            await hub.wait(async () => await atGate('recovered.json') || await atGate('error'),
+              'Missing paused recovery');
+            const recovered = JSON.parse(await fs.readFile(path.join(root, 'signals/recovered.json')));
+            assert.equal(recovered.workload, paused.workload);
+            assert.deepEqual(recovered.executions, []);
+            await hub.wait(async () => (await observeConnection(browser, after)).observation?.execution.lifecycle_state
+              === 'TASK_SUSPENDED' && (await pages()).target?.task_workload_id === paused.workload,
+            'Recovered suspension not observed');
+            const snapshot = await observeConnection(browser, after);
+            assert.equal(snapshot.runnerSessionId, receipt.session);
+            assert.equal(snapshot.observation.execution.owned_execution_alive, false);
+            assert.ok(!snapshot.features.results.some(r => r.operation === 'work.submit'));
+            assert.ok(!snapshot.references.results.some(r => r.operation === 'references.register'));
+            assert.ok(!snapshot.results.some(r => r.command === '/resume'));
+            await hub.wait(() => browser.execute(() => [...document.querySelectorAll('.runner-status-header')]
+              .some(el => el.checkVisibility() && el.innerText.includes('Work recovered')
+                && el.innerText.includes('No earlier terminal output'))), 'Missing recovery feedback');
+            assert.equal((await hub.instructionState('runner')).value, goal);
+            await hub.dom.key('.runner-composer textarea', 'z', { ctrlKey: true });
+            assert.equal((await hub.instructionState('runner')).value, goal);
+            const final = await pages();
+            assert.equal(final.count, 3);
+            assert.equal(final.occurrences.length, 2);
+            assert.equal(final.occurrences[1][0], before.liveKey);
+            assert.equal(final.selected, 0);
+            assert.equal(final.recovered, 'recovered');
+            assert.equal(final.replay, 'empty');
+            assert.equal(final.target.task_workload_id, paused.workload);
+            const attempts = () => browser.execute(() => [...document.querySelectorAll('.runner-status-header')]
+              .filter(node => node.innerText.includes('awaiting admission')).length);
+            assert.equal(await attempts(), 2);
+            await browser.saveScreenshot(path.join(directory, 'recovered.png'));
+            const retry = '.runner-output-diagnostic .runner-status-toggle[aria-label*="awaiting admission"]';
+            await hub.dom.click(retry);
+            await hub.dom.click('.runner-output-diagnostic .runner-status-dismiss');
+            await hub.wait(async () => await attempts() === 1, 'Independent retry was removed');
+            assert.equal((await hub.instructionState('runner')).value, goal);
+            return { directory, paused, recovered, admission, final };
+          }
           await hub.wait(async () => {
             const current = await mountedRunner(browser, 'state');
             return current.sidebar === 'running' && current.observation?.execution.owned_execution_alive
@@ -546,7 +629,7 @@ export function taskActivity(source, id = 'task-activity') {
         throw Error([error.message, state?.activity, state?.work?.code,
           JSON.stringify(state?.observation?.execution), failure.slice(-900)].join(' '));
       } finally {
-        if (id === 'task-instruction-routing') {
+        if (routing) {
           await signal('publish-output');
           await signal('bind');
         }

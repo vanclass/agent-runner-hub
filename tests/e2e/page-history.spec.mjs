@@ -92,6 +92,22 @@ test('only usable work history survives a broken cursor chain', async ({ page })
   expect(result).toEqual([{ text: 'Report\r\n', incomplete: true }, null, null]);
 });
 
+test('a cold response cannot establish an empty committed terminal', async ({ page }) => {
+  const results = await page.evaluate(async () => {
+    const { readHistory } = await import('/src/hub/runnerPageHistory.ts');
+    const read = reply => readHistory({ run_mode: 'task-run' }, async () => reply).catch(error => error.status);
+    const empty = { items: [], next_cursor: '', coverage: 'observed' };
+    return Promise.all([
+      read(undefined), read({ state: 'outcome-unknown' }),
+      read({ state: 'accepted', phase: 'completed', reply: empty }),
+      read({ state: 'accepted', phase: 'completed', reply: { ...empty, coverage: 'incomplete' } }),
+      read({ state: 'rejected', phase: 'completed', code: 'WORK_HISTORY_UNAVAILABLE' }),
+      read({ state: 'rejected', phase: 'completed', code: 'INVALID_HISTORY_CURSOR' }),
+    ]);
+  });
+  expect(results).toEqual(['unverified', 'unverified', 'unverified', 'incomplete', 'unavailable', 'failed']);
+});
+
 test('cold recovery gate, unsupported and unavailable history and late admission', async ({ page }) => {
   const results = await page.evaluate(async () => {
     const { RunnerTerminalPresentation } = await import('/src/hub/RunnerTerminalPresentation.ts');
@@ -126,6 +142,7 @@ test('cold recovery gate, unsupported and unavailable history and late admission
         control.recovery.saved = { reference: { family: 'issue-run', issue_run_id: scenario === 'overlap' ? 'exact' : 'other' } };
         control.recovery.connectedLifecycle = { terminal: false };
       }
+      if (scenario === 'unsupported') control.snapshot.features = { work: { version: 1, operations: [] } };
       pages.bind(control, scenario === 'empty' ? undefined : selector, scenario !== 'live', () => {});
       pages.observe(control);
       pages.observe(control);
@@ -139,6 +156,10 @@ test('cold recovery gate, unsupported and unavailable history and late admission
       if (scenario === 'target') control.recovery.saved = { reference: { family: 'issue-run', issue_run_id: 'other' } };
       resolve?.(scenario === 'unavailable' ? undefined : { text: scenario === 'blank' ? ' ' : 'exact', incomplete: false });
       await Promise.resolve();
+      if (scenario === 'unsupported' && presentation.notifications.entries[0]?.text.key !== 'lifecycle.historyUnsupported')
+        throw Error('Missing unsupported operation');
+      if (scenario === 'unavailable' && presentation.notifications.entries[0]?.text.key !== 'lifecycle.historyUnverified')
+        throw Error('A missing response cannot prove absence');
       if (['blank', 'unavailable', 'unsupported'].includes(scenario)
         && (pages.count !== 1 || presentation.notifications.entries.length !== 1)) throw Error('Unexpected history diagnostic');
       if (pages.viewer || pages.index !== 0 || pages.removable(0) || pages.selector(0)

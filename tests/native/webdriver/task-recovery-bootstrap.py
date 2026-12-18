@@ -166,6 +166,7 @@ def run(args, installation, signals, case):
     probe = (signals / "availability").is_file()
     continuity = probe and (signals / "continuity").is_file()
     create = availability if probe else fresh
+    incident = (signals / "incident").exists()
     supervised = (signals / "supervised").exists()
     if supervised:
         runner = case._runner(root, session)
@@ -178,6 +179,11 @@ def run(args, installation, signals, case):
         runner.session_ownership.claim()
         case.addCleanup(runner.session_ownership.release)
         case.addCleanup(runner.shutdown_interactive_startup)
+    elif incident and restart:
+        runner = case._runner(root, session)
+        del runner._worktree_content_snapshot
+        state = case._bound_recovery_state(runner)
+        target = None
     elif probe and (signals / "mixed").is_file():
         runner, state, target = availability(case, root, session, mixed=args.hub_presentation)
     else:
@@ -268,6 +274,22 @@ def run(args, installation, signals, case):
             receive = lease.next_notification
             activity_probe = (signals / "activity").is_file()
             control_fault = (signals / "control-fault").is_file()
+            if incident:
+                # The next recovery.current read can retire the native feature result.
+                send_recovery = channel._send
+
+                def capture_recovery(message):
+                    send_recovery(message)
+                    if "recovery_status" in message:
+                        receipt = {key: message.get(key) for key in
+                                   ("request_id", "reference", "recovery_status", "code", "historical_replay")}
+                        path = signals / "recovery.json"
+                        assert not path.exists(), "Unexpected repeated recovery"
+                        locations = runner._storage.observe_task_workload_locations()
+                        save_json(path, dict(receipt, session=session, predecessor=root.name,
+                                             inventory=[item.identity for item in locations.locations]))
+
+                case.enterContext(patch.object(channel, "_send", capture_recovery))
             if control_fault:
                 send = channel._send
                 def inject(message):
@@ -355,7 +377,36 @@ def run(args, installation, signals, case):
             if kernel.GetConsoleMode(output, ctypes.byref(flags)):
                 kernel.SetConsoleMode(output, flags.value | 4)
             print("\033[?2004hControlled Runner ready", flush=True)
-        routing = (signals / "routing").exists()
+        if incident and not restart:
+            preparation = runner._task_preparation_coordinator
+            checkpoint = preparation.checkpoint
+            cancel = preparation.request_cancellation
+
+            def interrupt(**kwargs):
+                decision = cancel(**kwargs)
+                if decision.accepted:
+                    (signals / "cancelled").touch()
+                return decision
+
+            def held_checkpoint(attempt, stage, **kwargs):
+                # Discovery requires a materialized Task worktree. Stop before any model delivery.
+                if stage != "after_context_manifest":
+                    return checkpoint(attempt, stage, **kwargs)
+                (signals / "prepared").touch()
+                deadline = time.monotonic() + 60
+                while not (signals / "cancelled").exists():
+                    if time.monotonic() > deadline or channel.closed:
+                        raise TimeoutError("pre-delivery interruption")
+                    try:
+                        request = requests.get(timeout=0.05)
+                    except Empty:
+                        continue
+                    controller._consume_live_input_request(request)
+                return checkpoint(attempt, stage, **kwargs)
+
+            case.enterContext(patch.object(preparation, "checkpoint", held_checkpoint))
+            case.enterContext(patch.object(preparation, "request_cancellation", interrupt))
+        routing = not restart and (signals / "routing").exists()
         pages = routing or (signals / "pages").exists()
         if routing:
             bind_work = runner._bind_fresh_task_workload
@@ -429,6 +480,11 @@ def run(args, installation, signals, case):
                     else:
                         controller._consume_live_input_request(request)
                 if probe:
+                    if incident and state.references.active_task_workload_id and state.lifecycle.lifecycle_state == "TASK_SUSPENDED":
+                        path = signals / ("recovered.json" if restart else "waiting.json")
+                        if not path.exists():
+                            save_json(path, dict(session=session, workload=state.references.active_task_workload_id,
+                                                 executions=list(state.execution.exec_run_ids)))
                     if continuity and started and (signals / "release").exists() and not (signals / "completed.json").exists():
                         for work in runner._local_work_evidence.discover(0, 100)["works"]:
                             if work["terminal"]:
@@ -579,6 +635,9 @@ def page_fixture(runner, case, signals):
         write = surface._write_transaction
 
         def held_output(value, **options):
+            if value and (signals / "stall").exists():
+                wait_for_signal(signals, "stalled", "release")
+                raise OSError("Controlled writer interruption")
             if value and (signals / "hold-output").exists() and not (signals / "writer-entered").exists():
                 wait_for_signal(signals, "writer-entered", "publish-output")
             return write(value, **options)

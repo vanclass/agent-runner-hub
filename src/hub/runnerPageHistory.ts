@@ -4,6 +4,12 @@ import type { RunnerControl } from './runnerControl';
 import type { WorkAttempt, WorkObservation } from './runnerWork';
 import type { RecoveryReference } from './RunnerRecovery';
 
+export class HistoryReadError extends Error {
+  constructor(readonly status: 'unavailable' | 'unverified' | 'failed' | 'incomplete') {
+    super(status);
+  }
+}
+
 type Range = { start: number; end: number };
 export type HistoryMessage = Range & { code?: Range[]; framed?: boolean };
 export type HistoryPage = { text: string; incomplete: boolean; messages?: HistoryMessage[] };
@@ -184,14 +190,18 @@ export async function readHistory(page: PageSelector, request: (cursor: string) 
   const ranges = new AgentRanges();
   const snapshot = (incomplete: boolean) => ranges.messages.length
     ? { text, incomplete, messages: ranges.messages } : { text, incomplete };
-  const partial = () => {
-    if (!visible) throw Error('No displayable work history');
+  const partial = (status: HistoryReadError['status'] = 'unverified') => {
+    if (!visible) throw new HistoryReadError(incomplete ? 'incomplete' : status);
     return snapshot(true);
   };
   do {
     const result = await request(cursor).catch(() => undefined);
     if (!result) return partial();
     const { state, phase, reply } = result;
+    if (state === 'failure' || state === 'not-sent') return partial('failed');
+    if (phase === 'completed' && state === 'rejected')
+      return partial(result.code === 'WORK_HISTORY_UNAVAILABLE' || record(reply) && reply.code === 'WORK_HISTORY_UNAVAILABLE'
+        ? 'unavailable' : 'failed');
     if (state !== 'accepted' || phase !== 'completed' || !record(reply) || !Array.isArray(reply.items)
       || typeof reply.next_cursor !== 'string' || cursors.has(reply.next_cursor)
       || reply.coverage !== 'observed' && reply.coverage !== 'incomplete') return partial();

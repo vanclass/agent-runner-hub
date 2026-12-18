@@ -1,5 +1,6 @@
 import { copy, record, same, type DetachSelection, type FeatureAdmission, type FeatureResult, type FeatureSnapshot } from './runnerConfigContract';
 import { msg, type HubText } from './i18n';
+import { presentHistory, replayStatus, type ReplayOptions, type HistoryStatus } from './runnerHistoryFeedback';
 import type { RunnerStatusNotifications, StatusIncident } from './RunnerStatusNotifications';
 import { matchesDetachedSettlement, type Candidate, type ExportSelection, type Target } from './workloadManagement';
 
@@ -51,9 +52,6 @@ export function detachedRecovery(value: unknown): DetachedRecovery | undefined {
           || value.project.owner === 'Workspace' && value.project.project === 'agent-workspace')
         ? { project: { owner: value.project.owner, project: value.project.project } } : {}) };
 }
-type ReplayOptions = { replay_history?: boolean; direct_turn_id?: string };
-type ReplayResult = { status: 'displayed' | 'uncorrelated' | 'skipped' | 'incomplete' | 'unavailable' | 'failed' | 'unverified';
-  reason?: string };
 export type RecoveryCapability = { version: 1; operations: string[]; lifecycle_version?: number | null;
   replay_history?: boolean; direct_turn_id?: boolean;
   connected_version?: number | null; eligibility_version?: number | null;
@@ -157,7 +155,7 @@ export class RunnerRecovery {
   get restoredTargetReplaced() {
     return !this.startupTarget || this.startupTarget !== referenceKey(this.saved?.reference);
   }
-  private replay?: ReplayResult;
+  private replay?: { status: HistoryStatus; target: string; reason?: string; presented?: boolean };
   pageReplay?: (reference: RecoveryReference) => { intact?: boolean; turn?: string; unscoped?: boolean };
 
   replayOptions(reference: RecoveryReference, cap?: RecoveryCapability | null): ReplayOptions {
@@ -171,28 +169,9 @@ export class RunnerRecovery {
   get history() { return this.replay?.status; }
 
   replayReceipt(reference: RecoveryReference, options: ReplayOptions, value: unknown) {
-    this.replay = { status: 'unverified' };
-    if (!record(value)) return;
-    const status = value.disposition ?? value.status;
-    const reason = typeof value.reason === 'string' ? value.reason : undefined;
-    if (status === 'skipped') {
-      if (reason === 'already_connected' || reason === 'already_displayed'
-        || reason === 'suppressed' && options.replay_history === false) this.replay = { status, reason };
-    } else if (status === 'failed' || status === 'unavailable' || status === 'incomplete') {
-      this.replay = { status, reason };
-    } else if (status === 'displayed') {
-      const scope = reference.family === 'task-run' ? 'numbered_task' : reference.family === 'issue-run'
-        ? 'issue_run' : options.direct_turn_id ? 'direct_turn' : 'direct_generation';
-      if (options.replay_history === undefined && value.disposition == null) this.replay = { status };
-      else if (options.replay_history !== false && value.scope === scope
-        && (!options.direct_turn_id || value.direct_turn_id === options.direct_turn_id)
-        && (value.source === 'journal' || value.source === 'terminal_history')
-        && Array.isArray(value.diagnostics) && !value.diagnostics.length) {
-        if (value.provenance_coverage === 'observed') this.replay = { status };
-        else if (value.provenance_coverage === 'uncorrelated' && value.source === 'terminal_history')
-          this.replay = { status: 'uncorrelated' };
-      }
-    }
+    this.replay = { status: replayStatus(reference, options, value),
+      reason: record(value) && typeof value.reason === 'string' ? value.reason : undefined,
+      target: referenceKey(reference) + ':' + (options.direct_turn_id ?? '') };
   }
 
   private continuationNotice?: object;
@@ -200,10 +179,9 @@ export class RunnerRecovery {
   presentNotices(notifications: RunnerStatusNotifications, connected: boolean, executingPure = false) {
     const pending = this.continuationNotice;
     const captured = this.connectedRunMode === 'pure-direct-run';
-    const reconciled = this.outcome === 'recovered' && this.restorationResult !== 'recovered'
-      && this.restorationResult?.outcome === 'partial' && this.failureTarget === referenceKey(this.connectedReference);
+    const restored = !this.failure && this.outcome === 'recovered' && referenceKey(this.connectedReference);
     notifications.reconcilePresentation(incident => !!(captured || pending) && obsoleteContinuation(incident)
-      || reconciled && incident.id === this.failureIncident);
+      || !!restored && incident.recoveryTarget === restored && incident.id === this.failureIncident);
     if (pending && connected && !executingPure) {
       notifications.publish(pending, {
         text: msg('lifecycle.continuationUnverified', { code: continuationCode }), tone: 'warning',
@@ -231,13 +209,9 @@ export class RunnerRecovery {
       }
     }
     const history = this.replay;
-    if (history && history.status !== 'displayed' && history.status !== 'skipped') {
-      notifications.publish(history, {
-        text: msg(history.status === 'incomplete' ? 'lifecycle.historyIncomplete'
-          : history.status === 'failed' ? 'lifecycle.historyFailed'
-          : history.status === 'unavailable' ? 'lifecycle.historyUnavailable' : 'lifecycle.historyUnverified'),
-        tone: 'warning',
-      });
+    if (history && !history.presented) {
+      history.presented = true;
+      presentHistory(notifications, history, history.status, history.target);
     }
   }
 
@@ -844,7 +818,8 @@ export class RunnerRecovery {
     const persisted = this.commit(connected, manual ? null : this.detached, manual);
     if (persisted || manual) {
       if (this.restoring) this.restorationResult = 'recovered';
-      this.replay ??= { status: 'unverified' };
+      if (connected.reference && !this.replay?.target.startsWith(referenceKey(connected.reference) + ':'))
+        this.replayReceipt(connected.reference, {}, undefined);
       this.outcome = 'recovered';
       this.continuationNotice = undefined;
       this.restorationFailed = false;

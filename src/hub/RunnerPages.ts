@@ -8,10 +8,11 @@ import type { RunnerLogViewportState } from './runnerLogViewportState';
 import { PageCells } from './runnerPageCells';
 import { boundaryLimit, RunnerPageStream, type PageSelector } from './runnerPageStream';
 import type { RunnerControl } from './runnerControl';
-import { coversPage, latestPageAttempt, refersTo, settledForHistory, settledPage, type HistoryPage } from './runnerPageHistory';
+import { coversPage, HistoryReadError, latestPageAttempt, refersTo, settledForHistory, settledPage, type HistoryPage } from './runnerPageHistory';
 import { same } from './runnerConfigContract';
 import type { RecoveryReference, RecoveryRecord } from './RunnerRecovery';
 import { msg } from './i18n';
+import { presentHistory, type HistoryStatus } from './runnerHistoryFeedback';
 import type { RunnerStatusNotifications } from './RunnerStatusNotifications';
 import type { WorkAttempt } from './runnerWork';
 
@@ -214,16 +215,19 @@ export class RunnerPages {
     cold.current = current;
     const supported = work.supports('work.history', selector.run_mode);
     let history: HistoryPage | undefined;
-    let diagnostic = supported ? msg('lifecycle.historyUnverified') : msg('lifecycle.historyUnavailable');
+    const cap = control.snapshot.features?.work;
+    let diagnostic: HistoryStatus = !supported && cap?.version === 1 && Array.isArray(cap.operations)
+      && (!cap.operations.includes('work.history') || !cap.run_modes?.includes(selector.run_mode))
+      ? 'unsupported' : 'unverified';
     try {
       if (supported) history = await work.history(selector, current);
-    } catch {
-      diagnostic = msg('lifecycle.historyFailed');
+    } catch (error) {
+      diagnostic = error instanceof HistoryReadError ? error.status : 'failed';
     }
     if (!current()) return;
     this.cold = undefined;
     if (!history?.text.trim()) {
-      this.notifications.publish(cold, { tone: 'warning', text: diagnostic }, true);
+      presentHistory(this.notifications, cold, diagnostic);
       this.save?.();
       return;
     }
