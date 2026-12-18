@@ -6,7 +6,9 @@ import type { ControlSnapshot, RunnerObservation } from './runnerControl';
 import type { ConnectedRunMode, RecoveryReference } from './RunnerRecovery';
 import { copy, record, same, type ConfigIdentity, type FeatureAdmission, type FeatureResult, type FeatureSnapshot } from './runnerConfigContract';
 
-export const runModes = ['pure-direct-run', 'direct-run', 'task-run', 'issue-run', 'subagent-run', 'design-run', 'art-run'] as const;
+export const selectableModes = ['pure-direct-run', 'direct-run', 'task-run', 'issue-run', 'subagent-run'] as const;
+export const runModes = [...selectableModes, 'design-run', 'art-run'] as const;
+export const selectableMode = (mode: unknown) => selectableModes.some(id => id === mode);
 export function supportsRunMode(mode: unknown): mode is typeof runModes[number] {
   return runModes.some(id => id === mode);
 }

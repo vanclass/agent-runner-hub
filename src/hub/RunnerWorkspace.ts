@@ -1,4 +1,5 @@
 import { msg, errorText, HubError, type HubText } from './i18n';
+import { productRun, type ProductRun } from './productRun';
 import { hubStorage, transientHub } from './hubStorage';
 import { emptyPresentation, type CustomDomain, type NavigationPresentation } from './RunnerNavigation';
 import { selector, type PageSelector } from './runnerPageStream';
@@ -20,6 +21,7 @@ export type RunnerTabRecord = {
   installationRoot: string;
   launchOnOpen: boolean;
   initializingMode?: string;
+  productRun?: ProductRun;
   manualRecoveryRequired?: true;
   lastVerified?: VerifiedContext;
   recoveryHint?: VerifiedContext;
@@ -48,7 +50,9 @@ function record(value: unknown): RunnerTabRecord | undefined {
     || typeof value.launchOnOpen !== 'boolean') return;
   const lastVerified = value.lastVerified === undefined ? undefined : context(value.lastVerified);
   const { initializingMode } = value;
-  if (initializingMode !== undefined && (!text(initializingMode) || !initializingMode || initializingMode === 'design-run')) return;
+  const pending = productRun(value.productRun);
+  if (value.productRun !== undefined && (!pending || pending.mode !== initializingMode)) return;
+  if (initializingMode !== undefined && (!text(initializingMode) || !initializingMode)) return;
   if (value.lastVerified !== undefined && !lastVerified) return;
   const recoveryHint = value.recoveryHint === undefined ? undefined : context(value.recoveryHint);
   if (value.recoveryHint !== undefined && !recoveryHint) return;
@@ -66,6 +70,7 @@ function record(value: unknown): RunnerTabRecord | undefined {
     ...(lastPage ? { lastPage } : {}),
     ...(failure ? { failure } : {}),
     ...(initializingMode ? { initializingMode } : {}),
+    ...(pending ? { productRun: pending } : {}),
     ...(incidents ? { incidents } : {}),
     ...(retiredRecoveryTargets.length ? { retiredRecoveryTargets } : {}),
     ...(workCompletionUrl ? { workCompletionUrl } : {}),

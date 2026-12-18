@@ -21,6 +21,13 @@ export async function configure(page) {
   await expect.poll(() => page.evaluate(() => window.__nativeFixture.acknowledgements.length)).toBeGreaterThan(0);
 }
 
+export async function launchProduct(page, mode, product = 'Exact', members = [product], registration = product) {
+  const count = await page.locator('.runner-row').count();
+  await page.evaluate(run => window.__nativeFixture.nativeEvent('project-product-run',
+    { id: crypto.randomUUID(), run }), { mode, product, registration, members });
+  await expect(page.locator('.runner-row')).toHaveCount(count + 1);
+}
+
 export async function activePty(page) {
   const rows = page.locator('.xterm-rows');
   await expect(rows).toContainText(/pty-\d+:/);

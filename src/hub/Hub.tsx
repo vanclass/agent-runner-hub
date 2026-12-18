@@ -5,6 +5,8 @@ import { checkpoint, retained, inventory, reportRendering } from './hubAttachmen
 import { RunnerSessions } from './RunnerSessions';
 import { useHubWindowLifecycle } from './useHubWindowLifecycle';
 import { Sidebar } from './Sidebar';
+import { useProductRuns } from './ProductRunActions';
+import { productRun } from './productRun';
 import { SidebarDivider } from './SidebarDivider';
 import { HubOperationPanel } from './HubOperationPanel';
 import { useHubOperations } from './HubOperations';
@@ -197,6 +199,13 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     const { session } = sessions.add(installation.root, placement);
     setSelectedId(session.view.id);
   }
+  useProductRuns(useCallback(value => {
+    const run = productRun(value);
+    if (!run || !installation || setupRequired) return;
+    const { session } = sessions.add(installation.root, { kind: 'manual', mode: run.mode, productRun: run });
+    setSelectedId(session.view.id);
+    return session.view.name;
+  }, [sessions, installation, setupRequired]));
   function closeRunner(id: string) {
     if (sessions.close(id)) selectAfterRemoval([id]);
   }

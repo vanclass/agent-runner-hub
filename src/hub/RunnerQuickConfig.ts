@@ -5,7 +5,8 @@ import { copy, isDirectRunMode, locationFields, same, type ConfigDesired, type C
 import type { RunMode } from './RunnerNavigation';
 import type { HubSelections } from './HubSelections';
 import { appliedRunMode, confirmedSettings, planDiagnostic, type ConfigApplication, type RunnerConfigService } from './RunnerConfigService';
-import type { ControlSnapshot } from './runnerControl';
+import type { ControlSnapshot, RunnerControl } from './runnerControl';
+import { bindProduct, type ProductRun } from './productRun';
 import type { RunnerControlConnection } from './runnerControlTransport';
 import type { RunnerCommands } from './RunnerCommands';
 import { RunnerConfigConfirmation } from './RunnerConfigConfirmation';
@@ -133,7 +134,9 @@ export class RunnerQuickConfig {
     this.feedback.showCommandDetail(msg('assignment.initializeMode'));
   }
 
-  initializeMode(mode: RunMode, ownsTab: () => boolean) {
+  get initializationFailed() { return !!this.modeAttempt?.failed; }
+
+  initializeMode(mode: RunMode, ownsTab: () => boolean, product?: { request: ProductRun; control: RunnerControl }) {
     const { config, snapshot, authenticated: connection } = this.control;
     const owner = this.selections();
     if (!owner || !connection || same(this.modeAttempt?.connection, connection)
@@ -150,10 +153,16 @@ export class RunnerQuickConfig {
     const fail = () => {
       if (!current()) return;
       attempt.failed = true;
-      this.feedback.showCommandDetail(msg('assignment.initializeMode'));
+      this.feedback.showCommandDetail(msg(product ? 'quick.productFailed' : 'assignment.initializeMode'));
     };
     void config.serializeSelection(async () => {
       if (!current()) return;
+      if (product) {
+        if (!await bindProduct(product.control, product.request, current) || !current()) return fail();
+        owner.synchronizeConfirmed(config, { run_mode: mode });
+        this.feedback.changed();
+        return;
+      }
       if (!matches()) {
         if (config.uncertain || config.reservationPending || !this.control.observationFresh) return fail();
         const { application } = await this.applySelection({ run_mode: mode }, undefined, undefined, current);

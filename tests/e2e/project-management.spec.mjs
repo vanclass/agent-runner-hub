@@ -254,7 +254,9 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
         switch (command) {
           case 'plugin:event|listen': listeners.set(args.handler, args); return args.handler;
           case 'plugin:event|unlisten': listeners.delete(args.eventId); return;
-          case 'plugin:event|emit_to': window.managementFixture.updates.push(args.payload); return;
+          case 'plugin:event|emit_to':
+            if (args.event === 'project-product-run') return window.productEntry?.(args.payload);
+            window.managementFixture.updates.push(args.payload); return;
           case 'project_management_appearance': return { language: 'en', theme: 'light' };
           case 'project_management_destination': {
             const next = destination;
@@ -849,6 +851,8 @@ test('inline information retains staged edits and resumes after the rejected fie
   const organization = page.getByRole('textbox', { name: 'Organization Name' });
   const next = page.getByRole('button', { name: 'Continue', exact: true });
   await expect(organization).toHaveValue('');
+  await expect(page.getByText(/Pending registrations cannot run/)).toBeVisible();
+  await expect(page.getByRole('button', { name: /^(Design|Art) Run$/ })).toHaveCount(0);
   await page.evaluate(() => window.managementFixture.language('ko'));
   await expect(page.getByRole('textbox', { name: '조직명', exact: true })).toHaveValue('');
   await page.evaluate(() => window.managementFixture.language('en'));

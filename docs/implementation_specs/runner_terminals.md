@@ -270,6 +270,8 @@ Work admission is per advertised operation and selected known mode, including su
 
 ### Design Run
 
+Use [Product Settings](project_management.md#product-execution) to start either Product mode. The tab keeps its own ID and editable name. Its additional [label](../../src/hub/RunnerTabIdentity.ts) follows the authenticated Product, domain and operation. For a registered concept, Runner owns the choice between a fresh design and modification.
+
 The session's [Design selection](../../src/hub/DesignSelection.tsx) uses [Quick Settings](runner_session_config.md#runner-quick-settings) for a registered Project. Opening Design requests `/subject --list` on demand. [RunnerCommands](../../src/hub/RunnerCommands.ts) retains the completed subject rows within the authenticated session, connection generation, Provider, mode and Project binding. Refresh after changing DKL or concepts externally. The shared Quick Settings options show each service ID and registration state. Either kind can be selected with `/subject ID`. Only authenticated `design_run` supplies the binding, registration flag, concept path and reference integrity. Runner can decline a change to a bound discussion. Inspect changed, missing or unsupported references in Design before choosing a repair in the composer.
 
 Advisor messages use advertised Work submission. The design_advisor turn belongs to Design Run even when its work identity is a subagent turn. Read responses and questions in Runner output. Repeated `/brief` commands do not stage Issue Run work. Run or `/run` invokes registration directly, preserving inline instructions including `reference accept`, `reference remove`, `reference replace` and pre-admission `restart`.

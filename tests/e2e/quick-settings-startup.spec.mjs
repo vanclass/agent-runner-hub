@@ -10,6 +10,27 @@ const updatedModels = [
   { id: 'added', reasoning_efforts: ['high'], service_tiers: ['default', 'fast'] },
 ];
 
+test('legacy Product modes remain recognizable on tabs and stay out of new mode choices', async ({ page }) => {
+  await restore(page, [null], { singleEntry: { runMode: 'design-run' }, design: {}, brief: true });
+  const mode = quickField(page, 'Run Mode');
+  await expect(mode).not.toContainText('Design Run');
+  await mode.click();
+  await expect(quickMenu(page)).not.toContainText(/Design Run|Art Run/);
+  await page.keyboard.press('Escape');
+  await runner(page, 0).click();
+  for (const [value, label] of [['design-run', 'Design Run'], ['art-run', 'Art Run']]) {
+    await page.evaluate(async value => {
+      const fixture = window.__nativeFixture;
+      fixture.sessions.get('pty-1').feature.config.current.run_mode = value;
+      await fixture.publish('pty-1', true);
+    }, value);
+    await expect(mode).toHaveText(label);
+    await mode.click();
+    await expect(quickMenu(page)).not.toContainText(/Design Run|Art Run/);
+    await page.keyboard.press('Escape');
+  }
+});
+
 test('future mode survives cold restoration, external activation and reconnect until explicit recovery', async ({ page }) => {
   const future = { runMode: 'future-run' };
   await restore(page, [future], { singleEntry: future, startupConfig: { 'pty-1': {

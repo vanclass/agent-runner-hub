@@ -1,4 +1,4 @@
-import { supportsRunMode } from './runnerWork';
+import { selectableMode } from './runnerWork';
 import { same } from './runnerConfigContract';
 import type { ControlSnapshot, RunnerControl } from './runnerControl';
 import { RunnerOptionCatalogs } from './RunnerOptionCatalogs';
@@ -146,7 +146,7 @@ export class StartupDefaults {
 
   async change(control: DefaultControl, scope: Scope, edit: Edit): Promise<Decision | undefined> {
     const id = key(scope);
-    if (scope.setting === 'run_mode' && (!supportsRunMode(edit.value)
+    if (scope.setting === 'run_mode' && (!selectableMode(edit.value)
       || !control.snapshot.features?.startupDefaults?.run_modes.includes(edit.value))) return;
     if (this.busy(scope) || this.read(scope)?.revision !== edit.revision) return;
     this.pending.add(id);

@@ -1,4 +1,4 @@
-import { test, expect, useRunnerTestSettings, transport, configure, create, activePty } from './runner-test-setup.mjs';
+import { test, expect, useRunnerTestSettings, transport, configure, launchProduct, activePty } from './runner-test-setup.mjs';
 import { chooseQuick, quickField, quickMenu } from './quick-settings-actions.mjs';
 import { chooseAppPreference } from './application-menu.mjs';
 import { hoverDrop } from './runner-drag-fixture.mjs';
@@ -14,8 +14,7 @@ async function open(page, design = {}, projects = []) {
   await transport(page, undefined, { auto: true, work: true, quick: true, brief: true,
     runResult: 'pending', workMode: 'succeeded', extraTargetProjects: projects, design });
   await configure(page);
-  await create(page);
-  await chooseQuick(page, 'Run Mode', 'Design Run');
+  await launchProduct(page, 'design-run', design.product);
   await expect(quickField(page, 'Run Mode')).toHaveText('Design Run');
   await expect(quickField(page, 'Design')).toHaveText('—');
   return activePty(page);
@@ -31,12 +30,12 @@ const outcome = (page, id, value) => page.evaluate(({ id, value }) => {
   window.__nativeFixture.sessions.get(id).design.outcome = value;
 }, { id, value });
 
-test('Single Entry keeps an unbound Design message in its new tab', async ({ page }) => {
+test('Product entry keeps a Design message until subject selection', async ({ page }) => {
   await transport(page, undefined, { auto: true, work: true, quick: true, brief: true,
     runResult: 'pending', workMode: 'succeeded', design: {} });
   await configure(page);
-  await chooseQuick(page, 'Run Mode', 'Design Run');
-  await chooseQuick(page, 'Project / Target', 'Exact');
+  await launchProduct(page, 'design-run');
+  await expect(quickField(page, 'Project / Target')).toContainText('Exact');
   await send(page, 'Start with typography');
   await expect(quickField(page, 'Design')).toHaveText('—');
   await expect(input(page)).toHaveValue('Start with typography');
@@ -62,7 +61,7 @@ test('Design commands and invocation work without work.submit or recovery famili
 test('Design Run selects a project and domain, discusses and registers through Run', async ({ page }) => {
   const id = await open(page);
   await quickField(page, 'Design').click();
-  await expect(quickMenu(page)).toContainText('registered project');
+  await expect(quickMenu(page)).toContainText('web-app-ui');
   await page.keyboard.press('Escape');
   await bind(page);
   await expect(quickField(page, 'Design')).toContainText('New');
@@ -93,7 +92,7 @@ test('Design Run selects a project and domain, discusses and registers through R
 test('Design Run keeps domain IDs and reference evidence and routes resume as a command', async ({ page }) => {
   const drift = ['changed', 'missing', 'unsupported'].map(status => ({ path: status + '.png', purpose: 'spacing',
     expected: 'a'.repeat(64), observed: status === 'changed' ? 'b'.repeat(64) : null, status }));
-  const id = await open(page, { drift }, ['Second']);
+  const id = await open(page, { drift, product: 'Second' }, ['Second']);
   await bind(page, 'Second', 'editor-layout');
   await expect(quickField(page, 'Design')).toContainText('Existing');
   await quickField(page, 'Design').click();
@@ -153,7 +152,7 @@ test('Design menu reuses rows, refreshes on demand and follows Project and langu
   await expect(field).toBeFocused();
   await field.click();
   await quickMenu(page).getByText('Refresh domains').click();
-  await expect.poll(commands).toEqual(['/subject --list', '/subject --list']);
+  await expect.poll(commands).toEqual(['/subject product Exact', '/subject --list', '/subject --list']);
   await page.keyboard.press('Escape');
   await chooseQuick(page, 'Project / Target', 'Second');
   await chooseAppPreference(page, 'settings', 'language', 'ko');
@@ -163,7 +162,7 @@ test('Design menu reuses rows, refreshes on demand and follows Project and langu
   await expect(option).toContainText('등록됨');
   expect(await option.evaluate(node => node.getBoundingClientRect().right <= innerWidth)).toBe(true);
   await option.click();
-  await expect.poll(commands).toEqual(['/subject --list', '/subject --list', '/subject --list', '/subject web-app-ui']);
+  await expect.poll(commands).toEqual(['/subject product Exact', '/subject --list', '/subject --list', '/subject --list', '/subject web-app-ui']);
 });
 
 test('rejected Design subject leaves the binding, discussion and draft intact', async ({ page }) => {
@@ -178,7 +177,7 @@ test('rejected Design subject leaves the binding, discussion and draft intact', 
   await expect(quickField(page, 'Design')).toContainText('web-app-ui');
   await expect(input(page)).toHaveValue('Keep discussing this project');
   expect(await page.evaluate(() => window.__nativeFixture.commands.map(c => c.command)))
-    .toEqual(['/subject --list', '/subject web-app-ui', '/subject --list', '/subject editor-layout']);
+    .toEqual(['/subject product Exact', '/subject --list', '/subject web-app-ui', '/subject --list', '/subject editor-layout']);
 });
 
 test('Design Run discovery diagnostics, retry, invalid selection and cancellation', async ({ page }) => {
@@ -213,10 +212,10 @@ test('Design placement, delayed discovery and restored tabs keep separate identi
   await quickField(page, 'Design').click();
   await expect.poll(() => page.evaluate(() => window.__nativeFixture.commands.at(-1)?.command)).toBe('/subject --list');
   await page.keyboard.press('Escape');
-  await group.locator('.add-runner').click();
+  await launchProduct(page, 'design-run', 'Second');
   await expect(group.locator('.runner-row')).toHaveCount(2);
   await page.evaluate(() => window.__nativeFixture.resumeWrites());
-  await chooseQuick(page, 'Run Mode', 'Design Run');
+  await expect(quickField(page, 'Project / Target')).toContainText('Second');
   await bind(page, 'Second', 'editor-layout');
   const before = await ids(group);
   await hoverDrop(page, group.locator('.runner-row').last(), group.locator('.runner-row').first(), false);
@@ -419,8 +418,8 @@ test('A delayed admission cannot claim a replacement Runner or another tab', asy
   await display(page, 'run-mode');
   const group = domain(page, 'design-run');
   const first = await group.locator('.runner-row').getAttribute('data-runner-id');
-  await group.locator('.add-runner').click();
-  await chooseQuick(page, 'Run Mode', 'Design Run');
+  await launchProduct(page, 'design-run', 'Second');
+  await expect(quickField(page, 'Project / Target')).toContainText('Second');
   await bind(page, 'Second', 'editor-layout');
   await send(page, '/resume');
   await expect(page.locator('.xterm-rows')).toContainText('Resumed registration');

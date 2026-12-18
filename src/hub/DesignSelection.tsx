@@ -91,7 +91,9 @@ export function useDesignSelection(control: RunnerControl, follow: () => void, p
         && next.presentationGeneration === snapshot.presentationGeneration
         && next.observation?.run_mode === run_mode
         && next.observation.selection.agent_id === observation?.selection.agent_id
-        && JSON.stringify(next.observation.target) === JSON.stringify(target);
+        && JSON.stringify(next.observation.target) === JSON.stringify(target)
+        && (!design?.target?.product_id || JSON.stringify((artMode ? next.observation.art_run
+          : next.observation.design_run)?.target) === JSON.stringify(design.target));
     };
     const available = () => currentScope() && control.tabCommand('/subject').state === 'available';
     const observed = () => {

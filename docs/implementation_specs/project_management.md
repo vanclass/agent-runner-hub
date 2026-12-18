@@ -89,6 +89,14 @@ Expanded and copied diagnostics use the same allowlisted projection of Runner's 
 
 Settings retains structured `release_result` diagnostics by Worker, draft and interaction. Matching completion and release events may arrive in either order. Terminal status and actionable release details remain visible together, with the same Details and Copy projection. Starting another interaction selects its own evidence.
 
+## Product execution
+
+[Product Settings](../../src/hub/ProjectSettingsScreen.tsx) uses the selected registration from `projects.list`. The [window handoff](../../src/hub/ProductRunActions.tsx) sends its key, registration ID if present, repository member keys and mode. Draft text, proposed locations and Settings actions stay in the management window. The receipt identifies the allocated tab only.
+
+[Product setup](../../src/hub/productRun.ts) matches the members against the Runner session's available Project targets. Exactly one must match. The tab requests its mode and Project together through Session Config, checks the observed target, then uses `/subject product <key>`. Interaction requires a bound Project and matching Product key and ID in the authenticated mode observation. A legacy registration without an ID still requires a Runner-issued Product ID. A missing or ambiguous owner or mismatched binding leaves the tab blocked. Closing it has no Settings effect.
+
+[Interaction checks](../../tests/e2e/product-run.mjs) connect the two rendered windows through simulated events. The [native Design case](../../tests/native/webdriver/configuration.mjs) uses the installed Runner.
+
 ## Main Hub integration
 
 The Project menu indicator prioritizes unacknowledged errors over active work. The [Hub operation panel](runner_terminals.md#hub-operation-panel) uses the shared native observation for waiting and assigned Project jobs. A waiting job uses native queue cancellation. An admitted operation uses its cancellable receipt and exact operation ID. Settings and the panel expose feature cancellation only while Runner's current Settings view advertises `settings.cancel_action` for the active interaction. The continuation uses the original Worker, draft and advertised interaction. Generic busy state does not affect availability. Incomplete cleanup remains visible for that interaction while the native observer keeps the originating assignment available for reconciliation.

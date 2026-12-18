@@ -101,16 +101,17 @@ test('future mode stays visible and inert in both menus and saved startup stars'
 });
 
 
-test('Design Run star updates the global mode across tabs without choosing a domain', async ({ page }) => {
+test('Only ordinary modes offer startup stars and update the global mode across tabs', async ({ page }) => {
   await prepare(page, undefined, { brief: true, design: {} });
   await trigger(page, 'mode').click();
-  await star(page, 'design-run').click();
-  await expect(star(page, 'design-run')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('.quick-option:is([value="design-run"], [value="art-run"])')).toHaveCount(0);
+  await star(page, 'issue-run').click();
+  await expect(star(page, 'issue-run')).toHaveAttribute('aria-pressed', 'true');
   await page.keyboard.press('Escape');
   await runner(page, 1).click();
   await trigger(page, 'mode').click();
-  await expect(star(page, 'design-run')).toHaveAttribute('aria-pressed', 'true');
-  expect(await writes(page)).toMatchObject([{ setting: 'run_mode', value: 'design-run' }]);
+  await expect(star(page, 'issue-run')).toHaveAttribute('aria-pressed', 'true');
+  expect(await writes(page)).toMatchObject([{ setting: 'run_mode', value: 'issue-run' }]);
   expect((await evidence(page)).flatMap(effects)).toEqual([]);
 });
 

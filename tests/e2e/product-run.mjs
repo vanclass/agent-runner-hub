@@ -1,0 +1,124 @@
+import { test, expect, configure, launchProduct, transport } from './runner-test-setup.mjs';
+import { quickField, chooseQuick, quickMenu } from './quick-settings-actions.mjs';
+import { display, domain, ids } from './runner-navigation-fixture.mjs';
+
+async function mainWindow(page, startupConfig) {
+  await transport(page, undefined, { auto: true, work: true, quick: true, brief: true, startupConfig,
+    extraTargetProjects: ['Game', 'Flat'], design: { ids: {
+      Game: 'a'.repeat(32), Other: 'b'.repeat(32), Flat: 'c'.repeat(32),
+    } } });
+  await configure(page);
+}
+
+async function connect(manager) {
+  const main = await manager.context().newPage();
+  await mainWindow(main);
+  await main.exposeFunction('receipt', payload => manager.evaluate(value =>
+    window.managementFixture.emit(value, 'project-product-run-receipt'), payload));
+  await main.evaluate(() => {
+    const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    bridge.invoke = (method, args, ...rest) => args?.event === 'project-product-run-receipt' && method.endsWith('emit_to')
+      ? window.receipt(args.payload) : invoke(method, args, ...rest);
+  });
+  await manager.exposeFunction('productEntry', payload => main.evaluate(value =>
+    window.__nativeFixture.nativeEvent('project-product-run', value), payload));
+  return main;
+}
+
+const launch = async (manager, mode) => {
+  await manager.getByRole('button', { name: mode, exact: true }).click();
+  await expect(manager.locator('.product-runs')).toContainText('Check setup');
+};
+
+export function productCases(openManagement, multi) {
+  for (const close of [true, false]) test('Delayed Product plan ' + (close ? 'cancelled by closure' : 'finishes out of order'),
+    async ({ page }) => {
+      test.setTimeout(60000);
+      await mainWindow(page, { 'pty-1': { holdOperation: 'session_config.plan' } });
+      await launchProduct(page, 'design-run');
+      await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1')?.feature.config.requests
+        .some(request => request.operation === 'session_config.plan'))).toBe(true);
+      await expect(page.locator('textarea[data-instruction]')).toBeDisabled();
+      await launchProduct(page, 'art-run', 'Game', ['Game'], 'a'.repeat(32));
+      await expect(quickField(page, 'Run Mode')).toHaveText('Art Run');
+      const first = page.locator('.runner-row').first();
+      if (close) {
+        await first.locator('.nav-row').click({ button: 'middle' });
+        await page.locator('.tab-close-confirm').click();
+        await expect(page.locator('.runner-row')).toHaveCount(1);
+      }
+      await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1')?.feature.config.complete());
+      if (!close) await expect(first.locator('.status-dot.idle')).toBeVisible();
+      await expect(quickField(page, 'Project / Target')).toContainText('Game');
+      await expect(quickField(page, 'Run Mode')).toHaveText('Art Run');
+      expect(await page.evaluate(() => window.__nativeFixture.commands.map(row => row.command)))
+        .toEqual(close ? ['/subject product Game'] : ['/subject product Game', '/subject product Exact']);
+    });
+
+  test('Product launch and closure leave name, folder, navigation and draft untouched', async ({ page }) => {
+    const main = await connect(page);
+    await openManagement(page, 'settings-controls');
+    const selected = page.getByRole('button', { name: 'Game', exact: true });
+    await selected.click();
+    const name = page.getByRole('textbox', { name: 'Name', exact: true });
+    const folder = page.getByRole('textbox', { name: 'Folder', exact: true });
+    await name.fill('Pending title');
+    await folder.fill('C:/pending');
+    const before = await page.evaluate(() => window.managementFixture.requests);
+    await launch(page, 'Design Run');
+    await expect(quickField(main, 'Project / Target')).toContainText('Game');
+    await chooseQuick(main, 'Design', 'web-app-ui New');
+    const tab = main.locator('.runner-row');
+    await expect(tab).toContainText('Game · web-app-ui');
+    await tab.locator('.nav-row').click({ button: 'middle' });
+    await main.locator('.tab-close-confirm').click();
+    await expect(tab).toHaveCount(0);
+    await expect(name).toHaveValue('Pending title');
+    await expect(folder).toHaveValue('C:/pending');
+    await expect(selected).toHaveAttribute('aria-current', 'true');
+    expect(await page.evaluate(() => window.managementFixture.requests)).toEqual(before);
+  });
+
+  test('Product tabs share an owner while keeping independent subjects, repeated entries and modes', async ({ page }) => {
+    test.setTimeout(90000);
+    const main = await connect(page);
+    await multi(page);
+    for (const product of ['Game', 'Other', 'Other', 'Flat']) {
+      await page.getByRole('button', { name: product, exact: true }).click();
+      await launch(page, 'Design Run');
+      await expect(quickField(main, 'Project / Target')).toContainText(product === 'Flat' ? 'Flat' : 'Game');
+      await chooseQuick(main, 'Design', 'web-app-ui New');
+      await expect(main.locator('.runner-row.active')).toContainText(product + ' · web-app-ui');
+    }
+    await page.getByRole('button', { name: 'Other', exact: true }).click();
+    await launch(page, 'Art Run');
+    await chooseQuick(main, 'Design', 'Store UI');
+    await chooseQuick(main, 'Design', 'Full inspection');
+    await display(main, 'run-mode');
+    const design = domain(main, 'design-run');
+    await expect(design.locator('.runner-row')).toHaveCount(4);
+    expect(new Set(await ids(design)).size).toBe(4);
+    await expect(domain(main, 'art-run')).toContainText('Other · shop · inspect');
+    await expect(design.locator('.add-runner')).toHaveCount(0);
+    await display(main, 'custom');
+    await expect(main.locator('.runner-row')).toHaveCount(5);
+    await display(main, 'unified');
+    await main.keyboard.press('Control+1');
+    await expect(main.locator('.runner-row.active')).toContainText('Game · web-app-ui');
+  });
+
+  test('A mismatched Product receipt never enables submission or changes another tab', async ({ page }) => {
+    await mainWindow(page);
+    await quickField(page, 'Run Mode').click();
+    await expect(quickMenu(page)).not.toContainText(/Design Run|Art Run/);
+    await page.keyboard.press('Escape');
+    await launchProduct(page, 'design-run', 'Game', ['Game'], 'wrong');
+    await expect(page.getByRole('status').filter({ hasText: 'Could not verify' })).toBeVisible();
+    await expect(page.locator('textarea[data-instruction]')).toBeDisabled();
+    await launchProduct(page, 'art-run', 'Absent');
+    await expect(page.getByRole('status').filter({ hasText: 'Could not verify' })).toBeVisible();
+    await launchProduct(page, 'art-run', 'Game', ['Game'], 'a'.repeat(32));
+    await expect(quickField(page, 'Run Mode')).toHaveText('Art Run');
+    await expect(page.locator('textarea[data-instruction]')).toBeEnabled();
+  });
+}

@@ -1,4 +1,5 @@
 import { test, expect } from '../../.project-config/managed/web-app-testing/fixture.mjs';
+import { productCases } from './product-run.mjs';
 
 function bridge() {
   let input = false, review, applied, settings, order;
@@ -12,7 +13,7 @@ function bridge() {
     const previous = { backend: 'git', management_mode: 'local', repository_name: 'observed',
       github_token: { protected: true, configured: true }, auto_commit_publish: false };
     const draft_id = 'shared';
-    const root = { draft_id: 'config', screen: 'root', entries: [row('structure', 'Convert')], path: [],
+    const root = { draft_id: 'config', screen: 'project_settings_root', entries: [row('structure', 'Convert')], path: [],
       closed: false, busy: false };
     const failure = failure_code => response(undefined, 'rejected', { failure_code, guidance: 'Reopen the exact Project' });
     switch (method) {
@@ -71,6 +72,7 @@ export function multiCases(openManagement) {
     await openManagement(page, 'multi');
     await page.getByRole('button', { name: 'Game', exact: true }).click();
   };
+  productCases(openManagement, open);
   test('Multi groups follow exact captured order and keep selection', async ({ page }) => {
     await open(page);
     const sidebar = page.locator('.management-projects');

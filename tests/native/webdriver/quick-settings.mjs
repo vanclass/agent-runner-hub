@@ -147,7 +147,8 @@ export function quickSettings(runnerRoot, entryOnly = false, latestOnly = false)
         const labels = new Map([['pure-direct-run', 'Pure Direct Run'], ['direct-run', 'Direct Run'],
           ['task-run', 'Task Run'], ['issue-run', 'Issue Run'], ['subagent-run', 'Subagent Run'], ['design-run', 'Design Run'], ['art-run', 'Art Run']]);
         assert.equal(entryModes[0].value, '—');
-        assert.deepEqual(entryModes.slice(1).map(option => option.id), inventorySource.options.run_modes);
+        assert.deepEqual(entryModes.slice(1).map(option => option.id),
+          inventorySource.options.run_modes.filter(mode => !['design-run', 'art-run'].includes(mode)));
         for (const option of entryModes.slice(1)) {
           assert.equal(option.value, labels.get(option.id) ?? option.id);
           assert.equal(option.enabled, labels.has(option.id));

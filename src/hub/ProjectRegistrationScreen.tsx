@@ -60,6 +60,8 @@ export function ProjectRegistrationScreen({ kind, view, attempt, active, disable
         ← {t('project.title')}
       </button>}
       {view.unavailable && <p role="alert">{t('project.registrationUnavailable')}</p>}
+      {wizard && page.entries.some(entry => entry.id === 'project.metadata.product_name') &&
+        <small>{t('quick.productUnavailable')}</small>}
       {asRecord(page.review).recovered_pending === true && <p role="status">{t('project.pendingLinkReview')}</p>}
       {page.restoredEntry && <p role="status">{t('project.recovery')} · {page.restoredEntry.label}</p>}
       {refresh && (page.refresh_available || page.recovery_projection_unavailable) && !view.unavailable &&

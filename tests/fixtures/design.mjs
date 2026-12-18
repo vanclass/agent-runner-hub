@@ -22,15 +22,24 @@ export function installDesign(session, present, options) {
       const [name, argument] = result.command.split(' ');
       const domain = argument === '--list' ? undefined : argument;
       Object.assign(result, { state: 'accepted', phase: 'completed', ownerStatus: 'SUCCESS' });
+      if (result.command.startsWith('/subject product ')) {
+        const product = result.command.slice('/subject product '.length);
+        const project = view.target.project;
+        state.binding = { project, product, product_id: options.ids?.[product] ?? product, generation: product };
+        const key = view.run_mode === 'art-run' ? 'art_run' : 'design_run';
+        view[key] = { target: state.binding, domain: '', stage: 'domain', registered: false, operation: null,
+          concept: null, revision: null, reference_integrity: [] };
+        return;
+      }
       if (view.run_mode === 'art-run' && name === '/subject') {
         const project = view.target.project;
         if (view.art_run?.target.project !== project) view.art_run = null;
         if (domain) {
-          if (view.art_run) view.art_run.operation = domain;
-          else view.art_run = { target: { project, generation: project }, domain, registered: true,
+          if (view.art_run?.domain) view.art_run.operation = domain;
+          else view.art_run = { target: view.art_run?.target ?? { project, generation: project }, domain, registered: true,
             stage: 'operation', operation: '', revision: 'source', concept: 'concept.json', reference_integrity: [] };
           result.art = view.art_run;
-        } else if (view.art_run) {
+        } else if (view.art_run?.domain) {
           result.stage = 'operation';
           result.subjects = [{ id: 'inspect', label: 'Full inspection', registered: true },
             { id: 'inspect-with-correction', label: 'Full inspection and correction', registered: true }];
@@ -56,7 +65,8 @@ export function installDesign(session, present, options) {
         else {
           const project = view.target.project;
           const registered = project === 'Second';
-          view.design_run = { target: { project, generation: project }, domain, registered,
+          view.design_run = { target: state.binding?.project === project ? state.binding
+            : { project, generation: project }, domain, registered,
             revision: 'baseline', concept: registered ? 'concept.json' : null, reference_integrity: options.drift ?? [] };
           present(project + ' · ' + domain);
         }

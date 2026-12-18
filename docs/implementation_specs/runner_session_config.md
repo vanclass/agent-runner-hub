@@ -114,7 +114,7 @@ The browser cases in `tests/e2e/quick-settings-startup.spec.mjs`, `tests/e2e/qui
 
 ## UI and evidence destinations
 
-Design Run and [Art Run](runner_terminals.md#art-run) expose the [Design control](runner_terminals.md#design-run) next to Project / Target in the Runner tab. Repository targeting and mode defaults use the normal Session Config options. The domain is discussion state and is excluded from saved defaults and startup stars. Single Entry transfers an ordinary message into an unbound tab as a draft. Select the domain and any required operation there and send the draft to begin discussion.
+Start Design Run and [manual Art Run](runner_terminals.md#art-run) from [Product Settings](project_management.md#product-execution). Both remain recognized session modes. Ordinary mode choices and startup stars exclude them. After binding, use the [Design control](runner_terminals.md#design-run) next to Project / Target to select the subject and any required operation. The subject belongs to the Runner discussion and stays out of saved defaults.
 
 ### Startup defaults in Quick Settings
 

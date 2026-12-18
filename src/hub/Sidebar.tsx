@@ -5,6 +5,7 @@ import { dropSettlement, navigationDragThreshold, settleNavigationDrop } from '.
 import { SidebarGroupContainer, type SidebarGroupRegistration } from './SidebarGroup';
 import type { DomainCapture, RunnerDomain, RunnerDrop, RunnerPlacement } from './RunnerNavigation';
 import { domainPlacement, InlineNavigationName, RunnerDomainHeading, type DomainManagement } from './RunnerDomainHeading';
+import { selectableMode } from './runnerWork';
 import type { RunnerView } from './model';
 import { AccountAvatar, EditAccountAvatarButton } from './AccountAvatar';
 import { ProviderIcon } from './ProviderIcon';
@@ -82,7 +83,7 @@ function RunnerRow({ runner, active, tabControls, onSelect, onRename, onRemove, 
           setMenu({ x: rect.left, y: rect.bottom, invoker: event.currentTarget });
         }
       }}
-      title={runner.name}>
+      title={[runner.productLabel, runner.name].filter(Boolean).join(' · ')}>
       <RunnerTabContent runner={runner}
         avatar={runner.accountIdentity && <span className="runner-avatar-slot" aria-hidden="true" />} />
     </button>
@@ -400,9 +401,10 @@ export function Sidebar({ managementGroups, domains, domainManagement, runners, 
               {slot && <li className="runner-drop-space" aria-hidden="true" data-before={placement?.before ?? ''}
                 data-same-list={sameList || undefined} style={{ top: slot.top, height: slot.height }} />}
             </ul>
-            <button type="button" className="add-runner nav-row" aria-label={t('hub.newRunner')}
-              title={t(addDisabled ? 'hub.verifyFirst' : 'hub.newRunner')}
-              disabled={addDisabled} onClick={() => onAdd(domainPlacement(domain))}>+</button>
+            {(domain.kind !== 'run-mode' || selectableMode(domain.id)) &&
+              <button type="button" className="add-runner nav-row" aria-label={t('hub.newRunner')}
+                title={t(addDisabled ? 'hub.verifyFirst' : 'hub.newRunner')}
+                disabled={addDisabled} onClick={() => onAdd(domainPlacement(domain))}>+</button>}
           </section>;
         })}
         {domainSlot && <div className="runner-drop-space domain-drop-space" aria-hidden="true" data-same-list

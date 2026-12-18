@@ -358,7 +358,8 @@ export class RunnerSessions {
     void checkpoint('nextName', this.nextAutomaticNameNumber);
     return { id: crypto.randomUUID(), createdOrder: ++this.order, name,
       installationRoot: location, launchOnOpen: true,
-      initializingMode: placement?.kind === 'manual' && placement.mode !== 'design-run' ? placement.mode : undefined };
+      initializingMode: placement?.kind === 'manual' ? placement.mode : undefined,
+      productRun: placement?.kind === 'manual' ? placement.productRun : undefined };
   }
   private createSession({ location, token, placement, copy }: AllocationRequest) {
     if (this.disposed) throw new HubError(msg('spare.closed'));

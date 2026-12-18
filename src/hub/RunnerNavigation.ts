@@ -4,7 +4,8 @@ import { runModes, type RunnerWork } from './runnerWork';
 export type RunMode = typeof runModes[number];
 export type DomainDisplay = 'unified' | 'run-mode' | 'custom';
 export type RunnerPlacement =
-  | { kind: 'manual' | 'provisional'; mode: RunMode }
+  | { kind: 'manual'; mode: RunMode; productRun?: import('./productRun').ProductRun }
+  | { kind: 'provisional'; mode: RunMode }
   | { kind: 'custom'; domainId: string }
   | { kind: 'duplicate'; source: string };
 export type CustomDomain = { id: string; name: string; tabs: string[] };

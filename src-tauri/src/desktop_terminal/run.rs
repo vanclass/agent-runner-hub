@@ -54,6 +54,10 @@ impl Capability {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct DesignTarget {
     project: String, generation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    product: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    product_id: Option<String>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ReferenceIntegrity {
@@ -62,6 +66,8 @@ pub struct ReferenceIntegrity {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Design {
     target: Option<DesignTarget>, domain: String, registered: bool, concept: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    operation: Option<String>,
     revision: Option<String>, reference_integrity: Vec<ReferenceIntegrity>,
 }
 

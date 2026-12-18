@@ -262,6 +262,28 @@ fn installed_art_selection() {
     let after = inspect(&mut harness, &session);
     assert_eq!(after.current.run_mode, "art-run");
     assert_eq!(after.current.target, target.id);
+    let product = std::env::var("HUB_ART_PRODUCT").unwrap_or_else(|_| project.clone());
+    let selected = art_command(&mut harness, &session, &format!("/subject product {product}"));
+    assert_eq!(selected.state, "accepted");
+    assert_eq!(selected.owner_status.as_deref(), Some("SUCCESS"));
+    session.refresh_observation().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let snapshot = session.control_snapshot().unwrap();
+        if let Some(view) = snapshot.observation {
+            if let Some(art) = view.art_run.filter(|art| art["target"].is_object()) {
+                assert_eq!(view.run_mode, "art-run");
+                assert_eq!(view.target.binding_state, "bound");
+                assert_eq!(view.target.project, project);
+                assert_eq!(art["target"]["project"], project);
+                assert_eq!(art["target"]["product"], product);
+                assert!(art["target"]["product_id"].as_str().is_some_and(|id| !id.is_empty()));
+                break;
+            }
+        }
+        assert!(snapshot.state == "ready" && Instant::now() < deadline, "Missing Art Product binding");
+        harness.pump_for(Duration::from_millis(50));
+    }
     check_art_selection(&mut harness, &session);
     if std::env::var_os("HUB_ART_EMPTY").is_some() {
         harness.pump_for(Duration::from_secs(1));

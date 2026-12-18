@@ -11,6 +11,7 @@ export type RunnerView = {
   readonly id: string;
   readonly createdOrder: number;
   readonly name: string;
+  readonly productLabel?: string;
   readonly provider?: SessionProvider;
   readonly accountIdentity?: AccountAvatarIdentity;
   readonly status: 'idle' | 'running' | 'attention' | 'disconnected' | 'starting' | 'exited' | 'failed';

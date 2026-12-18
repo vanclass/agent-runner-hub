@@ -38,12 +38,16 @@ export class RunnerSession {
   get terminal() { return this.presentation.terminal; }
   get logViewport() { return this.presentation.pages.viewer?.logViewport ?? this.presentation.logViewport; }
   hubSelections?: HubSelections;
+  get pendingProduct() { return this.tabRecord?.productRun; }
   get initializingMode() {
     const mode = this.tabRecord?.initializingMode;
     return supportsRunMode(mode) ? mode : undefined;
   }
   finishModeInitialization() {
-    if (this.tabRecord) delete this.tabRecord.initializingMode;
+    if (this.tabRecord) {
+      delete this.tabRecord.initializingMode;
+      delete this.tabRecord.productRun;
+    }
   }
   get requestedRunMode() {
     if (this.control.observationFresh) return this.control.snapshot.observation?.run_mode;
@@ -230,9 +234,9 @@ export class RunnerSession {
           return false;
         return command ? control.snapshot.activity === 'idle' : control.freshWork.state === 'available';
       },
-      get compose() { return session.submission.canCompose; },
+      get compose() { return !session.pendingProduct && session.submission.canCompose; },
       get brief() {
-        return session.submission.canCompose && (control.snapshot.observation?.run_mode ?? session.requestedRunMode) === 'issue-run';
+        return this.compose && (control.snapshot.observation?.run_mode ?? session.requestedRunMode) === 'issue-run';
       },
       delivery(instruction: boolean) {
         if (session.initializingMode) return 'blocked' as const;
@@ -529,7 +533,10 @@ export class RunnerSession {
       : observation && issueUserAction(undefined, observation) === 'required'
         ? observation.issue_run_user_action?.requirements.map(item => item.kind) : undefined;
     const synchronizing = activity === 'unknown' && this.view.status === 'running' && deliveryIncomplete === true;
+    if (this.pendingProduct && activity !== 'failed') activity = this.quick.initializationFailed
+      || state === 'disconnected' || this.view.status === 'exited' ? 'failed' : 'starting';
     return { ...this.view, ...this.tabIdentity.display, activity, synchronizing, freshWorkBlock: this.actions.freshWork.reason,
+      productLabel: this.pendingProduct?.product ?? this.tabIdentity.display.productLabel,
       issueRunActivityGroups, requestKinds, removalRisk: this.removalRisk,
       settlementActivity: activity === 'starting' ? settlementActivity : undefined,
       unreadCompletion: this.control.work.unread };

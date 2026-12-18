@@ -334,13 +334,39 @@ export function designSelection(runnerRoot, project = 'AgentRunnerHub', discuss 
       const hub = new HubActions(browser);
       try {
         await ownedConnection(browser, runnerRoot);
-        await hub.addRunner();
+        await hub.settings.openMenu('project');
+        await hub.dom.click('[data-menu-item="project-management"]');
+        await hub.wait(async () => (await browser.getWindowHandles()).includes('project-management'), 'Management');
+        await browser.switchToWindow('project-management');
+        try {
+          await hub.wait(() => browser.execute(key => {
+            const item = [...document.querySelectorAll('.management-projects li[data-project-key] button:enabled')]
+              .find(button => button.textContent.trim() === key);
+            item?.click();
+            return !!item;
+          }, project), 'Registered Product');
+          const action = '.product-runs button:first-of-type:enabled';
+          await hub.wait(() => hub.dom.state(action), 'Design action').catch(async error => {
+            const state = await browser.execute(() => ({
+              selected: document.querySelector('.management-projects [aria-current]')?.textContent,
+              screen: document.querySelector('[data-settings-screen]')?.dataset.settingsScreen,
+              guidance: document.querySelector('.product-runs [role=status]')?.textContent,
+              feedback: document.querySelector('.management-feedback [role=status]')?.textContent,
+            }));
+            throw new Error(JSON.stringify({ message: error.message, state }));
+          });
+          await hub.dom.click(action);
+          await hub.wait(async () => (await hub.dom.state('.product-runs [role=status]'))?.text.includes('Runner '),
+            'Hub tab allocation');
+        } finally { await browser.switchToWindow('main'); }
         const tab = await visibleConnection(browser, runnerRoot);
         const snapshot = () => hub.observations.snapshot(tab);
-        await hub.edit('mode', 'design-run');
-        await hub.wait(async () => (await snapshot()).observation?.run_mode === 'design-run', 'Design mode');
-        await hub.edit('target', { binding_state: 'bound', owner: 'Project', project });
-        await hub.wait(async () => (await snapshot()).observation?.target.project === project, 'Design target');
+        await hub.wait(async () => {
+          const view = (await snapshot()).observation;
+          const binding = view?.design_run?.target;
+          return view?.run_mode === 'design-run' && view.target.binding_state === 'bound'
+            && binding?.project === view.target.project && binding.product === project && !!binding.product_id;
+        }, 'Design Product binding');
         await hub.wait(() => browser.execute(() => document.querySelector('.runner-quick-settings')
           ?.getAttribute('aria-busy') === 'false'), 'Project selection is still pending');
         await hub.dom.click('.quick-grid [name="design"]');
@@ -371,7 +397,13 @@ export function designSelection(runnerRoot, project = 'AgentRunnerHub', discuss 
         assert.deepEqual(listed.subjects, result.subjects);
         await hub.chooseQuickLabel(result.subjects[0].id);
         const receipt = await hub.wait(async () => (await snapshot()).results.find(item =>
-          item.command === '/subject ' + result.subjects[0].id && item.phase === 'completed'), 'Selection receipt', 15000);
+          item.command === '/subject ' + result.subjects[0].id && item.phase === 'completed'), 'Selection receipt', 65000)
+          .catch(async error => {
+            const state = await snapshot();
+            throw new Error(JSON.stringify({ message: error.message, activity: state.activity,
+              domain: state.observation?.design_run?.domain, commands: state.results.map(
+                ({ command, phase, ownerStatus, code }) => ({ command, phase, ownerStatus, code })) }));
+          });
         assert.equal(receipt.ownerStatus, 'SUCCESS', JSON.stringify(receipt));
         console.log('DESIGN_RECEIPT', receipt, (await snapshot()).observation.design_run);
         const design = await hub.wait(async () => (await snapshot()).observation?.design_run?.domain && (await snapshot()).observation.design_run, 'Domain binding', 15000)
@@ -382,8 +414,11 @@ export function designSelection(runnerRoot, project = 'AgentRunnerHub', discuss 
               commands: state.results.map(({ command, ownerStatus, code }) => ({ command, ownerStatus, code })),
               quick: await browser.execute(() => document.querySelector('.runner-quick-settings').innerText) }));
           });
-        assert.equal(design.target.project, project);
+        assert.equal(design.target.product, project);
+        assert.equal(design.target.project, (await snapshot()).observation.target.project);
         assert.equal(design.domain, result.subjects[0].id);
+        await hub.wait(async () => (await hub.dom.state('.runner-row.active .runner-name'))?.text
+          .includes(project + ' · ' + design.domain), 'Product and subject label');
         assert.equal(design.registered, result.subjects[0].registered);
         assert.equal((await snapshot()).features.results.some(r => ['run.invoke', 'work.submit'].includes(r.operation)), false);
         if (result.subjects.length > 1) {
@@ -415,6 +450,17 @@ export function designSelection(runnerRoot, project = 'AgentRunnerHub', discuss 
             item.command === '/brief' && item.phase === 'completed'), 'Design brief', subagentCompletionMs);
           assert.equal(brief.ownerStatus, 'SUCCESS', brief.code);
         }
+        await hub.tabs.requestRemoval(tab.tab);
+        await hub.wait(() => hub.tabs.removalPrompt(), 'Design tab removal confirmation');
+        await hub.tabs.confirmRemoval();
+        await hub.wait(async () => !(await hub.tabs.inventory()).domains.some(domain =>
+          domain.tabs.some(item => item.id === tab.tab)), 'Design tab closure', 65000);
+        await browser.switchToWindow('project-management');
+        try {
+          const selected = await hub.dom.state('.management-projects [aria-current="true"]');
+          assert.equal(selected?.text, project, 'Management retained its selected Product');
+          await browser.closeWindow();
+        } finally { await browser.switchToWindow('main'); }
         return { project, domain: design.domain, registered: design.registered, discuss };
       } finally { await stopWatching(browser); }
     }

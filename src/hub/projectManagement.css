@@ -8,6 +8,10 @@
 .management-projects, .management-content { min-height: 0; overflow: auto; }
 .management-projects { padding: 12px; border-right: 1px solid var(--border); background: var(--sidebar); }
 .management-content { padding: 14px 18px; }
+.product-runs { min-width: 0; margin: 10px 0; padding: 10px; border: 1px solid var(--border); overflow-wrap: anywhere; }
+.product-runs legend { padding-inline: 6px; font-weight: 600; }
+.product-runs button { margin-inline-end: 8px; }
+.product-runs p { margin: 6px 0 0; }
 .management-content h2 { margin: 0 0 10px; font-size: 17px; overflow-wrap: anywhere; }
 .management-projects ul, .management-entries, .management-operations ul { padding: 0; margin: 10px 0; list-style: none; }
 .management-projects button { width: 100%; text-align: start; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

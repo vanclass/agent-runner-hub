@@ -37,7 +37,8 @@ function designBinding(snapshot: ControlSnapshot) {
     return JSON.stringify([run_mode, target, art?.target, art?.domain, art?.operation]);
   }
   return JSON.stringify([run_mode, target?.owner, target?.project, target?.binding_state,
-    design_run?.target?.project, design_run?.target?.generation, design_run?.domain || '']);
+    design_run?.target?.project, design_run?.target?.generation, design_run?.target?.product,
+    design_run?.target?.product_id, design_run?.domain || '', design_run?.operation]);
 }
 
 export class RunnerTypedRun {
@@ -90,6 +91,8 @@ export class RunnerTypedRun {
       const selected = selectedArt(observation);
       return this.designMatches && !!selected && run.art.domain === selected.domain
         && run.art.operation === selected.operation && run.art.target?.project === selected.target?.project
+        && run.art.target?.product === selected.target?.product
+        && run.art.target?.product_id === selected.target?.product_id
         && run.art.target?.generation === selected.target?.generation;
     }
     if (run.art || run.initiation_status === 'started' && !run.design) return false;
@@ -98,6 +101,8 @@ export class RunnerTypedRun {
     const selected = snapshot.observation?.design_run;
     return this.designMatches && run.design.domain === selected?.domain
       && run.design.target?.project === selected.target?.project
+      && run.design.target?.product === selected.target?.product
+      && run.design.target?.product_id === selected.target?.product_id
       && run.design.target?.generation === selected.target?.generation;
   }
   get designRun() {

@@ -5,7 +5,7 @@ import type { RunnerView, SidebarActivity } from './model';
 import type { IssueRunActivityGroups } from './runnerControl';
 import { ProviderIcon } from './ProviderIcon';
 
-export type RunnerTabAppearance = Pick<RunnerView, 'provider' | 'name' | 'activity' | 'issueRunActivityGroups'
+export type RunnerTabAppearance = Pick<RunnerView, 'provider' | 'name' | 'productLabel' | 'activity' | 'issueRunActivityGroups'
   | 'requestKinds' | 'unreadCompletion' | 'synchronizing' | 'freshWorkBlock' | 'settlementActivity'>;
 
 type MarkerState = SidebarActivity | 'synchronizing';
@@ -60,7 +60,7 @@ export function RunnerTabContent({ runner, avatar }: { runner: RunnerTabAppearan
     <ProviderIcon provider={runner.provider} />
     {avatar}
     <RunnerTabMarker runner={runner} />
-    <span className="runner-name">{runner.name}</span>
+    <span className="runner-name">{runner.productLabel && runner.productLabel + ' · '}{runner.name}</span>
     {runner.unreadCompletion && <span className="unread-completion" role="img" aria-label={t('tabs.unread')}>●</span>}
   </>;
 }

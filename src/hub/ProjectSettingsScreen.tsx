@@ -2,6 +2,7 @@ import { useRef, useState, type MutableRefObject } from 'react';
 import { useHubTranslation } from './i18n';
 import { draftKey, projectKey, type ProjectIdentity } from './projectManagement';
 import { ProjectActivityOverview } from './ProjectActivityOverview';
+import { ProductRunActions } from './ProductRunActions';
 import { projectGroups } from './ProjectInventory';
 import { DiagnosticDetails } from './ProjectDiagnostic';
 import { RepositorySettings } from './RepositorySettings';
@@ -125,6 +126,10 @@ export function ProjectSettingsScreen({ model, active, openDetails, windowGenera
             {repository && model.scm.result?.repository_id === repository.repository_id &&
               <p role="status">{t('project.repoSaved')} · {model.scm.result.projects.join(', ')}</p>}
           </>}
+          {model.selected.owner === 'Project' &&
+            <ProductRunActions key={selectedKey} selected={model.selected}
+              members={repository?.projects ?? model.projects.filter(item => projectKey(item) === selectedKey)}
+              enabled={connected && !model.connectionIssue} />}
           {model.view?.workspaceApplied ? <section className="management-settings" aria-label={t('project.settings')}>
             <p role="status">{t('project.workspaceSettingsSaved')}</p>
             <button disabled={model.pending || !connected} onClick={() => void model.openSettings(model.selected!)}>

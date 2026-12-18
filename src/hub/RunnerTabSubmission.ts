@@ -18,7 +18,7 @@ import { isDesignMode, selectedArt } from './runnerRunContract';
 
 function submissionDestination({ art_run, design_run, run_mode, target, context_location, subagent_run }: RunnerObservation) {
   return { run_mode, target, root: context_location?.kind === 'direct_root' ? context_location.path : undefined,
-    ...(run_mode === 'design-run' && { domain: design_run?.domain, binding: design_run?.target }),
+    ...(run_mode === 'design-run' && { domain: design_run?.domain, binding: design_run?.target, operation: design_run?.operation }),
     ...(run_mode === 'art-run' && { domain: art_run?.domain, binding: art_run?.target, operation: art_run?.operation }),
     ...(run_mode === 'subagent-run' && { role: subagent_run?.role_id, session: subagent_run?.subagent_run_id }) };
 }

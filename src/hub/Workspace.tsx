@@ -57,7 +57,11 @@ export function Workspace({ runner, session, installation, entry, onSelectRunner
         inline={session.control.snapshot.presentationContent === true} />
     </div>}
     {singleEntry ? <SingleEntryQuickSettings entry={entry} onSelectRunner={onSelectRunner} installationRoot={installation?.root} />
-      : session && <RunnerQuickSettings key={session.control.sessionId ?? session.view.id} session={session} />}
+      : session?.pendingProduct ? <div className="composer-note" role="status">
+        {session.pendingProduct.product} · {t(session.quick.initializationFailed || session.view.status === 'failed'
+          || session.view.status === 'exited' || session.control.snapshot.state === 'disconnected'
+          ? 'quick.productFailed' : 'quick.productStarting')}
+      </div> : session && <RunnerQuickSettings key={session.control.sessionId ?? session.view.id} session={session} />}
     {session ? <RunnerComposer session={session} /> : singleEntry ? <SingleEntryComposer entry={entry}
       location={installation?.root} onSelectRunner={onSelectRunner} /> : <section className="composer-area" aria-label={t('composer.label')}>
         <div className="composer"><textarea aria-label={t('composer.runnerInstructions')} disabled rows={3} />

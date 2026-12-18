@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent, type ReactNode } from 'react';
 import { t, useHubTranslation } from './i18n';
 import { ProviderIcon, providerName } from './ProviderIcon';
-import { supportsRunMode } from './runnerWork';
+import { selectableMode, supportsRunMode } from './runnerWork';
 import { runModeLabel } from './runModeLabel';
 import { locationFields, isSessionProvider, same, type ConfigAccount, type ConfigDesired, type ConfigModel, type SettingKey } from './runnerConfigContract';
 import { EditAccountAvatarButton } from './AccountAvatar';
@@ -355,7 +355,7 @@ export function QuickSettings({ catalog, startupControl = catalog.startupControl
               selected={false} action reason={reason(roles.committed)} onSelect={() => { close(true); roles.select(roles.committed!, true); }} />,
           ];
         }
-        const modes = new Set(catalog.modes);
+        const modes = new Set(catalog.modes.filter(mode => !supportsRunMode(mode) || selectableMode(mode)));
         for (const id of [run_mode, reserved.run_mode, stars.savedMode]) {
           if (typeof id === 'string' && id && !supportsRunMode(id)) modes.add(id);
         }

@@ -1,4 +1,4 @@
-import { test, expect, useRunnerTestSettings, transport, configure, create, activePty } from './runner-test-setup.mjs';
+import { test, expect, useRunnerTestSettings, transport, configure, launchProduct, create, activePty } from './runner-test-setup.mjs';
 import { chooseQuick, quickField, quickMenu } from './quick-settings-actions.mjs';
 
 useRunnerTestSettings();
@@ -11,9 +11,8 @@ async function open(page, projects = [], single = false) {
   await transport(page, undefined, { auto: true, work: true, quick: true, brief: true,
     runResult: 'pending', workMode: 'succeeded', extraTargetProjects: projects, design: {} });
   await configure(page);
-  if (!single) await create(page);
-  await chooseQuick(page, 'Run Mode', 'Art Run');
-  await chooseQuick(page, 'Project / Target', 'Exact');
+  await launchProduct(page, 'art-run');
+  await expect(quickField(page, 'Project / Target')).toContainText('Exact');
   if (single) await send(page, 'Preserve controls');
   await expect(quickField(page, 'Design')).toHaveText('—');
   return activePty(page);
@@ -34,7 +33,7 @@ const result = (page, id, art, owner) => page.evaluate(({ id, art, owner }) => {
     workload_id: 'survey', pending: null, completed: ['header'], result_path: 'report.json', ...art } });
 }, { id, art, owner });
 
-test('Single Entry holds the draft through selection and discusses without inspection', async ({ page }) => {
+test('Product entry holds the draft through selection and discusses without inspection', async ({ page }) => {
   const id = await open(page, [], true);
   await expect(input(page)).toHaveValue('Preserve controls');
   await select(page);

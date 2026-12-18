@@ -78,7 +78,8 @@ export class RunnerSelectionBindings {
         const id = candidate.view.id, mode = candidate.initializingMode;
         const owns = () => !this.disposed() && this.sessions.get(id) === candidate && !candidate.view.closing;
         if (!owns()) continue;
-        if (mode) candidate.quick.initializeMode(mode, () => owns() && candidate.initializingMode === mode);
+        if (mode) candidate.quick.initializeMode(mode, () => owns() && candidate.initializingMode === mode,
+          candidate.tab.productRun && { request: candidate.tab.productRun, control: candidate.control });
         else if (candidate.quick.restoration.pending) void candidate.quick.restoration.restore();
       }
     });

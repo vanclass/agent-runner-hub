@@ -106,6 +106,8 @@ export class SingleEntry {
     private readonly affiliation: (id: string) => string | undefined = () => undefined,
     private readonly completionUrlSettings?: EntryCompletionUrlSettings) {
     this.defaults = projectSingleEntryDefaults(defaults) ?? {};
+    if (this.defaults.runMode === 'design-run' || this.defaults.runMode === 'art-run')
+      this.defaults = { ...this.defaults, runMode: undefined };
     this.attachments = new RunnerReferenceSelection(undefined, changed);
     this.completionUrl = completionUrlSettings?.initial;
   }
