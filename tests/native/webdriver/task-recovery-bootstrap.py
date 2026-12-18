@@ -355,7 +355,16 @@ def run(args, installation, signals, case):
             if kernel.GetConsoleMode(output, ctypes.byref(flags)):
                 kernel.SetConsoleMode(output, flags.value | 4)
             print("\033[?2004hControlled Runner ready", flush=True)
-        pages = (signals / "pages").exists()
+        routing = (signals / "routing").exists()
+        pages = routing or (signals / "pages").exists()
+        if routing:
+            bind_work = runner._bind_fresh_task_workload
+
+            def held_binding(*args, **kwargs):
+                wait_for_signal(signals, "binding", "bind")
+                return bind_work(*args, **kwargs)
+
+            case.enterContext(patch.object(runner, "_bind_fresh_task_workload", held_binding))
         cold = (signals / "cold").exists()
         if cold:
             from runner import page_history_fixture
@@ -531,6 +540,15 @@ def publish_mixed(runner, encoded, signals):
     publish(PresentationContent("agent_message", "final", "task-7", "turn", answer), answer, 4)
 
 
+def wait_for_signal(signals, entered, release):
+    (signals / entered).touch()
+    deadline = time.monotonic() + 60
+    while not (signals / release).exists():
+        if time.monotonic() > deadline:
+            raise TimeoutError(release)
+        time.sleep(0.05)
+
+
 def page_fixture(runner, case, signals):
     import sys
     from types import SimpleNamespace as State
@@ -556,7 +574,17 @@ def page_fixture(runner, case, signals):
     surface.output_queue.terminal_history = history
     console.raw_output("ordinary prefix")
     evidence = runner._local_work_evidence
-    for index in range(1, 8):
+    routing = (signals / "routing").exists()
+    if routing:
+        write = surface._write_transaction
+
+        def held_output(value, **options):
+            if value and (signals / "hold-output").exists() and not (signals / "writer-entered").exists():
+                wait_for_signal(signals, "writer-entered", "publish-output")
+            return write(value, **options)
+
+        case.enterContext(patch.object(surface, "_write_transaction", held_output))
+    for index in range(1, 3 if routing else 8):
         identity = f"task-{index}"
         history.begin()
         console.emit_presentation_batch(submitted_input_card_batch(f"card {index}"))
@@ -632,6 +660,8 @@ def page_fixture(runner, case, signals):
         publish_mixed(runner, (signals / "mixed").read_text(encoding="ascii"), signals)
     surface.start()
     assert surface.wait_until_first_render()
+    if routing:
+        return
     runner.page_console = console
 
     def next_page():

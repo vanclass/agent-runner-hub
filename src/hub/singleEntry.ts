@@ -514,7 +514,7 @@ export class SingleEntry {
   }
 
   private settle(submission: EntrySubmission, session: RunnerSession | undefined, delivered: boolean, restore = true,
-    retainText = false) {
+    retainText = false, receipt?: SubmissionReceipt) {
     if (!submission.input) { session?.release(submission.token); return; }
     this.inputs.finish(submission.input);
     const { selection, token } = submission;
@@ -524,7 +524,7 @@ export class SingleEntry {
       && this.attachments.available && !this.attachments.hasDraft && selection.unbind()) {
       this.attachments.takeFrom(selection);
       selection.dispose();
-    } else this.failedDrafts.retain(submission.text, selection, session?.references);
+    } else this.failedDrafts.retain(submission.text, selection, session?.references, receipt);
     session?.release(token);
   }
 
@@ -546,7 +546,7 @@ export class SingleEntry {
       if (submission.input && session.control.typedRun.holdsDesign(submission.input.ticket)) continue;
       this.receipts.delete(receipt);
       this.settle(submission, session, state === 'delivered', !('brief' in receipt && receipt.staged),
-        state === 'not-sent' || state === 'rejected' && retainsRejectedDraft(receipt));
+        state === 'not-sent' || state === 'rejected' && retainsRejectedDraft(receipt), receipt);
     }
   }
 }

@@ -416,6 +416,14 @@ export class RunnerWork {
     if (this.supervised(work) || work.state === 'suspended' || work.state === 'incomplete' || work.outcome === 'failed') return 'attention';
     return work.admission === 'admitted' && !isInputAttempt(attempt) ? 'running' : 'unverified';
   }
+  get awaitingTaskBinding() {
+    const attempt = this.current;
+    const work = attempt?.work;
+    return !!attempt && !attempt.notSent && !attempt.uncertain && same(attempt.identity, this.identity)
+      && work?.run_mode === 'task-run' && work.origin === 'api' && work.submission_request_id === attempt.submissionId
+      && work.owner === 'input_admission' && work.state === 'instruction_admitted' && work.admission === 'admitted'
+      && !work.terminal && !work.work_id && !work.started_event_id;
+  }
   instructionOwner(mode: string) {
     const attempt = this.latest(this.attempts.filter(a => a.work?.run_mode === mode && allocatedWork(a.work)
       && !a.notSent && !detached(a) && same(a.identity, this.identity)), workStartOrder);

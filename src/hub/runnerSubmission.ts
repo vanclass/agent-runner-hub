@@ -214,7 +214,8 @@ export class SubmissionQueue {
 }
 
 export class FailedSubmissionDrafts {
-  private readonly drafts: { text: string; selection?: RunnerReferenceSelection }[] = [];
+  private readonly drafts: { text: string; selection?: RunnerReferenceSelection; rejection?: string }[] = [];
+  get rejection() { return this.drafts[0]?.rejection; }
   get pending() { return this.drafts.length > 0; }
   checkpoint() {
     return this.drafts.map(({ text, selection }) => ({ text, items: selection?.checkpoint() }));
@@ -226,12 +227,17 @@ export class FailedSubmissionDrafts {
     }
   }
 
-  retain(text: string, selection?: RunnerReferenceSelection, origin?: RunnerReferenceSelection) {
+  retain(text: string, selection?: RunnerReferenceSelection, origin?: RunnerReferenceSelection, receipt?: SubmissionReceipt) {
     if (selection && !selection.unbind()) {
       origin?.retainFailed(selection);
       selection.unbind();
     }
-    this.drafts.push({ text, selection });
+    // Publication ownership does not establish delivery to this viewport.
+    // Label the recoverable draft without replaying the Runner diagnostic.
+    const result = receipt && 'notSent' in receipt && retainsRejectedDraft(receipt)
+      ? receipt.work ?? receipt.submission : undefined;
+    const rejection = result?.presentation_disposition === 'runner_published' ? result.code ?? undefined : undefined;
+    this.drafts.push({ text, selection, rejection });
   }
 
   restore(into: RunnerReferenceSelection) {

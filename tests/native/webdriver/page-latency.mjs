@@ -147,7 +147,7 @@ export async function measurePages(browser, hub, identity, signal) {
               const before = now();
               const cells = capture.snapshot();
               info[kind + 'Seal'].push(now() - before);
-              if (!cells.lines.at(-1).includes(kind + n + 'END')) throw Error('Incomplete capture');
+              if (!cells.lines.at(cells.lines.length - 1).includes(kind + n + 'END')) throw Error('Incomplete capture');
             }
             capture.dispose();
             source.dispose();

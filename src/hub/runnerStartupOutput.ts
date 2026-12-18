@@ -106,7 +106,15 @@ export class RunnerStartupOutput {
         && this.length + part.length <= candidateLimit) {
         this.candidate.set(part, this.length);
         this.length += part.length;
-        if (lf === -1) break;
+        if (lf === -1) {
+          // A JSON object needs a quoted key. Do not hold ordinary brace
+          // progress or a terminal escape until a later line arrives.
+          let key = 1;
+          while (key < this.length && [9, 13, 32].includes(this.candidate[key])) key++;
+          if (part.includes(escape) || key < this.length && this.candidate[key] !== 0x22)
+            output.push(this.flush());
+          break;
+        }
         const match = recognize(this.candidate.subarray(0, this.length));
         if (match) {
           wait = match;

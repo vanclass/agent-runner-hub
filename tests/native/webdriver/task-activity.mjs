@@ -117,7 +117,10 @@ export function taskActivity(source, id = 'task-activity') {
       producer = await stageProducer(source, root, true, './task-recovery-bootstrap.py');
       await signal('availability');
       await signal('activity');
-      if (id === 'task-instruction-routing') await signal('cold-task');
+      if (id === 'task-instruction-routing') {
+        await signal('cold-task');
+        await signal('routing');
+      }
       if (supervised) await signal('supervised');
       if (id === 'task-control-fault') await signal('control-fault');
       if (id === 'task-cleanup-failure') await signal('cleanup-failure');
@@ -195,6 +198,20 @@ export function taskActivity(source, id = 'task-activity') {
           const initial = await read();
           assert.ok(initial.observationCurrent && initial.observation.execution.fresh_work_eligible);
           assert.equal((await mountedRunner(browser, 'state')).sidebar, 'idle');
+          const pages = () => mountedRunner(browser, 'page-status');
+          const cursor = async () => {
+            const { high, subscriber, generation, serial } = (await host.activity()).find(row => row.id === connection.session);
+            const { selected, selectedKey, liveKey, count, viewport, batch } = await pages();
+            return { high, subscriber, generation, serial, selected, selectedKey, liveKey, count, viewport, batch };
+          };
+          const visible = pattern => browser.execute(source => [...document.querySelectorAll('.terminal-host .xterm-rows')]
+            .some(node => node.checkVisibility({ visibilityProperty: true }) && new RegExp(source, 'i').test(node.innerText)), pattern);
+          await signal(initial.runnerSessionId);
+          await hub.wait(async () => (await pages()).count === 2 && await visible('body 2'), 'Missing completed pages');
+          await hub.wait(async () => (await pages()).records.every(row => row[1]), 'Pages did not settle');
+          const before = await cursor();
+          console.log('Completed pages', before);
+          await signal('hold-output');
           await submit('Context before Target\n' + goal);
           await hub.wait(async () => (await mountedRunner(browser, 'state')).work?.code === 'TARGET_REQUIRED',
             'Expected the prefixed Target rejection');
@@ -204,15 +221,85 @@ export function taskActivity(source, id = 'task-activity') {
           await hub.wait(() => browser.execute(() => Array.from(document.querySelectorAll('button'))
             .some(node => node.textContent.includes('Restore failed draft') && node.checkVisibility())),
           'Missing visible draft recovery');
+          const atGate = name => fs.access(path.join(root, 'signals', name)).then(() => true, () => false);
+          await hub.wait(() => atGate('writer-entered'), 'No delayed output');
+          const delayed = await cursor();
+          console.log('Writer held', delayed, rejected.presentation_disposition);
+          assert.equal(delayed.high, before.high);
+          assert.equal(delayed.selectedKey, before.liveKey);
+          assert.ok(await browser.execute(() => {
+            const label = document.querySelector('.runner-composer .draft-rejection');
+            return label?.checkVisibility() && label.innerText === 'TARGET_REQUIRED'
+              && !document.querySelector('.runner-output-diagnostic');
+          }));
           await browser.saveScreenshot(path.join(directory, 'rejected.png'));
+          await mountedRunner(browser, 'hold-parser');
+          await signal('publish-output');
+          await hub.wait(() => mountedRunner(browser, 'parser-held'), 'No pending parse');
+          const parsing = await cursor();
+          console.log('Parser held', parsing);
+          assert.ok(parsing.high > delayed.high && parsing.subscriber.sent > parsing.subscriber.acknowledged);
+          await mountedRunner(browser, 'release-parser');
+          await hub.wait(async () => {
+            const now = await cursor();
+            return now.subscriber.acknowledged === now.high && now.high >= parsing.high;
+          }, 'Parser did not drain');
+          await hub.wait(() => visible('TARGET_REQUIRED'), 'Rejection was not rendered after publication');
+          assert.equal((await cursor()).selectedKey, before.liveKey);
+          await browser.saveScreenshot(path.join(directory, 'published.png'));
           await submit(goal);
+          await hub.wait(() => atGate('binding'), 'No held admission');
+          const pending = await mountedRunner(browser, 'state');
+          const admission = await cursor();
+          console.log('Held admission', admission, pending.work?.state, pending.work?.owner,
+            pending.observation?.execution.work_blocker, pending.sidebar);
+          await hub.wait(async () => {
+            const state = await mountedRunner(browser, 'state');
+            return state.work?.state === 'instruction_admitted' || state.observation?.execution.work_blocker === 'admission';
+          }, 'No matching Work receipt or observation during admission');
+          const held = await mountedRunner(browser, 'state');
+          console.log('Before retries', held.work?.state, held.work?.owner, held.work?.submission_request_id,
+            held.observation?.execution.work_blocker, held.sidebar);
+          await hub.wait(() => browser.execute(() => [...document.querySelectorAll('.runner-output-status')]
+            .some(node => node.checkVisibility() && node.innerText.includes('Preparing work'))), 'Missing preparation status');
+          await browser.saveScreenshot(path.join(directory, 'preparing.png'));
+          for (const count of [1, 2]) {
+            await submit(goal);
+            await hub.wait(() => browser.execute((n, draft) => {
+              const notices = [...document.querySelectorAll('.runner-output-diagnostic')];
+              return notices.filter(el => el.checkVisibility() && el.innerText.includes('awaiting admission')).length === n
+                && document.querySelector('.runner-composer textarea').value === draft;
+            }, count, goal), 'Missing retained draft or admission notice ' + count);
+          }
+          await browser.saveScreenshot(path.join(directory, 'blocked.png'));
+          await signal('bind');
           await hub.wait(async () => {
             const current = await mountedRunner(browser, 'state');
             return current.sidebar === 'running' && current.observation?.execution.owned_execution_alive
               && current.work?.admission === 'admitted' && current.work.started_event_id > 0;
           }, 'Missing corrected Task execution', settlementMs);
-          const active = await read();
-          assert.ok(active.observationCurrent && active.observation.execution.owned_execution_alive);
+          await hub.wait(async () => (await pages()).count === 3 && await visible('Task preparation'),
+            'Missing preparation on fresh occurrence');
+          let active = await read();
+          if (!active.observationCurrent) {
+            console.log('Requesting current execution observation', active.observationSerial);
+            assert.ok(await mountedRunner(browser, 'refresh-control', connection.session));
+          }
+          await hub.wait(async () => {
+            active = await read();
+            return active.observationCurrent && active.observation?.execution.owned_execution_alive
+              && (await mountedRunner(browser, 'state')).fresh;
+          }, 'Waiting for current native and mounted execution evidence');
+          const executing = await cursor();
+          console.log('Executing', executing, active.references.results.map(r => [r.operation, r.state]));
+          assert.equal(executing.liveKey, admission.liveKey);
+          assert.equal(executing.selected, 0);
+          assert.equal(executing.selectedKey, executing.liveKey);
+          assert.notEqual(executing.liveKey, before.liveKey);
+          assert.equal(executing.subscriber.epoch, before.subscriber.epoch);
+          assert.deepEqual(active.references.results.map(r => r.operation), ['references.list', 'references.list']);
+          assert.equal(executing.viewport[0], executing.viewport[1]);
+          assert.ok(await browser.execute(draft => document.querySelector('.runner-composer textarea').value === draft, goal));
           await browser.saveScreenshot(path.join(directory, 'executing.png'));
           const trace = await mountedRunner(browser, 'submission-state', { session: connection.session, instruction: goal });
           assert.deepEqual(trace.work.map(w => w.matchesInstruction), [false, true]);
@@ -221,7 +308,8 @@ export function taskActivity(source, id = 'task-activity') {
           const tooltip = await browser.execute(() => document.querySelector('.runner-row.active .status-dot').title);
           assert.match(tooltip, /Executing work/);
           assert.equal(new Set(trace.work.map(w => w.requestId)).size, 2);
-          return { directory, tooltip, requests: trace.work.map(w => w.requestId), rejection: rejected.code,
+          return { directory, tooltip, before, delayed, parsing, admission, executing,
+            requests: trace.work.map(w => w.requestId), rejection: rejected.code,
             references: active.references.results.map(r => [r.operation, r.state]), start: trace.work[1].evidence.started_event_id };
         }
         mark('task-submit');
@@ -442,6 +530,10 @@ export function taskActivity(source, id = 'task-activity') {
         throw Error([error.message, state?.activity, state?.work?.code,
           JSON.stringify(state?.observation?.execution), failure.slice(-900)].join(' '));
       } finally {
+        if (id === 'task-instruction-routing') {
+          await signal('publish-output');
+          await signal('bind');
+        }
         await signal('release');
         await stopWatching(browser);
       }

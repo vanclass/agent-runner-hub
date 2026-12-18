@@ -123,6 +123,35 @@ test('admitted suspension before execution never reports Discussion start', asyn
   expect((await trace()).work).toHaveLength(1);
 });
 
+for (const prior of ['idle', 'input'])
+test('admitted Task precedes the next activity observation after ' + prior, async ({ page }) => {
+  const { send, input, trace, session, cards } = await runner(page);
+  await send('Fresh work');
+  if (prior === 'input') await page.evaluate(async id => {
+    const f = window.__nativeFixture;
+    Object.assign(f.sessions.get(id).control.observation.execution, {
+      fresh_work_eligible: false, work_disposition: 'waiting', work_blocker: 'input',
+    });
+    await f.publish(id);
+  }, session);
+  await page.waitForFunction(id => window.__nativeFixture.sessions.get(id).feature.work?.state === 'dispatching', session);
+  await page.evaluate(id => {
+    const f = window.__nativeFixture, feature = f.sessions.get(id).feature;
+    const work = { ...feature.work, admission: 'admitted', state: 'instruction_admitted', run_mode: 'task-run',
+      owner: 'input_admission', work_id: null, event_id: feature.work.event_id + 1 };
+    feature.work = work;
+    feature.observations.set(work.observation_id, work);
+    f.notify(id, 'work.changed', { change: 'updated', work });
+  }, session);
+  const before = await trace();
+  for (const n of [1, 2]) {
+    await send('Retry');
+    await expect(input).toHaveValue('Retry');
+    await expect(cards.filter({ hasText: 'awaiting admission' })).toHaveCount(n);
+    expect(await trace()).toEqual(before);
+  }
+});
+
 test('Target correction and two explicit attempts during admission', async ({ page }) => {
   const { send, input, trace, publish, session, cards, marker, attachments } = await runner(page);
   const goal = 'Target\n- Owner: Project\n- Project: Fixture\n\nGoal\n- Check routing.';

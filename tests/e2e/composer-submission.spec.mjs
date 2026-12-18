@@ -243,8 +243,15 @@ for (const disposition of ['runner_published', 'silent', 'client_required', 'una
     await expect.poll(async () => (await mountedRunner(testBrowser(page, expect), 'submission-state',
       { session, instruction: 'Keep this exact request' }))?.work.at(-1)?.evidence)
       .toMatchObject({ code, presentation_disposition: disposition });
-    if (disposition === 'runner_published')
+    if (disposition === 'runner_published') {
+      const recovery = page.locator('.runner-composer .composer-reference-content');
+      await expect(recovery).toContainText(code);
       await page.evaluate(({ session, code }) => window.__nativeFixture.emit(session, '\r\n' + code + '\r\n'), { session, code });
+      await expect(page.locator('.terminal-host .xterm-rows')).toContainText(code);
+      await page.getByRole('button', { name: 'Restore failed draft', exact: true }).click();
+      await expect(input).toHaveValue('Keep this exact request');
+      await expect(recovery).not.toContainText(code);
+    }
     await expect(page.locator('.runner-output-diagnostic').filter({ hasText: code }))
       .toHaveCount(['runner_published', 'silent'].includes(disposition) ? 0 : 1);
     await expect(page.locator('.hub-activity')).toBeEmpty();

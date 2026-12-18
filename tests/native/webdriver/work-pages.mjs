@@ -253,7 +253,7 @@ export function pageCase(source, coverage = false, mixed = false, latency = fals
         assert.equal(after.top, after.anchor, 'Retained row marker');
         await browser.execute(() => document.querySelector('.runner-log-latest').click());
         const status = await mountedRunner(browser, 'page-status');
-        assert.deepEqual(status.records.map(row => row[2]), [true, true, true, false, true, true, false, false]);
+        assert.deepEqual(status.records.map(row => row[2]), [true, true, true, false, true, false, false]);
         return { identity, evicted: true, status, samples, before, after };
       }
       const click = index => browser.execute(i => document.querySelectorAll('.work-pages button')[i].click(), index);
@@ -269,34 +269,37 @@ export function pageCase(source, coverage = false, mixed = false, latency = fals
       const resized = await checkControls(browser, hub);
       await browser.setWindowRect(x, y, width, height);
       await click(8);
-      await hub.wait(async () => (await inspect(browser)).output?.includes('body 3'), 'Missing historical rows');
+      await hub.wait(async () => (await inspect(browser)).output?.includes('body 2'), 'Missing historical rows');
+      const sixth = await mountedRunner(browser, 'page-status');
+      assert.equal(sixth.selectedKey, sixth.occurrences[1][0]);
+      assert.equal(sixth.records[1][0], 'pure-direct-run');
       const first = await inspect(browser);
-      assert.equal(first.labels, '«‹678›»');
+      assert.equal(first.labels, '«‹67›»');
       assert.equal(first.current, '6');
-      await click(5);
-      await hub.wait(async () => (await inspect(browser)).current === '7', 'Single step');
-      await click(5);
-      await hub.wait(async () => (await inspect(browser)).current === '8', 'First execution');
+      await click(4);
+      await hub.wait(async () => (await inspect(browser)).current === '7' &&
+        (await inspect(browser)).output.includes('body 1'), 'Single step to first execution');
       assert.deepEqual((await inspect(browser)).disabled.slice(-2), [true, true]);
       await click(0);
-      await hub.wait(async () => (await inspect(browser)).current === '3', 'Five steps back');
-      await click(6);
-      await click(7);
+      await hub.wait(async () => (await inspect(browser)).current === '2', 'Five steps back');
+      await click(1);
+      await hub.wait(async () => (await inspect(browser)).current === '1', 'Back to live');
+      await click(8);
       await hub.wait(async () => (await inspect(browser)).current === '6', 'Five steps');
       await browser.execute(() => document.querySelectorAll('.work-pages button')[2]
         .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 300, clientY: 300 })));
       const status = await mountedRunner(browser, 'page-status');
-      assert.deepEqual(status.records.map(r => r[2]), [true, true, true, true, true, true, true, false]);
+      assert.deepEqual(status.records.map(r => r[2]), [true, true, true, true, true, true, false]);
       assert.deepEqual(status.records.map(r => r[0]), ['direct-run', 'pure-direct-run', 'issue-run', 'subagent-run',
-        'task-run', 'task-run', 'task-run', 'task-run']);
+        'task-run', 'task-run', 'task-run']);
       await hub.wait(() => browser.execute(() => !!document.querySelector('.hub-context-menu [role=menuitem]:enabled')), 'No delete');
       await browser.execute(() => document.querySelector('.hub-context-menu [role=menuitem]').click());
       await hub.wait(async () => (await inspect(browser)).current === '5', 'Delete sixth');
-      await click(5);
-      await hub.wait(async () => (await inspect(browser)).output?.includes('before interruption'), 'Original fifth');
-      assert.ok(!(await inspect(browser)).output.includes('body 5'));
       await click(4);
       await hub.wait(async () => (await inspect(browser)).output?.includes('body 5'), 'Resumed fifth');
+      assert.ok((await inspect(browser)).output.includes('before interruption'));
+      const resumed = await mountedRunner(browser, 'page-status');
+      assert.deepEqual(resumed.occurrences.filter(([, task]) => task === '5'), [[resumed.selectedKey, '5']]);
       await signal('more');
       await hub.wait(async () => await hub.terminal.find('continued seven') >= 0, 'Missing pre-recovery output');
       assert.equal((await inspect(browser)).current, '3');
@@ -360,7 +363,7 @@ export function pageCase(source, coverage = false, mixed = false, latency = fals
       }
       const old = await inspect(browser);
       assert.equal(old.current, '3');
-      assert.ok(!old.output.includes('before interruption'));
+      assert.ok(old.output.includes('before interruption'));
       assert.ok(!old.output.includes('body 7'));
       await browser.execute(() => document.querySelectorAll('.work-pages button')[2].click());
       await new HubActions(browser).wait(async () => (await inspect(browser)).output?.includes('continued seven'), 'Missing continuation');

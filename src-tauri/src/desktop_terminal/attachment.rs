@@ -162,11 +162,12 @@ impl Sessions {
                 && snapshot.observation_current && !snapshot.delivery_incomplete
                 && snapshot.coverage.iter().any(|topic| topic == "runner.observation.changed");
             let binding = session.binding.lock().unwrap();
+            let (high, subscriber) = session.stream.delivery();
             json!({ "id": id, "tab": binding.tab, "state": phase,
                 "standby": binding.tab.is_none() && binding.standby.is_some(),
                 "failed": session.stream.failed(), "current": available,
                 "pid": session.pid.load(Ordering::Acquire), "runner": snapshot.runner_session_id, "generation": snapshot.presentation_generation,
-                "high": session.stream.high(),
+                "high": high, "subscriber": subscriber,
                 "connection": snapshot.state, "serial": snapshot.observation_serial,
                 "ageMs": snapshot.observation_age_ms, "coverage": snapshot.coverage,
                 "incomplete": snapshot.delivery_incomplete,

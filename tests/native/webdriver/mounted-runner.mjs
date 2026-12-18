@@ -195,12 +195,30 @@ export function mountedRunner(browser, operation, argument) {
             tail: Array.from({ length: 6 }, (_, i) =>
               buffer.getLine(buffer.baseY + buffer.cursorY - i)?.translateToString(true)).join(' ') };
         }
+        case 'hold-parser': {
+          const write = terminal.write;
+          terminal.write = function (bytes, done) {
+            if (!(bytes instanceof Uint8Array)) return write.call(this, bytes, done);
+            delete terminal.write;
+            window.releaseParser = () => write.call(this, bytes, done);
+          };
+          return true;
+        }
+        case 'parser-held': return !!window.releaseParser;
+        case 'release-parser':
+          window.releaseParser();
+          delete window.releaseParser;
+          return true;
         case 'page-status': {
           const pages = session.presentation.pages;
+          const buffer = (pages.viewer?.terminal ?? terminal).buffer.active;
           return { identity, count: pages.count, batch: pages.batch, pending: pages.pending.length,
+            viewport: [buffer.viewportY, buffer.baseY],
             replay: session.control.recovery.history, reason: session.control.recovery.replay?.reason,
             recovered: session.control.recovery.outcome, target: session.control.recovery.connectedReference,
             stream: pages.connection?.stream, bindings: pages.connection?.bindings.size,
+            selected: pages.index, liveKey: pages.live?.key, selectedKey: pages.identity(pages.index)?.key,
+            occurrences: pages.records.map(p => [p.key, p.selector?.task_number]),
             work: session.control.work.presentedAttempts.map(a => a.work?.state),
             records: pages.records.map((p, i) => [p.selector?.run_mode, p.completed, pages.removable(pages.count - 1 - i)]),
             menu: [...document.querySelectorAll('.hub-context-menu button')].map(b => [b.innerText, b.disabled]),

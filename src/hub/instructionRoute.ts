@@ -18,7 +18,10 @@ export function instructionRoute(control: Evidence) {
   const { execution, run_mode: mode, attention } = observation;
   const fresh = control.freshWork;
   const blocker = fresh.state === 'blocked' ? execution.work_blocker : undefined;
-  const admission = blocker === 'admission';
+  // Work admission can precede the next activity snapshot. A still-idle
+  // snapshot cannot authorize a second fresh draft during that interval.
+  const awaitingBinding = mode === 'task-run' && (fresh.state === 'available' || blocker === 'input')
+    && control.work.awaitingTaskBinding;
   const owner = control.work.instructionOwner(mode);
   const reference = control.recovery.connectedRunMode === mode && !control.recovery.connectedLifecycle?.terminal
     ? control.recovery.connectedReference : undefined;
@@ -41,6 +44,7 @@ export function instructionRoute(control: Evidence) {
   const conflict = owner?.uncertain || reference && owner && !matchesWorkReference(owner.work, reference)
     || observedId && referenceId && observedId !== referenceId
     || observedId && workId && observedId !== workId;
+  const admission = blocker === 'admission' || awaitingBinding && !followup && !attention.foreground_interaction_active;
   const phase = admission ? 'admission' : conflict ? 'uncertain'
     : auth || action || attention.foreground_interaction_active ? 'response'
     : paused ? 'suspended' : live ? 'execution' : bound ? 'preparation'
@@ -48,7 +52,7 @@ export function instructionRoute(control: Evidence) {
   return { phase, followup: !!followup, owner: observedId || workId || (followup || issue ? referenceId : undefined),
     response: auth?.request_id ?? action?.state_revision, destination: copy(submissionDestination(observation)),
     blocker: blocker && ['admission', 'control', 'post_run_action', 'release', 'confirmation', 'foreground'].includes(blocker)
-      ? fresh.reason || blocker : undefined };
+      ? fresh.reason || blocker : admission ? '/status' : undefined };
 }
 
 export type InstructionRoute = NonNullable<ReturnType<typeof instructionRoute>>;

@@ -12,6 +12,47 @@ const event = {
 
 const line = elapsed => JSON.stringify({ ...event, elapsed_wait_ms: elapsed }) + '\r\n';
 
+test('consumed PTY batches advance once and forwarded bytes wait for parser completion', async ({ page }) => {
+  await transport(page);
+  await page.goto('/');
+  const order = await page.evaluate(async diagnostic => {
+    const { RunnerProcessOutput } = await import('/src/hub/runnerStartupOutput.ts');
+    const order = [];
+    let complete, disposed = false;
+    const output = new RunnerProcessOutput({
+      admitStream: id => id === 'old' ? 'retired' : 'new',
+      write: (_, parsed, provenance) => { order.push(provenance.streamId); complete = parsed; },
+    }, false, () => disposed, () => order.push('parsed'), () => {});
+    const send = (sequence, text, streamId) => output.receive(new TextEncoder().encode(text),
+      () => order.push(sequence), streamId && { streamId });
+    send(1, diagnostic, 'current');
+    send(2, 'ignored', 'old');
+    send(3, '{ready}');
+    order.push('waiting');
+    complete();
+    disposed = true;
+    send(4, 'discarded');
+    return order;
+  }, line(1000));
+  expect(order).toEqual([1, 2, 'current', 'waiting', 'parsed', 3, 4]);
+});
+
+test('live brace progress reaches xterm without waiting for another line', async ({ page }) => {
+  await transport(page, undefined, { auto: true, work: true });
+  await configure(page); await create(page);
+  const id = await activePty(page);
+  const emit = text => page.evaluate(({ id, text }) => {
+    const n = window.__nativeFixture;
+    n.emit(id, text);
+    return n.sessions.get(id).sequence;
+  }, { id, text });
+  await emit('\r\n{');
+  const sequence = await emit('preparing}');
+  await expect.poll(() => page.evaluate(id => window.__nativeFixture.acknowledgements
+    .filter(ack => ack.id === id).at(-1)?.sequence, id)).toBe(sequence);
+  await expect(page.locator('.terminal-host .xterm-rows')).toContainText('{preparing}');
+});
+
 test('startup cache parser recognizes only complete bounded lines and preserves all other bytes', async ({ page }) => {
   await transport(page);
   await page.goto('/');

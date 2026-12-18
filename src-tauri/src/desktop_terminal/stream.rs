@@ -154,6 +154,15 @@ impl Stream {
 
     pub fn high(&self) -> u64 { self.history.lock().unwrap().high }
 
+    pub fn delivery(&self) -> (u64, Option<serde_json::Value>) {
+        let state = self.history.lock().unwrap();
+        let subscriber = state.subscriber.as_ref().map(|sub| serde_json::json!({
+            "epoch": sub.epoch, "sent": sub.sent, "acknowledged": sub.parsed,
+            "stream": state.provenance.as_ref().map(|p| &p.stream_id)
+        }));
+        (state.high, subscriber)
+    }
+
     pub fn subscribe(&self, epoch: u64, sink: Sink, snapshot: impl FnOnce() -> Option<control::Snapshot>, replay: bool) {
         let mut state = self.history.lock().unwrap();
         let updates = snapshot().into_iter().map(|snapshot| control::Update::Snapshot { snapshot }).collect();

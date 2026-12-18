@@ -50,6 +50,7 @@ export function RunnerComposer({ session }: { session: RunnerSession }) {
   }
   return <ComposerPresentation text={text} compact={session.composerCompact} className="runner-composer">
     <ComposerAttachments selection={session.references} disabled={!session.canCompose} draftEmpty={!text}
+      rejection={session.failedDrafts.rejection}
       restoreDraft={session.failedDrafts.pending ? () => session.restoreFailedDraft() : undefined}>
       {readClipboardText => answering
         ? <ForegroundReply key={session.view.id} session={session} readClipboardText={readClipboardText} foregroundKey={foregroundKey} />

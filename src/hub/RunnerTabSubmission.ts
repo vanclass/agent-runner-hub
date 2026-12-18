@@ -40,7 +40,7 @@ export class RunnerTabSubmission {
   private workSubmissionsPending = 0;
   private executingProduct = false;
   private readonly receipts = new Map<SubmissionReceipt, { input: ReturnType<PendingInputs['begin']>; selection?: RunnerReferenceSelection;
-    inline?: boolean; restore: (staged?: boolean, retainText?: boolean) => void; detail: RunnerView['detail'] }>();
+    inline?: boolean; restore: (staged?: boolean, retainText?: boolean, receipt?: SubmissionReceipt) => void; detail: RunnerView['detail'] }>();
   private draftRevision = 0;
   private latestTicket?: string;
 
@@ -152,7 +152,7 @@ export class RunnerTabSubmission {
       const refused = run && run.initiation_status === 'not_started' && !run.user_input_required && !run.outcome_unknown;
       selection?.finishSubmission(state === 'delivered' && !refused);
       if (refused || state === 'rejected' || state === 'not-sent') restore('brief' in receipt && receipt.staged,
-        !!submission.inline || state === 'not-sent' || retainsRejectedDraft(receipt));
+        !!submission.inline || state === 'not-sent' || retainsRejectedDraft(receipt), receipt);
       else selection?.dispose();
     }
   }
@@ -244,7 +244,7 @@ export class RunnerTabSubmission {
     this.latestTicket = input.ticket;
     this.clearSubmittedDraft(text);
     const revision = this.draftRevision;
-    const restore = (staged = false, retainText = false) => {
+    const restore = (staged = false, retainText = false, receipt?: SubmissionReceipt) => {
       const { disposed, view } = this.host.read();
       if (disposed || view.closing || this.control.tabClosing || !selection && !retainText) {
         selection?.dispose();
@@ -257,7 +257,7 @@ export class RunnerTabSubmission {
           this.failedDrafts.retain(text);
         }
         selection?.dispose();
-      } else this.failedDrafts.retain(text, selection, this.references);
+      } else this.failedDrafts.retain(text, selection, this.references, receipt);
     };
     const deliversWork = !command || isWorkDeliveryCommand(text);
     if (productRun) this.executingProduct = true;
@@ -300,7 +300,7 @@ export class RunnerTabSubmission {
   private async deliverSubmission(text: string, brief: boolean,
     destination: SubmissionDestination | undefined, captured: InstructionRoute | undefined,
     selection: RunnerReferenceSelection | undefined,
-    restore: (staged?: boolean, retainText?: boolean) => void, input: ReturnType<PendingInputs['begin']>) {
+    restore: (staged?: boolean, retainText?: boolean, receipt?: SubmissionReceipt) => void, input: ReturnType<PendingInputs['begin']>) {
     const { control } = this;
     let receipt: SubmissionReceipt;
     if (!selection) {
