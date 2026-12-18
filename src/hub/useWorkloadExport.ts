@@ -50,15 +50,18 @@ export function useWorkloadExport({ run, local }: Operations, bind?: (requestId:
       }
       exact = inventory.then(value => {
         if ('taskNumber' in selection) return resolveTask(value, selection);
-        const { scope, executionId } = selection;
-        const matches = value.rows.filter(({ workload }) => workload.kind === scope.kind && workload.run_id === executionId);
+        const { scope } = selection;
+        const discussion = 'discussionId' in selection;
+        const id = discussion ? selection.discussionId : selection.executionId;
+        const matches = value.rows.filter(({ workload }) => workload.kind === scope.kind && workload.run_id === id
+          && (discussion ? workload.identity === 'discussion-' + id : !workload.identity.startsWith('discussion-')));
         if (!value.complete || matches.length !== 1) throw unavailable('WORKLOAD_SELECTION_UNAVAILABLE');
         return { scope, workload: matches[0].workload };
       }).catch(error => {
         taskSelectors.current.delete(key);
         throw error;
       });
-      taskSelectors.current.set(key, exact);
+      if (!('discussionId' in selection)) taskSelectors.current.set(key, exact);
     }
     return exact;
   }

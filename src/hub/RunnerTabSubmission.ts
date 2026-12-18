@@ -4,9 +4,9 @@ import type { RunnerControl } from './runnerControl';
 import { controlTiming } from './runnerControlTransport';
 import { exactRunArgument, isRunnerCommand, isWorkDeliveryCommand, runnerCommandName } from './RunnerCommands';
 import { instructionRoute, RouteError, submissionDestination, verifyRoute, type InstructionRoute } from './instructionRoute';
-import { isInputDelivery } from './runnerWork';
+import { isInputDelivery, isWork, type WorkAttempt } from './runnerWork';
 import { RunnerReferenceSelection } from './referenceSelection';
-import { copy, same } from './runnerConfigContract';
+import { copy, record, same } from './runnerConfigContract';
 import { foregroundInteraction, type RunnerInput } from './runnerInput';
 import { InstructionHistory } from './instructionHistory';
 import type { RunnerProcess } from './RunnerProcess';
@@ -16,7 +16,7 @@ import type { RunnerView } from './model';
 import { presentSubmission, rejectedInstruction, SubmissionQueue, submitInstruction, submissionOutcome,
   type SubmissionReceipt } from './runnerSubmission';
 
-import { isDesignMode, selectedArt } from './runnerRunContract';
+import { isDesignMode, productCheckpoint, selectedArt } from './runnerRunContract';
 
 type SubmissionDestination = ReturnType<typeof submissionDestination>;
 
@@ -338,7 +338,7 @@ export class RunnerTabSubmission {
             selection.finishSubmission(true);
             selection.dispose();
             this.inputs.finish(input);
-            return this.runAfterDiscussion(context, input);
+            return this.runAfterDiscussion(context, input, attempt);
           }
         } else {
           receipt = await control.commands.runTyped(text, input.ticket);
@@ -353,27 +353,50 @@ export class RunnerTabSubmission {
     this.host.changed();
   }
 
-  private async discussionSucceeded(attempt: import('./runnerWork').WorkAttempt,
+  private async discussionSucceeded(attempt: WorkAttempt,
     context: InstructionRoute, input: ReturnType<PendingInputs['begin']>) {
     const { control } = this;
-    const success = await control.when(() => {
-      const work = attempt.work;
-      if (!this.canCompose || this.foregroundInteraction || !same(input.connection, control.authenticatedConnection)
-        || attempt.notSent || attempt.uncertain || !work || work.run_mode !== context.destination.run_mode
-        || work.origin !== 'api' || work.submission_request_id !== attempt.submissionId
-        || attempt.submission?.state !== 'accepted' || attempt.submission.phase !== 'completed'
-        || work.admission === 'rejected' || control.snapshot.deliveryIncomplete) return false;
-      if (control.observationFresh && !same(context.destination, instructionRoute(control)?.destination)) return false;
-      if (!work.terminal) return work.outcome === 'pending' && work.state !== 'unknown' ? undefined : false;
-      return work.admission === 'admitted' && work.work_id?.kind === 'subagent_turn'
-        && work.work_id.role_id === 'design_advisor' && work.started_event_id > 0
-        && work.state === 'succeeded' && work.outcome === 'succeeded';
-    }, controlTiming.completionMs);
+    const confirmed = await control.when(() => this.discussionResult(attempt, context, input),
+      controlTiming.completionMs);
+    if (confirmed && !this.currentCheckpoint(attempt)) {
+      // The Work event can precede the observation that exposes the retained checkpoint.
+      try { await control.fresh(); } catch { return false; }
+    }
+    const success = confirmed && this.discussionResult(attempt, context, input) && this.currentCheckpoint(attempt);
     if (!success && this.canCompose) this.submissionBlocked(new HubError(msg('runtime.session.discussionUnconfirmed')));
     return success;
   }
 
-  private async runAfterDiscussion(context: InstructionRoute, delivered: ReturnType<PendingInputs['begin']>) {
+  private discussionResult(attempt: WorkAttempt, context: InstructionRoute,
+    input: ReturnType<PendingInputs['begin']>) {
+    const { control } = this;
+    const { work, submission, submissionId, identity } = attempt;
+    const connection = input.connection, cap = control.work.capability;
+    const subject = context.destination, discussion = work?.discussion;
+    if (!this.canCompose || this.foregroundInteraction || !connection || !same(connection, control.authenticatedConnection)
+      || identity.session !== connection.id || identity.generation !== connection.generation
+      || cap?.product_discussion !== true || cap.discussion_run_id !== true || control.snapshot.deliveryIncomplete
+      || attempt.notSent || attempt.uncertain || !submissionId || submission?.id !== submissionId
+      || submission.operation !== 'work.submit' || submission.state !== 'accepted' || submission.phase !== 'completed'
+      || !record(submission.reply) || submission.reply.receipt !== 'dispatch_received'
+      || !isWork(submission.reply.work, submissionId) || submission.reply.work.run_mode !== subject.run_mode
+      || work?.origin !== 'api' || work.submission_request_id !== submissionId || work.observation_id !== `api:${submissionId}`
+      || work.run_mode !== subject.run_mode || !discussion || !same(subject.binding, discussion.target)
+      || subject.domain !== discussion.domain || subject.operation !== discussion.operation
+      || work.admission === 'rejected' || !['pending', 'succeeded'].includes(work.outcome)) return false;
+    if (control.observationFresh && !same(subject, instructionRoute(control)?.destination)) return false;
+    if (discussion.state === 'pending') return undefined;
+    return discussion.state === 'incorporated' && work.admission === 'admitted';
+  }
+
+  private currentCheckpoint(attempt: WorkAttempt) {
+    const view = this.control.snapshot.observation;
+    const id = attempt.work?.discussion?.discussion_run_id;
+    return !!id && this.control.observationFresh && !!view && productCheckpoint(view) === id;
+  }
+
+  private async runAfterDiscussion(context: InstructionRoute, delivered: ReturnType<PendingInputs['begin']>,
+    attempt: WorkAttempt) {
     const { control } = this;
     this.presentation.notifications.publish(delivered, { text: msg('runtime.session.discussionDelivered') });
     const input = this.inputs.begin('');
@@ -382,7 +405,9 @@ export class RunnerTabSubmission {
     try {
       await this.host.checkpoint();
       verifyRoute(instructionRoute(control), context);
-      if (!this.canCompose || this.host.delivery(true) !== 'available' || !input.connection
+      if (!this.discussionResult(attempt, context, delivered) || !this.currentCheckpoint(attempt)
+        || !control.commands.canRunTyped || input.designBinding !== control.typedRun.currentDesignBinding
+        || !this.canCompose || this.host.delivery(true) !== 'available' || !input.connection
         || !same(input.connection, control.authenticatedConnection) || !control.commands.productReady
         || control.work.hasUnresolvedAttempts || control.tabCommand('/run').state !== 'available')
         throw new HubError(msg('runtime.session.ownershipChanged'));

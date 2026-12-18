@@ -223,7 +223,7 @@ pub struct Observation {
     pub subagent_run: Option<SubagentRunObservation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub design_run: Option<run::Design>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "run::art_view", skip_serializing_if = "Option::is_none")]
     pub art_run: Option<Value>,
     pub run_mode: String, pub target: Target, pub selection: Selection,
     #[serde(default, skip_serializing_if = "Option::is_none")]

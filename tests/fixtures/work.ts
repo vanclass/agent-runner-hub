@@ -21,6 +21,9 @@ export class WorkFixture {
   readonly observations = new Map<string, WorkObservation>();
   changed: () => void = () => {};
   push?: (work: WorkObservation, change: 'created' | 'updated') => void;
+  productDiscussion?: () => Partial<NonNullable<WorkObservation['discussion']>> | undefined;
+  retainDiscussion?: () => string;
+  holdDiscussion = false;
   private held?: FeatureResult;
   constructor(session: string, generation = 1) {
     this.config = new ConfigFixture(session, generation);
@@ -50,6 +53,8 @@ export class WorkFixture {
         run_mode: this.config.current.run_mode, state: 'dispatching', admission: 'pending',
         work_id: null, execution_id: '', event_id: 1, started_event_id: 0, terminal: false, outcome: 'pending',
         code: '', owner: 'input_consumer', owner_revision: 0 };
+      const subject = this.productDiscussion?.();
+      if (subject) this.work.discussion = { ...subject, state: 'pending', code: '', discussion_run_id: null };
       this.work.event_id = Math.max(0, ...[...this.observations.values()].map(w => w.event_id)) + 1;
       if (this.holdSubmit) this.held = result;
       else { result.state = 'accepted'; result.phase = 'completed'; result.reply = { receipt: 'dispatch_received', work: copy(this.work) }; }
@@ -80,6 +85,11 @@ export class WorkFixture {
           terminal: ['rejected', 'succeeded', 'failed', 'interrupted'].includes(state),
           outcome: ['rejected', 'succeeded', 'failed', 'interrupted', 'incomplete', 'unknown'].includes(state) ? state : 'pending',
           code: state === 'rejected' ? 'FIXTURE_REJECTED' : '' });
+        if (this.work.discussion && this.work.terminal && !this.holdDiscussion) {
+          this.work.discussion.state = state === 'succeeded' ? 'incorporated'
+            : state === 'interrupted' || state === 'rejected' ? state : 'failed';
+          if (state === 'succeeded') this.work.discussion.discussion_run_id = this.retainDiscussion!();
+        }
         this.work.started_event_id = previous.started_event_id || (started && state !== 'unknown' ? previous.event_id + 2 : 0);
         this.work.event_id = same({ ...previous, event_id: 0 }, { ...this.work, event_id: 0 })
           ? previous.event_id : previous.event_id + 3;

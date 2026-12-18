@@ -2,7 +2,7 @@ import { sessionInvoke as invoke } from './hubAttachment';
 import { HubError, msg, type HubText } from './i18n';
 import type { FeatureAdmission } from './runnerConfigContract';
 import { SubmissionQueue } from './runnerSubmission';
-import { isDesignMode, selectedArt, supportsRun } from './runnerRunContract';
+import { isDesignMode, readyProduct, selectedArt, supportsRun } from './runnerRunContract';
 import type { RunnerTypedRun } from './RunnerTypedRun';
 import { controlTiming } from './runnerControlTransport';
 import type { RunnerControl, ControlResult, ControlSnapshot, RunnerCommand } from './runnerControl';
@@ -171,15 +171,7 @@ export class RunnerCommands {
     return id;
   }
   get productReady() {
-    const view = this.connection.snapshot.observation;
-    if (!view || !isDesignMode(view.run_mode)) return false;
-    const art = view.run_mode === 'art-run';
-    const subject = art ? selectedArt(view) : view.design_run;
-    const binding = subject?.target;
-    return view.target.owner === 'Project' && view.target.binding_state === 'bound'
-      && !!binding?.product?.trim() && !!binding.product_id?.trim() && binding.project === view.target.project
-      && !!subject?.domain?.trim() && (art ? ['inspect', 'inspect-with-correction'] : ['new', 'fresh', 'modify'])
-        .includes(subject.operation ?? '');
+    return !!readyProduct(this.connection.snapshot.observation);
   }
   get canRunTyped() {
     const { features, observation } = this.connection.snapshot;

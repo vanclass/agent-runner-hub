@@ -1,4 +1,5 @@
 import { HubError, msg } from './i18n';
+import { checkpointId, isDesignMode, type DesignObservation } from './runnerRunContract';
 import type { PageSelector } from './runnerPageStream';
 import { readHistory } from './runnerPageHistory';
 import { checkpoint, retained } from './hubAttachment';
@@ -122,8 +123,26 @@ export class TaskOperations {
   }
 }
 export type WorkCapability = { version: 1; operations: string[]; run_modes: string[]; origins: string[];
-  max_page_size: number; pending_publication_revision?: boolean };
+  max_page_size: number; pending_publication_revision?: boolean;
+  product_discussion?: boolean; discussion_run_id?: boolean };
+
+type Discussion = Partial<Pick<DesignObservation, 'target' | 'domain' | 'operation'>> & {
+  state: 'pending' | 'incorporated' | 'rejected' | 'interrupted' | 'failed' | 'unknown';
+  code: string;
+  discussion_run_id: string | null;
+};
+
+function validDiscussion(value: unknown) {
+  return record(value) && typeof value.code === 'string'
+    && (value.target == null || record(value.target))
+    && (value.domain == null || typeof value.domain === 'string')
+    && (value.operation == null || typeof value.operation === 'string')
+    && (value.state === 'incorporated' ? checkpointId(value.discussion_run_id)
+      : value.discussion_run_id === null && typeof value.state === 'string'
+        && ['pending', 'rejected', 'interrupted', 'failed', 'unknown'].includes(value.state));
+}
 export type WorkObservation = {
+  discussion?: Discussion;
   presentation_disposition?: unknown;
   observation_id: string; origin: 'api' | 'terminal'; submission_request_id: number | null; run_mode: string;
   state: 'dispatching' | 'instruction_admitted' | 'execution_started' | 'active' | 'suspended' | 'incomplete'
@@ -326,6 +345,8 @@ function validWork(value: unknown, original?: number, allowUnknown = false): val
     || value.operation_id !== undefined && typeof value.operation_id !== 'string'
     || Number(value.started_event_id) > Number(value.event_id) || !Number.isSafeInteger(value.owner_revision)
     || Number(value.owner_revision) < 0 || typeof value.run_mode !== 'string' || !value.run_mode
+    || value.discussion !== undefined && (value.origin !== 'api' || !isDesignMode(value.run_mode)
+      || !validDiscussion(value.discussion))
     || !allowUnknown && !supportsRunMode(value.run_mode)) return false;
   const input = record(value.work_id) && (value.work_id.kind === 'task_input' && value.run_mode === 'task-run'
     || value.work_id.kind === 'direct_input' && ['direct-run', 'pure-direct-run'].includes(value.run_mode));
@@ -717,6 +738,15 @@ export class RunnerWork {
     const bindingSubagent = previous?.run_mode === work.run_mode
       && bindsSubagent(provisionalSubagentInvocation(previous), work);
     if (previous && work.event_id < previous.event_id) return;
+    if (previous && (previous.run_mode !== work.run_mode || previous.observation_id !== key)) return;
+    if (previous?.discussion) {
+      const next = work.discussion, prior = previous.discussion;
+      if (!next || !same(prior.target, next.target) || prior.domain !== next.domain
+        || prior.operation !== next.operation || prior.state !== 'pending' && !same(prior, next)) return;
+      if (previous.terminal && (previous.state !== work.state || !work.terminal
+        || previous.outcome !== work.outcome || previous.execution_id !== work.execution_id
+        || !same(previous.result, work.result))) return;
+    }
     if (previous && !same(work.presentation_disposition, previous.presentation_disposition)) {
       const { event_id, presentation_disposition, ...outcome } = work;
       const { event_id: priorEvent, presentation_disposition: priorPresentation, ...priorOutcome } = previous;
@@ -885,7 +915,8 @@ export class RunnerWork {
     return !!this.refreshRequest(this.current);
   }
   private refreshRequest(attempt?: WorkAttempt): WorkRequest | undefined {
-    if (!attempt || attempt.notSent || attempt.work?.terminal || this.closed) return;
+    if (!attempt || attempt.notSent || this.closed
+      || attempt.work?.terminal && attempt.work.discussion?.state !== 'pending') return;
     if (!same(attempt.identity, this.transport.identity()) || !same(attempt.identity, this.identity)) return;
     if (this.supports('work.observe') && attempt.observationId)
       return { operation: 'work.observe', api_version: 1, observation_id: attempt.observationId };
@@ -895,7 +926,11 @@ export class RunnerWork {
   syncSubmission() {
     for (const [attempt, checked] of this.pendingDelivery) {
       const state = this.delivery(attempt);
-      if (state === 'delivered' || state === 'rejected') { this.pendingDelivery.delete(attempt); continue; }
+      const pendingDiscussion = attempt.work?.discussion?.state === 'pending' && this.capability?.product_discussion;
+      if (state === 'rejected' || state === 'delivered' && !pendingDiscussion) {
+        this.pendingDelivery.delete(attempt);
+        continue;
+      }
       if (checked === this.coverageRevision || this.busy || this.refreshing) continue;
       const request = this.refreshRequest(attempt);
       if (!request || !this.transport.available(request.operation)) continue;

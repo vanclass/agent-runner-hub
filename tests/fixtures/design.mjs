@@ -11,6 +11,17 @@ export function installDesign(session, present, options) {
   feature.config.current.target = '';
   feature.features.run.run_modes = ['issue-run', 'design-run', 'art-run'];
   const view = control.observation;
+  Object.assign(feature.features.work, { product_discussion: true, discussion_run_id: true });
+  feature.productDiscussion = () => {
+    const subject = view.run_mode === 'design-run' ? view.design_run : view.art_run;
+    if (!subject?.operation) return;
+    const { target, domain, operation } = subject;
+    return { target: structuredClone(target), domain, operation };
+  };
+  feature.retainDiscussion = () => {
+    const subject = view.run_mode === 'design-run' ? view.design_run : view.art_run;
+    return subject.discussion_run_id ??= 'd'.repeat(32);
+  };
   for (const name of ['/subject', '/run', '/brief']) view.commands.push({
     id: name.slice(1), text: name, visible: true, enabled: true, children: [], aliases: [],
   });

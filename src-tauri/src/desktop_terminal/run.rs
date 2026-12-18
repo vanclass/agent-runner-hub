@@ -53,6 +53,8 @@ impl Capability {
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct DesignTarget {
+    #[serde(flatten)]
+    binding: std::collections::BTreeMap<String, Value>,
     project: String, generation: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     product: Option<String>,
@@ -65,17 +67,37 @@ pub struct ReferenceIntegrity {
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Design {
+    #[serde(default, deserialize_with = "checkpoint")]
+    discussion_run_id: Option<String>,
     target: Option<DesignTarget>, domain: String, registered: bool, concept: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     operation: Option<String>,
     revision: Option<String>, reference_integrity: Vec<ReferenceIntegrity>,
 }
 
+pub(super) fn checkpoint_id(value: &Value) -> bool {
+    value.as_str().is_some_and(|s| s.len() == 32 && s.bytes().all(|b|
+        b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+}
+
+fn checkpoint<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let value = Value::deserialize(d)?;
+    Ok(checkpoint_id(&value).then(|| value.as_str().unwrap().to_owned()))
+}
+
+pub(super) fn art_view<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
+    let mut art = Option::<Value>::deserialize(d)?;
+    if let Some(id) = art.as_mut().and_then(|v| v.get_mut("discussion_run_id")) {
+        if !checkpoint_id(id) { *id = Value::Null; }
+    }
+    Ok(art)
+}
+
 const MAX_SAFE: u64 = 9_007_199_254_740_991;
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Observation {
     #[serde(skip_serializing_if = "Option::is_none")] pub design: Option<Design>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub art: Option<Value>,
+    #[serde(default, deserialize_with = "art_view", skip_serializing_if = "Option::is_none")] pub art: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")] pub repository_execution: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")] pub publication_revision: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub presentation_disposition: Option<Value>,

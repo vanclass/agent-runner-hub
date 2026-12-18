@@ -83,6 +83,8 @@ impl Request {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Capability {
     #[serde(default)] pub pending_publication_revision: bool,
+    #[serde(default)] pub product_discussion: bool,
+    #[serde(default)] pub discussion_run_id: bool,
     pub version: u32, pub operations: Vec<String>, pub run_modes: Vec<String>,
     pub origins: Vec<String>,
     pub max_page_size: u32,
@@ -107,6 +109,7 @@ pub struct WorkIdentity {
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Observation {
+    #[serde(skip_serializing_if = "Option::is_none")] pub discussion: Option<Value>,
     pub observation_id: String,
     pub origin: String,
     #[serde(deserialize_with = "nullable_submission")] pub submission_request_id: Option<u64>,
@@ -156,11 +159,32 @@ fn valid_code(value: &str) -> bool {
     value.len() <= 96 && value.bytes().next().is_some_and(|b| b.is_ascii_uppercase())
         && value.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
 }
+fn valid_discussion(value: &Value) -> bool {
+    let incorporated = match value["state"].as_str() {
+        Some("incorporated") => true,
+        Some("pending" | "failed" | "interrupted" | "rejected" | "unknown") => false,
+        _ => return false,
+    };
+    value["code"].as_str().is_some_and(|code| code.is_empty() || valid_code(code))
+        && (value["target"].is_null() || value["target"].is_object())
+        && ["domain", "operation"].iter().all(|key| value[*key].is_null() || value[*key].is_string())
+        && if incorporated {
+            value["target"].is_object() && value["domain"].is_string() && value["operation"].is_string()
+                && super::run::checkpoint_id(&value["discussion_run_id"])
+        } else {
+            value["discussion_run_id"].is_null()
+        }
+}
+
 impl Observation {
     fn valid(&self) -> bool {
         RUN_MODES.contains(&self.run_mode.as_str()) && self.valid_envelope()
     }
     pub(super) fn valid_envelope(&self) -> bool {
+        if let Some(discussion) = &self.discussion {
+            if self.origin != "api" || !matches!(self.run_mode.as_str(), "design-run" | "art-run")
+                || !valid_discussion(discussion) { return false; }
+        }
         let identity = match (self.observation_id.as_str(), self.origin.as_str(), self.submission_request_id) {
             (observation, "api", Some(id)) => id > 0 && id <= MAX_EVENT && observation == format!("api:{id}"),
             (observation, "terminal", None) => observation.starts_with("terminal:") && observation_identity(observation),

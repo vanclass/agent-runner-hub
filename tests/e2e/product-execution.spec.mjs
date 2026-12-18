@@ -11,6 +11,80 @@ const note = '색상 🌙\n  keep  spacing';
 const padded = '  ' + note + '\t ';
 const bare = { operation: 'run.invoke', api_version: 1 };
 
+async function crossProducts(page, one, two) {
+  await page.evaluate(([one, two]) => {
+    const sessions = window.__nativeFixture.sessions;
+    const first = sessions.get(one).feature, second = sessions.get(two).feature;
+    const foreign = structuredClone(second.work);
+    foreign.event_id += 100;
+    foreign.submission_request_id = first.work.submission_request_id;
+    foreign.observation_id = first.work.observation_id;
+    foreign.discussion.state = 'incorporated';
+    foreign.discussion.discussion_run_id = first.retainDiscussion();
+    first.push(foreign, 'updated');
+    first.push({ ...foreign, observation_id: 'api:9999' }, 'updated');
+  }, [one, two]);
+}
+
+async function settleDiscussion(page, id, result) {
+  await page.evaluate(async ({ id, result }) => {
+    const f = window.__nativeFixture, { feature, control } = f.sessions.get(id);
+    const prior = structuredClone(feature.work);
+    const work = feature.work;
+    const checkpoint = feature.retainDiscussion();
+    if (result === 'replaced') {
+      control.presentationGeneration++;
+      control.runnerSessionId = 'replacement';
+    }
+    const view = control.observation;
+    if (result === 'changed') (view.art_run ?? view.design_run).target.product_id = 'other';
+    await f.publish(id);
+    const incorporated = !['failed', 'interrupted', 'unknown'].includes(result);
+    work.event_id++;
+    work.discussion.state = incorporated ? 'incorporated' : result;
+    work.discussion.discussion_run_id = incorporated ? result === 'mismatch' ? 'f'.repeat(32) : checkpoint : null;
+    for (const item of [work, prior, work]) feature.push(structuredClone(item), 'updated');
+    await f.publish(id);
+  }, { id, result });
+}
+
+async function recoverDiscussion(page, id, checkpoint) {
+  await page.evaluate(async ({ id, checkpoint }) => {
+    const f = window.__nativeFixture, s = f.sessions.get(id);
+    const view = s.control.observation;
+    if (checkpoint) {
+      s.control.presentationGeneration++;
+      s.control.runnerSessionId = 'recovered';
+      s.feature.features.results.push({ feature: 'recovery', operation: 'recovery.adopt', id: 9000,
+        state: 'accepted', phase: 'completed', reply: { recovery_status: 'recovered', outcome_unknown: false,
+          reference: { family: view.run_mode, run_id: checkpoint } } });
+    }
+    (view.art_run ?? view.design_run).discussion_run_id = checkpoint;
+    await f.publish(id);
+  }, { id, checkpoint });
+}
+
+async function checkDiscussionExports(page, id, workload) {
+  for (let count = 1; count <= 3; count++) {
+    if (count === 2) {
+      await input(page).fill('Continue');
+      await input(page).press('Enter');
+      await expect.poll(async () => (await deliveries(page, id)).work.length).toBe(2);
+    }
+    if (count === 3) await recoverDiscussion(page, id, workload.run_id);
+    const menu = await openTabMenu(page.locator('.runner-row.active'));
+    const action = menu.locator('[data-context-item="export"]');
+    await expect(action).toContainText(workload.run_id);
+    await action.click();
+    const exports = () => page.evaluate(() => window.exportFixture.requests.filter(r => r.method === 'export.start'));
+    await expect.poll(exports).toHaveLength(count);
+    expect((await exports()).at(-1).params.workload).toEqual(workload);
+  }
+  await recoverDiscussion(page, id, null);
+  const menu = await openTabMenu(page.locator('.runner-row.active'));
+  await expect(menu.locator('[data-context-item="export"]')).toHaveCount(0);
+}
+
 async function setup(page) {
   await transport(page, undefined, { auto: true, work: true, quick: true, brief: true,
     runResult: 'pending', workMode: 'succeeded', design: {} });
@@ -38,7 +112,90 @@ const deliveries = (page, id) => page.evaluate(id => {
     runs: s.run.requests.filter(item => item.operation === 'run.invoke'), brief: s.briefRequests ?? [] };
 }, id);
 
+test('concurrent Products isolate same request numbers and out-of-order evidence', async ({ page }) => {
+  await setup(page);
+  const start = async product => {
+    const id = await open(page, 'design-run');
+    await page.evaluate(async ({ id, product }) => {
+      const f = window.__nativeFixture, s = f.sessions.get(id);
+      s.feature.holdDiscussion = true;
+      Object.assign(s.control.observation.design_run.target, { product, product_id: product });
+      await f.publish(id);
+    }, { id, product });
+    await input(page).fill(padded);
+    await input(page).press('Control+Enter');
+    await expect.poll(() => page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.work?.terminal, id)).toBe(true);
+    return id;
+  };
+  const one = await start('A'), two = await start('B');
+  await crossProducts(page, one, two);
+  await settleDiscussion(page, one, 'incorporated');
+  await expect.poll(async () => (await deliveries(page, one)).runs).toEqual([bare]);
+  expect((await deliveries(page, two)).runs).toEqual([]);
+  await settleDiscussion(page, two, 'failed');
+  expect((await deliveries(page, two)).runs).toEqual([]);
+});
+
 for (const mode of ['design-run', 'art-run']) {
+  test(mode + ' ordinary discussion without checkpoint support cannot start a separate Run', async ({ page }) => {
+    await setup(page);
+    const id = await open(page, mode);
+    await page.evaluate(async id => {
+      const f = window.__nativeFixture;
+      delete f.sessions.get(id).feature.features.work.discussion_run_id;
+      await f.publish(id);
+    }, id);
+    await input(page).fill(padded);
+    await input(page).press('Control+Enter');
+    await expect.poll(() => deliveries(page, id)).toEqual({ work: [[padded, 0]], runs: [], brief: [] });
+    await input(page).fill('Next');
+    await input(page).press('Enter');
+    await expect.poll(() => deliveries(page, id)).toEqual({ work: [[padded, 0], ['Next', 0]], runs: [], brief: [] });
+  });
+
+  test(mode + ' exports the live checkpoint and retires it after recovery', async ({ page }) => {
+    await exportTransport(page, (page, _, options) => transport(page, undefined,
+      { ...options, quick: true, brief: true, runResult: 'pending', workMode: 'succeeded', design: {} }));
+    await configure(page);
+    const id = await open(page, mode);
+    const run_id = 'd'.repeat(32);
+    const workload = { kind: mode, identity: 'discussion-' + run_id, target_folder: '', role_id: '', run_id };
+    await page.evaluate(({ id, workload }) => {
+      const s = window.__nativeFixture.sessions.get(id);
+      delete s.feature.features.work.product_discussion;
+      window.exportFixture.inventory = [{ workload: { ...workload, identity: 'registration' } }, { workload }];
+      window.exportFixture.complete = true;
+      window.exportFixture.uniqueOperations = 1;
+    }, { id, workload });
+    await input(page).fill(padded);
+    await input(page).press('Control+Enter');
+    await expect.poll(() => deliveries(page, id)).toEqual({ work: [[padded, 0]], runs: [], brief: [] });
+    await checkDiscussionExports(page, id, workload);
+  });
+
+  test(mode + ' execution takes over a retained discussion even before observation catches up', async ({ page }) => {
+    await page.goto('/');
+    const result = await page.evaluate(async mode => {
+      const { RecentRunnerWork } = await import('/src/hub/RecentRunnerWork.ts');
+      const recent = new RecentRunnerWork(), key = mode.replace('-', '_'), id = 'd'.repeat(32);
+      const target = { project: 'P', generation: 'g', product: 'A', product_id: 'a' };
+      const subject = { target, domain: 'shop', operation: mode === 'design-run' ? 'new' : 'inspect', discussion_run_id: id };
+      const observation = { run_mode: mode, [key]: subject, target: { owner: 'Project', binding_state: 'bound', project: 'P' } };
+      const control = { sessionId: 'pty', work: { presentedAttempts: [] }, observationFresh: true,
+        snapshot: { observation, runnerSessionId: 'runner', presentationGeneration: 1,
+          features: { generation: 1, work: { discussion_run_id: true } } } };
+      const read = () => {
+        recent.reconcile('tab', control, 'root');
+        return recent.eligible('tab')?.selection;
+      };
+      const before = read();
+      control.typedRun = { designRun: { invocation_request_id: 5, initiation_status: 'started',
+        [mode.split('-')[0]]: subject, repository_execution: { requested: true, execution_id: 'e'.repeat(32) } } };
+      return [before, read(), read()];
+    }, mode);
+    expect(result).toMatchObject([{ discussionId: 'd'.repeat(32) }, { executionId: 'e'.repeat(32) }, { executionId: 'e'.repeat(32) }]);
+  });
+
   test(mode + ' recent export resolves the exact inventory selector', async ({ page }) => {
     await exportTransport(page, (page, _, options) => transport(page, undefined,
       { ...options, quick: true, brief: true, runResult: 'pending', workMode: 'succeeded', design: {} }));
@@ -102,6 +259,23 @@ for (const mode of ['design-run', 'art-run']) {
     await expect(input(page)).toHaveValue(note);
     expect(await deliveries(page, id)).toEqual({ work: [], runs: [{ ...bare, text: note }], brief: [] });
   });
+
+  for (const result of ['incorporated', 'failed', 'interrupted', 'unknown', 'mismatch', 'replaced', 'changed']) {
+    test(mode + ' Advisor settles before ' + result, async ({ page }) => {
+      await setup(page);
+      const id = await open(page, mode);
+      await page.evaluate(id => { window.__nativeFixture.sessions.get(id).feature.holdDiscussion = true; }, id);
+      await input(page).fill(padded);
+      await input(page).press('Control+Enter');
+      await expect.poll(() => page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.work?.terminal, id)).toBe(true);
+      expect(await deliveries(page, id)).toEqual({ work: [[padded, 0]], runs: [], brief: [] });
+      await input(page).fill('next draft');
+      await settleDiscussion(page, id, result);
+      if (result === 'incorporated') await expect.poll(async () => (await deliveries(page, id)).runs).toEqual([bare]);
+      await expect(input(page)).toHaveValue('next draft');
+      expect(await deliveries(page, id)).toEqual({ work: [[padded, 0]], runs: result === 'incorporated' ? [bare] : [], brief: [] });
+    });
+  }
 
   test(mode + ' inline and repeated Ctrl+Enter', async ({ page }) => {
     await setup(page);

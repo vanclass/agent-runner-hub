@@ -4,11 +4,34 @@ export type RunCapability = { version: 1; operations: string[]; run_modes?: stri
 export type RunRequest = { operation: 'run.invoke'; api_version: 1; text?: string }
   | { operation: 'run.status'; api_version: 1; invocation_request_id: number };
 export type DesignObservation = {
+  discussion_run_id?: string | null;
   target: { project: string; generation: string | null; product?: string; product_id?: string } | null;
   operation?: string | null;
   domain: string; registered: boolean; concept: string | null; revision: string | null;
   reference_integrity: { path: string; purpose: string; expected: string; observed: string | null; status: string }[];
 };
+export function checkpointId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
+}
+
+export function readyProduct(view?: import('./runnerControl').RunnerObservation) {
+  if (!view || !isDesignMode(view.run_mode)) return;
+  const art = view.run_mode === 'art-run';
+  const subject = art ? selectedArt(view) : view.design_run;
+  const binding = subject?.target;
+  if (view.target.owner === 'Project' && view.target.binding_state === 'bound'
+    && binding?.project === view.target.project && binding?.product?.trim() && binding.product_id?.trim()
+    && subject?.domain?.trim() && (art ? ['inspect', 'inspect-with-correction'] : ['new', 'fresh', 'modify'])
+      .includes(subject.operation ?? '')) return subject;
+}
+
+export function productCheckpoint(view: import('./runnerControl').RunnerObservation) {
+  const subject = readyProduct(view);
+  const generation = subject?.target?.generation;
+  if ((generation === null || typeof generation === 'string') && checkpointId(subject?.discussion_run_id))
+    return subject.discussion_run_id;
+}
+
 export type ArtObservation = DesignObservation & {
   stage: 'domain' | 'operation';
   operation: string | null;

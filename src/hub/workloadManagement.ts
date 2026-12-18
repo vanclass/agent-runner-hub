@@ -31,10 +31,12 @@ export type Page = 'manage' | 'export' | 'cleanup' | Action;
 export type DiscoveryFilter = 'history' | Action | 'cleanup';
 export type ExportSelection = { selector: Selector & { workload: Identity } }
   | { scope: { kind: 'design-run' | 'art-run' }; executionId: string }
+  | { scope: { kind: 'design-run' | 'art-run' }; discussionId: string }
   | { scope: { kind: 'task-run'; project: Target }; taskNumber: string; repositoryNamespace: string; workloadId: string };
 export function exportSelectionLabel(selection: ExportSelection) {
   if ('taskNumber' in selection) return `${selection.scope.project.project} #${selection.taskNumber}`;
   if ('executionId' in selection) return selection.scope.kind + ' · ' + selection.executionId;
+  if ('discussionId' in selection) return selection.scope.kind + ' · ' + selection.discussionId;
   const { workload, scope } = selection.selector;
   return scope.kind === 'subagent-run' ? `${scope.role_id} / ${workload.identity}` : workload.identity;
 }

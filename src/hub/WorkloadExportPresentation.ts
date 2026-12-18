@@ -12,7 +12,7 @@ export function workloadExportPresentation(producer: string, revise: ReviseHubOp
     const id = rowId(requestId);
     const selector = 'selector' in selection ? selection.selector : selection;
     const identity = 'selector' in selection ? selection.selector.workload.identity
-      : 'executionId' in selection ? selection.executionId : selection.taskNumber;
+      : 'executionId' in selection ? selection.executionId : 'discussionId' in selection ? selection.discussionId : selection.taskNumber;
     revise(id, () => ({
       id, name: msg('workloads.exportZip'), target: label || identity,
       fullTarget: workloadTarget(selector, identity), status: 'pending', label: msg('operations.preparing'),

@@ -182,7 +182,8 @@ test('retention defaults migrate without rewriting, validate days and persist in
 });
 
 test('Single Entry log view shows storage failure and settings retain a valid value after reload', async ({ page }) => {
-  await page.goto('/tests/fixtures/hub.html');
+  // Use the shell fixture's Tauri event bridge across remount and reload.
+  await page.goto('/tests/fixtures/hub.html?drag');
   await expect(page.locator('.hub-log [role="alert"]')).toContainText('HUB_LOG_UNAVAILABLE');
   await openAppEntry(page, 'settings', 'retention');
   const days = page.getByRole('spinbutton', { name: 'Hub log retention (days)' });

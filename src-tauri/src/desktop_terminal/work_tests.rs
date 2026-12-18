@@ -1,6 +1,47 @@
 use super::*;
 
 #[test]
+fn product_observations_retain_binding_and_nullable_checkpoint() {
+    let target = json!({"project":"Example","generation":"g","product":"Client","product_id":"p",
+        "root":"Client","checkout":"D:/sample","settings_generation":4});
+    for (mode, key, operation) in [("design-run", "design_run", "modify"), ("art-run", "art_run", "inspect")] {
+        let mut view = observation();
+        view["run_mode"] = json!(mode);
+        view[key] = json!({"target":target,"domain":"shop","operation":operation,"registered":true,
+            "concept":"shop.json","revision":"rev","reference_integrity":[],"discussion_run_id":"c".repeat(32)});
+        let project = |view: &Value| json!(serde_json::from_value::<Observation>(view.clone()).unwrap());
+        let observed = project(&view);
+        assert_eq!(observed[key]["target"], target);
+        assert_eq!(observed[key]["discussion_run_id"], "c".repeat(32));
+        for invalid in [Value::Null, json!("invalid")] {
+            view[key]["discussion_run_id"] = invalid;
+            assert_eq!(project(&view)[key]["discussion_run_id"], Value::Null);
+        }
+    }
+}
+
+#[test]
+fn product_work_preserves_final_discussion_and_independent_capabilities() {
+    let mut capability = cap();
+    for flag in ["product_discussion", "discussion_run_id"] {
+        capability[flag] = json!(true);
+        let projected = json!(work::Capability::read(&capability).unwrap());
+        assert_eq!(projected[flag], true);
+        capability[flag] = json!(false);
+    }
+    let mut item = evidence(9, "dispatching", 1, 0);
+    item["run_mode"] = json!("design-run");
+    item["discussion"] = json!({"state":"incorporated","code":"","discussion_run_id":"a".repeat(32),
+        "target":{"project":"P","product":"A","product_id":"1","generation":"g","root":"sub"},
+        "domain":"shop","operation":"new"});
+    let read = |item: &Value| serde_json::from_value::<work::Observation>(item.clone()).unwrap();
+    assert!(read(&item).valid_envelope());
+    assert_eq!(json!(read(&item))["discussion"], item["discussion"]);
+    item["discussion"]["discussion_run_id"] = Value::Null;
+    assert!(!read(&item).valid_envelope());
+}
+
+#[test]
 fn unavailable_full_observation_preserves_work_transport() {
     let mut p = ready();
     p.snapshot.features.discover(&json!({"work":cap()}));

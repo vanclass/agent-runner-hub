@@ -1,0 +1,82 @@
+"""Exercise Hub requests against a disposable Runner ProductRunTests session."""
+import contextlib
+import json
+import sys
+from unittest.mock import Mock, patch
+
+from runner.design_run import checkpoint
+from tests.test_product_run import ProductRunTests
+
+
+def emit(**value):
+    print(json.dumps(value), file=sys.__stdout__, flush=True)
+
+
+def serve(case, mode, scenario):
+    if mode == "art-run":
+        case.art_run(False)
+    else:
+        case.prepare()
+        case.agent.executor = case.session("design_advisor").executor
+        case.app._subagent_execution_selection = lambda *args, **kw: case.selection()
+        case.enter(mode)
+        case.agent.select = Mock(return_value="modify")
+        case.send("/subject " + case.domain)
+    request = case.control()
+    key = mode.replace("-", "_")
+    initial = request("observe")
+    emit(subject=initial["observation"][key], session=case.state.identity.session_id,
+         capability=initial["capabilities"]["work"])
+    save = checkpoint.save_json
+
+    def persist(path, state):
+        if scenario == "persistence" and state.get("history"):
+            raise OSError("controlled retention failure")
+        save(path, state)
+
+    for line in sys.stdin:
+        packet = json.loads(line)
+        operation = packet.pop("operation")
+        if operation in ("run.invoke", "run.status"):
+            # Stop before any external creative execution.
+            with patch.object(case.agent, "submit", side_effect=OSError("controlled offline executor")):
+                reply = request(operation, **packet)
+            emit(status=reply["status"], id=reply["request_id"], run=reply.get("run"))
+            continue
+        assert operation == "work.submit"
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch.object(checkpoint, "save_json", persist))
+            if scenario in ("processing", "interrupt"):
+                error = KeyboardInterrupt if scenario == "interrupt" else ValueError("controlled display failure")
+                stack.enter_context(patch.object(case.agent, "display", side_effect=error))
+            try:
+                receipt = request(operation, **packet)
+            except KeyboardInterrupt:
+                assert scenario == "interrupt"
+                receipt = case.control_client.completed(case.control_client.sequence)
+        original = receipt["request_id"]
+        final = request("work.status", api_version=1, submission_request_id=original)["work"]
+        observed = request("work.observe", api_version=1, observation_id=final["observation_id"])
+        assert observed["work"] == final
+        while not any(frame.get("event_type") == "work.changed" and frame["payload"]["work"] == final
+                      for frame in case.control_client.messages):
+            case.control_client.read()
+        changes = [frame["payload"]["work"] for frame in case.control_client.messages
+                   if frame.get("event_type") == "work.changed"
+                   and frame["payload"]["work"]["submission_request_id"] == original]
+        assert changes and changes[-1] == final, (
+            [(w["event_id"], w["state"], w["discussion"]["state"]) for w in changes],
+            final["event_id"], final["state"], final["discussion"]["state"], final["code"])
+        current = request("observe")["observation"][key]
+        emit(id=original, status=receipt["status"], receipt=receipt["receipt"],
+             work=receipt["work"], changes=changes, subject=current)
+
+
+if __name__ == "__main__":
+    with contextlib.redirect_stdout(sys.stderr):
+        fixture = ProductRunTests()
+        try:
+            fixture.setUp()
+            serve(fixture, *sys.argv[1:])
+        finally:
+            fixture.doCleanups()
