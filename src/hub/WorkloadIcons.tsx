@@ -14,6 +14,8 @@ const paths = {
   'task-run': 'M5 4h14v16H5zm3 8 3 3 5-6',
   'subagent-run': 'M4 4h6v6H4zm10 10h6v6h-6zm-9-4v7h9',
   issue_runs: 'M5 4h14v16H5zm4 5h6m-6 4h6m-6 4h3',
+  'design-run': 'M4 16 16 4l4 4L8 20H4zm10-10 4 4',
+  'art-run': 'M3 4h18v16H3zm0 13 5-5 4 4 4-6 5 7M8 8h1',
   'runner-session': 'M4 4h16v12H4zm4 16h8m-4-4v4',
 };
 

@@ -460,13 +460,13 @@ export class RunnerControl {
   get pending() { return this.assignmentLocked || this.pendingExceptAssignment; }
   get busy() { return this.tabClosing || this.pending; }
   get busyExceptAssignment() { return this.tabClosing || this.pendingExceptAssignment; }
-  tabCommand(text: string, assignment?: symbol) {
+  tabCommand(text: string, assignment?: symbol, attachmentLease?: symbol) {
     if (!this.observationFresh || this.snapshot.deliveryIncomplete) return { state: 'unverified' } as const;
     const command = this.commands.tabCommand(text);
     if (this.stopped || !this.id || this.tabClosing || !command) return { state: 'unavailable' } as const;
     if (!command.enabled) return { state: 'blocked', reason: command.disabled_reason } as const;
     if ((assignment === undefined ? this.assignmentLocked : !this.ownsAssignment(assignment))
-      || this.attachments.locked || this.recovery.busy || this.config.busy
+      || this.attachments.locked && !this.attachments.owns(attachmentLease) || this.recovery.busy || this.config.busy
       || this.work.writing || this.brief.busy || this.otherControlBusyWithoutRecovery(text))
       return { state: 'pending' } as const;
     return { state: 'available' } as const;

@@ -34,7 +34,7 @@ test('Art Director is independent of Run Mode and follows the Runner receipt', a
   await chooseAppPreference(page, 'settings', 'language', 'ko');
   await page.keyboard.press('Escape');
   await quickField(page, '실행 모드').click();
-  const localized = quickMenu(page).getByRole('button', { name: '아트 디렉터', exact: true });
+  const localized = quickMenu(page).getByRole('button', { name: 'Art Director', exact: true });
   await expect(localized).toHaveAttribute('aria-pressed', 'true');
   await expect(localized).toContainText('새로 시작하는 작업 실행과 이슈 실행');
 });

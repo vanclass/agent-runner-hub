@@ -1,6 +1,7 @@
 import type { RunnerControl, RunnerObservation } from './runnerControl';
 import type { RecoveryReference } from './RunnerRecovery';
-import { same } from './runnerConfigContract';
+import { record, same } from './runnerConfigContract';
+import { isDesignMode } from './runnerRunContract';
 import { allocatedWork, isInputAttempt, workKey, workStartOrder, type WorkAttempt, type WorkObservation } from './runnerWork';
 import { projectNamespace, type ExportSelection, type Target } from './workloadManagement';
 
@@ -168,7 +169,35 @@ export class RecentRunnerWork {
       }
     }
     if (latest) this.observe(tab, latest, control, root);
-    if (observation?.run_mode === 'subagent-run') this.observeSubagent(tab, control, observation.subagent_run, root, latestStart);
+    if (observation && isDesignMode(observation.run_mode)) {
+      const mode = observation.run_mode;
+      const run = control.typedRun?.designRun;
+      const session = control.sessionId, generation = control.snapshot.features?.generation;
+      const execution = run?.repository_execution;
+      const artId = mode === 'art-run' ? observation.art_run?.workload_id ?? run?.art?.workload_id : undefined;
+      const current = this.tabs.get(tab);
+      const prior = current?.root === root && current.session === session && current.generation === generation
+        ? current.runInvocation ?? 0 : 0;
+      let invocation = run?.invocation_request_id ?? 0;
+      const allocated = execution?.requested === true && run?.initiation_status === 'started'
+        && (mode === 'art-run' ? run.art : run.design) ? execution.execution_id : undefined;
+      let executionId = artId ?? allocated;
+      if (artId && (allocated && artId !== allocated || run?.art?.workload_id && run.art.workload_id !== artId))
+        executionId = undefined;
+      for (const { feature, operation, state, phase, reply, id } of control.snapshot.features?.results ?? []) {
+        if (feature !== 'recovery' || operation !== 'recovery.adopt' || id <= Math.max(prior, invocation)
+          || state !== 'accepted' || phase !== 'completed' || !record(reply) || reply.outcome_unknown !== false
+          || reply.run_mode != null && reply.run_mode !== mode
+          || reply.recovery_status !== 'recovered' || !record(reply.reference) || reply.reference.family !== mode
+          || typeof reply.reference.run_id !== 'string') continue;
+        invocation = id;
+        executionId = reply.reference.run_id;
+      }
+      if (session && generation !== undefined && executionId && /^[a-f0-9]{32}$/.test(executionId)
+        && (invocation > prior || mode === 'art-run' && artId === executionId && !prior))
+        this.tabs.set(tab, { root, session, generation, mode, key: executionId, identified: true, conflicted: false,
+          start: latestStart, event: latestStart, runInvocation: invocation, selection: { scope: { kind: mode }, executionId } });
+    } else if (observation?.run_mode === 'subagent-run') this.observeSubagent(tab, control, observation.subagent_run, root, latestStart);
     else if (observation) this.observeConnected(tab, control, observation, root, latestStart);
     const execution = observation?.run_mode === 'issue-run' ? observation.issue_run_execution : undefined;
     if (execution?.schema_version === 'issue-run-execution-v1' && execution.issue_run_id)

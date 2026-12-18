@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { WorkloadIcon } from './WorkloadIcons';
+import { agentDisplayName } from './runnerConfigContract';
 import { HubContextMenu, type ContextMenuAnchor } from './HubContextMenu';
 import { useHubTranslation, type MessageKey } from './i18n';
 import type { PresentedWorkload } from './WorkloadInventoryList';
@@ -134,7 +135,9 @@ export function WorkloadFilters({ discovery, projects, roles, statuses, activeSt
       {kind === 'subagent-run' && <select aria-label={t('workloads.role')} disabled={!roles?.length}
         value={roleIndex} onChange={event => chooseRole(Number(event.target.value))}>
         {!roles?.length && <option value={0}>{t('workloads.role')}</option>}
-        {roles?.map((role, index) => <option key={role.role_id} value={index}>{role.name}</option>)}
+        {roles?.map((role, index) => <option key={role.role_id} value={index}>
+          {agentDisplayName(role.role_id, role.name)}
+        </option>)}
       </select>}
       <select aria-label={t('workloads.status')} disabled={!statuses.length} value={activeStatus}
         onChange={event => setStatus(event.target.value)}>

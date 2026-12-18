@@ -76,6 +76,7 @@ const MAX_SAFE: u64 = 9_007_199_254_740_991;
 pub struct Observation {
     #[serde(skip_serializing_if = "Option::is_none")] pub design: Option<Design>,
     #[serde(skip_serializing_if = "Option::is_none")] pub art: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub repository_execution: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")] pub publication_revision: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub presentation_disposition: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub revision: Option<u64>,
@@ -105,13 +106,18 @@ impl Observation {
                 },
                 "started" if self.design.is_some() => {
                     let design = self.design.as_ref().unwrap();
-                    self.dispatch_status == "returned" && self.owner_status == "SUCCESS" && !self.outcome_unknown
+                    let allocated = self.repository_execution.as_ref().is_some_and(|e|
+                        e["requested"] == true && e["execution_id"].as_str().is_some_and(|id| id.len() == 32
+                            && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))));
+                    self.dispatch_status == "returned" && !self.outcome_unknown
                         && self.issue_run_id.is_empty() && self.authority_digest.is_empty() && self.state_revision == 0
                         && self.lifecycle_status.is_empty() && !self.lifecycle_terminal
-                        && matches!(self.outcome.as_str(), "published" | "unchanged")
-                        && self.publication_revision.as_ref().is_some_and(|id| !id.is_empty())
-                        && design.registered && !design.domain.is_empty() && design.target.is_some()
-                        && design.concept.as_ref().is_some_and(|path| !path.is_empty())
+                        && !design.domain.is_empty() && design.target.is_some()
+                        && if matches!(self.outcome.as_str(), "published" | "unchanged") {
+                            self.owner_status == "SUCCESS" && design.registered
+                                && self.publication_revision.as_ref().is_some_and(|id| !id.is_empty())
+                                && design.concept.as_ref().is_some_and(|path| !path.is_empty())
+                        } else { allocated }
                 },
                 "started" => authority,
                 "pending" | "not_started" | "unknown" => self.issue_run_id.is_empty() && self.authority_digest.is_empty()

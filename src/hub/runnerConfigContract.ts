@@ -145,6 +145,16 @@ export type ConfigApply = SettingProjection & { api_version: 1; apply_status: 'a
   current?: ConfigSettings | null; reserved_account?: ConfigAccount | null; reserved_provider?: string | null;
   revision?: string | null; code?: string | null; plan?: ConfigPlan | null };
 
+export function agentDisplayName(id: string, fallback: string) {
+  switch (id) {
+    case 'art_director': return 'Art Director';
+    case 'art_surveyor': return 'Art Surveyor';
+    case 'artist': return 'Artist';
+    case 'design_advisor': return 'Design Advisor';
+    default: return fallback;
+  }
+}
+
 export type SubagentRole = {
   id: string; label: string; description: string; dialogue: boolean; specialist: boolean; handoff: boolean;
   enabled?: boolean; disabled_reason?: string;
@@ -347,7 +357,7 @@ export function destinationPage(reply: unknown, selector: DestinationSelector, o
     && ['dialogue', 'specialist', 'handoff'].every(key => typeof r[key] === 'boolean')
     && (selector.agent_id ? typeof r.enabled === 'boolean' && typeof r.disabled_reason === 'string'
       : r.enabled === undefined && r.disabled_reason === undefined)))
-    return { revision, total, next, roles: rows };
+    return { revision, total, next, roles: rows.map(role => ({ ...role, label: agentDisplayName(role.id, role.label) })) };
   if (kind === 'models' && rows.every((m): m is ConfigModelOption => isModelOption(m, selector.account?.agent_id)) && rows.every(model => !!model.id))
     return { revision, total, next, models: rows };
   if (kind === 'accounts' && rows.every(isAccount)

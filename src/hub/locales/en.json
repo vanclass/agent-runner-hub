@@ -171,6 +171,8 @@
     "details": "Details"
   },
   "workloads": {
+    "design": "Design Run",
+    "art": "Art Run",
     "actionUnavailable": "This workload action is unavailable.",
     "allocatingRunner": "Finding an idle Runner…",
     "awaitingResult": "Waiting for Runner’s result…",
@@ -912,6 +914,7 @@
       "tab": "Tab Management"
     },
     "run": "Run",
+    "productRun": "Run",
     "exportRecentWorkload": "Export Recent Workload",
     "label": "Actions for {{name}}",
     "interrupt": "Interrupt",
@@ -1102,6 +1105,8 @@
       "deliveryUnknown": "Run delivery is unconfirmed. Check the Runner terminal for the outcome.",
       "runStartUnconfirmed": "Runner accepted the Run request. Check the terminal to confirm whether execution started.",
       "runNotStarted": "Runner confirmed that Run did not start. Check the terminal before sending again.",
+      "discussionUnconfirmed": "Discussion was not confirmed. Hub skipped Run.",
+      "discussionDelivered": "Discussion delivered. Run is a separate request.",
       "reservationFailed": "New Runner reservation failed.",
       "deliveryFailure": "Delivery outcome unknown: {{diagnostic}}. Not retried."
     },

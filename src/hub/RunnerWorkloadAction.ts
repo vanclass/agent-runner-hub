@@ -30,7 +30,8 @@ function requestedMode({ operation, fields }: WorkloadDelivery): RunMode | undef
     return 'issue-run';
   if (operation !== 'recovery.adopt' || !record(fields.reference)) return;
   const { family } = fields.reference;
-  if (family === 'task-run' || family === 'issue-run' || family === 'subagent-run') return family;
+  if (family === 'task-run' || family === 'issue-run' || family === 'subagent-run'
+    || family === 'design-run' || family === 'art-run') return family;
 }
 
 function confirmedMode(receipt: FeatureResult, delivery: WorkloadDelivery): RunMode | undefined {

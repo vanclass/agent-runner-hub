@@ -133,6 +133,9 @@ export class RunnerReferenceSelection {
   get hasDraft() {
     return this.candidates.some(item => !item.submitted && !item.retryRequired && !inactive(this.state(item)));
   }
+  get hasRegisteredDraft() {
+    return this.candidates.some(item => !item.submitted && this.state(item) === 'registered');
+  }
   get hasUncertainMutation() {
     return this.candidates.some(item => this.state(item) === 'outcome-unknown');
   }

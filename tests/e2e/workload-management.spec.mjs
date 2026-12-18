@@ -30,7 +30,8 @@ async function boot(page) {
     let nextCallback = 0;
     const responses = {
       scopes: () => ({ kinds: [{ kind: 'direct-run', cleanup: true }, { kind: 'task-run', cleanup: true, bulk_cleanup: true },
-        { kind: 'issue_runs', cleanup: true }, { kind: 'subagent-run', cleanup: true }, { kind: 'runner-session', cleanup: false }],
+        { kind: 'issue_runs', cleanup: true }, { kind: 'subagent-run', cleanup: true },
+        { kind: 'design-run', cleanup: false }, { kind: 'art-run', cleanup: true }, { kind: 'runner-session', cleanup: false }],
         roles: [{ role_id: 'worker', name: 'Worker' }, { role_id: 'reviewer', name: 'Reviewer' }], export_folder: 'C:\\exports' }),
       projects: () => ({ projects: [{ owner: 'Project', project: 'Original' }, { owner: 'Project', project: 'Other' }] }),
       inventory: () => ({ rows: fixture.rows, complete: false, failures: [['unreadable', 'permission denied']],
@@ -492,6 +493,8 @@ test('offers discovery for the selected kind and keeps each role scope in memory
     ['Task Run', ['history', 'recover', 'settle', 'cleanup']],
     ['Issue Run', ['history', 'recover', 'reissue', 'cleanup']],
     ['Subagent Run', ['history', 'recover', 'cleanup']],
+    ['Design Run', ['history', 'recover']],
+    ['Art Run', ['history', 'recover', 'cleanup']],
     ['Runner Sessions', ['history']],
   ]) {
     await scope.getByRole('button', { name: kind, exact: true }).click();

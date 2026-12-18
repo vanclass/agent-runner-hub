@@ -9,7 +9,7 @@ import type { DetachedRecovery } from './RunnerRecovery';
 
 export const workloadWindow = 'workload-management';
 export const workloadResultEvent = 'workload-management-result';
-export const kinds = ['direct-run', 'task-run', 'issue_runs', 'subagent-run', 'runner-session'] as const;
+export const kinds = ['direct-run', 'task-run', 'issue_runs', 'subagent-run', 'design-run', 'art-run', 'runner-session'] as const;
 export type Kind = typeof kinds[number];
 export type Action = 'recover' | 'reissue' | 'settle';
 export const actionOperations = { recover: 'recovery.adopt', reissue: 'workload.reissue', settle: 'workload.settle' } as const;
@@ -30,9 +30,11 @@ export const workloadActionWindow = { kind: 'WebviewWindow', label: workloadWind
 export type Page = 'manage' | 'export' | 'cleanup' | Action;
 export type DiscoveryFilter = 'history' | Action | 'cleanup';
 export type ExportSelection = { selector: Selector & { workload: Identity } }
+  | { scope: { kind: 'design-run' | 'art-run' }; executionId: string }
   | { scope: { kind: 'task-run'; project: Target }; taskNumber: string; repositoryNamespace: string; workloadId: string };
 export function exportSelectionLabel(selection: ExportSelection) {
   if ('taskNumber' in selection) return `${selection.scope.project.project} #${selection.taskNumber}`;
+  if ('executionId' in selection) return selection.scope.kind + ' · ' + selection.executionId;
   const { workload, scope } = selection.selector;
   return scope.kind === 'subagent-run' ? `${scope.role_id} / ${workload.identity}` : workload.identity;
 }
@@ -95,6 +97,7 @@ export const actionLabels: Record<Action, MessageKey> = {
 export const kindLabels: Record<Kind, MessageKey> = {
   'direct-run': 'workloads.direct', 'task-run': 'workloads.task', 'issue_runs': 'workloads.issue',
   'subagent-run': 'workloads.subagent', 'runner-session': 'workloads.sessions',
+  'design-run': 'workloads.design', 'art-run': 'workloads.art',
 };
 export const statusLabels: Record<string, MessageKey> = {
   'In Use': 'workloads.inUse', Completed: 'workloads.completed', Aborted: 'workloads.aborted',

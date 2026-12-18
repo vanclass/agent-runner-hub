@@ -67,6 +67,13 @@ fn design_registration_has_publication_without_issue_authority() {
     assert_eq!(public["run"], reply["run"]);
     reply["run"]["publication_revision"] = Value::Null;
     assert!(request.response(&reply, 7).is_err());
+    reply["run"]["owner_status"] = json!("REJECTED");
+    reply["run"]["outcome"] = json!("");
+    reply["run"]["repository_execution"] = json!({"requested":true, "execution_id":"a".repeat(32),
+        "mutation":"unchanged", "publication_token":null});
+    let partial = serde_json::to_value(request.response(&reply, 7).unwrap()).unwrap();
+    assert_eq!(partial["run"]["repository_execution"], reply["run"]["repository_execution"]);
+    assert!(partial["run"]["publication_revision"].is_null());
 }
 
 fn run_ready() -> Protocol {

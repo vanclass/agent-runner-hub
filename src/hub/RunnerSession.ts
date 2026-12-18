@@ -664,7 +664,8 @@ export class RunnerSession {
       this.quick.feedback.showCommandDetail(msg('runtime.control.finishPending'));
       return Promise.resolve();
     }
-    if (briefRun && !this.actions.brief) return Promise.resolve();
+    if (briefRun && !this.actions.brief && !(this.actions.compose && this.control.commands.productReady
+      && this.actions.work?.run && !this.submission.uncertain)) return Promise.resolve();
     return this.submission.submit(briefRun);
   }
 

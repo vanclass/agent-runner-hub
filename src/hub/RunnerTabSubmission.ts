@@ -1,7 +1,8 @@
 import { PendingInputs } from './pendingInputs';
 import { errorText, HubError, msg } from './i18n';
-import type { RunnerControl, RunnerObservation } from './runnerControl';
-import { isRunnerCommand, isWorkDeliveryCommand, runnerCommandName } from './RunnerCommands';
+import type { RunnerControl } from './runnerControl';
+import { controlTiming } from './runnerControlTransport';
+import { exactRunArgument, isRunnerCommand, isWorkDeliveryCommand, runnerCommandName } from './RunnerCommands';
 import { instructionRoute, RouteError, submissionDestination, verifyRoute, type InstructionRoute } from './instructionRoute';
 import { isInputDelivery } from './runnerWork';
 import { RunnerReferenceSelection } from './referenceSelection';
@@ -37,8 +38,9 @@ export class RunnerTabSubmission {
   composerCompact = false;
   private readonly submissions = new SubmissionQueue();
   private workSubmissionsPending = 0;
+  private executingProduct = false;
   private readonly receipts = new Map<SubmissionReceipt, { input: ReturnType<PendingInputs['begin']>; selection?: RunnerReferenceSelection;
-    restore: (staged?: boolean, retainText?: boolean) => void; detail: RunnerView['detail'] }>();
+    inline?: boolean; restore: (staged?: boolean, retainText?: boolean) => void; detail: RunnerView['detail'] }>();
   private draftRevision = 0;
   private latestTicket?: string;
 
@@ -145,9 +147,12 @@ export class RunnerTabSubmission {
       this.inputs.finish(submission.input);
       this.receipts.delete(receipt);
       if (this.latestTicket === submission.input.ticket) this.host.patch({ detail });
-      selection?.finishSubmission(state === 'delivered');
-      if (state === 'rejected' || state === 'not-sent') restore('brief' in receipt && receipt.staged,
-        state === 'not-sent' || retainsRejectedDraft(receipt));
+      const run = submission.inline && 'design' in receipt && receipt.design?.ticket === submission.input.ticket
+        && !receipt.design.retired && this.control.typedRun.designRun;
+      const refused = run && run.initiation_status === 'not_started' && !run.user_input_required && !run.outcome_unknown;
+      selection?.finishSubmission(state === 'delivered' && !refused);
+      if (refused || state === 'rejected' || state === 'not-sent') restore('brief' in receipt && receipt.staged,
+        !!submission.inline || state === 'not-sent' || retainsRejectedDraft(receipt));
       else selection?.dispose();
     }
   }
@@ -166,6 +171,7 @@ export class RunnerTabSubmission {
     const text = this.host.read().view.draft ?? '';
     if (!this.canCompose) { this.submissionBlocked(new HubError(msg('runtime.session.inputUnavailable'))); return; }
     const foreground = this.foregroundInteraction;
+    if (!foreground && this.executingProduct) return;
     if (!briefRun && !foreground && !text && this.references.hasUncertainMutation) {
       this.submissionBlocked(new HubError(msg('runtime.references.unresolved')));
       return;
@@ -187,6 +193,9 @@ export class RunnerTabSubmission {
     }
     if (briefRun && !text) return;
     const command = !briefRun && isRunnerCommand(text);
+    const productRun = briefRun && isDesignMode(this.control.snapshot.observation?.run_mode);
+    if (productRun && (!text.trim() || !this.control.authenticatedConnection || this.hasPendingWork
+      || !this.control.commands.productReady || !this.control.commands.canRunTyped)) return;
     const { observation, presentationGeneration, features } = this.control.snapshot;
     if (!command && this.control.snapshot.state === 'ready'
       && (!observation || this.host.read().connected && !this.control.observationFresh)) {
@@ -251,6 +260,7 @@ export class RunnerTabSubmission {
       } else this.failedDrafts.retain(text, selection, this.references);
     };
     const deliversWork = !command || isWorkDeliveryCommand(text);
+    if (productRun) this.executingProduct = true;
     if (deliversWork) this.workSubmissionsPending++;
     const deliver = async () => {
       let checkpointing = false;
@@ -262,7 +272,7 @@ export class RunnerTabSubmission {
           || this.foregroundInteraction)
           throw new HubError(msg('runtime.session.ownershipChanged'));
         input.connection = this.control.authenticatedConnection;
-        if (command && runnerCommandName(text) === '/run')
+        if (productRun || command && runnerCommandName(text) === '/run')
           input.designBinding = this.control.typedRun.currentDesignBinding;
         checkpointing = true;
         await this.host.checkpoint();
@@ -281,6 +291,7 @@ export class RunnerTabSubmission {
     this.update({ submitting: true });
     try { await submitted; }
     finally {
+      if (productRun) this.executingProduct = false;
       if (deliversWork) this.workSubmissionsPending--;
       this.update({ submitting: this.submissions.pending });
     }
@@ -306,20 +317,94 @@ export class RunnerTabSubmission {
         || destination && !same(destination, context.destination))
         throw new HubError(msg('runtime.session.ownershipChanged'));
       const prepare = brief || !context.followup;
-      receipt = await submitInstruction(control, text, brief, selection, prepare, () => {
+      const product = brief && isDesignMode(context.destination.run_mode);
+      const binding = input.designBinding;
+      const verify = () => {
         if (this.host.delivery(true) !== 'available' || !input.connection
           || !same(input.connection, control.authenticatedConnection))
           throw new HubError(msg('runtime.session.ownershipChanged'));
         verifyRoute(instructionRoute(control), context);
         if (this.references.hasUncertainMutation)
           throw new HubError(msg('runtime.references.unresolved'));
-      }, undefined, input.ticket);
+        if (product && (!control.commands.productReady || !control.commands.canRunTyped
+          || binding !== control.typedRun.currentDesignBinding
+          || control.tabCommand('/run', undefined, selection.preparationLease).state !== 'available'))
+          throw new HubError(msg('runtime.control.finishPending'));
+      };
+      if (product) {
+        verify();
+        await selection.preflight(false, verify);
+        selection.assertReadyForDelivery();
+        verify();
+        // Design accepts confirmation references inline. Art only binds references during discussion.
+        const discussion = !exactRunArgument(text)
+          || context.destination.run_mode === 'art-run' && selection.ownsPendingReferences;
+        if (discussion) {
+          input.designBinding = undefined;
+          await this.host.checkpoint();
+          verify();
+          const attempt = await control.work.submit(text, selection.deliveryLease, input.ticket);
+          receipt = attempt;
+          if (!selection.ownsPendingReferences) selection.finishSubmission(false);
+          if (await this.discussionSucceeded(attempt, context, input)) {
+            selection.finishSubmission(true);
+            selection.dispose();
+            this.inputs.finish(input);
+            return this.runAfterDiscussion(context, input);
+          }
+        } else {
+          receipt = await control.commands.runTyped(text, input.ticket);
+          if (!selection.ownsPendingReferences) selection.finishSubmission(false);
+        }
+      } else receipt = await submitInstruction(control, text, brief, selection, prepare, verify, undefined, input.ticket);
     }
     const { detail } = submissionOutcome(this.control, receipt, this.host.read().view.name);
-    this.receipts.set(receipt, { input, selection, restore, detail });
+    this.receipts.set(receipt, { input, selection, restore, detail, inline: brief && !!input.designBinding });
     if (this.latestTicket === input.ticket) this.update({ detail });
     this.observe();
     this.host.changed();
+  }
+
+  private async discussionSucceeded(attempt: import('./runnerWork').WorkAttempt,
+    context: InstructionRoute, input: ReturnType<PendingInputs['begin']>) {
+    const { control } = this;
+    const success = await control.when(() => {
+      const work = attempt.work;
+      if (!this.canCompose || this.foregroundInteraction || !same(input.connection, control.authenticatedConnection)
+        || attempt.notSent || attempt.uncertain || !work || work.run_mode !== context.destination.run_mode
+        || work.origin !== 'api' || work.submission_request_id !== attempt.submissionId
+        || attempt.submission?.state !== 'accepted' || attempt.submission.phase !== 'completed'
+        || work.admission === 'rejected' || control.snapshot.deliveryIncomplete) return false;
+      if (control.observationFresh && !same(context.destination, instructionRoute(control)?.destination)) return false;
+      if (!work.terminal) return work.outcome === 'pending' && work.state !== 'unknown' ? undefined : false;
+      return work.admission === 'admitted' && work.work_id?.kind === 'subagent_turn'
+        && work.work_id.role_id === 'design_advisor' && work.started_event_id > 0
+        && work.state === 'succeeded' && work.outcome === 'succeeded';
+    }, controlTiming.completionMs);
+    if (!success && this.canCompose) this.submissionBlocked(new HubError(msg('runtime.session.discussionUnconfirmed')));
+    return success;
+  }
+
+  private async runAfterDiscussion(context: InstructionRoute, delivered: ReturnType<PendingInputs['begin']>) {
+    const { control } = this;
+    this.presentation.notifications.publish(delivered, { text: msg('runtime.session.discussionDelivered') });
+    const input = this.inputs.begin('');
+    input.connection = delivered.connection;
+    input.designBinding = control.typedRun.currentDesignBinding;
+    try {
+      await this.host.checkpoint();
+      verifyRoute(instructionRoute(control), context);
+      if (!this.canCompose || this.host.delivery(true) !== 'available' || !input.connection
+        || !same(input.connection, control.authenticatedConnection) || !control.commands.productReady
+        || control.work.hasUnresolvedAttempts || control.tabCommand('/run').state !== 'available')
+        throw new HubError(msg('runtime.session.ownershipChanged'));
+      const receipt = await control.commands.runTyped('', input.ticket);
+      this.receipts.set(receipt, { input, restore: () => {}, detail: undefined });
+      this.observe();
+    } catch (reason) {
+      this.inputs.finish(input);
+      this.submissionBlocked(reason);
+    }
   }
 
   dispose() {

@@ -224,6 +224,33 @@ test('replacement lifecycle reconciles the exact Task and its frozen Target', as
   expect(newWork).toBeNull();
 });
 
+for (const mode of ['design-run', 'art-run']) {
+  test(mode + ' resolves only the Product execution and its matching Advisor page', async ({ page }) => {
+    await page.goto('/');
+    const id = 'a'.repeat(32);
+    const evidence = await page.evaluate(async ({ id, mode }) => {
+      const { RecentRunnerWork } = await import('/src/hub/RecentRunnerWork.ts');
+      const { latestPageAttempt } = await import('/src/hub/runnerPageHistory.ts');
+      const { agentDisplayName } = await import('/src/hub/runnerConfigContract.ts');
+      const work_id = { kind: 'subagent_turn', id: 'sub', role_id: 'design_advisor',
+        workload_name: 'consultation', original_session_id: 'owner' };
+      const page = { ...work_id, subagent_run_id: 'sub', invocation_id: 'turn',
+        run_mode: mode === 'art-run' ? mode : 'subagent-run' };
+      const work = { work_id, execution_id: 'turn', admission: 'admitted', run_mode: mode };
+      const owner = new RecentRunnerWork();
+      const control = { sessionId: 'runner', observationFresh: true, work: { presentedAttempts: [] },
+        snapshot: { features: { generation: 1 }, observation: { run_mode: mode } },
+        typedRun: { designRun: { invocation_request_id: 9, initiation_status: 'started',
+          repository_execution: { requested: true, execution_id: id },
+          ...(mode === 'art-run' ? { art: { workload_id: id } } : { design: {} }) } } };
+      owner.reconcile('tab', control, 'root');
+      return [owner.eligible('tab')?.selection, !!latestPageAttempt(page, [{ work }]),
+        !!latestPageAttempt({ ...page, invocation_id: 'another' }, [{ work }]), agentDisplayName('art_surveyor', '번역')];
+    }, { id, mode });
+    expect(evidence).toEqual([{ scope: { kind: mode }, executionId: id }, true, false, 'Art Surveyor']);
+  });
+}
+
 test('a typed Issue Run initiation retains its exact workload ahead of older Work', async ({ page }) => {
   await page.goto('/');
   const selections = await page.evaluate(async () => {

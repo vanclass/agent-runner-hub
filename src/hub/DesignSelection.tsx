@@ -68,7 +68,8 @@ export function useDesignSelection(control: RunnerControl, follow: () => void, p
     : typedRun.designPending ? t(artMode ? 'quick.artPending' : 'quick.registering') : decision ? t('quick.designDecision')
     : revision && outcome === 'published' ? t('quick.published')
     : revision && outcome === 'unchanged' ? t('quick.unchanged')
-    : run?.initiation_status === 'not_started' ? run.code || run.owner_status : undefined;
+    : run && (run.initiation_status === 'not_started' || run.dispatch_status === 'returned' && run.owner_status !== 'SUCCESS')
+      ? run.code || run.owner_status : undefined;
   const stage = result?.stage ?? art?.stage;
   const operation = art?.operation ?? undefined;
   const value = artMode ? [current, operationLabel(operation)].filter(Boolean).join(' · ') || undefined

@@ -420,6 +420,16 @@ export function designSelection(runnerRoot, project = 'AgentRunnerHub', discuss 
         await hub.wait(async () => (await hub.dom.state('.runner-row.active .runner-name'))?.text
           .includes(project + ' · ' + design.domain), 'Product and subject label');
         assert.equal(design.registered, result.subjects[0].registered);
+        if (!discuss) {
+          await hub.tabs.openMenu(tab.tab);
+          await hub.wait(() => hub.dom.state('.hub-context-menu [data-context-item="run"]'), 'Bound Design Run action');
+          const first = await browser.execute(() => {
+            const item = document.querySelector('.hub-context-menu [data-context-item]');
+            return [item.dataset.contextItem, item.textContent.trim()];
+          });
+          assert.deepEqual(first, ['run', 'Run']);
+          await hub.dom.key('.hub-context-menu', 'Escape');
+        }
         assert.equal((await snapshot()).features.results.some(r => ['run.invoke', 'work.submit'].includes(r.operation)), false);
         if (result.subjects.length > 1) {
           await open();

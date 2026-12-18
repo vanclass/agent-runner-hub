@@ -1,6 +1,21 @@
 use super::*;
 
 #[test]
+fn product_recovery_adopts_exact_checkpoint_without_replay() {
+    for mode in ["design-run", "art-run"] {
+        let mut request = json!({"operation":"recovery.adopt","api_version":1,
+            "reference":{"version":1,"family":mode,"run_id":"1".repeat(32),"digest":"a".repeat(64)}});
+        let parse = |v: &serde_json::Value| serde_json::from_value::<recovery::Request>(v.clone()).unwrap();
+        assert!(parse(&request).validate().is_ok());
+        request["replay_history"] = json!(false);
+        assert!(parse(&request).validate().is_err());
+        request.as_object_mut().unwrap().remove("replay_history");
+        request["reference"]["digest"] = json!("abc");
+        assert!(parse(&request).validate().is_err());
+    }
+}
+
+#[test]
 fn unavailable_full_observation_preserves_recovery_transport() {
     let mut p = capable();
     let request = features::Request::Recovery(recovery::Request::Recover {

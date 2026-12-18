@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { initializeHubLanguage, useHubTranslation } from './i18n';
 import { Review } from './ProjectDiagnostic';
+import { agentDisplayName } from './runnerConfigContract';
 import type { Appearance, Diagnostic } from './projectManagement';
 import { WorkloadManagementLog, WorkloadStatus } from './WorkloadManagementLog';
 import { useWorkloadManagementPresentation } from './WorkloadManagementPresentation';
@@ -125,7 +126,7 @@ export function WorkloadManagement() {
   const { statuses, activeStatus, visible } = filterWorkloadRows(selectable, discovery, appearance.language);
   const targetName = (target: Target) => target.owner === 'Workspace' ? t('project.workspace') : target.project ?? '';
   const scopeName = scope?.project ? targetName(scope.project) : scope?.role_id
-    ? connection?.catalog.roles[roleIndex]?.name ?? scope.role_id : t(kindLabels[kind]);
+    ? agentDisplayName(scope.role_id, connection?.catalog.roles[roleIndex]?.name ?? scope.role_id) : t(kindLabels[kind]);
   const allows = (method: string) => connection?.methods.includes(method) === true;
   const capability = connection?.catalog.kinds.find(entry => entry.kind === kind);
   const visibleFolderIssue = folderIssue?.key === key &&

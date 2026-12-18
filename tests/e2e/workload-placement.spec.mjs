@@ -10,7 +10,7 @@ async function workloadPlacementFixture(page, promoted, action) {
     const enable = id => {
       const { control: { features }, feature } = fixture.sessions.get(id);
       if (action === 'reissue') feature.config.current.target = '';
-      features.recovery = { version: 1, operations: ['recovery.adopt'], families: ['issue-run'] };
+      features.recovery = { version: 1, operations: ['recovery.adopt'], families: ['issue-run', 'design-run', 'art-run'] };
       features.workloadActions = { version: 1, operations: ['workload.reissue', 'workload.settle'] };
     };
     if (promoted) {
@@ -31,8 +31,9 @@ async function workloadPlacementFixture(page, promoted, action) {
   }, { promoted, action });
 }
 
-async function startWorkloadPlacement(page, action) {
-  const reference = { version: 1, family: 'issue-run', issue_run_id: 'ir-41',
+async function startWorkloadPlacement(page, action, family = 'issue-run') {
+  const reference = family !== 'issue-run' ? { version: 1, family, run_id: '1'.repeat(32), digest: 'a'.repeat(64) }
+    : { version: 1, family, issue_run_id: 'ir-41',
     created_by_runner_session_id: 'origin', creation_provenance_digest: 'a'.repeat(64) };
   const selection = action === 'settle' ? { candidate_id: 'task-fixture', evidence: 'b'.repeat(64) }
     : { issue_run_id: 'ir-41', evidence: 'b'.repeat(64) };
@@ -56,7 +57,7 @@ async function finishWorkloadPlacement(page, scenario, action, proof, promoted) 
     const result = { id: 7900, feature: dispatched.request.feature, operation, phase: 'completed',
       state: scenario === 'failed' ? 'failure' : scenario === 'unverified' ? 'outcome-unknown' : 'accepted',
       admission: 'queued', reply: { outcome_unknown: scenario === 'unverified' } };
-    if (action === 'recover') Object.assign(result.reply, { reference: proof.reference, run_mode: 'issue-run',
+    if (action === 'recover') Object.assign(result.reply, { reference: proof.reference, run_mode: proof.reference.family,
       recovery_status: { cancelled: 'cancelled', failed: 'blocked', unverified: 'unverified' }[scenario] ?? 'recovered' });
     if (action === 'reissue') Object.assign(result.reply, { selection: proof.selection, original_issue_run_id: 'ir-41',
       new_issue_run_id: 'ir-42', execution_outcome: 'not_started', run_mode: 'issue-run' });
@@ -64,7 +65,10 @@ async function finishWorkloadPlacement(page, scenario, action, proof, promoted) 
     fixture.sessions.get('pty-1').control.features.results.push(result);
     await fixture.publish('pty-1');
     const { control } = fixture.sessions.get(dispatched.id);
-    if (scenario === 'superseded') control.runnerSessionId = 'competing-runner';
+    if (scenario === 'superseded') {
+      control.presentationGeneration++;
+      control.runnerSessionId = 'competing-runner';
+    }
     control.features.results.push(result);
     await fixture.publish(dispatched.id);
   }, { scenario, action, proof, promoted });
@@ -121,6 +125,26 @@ for (const scenario of ['fresh', 'promoted', 'cancelled', 'failed', 'unverified'
   });
 }
 
+for (const family of ['design-run', 'art-run']) {
+  test(family + ' adopts only the selected checkpoint without replay', async ({ page }) => {
+    await transport(page, undefined, { auto: true, work: true, tray: true });
+    await configure(page);
+    await create(page);
+    await expect.poll(() => page.evaluate(() => window.__nativeFixture.acknowledgements.some(a => a.id === 'pty-2'))).toBe(true);
+    await display(page, 'run-mode');
+    await workloadPlacementFixture(page, true, 'recover');
+    const proof = await startWorkloadPlacement(page, 'recover', family);
+    expect(await page.evaluate(() => window.__workloadPlacement.dispatched.request.request))
+      .toEqual({ operation: 'recovery.adopt', api_version: 1, reference: proof.reference });
+    await expect(domain(page, family).locator('.runner-row')).toHaveCount(1);
+    await finishWorkloadPlacement(page, 'promoted', 'recover', proof, true);
+    await expect.poll(() => page.evaluate(() => window.__workloadPlacement.updates.find(r => r.stage === 'finished')))
+      .toMatchObject({ outcome: 'recovered' });
+    await expect(domain(page, family).locator('.runner-row.active')).toBeVisible();
+    expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
+  });
+}
+
 for (const ending of ['late receipt', 'lost connection']) {
   test(`Force Publish keeps its original receipt after the local deadline (${ending})`, async ({ page }) => {
     await transport(page, undefined, { auto: true, work: true, tray: true });
@@ -138,7 +162,10 @@ for (const ending of ['late receipt', 'lost connection']) {
       const results = control.features.results.filter(result => result.id !== 7900);
       control.features.results = [...results, { id: 7900, feature: 'workload_actions', operation: 'workload.settle',
         admission: 'queued', ...change }, ...(extra.other ? [extra.other] : [])];
-      if (extra.runnerSessionId) control.runnerSessionId = extra.runnerSessionId;
+      if (extra.runnerSessionId) {
+        control.presentationGeneration++;
+        control.runnerSessionId = extra.runnerSessionId;
+      }
       await fixture.publish(dispatched.id);
     }, { change, extra });
     await receipt({ state: 'outcome-unknown', phase: 'queued', code: 'CONTROL_COMPLETION_TIMEOUT', reply: null });

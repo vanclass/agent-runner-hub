@@ -34,6 +34,7 @@ export function selectedArt(observation?: import('./runnerControl').RunnerObserv
 }
 
 export type RunObservation = {
+  repository_execution?: { requested: boolean; execution_id: string | null; mutation: string; publication_token: string | null };
   art?: ArtObservation;
   design?: DesignObservation; publication_revision?: string;
   presentation_disposition?: unknown;
@@ -70,13 +71,17 @@ export function isRunObservation(v: unknown, original: number): v is RunObservat
       && v.lifecycle_status === '' && !v.lifecycle_terminal;
   }
   if (v.initiation_status === 'started' && record(v.design)) {
-    return v.dispatch_status === 'returned' && !v.outcome_unknown && v.owner_status === 'SUCCESS'
+    const evidence = v.repository_execution;
+    const allocated = record(evidence) && evidence.requested === true
+      && typeof evidence.execution_id === 'string' && /^[a-f0-9]{32}$/.test(evidence.execution_id);
+    const publication = v.outcome === 'published' || v.outcome === 'unchanged';
+    return v.dispatch_status === 'returned' && !v.outcome_unknown
       && v.issue_run_id === '' && v.authority_digest === '' && v.state_revision === 0
       && v.lifecycle_status === '' && !v.lifecycle_terminal
-      && (v.outcome === 'published' || v.outcome === 'unchanged')
-      && typeof v.publication_revision === 'string' && !!v.publication_revision
-      && v.design.registered === true && !!v.design.domain && record(v.design.target)
-      && typeof v.design.concept === 'string' && !!v.design.concept;
+      && !!v.design.domain && record(v.design.target)
+      && (publication ? v.owner_status === 'SUCCESS' && v.design.registered === true
+        && typeof v.publication_revision === 'string' && !!v.publication_revision
+        && typeof v.design.concept === 'string' && !!v.design.concept : allocated);
   }
   if (v.initiation_status === 'started') return !!v.issue_run_id && String(v.issue_run_id).length <= 256
     && !/[\x00-\x1f\x7f]/.test(String(v.issue_run_id)) && isDigest(v.authority_digest)

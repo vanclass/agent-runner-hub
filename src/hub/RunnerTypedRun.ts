@@ -99,7 +99,9 @@ export class RunnerTypedRun {
     if (!run.design) return true;
     const snapshot = this.current().snapshot;
     const selected = snapshot.observation?.design_run;
-    return this.designMatches && run.design.domain === selected?.domain
+    // Successful registration clears the operation in the subsequent observation.
+    const completed = !!run.publication_revision && ['published', 'unchanged'].includes(run.outcome);
+    return (this.designMatches || completed && !selected?.operation) && run.design.domain === selected?.domain
       && run.design.target?.project === selected.target?.project
       && run.design.target?.product === selected.target?.product
       && run.design.target?.product_id === selected.target?.product_id

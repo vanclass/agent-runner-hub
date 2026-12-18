@@ -12,6 +12,10 @@ pub enum Reference {
     Task { version: u32, repository_namespace: String, task_number: String, task_workload_id: String },
     #[serde(rename = "issue-run")]
     Issue { version: u32, issue_run_id: String, created_by_runner_session_id: String, creation_provenance_digest: String },
+    #[serde(rename = "design-run")]
+    Design { version: u32, run_id: String, digest: String },
+    #[serde(rename = "art-run")]
+    Art { version: u32, run_id: String, digest: String },
     #[serde(rename = "subagent-run")]
     Subagent { version: u32, role_id: String, workload_name: String, subagent_run_id: String, original_session_id: String },
 }
@@ -25,6 +29,10 @@ fn valid_identity(s: &str) -> bool {
 }
 impl Reference {
     pub fn valid(&self) -> bool {
+        if let Self::Design { version, run_id, digest } | Self::Art { version, run_id, digest } = self {
+            return *version == 1 && run_id.len() == 32 && digest.len() == 64
+                && run_id.bytes().chain(digest.bytes()).all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        }
         let value = serde_json::to_value(self).unwrap();
         value["version"] == 1 && value.as_object().unwrap().iter().all(|(key, v)| {
             if key == "version" || key == "family" { return true; }
@@ -38,6 +46,7 @@ impl Reference {
     }
     fn family(&self) -> &'static str {
         match self { Self::Direct { .. } => "direct-run", Self::Task { .. } => "task-run",
+            Self::Design { .. } => "design-run", Self::Art { .. } => "art-run",
             Self::Issue { .. } => "issue-run", Self::Subagent { .. } => "subagent-run" }
     }
     fn matches_mode(&self, mode: &str) -> bool {
@@ -76,7 +85,8 @@ impl Request {
     pub fn validate(&self) -> Result<(), &'static str> {
         if let Self::Recover { reference, replay_history, direct_turn_id, .. }
             | Self::Adopt { reference, replay_history, direct_turn_id, .. } = self {
-            if replay_history.is_some() && matches!(reference, Reference::Subagent { .. })
+            if replay_history.is_some() && matches!(reference,
+                Reference::Subagent { .. } | Reference::Design { .. } | Reference::Art { .. })
                 || direct_turn_id.as_ref().is_some_and(|turn| !matches!(reference, Reference::Direct { .. })
                     || *replay_history == Some(false) || !valid_identity(turn)) {
                 return Err("INVALID_RECOVERY_REQUEST");
@@ -225,7 +235,7 @@ fn valid_evidence(value: Option<&Value>, reference: &Reference, disposition: &st
         Reference::Task { .. } => ("task_workload", &[][..], 2),
         Reference::Issue { .. } => ("issue_lifecycle", &["ownership_revision"][..], 1),
         Reference::Direct { .. } => ("direct_generation", &["session_revision", "sealed"][..], 3),
-        Reference::Subagent { .. } => return false, // Subagent adoption has no connected lifecycle projection.
+        Reference::Subagent { .. } | Reference::Design { .. } | Reference::Art { .. } => return false,
     };
     let safe = |s: &str| s.len() <= 100
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
@@ -257,7 +267,8 @@ impl Capability {
         }
         (cap.version == 1
             && value["reference_version"] == 1 && value["automatic_retry"] == false && value["instruction_replay"] == false
-            && cap.families.iter().any(|family| matches!(family.as_str(), "direct-run" | "task-run" | "issue-run"))
+            && cap.families.iter().any(|family| matches!(family.as_str(),
+                "direct-run" | "task-run" | "issue-run" | "design-run" | "art-run"))
             && includes("outcomes", &["recovered", "absent", "blocked", "identity_conflict", "interaction_required", "unverified", "partial"])).then_some(cap)
     }
     pub fn supports(&self, request: &Request) -> bool {

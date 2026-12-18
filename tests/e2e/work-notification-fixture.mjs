@@ -13,7 +13,7 @@ export async function exportTransport(page, transport) {
       target: { kind: 'WebviewWindow', label: 'main' }, event, payload,
     });
     const transport = makeTransport(fixture, [], async (method, params) => {
-        if (method === 'inventory') return { outcome: 'success', result: { rows: fixture.inventory } };
+        if (method === 'inventory') return { outcome: 'success', result: { rows: fixture.inventory, complete: fixture.complete } };
         const plan = { base_archive: fixture.baseArchive ?? 'C:\\exports\\base.zip',
           collision: true, strategies: ['overwrite', 'numbered'] };
         if (method === 'export.start') {

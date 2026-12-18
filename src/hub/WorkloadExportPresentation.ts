@@ -11,7 +11,8 @@ export function workloadExportPresentation(producer: string, revise: ReviseHubOp
   function register(requestId: string, selection: ExportSelection, label?: string) {
     const id = rowId(requestId);
     const selector = 'selector' in selection ? selection.selector : selection;
-    const identity = 'selector' in selection ? selection.selector.workload.identity : selection.taskNumber;
+    const identity = 'selector' in selection ? selection.selector.workload.identity
+      : 'executionId' in selection ? selection.executionId : selection.taskNumber;
     revise(id, () => ({
       id, name: msg('workloads.exportZip'), target: label || identity,
       fullTarget: workloadTarget(selector, identity), status: 'pending', label: msg('operations.preparing'),

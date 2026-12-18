@@ -286,7 +286,7 @@ test('a rejected batch between valid starts only marks its own occurrence', asyn
 const producer = JSON.parse(readFileSync(new URL('./runner-content.json', import.meta.url), 'utf8'));
 
 async function imagePage(page, order, { delayed = false, invalid = false, fail = false, markdown = '# Result',
-  references, split, characters } = {}) {
+  references, split, characters, art = false } = {}) {
   const fixture = generatedFixture();
   const count = characters?.length ?? order.filter(Number.isInteger).length;
   fixture.generatedImages = Array.from({ length: count }, (_, i) => ({
@@ -304,7 +304,7 @@ async function imagePage(page, order, { delayed = false, invalid = false, fail =
   await setup(page, true, false, false, true, fixture);
   const pty = await activePty(page);
   await expect(page.locator('.generated-image-preview img')).toBeVisible();
-  return page.evaluate(async ({ pty, large, order, delayed, invalid, fail, markdown, references, split, portraits }) => {
+  return page.evaluate(async ({ pty, large, order, delayed, invalid, fail, markdown, references, split, portraits, art }) => {
     const session = window.__nativeFixture.sessions.get(pty);
     const { stream, events, send, bind, packet, frame } = window.pagesTest;
     const original = document.querySelector('.generated-image-preview img').src;
@@ -326,10 +326,12 @@ async function imagePage(page, order, { delayed = false, invalid = false, fail =
       return result;
     };
     const design = images[0]?.source === 'design-run.mockup';
-    const owner = design ? { run_mode: 'subagent-run', role_id: 'design_advisor',
+    const owner = art ? { run_mode: 'art-run', role_id: 'art_surveyor',
+      workload_name: 'inspection', subagent_run_id: 'run', original_session_id: 'session' }
+      : design ? { run_mode: 'subagent-run', role_id: 'design_advisor',
       workload_name: 'design-1', subagent_run_id: 'run', original_session_id: 'session' }
       : { run_mode: 'task-run', repository_namespace: 'repo', task_number: '1' };
-    const binding = design ? { invocation_id: '1' } : { task_workload_id: '1' };
+    const binding = design || art ? { invocation_id: '1' } : { task_workload_id: '1' };
     let data = bind(1, 'one', { ...owner, ...binding }) + packet('one', 'begin', { end: false });
     const publications = [];
     for (const [i, index] of order.entries()) {
@@ -383,7 +385,7 @@ async function imagePage(page, order, { delayed = false, invalid = false, fail =
     await send(data + 'end\r\n' + (delayed ? '' : window.pagesTest.publishImages()));
     return { pty, original, second: images[1]?.imageId, size: large.length };
   }, { pty, large: [...large], order, delayed, invalid, fail, markdown, references, split,
-    portraits: characters?.map(image => [...image.bytes]) });
+    portraits: characters?.map(image => [...image.bytes]), art });
 }
 
 const cards = { kind: 'cards', split: true, data: { title: 'Candidates', items: [
@@ -890,6 +892,15 @@ test('live mixed placements follow terminal reflow without releasing images', as
   await expect(mixed.locator('h1')).toHaveText('Result');
   await expect(photos).toHaveCount(2);
   expect(await resources()).toEqual(before);
+});
+
+test('Art Surveyor shares Markdown, structured reports and image previews', async ({ page }) => {
+  const { original } = await imagePage(page, richPage, { art: true });
+  const mixed = page.locator('.mixed-output');
+  await expect(mixed.locator('figure img')).toHaveAttribute('src', original);
+  await expect(mixed.locator('h1')).toHaveText('Result');
+  await expect(mixed.locator('.rich-output')).toHaveCount(8);
+  await expect(mixed.locator('.rich-table td')).toHaveText('24');
 });
 
 test('WG6 mixed publications follow committed page order across themes, resize and navigation', async ({ page }) => {

@@ -77,7 +77,7 @@ function approvalAvailable(control: Pick<RunnerSession['control'], 'snapshot' | 
 }
 
 export function projectTabWork(control: Pick<RunnerSession['control'], 'snapshot' | 'authenticatedConnection'
-  | 'commands' | 'taskTabActionPending' | 'recovery' | 'operations'>,
+  | 'commands' | 'taskTabActionPending' | 'recovery' | 'operations' | 'work'>,
   command: RunnerSession['control']['tabCommand'], submitting: boolean, recoveryIdle: boolean, autoResumeInteraction: boolean) {
   const { observation } = control.snapshot;
   const enabled = (action: TabWorkAction) => command(commands[action]).state === 'available';
@@ -85,7 +85,9 @@ export function projectTabWork(control: Pick<RunnerSession['control'], 'snapshot
     && (submitting || control.commands.designCommandPending || control.commands.designWorkPending);
   const taskFree = !control.taskTabActionPending && !control.operations.processing && !submitting;
   return {
-    run: !designBusy && !!control.authenticatedConnection && control.commands.canRunTyped && enabled('run'),
+    run: !designBusy && !!control.authenticatedConnection && control.commands.canRunTyped && enabled('run')
+      && (observation?.run_mode !== 'design-run' && observation?.run_mode !== 'art-run'
+        || control.commands.productReady && !control.work.hasUnresolvedAttempts),
     interrupt: enabled('interrupt'),
     resume: !designBusy && (observation?.run_mode !== 'task-run' || taskFree) && enabled('resume'),
     finalize: !!control.authenticatedConnection && taskFree && enabled('finalize') && approvalAvailable(control),

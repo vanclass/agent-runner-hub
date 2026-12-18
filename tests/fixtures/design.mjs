@@ -65,7 +65,8 @@ export function installDesign(session, present, options) {
         else {
           const project = view.target.project;
           const registered = project === 'Second';
-          view.design_run = { target: state.binding?.project === project ? state.binding
+          view.design_run = { operation: registered ? 'modify' : 'new',
+            target: state.binding?.project === project ? state.binding
             : { project, generation: project }, domain, registered,
             revision: 'baseline', concept: registered ? 'concept.json' : null, reference_integrity: options.drift ?? [] };
           present(project + ' · ' + domain);

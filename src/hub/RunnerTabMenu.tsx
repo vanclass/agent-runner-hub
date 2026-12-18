@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { ConfirmationDialog } from './ConfirmationDialog';
 import { HubContextMenu, type ContextMenuAnchor, type ContextMenuItem } from './HubContextMenu';
 import { t, tr, type MessageKey } from './i18n';
@@ -63,6 +63,7 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
   const candidate = session?.actions.recoveryIdle
     ? session.control.recovery.recoverableLast : undefined;
   const authenticated = session?.control.authenticatedConnection;
+  const origin = useMemo(() => ({ session, authenticated, binding: session?.control.typedRun.currentDesignBinding }), [anchor, id]);
   const recoveryConnection = authenticated && JSON.stringify(authenticated);
   const connection = anchor && !session?.control.detachments.pending && session?.control.detachments.key;
   useEffect(() => {
@@ -114,8 +115,14 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
   const workload: ContextMenuItem[] = [];
   const lifecycle: ContextMenuItem[] = [];
   if (session && work) {
-    if (work.run && authenticated) workItems.push(item('run', 'tabMenu.run', () => {
-      if (current()) void runTabWork(session, 'run');
+    const product = session.control.typedRun.currentDesignBinding;
+    const sameProduct = () => !product && !origin.binding || origin.session === session
+      && same(origin.authenticated, authenticated) && !!product && product === origin.binding
+      && product === session.control.typedRun.currentDesignBinding
+      && same(origin.authenticated, session.control.authenticatedConnection)
+      && !session.references.hasRegisteredDraft && !session.references.hasUncertainMutation;
+    if (work.run && authenticated && sameProduct()) workItems.push(item('run', product ? 'tabMenu.productRun' : 'tabMenu.run', () => {
+      if (current() && sameProduct()) void runTabWork(session, 'run');
     }));
     if (work.resume) workItems.push(item('resume', 'tabMenu.resume', () => { if (current()) void runTabWork(session, 'resume'); }));
     if (work.interrupt) workItems.push(item('interrupt', 'tabMenu.interrupt', () =>

@@ -16,6 +16,11 @@ function runnerCommandCandidate(text: string) {
   return text.slice(start);
 }
 export function isRunnerCommand(text: string) { return runnerCommandCandidate(text).startsWith('/'); }
+
+// Product slash dispatch strips the argument before forwarding it.
+export function exactRunArgument(text: string) {
+  return !!text && !runnerWhitespace.test(text[0]) && !runnerWhitespace.test(text[text.length - 1]);
+}
 function typedRunArguments(text: string) {
   const candidate = runnerCommandCandidate(text);
   // Match the canonical slash parser: consume one separator, preserve the full argument.
@@ -165,6 +170,17 @@ export class RunnerCommands {
     if (!id) throw new HubError(msg('runtime.control.unavailable'));
     return id;
   }
+  get productReady() {
+    const view = this.connection.snapshot.observation;
+    if (!view || !isDesignMode(view.run_mode)) return false;
+    const art = view.run_mode === 'art-run';
+    const subject = art ? selectedArt(view) : view.design_run;
+    const binding = subject?.target;
+    return view.target.owner === 'Project' && view.target.binding_state === 'bound'
+      && !!binding?.product?.trim() && !!binding.product_id?.trim() && binding.project === view.target.project
+      && !!subject?.domain?.trim() && (art ? ['inspect', 'inspect-with-correction'] : ['new', 'fresh', 'modify'])
+        .includes(subject.operation ?? '');
+  }
   get canRunTyped() {
     const { features, observation } = this.connection.snapshot;
     const cap = features?.run;
@@ -226,7 +242,8 @@ export class RunnerCommands {
         const settled = this.typedRun.designRun;
         if (checking && settled?.art && settled.owner_status === 'SUCCESS' && settled.outcome)
           throw new HubError(settled.outcome);
-        if (checking && settled?.design && settled.initiation_status === 'started')
+        if (checking && settled?.design && settled.initiation_status === 'started'
+          && settled.publication_revision && ['published', 'unchanged'].includes(settled.outcome))
           throw new HubError(msg(settled.outcome === 'unchanged' ? 'quick.unchanged' : 'quick.published'));
         const command = this.tabCommand(name);
         if (!command?.enabled || this.connection.snapshot.deliveryIncomplete)

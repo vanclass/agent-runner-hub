@@ -48,7 +48,13 @@ export function useWorkloadExport({ run, local }: Operations, bind?: (requestId:
           .finally(() => pendingInventories.current.delete(scope));
         pendingInventories.current.set(scope, inventory);
       }
-      exact = inventory.then(value => resolveTask(value, selection)).catch(error => {
+      exact = inventory.then(value => {
+        if ('taskNumber' in selection) return resolveTask(value, selection);
+        const { scope, executionId } = selection;
+        const matches = value.rows.filter(({ workload }) => workload.kind === scope.kind && workload.run_id === executionId);
+        if (!value.complete || matches.length !== 1) throw unavailable('WORKLOAD_SELECTION_UNAVAILABLE');
+        return { scope, workload: matches[0].workload };
+      }).catch(error => {
         taskSelectors.current.delete(key);
         throw error;
       });
