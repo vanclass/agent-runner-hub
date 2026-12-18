@@ -7,7 +7,7 @@ import { accountReservationPresentation, configurationSelection, designSelection
 import { accountUsageReadOnly, customDomainDeletion, domainLocalAdd, runnerReadOnly } from '../../tests/native/webdriver/runner-read-only.mjs';
 import { rendererProbe } from '../../tests/native/webdriver/probe.mjs';
 import { languageCase } from '../../tests/native/webdriver/language.mjs';
-import { notificationSoundsCase, notificationSoundEventsCase } from '../../tests/native/webdriver/notification-sounds.mjs';
+import { notificationSoundsCase, notificationSoundEventsCase, subagentBindingCase } from '../../tests/native/webdriver/notification-sounds.mjs';
 import { desktopWorkToastsCase, desktopWorkToastClickCase, desktopWorkToastZOrderCase,
   desktopReplacementCase, workloadExportToastCase } from '../../tests/native/webdriver/desktop-work-toasts.mjs';
 import { hubLogCase, pageRetentionCase } from '../../tests/native/webdriver/hub-log.mjs';
@@ -77,7 +77,7 @@ export async function runProbe(args, { smoke = false } = {}) {
     designSelection(runnerRoot, values.get('--task-target')), designSelection(runnerRoot, values.get('--task-target'), true),
     configurationPresentation(runnerRoot), domInteractions, notificationSoundsCase, notificationSoundEventsCase(runnerRoot)];
   if (process.platform === 'win32') {
-    cases.push(pageRetentionCase(runnerRoot), desktopReplacementCase);
+    cases.push(pageRetentionCase(runnerRoot), desktopReplacementCase, subagentBindingCase(runnerRoot));
     for (const shape of ['multiline', 'wrapped']) cases.push(semanticWorkCase(runnerRoot, root, 'runner', true, shape));
     cases.push(accountReservationPresentation(runnerRoot, values.get('--direct-root')), configurationActivity(runnerRoot),
       composerNotIdle(runnerRoot), composerRejections(runnerRoot), terminalShortcut(runnerRoot));

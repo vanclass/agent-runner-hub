@@ -3,7 +3,10 @@ import { requestLabel, type RequestKind } from './runModeLabel';
 import type { RunnerObservation } from './runnerControl';
 import type { RunnerSession } from './RunnerSession';
 import type { RunnerSessions } from './RunnerSessions';
-import { browserAuthentication, issueUserAction, taskPreparationFailed, workKey, type TaskOperation, type WorkAttempt, type WorkSuccess } from './runnerWork';
+import {
+  bindsSubagent, browserAuthentication, issueUserAction, provisionalSubagentInvocation, taskPreparationFailed, workKey,
+  type TaskOperation, type WorkAttempt, type WorkSuccess,
+} from './runnerWork';
 import type { DesktopNotification } from './desktopNotifications';
 import type { DispatchNotification } from './notificationDispatch';
 
@@ -11,7 +14,7 @@ type Outcome = 'workCompleted' | 'workInterrupted';
 type Request = { scope: string; keys: string[]; revision?: number; workId?: string };
 type WorkProgress = {
   event: number; owner: number; start: number; workId?: string; execution?: string;
-  incident?: number; slot?: string;
+  provisionalInvocation?: string; incident?: number; slot?: string;
 };
 type RequestCard = { id: string; keys: string[]; scope?: string; slot?: string };
 type TabState = { completed: Set<string>; interruptions: Set<string>; nextCard: number;
@@ -94,7 +97,13 @@ function progressFor(state: TabState, attempt: WorkAttempt) {
   if (!progress || progress.execution && execution && progress.execution !== execution) {
     progress = state.progress[occurrence] = { event, owner, start, workId, execution };
   }
-  if (progress.workId && progress.workId !== workId) return;
+  if (progress.workId && progress.workId !== workId) {
+    // The Run may bind before the invocation appears in execution_id.
+    const fillsExecution = !progress.execution && execution && work.work_id?.kind === 'subagent_turn'
+      && progress.workId === workKey(attempt, { ...work, execution_id: '' });
+    if (event === progress.event || !fillsExecution && !bindsSubagent(progress.provisionalInvocation, work)) return;
+  }
+  progress.provisionalInvocation = provisionalSubagentInvocation(work);
   Object.assign(progress, { event, owner, start, workId });
   if (execution) progress.execution = execution;
   // Allocation can supply the Task ID and execution after a preparation failure.

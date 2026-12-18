@@ -1,6 +1,7 @@
 import { activeFixtureSession, openTabMenu, tabAction } from './runner-tab-actions.mjs';
 import { openAppEntry, openAppMenu, appItem, chooseAppPreference } from './application-menu.mjs';
 import { fixtureWav } from '../fixtures/notification-audio.mjs';
+import { subagentNotifications } from '../fixtures/subagent-notifications.mjs';
 import { test, expect, useRunnerTestSettings, transport, configure, create } from './runner-test-setup.mjs';
 import { exportTransport } from './work-notification-fixture.mjs';
 
@@ -1684,6 +1685,80 @@ test('Work v1 interruption identities survive duplicate updates and Resume in ev
     await expect.poll(() => page.evaluate(() => window.exportFixture.cards.at(-1).heading))
       .toBe(index === 0 ? 'Task Published' : 'Work Completed');
   }
+});
+
+test('Subagent binding delivers each invocation once and replaces its interruption', async ({ page }) => {
+  const id = await setupTaskNotifications(page);
+  const send = work => publishExportWork(page, id, work.event_id, work.state, work);
+  const cards = () => page.evaluate(() => window.exportFixture.cards);
+  const first = subagentNotifications('one');
+  for (const work of [first.admitted, first.bound, first.started, first.completed, first.completed]) await send(work);
+  await expect.poll(cards).toMatchObject([{ heading: 'Work Completed' }]);
+  const [done] = await cards();
+  expect(JSON.parse(done.id)[2]).toBe(JSON.stringify(['subagent_turn', 'role-run', 'one']));
+
+  const next = subagentNotifications('two', 6);
+  for (const work of [next.admitted, { ...next.bound, execution_id: '' }, next.started, next.interrupted]) await send(work);
+  await expect.poll(cards).toMatchObject([{ id: done.id }, { heading: 'Work Interrupted' }]);
+  const [, incident] = await cards();
+  await send(next.completed);
+  await send({ ...next.completed, event_id: 11 });
+  await expect.poll(cards).toMatchObject([{ id: done.id }, { heading: 'Work Completed', promotedSlot: incident.id }]);
+  expect(JSON.parse((await cards())[1].id)[2]).toBe(JSON.stringify(['subagent_turn', 'role-run', 'two']));
+  expect((await requestEvents(page)).sounds).toEqual(['done.wav', 'interrupt.wav', 'done.wav']);
+});
+
+test('Subagent binding rejects conflicting and stale evidence before resolving a matching correction', async ({ page }) => {
+  const id = await setupTaskNotifications(page);
+  const send = work => publishExportWork(page, id, work.event_id, work.state, work);
+  const { admitted, bound, started, completed } = subagentNotifications('match');
+  await send(admitted);
+  await send({ ...completed, execution_id: 'wrong' });
+  await send({ ...completed, work_id: { ...bound.work_id, original_session_id: '' } });
+  await send(bound);
+  await send(started);
+  await send({ ...completed, event_id: 2 });
+  await send({ ...completed, owner_revision: 1 });
+  await send({ ...completed, started_event_id: 4 });
+  await send({ ...completed, work_id: { ...bound.work_id, id: 'different-run' } });
+  await send({ ...started, event_id: 4 });
+  await page.evaluate(async id => {
+    const f = window.__nativeFixture, s = f.sessions.get(id);
+    s.feature.config.current.run_mode = 'subagent-run';
+    s.control.observation.subagent_run = { session_state: 'output_correction_required',
+      invocation_id: 'match', subagent_run_id: 'role-run' };
+    await f.publish(id);
+  }, id);
+  const cards = () => page.evaluate(() => window.exportFixture.cards);
+  await expect.poll(cards).toMatchObject([{ heading: 'User Request' }]);
+  const [request] = await cards();
+  await send(completed);
+  await expect.poll(cards).toMatchObject([{ heading: 'Work Completed', promotedSlot: request.id }]);
+  expect((await requestEvents(page)).sounds).toEqual(['request.wav', 'done.wav']);
+});
+
+test('Subagent binding cannot reuse an interruption slot from another generation or invocation', async ({ page }) => {
+  await page.goto('/');
+  const orders = await page.evaluate(async ({ admitted, bound, started, interrupted, completed }) => {
+    const { HubWorkNotifications } = await import('/src/hub/HubWorkNotifications.ts');
+    const view = { id: 'generation', status: 'running' };
+    const control = { snapshot: {}, work: { hasConfirmedStart: () => true },
+      operations: { takeOutcomes: () => [] }, typedRun: { observedRuns: [] } };
+    const session = { view, control }, orders = [];
+    let notify;
+    const stop = new HubWorkNotifications(() => {}, notice => {
+      orders.push(notice.replacement?.key ?? null);
+      return { id: String(orders.length) };
+    }, () => {}).subscribe({ subscribe: () => () => {}, subscribeWork(fn) { notify = fn; return () => {}; },
+      getSnapshot: () => [view], get: () => session });
+    const send = (generation, work, success) => notify(session, { identity: { session: 'pty', generation }, work }, success);
+    for (const work of [admitted, bound, started, interrupted]) send(1, work);
+    send(2, completed, { workId: JSON.stringify(['subagent_turn', 'role-run', 'match']) });
+    send(1, { ...completed, execution_id: 'other' }, { workId: JSON.stringify(['subagent_turn', 'role-run', 'other']) });
+    stop();
+    return orders;
+  }, subagentNotifications('match'));
+  expect(orders).toEqual([expect.any(String), null, null]);
 });
 
 test('Subagent correction resolves only on the matching invocation and dismissal permits fresh delivery', async ({ page }) => {

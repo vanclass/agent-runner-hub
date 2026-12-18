@@ -350,8 +350,10 @@ export async function verifyRunnerToast(browser, { monitor, display, mode, compl
   const position = completionOnly ? undefined : await placement(browser, monitor);
   await browser.switchToWindow(toast);
   try {
-    if (completionOnly) await browser.waitUntil(() => browser.execute(count =>
-      [...document.querySelectorAll('.work-toast-card:not(.dismissing)')].length === count, completion.count ?? 1),
+    if (completionOnly) await browser.waitUntil(() => browser.execute((count, id) => {
+      const cards = [...document.querySelectorAll('.work-toast-card:not(.dismissing)')];
+      return cards.length === count && (!id || cards.some(card => card.dataset.card === id));
+    }, completion.count ?? 1, completion.id ?? null),
       { timeout: commandMs, timeoutMsg: 'Visible popup did not render a Work card' });
     const cards = await browser.execute(() => [...document.querySelectorAll('.work-toast-card')].map(card => ({
       name: card.querySelector('.work-toast-name').textContent,

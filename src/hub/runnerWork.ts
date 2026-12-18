@@ -153,6 +153,19 @@ export function workKey(attempt: WorkAttempt, work: WorkObservation) {
     : [attempt.identity, work.observation_id]);
 }
 
+export function provisionalSubagentInvocation(work: WorkObservation) {
+  if (work.owner === 'subagent_turn' && work.state === 'instruction_admitted'
+    && work.work_id?.kind === 'subagent_turn' && !work.work_id.role_id && !work.started_event_id)
+    return work.work_id.id;
+}
+
+// The caller scopes both observations to the same Run Mode.
+export function bindsSubagent(invocation: string | undefined, work: WorkObservation) {
+  return !!invocation && ['subagent-run', 'design-run', 'art-run'].includes(work.run_mode)
+    && work.work_id?.kind === 'subagent_turn' && !!work.work_id.role_id && !!work.work_id.original_session_id
+    && (!work.execution_id || work.execution_id === invocation);
+}
+
 export function workStartOrder(work: WorkObservation) {
   return work.started_event_id || work.event_id;
 }
@@ -693,11 +706,8 @@ export class RunnerWork {
       this.attempts.push(attempt);
     }
     const previous = attempt.work;
-    const bindingSubagent = previous?.owner === 'subagent_turn' && previous.state === 'instruction_admitted'
-      && previous.work_id?.kind === 'subagent_turn' && !previous.work_id.role_id && !previous.started_event_id
-      && ['subagent-run', 'design-run', 'art-run'].includes(work.run_mode) && work.run_mode === previous.run_mode && work.work_id?.kind === 'subagent_turn'
-      && !!work.work_id.role_id && !!work.work_id.original_session_id
-      && (!work.execution_id || work.execution_id === previous.work_id.id);
+    const bindingSubagent = previous?.run_mode === work.run_mode
+      && bindsSubagent(provisionalSubagentInvocation(previous), work);
     if (previous && work.event_id < previous.event_id) return;
     if (previous && !same(work.presentation_disposition, previous.presentation_disposition)) {
       const { event_id, presentation_disposition, ...outcome } = work;

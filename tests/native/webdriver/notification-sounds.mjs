@@ -9,6 +9,7 @@ import { readyInstalledHub, visibleConnection, stopWatching } from './runner-flo
 import { mountedRunner } from './mounted-runner.mjs';
 import { prepareRunnerToast, verifyRunnerToast } from './desktop-work-toasts.mjs';
 import { bundledSoundNames, fixtureWav, readBundledSound } from '../../fixtures/notification-audio.mjs';
+import { subagentNotifications } from '../../fixtures/subagent-notifications.mjs';
 
 function addedName(bundled) {
   let index = 0;
@@ -56,6 +57,32 @@ export const notificationSoundsCase = defineNativeCase({
   async afterRestart(browser, { files }) {
     assert.deepEqual((await list(browser)).sort(), files);
     return { files, localFilesPreserved: true };
+  },
+});
+
+export const subagentBindingCase = runnerRoot => defineNativeCase({
+  id: 'subagent-binding-toast',
+  presentation: 'background',
+  ready: browser => readyInstalledHub(browser, runnerRoot),
+  async run(browser) {
+    const hub = new HubActions(browser);
+    await hub.addRunner();
+    const { session, generation, tab } = await visibleConnection(browser, runnerRoot);
+    try {
+      const popup = await prepareRunnerToast(browser, hub, 'background', true);
+      const tabName = await browser.execute(() => document.querySelector('.runner-row.active .runner-name').textContent);
+      const send = observations => mountedRunner(browser, 'notification-probe', { session, generation, observations });
+      const { admitted, bound, started, interrupted, completed } = subagentNotifications('native-invocation');
+      assert.equal(await send([admitted, bound, started, interrupted]), true);
+      const before = await verifyRunnerToast(browser, popup, { tabName, heading: 'Work Interrupted' });
+      assert.equal(await send([completed]), true);
+      const key = JSON.stringify(['subagent_turn', bound.work_id.id, bound.execution_id]);
+      const id = JSON.stringify(['work', tab, key]);
+      const after = await verifyRunnerToast(browser, popup, { tabName, heading: 'Work Completed', id });
+      return { before, after, id, eventSource: 'controlled Work in the mounted Runner' };
+    } finally {
+      await stopWatching(browser);
+    }
   },
 });
 

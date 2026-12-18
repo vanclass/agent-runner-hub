@@ -380,6 +380,17 @@ export function mountedRunner(browser, operation, argument) {
           const control = session.control;
           if (identity.session !== argument.session || control.snapshot.features?.generation !== argument.generation
             || !control.observationFresh) return false;
+          if (argument.observations) {
+            for (const work of argument.observations) {
+              control.receive({ kind: 'notification', notification: {
+                topic: 'work.changed', payload: { change: 'updated', work },
+              } });
+              const current = control.work.current;
+              if (current?.uncertain || current?.work?.observation_id !== work.observation_id
+                || current.work.event_id !== work.event_id) return false;
+            }
+            return true;
+          }
           const settled = argument.settled === true;
           const previous = control.work.current?.work;
           if (settled ? previous?.work_id?.id !== 'fixture-task' || previous.terminal : !!previous) return false;

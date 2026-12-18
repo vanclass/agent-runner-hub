@@ -120,7 +120,9 @@ Both submission surfaces use the same merge path. The interruption set keys prep
 
 ## Desktop notifications
 
-[HubWorkNotifications](../../src/hub/HubWorkNotifications.ts) correlates interruptions within a tab by authenticated Work observation, Run Mode, start and execution. It checks Work event and owner revisions and the interruption incident before assigning a popup revision. The observation ties a preparation failure to the Task allocated later. Subagent turns also include the invocation in `workKey`. The tab checkpoint retains ordering and deduplication across reattachment.
+[HubWorkNotifications](../../src/hub/HubWorkNotifications.ts) correlates interruptions within a tab by authenticated session and generation, Work observation, Run Mode, start and execution. It checks Work event and owner revisions and the interruption incident before assigning a popup revision. The observation ties a preparation failure to the Task allocated later. The tab checkpoint retains ordering and deduplication across reattachment.
+
+An admitted `subagent_turn` can initially name the invocation alone. Notification progress follows [RunnerWork’s binding decision](../../src/hub/runnerWork.ts) when role and original session identify the durable Run before or at execution start. The execution ID can arrive with the binding or fill an empty execution on the same Run later. The resulting `workKey` includes both Run and invocation, so another invocation on that Run has its own completion and cannot reuse the interruption slot.
 
 A later interruption or confirmed success uses the same replacement key and a fresh event ID. Each scoped Issue requirement group or Subagent correction gets its own slot. On corresponding completion the Hub invalidates the request action, keeps the card available for replacement through checkpoint delivery and removes resolved leftovers. An existing interruption takes precedence when both are present. Earlier resolution without completion retires the request normally. Browser authentication, generic attention, explicit Finalize and Settlement outcomes and other Work results remain independent.
 
@@ -211,6 +213,8 @@ Single Entry persists allocation policy and choices from the [shared Quick Setti
 `HubPreferences.update` owns preference writes. `HubSelections` saves each tab's confirmed explicit non-Target settings for the next initial Hub startup. Exact Provider-qualified account and model values and Direct Root remain independently applicable. Legacy labels and Target fields are accepted for storage compatibility without authorizing changes. See [Runner session configuration](runner_session_config.md#restoring-saved-runner-tabs).
 
 ## Evidence destinations
+
+- [Work notification checks](../../tests/e2e/work-notifications.spec.mjs) exercise binding, configured sound dispatch, interruption replacement and scoped correction through controlled Work observations. On Windows, [subagent-binding-toast](../../tests/native/webdriver/notification-sounds.mjs) sends controlled observations through the mounted Runner and checks the visible interruption and completion in the native popup. It does not invoke a provider.
 
 - [Desktop replacement checks](../../tests/e2e/desktop-work-toasts.spec.mjs) connect controlled feature actions to the queue and renderer over simulated IPC. The [Windows desktop-notification-replacement probe](../../tests/native/webdriver/desktop-work-toasts.mjs) feeds synthetic card snapshots to the native popup and checks movement, placement, nonactivation, hit regions and synthetic click delivery.
 
