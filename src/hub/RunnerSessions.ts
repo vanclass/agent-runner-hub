@@ -74,7 +74,7 @@ export class RunnerSessions {
     (installationRoot, changed, installation) => this.newSession({ installationRoot }, false, changed, installation),
     () => this.poolChanged(), event => this.lifecycle(event));
   readonly allocation = new RunnerAllocation(this.pool, () => this.disposed,
-    request => this.createSession(request), (session, location, placement) => this.promoteSession(session, location, placement),
+    request => this.createSession(request), (session, request) => this.promoteSession(session, request),
     this.sessions, this.navigation);
   readonly workloadDelivery = new RunnerWorkloadDelivery(this.sessions, () => this.disposed, this.pool, this.allocation, this.navigation);
   readonly domainDeletion = new RunnerDomainDeletion(this.navigation, this.pool, this.sessions,
@@ -325,7 +325,7 @@ export class RunnerSessions {
   }
   private addSession(session: RunnerSession, placement?: AllocationRequest['placement']) {
     const id = session.view.id;
-    this.navigation.placeNewTab(id, placement);
+    this.navigation.placeNewTab(id, placement, this.snapshot);
     this.sessions.set(id, session);
     this.selectionBindings.bind(session);
   }
@@ -334,6 +334,20 @@ export class RunnerSessions {
   }
   add(location: string, placement?: RunnerPlacement) {
     return this.allocation.allocate({ location, placement });
+  }
+  duplicate(id: string) {
+    const source = this.get(id);
+    if (!source) return;
+    const settings = this.selectionBindings.capture(source);
+    const name = source.tab.name;
+    const completion = structuredClone(source.workCompletionUrl);
+    const token = Symbol();
+    const { session, launched } = this.allocation.allocate({
+      location: source.installationRoot, token, placement: { kind: 'duplicate', source: id },
+      copy: { name, workCompletionUrl: completion },
+    });
+    void this.selectionBindings.applyCopy(session, settings, token, launched);
+    return session.view.id;
   }
   private createTabRecord(location: string, placement?: RunnerPlacement): RunnerTabRecord {
     const occupiedNames = new Set(Array.from(this.sessions.values(), session => session.tab.name));
@@ -346,17 +360,17 @@ export class RunnerSessions {
       installationRoot: location, launchOnOpen: true,
       initializingMode: placement?.kind === 'manual' && placement.mode !== 'design-run' ? placement.mode : undefined };
   }
-  private createSession({ location, token, placement }: AllocationRequest) {
+  private createSession({ location, token, placement, copy }: AllocationRequest) {
     if (this.disposed) throw new HubError(msg('spare.closed'));
     this.restore();
-    const session = this.newSession(this.createTabRecord(location, token ? undefined : placement));
+    const session = this.newSession({ ...this.createTabRecord(location, token ? undefined : placement), ...copy });
     if (token && !session.reserve(token)) throw new HubError(msg('runtime.session.reservationFailed'));
     this.addSession(session, placement);
     this.sessionChanged(session);
     return { session, launched: session.open(location) };
   }
-  private promoteSession(session: RunnerSession, location: string, placement?: RunnerPlacement) {
-    const tab = this.createTabRecord(location, placement);
+  private promoteSession(session: RunnerSession, { location, placement, copy }: AllocationRequest) {
+    const tab = { ...this.createTabRecord(location, placement), ...copy };
     let launched: Promise<void>;
     try {
       launched = session.promote(tab, () => this.sessionChanged(session));

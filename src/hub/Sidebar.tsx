@@ -39,7 +39,7 @@ type SidebarProps = {
 };
 
 function RunnerRow({ runner, active, tabControls, onSelect, onRename, onRemove, onExport, onSettle, origin, offset }: {
-  runner: RunnerView; active: boolean; onSelect: () => void; onRename: (name: string) => void;
+  runner: RunnerView; active: boolean; onSelect: (id?: string) => void; onRename: (name: string) => void;
   onRemove: (invoker: HTMLElement) => void; tabControls: RunnerTabControls;
   onExport: SidebarProps['onExport'];
   onSettle: SidebarProps['onSettle'];
@@ -395,7 +395,7 @@ export function Sidebar({ managementGroups, domains, domainManagement, runners, 
             <ul className="runner-list" style={slot?.extraSpace ? { paddingBottom: `calc(var(--runner-list-padding) + ${slot.extraSpace}px)` } : undefined}>
               {domain.runners.map((runner, index) => <RunnerRow key={runner.id} runner={runner} tabControls={tabControls}
                 origin={drag?.id === runner.id} offset={slot?.offset(index) ?? 0}
-                active={selectedId === runner.id} onSelect={() => onSelect(runner.id)} onRename={name => onRename(runner.id, name)}
+                active={selectedId === runner.id} onSelect={(id = runner.id) => onSelect(id)} onRename={name => onRename(runner.id, name)}
                 onRemove={invoker => remove(runner, invoker)} onExport={onExport} onSettle={onSettle} />)}
               {slot && <li className="runner-drop-space" aria-hidden="true" data-before={placement?.before ?? ''}
                 data-same-list={sameList || undefined} style={{ top: slot.top, height: slot.height }} />}

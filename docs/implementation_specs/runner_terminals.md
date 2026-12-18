@@ -334,6 +334,8 @@ Assignment, delivery and Brief progress/failure evidence flows through the tab-i
 
 ## Tab status and closing
 
+Duplicate Runner tab is available in Tab Management independently of Runner state. [RunnerSessions](../../src/hub/RunnerSessions.ts) snapshots the local name, completion URL and trigger along with [tab settings](runner_session_config.md#duplicating-a-runner-tab). [RunnerAllocation](../../src/hub/RunnerAllocation.ts) promotes an eligible standby or starts a new process. The Hub selects the [adjacent tab](runner_navigation.md#ordering-and-interaction) with its own identity and the exact same name. The action makes no request to the source. Work, recovery, output, input history, attachments and notification state stay with their original tab.
+
 `RunnerWork` owns API and terminal Work evidence, admission-related activity and unread decisions. Hub subscribes before discovering Work from `work.list` cursor zero. It follows the returned pages and merges rows, `work.changed` and operation receipts by observation ID and increasing Work event ID. Terminal observations require authenticated Runner evidence with a null submission request ID. Work changes received during the initial pages remain in the merged view.
 
 Current Work admission checks the requested operation and selected supported mode, declared API/terminal origins and a valid discovery page size. A missing operation disables that action alone. Native and frontend observations require explicit matching origin and observation_id evidence; neither field is inferred from a submission ID. Invalid capabilities remain unavailable without disabling independent terminal/control functions.

@@ -69,6 +69,6 @@ export function startupSettings(defaults: EntryDefaults, provider: string, curre
   const mode = defaults.runMode;
   if (!supportsRunMode(currentMode) || mode !== undefined && !supportsRunMode(mode)) return desired;
   if (mode !== undefined) desired.run_mode = mode;
-  if (isDirectRunMode(mode ?? currentMode) && defaults.root) desired.root = defaults.root;
+  if (isDirectRunMode(mode ?? currentMode) && defaults.root !== undefined) desired.root = defaults.root;
   return desired;
 }

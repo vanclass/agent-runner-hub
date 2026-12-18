@@ -902,6 +902,8 @@
     "presentationFailed": "Could not present or close the Hub exit confirmation. {{detail}}"
   },
   "tabMenu": {
+    "duplicate": "Duplicate Runner tab",
+    "copyFailed": "Could not copy {{setting}}. {{detail}} Check Quick Settings.",
     "groups": {
       "work": "Work Control",
       "autoResume": "Auto Resume",

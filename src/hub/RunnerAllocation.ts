@@ -11,6 +11,7 @@ export type AllocationRequest = {
   provider?: string;
   eligible?: (session: RunnerSession) => boolean;
   placement?: RunnerPlacement;
+  copy?: Pick<import('./RunnerWorkspace').RunnerTabRecord, 'name' | 'workCompletionUrl'>;
 };
 
 type Allocation = { session: RunnerSession; launched: Promise<void> };
@@ -20,14 +21,14 @@ export class RunnerAllocation {
     private readonly pool: Pick<RunnerPool, 'acquire'>,
     private readonly disposed: () => boolean,
     private readonly create: (request: AllocationRequest) => Allocation,
-    private readonly promote: (session: RunnerSession, location: string, placement?: RunnerPlacement) => Allocation,
+    private readonly promote: (session: RunnerSession, request: AllocationRequest) => Allocation,
     private readonly sessions: Pick<ReadonlyMap<string, RunnerSession>, 'get'>,
     private readonly navigation: Pick<RunnerNavigation, 'settlePlacement'>,
   ) {}
 
   allocate(request: AllocationRequest | string, reservation?: symbol) {
-    const { location, token, provider, placement, eligible } = typeof request === 'string'
-      ? { location: request, token: reservation } as AllocationRequest : request;
+    if (typeof request === 'string') request = { location: request, token: reservation };
+    const { location, token, provider, placement, eligible } = request;
     if (this.disposed()) throw new HubError(msg('spare.closed'));
     const session = this.pool.acquire(location, token, provider, candidate => {
       if (eligible && !eligible(candidate)) return false;
@@ -40,8 +41,8 @@ export class RunnerAllocation {
       const startup = defaultsFor(location).read({ setting: 'run_mode' })?.saved;
       return !isDirectRunMode(current) && (typeof startup !== 'string' || startup === current);
     });
-    if (!session) return this.create({ location, token, placement });
-    return this.promote(session, location, placement);
+    if (!session) return this.create(request);
+    return this.promote(session, request);
   }
 
   allocateEntry(location: string, token: symbol, provider?: string, mode?: RunMode, executionMode?: string, command = false,

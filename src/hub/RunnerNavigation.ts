@@ -5,7 +5,8 @@ export type RunMode = typeof runModes[number];
 export type DomainDisplay = 'unified' | 'run-mode' | 'custom';
 export type RunnerPlacement =
   | { kind: 'manual' | 'provisional'; mode: RunMode }
-  | { kind: 'custom'; domainId: string };
+  | { kind: 'custom'; domainId: string }
+  | { kind: 'duplicate'; source: string };
 export type CustomDomain = { id: string; name: string; tabs: string[] };
 export type DomainMove = { edge: 'top' | 'bottom' } | { below: string };
 export type NavigationPresentation = {
@@ -66,7 +67,21 @@ export class RunnerNavigation {
     }
     this.latest.get(work)?.delete(id);
   }
-  placeNewTab(id: string, placement?: RunnerPlacement) {
+  placeNewTab(id: string, placement?: RunnerPlacement, existing: readonly RunnerView[] = []) {
+    if (placement?.kind === 'duplicate') {
+      const { source } = placement;
+      const insert = (order: string[]) => {
+        order.splice(order.indexOf(source) + 1, 0, id);
+        return order;
+      };
+      this.requestPlacement(id, this.groupFor(source));
+      this.value.order = insert(this.ordered(existing, this.value.order).map(row => row.id));
+      if (this.value.runModeOrder)
+        this.value.runModeOrder = insert(this.ordered(existing, this.value.runModeOrder).map(row => row.id));
+      const domain = this.value.customDomains?.find(domain => domain.tabs.includes(source));
+      if (domain) insert(domain.tabs);
+      return;
+    }
     if (placement?.kind === 'provisional') this.provisionalModes.set(id, placement.mode);
     if (placement?.kind === 'manual') this.requestPlacement(id, placement.mode);
     const domains = this.value.customDomains;
@@ -161,6 +176,15 @@ export class RunnerNavigation {
     this.value.customDomains = this.value.customDomains!.filter(domain => domain.id !== id);
     this.changed();
   }
+  private ordered(runners: readonly RunnerView[], order: readonly string[]) {
+    const ranks = new Map(order.map((id, index) => [id, index]));
+    return [...runners].sort((a, b) =>
+      (ranks.get(a.id) ?? Infinity) - (ranks.get(b.id) ?? Infinity) || a.createdOrder - b.createdOrder);
+  }
+  private groupFor(id: string): RunMode {
+    const mode = this.value.requestedPlacements?.[id] ?? this.provisionalModes.get(id) ?? this.value.affinities[id];
+    return runModes.find(candidate => candidate === mode) ?? 'task-run';
+  }
   project(runners: readonly RunnerView[], display: DomainDisplay): RunnerDomain[] {
     if (display === 'custom') {
       const byId = new Map(runners.map(runner => [runner.id, runner]));
@@ -169,16 +193,9 @@ export class RunnerNavigation {
       }));
     }
     const order = display === 'run-mode' ? this.value.runModeOrder ?? this.value.order : this.value.order;
-    const ranks = new Map(order.map((id, index) => [id, index]));
-    const ordered = [...runners].sort((a, b) =>
-      (ranks.get(a.id) ?? Infinity) - (ranks.get(b.id) ?? Infinity) || a.createdOrder - b.createdOrder);
+    const ordered = this.ordered(runners, order);
     if (display === 'unified') return [{ kind: 'unified', id: 'runner', runners: ordered }];
-    const placement = (runner: RunnerView) => {
-      const mode = this.value.requestedPlacements?.[runner.id]
-        ?? this.provisionalModes.get(runner.id) ?? this.value.affinities[runner.id];
-      return runModes.includes(mode as RunMode) ? mode : 'task-run';
-    };
-    return runModes.map(mode => ({ kind: 'run-mode' as const, id: mode, runners: ordered.filter(runner => placement(runner) === mode) }))
+    return runModes.map(mode => ({ kind: 'run-mode' as const, id: mode, runners: ordered.filter(runner => this.groupFor(runner.id) === mode) }))
       .filter(domain => domain.runners.length > 0);
   }
   canDrop(display: DomainDisplay, source: string, destination: string, liveTab: boolean) {

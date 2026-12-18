@@ -2,6 +2,7 @@ import { HubSelections } from './HubSelections';
 import type { EntryDefaults } from './singleEntry';
 import type { RunnerNavigation } from './RunnerNavigation';
 import type { RunnerSession } from './RunnerSession';
+import { captureSelections, applySelections } from './RunnerSelectionCopy';
 
 export class RunnerSelectionBindings {
   private readonly savedSelections: Record<string, EntryDefaults>;
@@ -35,6 +36,19 @@ export class RunnerSelectionBindings {
       this.navigation.confirmMode(id, session.control.work, mode);
     }, restore && !!saved && !session.tab.recovery?.reference && !session.tab.initializingMode);
     session.hubSelections = selections;
+  }
+
+  capture(session: RunnerSession) {
+    return captureSelections(session.hubSelections, session.control, session.initializingMode);
+  }
+
+  async applyCopy(session: RunnerSession, settings: ReturnType<typeof captureSelections>, token: symbol, launched: Promise<void>) {
+    try {
+      session.hubSelections!.initializeCopy(settings.defaults);
+      await applySelections(session, settings, token, launched);
+    } finally {
+      session.release(token);
+    }
   }
 
   forget(id: string) {

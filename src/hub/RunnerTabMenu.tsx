@@ -29,10 +29,11 @@ const icons = {
   recover: 'M8 6H3v5m0 0a9 9 0 1 1 1 6M3 11l5-5',
   recoverLast: 'M8 6H3v5m0 0a9 9 0 1 1 1 6M3 11l5-5',
   rename: 'm4 16-1 5 5-1L20 8l-4-4L4 16zm9-9 4 4',
+  duplicate: 'M8 8h12v13H8zM5 16H3V3h12v2',
   close: 'M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7',
 };
 
-export type RunnerTabControls = Pick<RunnerSessions, 'get' | 'restarts' | 'recentWork'>;
+export type RunnerTabControls = Pick<RunnerSessions, 'get' | 'restarts' | 'recentWork' | 'duplicate'>;
 type Confirmation = { session: RunnerSession; invoker: HTMLElement }
   & ({ kind: 'interrupt'; context: string; name: string }
     | { kind: 'detach'; inspection: DetachInspection });
@@ -47,7 +48,7 @@ function item(id: keyof typeof icons, key: MessageKey, select: () => void, disab
 export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename, onRemove, onSelect, onExport, onSettle }: {
   id: string; name: string; anchor?: ContextMenuAnchor;
   controls: RunnerTabControls; onDismiss: () => void; onRename: () => void;
-  onRemove: (invoker: HTMLElement) => void; onSelect: () => void;
+  onRemove: (invoker: HTMLElement) => void; onSelect: (tab?: string) => void;
   onExport: (root: string, request: ExportRequest) => void;
   onSettle: (source: SettlementSource) => void;
 }) {
@@ -193,7 +194,12 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
   if (session?.actions.recover && restart !== 'running') lifecycle.push(item('recover', 'tabMenu.recover', () => {
     if (ownsSession()) controls.restarts.recover(id);
   }));
-  const tabs = [item('rename', 'sidebar.rename', onRename), item('close', 'tabMenu.close', () => onRemove(anchor.invoker))];
+  const tabs = [item('rename', 'sidebar.rename', onRename),
+    item('duplicate', 'tabMenu.duplicate', () => {
+      const copy = controls.duplicate(id);
+      if (copy) onSelect(copy);
+    }),
+    item('close', 'tabMenu.close', () => onRemove(anchor.invoker))];
   return <HubContextMenu anchor={anchor} label={t('tabMenu.label', { name })}
     groups={[
       { heading: t('tabMenu.groups.work'), items: workItems },

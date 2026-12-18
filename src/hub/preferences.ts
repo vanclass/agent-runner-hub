@@ -55,7 +55,7 @@ const text = (value: unknown): value is string => typeof value === 'string' && v
 const keys = (value: Record<string, unknown>, allowed: string[]) => Object.keys(value).every(key => allowed.includes(key));
 
 // Only the nonsecret selection projection crosses the preferences boundary.
-export function projectEntryDefaults(value: unknown): EntryDefaults | undefined {
+export function projectEntryDefaults(value: unknown, runnerTab = false): EntryDefaults | undefined {
   if (!object(value) || !keys(value, ['target', 'model', 'account', 'runMode', 'accountIdentity', 'root', 'allocationPolicy', 'initialized', 'provider', 'providerPreferences'])) return;
   const result: EntryDefaults = {};
   if (value.provider !== undefined) {
@@ -77,7 +77,8 @@ export function projectEntryDefaults(value: unknown): EntryDefaults | undefined 
     result.accountIdentity = { agent_id: account.agent_id, profile_name: account.profile_name };
   }
   if (value.root !== undefined) {
-    if (typeof value.root !== 'string' || !value.root.trim() || value.root.length > 4096 || /[\u0000-\u001f\u007f]/.test(value.root)) return;
+    if (typeof value.root !== 'string' || !value.root.trim() && !(runnerTab && value.root === '')
+      || value.root.length > 4096 || /[\u0000-\u001f\u007f]/.test(value.root)) return;
     result.root = value.root;
   }
   if (value.target !== undefined) {
@@ -154,7 +155,7 @@ function projectRunnerSelections(value: unknown): Record<string, EntryDefaults> 
   if (!object(value)) return;
   const entries: [string, EntryDefaults][] = [];
   for (const [id, candidate] of Object.entries(value)) {
-    const selections = projectEntryDefaults(candidate);
+    const selections = projectEntryDefaults(candidate, true);
     if (!/^[0-9a-f-]{36}$/i.test(id) || !selections) return;
     entries.push([id, selections]);
   }

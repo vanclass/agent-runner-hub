@@ -14,6 +14,8 @@
 
 ## 영역 등록부
 
+- [Runner tab duplication](runner_session_config.md#duplicating-a-runner-tab) connects [Tab Management](runner_terminals.md#tab-status-and-closing), [placement](runner_navigation.md#ordering-and-interaction) and [selection capture and application](../../src/hub/RunnerSelectionCopy.ts). See [Chromium cases](../../tests/e2e/runner-duplicate.spec.mjs) and the [Windows menu probe](../../tests/native/webdriver/runner-tab-menu.mjs).
+
 - [Process Management](process_management.md) covers live process attribution and resource totals in the [native sampler](../../src-tauri/src/desktop_terminal/process_snapshot/mod.rs), [window lifecycle](../../src-tauri/src/desktop_terminal/process_snapshot/window.rs) and [process view](../../src/hub/processManagement/ProcessManagement.tsx). See the [tree checks](../../tests/e2e/process-management.spec.mjs) and [Windows probe](../../tests/native/webdriver/process-management.mjs).
 
 - Native startup ownership, transient windows and Hub persistence select [Hub storage and preferences](hub_preferences.md#independent-preference-storage). Source owners are [native instance ownership](../../src-tauri/src/hub_instance.rs), [the shared installation-location store](../../src-tauri/src/hub_instance/installation_location.rs), [frontend storage](../../src/hub/hubStorage.ts) and [native Hub Log](../../src-tauri/src/hub_log.rs). The [multi-instance native case](../../tests/native/webdriver/instance-storage.mjs) exercises Windows ownership handoff, installation inheritance and isolation.

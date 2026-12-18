@@ -94,6 +94,14 @@ The [Windows Single Entry settings probes](../../tools/native-probe/README.md#ac
 
 The controlled catalog cases in [Single Entry work](../../tests/e2e/single-entry-work.spec.mjs) sample the selection when work is delivered.
 
+## Duplicating a Runner tab
+
+[RunnerSelectionBindings](../../src/hub/RunnerSelectionBindings.ts) captures a detached [selection snapshot](../../src/hub/RunnerSelectionCopy.ts) before allocation. Saved requests take precedence, including provider-specific empty choices. Matching observations fill missing values. An explicit empty Direct Root can clear a destination default. Project uses the current authenticated selection or an explicitly confirmed choice retained in the session. Legacy saved targets and historical recovery context never supply that choice.
+
+The destination holds its own assignment reservation through connection readiness and Quick Settings verification. Provider and account precede model and tier. Run Mode precedes location. A failure leaves the tab available with its own saved requests and reports the affected setting. Copy has no command, work, role invocation or confirmation reply stage. Runner-owned installation preferences and discussion state stay outside tab settings. Cold startup retains its existing non-Target restoration boundary. See the [menu and configuration tests](../../tests/e2e/runner-duplicate.spec.mjs).
+
+An unset Project can stay unset on a new Runner. A bound destination requires interactive release. Hub reports that step and leaves the binding intact.
+
 ## Restoring saved Runner tabs
 
 [`RunnerSelectionBindings`](../../src/hub/RunnerSelectionBindings.ts) attaches saved selections to registered tabs and schedules pending restoration. Initial Hub startup gives each automatically opened saved tab one opportunity to restore its non-Target requests, provided the tab has no retained workload reference. This opportunity belongs to the first process and connection. Runner launch outside that startup pass, reconnect, replacement, promotion and work submission carry no restoration authority. Explicit work or configuration supersedes pending startup restoration.

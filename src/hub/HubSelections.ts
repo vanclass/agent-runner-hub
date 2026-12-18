@@ -8,10 +8,22 @@ import type { RunMode } from './RunnerNavigation';
 /** Owns saved requests independently of the Runner's actual settings. */
 export class HubSelections {
   defaults: EntryDefaults;
+  // Explicit session intent only. Never restore a Project from workspace or recovery metadata.
+  private selectedTarget?: string;
+  rememberTarget(target: string) { this.selectedTarget = target; }
+  observeTarget(target?: string) {
+    if (target !== this.selectedTarget) this.selectedTarget = undefined;
+  }
+  get copyTarget() { return this.selectedTarget; }
   constructor(defaults: EntryDefaults, private readonly save: (value: EntryDefaults) => void,
     private readonly commitTabMode: (mode: RunMode) => void, readonly restoreAtStartup: boolean) {
-    const { target: _legacyTarget, ...settings } = projectEntryDefaults(defaults) ?? {};
+    const { target: _legacyTarget, ...settings } = projectEntryDefaults(defaults, true) ?? {};
     this.defaults = settings;
+  }
+
+  initializeCopy(settings: EntryDefaults) {
+    this.defaults = copy(settings);
+    this.save(copy(settings));
   }
 
   private savedProviders() {

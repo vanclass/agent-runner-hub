@@ -209,7 +209,41 @@ export const runnerTabMenu = runnerRoot => defineNativeCase({
     assert.equal((await dom.state('.tab-close-dialog[open] dd')).text, 'Runner tab menu acceptance');
     await tabs.cancelRemoval();
     assert.equal((await dom.state(await tabs.rowSelector(tab) + ' .nav-row')).focused, true);
-    return { tab, replaced: true, originalExited: true, selectionPreserved: true, draftPreserved: true,
+    const mode = replacement.snapshot.observation.run_mode === 'issue-run' ? 'task-run' : 'issue-run';
+    await hub.edit('mode', mode);
+    await hub.wait(async () => (await observations.snapshot(replacement)).observation.run_mode === mode,
+      'Source Run Mode change was not confirmed');
+    const project = { binding_state: 'bound', owner: 'Project', project: 'AgentRunnerHub' };
+    const target = await hub.field('target');
+    if (target?.options?.some(option => !option.disabled && option.value?.project === project.project)) {
+      await hub.edit('target', project);
+      await hub.wait(async () => (await observations.snapshot(replacement)).observation.target.project === project.project,
+        'Source Project selection was not confirmed');
+    }
+    const source = await observations.snapshot(replacement);
+    await tabs.openMenu(tab);
+    const duplicate = menu + ' [data-context-item="duplicate"]';
+    assert.equal((await dom.state(duplicate)).text, 'Duplicate Runner tab');
+    await dom.click(duplicate);
+    await hub.wait(async () => !!await tabs.active() && await tabs.active() !== tab, 'Copy was not selected');
+    const created = await visibleConnection(browser, runnerRoot);
+    assert.notEqual(created.session, replacement.session);
+    assert.notEqual(created.tab, tab);
+    assert.deepEqual(await browser.execute(() => [...document.querySelectorAll('.runner-row')]
+      .map(row => [row.dataset.runnerId, row.querySelector('.nav-row').title])),
+    [[tab, 'Runner tab menu acceptance'], [created.tab, 'Runner tab menu acceptance']]);
+    assert.equal((await dom.state('textarea[data-instruction]')).value, '');
+    const settings = ({ observation: o }) => [o.run_mode, o.target, o.selection.agent_id,
+      o.session_config?.current_account, o.selection.model_selection, o.selection.next_service_tier];
+    await hub.wait(async () => JSON.stringify(settings(await observations.snapshot(created)))
+      === JSON.stringify(settings(source)), 'Copy configuration differs from source');
+    assert.equal((await hub.field('mode')).value, mode);
+    const projectMatched = source.observation.target.project === project.project;
+    if (projectMatched) assert.equal((await hub.field('target')).value.project, project.project);
+    await tabs.select(tab);
+    assert.equal((await dom.state('textarea[data-instruction]')).value, 'Unsent restart draft');
+    return { tab, duplicate: created.tab, copiedMode: mode, projectMatched,
+      replaced: true, originalExited: true, selectionPreserved: true, draftPreserved: true,
       defaultContextEventPrevented: true, removalWarningCancelled: true, retainedHelpScrollback: retained.baseY };
   },
   async observe(browser) {
@@ -258,7 +292,7 @@ export const runnerTabMenu = runnerRoot => defineNativeCase({
       };
     });
     assert.ok(menu.fits);
-    assert.deepEqual(menu.labels.slice(-2), ['Rename', 'Close Tab']);
+    assert.deepEqual(menu.labels.slice(-3), ['Rename', 'Duplicate Runner tab', 'Close Tab']);
     assert.ok(menu.heights.every(height => height >= 30 && height <= 32));
     assert.equal(menu.separators, 1);
     assert.equal(menu.tabButtons, 1);

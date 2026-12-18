@@ -902,6 +902,8 @@
     "presentationFailed": "허브 종료 확인을 표시하거나 닫지 못했습니다. {{detail}}"
   },
   "tabMenu": {
+    "duplicate": "러너탭 복사",
+    "copyFailed": "{{setting}} 복사 실패. {{detail}} 빠른 설정을 확인하세요.",
     "groups": {
       "work": "작업 제어",
       "autoResume": "자동 재개",

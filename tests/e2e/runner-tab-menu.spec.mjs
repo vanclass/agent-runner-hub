@@ -1223,7 +1223,7 @@ test('Runner tab menu binds Interrupt and Resume to the background tab and its w
   await selected.locator('.nav-row').click();
   await draft(page).fill('Unsent neighbor draft');
   const menu = await openTabMenu(target);
-  await expect(menu.getByRole('menuitem')).toHaveText(['Interrupt', 'Restart', 'Rename', 'Close Tab']);
+  await expect(menu.getByRole('menuitem')).toHaveText(['Interrupt', 'Restart', 'Rename', 'Duplicate Runner tab', 'Close Tab']);
   await expect(menu.getByRole('separator')).toHaveCount(2);
   await expect(selected.locator('.nav-row')).toHaveAttribute('aria-current', 'page');
   await page.locator('header.toolbar').click({ position: { x: 2, y: 2 } });
@@ -1387,7 +1387,7 @@ test('Runner tab groups follow available commands and skip headings during keybo
       ['separator', 'heading', 'configure'],
       ['separator', 'heading', 'export'],
       ['separator', 'heading', 'ready'],
-      ['separator', 'heading', 'rename', 'close'],
+      ['separator', 'heading', 'rename', 'duplicate', 'close'],
     ]);
   const detail = item('export').locator('.hub-context-menu-detail');
   await expect(detail).toHaveText(identity);
@@ -1410,7 +1410,7 @@ test('Runner tab menu requires observed Auto Resume state and the completed Off 
   await state(page, { interrupt: false, exhausted: true, auto: { enabled: null, phase: null, mode: null } });
   const tab = row(page);
   const menu = await openTabMenu(tab);
-  await expect(menu.getByRole('menuitem')).toHaveText(['Restart', 'Rename', 'Close Tab']);
+  await expect(menu.getByRole('menuitem')).toHaveText(['Restart', 'Rename', 'Duplicate Runner tab', 'Close Tab']);
   await expect(menu.locator('.hub-context-menu-heading')).toHaveText(['Runner Management', 'Tab Management']);
   await expect(menu.getByRole('separator')).toHaveCount(1);
 
@@ -1455,6 +1455,8 @@ test('Restarting stays disabled and keyboard navigation skips it', async ({ page
     await expect(runner.getByRole('menuitem')).toHaveText(['Restarting']);
     await expect(runner.getByRole('menuitem')).toBeDisabled();
     await page.keyboard.press('End');
+    await page.keyboard.press('ArrowUp');
+    await expect(menu.locator('[data-context-item="duplicate"]')).toBeFocused();
     await page.keyboard.press('ArrowUp');
     await expect(menu.locator('[data-context-item="rename"]')).toBeFocused();
     await page.keyboard.press('ArrowUp');

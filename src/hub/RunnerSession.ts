@@ -345,6 +345,7 @@ export class RunnerSession {
         this.tabIdentity.observe(this.tabRecord?.id, this.installationRoot, this.control.snapshot);
         if (this.control.snapshot.state !== 'connecting') this.output.retireWait();
         this.connected ||= this.control.observationFresh;
+        if (this.control.observationFresh) this.hubSelections?.observeTarget(this.control.config.settings?.target);
         if (this.connected && this.control.snapshot.state !== 'ready') this.quick.restoration.finish();
         this.quick.reservations.observe();
         this.quick.confirmation.observeConfigInteraction();

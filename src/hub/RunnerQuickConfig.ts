@@ -296,6 +296,8 @@ export class RunnerQuickConfig {
             : [step.setting];
           for (const key of verified) Object.assign(committed, { [key]: step.committed[key] });
         }
+        if (typeof committed.target === 'string' && committed.target === desired.target
+          && application.verification === 'verified') owner?.rememberTarget(committed.target);
         if (Object.keys(committed).some(key => key !== 'target'))
           owner?.synchronizeConfirmed(config, committed, confirmedSettings(application));
         if (config.latestApplication === application && application.verification === 'verified'
