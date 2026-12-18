@@ -33,11 +33,14 @@ export type PopupActionOutcome = { outcome: 'completed' } | RetainedOutcome;
 
 export type DesktopNotificationCard = NotificationContent & {
   id: string; completedAt: number; result?: RetainedOutcome; waiting?: number;
+  promotedSlot?: string;
 };
 
 // Feature owners admit events and supply the descriptor. Only its card crosses the webview boundary.
 export type DesktopNotification = {
-  id: string;
+  readonly id: string;
+  // Owners namespace the key and supply strictly increasing revisions for eligible events.
+  readonly replacement?: { readonly key: string; readonly revision: number };
   source: string;
   completedAt: number;
   runner?: string;
@@ -52,7 +55,7 @@ export type DesktopNotificationQueue = {
 
 export type ToastClickIntent = 'execute' | 'dismiss';
 type ToastClick = { id: string; generation: number; intent: ToastClickIntent };
-type QueuedNotification = { notice: DesktopNotification; result?: RetainedOutcome };
+type QueuedNotification = { notice: DesktopNotification; result?: RetainedOutcome; promotedSlot?: string };
 type PopupRequest = {
   card: QueuedNotification;
   execute: ReturnType<DesktopNotification['capture']>;
@@ -149,7 +152,7 @@ export function useDesktopNotifications(theme: DesktopToastState['theme'], langu
         if (active.card) {
           const card = active.card;
           const retained = result && result.outcome !== 'completed' && active.isCurrent() && !active.invalidated
-            ? { notice: card.notice, result } : undefined;
+            ? { ...card, result } : undefined;
           next = retained ? cards.map(item => item === card ? retained : item) : cards.filter(item => item !== card);
         }
         updateQueue({ cards: next, actions: pending });
@@ -238,7 +241,8 @@ export function useDesktopNotifications(theme: DesktopToastState['theme'], langu
           action: processing ? { cardId: cards.includes(processing) ? processing.notice.id : null } : null,
           cards: cards.map(card => {
             const { notice: { id, completedAt, content }, result } = card;
-            return { id, completedAt, ...content(), result, waiting: positions.get(card) || undefined };
+            return { ...content(), id, completedAt, promotedSlot: card.promotedSlot,
+              result, waiting: positions.get(card) || undefined };
           }) };
         void emitTo({ kind: 'WebviewWindow', label: toastWindow }, toastState, state).then(() => {
           failures.current.delete('send-cards');
@@ -265,11 +269,30 @@ export function useDesktopNotifications(theme: DesktopToastState['theme'], langu
     return () => { active = false; };
   }, [cards, actions, theme, language, listening, opened, ready, settings, report]);
 
+  // Keep only ordering evidence and event identities after dismissal, never action payloads.
+  const revisions = useRef(new Map<string, number>());
+  const admitted = useRef(new Set<string>());
   const show = useCallback<DesktopNotificationQueue['show']>(notice => {
-    if (desktopNotificationsAvailable() && preferences.desktopNotificationPopups) {
-      const { cards, actions } = currentQueue.current;
-      if (!cards.some(card => card.notice.id === notice.id)) updateQueue({ cards: [...cards, { notice }], actions });
+    if (!desktopNotificationsAvailable() || !preferences.desktopNotificationPopups) return;
+    const { cards, actions } = currentQueue.current;
+    if (cards.some(card => card.notice.id === notice.id)) return;
+    const replacement = notice.replacement;
+    if (replacement) {
+      const { key, revision } = replacement;
+      if (!key || !Number.isSafeInteger(revision) || admitted.current.has(notice.id)
+        || revision <= (revisions.current.get(key) ?? -Infinity)) return;
+      revisions.current.set(key, revision);
+      admitted.current.add(notice.id);
+      const prior = cards.find(card => card.notice.replacement?.key === key);
+      if (prior) {
+        const promotedSlot = prior.promotedSlot ?? prior.notice.id;
+        // Keep the running head. Its settlement only targets the retired object.
+        updateQueue({ cards: [...cards.filter(card => card !== prior), { notice, promotedSlot }],
+          actions: actions.filter((action, index) => index === 0 || action.card !== prior) });
+        return;
+      }
     }
+    updateQueue({ cards: [...cards, { notice }], actions });
   }, [preferences, updateQueue]);
   return {
     show, dismiss, settings, enabled,

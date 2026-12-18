@@ -161,6 +161,8 @@ public static class ToastZOrder {
       + ",\"toolwindow\":" + ((ex & 0x80) != 0 ? "true" : "false")
       + ",\"rect\":[" + rect.Left + "," + rect.Top + "," + rect.Right + "," + rect.Bottom + "]"
       + ",\"cardHit\":" + (Root(x, y) == toast ? "true" : "false") + ",\"cardPixel\":\"" + Pixel(x, y) + "\""
+      + ",\"upperHit\":" + (Root(x, y - (int)Math.Round(98 * scale)) == toast ? "true" : "false")
+      + ",\"betweenHit\":" + (Root(x, y - (int)Math.Round(49 * scale)) == toast ? "true" : "false")
       + ",\"besidePixel\":\"" + Pixel(rect.Left - 20, y) + "\""
       + ",\"gapRoot\":" + Hex(Root(rect.Left + 20, gap)) + ",\"gapPixel\":\"" + Pixel(rect.Left + 20, gap) + "\""
       + ",\"foreground\":" + Hex(foreground) + ",\"foregroundIsPopup\":" + (foreground == toast ? "true" : "false")
@@ -621,6 +623,64 @@ async function nativeState(fixture, toastHwnd, accept, message) {
   throw new Error(message + ': ' + JSON.stringify(state));
 }
 
+export const desktopReplacementCase = defineNativeCase({
+  id: 'desktop-notification-replacement',
+  presentation: 'nonactivating',
+  ready,
+  async run() {},
+  async observe(browser, snapshot) {
+    const { pid, hwnd } = await snapshot();
+    const primary = await command(browser, 'plugin:window|primary_monitor');
+    await configure(browser, null);
+    await openToasts(browser);
+    const fixture = await zOrderFixture();
+    try {
+      const { hwnd: popup } = await fixture.request(`find ${pid} ${hwnd}`);
+      const old = { id: 'old', title: 'First', heading: 'Waiting', marker: 'attention', completedAt: Date.now() };
+      const peer = { ...old, id: 'peer', title: 'Other' };
+      await sendCards(browser, [old, peer]);
+      const position = await placement(browser, primary);
+      const hits = state => state.cardHit && state.upperHit && !state.betweenHit;
+      const before = await nativeState(fixture, popup, hits, 'Initial hit regions');
+      await browser.switchToWindow(toast);
+      await browser.execute(() => {
+        window.motion = [];
+        document.addEventListener('transitionend', event => {
+          if (event.propertyName === 'bottom') window.motion.push(event.elapsedTime);
+        });
+      });
+      await browser.switchToWindow('main');
+      await sendCards(browser, [peer, { ...old, promotedSlot: 'old', id: 'new', title: 'Replacement',
+        heading: 'Completed', marker: 'idle', completedAt: Date.now() }]);
+      await browser.switchToWindow(toast);
+      await browser.waitUntil(() => browser.execute(() => window.motion.length >= 2), { timeout: commandMs });
+      const motion = await browser.execute(() => ({
+        durations: window.motion, reduced: matchMedia('(prefers-reduced-motion: reduce)').matches,
+        cards: [...document.querySelectorAll('.work-toast-card')].map(button => ({
+          id: button.dataset.card, top: button.getBoundingClientRect().top,
+        })),
+      }));
+      assert.deepEqual(motion.cards.map(card => card.id), ['peer', 'new']);
+      assert.equal(motion.cards[0].top - motion.cards[1].top, 98);
+      if (!motion.reduced) assert.ok(motion.durations.every(seconds => Math.abs(seconds - 0.2) < 0.05));
+      const after = await nativeState(fixture, popup, hits, 'Replacement hit regions');
+      assert.equal(after.noactivate && after.topmost && !after.foregroundIsPopup, true);
+      assert.equal(after.foreground, before.foreground);
+      assert.deepEqual(after.rect, before.rect);
+      await new Dom(browser).click('[data-card="new"]');
+      await browser.switchToWindow('main');
+      await browser.waitUntil(() => browser.execute(() => window.toastProbeClick?.id === 'new'), { timeout: commandMs });
+      const click = await browser.execute(() => window.toastProbeClick);
+      assert.deepEqual(click, { id: 'new', intent: 'execute', generation: 0 });
+      assert.deepEqual(await placement(browser, primary), position);
+      return { position, before, after, motion, click };
+    } finally {
+      await fixture.close();
+      await browser.switchToWindow('main');
+      await configure(browser, null, false, 1);
+    }
+  },
+});
 export const desktopWorkToastZOrderCase = defineNativeCase({
   id: 'desktop-work-toast-zorder',
   presentation: 'nonactivating',

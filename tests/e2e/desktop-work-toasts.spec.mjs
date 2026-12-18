@@ -1,6 +1,6 @@
 import { test, expect } from '../../.project-config/managed/web-app-testing/fixture.mjs';
 
-test('desktop notification cards stay stacked, promote overflow and dismiss by stable identity', async ({ page }, info) => {
+async function mountStack(page) {
   await page.setViewportSize({ width: 320, height: 195 });
   await page.addInitScript(() => {
     const callbacks = new Map();
@@ -8,6 +8,11 @@ test('desktop notification cards stay stacked, promote overflow and dismiss by s
     let next = 0;
     let state;
     window.toastFixture = {
+      emit(event, payload) {
+        for (const [id, name] of listeners) {
+          if (name === event) callbacks.get(id)({ event, id, payload });
+        }
+      },
       ready: false, clicks: [], regions: [], entered: [], regionCalls: 0,
       appearance(theme, language) { this.update({ ...state, theme, language }); },
       processing(cardId) {
@@ -23,9 +28,7 @@ test('desktop notification cards stay stacked, promote overflow and dismiss by s
       },
       update(value) {
         state = value;
-        for (const [id, event] of listeners) {
-          if (event === 'desktop-notifications-state') callbacks.get(id)({ event, id, payload: state });
-        }
+        this.emit('desktop-notifications-state', state);
       },
     };
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };
@@ -43,10 +46,20 @@ test('desktop notification cards stay stacked, promote overflow and dismiss by s
         }
         if (name === 'desktop_notifications_click') {
           window.toastFixture.clicks.push(args);
+          if (window.queueProbe) return window.toastFixture.emit('desktop-notification-clicked', args);
           if (state.action) return;
           window.toastFixture.update({ ...state, cards: state.cards.filter(
             card => card.id !== args.id) });
           return;
+        }
+        if (name === 'desktop_notifications_settings') return;
+        if (name === 'desktop_notifications_open') {
+          window.queueProbe.opened++;
+          return window.toastFixture.emit('desktop-notifications-ready');
+        }
+        if (name === 'plugin:event|emit_to') {
+          window.queueProbe.state = args.payload;
+          return window.toastFixture.update(args.payload);
         }
         throw new Error(name);
       },
@@ -54,6 +67,220 @@ test('desktop notification cards stay stacked, promote overflow and dismiss by s
   });
   await page.goto('/?desktop-notifications');
   await expect.poll(() => page.evaluate(() => window.toastFixture.ready)).toBe(true);
+}
+
+async function mountQueue(page) {
+  await mountStack(page);
+  await page.evaluate(async () => {
+    Object.defineProperty(navigator, 'userAgent', { value: 'Windows desktop fixture' });
+    window.isTauri = true;
+    const resources = performance.getEntriesByType('resource').map(entry => entry.name);
+    const { default: React } = await import(resources.find(url => /\/react\.js\?/.test(url)));
+    const { default: { createRoot } } = await import(resources.find(url => /\/react-dom_client\.js\?/.test(url)));
+    const { useDesktopNotifications } = await import('/src/hub/desktopNotifications.ts');
+    const preferences = { desktopNotificationPopups: true };
+    const log = { record(entry) { probe.log.push(entry); } };
+    const probe = window.queueProbe = {
+      opened: 0, runs: [], captures: [], log: [], preferences,
+      click(id, intent = 'execute', generation = 0) {
+        window.toastFixture.emit('desktop-notification-clicked', { id, intent, generation });
+      },
+      show(id, revision, key = 'feature:item') {
+        const notice = {
+          id, source: 'owner-' + id, runner: 'runner-' + id,
+          completedAt: 100000 - (revision ?? 0),
+          replacement: revision === undefined ? undefined : { key, revision },
+          content: () => ({ marker: 'idle', title: 'Title ' + id, heading: 'Status ' + id,
+            titleTooltip: 'Tip ' + id, context: 'Context ' + id }),
+          capture() {
+            probe.captures.push(id);
+            return async ({ report }) => {
+              probe.runs.push(id);
+              const outcome = await new Promise(resolve => { probe.finish = resolve; });
+              if (outcome === 'failed') report({ operation: 'test', code: 'ACTION_FAILED', cause: 'fixture' });
+              return { outcome, reason: 'unexpectedFailure' };
+            };
+          },
+        };
+        probe.queue.show(notice);
+        return notice;
+      },
+    };
+    function Owner() {
+      probe.queue = useDesktopNotifications('light', 'en', preferences, log);
+      return null;
+    }
+    createRoot(document.body.appendChild(document.createElement('div'))).render(React.createElement(Owner));
+  });
+  await expect.poll(() => page.evaluate(() => !!window.queueProbe.queue)).toBe(true);
+}
+
+test('replaces complete events, moves visible slots and promotes overflow without an extra entry', async ({ page }) => {
+  await mountQueue(page);
+  const ids = () => page.locator('[data-card]').evaluateAll(nodes => nodes.map(node => node.dataset.card));
+  await page.evaluate(() => {
+    const p = window.queueProbe;
+    p.show('old', 1);
+    p.show('peer');
+    p.show('overflow', 2, 'other');
+    p.show('tail');
+  });
+  await expect.poll(ids).toEqual(['old', 'peer']);
+  await expect.poll(() => page.evaluate(() => window.toastFixture.regions.map(r => r.top))).toEqual([105, 7]);
+  await page.evaluate(() => {
+    const p = window.queueProbe;
+    p.slot = document.querySelector('[data-card="old"]').parentElement;
+    p.entered = window.toastFixture.entered.length;
+    p.slot.addEventListener('transitionend', event => { p.duration = event.elapsedTime; });
+    p.preferences.desktopNotificationPopups = false;
+    p.show('suppressed', 9);
+    p.preferences.desktopNotificationPopups = true;
+    p.current = p.show('new', 4);
+    p.show('late', 3);
+    p.show('same', 4);
+    p.show('old', 5);
+    p.show('new', 6);
+    p.click('old');
+    p.click('new', 'execute', 1);
+  });
+  await expect.poll(ids).toEqual(['peer', 'new']);
+  const current = page.locator('[data-card="new"]');
+  await expect(current).toContainText('Status new');
+  await expect(current).toContainText('Context new');
+  await expect(current.locator('strong')).toHaveAttribute('title', 'Tip new');
+  await expect(current.locator('time')).toHaveAttribute('datetime', new Date(99996).toISOString());
+  await expect.poll(() => page.evaluate(() => window.queueProbe.duration)).toBeCloseTo(0.18);
+  await expect.poll(() => page.evaluate(() => window.toastFixture.regions.map(r => r.top))).toEqual([105, 7]);
+  expect(await page.evaluate(() => {
+    const p = window.queueProbe;
+    let exact = false;
+    p.queue.dismiss(notice => {
+      if (notice.source === 'owner-new') exact = notice === p.current;
+      return false;
+    });
+    return [exact, p.opened, p.runs, p.slot.firstChild.dataset.card, window.toastFixture.entered.length - p.entered];
+  })).toEqual([true, 1, [], 'new', 1]);
+  await page.evaluate(() => window.queueProbe.show('promoted', 3, 'other'));
+  await expect.poll(ids).toEqual(['new', 'promoted']);
+  await page.locator('[data-card="promoted"]').click({ button: 'middle' });
+  await expect.poll(ids).toEqual(['peer', 'new']);
+  await current.click({ button: 'middle' });
+  await expect.poll(ids).toEqual(['peer', 'tail']);
+  await page.evaluate(() => {
+    window.queueProbe.show('stale', 3);
+    window.queueProbe.show('later', 5);
+  });
+  await expect.poll(() => page.evaluate(() => window.queueProbe.state.cards.map(card => card.id)))
+    .toEqual(['peer', 'tail', 'later']);
+});
+
+test('replacement drops only the obsolete reservation and shares the Open Page drain', async ({ page }) => {
+  await mountQueue(page);
+  await page.evaluate(() => {
+    const p = window.queueProbe;
+    p.show('active');
+    p.show('old', 1);
+    p.show('peer');
+    p.show('tail');
+    p.click('active');
+    p.click('old');
+    p.click('peer');
+    p.queue.scheduleOpenPage(() => new Promise(resolve => { p.runs.push('settings'); p.finish = resolve; }));
+    p.click('tail');
+    p.show('new', 2);
+    p.click('old');
+  });
+  const positions = () => page.evaluate(() => window.queueProbe.state?.cards.map(c => [c.id, c.waiting ?? 0]));
+  await expect.poll(positions).toEqual([['active', 0], ['peer', 1], ['tail', 3], ['new', 0]]);
+  await page.evaluate(() => {
+    const p = window.queueProbe;
+    p.click('tail', 'dismiss');
+    p.click('new');
+    p.finish('completed');
+  });
+  const runs = () => page.evaluate(() => window.queueProbe.runs);
+  await expect.poll(runs).toEqual(['active', 'peer']);
+  await page.evaluate(() => window.queueProbe.finish('completed'));
+  await expect.poll(runs).toEqual(['active', 'peer', 'settings']);
+  await page.evaluate(() => window.queueProbe.finish());
+  await expect.poll(runs).toEqual(['active', 'peer', 'settings', 'new']);
+  await page.evaluate(() => window.queueProbe.finish('completed'));
+  await expect.poll(positions).toEqual([]);
+});
+
+for (const outcome of ['completed', 'failed', 'interrupted']) {
+  test('isolates a retired action settling as ' + outcome, async ({ page }) => {
+    await mountQueue(page);
+    await page.evaluate(() => {
+      const p = window.queueProbe;
+      p.show('old', 1);
+      p.click('old');
+    });
+    await expect(page.locator('.processing')).toHaveCount(1);
+    await page.evaluate(() => window.queueProbe.show('new', 2));
+    const card = page.locator('[data-card="new"]');
+    await expect(card).toBeEnabled();
+    await expect(page.locator('.processing, .dismissing, .waiting')).toHaveCount(0);
+    await page.evaluate(value => window.queueProbe.finish(value), outcome);
+    await expect.poll(() => page.evaluate(() => window.queueProbe.state.action)).toBeNull();
+    expect(await page.evaluate(() => window.queueProbe.runs)).toEqual(['old']);
+    if (outcome === 'failed') expect(await page.evaluate(() => window.queueProbe.log[0].runner)).toBe('runner-old');
+    await expect(card.locator('time')).toBeVisible();
+    await card.click();
+    await expect(card).toBeDisabled();
+    await page.evaluate(value => window.queueProbe.finish(value), outcome);
+    if (outcome === 'completed') {
+      await expect(card).toHaveCount(0);
+    } else {
+      await expect(card).toHaveAttribute('data-outcome', outcome);
+      await card.click();
+      await expect(card).toBeDisabled();
+      await page.evaluate(value => window.queueProbe.finish(value), outcome);
+      await expect(card).toHaveAttribute('data-outcome', outcome);
+      await page.evaluate(() => window.queueProbe.show('fresh', 3));
+      await expect(page.locator('[data-card="fresh"] time')).toBeVisible();
+      await expect(page.locator('[data-outcome]')).toHaveCount(0);
+      expect(await page.evaluate(() => window.queueProbe.runs)).toEqual(['old', 'new', 'new']);
+    }
+  });
+}
+
+test('a fresh click during movement waits for the executing predecessor', async ({ page }) => {
+  await mountQueue(page);
+  await page.evaluate(() => {
+    const p = window.queueProbe;
+    p.show('active', 1);
+    p.show('peer');
+    p.click('active');
+  });
+  await expect(page.locator('.processing')).toHaveCount(1);
+  await expect.poll(() => page.evaluate(() => window.toastFixture.regions.map(r => r.top))).toEqual([105, 7]);
+  await page.evaluate(() => {
+    const p = window.queueProbe;
+    const slot = document.querySelector('.processing').parentElement;
+    slot.addEventListener('transitionrun', () => {
+      const button = slot.firstElementChild;
+      const box = button.getBoundingClientRect();
+      const target = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+      p.target = target.closest('button')?.dataset.card;
+      target.click();
+    }, { once: true });
+    p.show('new', 2);
+  });
+  await expect(page.locator('[data-card="new"].waiting')).toContainText('Waiting #1');
+  expect(await page.evaluate(() => {
+    const p = window.queueProbe;
+    return [p.target, p.captures, p.runs, window.toastFixture.clicks];
+  })).toEqual(['new', ['active', 'new'], ['active'], [{ id: 'new', generation: 0, intent: 'execute' }]]);
+  await page.evaluate(() => window.queueProbe.finish('interrupted'));
+  await expect(page.locator('[data-card="new"].processing')).toHaveCount(1);
+  expect(await page.evaluate(() => window.queueProbe.runs)).toEqual(['active', 'new']);
+  await page.evaluate(() => window.queueProbe.finish('completed'));
+  await expect(page.locator('[data-card="new"]')).toHaveCount(0);
+});
+
+test('desktop notification cards stay stacked, promote overflow and dismiss by stable identity', async ({ page }, info) => {
+  await mountStack(page);
   const completedAt = Date.UTC(2026, 10, 30, 17, 42);
   await page.evaluate(completedAt => {
     const first = { id: 'work-1', heading: 'Task Published', marker: 'idle', title: 'Build docs',

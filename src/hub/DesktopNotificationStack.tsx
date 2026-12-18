@@ -31,18 +31,38 @@ const outcomeReasons = {
   unexpectedFailure: msg('desktopNotifications.unexpectedFailure'),
 };
 
+function slot(card: DesktopNotificationCard) {
+  return card.promotedSlot ?? card.id;
+}
+
 function visibleCards(previous: DesktopNotificationCard[], cards: readonly DesktopNotificationCard[], capacity: number,
   processingId?: string | null) {
-  const byId = new Map(cards.map(card => [card.id, card]));
+  if (!capacity) return [];
+  const bySlot = new Map(cards.map(card => [slot(card), card]));
   const retained = previous.slice(0, capacity);
-  const visible = retained.some(card => !byId.has(card.id))
-    ? retained.map(card => byId.get(card.id) ?? card) : cards.slice(0, capacity);
-  const processing = processingId ? byId.get(processingId) : undefined;
-  if (processing && visible.length && !visible.includes(processing)) {
-    // Keep the active card visible if changing displays reduces the available slots.
-    return [...visible.slice(0, -1), processing];
+  const processing = cards.find(card => card.id === processingId);
+  const promoted = cards.filter(card => card.promotedSlot !== undefined);
+  const latest = promoted.at(-1);
+  const entering = latest && !retained.some(card => card.id === latest.id);
+  if (!entering && retained.some(card => !bySlot.has(slot(card)))) {
+    const visible = retained.map(card => bySlot.get(slot(card)) ?? card);
+    if (processing && !visible.includes(processing)) visible[visible.length - 1] = processing;
+    return visible;
   }
-  return visible;
+  // Reserve space for promotions even when their predecessors were in overflow.
+  if (cards.length <= capacity) return cards.slice();
+  const priority = new Set<DesktopNotificationCard>();
+  if (latest) priority.add(latest);
+  if (processing && priority.size < capacity) priority.add(processing);
+  for (const card of promoted.reverse()) {
+    if (priority.size === capacity) break;
+    priority.add(card);
+  }
+  for (const card of cards) {
+    if (priority.size === capacity) break;
+    priority.add(card);
+  }
+  return cards.filter(card => priority.has(card));
 }
 
 function reportClientFailure(failure: 'listen' | 'ready' | 'region' | 'click') {
@@ -148,6 +168,14 @@ function ToastCards({ state }: { state: DesktopToastState }) {
   useLayoutEffect(() => {
     setShown(current => visibleCards(current, state.cards, capacity, processingId));
   }, [state.cards, capacity, processingId]);
+  useLayoutEffect(() => {
+    const stack = host.current!;
+    // React may reinsert a promoted slot. Resolve its old bottom before starting the move.
+    if (shown.some(card => card.promotedSlot !== undefined)) stack.getBoundingClientRect();
+    Array.from(stack.children).forEach((element, index) => {
+      (element as HTMLElement).style.bottom = index * (cardHeight + gap) + 'px';
+    });
+  }, [shown]);
   useCardRegions(host, state.generation);
 
   function click(id: string, intent: ToastClickIntent) {
@@ -157,7 +185,7 @@ function ToastCards({ state }: { state: DesktopToastState }) {
 
   return <div ref={host} className="hub work-toast-stack" data-theme={state.theme} style={stackStyle}
     onMouseDownCapture={event => { if (event.button === 1) event.preventDefault(); }}>
-    {shown.map((card, index) => {
+    {shown.map(card => {
       const dismissing = !state.cards.some(item => item.id === card.id);
       const processing = processingId === card.id;
       const waiting = card.waiting;
@@ -166,8 +194,9 @@ function ToastCards({ state }: { state: DesktopToastState }) {
         : result && [tr(outcomeReasons[result.reason]), t('desktopNotifications.retryHint'),
           t('desktopNotifications.dismissHint')].join('\n');
       const presentation = processing ? ' processing' : waiting ? ' waiting' : '';
-      return <div className="work-toast-slot" key={card.id} style={{ bottom: index * (cardHeight + gap) }}>
-        <button type="button" data-card={card.id} className={'work-toast-card' + presentation + (dismissing ? ' dismissing' : '')}
+      return <div className="work-toast-slot" key={slot(card)}>
+        <button key={card.id} type="button" data-card={card.id}
+          className={'work-toast-card' + presentation + (dismissing ? ' dismissing' : '')}
           data-outcome={result?.outcome} title={tooltip} disabled={dismissing || processing}
           onClick={() => { if (!waiting) click(card.id, 'execute'); }}
           onAuxClick={event => {
