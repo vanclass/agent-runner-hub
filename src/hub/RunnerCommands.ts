@@ -46,7 +46,11 @@ export function commandNamed(snapshot: ControlSnapshot, text: string) {
 export async function selectSubject(control: Pick<RunnerControl, 'commands' | 'when' | 'fresh'>,
   command: string, available: () => boolean, current: () => boolean, observed: () => boolean) {
   const attempt = await control.commands.command(command, available);
-  await control.when(() => !current() || attempt.state !== 'pending' || undefined, controlTiming.completionMs);
+  const settled = () => !current() || attempt.state !== 'pending' || undefined;
+  const choosing = () => attempt.designEpoch !== undefined && attempt.result?.state === 'pending-interaction';
+  await control.when(() => settled() || choosing() || undefined, controlTiming.completionMs);
+  // Runner suspends its command deadline while the user owns the picker.
+  if (!settled() && choosing()) await control.when(settled);
   if (!current()) return false;
   const result = attempt.result;
   if (attempt.state !== 'completed' || result?.command !== command || result.state !== 'accepted'

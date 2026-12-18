@@ -165,6 +165,33 @@ test('Design menu reuses rows, refreshes on demand and follows Project and langu
   await expect.poll(commands).toEqual(['/subject product Exact', '/subject --list', '/subject --list', '/subject --list', '/subject web-app-ui']);
 });
 
+test('Design waits for the picker beyond command timeout and refreshes a stale binding once', async ({ page }) => {
+  await page.clock.install();
+  const id = await open(page);
+  await page.evaluate(id => {
+    const { design } = window.__nativeFixture.sessions.get(id);
+    const original = design.command;
+    design.command = result => result.command === '/subject web-app-ui'
+      ? Object.assign(result, { state: 'pending-interaction', phase: 'awaiting_interaction' })
+      : original(result);
+  }, id);
+  await chooseQuick(page, 'Design', 'web-app-ui New');
+  const reads = () => page.evaluate(() => window.__nativeFixture.observationReads);
+  await expect.poll(() => page.evaluate(id =>
+    window.__nativeFixture.sessions.get(id).control.results[0].state, id)).toBe('pending-interaction');
+  await page.clock.fastForward(70000);
+  const before = await reads();
+  await page.evaluate(async id => {
+    const fixture = window.__nativeFixture;
+    const { control } = fixture.sessions.get(id);
+    Object.assign(control.results[0], { state: 'accepted', phase: 'completed', ownerStatus: 'SUCCESS' });
+    await fixture.publish(id);
+  }, id);
+  await expect.poll(reads).toEqual([...before, id]);
+  expect(await page.evaluate(() => window.__nativeFixture.commands.filter(x =>
+    x.command === '/subject web-app-ui'))).toHaveLength(1);
+});
+
 test('rejected Design subject leaves the binding, discussion and draft intact', async ({ page }) => {
   const id = await open(page);
   await bind(page);
