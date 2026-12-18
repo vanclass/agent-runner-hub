@@ -9,7 +9,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { BlockedPrerequisite, defineNativeCase } from '../../../tools/native-probe/case.mjs';
-import { commandMs, startupMs, subagentCompletionMs } from '../../../tools/native-probe/limits.mjs';
+import { commandMs, pollMs, startupMs, subagentCompletionMs } from '../../../tools/native-probe/limits.mjs';
 import { HubActions } from './hub-actions.mjs';
 import { readyHub } from './probe.mjs';
 import { watchObservations } from './runner-flow.mjs';
@@ -788,16 +788,79 @@ async function exerciseBuildWeave(browser) {
   return { cancelled: true, failure: code, nestedEvidence: true, copyAvailable: true };
 }
 
+async function exerciseUpdatePopups(browser, hub, { python, root }, openPopup, context) {
+  async function settle(...args) {
+    const { stdout } = await exec(python, ['-B', '-I', fixture, 'settle-update', root, ...args], { ...options, cwd: root });
+    return JSON.parse(stdout);
+  }
+  await browser.minimizeWindow();
+  const minimized = () => browser.execute(() => window.__TAURI_INTERNALS__.invoke('plugin:window|is_minimized'));
+  await hub.wait(minimized, 'Hub did not minimize');
+  const first = await settle('partial', String(startupMs - commandMs), String(pollMs));
+  const partial = await openPopup(...first);
+  assert.match((await hub.dom.state(partial)).text, /CrackleMe/);
+  await browser.switchToWindow('main');
+  assert.equal(await minimized(), true);
+  // The probe initially displays the hidden HWND outside Tauri. Synchronize visibility before Close.
+  await browser.execute(async () => {
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    await invoke('plugin:window|unminimize', { label: 'main' });
+    await invoke('plugin:window|show', { label: 'main' });
+  });
+  await hub.wait(async () => {
+    const state = await context.snapshot();
+    return state.hwnd === context.hwnd && state.visible && !await minimized();
+  }, 'Hub did not restore the original window before Close');
+  await context.closeMain();
+  await hub.wait(async () => !(await context.snapshot()).visible && !await visible(browser),
+    'Native Close did not hide the Hub');
+  const other = await openPopup(...await settle('rejected'));
+  assert.match((await hub.dom.state(other)).text, /CoreLinkAction/);
+  await hub.dom.rightClick(partial);
+  await hub.wait(() => hub.dom.state('[role="menuitem"]'), 'Partial card menu did not open');
+  await browser.switchToWindow('main');
+  const latest = await settle('success', first[0]);
+  assert.equal(latest[0], first[0]);
+  assert.notEqual(latest[1], first[1]);
+  const success = await openPopup(...latest);
+  await hub.wait(() => browser.execute(([old, current, independent]) => {
+    const cards = document.querySelectorAll('.work-toast-card');
+    const resolved = document.querySelector(current);
+    const rejection = document.querySelector(independent);
+    return cards.length === 2 && !document.querySelector(old) && !document.querySelector('[role="menuitem"]') &&
+      resolved && rejection && resolved.getBoundingClientRect().bottom < rejection.getBoundingClientRect().top;
+  }, [partial, success, other]), 'Update did not replace and promote above the independent rejection');
+  const title = (await hub.dom.state(success)).text;
+  assert.match(title, /CrackleMe.*completed/i);
+  assert.equal(await browser.execute(selector => document.querySelector(selector + ' time').dateTime, success),
+    new Date(latest[1]).toISOString());
+  assert.ok(!(await browser.getWindowHandles()).includes(label));
+  await browser.switchToWindow('main');
+  assert.equal((await context.snapshot()).visible, false);
+  await hub.wait(() => browser.execute(() => !!document.querySelector('[data-project-errors="1"]')),
+    'Resolved attention was retained');
+  await browser.switchToWindow('desktop-notifications');
+  await hub.dom.click(success);
+  await hub.wait(async () => (await browser.getWindowHandles()).includes(label), 'Update did not open Project Management');
+  await browser.switchToWindow(label);
+  await waitForSettings(browser, async () => (await visible(browser)) && browser.execute(id =>
+    !!document.querySelector('.project-operation-screen [data-operation-outcome="success"][data-operation-id="' + id + '"]') &&
+    !!document.querySelector('[data-log-operation="' + id + '"]')?.offsetWidth, latest[0]),
+  'Update did not open the exact success and log', startupMs);
+  return { first, latest, title, minimized: true, trayHidden: true, promoted: true, menuClosed: true, exactUpdateLog: true };
+}
+
 export function projectManagementCase(installed, isolated = true, partial = false, diagnostic = false,
   { rename = false, cancel = false, mixedFifo = false, refresh = false, workspaceApply = false, buildWeave = false,
-    notifications = false, registration: registrationScope } = {}) {
+    updates = false, notifications = updates, registration: registrationScope } = {}) {
   let installation;
   const inputOnly = registrationScope === 'input';
   const flowsOnly = registrationScope === 'flows';
   const recoveryOnly = registrationScope === 'recovery';
   const settingsRecovery = registrationScope === 'settings-recovery';
   return defineNativeCase({
-    id: notifications ? 'project-management-notifications' : inputOnly ? 'project-registration-input'
+    id: updates ? 'project-update-notifications'
+      : notifications ? 'project-management-notifications' : inputOnly ? 'project-registration-input'
       : flowsOnly ? 'project-registration-flows' : recoveryOnly ? 'project-registration-recovery'
       : registrationScope === 'managed' ? 'project-management-managed'
       : registrationScope === 'multi' ? 'project-management-multi'
@@ -901,8 +964,9 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         await hub.dom.click('[data-menu-item="notification-popups"]');
         await hub.dom.click('.application-menu-shield');
       }
-      async function openPopup(id, outcome) {
-        const cardId = JSON.stringify(['project', JSON.stringify([id, outcome])]);
+      if (updates) return exerciseUpdatePopups(browser, hub, installation, openPopup, context);
+      async function openPopup(...identity) {
+        const cardId = JSON.stringify(['project', JSON.stringify(identity)]);
         const selector = '.work-toast-card[data-card=' + JSON.stringify(cardId) + ']';
         await hub.wait(async () => (await browser.getWindowHandles()).includes('desktop-notifications'),
           'Project result did not open the notification stack');

@@ -74,6 +74,41 @@ elif sys.argv[1] == "seed-new-reuse":
     (configuration / 'marker').write_bytes(b'old configuration')
     assert not (root / 'test-repository').exists()
     dump_json(registry, document)
+elif sys.argv[1] == "settle-update":
+    import json
+    from runner.project_management.coordination import ProjectManagementQueue
+
+    queue = ProjectManagementQueue(root)
+    outcome = sys.argv[3]
+    if outcome == "partial":
+        import os
+        import time
+        from runner.project_management import update_notifications
+
+        # Installation readiness precedes the advisory subscription on a fresh Hub.
+        deadline = time.monotonic() + int(sys.argv[4]) / 1000
+        prefix = update_notifications._prefix(queue.key)
+        while not any(name.startswith(prefix) for name in os.listdir(update_notifications.PIPE_ROOT)):
+            if time.monotonic() >= deadline:
+                raise TimeoutError("No Project Update watcher for the disposable Runner")
+            time.sleep(int(sys.argv[5]) / 1000)
+    if outcome == "success":
+        request = queue.update_request(sys.argv[4])
+        if not queue.recover_update(request, retry=True):
+            raise RuntimeError("Original update still owned")
+    else:
+        project = "CoreLinkAction" if outcome == "rejected" else "CrackleMe"
+        request = queue.register(dict(project=project, operation="project_update", target=str(root / project)))
+    results = {
+        "partial": dict(status="FAILURE", written_paths=["fixture"], failure_reason="Partial change"),
+        "rejected": dict(status="FAILURE", failure_code="PROJECT_UPDATE_TARGET_CONFLICT"),
+        "success": dict(status="SUCCESS", written_paths=["fixture"]),
+    }
+    with queue.operation(request) as operation:
+        operation.running()
+        operation.finish(results[outcome])
+    record, = queue.snapshot(request.request_id)
+    print(json.dumps([request.request_id, record["completed_at"], outcome]))
 elif sys.argv[1] == "hold":
     from runner.project_management.coordination import ProjectManagementQueue
 

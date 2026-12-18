@@ -122,6 +122,31 @@ export const projectFailure = (outcome: string) => ['failed', 'rejected', 'block
 export const projectResultKey = (result: ProjectResult | ProjectRequestResult) => 'requestNoticeId' in result
   ? result.requestNoticeId : JSON.stringify(result.completedAt
     ? [result.operationId, result.completedAt, result.outcome] : [result.operationId, result.outcome]);
+
+export function trackProjectUpdates() {
+  type Latest = { time: string; unresolved?: { identity: string; key: string; revision: number } };
+  const latest = new Map<string, Latest>();
+  return (item: ProjectAttention) => {
+    if (item.effect !== 'project_update' || !('operationId' in item) || !item.project || !item.completedAt) return {};
+    // Runner emits UTC isoformat with optional microseconds. Date.parse alone loses retry ordering.
+    const match = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,6}))?(?:Z|\+00:00)$/.exec(item.completedAt);
+    const completedAt = Date.parse(item.completedAt);
+    if (!match || !Number.isFinite(completedAt)) return {};
+    const time = match[1] + (match[2] ?? '').padEnd(6, '0');
+    const request = JSON.stringify([item.project, item.operationId]);
+    const prior = latest.get(request);
+    if (prior && time <= prior.time) return;
+    const previous = prior?.unresolved;
+    const replacement = {
+      key: previous?.key ?? JSON.stringify(['project-update', request, item.identity]),
+      revision: (previous?.revision ?? 0) + 1,
+    };
+    latest.set(request, { time, unresolved: item.outcome === 'success' ? undefined
+      : { identity: item.identity, ...replacement } });
+    return { superseded: previous?.identity, replacement, completedAt };
+  };
+}
+
 export function projectLogEvent(result: ProjectResult | ProjectRequestResult): HubEvent {
   return { component: 'project', operation: result.effect, runner: '', target: result.project,
     expected: 'requestNoticeId' in result ? 'request-admission' : 'confirmed-outcome',

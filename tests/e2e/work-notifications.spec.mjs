@@ -640,7 +640,7 @@ test('the normal and compact Project menus have the same four destinations in or
   await expect(entries).toHaveText(labels);
 });
 
-test('Project attention uses the desktop popup and exact operation destination', async ({ page }) => {
+async function setupProjectNotifications(page) {
   await transport(page, undefined, { work: true, auto: true, captureHubLog: true });
   await page.addInitScript(() => {
     localStorage.setItem('agent-runner-hub.preferences.v1', JSON.stringify({
@@ -659,7 +659,10 @@ test('Project attention uses the desktop popup and exact operation destination',
         window.projectWorkActions.push(command);
         return;
       }
-      if (command === 'project_management_open') { window.openedProject = args.destination; return; }
+      if (command === 'project_management_open') {
+        window.openedProject = args.destination;
+        return window.projectNavigation;
+      }
       if (command === 'external_work_observe') {
         window.projectQueue = jobs => args.updates.onmessage({ jobs, terminal: [], capacity: 1, assigned: 0,
           waiting: jobs.length, starting: 0, idle: 0, idleWithLeases: 0, retiring: 0, unavailable: 0 });
@@ -672,6 +675,7 @@ test('Project attention uses the desktop popup and exact operation destination',
       if (command === 'desktop_notifications_settings') return;
       if (command === 'desktop_notifications_open') return window.projectEvent('desktop-notifications-ready');
       if (command === 'plugin:event|emit_to' && args.event === 'desktop-notifications-state') {
+        window.projectAction = args.payload.action;
         window.projectCards = args.payload.cards;
         window.projectCardGeneration = args.payload.generation;
         return;
@@ -691,6 +695,118 @@ test('Project attention uses the desktop popup and exact operation destination',
   await openAppEntry(page, 'work', 'desktop-notification-settings');
   await appItem(page, 'notification-popups').click();
   await page.keyboard.press('Tab');
+}
+
+const updateCards = page => page.evaluate(() => window.projectCards ?? []);
+const updateClick = (page, id, intent = 'execute') => page.evaluate(({ id, intent }) =>
+  window.projectEvent('desktop-notification-clicked', { id, intent, generation: window.projectCardGeneration }),
+{ id, intent });
+const settleUpdate = (page, project, operation_id, outcome, completed_at) =>
+  page.evaluate(record => window.projectEvent('project-management-event', { kind: 'event', workerId: 1, record }), {
+    protocol: 'runner.management.v1', domain: 'project', type: 'event', event: 'project_update_settled',
+    operation: 'project_update', operation_id, project, outcome, completed_at,
+    state: ({ partial: 'failed', success: 'completed', rejected: 'blocked' })[outcome] ?? outcome,
+    diagnostic: outcome === 'success' ? {} : { failure_reason: project + ' ' + outcome },
+  });
+
+test('Project Update retries replace only their unresolved result', async ({ page }) => {
+  await setupProjectNotifications(page);
+  const badge = page.locator('[data-menu-trigger="project"] .project-status-badge');
+  const at = n => '2026-12-11T00:00:01.00000' + n + '+00:00';
+  const retry = (outcome, n) => settleUpdate(page, 'CrackleMe', 'a'.repeat(32), outcome, at(n));
+  await retry('partial', 1);
+  await settleUpdate(page, 'CoreLinkAction', 'b'.repeat(32), 'rejected', at(2));
+  await expect(badge).toHaveAttribute('data-project-errors', '2');
+  await expect.poll(() => updateCards(page)).toMatchObject([{ marker: 'attention' }, { marker: 'failed' }]);
+  const [first, other] = await updateCards(page);
+  await retry('partial', 3);
+  await retry('unverified', 4);
+  await expect.poll(() => updateCards(page)).toMatchObject([other, { marker: 'unknown', context: 'CrackleMe unverified' }]);
+  await retry('success', 6);
+  await retry('success', 6);
+  await retry('failed', 5);
+  await expect(badge).toHaveAttribute('data-project-errors', '1');
+  await expect.poll(() => updateCards(page)).toMatchObject([other, {
+    marker: 'idle', promotedSlot: first.id, title: expect.stringContaining('CrackleMe'),
+  }]);
+  const latest = (await updateCards(page))[1];
+  expect(latest.context).toBeFalsy();
+  expect(await page.evaluate(() => window.openedProject)).toBeUndefined();
+  expect(await page.evaluate(() => window.projectSounds)).toEqual([
+    ...Array(4).fill('project-failed.wav'), 'project-completed.wav',
+  ]);
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.logRecords
+    .filter(record => record.operation === 'project_update').map(record => record.actual)))
+    .toEqual(['partial', 'rejected', 'partial', 'unverified', 'success', 'failed']);
+  await updateClick(page, latest.id);
+  await expect.poll(() => page.evaluate(() => window.openedProject))
+    .toEqual({ page: 'operations', operationId: 'a'.repeat(32), completedAt: at(6) });
+  await expect.poll(() => updateCards(page)).toEqual([other]);
+});
+
+test('Project Update keeps concurrent requests and dismissed retries independent', async ({ page }) => {
+  await setupProjectNotifications(page);
+  const at = n => '2026-12-11T00:00:0' + n + '+00:00';
+  const settle = (id, outcome, n) => settleUpdate(page, 'CrackleMe', id.repeat(32), outcome, at(n));
+  await settle('a', 'partial', 1);
+  await settle('b', 'success', 2);
+  await settle('c', 'rejected', 1);
+  await expect.poll(() => updateCards(page)).toMatchObject([
+    { marker: 'attention' }, { marker: 'idle' }, { marker: 'failed' },
+  ]);
+  const [partial, independent, rejected] = await updateCards(page);
+  await updateClick(page, partial.id, 'dismiss');
+  await expect.poll(() => updateCards(page)).toEqual([independent, rejected]);
+  await settle('a', 'partial', 1);
+  await settle('a', 'success', 3);
+  await settle('c', 'success', 4);
+  await expect.poll(() => updateCards(page)).toMatchObject([independent, { marker: 'idle' },
+    { marker: 'idle', promotedSlot: rejected.id }]);
+  expect(await page.evaluate(() => window.openedProject)).toBeUndefined();
+  const cards = await updateCards(page);
+  for (const [index, id, n] of [[1, 'a', 3], [0, 'b', 2], [2, 'c', 4]]) {
+    await updateClick(page, cards[index].id);
+    await expect.poll(() => page.evaluate(() => window.openedProject))
+      .toEqual({ page: 'operations', operationId: id.repeat(32), completedAt: at(n) });
+  }
+  await expect.poll(() => updateCards(page)).toEqual([]);
+});
+
+test('Project Update replacement retires reserved and executing clicks without opening successors', async ({ page }) => {
+  await setupProjectNotifications(page);
+  const first = '2026-12-11T00:00:01+00:00';
+  const last = '2026-12-11T00:00:02+00:00';
+  const update = (id, outcome, at) => settleUpdate(page, 'Game', id, outcome, at);
+  await update('active', 'partial', first);
+  await update('pending', 'partial', first);
+  await expect.poll(() => updateCards(page)).toHaveLength(2);
+  await page.evaluate(() => {
+    window.projectNavigation = new Promise(resolve => { window.releaseProject = resolve; });
+  });
+  const [active, pending] = await updateCards(page);
+  await updateClick(page, active.id);
+  await updateClick(page, pending.id);
+  await expect.poll(() => updateCards(page)).toMatchObject([{}, { waiting: 1 }]);
+  await update('pending', 'success', last);
+  await update('active', 'failed', last);
+  await expect.poll(() => updateCards(page)).toMatchObject([
+    { marker: 'idle', promotedSlot: pending.id }, { marker: 'failed', promotedSlot: active.id },
+  ]);
+  await updateClick(page, pending.id);
+  await page.evaluate(() => window.releaseProject());
+  await expect.poll(() => page.evaluate(() => window.projectAction)).toBeNull();
+  expect(await page.evaluate(() => window.openedProject))
+    .toEqual({ page: 'operations', operationId: 'active', completedAt: first });
+  await expect(page.locator('[data-menu-trigger="project"] .project-status-badge'))
+    .toHaveAttribute('data-project-errors', '1');
+  expect(await updateCards(page)).toHaveLength(2);
+  await updateClick(page, (await updateCards(page))[1].id);
+  await expect.poll(() => page.evaluate(() => window.openedProject))
+    .toEqual({ page: 'operations', operationId: 'active', completedAt: last });
+});
+
+test('Project attention uses the desktop popup and exact operation destination', async ({ page }) => {
+  await setupProjectNotifications(page);
   const draft = page.locator('.composer textarea');
   await draft.fill('Keep typing');
   await draft.focus();
@@ -818,7 +934,12 @@ test('Project attention uses the desktop popup and exact operation destination',
   await settle(completedAt, 'success');
   await settle('2026-12-11T00:00:04+00:00', 'unchanged');
   await settle('2026-12-11T00:00:05+00:00', 'cancelled');
-  await expect.poll(async () => (await cards()).map(card => card.marker).sort()).toEqual(['failed', 'idle', 'idle']);
+  await expect.poll(async () => (await cards()).map(card => card.marker)).toEqual(['idle', 'idle']);
+  await expect(badge).toHaveAttribute('data-project-errors', '1');
+  const [recovered] = await cards();
+  await updateClick(page, recovered.id);
+  await expect.poll(() => page.evaluate(() => window.openedProject))
+    .toEqual({ page: 'operations', operationId: 'external-update', completedAt: '2026-12-11T00:00:02+00:00' });
   expect(await page.evaluate(() => window.projectSounds.slice(7))).toEqual([
     'project-failed.wav', 'project-completed.wav', 'project-completed.wav',
   ]);

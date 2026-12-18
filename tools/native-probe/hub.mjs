@@ -95,6 +95,7 @@ export async function runProbe(args, { smoke = false } = {}) {
       workloadActionsCase(runnerRoot, 'recovered-direct-run-tab-zip', verifyRecoveredDirectZip),
       projectManagementCase(runnerRoot), projectManagementCase(runnerRoot, false),
       projectManagementCase(runnerRoot, true, false, false, { notifications: true }),
+      projectManagementCase(runnerRoot, true, false, false, { updates: true }),
       projectManagementCase(runnerRoot, true, false, false, { registration: 'multi' }),
       projectManagementCase(runnerRoot, true, false, false, { registration: 'repository' }),
       projectManagementCase(runnerRoot, true, false, false, { registration: 'managed' }),

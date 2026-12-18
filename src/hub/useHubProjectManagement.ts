@@ -6,7 +6,7 @@ import type { DispatchNotification } from './notificationDispatch';
 import { managementWindow, projectManagementAvailable, projectOperationId, subscribeProjectManagement,
   type ManagementDestination, type ProjectUpdateSettlement } from './projectManagement';
 import { effects, liveProjectUpdateResult, projectCancelEvent, projectFailure, projectResultKey, projectResultText,
-  projectUpdateEvent, type ProjectAttention, type ProjectResult, type ProjectUpdate } from './projectManagementResults';
+  projectUpdateEvent, trackProjectUpdates, type ProjectAttention, type ProjectResult, type ProjectUpdate } from './projectManagementResults';
 import type { DesktopNotificationQueue } from './desktopNotifications';
 import { errorText, msg, t, tr } from './i18n';
 import type { ReviseHubOperation } from './HubOperations';
@@ -20,6 +20,7 @@ export function useHubProjectManagement(log: HubLog, dispatch: DispatchNotificat
   const [status, setStatus] = useState<{ active: number; attention: ProjectAttention[] }>({ active: 0, attention: [] });
   const attention = useRef(new Map<string, ProjectAttention>());
   const delivered = useRef(new Set<string>());
+  const [observeUpdate] = useState(trackProjectUpdates);
   const drain = useRef<{ opened: boolean; seen: boolean; resolve?: () => void }>({ opened: false, seen: false });
   const rows = useRef(new Map<string, string>());
   const navigation = useRef(open);
@@ -49,10 +50,14 @@ export function useHubProjectManagement(log: HubLog, dispatch: DispatchNotificat
     function notify(item: ProjectAttention) {
       if (delivered.current.has(item.identity)) return;
       delivered.current.add(item.identity);
+      const update = observeUpdate(item);
+      if (!update) return;
+      if (update.superseded) attention.current.delete(update.superseded);
       const success = item.outcome === 'success';
       if (!success) attention.current.set(item.identity, item);
       dispatch({ sound: success ? 'projectCompleted' : item.outcome === 'required' ? 'projectRequest' : 'projectFailed',
-        popup: { id: notificationId(item.identity), source: 'project-management', completedAt: Date.now(), content: () => ({
+        popup: { id: notificationId(item.identity), source: 'project-management', replacement: update.replacement,
+          completedAt: update.completedAt ?? Date.now(), content: () => ({
         heading: t('project.title'), title: projectResultText(item.effect, item.project, item.outcome),
         context: item.guidance || item.cause || item.code || item.presentationCode,
         marker: success ? 'idle' : item.outcome === 'unverified' ? 'unknown'
@@ -131,7 +136,7 @@ export function useHubProjectManagement(log: HubLog, dispatch: DispatchNotificat
         const result = liveProjectUpdateResult(notice.record);
         if (!result) return;
         acceptResult(result);
-        if (projectFailure(result.outcome)) {
+        if (result.outcome === 'success' || projectFailure(result.outcome)) {
           setStatus(current => ({ ...current, attention: [...attention.current.values()] }));
         }
       }
@@ -141,7 +146,7 @@ export function useHubProjectManagement(log: HubLog, dispatch: DispatchNotificat
       disposed = true;
       for (const pending of [subscription, live]) void pending.then(stop => stop()).catch(() => {});
     };
-  }, [capture, dismissNotice, openNotice, dispatch, revise, log]);
+  }, [capture, dismissNotice, openNotice, dispatch, revise, log, observeUpdate]);
   const settle = useCallback(async (stopped: boolean | null | undefined) => {
     if (!projectManagementAvailable()) return;
     if (!drain.current.opened) return;
