@@ -282,6 +282,12 @@ composer and observes the settled Work, one visible failure card with its code
 and one non-silent Web Audio playback. This checks delivery through the native
 window and audio graph without requiring an Agent Turn or a working SSH account.
 
+The case then feeds a separate synthetic suspension, Resume and publication
+through the mounted Runner Work receiver. It checks that the Windows stack keeps
+the independent preparation card, replaces the interruption and sends the
+revision only after a WebDriver click. The fixture intercepts clipboard IPC.
+This part exercises the Hub and popup without publishing a real Task.
+
 The Windows background [suspended Task restart case](../../tests/native/webdriver/task-recovery-toast.mjs)
 uses `--case task-suspended-restart --producer-source <Runner-checkout>`. It stages the
 capacity recovery fixture, invokes Restart from the suspended tab and checks

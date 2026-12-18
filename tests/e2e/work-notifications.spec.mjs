@@ -960,6 +960,27 @@ test('IssueRun requests retain independent groups and versions across partial re
 });
 
 
+test('Issue completion takes the request slot before stale control cleanup', async ({ page }) => {
+  const id = await setupTaskNotifications(page);
+  const work = { run_mode: 'issue-run', work_id: { kind: 'issue', id: 'ir' } };
+  await publishExportWork(page, id, 1, 'active', work);
+  await page.evaluate(async id => {
+    const f = window.__nativeFixture, s = f.sessions.get(id);
+    s.feature.config.current.run_mode = 'issue-run';
+    s.control.activity = 'attention';
+    s.control.observation.issue_run_user_action = { schema_version: 'issue-run-user-action-v1',
+      issue_run_id: 'ir', state_revision: 1, status: 'required', requirements: [
+        { kind: 'clarification', request_key: 'turn', request_version: 'v', work_group_id: '', waiting_since: 'now' },
+      ] };
+    await f.publish(id);
+  }, id);
+  const cards = () => page.evaluate(() => window.exportFixture.cards);
+  await expect.poll(cards).toMatchObject([{ heading: 'User Request' }]);
+  const [old] = await cards();
+  await publishExportWork(page, id, 2, 'succeeded', { ...work, terminal: true, outcome: 'succeeded', owner_revision: 2 });
+  await expect.poll(cards).toMatchObject([{ heading: 'Work Completed', promotedSlot: old.id }]);
+});
+
 test('Browser request preferences and stale clicks remain scoped to the authenticated session', async ({ page }) => {
   const first = await setupTaskNotifications(page, true, null);
   await create(page);
@@ -1046,6 +1067,29 @@ async function taskActivity(page, id, activity) {
   }, { id, activity });
 }
 
+test('a held notice checkpoint keeps event order through failure, recovery and publication', async ({ page }) => {
+  const id = await setupTaskNotifications(page);
+  await taskActivity(page, id, 'running');
+  await page.evaluate(() => {
+    const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+    native.invoke = async (command, args, ...rest) => {
+      if (command === 'hub_checkpoint' && args.key.startsWith('notices:') && !window.releaseNotice)
+        await new Promise(resolve => { window.releaseNotice = resolve; });
+      return invoke(command, args, ...rest);
+    };
+  });
+  const task = { run_mode: 'task-run', work_id: { kind: 'task', id: 'held' }, owner: 'task_lifecycle' };
+  await publishExportWork(page, id, 1, 'active', task);
+  await publishExportWork(page, id, 2, 'failed', { ...task, terminal: false });
+  await page.waitForFunction(() => !!window.releaseNotice);
+  await publishExportWork(page, id, 3, 'active', task);
+  await publishExportWork(page, id, 4, 'active', { ...task, result: { published_revision: 'final' } });
+  await publishExportWork(page, id, 5, 'suspended', { ...task, interruption_event_id: 2, outcome: 'interrupted' });
+  await page.evaluate(() => window.releaseNotice());
+  await expect.poll(() => page.evaluate(() => window.exportFixture.cards)).toMatchObject([{ heading: 'Task Published' }]);
+  expect(await page.evaluate(() => window.exportFixture.sounds)).toEqual(['interrupt.wav', 'done.wav']);
+});
+
 test('Task interruptions arrive before session updates and stay independent across tabs', async ({ page }) => {
   const first = await setupTaskNotifications(page);
   await create(page);
@@ -1074,11 +1118,11 @@ test('Task interruptions arrive before session updates and stay independent acro
   await expect(page.locator('.runner-row .status-dot.suspended')).toHaveCount(0);
   await publishExportWork(page, first, 3, 'suspended', { ...incident, interruption_event_id: 3 });
   await publishExportWork(page, first, 6, 'suspended', { ...incident, interruption_event_id: 6 });
-  await expect.poll(notices).toEqual([Array(3).fill('Work Interrupted'), Array(3).fill('interrupt.wav')]);
+  await expect.poll(notices).toEqual([Array(2).fill('Work Interrupted'), Array(3).fill('interrupt.wav')]);
   await publishExportWork(page, first, 7, 'active', work);
   const published = { ...work, terminal: true, outcome: 'succeeded', result: { published_revision: 'published' } };
   for (const event of [8, 9]) await publishExportWork(page, first, event, 'succeeded', published);
-  await expect.poll(notices).toEqual([[...Array(3).fill('Work Interrupted'), 'Task Published'],
+  await expect.poll(notices).toEqual([['Work Interrupted', 'Task Published'],
     [...Array(3).fill('interrupt.wav'), 'done.wav']]);
 });
 
@@ -1125,9 +1169,12 @@ test('Restored Task interruptions deduplicate without a session refresh', async 
     const key = 'notices:' + view.id;
     const control = { snapshot, observationFresh: true,
       work: { hasConfirmedStart: () => true }, operations: { takeOutcomes: () => [] }, typedRun: { observedRuns: [] } };
-    const session = { view, control }, deliveries = [];
+    const session = { view, control }, deliveries = [], orders = [];
     let update, notify;
-    const mount = () => new HubWorkNotifications(item => deliveries.push(item.sound), () => ({ id: 'new' }), () => {})
+    const mount = () => new HubWorkNotifications(item => deliveries.push(item.sound), notice => {
+      orders.push(notice.replacement);
+      return { id: 'new' };
+    }, () => {})
       .subscribe({ subscribe(fn) { update = fn; return () => {}; }, subscribeWork(fn) { notify = fn; return () => {}; },
         getSnapshot: () => [view], get: () => session });
     const stop = mount();
@@ -1143,10 +1190,22 @@ test('Restored Task interruptions deduplicate without a session refresh', async 
     update();
     notify(session, { work: { ...work, event_id: 3 } });
     await checkpoint(key, retained(key));
+    const claims = retained(key).interruptions.length;
+    const success = { workId: JSON.stringify(['task', 'job-42', '']), revision: 'recovered' };
+    notify(session, { work: { ...work, event_id: 4, state: 'succeeded', terminal: true, outcome: 'succeeded' } }, success);
+    await checkpoint(key, retained(key));
     restore();
-    return { before, deliveries, claims: retained(key).interruptions.length };
+    const again = mount();
+    notify(session, { work: { ...work, event_id: 3, interruption_event_id: 3 } });
+    notify(session, { work: { ...work, event_id: 5, interruption_event_id: 5 } });
+    await checkpoint(key, retained(key));
+    again();
+    return { before, deliveries, claims, orders };
   }, id);
-  expect(result).toEqual({ before: ['workInterrupted'], deliveries: ['workInterrupted'], claims: 1 });
+  expect(result).toMatchObject({ before: ['workInterrupted'], deliveries: ['workInterrupted', 'workCompleted'], claims: 1 });
+  expect(result.orders).toHaveLength(2);
+  expect(result.orders[1].key).toBe(result.orders[0].key);
+  expect(result.orders[1].revision).toBeGreaterThan(result.orders[0].revision);
 });
 
 test('Task Run requests require independent attention during merge and repair', async ({ page }) => {
@@ -1321,6 +1380,21 @@ test('preparation sound remains independent of disabled popups and deduplicates 
   expect(await page.evaluate(() => window.exportFixture.cards)).toEqual([]);
 });
 
+test('preparation survives allocation and replaces with Task publication', async ({ page }) => {
+  const id = await setupTaskNotifications(page);
+  await taskActivity(page, id, 'running');
+  const cards = () => page.evaluate(() => window.exportFixture.cards);
+  await publishExportWork(page, id, 1, 'suspended', { run_mode: 'task-run', work_id: null,
+    started_event_id: 0, execution_id: '', outcome: 'failed', result: { execution_outcome: 'not_started' } });
+  await expect.poll(cards).toMatchObject([{ heading: 'Task Preparation Failed' }]);
+  const [old] = await cards();
+  const allocated = { run_mode: 'task-run', work_id: { kind: 'task', id: 'allocated' }, started_event_id: 2 };
+  await publishExportWork(page, id, 2, 'active', allocated);
+  await publishExportWork(page, id, 3, 'active', { ...allocated, result: { published_revision: 'real' } });
+  await expect.poll(cards).toMatchObject([{ heading: 'Task Published', promotedSlot: old.id }]);
+  expect((await cards())[0].completedAt).toBeGreaterThan(old.completedAt);
+});
+
 test('Task preparation failures notify once per confirmed attempt before execution', async ({ page }) => {
   await exportTransport(page, transport);
   await configure(page);
@@ -1350,12 +1424,14 @@ test('Task preparation failures notify once per confirmed attempt before executi
   await expect.poll(cards).toMatchObject([{ heading: 'Task Preparation Failed', context: 'Resume required · NEW_REASON' }]);
   await send(13, 'instruction_admitted', { result: null });
   await send(12, 'suspended', failure);
+  const [first] = await cards();
   await send(14, 'suspended', failure);
-  await expect.poll(cards).toHaveLength(2);
+  await expect.poll(async () => (await cards())[0].id).not.toBe(first.id);
+  expect(await cards()).toHaveLength(1);
   await send(15, 'instruction_admitted');
   await send(16, 'failed', failure);
   await expect.poll(async () => (await cards()).map(c => c.context).sort()).toEqual([
-    'Resume required · NEW_REASON', 'Resume required · NEW_REASON', 'Work ended · NEW_REASON',
+    'Work ended · NEW_REASON',
   ]);
 });
 
@@ -1548,6 +1624,33 @@ test('resolution cancels a reserved Runner request and preserves the other incid
   expect(await page.evaluate(() => window.exportFixture.actions)).toHaveLength(1);
 });
 
+test('a new execution keeps its predecessor and publication cancels only its own reservation', async ({ page }) => {
+  const id = await setupTaskNotifications(page);
+  const work = { run_mode: 'task-run', work_id: { kind: 'task', id: 'retry' } };
+  const send = (event, execution_id, state, extra = {}) => publishExportWork(page, id, event, state,
+    { ...work, execution_id, ...extra });
+  const cards = () => page.evaluate(() => window.exportFixture.cards);
+  await send(1, 'original', 'active');
+  await send(2, 'original', 'suspended', { outcome: 'interrupted', interruption_event_id: 2 });
+  await send(3, 'retry', 'active');
+  await send(4, 'retry', 'suspended', { outcome: 'interrupted', interruption_event_id: 4 });
+  await expect.poll(cards).toHaveLength(2);
+  const [original, retry] = await cards();
+  await page.evaluate(() => {
+    const f = window.exportFixture;
+    f.holdAction = 'activate_hub';
+    for (const card of f.cards) window.exportEvent('desktop-notification-clicked', {
+      id: card.id, generation: f.settings.generation, intent: 'execute',
+    });
+  });
+  await expect.poll(async () => (await cards())[1]?.waiting).toBe(1);
+  await send(5, 'retry', 'active', { result: { published_revision: 'new' } });
+  await expect.poll(cards).toMatchObject([{ id: original.id }, { heading: 'Task Published', promotedSlot: retry.id }]);
+  await page.evaluate(() => window.exportFixture.finishAction());
+  await expect.poll(cards).toMatchObject([{ heading: 'Task Published' }]);
+  expect(await page.evaluate(() => window.exportFixture.actions.map(([name]) => name))).toEqual(['activate_hub']);
+});
+
 test('Work v1 interruption identities survive duplicate updates and Resume in every mode', async ({ page }) => {
   await exportTransport(page, transport);
   await configure(page);
@@ -1571,8 +1674,47 @@ test('Work v1 interruption identities survive duplicate updates and Resume in ev
     await send(4, 'active', 'pending');
     await send(5, 'interrupted', 'interrupted', start + 5);
     await expect.poll(() => page.evaluate(() => window.exportFixture.cards.map(c => c.heading)))
-      .toEqual(Array((index + 1) * 2).fill('Work Interrupted'));
+      .toEqual([...(index ? ['Task Published', ...Array(index - 1).fill('Work Completed')] : []), 'Work Interrupted']);
+    await send(6, 'suspended', 'interrupted', start + 2);
+    await send(7, 'active', 'pending');
+    await publishExportWork(page, id, start + 8, 'succeeded', {
+      observation_id: 'terminal:' + (index + 1), started_event_id: start, run_mode, work_id,
+      outcome: 'succeeded', terminal: true, ...(index === 0 ? { result: { published_revision: 'abc' } } : {}),
+    });
+    await expect.poll(() => page.evaluate(() => window.exportFixture.cards.at(-1).heading))
+      .toBe(index === 0 ? 'Task Published' : 'Work Completed');
   }
+});
+
+test('Subagent correction resolves only on the matching invocation and dismissal permits fresh delivery', async ({ page }) => {
+  const id = await setupTaskNotifications(page);
+  const work = { run_mode: 'subagent-run', work_id: { kind: 'subagent_turn', id: 'role', role_id: 'worker' },
+    execution_id: 'invocation' };
+  await publishExportWork(page, id, 1, 'active', work);
+  await page.evaluate(async id => {
+    const f = window.__nativeFixture, s = f.sessions.get(id);
+    s.feature.config.current.run_mode = 'subagent-run';
+    s.control.observation.subagent_run = { session_state: 'output_correction_required',
+      invocation_id: 'invocation', subagent_run_id: 'role' };
+    await f.publish(id);
+  }, id);
+  const cards = () => page.evaluate(() => window.exportFixture.cards);
+  await expect.poll(cards).toMatchObject([{ heading: 'User Request' }]);
+  const [request] = await cards();
+  await publishExportWork(page, id, 2, 'succeeded', { ...work, terminal: true, outcome: 'succeeded' });
+  await expect.poll(cards).toMatchObject([{ heading: 'Work Completed', promotedSlot: request.id }]);
+  const next = { ...work, observation_id: 'terminal:2', execution_id: 'next', started_event_id: 3 };
+  await publishExportWork(page, id, 3, 'active', next);
+  await publishExportWork(page, id, 4, 'suspended', { ...next, outcome: 'interrupted', interruption_event_id: 4 });
+  await expect.poll(cards).toHaveLength(2);
+  const [first, interruption] = await cards();
+  await page.evaluate(id => window.exportEvent('desktop-notification-clicked', {
+    id, intent: 'dismiss', generation: window.exportFixture.settings.generation,
+  }), interruption.id);
+  await expect.poll(cards).toHaveLength(1);
+  await publishExportWork(page, id, 5, 'succeeded', { ...next, terminal: true, outcome: 'succeeded' });
+  await expect.poll(cards).toMatchObject([{ id: first.id }, { heading: 'Work Completed' }]);
+  expect((await cards())[1].promotedSlot).toBeUndefined();
 });
 
 test('TaskRun interruption notification follows each suspension and keeps its own click action', async ({ page }) => {

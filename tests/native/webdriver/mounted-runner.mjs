@@ -443,6 +443,10 @@ export function mountedRunner(browser, operation, argument) {
             loading: control.config.loadingOptions, foreground: session.foregroundInteraction,
             lifecycle: control.snapshot.observation?.execution.lifecycle_state };
         }
+        case 'fixture-work':
+          if (argument.session !== identity.session) return false;
+          session.control.work.receive(argument.event);
+          return true;
         case 'state': {
           const view = session.tabView;
           return { identity, process: view.status, activity: view.activity, assignmentAvailable: session.assignmentAvailable,

@@ -27,6 +27,7 @@ export function useWorkNotificationPopups(dismiss: DesktopNotificationQueue['dis
     const notice: DesktopNotification = {
       id: JSON.stringify(['work', tabId, eventId]),
       source,
+      replacement: work.replacement,
       runner: tabId,
       completedAt: Date.now(),
       content: () => ({

@@ -1,0 +1,36 @@
+# Session Report
+
+## 1. Task Info
+- Task Number: 812
+- Task Title: Replace related Runner work popups
+- Task Title (KR): 연관된 Runner 작업 알림 교체
+- Summary: Correlate Runner interruptions and requests with later work events while retaining independent results and completion actions.
+- Summary (KR): Runner 중단 및 요청 알림을 후속 작업 이벤트와 연결하고 독립된 결과와 완료 동작을 유지합니다.
+
+## 2. Work Plan
+- Trace Work, publication, request and operation evidence through Runner and the desktop queue.
+- Assign ordered replacement identities in Runner, coordinate request retirement and preserve ordinary descriptor construction.
+- Exercise transitions and action isolation with focused regressions and an isolated Windows observation. Update the implementation specification and record coverage gaps.
+
+## 3. Work Summary
+- HubWorkNotifications owns correlation, deduplication, ordering and request retirement. Its per-tab checkpoint retains the Work observation within PTY, generation and mode, the start and execution, allocated workKey, event and owner high-water marks, interruption evidence and replacement sequence. Preparation can start without a Task ID. The same observation carries its slot across allocation. A changed execution starts a separate slot.
+- Work v1 interruptions advance on new incident IDs after start or Resume. Legacy failure, suspension and pending abnormal exit still require the original evidence. A fresh pending instruction rearms preparation. RunnerWork still owns confirmation, historical suppression, unread and Hub Log decisions. Task Run uses only first published_revision. Candidate and settlement alone do not complete. Direct and Pure Direct use direct_turn success, Issue uses issue identity and terminal success or committed finalized Run, Subagent uses subagent_turn plus invocation. Independent publications and Finalize or Settlement retain their own events.
+- Issue request identity includes issue, kind, group, key and version. Subagent correction requires the exact invocation. Each new scoped group gets a separate slot. Resolution keeps partial groups until the last represented key clears. A matching completion invalidates request clicks and holds retirement through dispatch. With multiple predecessors it reuses the interruption or latest matched request, then removes other resolved requests. Generic attention, mixed attention and authentication remain outside scoped replacement.
+- The owner assigns a runner-work key and increasing sequence before awaiting the checkpoint. The queue still controls popup preferences, revision admission, action lifetime, menu identity and dismissal. useWorkNotificationPopups constructs every full descriptor with fresh timestamp and click-time capture. Reusing this path avoids synchronizing copied actions or adding Runner logic to the queue. No Project Management or draft changes.
+- Checked AgentRunnerHub PROJECT_POLICY_INDEX.md. No additional Project leaf applied because this changes local observation and delivery only, with no Runner retrieval or request transport change.
+- Existing specification updated. docs/implementation_specs/IMPLEMENTATION_SPEC_INDEX.md already routes to hub_preferences.md and native_automation.md. Updated those owners for src/hub/HubWorkNotifications.ts, src/hub/useWorkNotificationPopups.ts, tests/e2e/work-notifications.spec.mjs, tests/e2e/work-completion-url.spec.mjs and tests/native/webdriver/task-recovery-toast.mjs. The mounted-runner.mjs fixture feeds the production receiver.
+
+## 4. Validation Evidence
+- npm ci succeeded. TypeScript passed, and the final native probe built the frontend and Windows application. git diff --check passed. Edited files retain LF. Checked the existing spec routes, headings and Runner terminal summaries against the Work merge, descriptor and queue behavior.
+- Chromium via npm run test:e2e. First focused transition checks passed 7/7. A broader 136-case attempt hit the 120-second global timeout with 63 passes, 15 failures and 58 unrun. Eight failures exposed missing Tauri callback support in notification-sounds.spec.mjs. Selected the shell fixture's existing event mocks and used a longer aggregate timeout for the affected batches. A filter quoting error was corrected with separate selectors.
+- Passed 62/62 across work-notifications, desktop-work-toasts and work-completion-url. Passed both the extended restoration check and additional execution/reservation case afterward. Coverage includes repeated Resume, preparation allocation, execution failure with held checkpoint, duplicate and stale evidence, restored ordering, scoped requests, partial groups, disabled popups, dismissed predecessors, stale clicks, Pending and executing actions, Close menu retirement, middle click, retries and two publications clicked in reverse order. Send Revision used the configured URL and exact revision with no action on replacement. Browser and clipboard effects here are intercepted.
+- Passed 69/69 across notification-sounds, work, work-discovery and runner-work-discovery. Passed 6/6 runner-tabs unread checks in English and Korean. The separate work-background.spec.mjs run remains failed 7/7. Its standalone RunnerWork fixture changes mode and advances a fake clock without connecting Work pushes or initiating subsequent reads. It observed one request instead of four, running instead of attention, unknown instead of completed and no neighbor polling. These tests never instantiate the changed owners. RunnerControl uses work.changed and explicit inventory synchronization. Adding background polling or weakening those assertions is outside this change. Current event, discovery and unread tests passed.
+- Windows npm run test:native:probe passed desktop-notification-replacement (290c01c4-b3ba-49ed-a2c0-a6482acb6cb3). Fixture card updates exercised real Windows movement, hit regions, topmost/no activation and WebDriver click routing. The isolated task-preparation-toast case (4c8be77b-f852-4a8a-9ce0-c75935a66d88) passed with the local Runner producer. A real fixture preparation failure stayed visible alongside a separate synthetic Work stream injected into mounted RunnerWork. The displayed Windows stack changed from failure plus interruption to failure plus Task Published. No copy before click, one exact revision at clipboard IPC after the WebDriver click.
+
+## 5. User Verification Message
+- Related work now updates the card while independent results retain their own actions. When identity or ordering cannot be established, the Hub does not infer replacement from the tab alone. A changed execution can therefore leave an earlier interruption visible. A request already retired before completion yields ordinary new delivery.
+- Windows evidence uses an isolated test application and WebDriver interaction. Real provider recovery and publication, physical mouse input, OS clipboard mutation, live Chrome reuse and external submission were not exercised. Browser delivery and menu, cancellation and retry semantics have fixture coverage. Seven standalone polling regressions remain unsuccessful as detailed above.
+
+<!-- TASK_END_RUNTIME_METADATA_BEGIN -->
+artifact_ref_json: {"repository_namespace":"project-d095b183621fc82fa74029d3","task_number":"812","task_workload_id":"9765a2d0815c405d88e464d917226273"}
+<!-- TASK_END_RUNTIME_METADATA_END -->

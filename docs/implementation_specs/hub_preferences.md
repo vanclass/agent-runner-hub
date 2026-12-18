@@ -120,6 +120,12 @@ Both submission surfaces use the same merge path. The interruption set keys prep
 
 ## Desktop notifications
 
+[HubWorkNotifications](../../src/hub/HubWorkNotifications.ts) correlates interruptions within a tab by authenticated Work observation, Run Mode, start and execution. It checks Work event and owner revisions and the interruption incident before assigning a popup revision. The observation ties a preparation failure to the Task allocated later. Subagent turns also include the invocation in `workKey`. The tab checkpoint retains ordering and deduplication across reattachment.
+
+A later interruption or confirmed success uses the same replacement key and a fresh event ID. Each scoped Issue requirement group or Subagent correction gets its own slot. On corresponding completion the Hub invalidates the request action, keeps the card available for replacement through checkpoint delivery and removes resolved leftovers. An existing interruption takes precedence when both are present. Earlier resolution without completion retires the request normally. Browser authentication, generic attention, explicit Finalize and Settlement outcomes and other Work results remain independent.
+
+The [ordinary popup builder](../../src/hub/useWorkNotificationPopups.ts) supplies the whole successor, including timestamp and click capture. Replacement itself performs no completion action. See [Runner transitions](../../tests/e2e/work-notifications.spec.mjs) and [Send Revision](../../tests/e2e/work-completion-url.spec.mjs).
+
 On Windows, Work → Notification Popups (알림 팝업) controls admission of new desktop notification cards. Popups default to off and preserve the saved version 1 `desktopWorkPopups` value. With no saved display choice the popup follows the current primary display. An explicit display choice stores its Hub number and Windows desktop source name. Older numeric-only preferences retain their original path ordinal behavior until the user selects a display. The list marks the actual primary display and disables monitor selection while popups are off.
 
 The same section has independent toggles for Copy Task Run revision, Work Completion URL Integration, and Activate Hub and select originating Runner tab. Version 1 preferences store the first and last as optional `desktopWorkCopyRevision` and `desktopWorkActivateHub` booleans. Older preferences default to copying off and activation on.

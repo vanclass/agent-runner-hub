@@ -412,6 +412,46 @@ async function publish(page, first, id, published) {
   }, { first, id, published });
 }
 
+test('Send Revision uses each replaced publication and ignores the interrupted event', async ({ page }) => {
+  await transport(page);
+  await configure(page);
+  await settings(page);
+  await appItem(page, 'notification-popups').click();
+  await appItem(page, 'work-completion-url').click();
+  await dismissMenu(page);
+  await create(page);
+  const id = await activeFixtureSession(page);
+  await configureUrl(page, conversation, 'send-revision');
+  const cards = () => page.evaluate(() => window.exportFixture.cards);
+  const actions = () => page.evaluate(() => window.exportFixture.actions);
+  const click = id => page.evaluate(id => window.exportEvent('desktop-notification-clicked', {
+    id, intent: 'execute', generation: window.exportFixture.settings.generation,
+  }), id);
+  const send = (event, fields) => page.evaluate(async ({ id, event, fields }) => {
+    const { terminalWork } = await import('/tests/fixtures/work.ts');
+    const work = terminalWork(10, event, { run_mode: 'task-run', started_event_id: 10,
+      work_id: { kind: 'task', id: 'task10' }, ...fields });
+    window.__nativeFixture.notify(id, 'work.changed', { change: 'updated', work });
+  }, { id, event, fields });
+  await send(10, {});
+  await send(11, { state: 'suspended', outcome: 'interrupted', interruption_event_id: 11 });
+  await expect.poll(cards).toMatchObject([{ heading: 'Work Interrupted' }]);
+  const [old] = await cards();
+  await send(12, { result: { published_revision: 'first' } });
+  await expect.poll(cards).toMatchObject([{ heading: 'Task Published', promotedSlot: old.id }]);
+  await click(old.id);
+  await publish(page, id, 20, 'second');
+  await expect.poll(cards).toHaveLength(2);
+  expect(await actions()).toEqual([]);
+  const [first, second] = await cards();
+  await click(second.id);
+  await expect.poll(cards).toHaveLength(1);
+  await click(first.id);
+  await expect.poll(cards).toHaveLength(0);
+  expect((await actions()).filter(([name]) => name === 'work_completion_url').map(([, args]) => args))
+    .toEqual(['second', 'first'].map(revision => ({ url: conversation, revision })));
+});
+
 test('Send Revision delivers each published attempt independently of the product result', async ({ page }) => {
   await transport(page);
   await configure(page);

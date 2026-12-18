@@ -35,6 +35,42 @@ export function captureCopy() {
   };
 }
 
+// Inject a separate Work stream at the mounted Work receiver. The failed Task above is terminal.
+async function exerciseReplacement(browser, previous, tabName) {
+  const { session } = await mountedRunner(browser, 'identity');
+  const start = previous.event_id + 1;
+  const work = { observation_id: 'terminal:' + start, origin: 'terminal', submission_request_id: null,
+    run_mode: 'task-run', work_id: { kind: 'task', id: 'fixture-task' }, execution_id: 'fixture-execution',
+    started_event_id: start, terminal: false, admission: 'admitted', code: '', owner_revision: 1 };
+  const send = async (offset, fields) => {
+    const event = { change: offset ? 'updated' : 'created', work: { ...work, event_id: start + offset, ...fields } };
+    assert.equal(await mountedRunner(browser, 'fixture-work', { session, event }), true);
+  };
+  await browser.execute(captureCopy);
+  await send(0, { state: 'active', outcome: 'pending', owner: 'execution_turn' });
+  await send(1, { state: 'suspended', outcome: 'interrupted', owner: 'task_suspension', interruption_event_id: start + 1 });
+  const before = await verifyRunnerToast(browser, { completionOnly: true },
+    { tabName, count: 2, headings: ['Task Preparation Failed', 'Work Interrupted'] });
+  const revision = 'd'.repeat(40);
+  await send(2, { state: 'active', outcome: 'pending', owner: 'execution_turn' });
+  await send(3, { state: 'succeeded', outcome: 'succeeded', owner: 'task_completion', terminal: true,
+    result: { published_revision: revision } });
+  await browser.switchToWindow('desktop-notifications');
+  try {
+    await browser.waitUntil(() => browser.execute(() => document.body.innerText.includes('Task Published')));
+  } finally { await browser.switchToWindow('main'); }
+  const after = await verifyRunnerToast(browser, { completionOnly: true },
+    { tabName, count: 2, headings: ['Task Preparation Failed', 'Task Published'] });
+  assert.deepEqual(await browser.execute(() => window.copies), []);
+  await browser.switchToWindow('desktop-notifications');
+  try { await new Dom(browser).click('.work-toast-slot:nth-of-type(2) .work-toast-card'); }
+  finally { await browser.switchToWindow('main'); }
+  await browser.waitUntil(() => browser.execute(() => window.copies.length > 0));
+  const copies = await browser.execute(() => window.copies);
+  assert.deepEqual(copies, [revision]);
+  return { before, after, copies };
+}
+
 export function taskPreparationToast(source) {
   let installation, producer, sound;
   return defineNativeCase({
@@ -49,7 +85,7 @@ export function taskPreparationToast(source) {
       assert.ok(sound);
       await browser.execute(sound => localStorage.setItem('agent-runner-hub.preferences.v1', JSON.stringify({
         version: 1, language: 'en', theme: 'light', singleEntry: {}, desktopWorkPopups: true,
-        desktopWorkActivateHub: false, notificationSounds: { workInterrupted: sound },
+        desktopWorkActivateHub: false, desktopWorkCopyRevision: true, notificationSounds: { workInterrupted: sound },
       })), sound);
       await browser.refresh();
       await readyInstalledHub(browser, installation);
@@ -85,7 +121,8 @@ export function taskPreparationToast(source) {
       assert.equal(audio.starts, 1);
       assert.ok(audio.playbacks[0].hasSignal);
       await fs.access(path.join(installation, 'signals', snapshot.runnerSessionId));
-      return { producer: producer.revision, work, card, sound, audio };
+      const transition = await exerciseReplacement(browser, work, tabName);
+      return { producer: producer.revision, work, card, sound, audio, transition };
     },
   });
 }

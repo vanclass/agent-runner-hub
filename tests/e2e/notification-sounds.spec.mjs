@@ -52,7 +52,8 @@ test.beforeEach(async ({ page }) => {
       window.audioCalls.push({ type: 'stop' });
     };
   }, { key: preferenceKey, existingPreferences });
-  await page.goto('/tests/fixtures/hub.html');
+  // The Hub subscribes to native events even when the popup preference is off.
+  await page.goto('/tests/fixtures/hub.html?drag');
   await page.locator('.application-menu').waitFor();
 });
 
