@@ -760,6 +760,27 @@ export const desktopWorkToastZOrderCase = defineNativeCase({
       steps.canceled = await fixture.request('observe ' + toastHwnd);
       unchanged(steps.canceled, foreground);
 
+      // A DOM right-click near the upper card's bottom puts the menu across the native gap.
+      await browser.execute(() => { window.toastProbeClick = null; });
+      await sendCards(browser, pair);
+      await browser.switchToWindow(toast);
+      await browser.waitUntil(() => browser.execute(() => !document.querySelector('.processing')), { timeout: commandMs });
+      const height = await browser.execute(() => innerHeight);
+      assert.equal(await dom.dispatch('[data-card="second"]', 'contextmenu',
+        { button: 2, clientX: 100, clientY: height - 103 }, 'MouseEvent'), false);
+      await browser.waitUntil(() => browser.execute(() =>
+        document.querySelector('[role=menuitem]')?.innerText === 'Close'), { timeout: commandMs });
+      steps.menu = await nativeState(fixture, toastHwnd, state => state.betweenHit && covered(state, 'topmost'),
+        'Menu did not cover the native gap');
+      unchanged(steps.menu, foreground);
+      await dom.click('[role=menuitem]');
+      steps.closed = await nativeState(fixture, toastHwnd, state => !state.betweenHit && covered(state, 'topmost'),
+        'Closing left a menu hit region');
+      unchanged(steps.closed, foreground);
+      await browser.switchToWindow('main');
+      await browser.waitUntil(() => browser.execute(() => window.toastProbeClick?.id === 'second'), { timeout: commandMs });
+      assert.deepEqual(await browser.execute(() => window.toastProbeClick), { id: 'second', generation: 0, intent: 'dismiss' });
+
       // Hide, let the competitor take the top of the band again, then reuse the same window.
       await sendCards(browser, []);
       await nativeState(fixture, toastHwnd, state => !state.visible, 'Popup did not hide without cards');

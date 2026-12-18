@@ -1,5 +1,7 @@
 #[path = "desktop_notification_displays.rs"]
 mod displays;
+#[path = "desktop_notification_menu.rs"]
+mod menu;
 
 use crate::hub_window::MAIN;
 use serde::{Deserialize, Serialize};
@@ -160,6 +162,9 @@ fn position<R: Runtime>(app: &AppHandle<R>, settings: &PopupSettings, toast: HWN
 
 unsafe extern "system" fn toast_window_proc(hwnd: HWND, message: u32, wparam: WPARAM,
     lparam: LPARAM, _id: usize, _data: usize) -> LRESULT {
+    if message == WM_NCDESTROY {
+        menu::clear();
+    }
     if message == WM_MOUSEACTIVATE {
         return MA_NOACTIVATE as LRESULT;
     }
@@ -265,6 +270,7 @@ fn update_position<R: Runtime>(app: &AppHandle<R>, reset: bool) {
     };
     succeeded(app, "update-window");
     if reset {
+        let _ = toast.run_on_main_thread(menu::clear);
         apply_shape(app, hwnd.0, Vec::new(), settings.display);
     } else if unsafe { IsWindowVisible(hwnd.0) } != 0 {
         position(app, &settings, hwnd.0);
@@ -339,7 +345,7 @@ pub fn desktop_notification_displays<R: Runtime>(window: Window<R>) -> Result<Ve
 
 #[tauri::command]
 pub fn desktop_notifications_region<R: Runtime>(window: Window<R>, regions: Vec<CardRect>, generation: u32,
-    entered: bool) -> Result<(), String> {
+    entered: bool, menu_token: Option<u32>) -> Result<(), String> {
     require_toast(&window)?;
     let toast = window.clone();
     window.run_on_main_thread(move || {
@@ -356,9 +362,30 @@ pub fn desktop_notifications_region<R: Runtime>(window: Window<R>, regions: Vec<
         }
         // Showing orders the window itself; a card entering a visible stack needs one explicit raise.
         let raise = shown && entered && !regions.is_empty();
+        let key = menu_token.filter(|_| !regions.is_empty()).map(|token| (generation, token));
+        let notify = toast.clone();
+        if let Err(error) = menu::update(hwnd.0, key, move |result| {
+            close_menu(&notify, key, result);
+        }) {
+            close_menu(&toast, key, Err(error));
+        }
         apply_shape(app, hwnd.0, regions, settings.display);
         if raise { order_topmost(app, hwnd.0, settings.display); }
     }).map_err(|e| e.to_string())
+}
+
+fn close_menu<R: Runtime>(toast: &Window<R>, key: Option<(u32, u32)>, result: io::Result<()>) {
+    let Some((generation, token)) = key else { return };
+    if settings(toast).generation != generation { return; }
+    let app = toast.app_handle();
+    let message = serde_json::json!({ "generation": generation, "token": token });
+    if let Err(error) = toast.emit_to(EventTarget::webview_window(TOASTS), "desktop-notification-outside", message) {
+        failed(app, "watch-menu", "WORK_POPUP_MENU_NOTIFY_FAILED", error.to_string());
+    } else if let Err(error) = result {
+        failed(app, "watch-menu", "WORK_POPUP_MENU_WATCH_FAILED", error.to_string());
+    } else {
+        succeeded(app, "watch-menu");
+    }
 }
 
 fn order_topmost<R: Runtime>(app: &AppHandle<R>, hwnd: HWND, display: Option<u32>) {

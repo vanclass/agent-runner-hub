@@ -41,6 +41,7 @@ async function mountStack(page) {
         if (name === 'desktop_notifications_region') {
           window.toastFixture.regionCalls++;
           window.toastFixture.regions = args.regions;
+          window.toastFixture.menuToken = args.menuToken;
           if (args.entered) window.toastFixture.entered.push(args.regions.length);
           return;
         }
@@ -115,6 +116,87 @@ async function mountQueue(page) {
   await expect.poll(() => page.evaluate(() => !!window.queueProbe.queue)).toBe(true);
 }
 
+test('one Close item fits the popup, transfers, and only dismisses the selected event', async ({ page }) => {
+  await mountStack(page);
+  await page.evaluate(() => {
+    window.toastFixture.update({ theme: 'black', language: 'en', generation: 7, action: null,
+      cards: ['Runner', 'Project Management', 'Workload export'].map(id =>
+        ({ id, title: id, heading: id, marker: 'idle', completedAt: Date.now() })) });
+  });
+  const cards = page.locator('[data-card]');
+  const menu = page.getByRole('menu');
+  const item = menu.getByRole('menuitem');
+  const clicks = () => page.evaluate(() => window.toastFixture.clicks);
+  await expect(cards).toHaveCount(2);
+  await cards.first().click({ button: 'right', position: { x: 314, y: 84 } });
+  await expect(item).toHaveCount(1);
+  await expect(item).toHaveText('Close');
+  const box = await menu.boundingBox();
+  expect(box.x + box.width).toBeLessThanOrEqual(320);
+  expect(box.y + box.height).toBeLessThanOrEqual(195);
+  await expect(menu).toHaveCSS('background-color', 'rgb(17, 18, 20)');
+  await item.hover();
+  await expect(item).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  await cards.last().click({ button: 'right', position: { x: 5, y: 84 } });
+  await expect(menu).toHaveCount(1);
+  expect((await menu.boundingBox()).x).toBeLessThan(10);
+  const moved = await menu.boundingBox();
+  expect(moved.y).toBeGreaterThan(89);
+  expect(await page.evaluate(() => window.toastFixture.regions.at(-1))).toEqual({
+    left: moved.x, top: moved.y, right: moved.x + moved.width, bottom: moved.y + moved.height, radius: 8,
+  });
+  await page.evaluate(() => {
+    const f = window.toastFixture;
+    f.emit('desktop-notification-outside', { generation: 7, token: f.menuToken - 1 });
+    f.emit('desktop-notification-outside', { generation: 6, token: f.menuToken });
+  });
+  await expect(menu).toBeVisible();
+  expect(await page.evaluate(() => window.toastFixture.entered)).toEqual([2]);
+  await cards.first().click({ position: { x: 270, y: 65 } });
+  await expect(menu).toHaveCount(0);
+  expect(await page.evaluate(() => window.toastFixture.regions.length)).toBe(2);
+  expect(await clicks()).toEqual([]);
+  await page.evaluate(() => window.toastFixture.appearance('light', 'ko'));
+  await cards.last().click({ button: 'right' });
+  await expect(item).toHaveText('닫기');
+  await expect(menu).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+  await page.evaluate(() => {
+    const f = window.toastFixture;
+    f.emit('desktop-notification-outside', { generation: 7, token: f.menuToken });
+  });
+  await expect(menu).toHaveCount(0);
+  await cards.last().click({ button: 'right' });
+  await item.click();
+  await expect(menu).toHaveCount(0);
+  await expect(cards.last()).toContainText('Workload export');
+  await cards.last().click({ button: 'right' });
+  await item.click();
+  expect(await clicks()).toEqual(['Project Management', 'Workload export'].map(id => ({ id, generation: 7, intent: 'dismiss' })));
+});
+
+test('removing a card or changing window generation retires a pressed menu item', async ({ page }) => {
+  await mountStack(page);
+  const send = (generation, ids) => page.evaluate(({ generation, ids }) => {
+    window.toastFixture.update({ theme: 'light', language: 'en', generation, action: null,
+      cards: ids.map(id => ({ id, title: id, heading: id, marker: 'idle', completedAt: Date.now() })) });
+  }, { generation, ids });
+  const item = page.getByRole('menuitem');
+  await send(1, ['first', 'peer']);
+  await page.locator('[data-card=first]').click({ button: 'right' });
+  await item.hover();
+  await page.mouse.down();
+  await send(1, ['peer']);
+  await expect(item).toHaveCount(0);
+  await expect(page.locator('[data-card=first]')).toHaveCount(0);
+  await page.mouse.up();
+  await page.locator('[data-card=peer]').click({ button: 'right' });
+  await expect(item).toBeVisible();
+  await send(2, ['peer']);
+  await expect(item).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => window.toastFixture.regions.length)).toEqual(1);
+  expect(await page.evaluate(() => window.toastFixture.clicks)).toEqual([]);
+});
+
 test('replaces complete events, moves visible slots and promotes overflow without an extra entry', async ({ page }) => {
   await mountQueue(page);
   const ids = () => page.locator('[data-card]').evaluateAll(nodes => nodes.map(node => node.dataset.card));
@@ -172,6 +254,61 @@ test('replaces complete events, moves visible slots and promotes overflow withou
   });
   await expect.poll(() => page.evaluate(() => window.queueProbe.state.cards.map(card => card.id)))
     .toEqual(['peer', 'tail', 'later']);
+});
+
+test('Close follows queue eligibility without starting, retrying or capturing actions', async ({ page }) => {
+  await mountQueue(page);
+  await page.setViewportSize({ width: 320, height: 400 });
+  await page.evaluate(() => ['active', 'cancel', 'next'].forEach(id => window.queueProbe.show(id)));
+  const cards = page.locator('[data-card]');
+  const close = page.getByRole('menuitem', { name: 'Close' });
+  await expect(cards).toHaveCount(3);
+  for (const card of await cards.all()) await card.click();
+  await expect(cards.last()).toContainText('Waiting #2');
+  await cards.first().click({ button: 'right', force: true });
+  await expect(close).toBeDisabled();
+  await cards.nth(1).click({ button: 'right' });
+  await expect(close).toBeEnabled();
+  await close.click();
+  await expect(cards.last()).toContainText('Waiting #1');
+  await expect(cards).toHaveCount(2);
+  for (const outcome of ['failed', 'interrupted']) {
+    await page.evaluate(result => window.queueProbe.finish(result), outcome);
+    const result = page.locator('[data-outcome=' + outcome + ']');
+    await result.click({ button: 'right' });
+    await close.click();
+    await expect(result).toHaveCount(0);
+  }
+  await expect(cards).toHaveCount(0);
+  expect(await page.evaluate(() => window.queueProbe.captures)).toEqual(['active', 'cancel', 'next']);
+  expect(await page.evaluate(() => window.queueProbe.runs)).toEqual(['active', 'next']);
+});
+
+test('losing an event retires the open menu even when promotion reuses its slot', async ({ page }) => {
+  await mountQueue(page);
+  await page.evaluate(() => {
+    window.queueProbe.show('old', 1);
+    window.queueProbe.show('peer');
+    window.queueProbe.show('overflow', 1, 'other');
+  });
+  const close = page.getByRole('menuitem');
+  await page.locator('[data-card=old]').click({ button: 'right' });
+  const retired = await close.elementHandle();
+  await page.evaluate(() => { window.queueProbe.show('replacement', 2); });
+  await expect(close).toHaveCount(0);
+  await retired.evaluate(node => node.click());
+  await page.evaluate(() => {
+    window.queueProbe.click('old', 'dismiss');
+    window.queueProbe.click('old');
+  });
+  await page.locator('[data-card=peer]').click({ button: 'right' });
+  await expect(close).toBeVisible();
+  await page.evaluate(() => { window.queueProbe.show('promoted', 2, 'other'); });
+  await expect(page.locator('[data-card=promoted]')).toBeVisible();
+  await expect(close).toHaveCount(0);
+  expect(await page.evaluate(() => window.toastFixture.clicks)).toEqual([]);
+  expect(await page.evaluate(() => window.queueProbe.captures)).toEqual([]);
+  expect(await page.evaluate(() => window.queueProbe.state.cards.map(card => card.id))).toContain('replacement');
 });
 
 test('replacement drops only the obsolete reservation and shares the Open Page drain', async ({ page }) => {

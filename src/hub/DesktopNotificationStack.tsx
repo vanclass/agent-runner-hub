@@ -6,6 +6,7 @@ import { StatusMarker } from './RunnerTabAppearance';
 import { toastState, toastWindow, type DesktopNotificationCard, type DesktopToastState,
   type ToastClickIntent } from './desktopNotifications';
 import './desktopNotifications.css';
+import './hubContextMenu.css';
 
 // 카드 높이입니다. 값을 늘리면 카드가 높아지고, 줄이면 더 많은 카드가 화면에 들어갑니다.
 const cardHeight = 90;
@@ -71,7 +72,9 @@ function reportClientFailure(failure: 'listen' | 'ready' | 'region' | 'click') {
   });
 }
 
-function useCardRegions(host: React.RefObject<HTMLElement>, generation: number) {
+type ToastMenu = { id: string; x: number; y: number; token: number };
+
+function useCardRegions(host: React.RefObject<HTMLElement>, generation: number, menu?: ToastMenu) {
   // Sync native hit coverage only when the visible card bounds change, including during animations.
   const last = useRef('');
   const known = useRef(new Set<string>());
@@ -81,21 +84,27 @@ function useCardRegions(host: React.RefObject<HTMLElement>, generation: number) 
     let frame = 0;
     function update() {
       const scale = devicePixelRatio;
-      const buttons = Array.from(element.querySelectorAll('button'));
+      const buttons = Array.from(element.querySelectorAll<HTMLElement>('.work-toast-card'));
       // A newly shown card asks the native window to retake topmost order once, not on animation frames.
       const ids = buttons.map(button => button.dataset.card ?? '');
       const entered = ids.some(id => !known.current.has(id));
       known.current = new Set(ids);
-      const regions = buttons.map(button => {
+      const panel = element.querySelector<HTMLElement>('.hub-context-menu');
+      if (panel && menu) {
+        const margin = parseFloat(getComputedStyle(panel).paddingLeft);
+        panel.style.left = Math.max(margin, Math.min(menu.x, innerWidth - panel.offsetWidth - margin)) + 'px';
+        panel.style.top = Math.max(margin, Math.min(menu.y, innerHeight - panel.offsetHeight - margin)) + 'px';
+      }
+      const regions = (panel ? [...buttons, panel] : buttons).map(button => {
         const { left, top, right, bottom } = button.getBoundingClientRect();
         return { left: Math.round(left * scale), top: Math.round(top * scale),
           right: Math.round(right * scale), bottom: Math.round(bottom * scale),
-          radius: Math.round(radius * scale) };
+          radius: Math.round((button === panel ? parseFloat(getComputedStyle(panel).borderTopLeftRadius) : radius) * scale) };
       });
-      const next = JSON.stringify(regions);
+      const next = JSON.stringify([regions, menu?.token]);
       if (next !== last.current || entered) {
         last.current = next;
-        void invoke('desktop_notifications_region', { regions, generation, entered }).then(() => {
+        void invoke('desktop_notifications_region', { regions, generation, entered, menuToken: menu?.token }).then(() => {
           dispatchFailed.current = false;
         }, () => {
           if (!dispatchFailed.current) reportClientFailure('region');
@@ -172,11 +181,38 @@ function ToastCards({ state }: { state: DesktopToastState }) {
     const stack = host.current!;
     // React may reinsert a promoted slot. Resolve its old bottom before starting the move.
     if (shown.some(card => card.promotedSlot !== undefined)) stack.getBoundingClientRect();
-    Array.from(stack.children).forEach((element, index) => {
+    stack.querySelectorAll('.work-toast-slot').forEach((element, index) => {
       (element as HTMLElement).style.bottom = index * (cardHeight + gap) + 'px';
     });
   }, [shown]);
-  useCardRegions(host, state.generation);
+  const [anchor, setAnchor] = useState<ToastMenu>();
+  const sequence = useRef(0);
+  const outsidePress = useRef(false);
+  useEffect(() => {
+    const listening = listen<{ generation: number; token: number }>('desktop-notification-outside', ({ payload }) => {
+      if (payload.generation === state.generation) {
+        setAnchor(current => current?.token === payload.token ? undefined : current);
+      }
+    }, { target: { kind: 'WebviewWindow', label: toastWindow } });
+    void listening.catch(() => reportClientFailure('listen'));
+    return () => { void listening.then(stop => stop()).catch(() => {}); };
+  }, [state.generation]);
+  const menu = anchor && state.cards.some(card => card.id === anchor.id)
+    && shown.some(card => card.id === anchor.id) ? anchor : undefined;
+  useLayoutEffect(() => {
+    if (!menu) setAnchor(undefined);
+  }, [menu, anchor]);
+  useCardRegions(host, state.generation, menu);
+
+  useEffect(() => {
+    function outside(event: PointerEvent) {
+      const target = event.target as HTMLElement;
+      outsidePress.current = !!menu && !target.closest('.hub-context-menu');
+      if (outsidePress.current) setAnchor(undefined);
+    }
+    document.addEventListener('pointerdown', outside, true);
+    return () => document.removeEventListener('pointerdown', outside, true);
+  }, [menu]);
 
   function click(id: string, intent: ToastClickIntent) {
     void invoke('desktop_notifications_click', { id, generation: state.generation, intent })
@@ -184,7 +220,14 @@ function ToastCards({ state }: { state: DesktopToastState }) {
   }
 
   return <div ref={host} className="hub work-toast-stack" data-theme={state.theme} style={stackStyle}
-    onMouseDownCapture={event => { if (event.button === 1) event.preventDefault(); }}>
+    onContextMenuCapture={event => {
+      event.preventDefault();
+      const id = (event.target as Element).closest<HTMLElement>('.work-toast-card')?.dataset.card;
+      if (id && state.cards.some(card => card.id === id)) {
+        setAnchor({ id, x: event.clientX, y: event.clientY, token: ++sequence.current });
+      }
+    }}
+    onMouseDownCapture={event => { if (event.button === 1 || menu) event.preventDefault(); }}>
     {shown.map(card => {
       const dismissing = !state.cards.some(item => item.id === card.id);
       const processing = processingId === card.id;
@@ -198,11 +241,11 @@ function ToastCards({ state }: { state: DesktopToastState }) {
         <button key={card.id} type="button" data-card={card.id}
           className={'work-toast-card' + presentation + (dismissing ? ' dismissing' : '')}
           data-outcome={result?.outcome} title={tooltip} disabled={dismissing || processing}
-          onClick={() => { if (!waiting) click(card.id, 'execute'); }}
+          onClick={() => { if (!outsidePress.current && !waiting) click(card.id, 'execute'); }}
           onAuxClick={event => {
             if (event.button !== 1) return;
             event.preventDefault();
-            if (!dismissing && !processing) click(card.id, 'dismiss');
+            if (!outsidePress.current && !dismissing && !processing) click(card.id, 'dismiss');
           }}
           onAnimationEnd={event => {
             if (dismissing && event.target === event.currentTarget) {
@@ -224,5 +267,16 @@ function ToastCards({ state }: { state: DesktopToastState }) {
         </button>
       </div>;
     })}
+    {menu && <div key={menu.token} className="hub-context-menu" role="menu"
+      onMouseDown={event => event.preventDefault()}>
+      <button type="button" role="menuitem" tabIndex={-1} disabled={processingId === menu.id}
+        onClick={() => {
+          setAnchor(undefined);
+          click(menu.id, 'dismiss');
+        }}>
+        <span className="hub-context-menu-icon" aria-hidden="true" />
+        <span>{t('menu.close')}</span>
+      </button>
+    </div>}
   </div>;
 }
