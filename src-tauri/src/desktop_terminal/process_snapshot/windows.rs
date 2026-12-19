@@ -211,8 +211,7 @@ pub(super) fn read(pid: u32, details: Option<&mut Process>) -> Option<Counter> {
 
 // A short purpose from known launch arguments. Free-form values, which can carry secrets, are never shown.
 fn purpose(name: &str, args: &[String]) -> Option<String> {
-    let simple = |value: &str| !value.is_empty() && value.len() <= 96
-        && value.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c));
+    // Return fixed labels only. Even a plain module, script or switch value can be private.
     let name = name.to_ascii_lowercase();
     if name == "conhost.exe" || name == "openconsole.exe" {
         return Some("console host".into());
@@ -221,33 +220,33 @@ fn purpose(name: &str, args: &[String]) -> Option<String> {
         let value = |key: &str| args.iter().skip(1).find_map(|arg| arg.strip_prefix(key));
         return match (value("--type="), value("--utility-sub-type=")) {
             (None, _) => Some("browser".into()),
-            (Some(kind), Some(sub)) if simple(kind) && simple(sub) => Some(format!("{kind}: {sub}")),
-            (Some(kind), _) => simple(kind).then(|| kind.to_string()),
+            (Some("renderer"), _) => Some("renderer".into()),
+            (Some("gpu-process"), _) => Some("gpu-process".into()),
+            (Some("utility"), Some("network.mojom.NetworkService")) =>
+                Some("utility: network.mojom.NetworkService".into()),
+            (Some("utility"), _) => Some("utility".into()),
+            _ => None,
         };
     }
-    if !name.starts_with("python") {
+    if !matches!(name.as_str(), "python.exe" | "pythonw.exe") {
         return None;
     }
     let mut rest = args.iter().skip(1).map(String::as_str);
     while let Some(arg) = rest.next() {
         match arg {
-            "-m" => {
-                let module = rest.next().filter(|module| simple(module))?;
-                return Some(match rest.next().filter(|word| simple(word) && !word.starts_with('-')) {
-                    Some(command) => format!("python -m {module} {command}"),
-                    None => format!("python -m {module}"),
-                });
-            }
-            "-c" => return Some("python -c".into()),
+            "-m" => return match rest.next()? {
+                "runner" if rest.next() == Some("run") => Some("python -m runner run".into()),
+                "runner" => Some("python -m runner".into()),
+                "runner.agents.codex.computer_use.mcp" =>
+                    Some("python -m runner.agents.codex.computer_use.mcp".into()),
+                _ => None,
+            },
+            "-c" => return rest.next().map(|_| "python -c".into()),
             "-" => return Some("python -".into()),
-            "-X" | "-W" | "-Q" => {
-                rest.next();
-            }
-            option if option.starts_with('-') => {}
-            script => {
-                let file = std::path::Path::new(script).file_name()?.to_string_lossy().into_owned();
-                return simple(&file).then(|| format!("python {file}"));
-            }
+            "-X" | "-W" => { rest.next()?; }
+            "-I" | "-B" | "-u" | "-s" | "-S" | "-E" | "-O" | "-OO" => {}
+            option if option.starts_with("-X") || option.starts_with("-W") => {}
+            _ => return None,
         }
     }
     None

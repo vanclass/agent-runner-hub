@@ -32,16 +32,17 @@ pub(super) fn associate(role: &str, frames: Option<&[Option<u32>]>, views: &[(u3
         _ => return views_of("shared"),
     }
     let Some(frames) = frames else { return views_of("unavailable") };
+    let mut matched = std::collections::HashSet::new();
     let mut windows = Vec::new();
     let mut unmatched = frames.is_empty();
     for frame in frames {
         match frame.and_then(|id| views.iter().find(|(main, _)| *main == id)) {
-            Some((_, title)) if !windows.contains(title) => windows.push(title.clone()),
+            Some((id, title)) if matched.insert(*id) => windows.push(title.clone()),
             Some(_) => {}
             None => unmatched = true,
         }
     }
-    let kind = match (windows.len(), unmatched) {
+    let kind = match (matched.len(), unmatched) {
         (0, _) => "unidentified",
         (1, false) => "window",
         _ => "shared",
