@@ -3,15 +3,23 @@ import { useEffect, useState } from 'react';
 import { initializeHubLanguage } from '../i18n';
 import type { ProcessTab } from './snapshot';
 
-type Display = { language: 'en' | 'ko'; theme: string; tabs: readonly ProcessTab[] };
+import { defaultProcessView, validProcessView, type ProcessView } from '../preferences';
 
-export function useProcessWindow(language: Display['language'], theme: string, tabs: Display['tabs']) {
+type Display = { language: 'en' | 'ko'; theme: string; settings: ProcessView; tabs: readonly ProcessTab[] };
+
+export function useProcessWindow(language: Display['language'], theme: string, tabs: Display['tabs'],
+  settings: ProcessView = defaultProcessView, save: (settings: ProcessView) => void) {
   // Runner views contain more than the two display fields and change on terminal activity.
-  const projection = JSON.stringify({ language, theme, tabs: tabs.map(({ id, name }) => ({ id, name })) });
+  const projection = JSON.stringify({ language, theme, settings, tabs: tabs.map(({ id, name }) => ({ id, name })) });
   useEffect(() => {
     if (isTauri()) void invoke('hub_process_update', { display: JSON.parse(projection) }).catch(console.error);
   }, [projection]);
-  return () => invoke<void>('hub_process_open');
+  return () => {
+    const changes = new Channel<ProcessView>(value => {
+      if (validProcessView(value)) save(value);
+    });
+    return invoke<void>('hub_process_open', { changes });
+  };
 }
 
 export function useProcessDisplay(activity: React.RefObject<(active: boolean) => void>) {
@@ -32,7 +40,12 @@ export function useProcessDisplay(activity: React.RefObject<(active: boolean) =>
     });
     return () => { active = false; };
   }, [activity]);
-  return { display, failed };
+  const [selection, setSelection] = useState<ProcessView>();
+  function change(settings: ProcessView) {
+    setSelection(settings);
+    void invoke('hub_process_settings', { settings }).catch(() => setFailed(true));
+  }
+  return { display, failed, change, settings: selection ?? display?.settings ?? defaultProcessView };
 }
 
 export function usePin() {

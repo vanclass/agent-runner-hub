@@ -6,6 +6,7 @@ import { ProcessManagement } from '../../src/hub/processManagement/ProcessManage
 export function mockProcessWindow() {
   const original = window.__TAURI_INTERNALS__.invoke;
   let display: unknown;
+  let changes: typeof listener;
   let listener: { onmessage: (value: unknown) => void } | undefined;
   let root: Root | undefined;
   let pinned = false;
@@ -21,7 +22,10 @@ export function mockProcessWindow() {
     if (command === 'hub_process_update') {
       display = args.display;
       listener?.onmessage(display);
+    } else if (command === 'hub_process_settings') {
+      changes?.onmessage(args.settings);
     } else if (command === 'hub_process_open') {
+      changes = args.changes;
       if (root) return;
       root = createRoot(host);
       host.style.pointerEvents = 'auto';

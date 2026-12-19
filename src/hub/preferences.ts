@@ -19,6 +19,7 @@ export type HubCloseBehavior = 'exit' | 'tray';
 export type HubPreferencesValue = { version: 1; language: HubLanguage; theme: HubTheme; terminalTheme?: TerminalThemePreference; singleEntry: SingleEntryDefaults;
   accountUsageOrder?: UsageOrder;
   sidebarWidth?: number;
+  processView?: ProcessView;
   closeBehavior?: HubCloseBehavior; externalRunnerCount?: number;
   runnerSelections?: Record<string, EntryDefaults>; confirmRunnerRemoval: boolean; shortcuts?: ShortcutMap; domainDisplay?: DomainDisplay;
   hubLogRetentionDays?: number; notificationSounds?: NotificationSoundSelections;
@@ -53,6 +54,23 @@ const object = (value: unknown): value is Record<string, unknown> => !!value && 
 const text = (value: unknown): value is string => typeof value === 'string' && value.length <= 256
   && !!value.trim() && !/[\u0000-\u001f\u007f]/.test(value);
 const keys = (value: Record<string, unknown>, allowed: string[]) => Object.keys(value).every(key => allowed.includes(key));
+
+// 새로 고침 간격(ms)을 늘리면 수집 부하가 줄고 줄이면 변화를 더 빨리 표시한다.
+export const processIntervals = [500, 1000, 2000, 5000] as const;
+export type ProcessView = {
+  interval: typeof processIntervals[number];
+  metric?: 'cpu' | 'memory';
+  direction?: 'ascending' | 'descending';
+};
+// 기본 수집 간격을 늘리면 갱신이 느려지고 줄이면 수집 빈도가 높아진다.
+export const defaultProcessView: ProcessView = { interval: 1000 };
+export function validProcessView(value: unknown): value is ProcessView {
+  return object(value) && keys(value, ['interval', 'metric', 'direction'])
+    && processIntervals.some(interval => interval === value.interval)
+    && ((value.metric === undefined && value.direction === undefined)
+      || ((value.metric === 'cpu' || value.metric === 'memory')
+        && (value.direction === 'ascending' || value.direction === 'descending')));
+}
 
 // Only the nonsecret selection projection crosses the preferences boundary.
 export function projectEntryDefaults(value: unknown, runnerTab = false): EntryDefaults | undefined {
@@ -189,7 +207,8 @@ export class HubPreferences {
         'notificationSoundsEnabled',
         'desktopWorkPopups', 'desktopWorkDisplay', 'desktopWorkDisplayName', 'desktopWorkCopyRevision', 'desktopWorkActivateHub',
         'workCompletionUrlEnabled', 'workCompletionLastTrigger', 'singleEntryCompletionUrl', 'accountAvatars', 'accountUsageOrder', 'closeBehavior',
-        'externalRunnerCount', 'runnerPageRetentionCount', 'sidebarWidth']) || value.version !== 1
+        'externalRunnerCount', 'runnerPageRetentionCount', 'sidebarWidth', 'processView']) || value.version !== 1
+        || (value.processView !== undefined && !validProcessView(value.processView))
         || (value.sidebarWidth !== undefined && !validSidebarWidth(value.sidebarWidth))
         || (value.workCompletionUrlEnabled !== undefined && typeof value.workCompletionUrlEnabled !== 'boolean')
         || (value.workCompletionLastTrigger !== undefined && !isWorkCompletionTrigger(value.workCompletionLastTrigger))
@@ -222,6 +241,7 @@ export class HubPreferences {
       this.value = { version: 1, language: value.language as HubLanguage, theme: value.theme as HubTheme, singleEntry,
         ...(accountUsageOrder ? { accountUsageOrder } : {}),
         ...(value.sidebarWidth !== undefined ? { sidebarWidth: value.sidebarWidth } : {}),
+        ...(value.processView !== undefined ? { processView: value.processView } : {}),
         ...(value.externalRunnerCount !== undefined ? { externalRunnerCount: value.externalRunnerCount as number } : {}),
         ...(value.runnerPageRetentionCount !== undefined ? { runnerPageRetentionCount: value.runnerPageRetentionCount as number } : {}),
         ...(value.closeBehavior !== undefined ? { closeBehavior: value.closeBehavior } : {}),
@@ -312,6 +332,7 @@ export class HubPreferences {
     if (change.domainDisplay !== undefined && !domainOptions.some(option => option.value === change.domainDisplay)) return;
     if (change.accountUsageOrder !== undefined && !validUsageOrder(change.accountUsageOrder)) return;
     if (change.sidebarWidth !== undefined && !validSidebarWidth(change.sidebarWidth)) return;
+    if ('processView' in change && !validProcessView(change.processView)) return;
     const singleEntry = projectSingleEntryDefaults(change.singleEntry ?? this.value.singleEntry);
     if (!singleEntry) return;
     const runnerSelections = change.runnerSelections === undefined ? undefined : projectRunnerSelections(change.runnerSelections);

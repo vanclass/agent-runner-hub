@@ -176,6 +176,9 @@ export function instanceStorage(runnerRoot) {
       await assertFresh(survivor);
       // Seed a legacy account-usage record to verify that startup discards it.
       await browser.execute(() => {
+        const key = 'agent-runner-hub.preferences.v1';
+        const processView = { interval: 2000, metric: 'memory', direction: 'ascending' };
+        localStorage.setItem(key, JSON.stringify({ ...JSON.parse(localStorage.getItem(key)), processView }));
         localStorage.setItem('agent-runner-hub.account-usage.v1', JSON.stringify([{
           agent_id: 'codex', profile_name: 'ownership-fixture', account_label: 'Persisted account fixture',
           observations: { five_hour_remaining_percent: { value: '72', observed_at_unix_us: Date.now() * 1000 } },
@@ -216,6 +219,12 @@ export function instanceStorage(runnerRoot) {
       assert.match((await hub.dom.state('.runner-output-diagnostic')).text, /31.*Fixture process failure/);
       assert.equal((await hub.settings.appearance()).theme, before.savedPreference);
       assert.equal((await hub.settings.field('closeBehavior')).value, 'tray');
+      // A real preferences rewrite after restart must retain the restored process settings.
+      await hub.settings.setTheme('light');
+      const restored = JSON.parse((await savedHubState(browser)).preferences);
+      assert.equal(restored.theme, 'light');
+      assert.deepEqual(restored.processView, { interval: 2000, metric: 'memory', direction: 'ascending' });
+      await hub.settings.setTheme(before.savedPreference);
       assert.ok(!(await hubStorageKeys(browser)).includes('agent-runner-hub.account-usage.v1'));
       assert.equal(await browser.execute(() =>
         [...document.querySelectorAll('.account-usage-account-heading span')]

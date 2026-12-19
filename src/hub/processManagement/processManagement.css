@@ -10,13 +10,29 @@
   justify-content: space-between;
   gap: 8px;
 }
-.process-management h1 { margin: 0; font-size: 18px; }
+.process-management header label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.process-management header select {
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px;
+}
 .process-management header button[aria-pressed="true"] {
-  color: var(--selected-text);
+  color: var(--accent);
   background: var(--selected);
   border-color: var(--accent);
 }
-.process-status { min-height: 20px; font-size: 13px; }
+.process-status { font-size: 13px; }
+.process-status:empty { display: none; }
+.process-actions:empty { display: none; }
 .metric-heading h2 { margin: 0; font-size: inherit; }
 .metric-heading button {
   display: flex;
@@ -122,13 +138,14 @@
 }
 .process-management header button {
   background: var(--surface);
-  min-width: 116px;
+  width: 34px;
+  justify-content: center;
   flex-shrink: 0;
-  min-height: 36px;
+  min-height: 34px;
   font: inherit;
   cursor: pointer;
   border: 1px solid var(--border);
-  padding: 6px 12px;
+  padding: 6px;
   border-radius: 6px;
   color: var(--text);
 }
@@ -139,7 +156,7 @@
   overflow: auto;
   border: 1px solid var(--border);
   border-radius: 8px;
-  margin-bottom: 12px;
+  overflow-anchor: none;
 }
 .process-table table {
   width: 100%;
@@ -187,6 +204,11 @@
 .process-table th button[aria-disabled="true"] { cursor: default; }
 .process-table th button span { flex: 0 0 20px; color: var(--muted); }
 .process-table .process-leaf th { font-weight: normal; user-select: text; }
+.process-table thead th button { justify-content: flex-end; align-items: center; white-space: normal; text-align: end; }
+.process-table thead th button:hover,
+.process-table thead th[aria-sort] button,
+.process-table thead th[aria-sort] span { color: var(--accent); }
+.process-table thead th button span { flex-basis: 14px; }
 .process-group th { font-weight: 500; }
 .process-peer {
   background: color-mix(in srgb, var(--accent) 7%, var(--surface));

@@ -48,7 +48,8 @@ for (const transient of [false, true]) test('account usage preference storage, t
     const store = new HubPreferences();
     const before = structuredClone({ ...store.value, notificationSounds: store.notificationSounds });
     const order = [{ provider: 'codex', accounts: [['/root', 'Exact']] }];
-    const accepted = store.update({ accountUsageOrder: order, runnerPageRetentionCount: 7, sidebarWidth: 278 });
+    const accepted = store.update({ accountUsageOrder: order, runnerPageRetentionCount: 7, sidebarWidth: 278,
+      processView: { interval: 5000, metric: 'memory', direction: 'ascending' } });
     const restored = new HubPreferences();
     restored.update({ sidebarWidth: -1 });
     const rejected = restored.update({ accountUsageOrder: [{ ...order[0], observations: {} }] });
@@ -59,9 +60,32 @@ for (const transient of [false, true]) test('account usage preference storage, t
   expect(result.before.accountUsageOrder).toBeUndefined();
   expect(result.after).toEqual({ ...result.before,
     sidebarWidth: 278, runnerPageRetentionCount: 7,
+    processView: { interval: 5000, metric: 'memory', direction: 'ascending' },
     accountUsageOrder: [{ provider: 'codex', accounts: [['/root', 'Exact']] }] });
   if (transient) expect(result.raw).toBe(legacy);
   else expect(JSON.parse(result.raw)).toEqual(result.after);
+});
+
+test('process view choices respect legacy records and concurrent writers', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async ({ key, defaults }) => {
+    const { HubPreferences } = await import('/src/hub/preferences.ts');
+    const legacy = JSON.stringify({ ...defaults, theme: 'black' });
+    localStorage.setItem(key, legacy);
+    const first = new HubPreferences();
+    const second = new HubPreferences();
+    const processView = { interval: 500, metric: 'cpu', direction: 'descending' };
+    const unchanged = localStorage.getItem(key) === legacy;
+    first.update({ processView });
+    second.update({ processView: { interval: 5000 } });
+    const restored = new HubPreferences();
+    const malformed = JSON.stringify({ ...defaults, processView: { interval: 700 } });
+    localStorage.setItem(key, malformed);
+    new HubPreferences().update({ theme: 'black' });
+    return [unchanged, restored.value.theme, restored.value.processView, !!second.issue,
+      localStorage.getItem(key) === malformed];
+  }, { key, defaults });
+  expect(result).toEqual([true, 'black', { interval: 500, metric: 'cpu', direction: 'descending' }, true, true]);
 });
 
 test('close behavior restores legacy v1 without rewriting and round-trips both choices', async ({ page }) => {

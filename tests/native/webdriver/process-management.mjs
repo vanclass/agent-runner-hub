@@ -67,12 +67,17 @@ function counters(pid) {
     { windowsHide: true, encoding: 'utf8' }));
 }
 
-async function exerciseWindow(hub, { pid }) {
+function stackingOrder({ pid, hwnd }, pinned, minimized = false) {
+  return execFileSync('powershell.exe', ['-NoProfile', '-File',
+    fileURLToPath(new URL('./process-stacking.ps1', import.meta.url)), String(pid), String(hwnd), String(Number(pinned)),
+    String(Number(minimized))], { windowsHide: true, encoding: 'utf8' }).trim();
+}
+
+async function exerciseWindow(hub, owner) {
+  const { pid } = owner;
   const { browser } = hub;
   const pin = '.process-management header button';
-  const stacking = pinned => execFileSync('powershell.exe', ['-NoProfile', '-File',
-    fileURLToPath(new URL('./process-stacking.ps1', import.meta.url)), String(pid), String(Number(pinned))],
-  { windowsHide: true, encoding: 'utf8' }).trim();
+  const stacking = pinned => stackingOrder(owner, pinned);
   const pressed = expected => hub.wait(() => browser.execute((pin, expected) =>
     document.querySelector(pin + ':enabled')?.getAttribute('aria-pressed') === String(expected), pin, expected),
   'Pin mismatch expected ' + expected, 5000).catch(async error => {
@@ -96,6 +101,7 @@ async function exerciseWindow(hub, { pid }) {
   await browser.minimizeWindow();
   await new Promise(resolve => setTimeout(resolve, 250));
   const stopped = await count();
+  assert.equal(stackingOrder(owner, true, true), handle);
   const pausedStart = counters(pid);
   await new Promise(resolve => setTimeout(resolve, 5000));
   const pausedEnd = counters(pid);
@@ -110,6 +116,7 @@ async function exerciseWindow(hub, { pid }) {
   const resumed = await browser.execute(i => window.measurements[i], stopped);
   assert.equal(resumed.fresh, true);
   assert.equal(resumed.cpu, null);
+  // Verify the same pinned root after the OS restores it.
   assert.equal(stacking(true), handle);
   await hub.dom.click(pin);
   await pressed(false);
@@ -161,6 +168,26 @@ async function inspect(hub, existing = false) {
 const layouts = path.resolve('temp/native-probe/process-layout-' + Date.now());
 
 // Capture the summary and table at the window's minimum, default and maximized sizes.
+async function measureCadence(hub) {
+  const { browser } = hub;
+  const results = [];
+  for (const interval of [1000, 2000, 5000, 500]) {
+    await hub.dom.changeValue('header select', String(interval));
+    const start = await browser.execute(() => window.measurements.length);
+    await hub.wait(() => browser.execute(i => window.measurements[i + 3]?.ms !== undefined, start),
+      'No four completed samples at ' + interval, 6 * interval + 5000);
+    const samples = await browser.execute(i => window.measurements.slice(i, i + 4), start);
+    assert.ok(samples.every(item => item.pending === 1 && !item.fresh && Number.isFinite(item.cpu)));
+    const meanGap = (samples.at(-1).start - samples[0].start) / 3;
+    const meanMs = samples.reduce((sum, item) => sum + item.ms, 0) / samples.length;
+    assert.ok(Math.abs(meanGap - interval) < interval / 4, JSON.stringify(samples));
+    const meanCpu = samples.reduce((sum, item) => sum + item.cpu, 0) / samples.length;
+    results.push({ interval, meanGap, meanMs, meanCpu, hz: 1000 / meanGap });
+  }
+  await fs.writeFile(path.join(layouts, 'cadence.json'), JSON.stringify(results, null, 2) + '\n', 'utf8');
+  return results;
+}
+
 async function captureLayouts(hub, name) {
   const { browser } = hub;
   await fs.mkdir(layouts, { recursive: true });
@@ -189,6 +216,28 @@ async function captureLayouts(hub, name) {
     assert.ok(layout.sideBySide && layout.rowsAligned && !layout.overflow, size + ' layout ' + JSON.stringify(layout));
     const file = path.join(layouts, name + '-' + size + '.png');
     await browser.saveScreenshot(file);
+    if (name === 'active') {
+      assert.equal(await browser.execute(() => !!document.querySelector('thead th[aria-sort=descending]')
+        && document.querySelector('header select').value === '500'
+        && !!document.querySelector('header button[aria-pressed=true]')), true);
+      const cpu = '.metric-heading button';
+      // A background WebView can retain activeElement without delivering focusin.
+      // Record that distinction and exercise the heading's explicit help action.
+      layout.focus = await browser.execute(selector => {
+        const node = document.querySelector(selector);
+        node.focus();
+        return { active: document.activeElement === node, document: document.hasFocus(),
+          tooltip: !!document.querySelector('[role=tooltip]:not([hidden])') };
+      }, cpu);
+      await hub.dom.click(cpu);
+      await hub.wait(() => browser.execute(() =>
+        !!document.querySelector('[role=tooltip]:not([hidden])')), 'No metric help after activation');
+      await browser.saveScreenshot(path.join(layouts, size + '-tooltip.png'));
+      await hub.dom.key(cpu, 'Escape');
+      await hub.wait(() => browser.execute(() =>
+        !document.querySelector('[role=tooltip]:not([hidden])')), 'Escape did not dismiss help');
+      await browser.execute(() => document.querySelector('header select').focus());
+    }
     sizes.push({ size, file, ...layout });
   }
   await browser.setWindowRect(original.x, original.y, original.width, original.height);
@@ -389,7 +438,23 @@ export function processManagementCase(runnerRoot) {
         await prepared(2);
         await hub.settings.edit('language', 'en');
         const before = await inspect(hub);
-        const stacking = await exerciseWindow(hub, owner);
+        let stacking;
+        try {
+          stacking = await exerciseWindow(hub, owner);
+        } catch (error) {
+          // Preserve the mandatory failure and collect independent diagnostics.
+          console.error('Native stacking failed', error.message);
+          if (!await browser.execute(() => document.hidden)) {
+            try {
+              await captureLayouts(hub, 'diagnostic');
+              await measureCadence(hub);
+              await compareWithWindows(hub, await inspect(hub, true));
+            } catch (diagnostic) {
+              throw new AggregateError([error, diagnostic], error.message + ' / ' + diagnostic.message);
+            }
+          }
+          throw error;
+        }
         // Capture after the stacking checks so resizing cannot affect their window order.
         const layoutsEn = await captureLayouts(hub, 'en-default-theme');
         await browser.switchToWindow('main');
@@ -417,18 +482,12 @@ export function processManagementCase(runnerRoot) {
         const layoutsKo = await captureLayouts(hub, 'ko-black');
         assert.ok(opened.find(row => row.key === 'native').cpu);
         const heading = await browser.execute(() =>
-          document.querySelector('.process-table thead th:last-child').textContent);
+          document.querySelector('.process-table thead th:last-child button').firstChild.textContent);
         assert.match(heading, /^(Private working set|전용 작업 집합)$/);
         assert.equal(await browser.execute(() =>
           document.querySelector('.process-management header button').getAttribute('aria-pressed')), 'false');
         const timings = await oneSecondSamples(hub, first, second);
-        await browser.switchToWindow('main');
-        await browser.minimizeWindow();
-        await browser.switchToWindow(label);
-        await inspect(hub, true);
-        await browser.switchToWindow('main');
-        await browser.execute(() => window.__TAURI_INTERNALS__.invoke('plugin:window|unminimize', { label: 'main' }));
-        await browser.switchToWindow(label);
+        // Keep the main HWND available as the ordinary peer through reopen.
         const promoted = opened.findIndex(r => r.key === spare.key);
         assert.ok(promoted > 0 && promoted < opened.findIndex(r => r.key === 'pool'));
         assert.equal(opened[promoted + 1].pid, sparePid);
@@ -452,7 +511,26 @@ export function processManagementCase(runnerRoot) {
         const after = await inspect(hub, true);
         assert.ok(!after.some(r => r.key === spare.key || r.pid === sparePid));
         assert.ok(after.some(r => r.key === 'session-' + first.session));
+        const cadence = await measureCadence(hub);
+        await hub.dom.click('thead th:last-child button');
+        await hub.dom.click('header button');
+        await hub.wait(() => browser.execute(() =>
+          !!document.querySelector('header button[aria-pressed=true]:enabled')), 'Not pinned before closing');
+        const controls = await captureLayouts(hub, 'active');
+        await close();
+        await activate(hub);
+        await hub.wait(() => browser.execute(() =>
+          document.querySelector('header select')?.value === '500'
+          && !!document.querySelector('thead th:last-child[aria-sort=descending]')
+          && !!document.querySelector('header button[aria-pressed=false]:enabled')), 'Settings not restored');
+        const reopened = stackingOrder(owner, false);
+        assert.ok(reopened);
         await browser.switchToWindow('main');
+        await browser.minimizeWindow();
+        await browser.switchToWindow(label);
+        await inspect(hub, true);
+        await browser.switchToWindow('main');
+        await browser.execute(() => window.__TAURI_INTERNALS__.invoke('plugin:window|unminimize', { label: 'main' }));
         // The probe displays an initially hidden HWND via SetWindowPos. Bring
         // Tauri's cached visibility into sync before exercising its hide path.
         await browser.execute(() => window.__TAURI_INTERNALS__.invoke('plugin:window|show', { label: 'main' }));
@@ -464,7 +542,7 @@ export function processManagementCase(runnerRoot) {
         const hidden = await inspect(hub, true);
         assert.ok(hidden.some(r => r.key === 'session-' + first.session));
         // Leave the surface open through the real shutdown path.
-        return { stacking, sparePid, heading, timings, opened, refreshed, after, windows,
+        return { stacking, reopened, controls, cadence, sparePid, heading, timings, opened, refreshed, after, windows,
           layouts: [...layoutsEn, ...layoutsKo] };
       } finally {
         await browser.switchToWindow('main');

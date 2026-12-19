@@ -129,7 +129,10 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
   }, [admitInstallation]);
   const [theme, setTheme] = useState<'light' | 'black'>(preferences.value.theme);
   const language = preferences.value.language;
-  const openProcesses = useProcessWindow(language, theme, allRunners);
+  const openProcesses = useProcessWindow(language, theme, allRunners, preferences.value.processView, processView => {
+    preferences.update({ processView });
+    refreshPreferences(revision => revision + 1);
+  });
   const closeBehavior = preferences.closeBehavior;
   useEffect(() => {
     if (transientHub) void invoke('hub_instance_language', { language }).catch(console.error);

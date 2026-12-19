@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { sample, type Snapshot } from './snapshot';
 
-const interval = 1000;
+import { defaultProcessView } from '../preferences';
 
 export function useProcessMonitor(generation: string) {
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [error, setError] = useState(false);
   const activity = useRef<(active: boolean) => void>(() => {});
+  const setIntervalMs = useRef<(value: number) => void>(() => {});
 
   useEffect(() => {
     let disposed = false;
@@ -16,6 +17,16 @@ export function useProcessMonitor(generation: string) {
     let pending = false;
     let timer: number | undefined;
     let fresh = true;
+    let interval: number = defaultProcessView.interval;
+    let origin = 0;
+
+    setIntervalMs.current = value => {
+      if (value === interval || disposed) return;
+      interval = value;
+      origin = performance.now();
+      window.clearTimeout(timer);
+      if (visible && !pending) void acquire(origin + interval);
+    };
 
     async function acquire(deadline: number) {
       const started = performance.now();
@@ -23,6 +34,7 @@ export function useProcessMonitor(generation: string) {
         timer = window.setTimeout(() => acquire(deadline), Math.ceil(deadline - started));
         return;
       }
+      origin = deadline;
       const request = epoch;
       pending = true;
       try {
@@ -45,7 +57,7 @@ export function useProcessMonitor(generation: string) {
           const now = performance.now();
           // Resume once after an old flight drains. Otherwise skip all elapsed ticks.
           const next = request === epoch
-            ? deadline + (Math.floor((now - deadline) / interval) + 1) * interval
+            ? origin + (Math.floor((now - origin) / interval) + 1) * interval
             : now;
           void acquire(next);
         }
@@ -75,5 +87,5 @@ export function useProcessMonitor(generation: string) {
     };
   }, [generation]);
 
-  return { snapshot, error, activity };
+  return { snapshot, error, activity, setIntervalMs };
 }

@@ -1,4 +1,5 @@
-import { useEffect, useId, useState, type ReactNode } from 'react';
+import { Component, createRef, useEffect, useId, useState, type ReactNode } from 'react';
+import { processIntervals, type ProcessView } from '../preferences';
 import { usePin, useProcessDisplay } from './window';
 import { t } from '../i18n';
 import { processTree, type Row, type System } from './snapshot';
@@ -26,6 +27,62 @@ function ProcessRow({ row, capacity, depth, expanded, toggle }: {
 }
 
 type Metric = 'cpu' | 'memory';
+
+function siblings(rows: Row[], { metric, direction }: ProcessView) {
+  if (!metric) return rows;
+  return [...rows].sort((a, b) => {
+    const left = a[metric].value;
+    const right = b[metric].value;
+    if (left === right) return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+    if (left === null) return 1;
+    if (right === null) return -1;
+    return direction === 'ascending' ? left - right : right - left;
+  });
+}
+
+type TableProps = { children: ReactNode; sort: string };
+class ProcessTable extends Component<TableProps> {
+  private table = createRef<HTMLTableElement>();
+
+  // Capture before React moves keyed nodes. A DOM move can blur a retained button.
+  getSnapshotBeforeUpdate(previous: TableProps) {
+    const table = this.table.current!;
+    const viewport = table.parentElement!;
+    const focus = document.activeElement;
+    const button = focus instanceof HTMLButtonElement && table.tBodies[0].contains(focus) ? focus : null;
+    const top = table.tHead!.getBoundingClientRect().bottom;
+    const bottom = viewport.getBoundingClientRect().bottom;
+    const anchors = [];
+    if (previous.sort === this.props.sort && (viewport.scrollTop || button)) {
+      for (const row of Array.from(table.tBodies[0].rows)) {
+        const rect = row.getBoundingClientRect();
+        if (rect.top >= bottom) break;
+        if (rect.bottom <= top) continue;
+        const anchor = { row, y: rect.top };
+        if (button && row.contains(button)) anchors.unshift(anchor);
+        else anchors.push(anchor);
+      }
+    }
+    return { anchors, button };
+  }
+
+  componentDidUpdate(_: TableProps, __: unknown, snapshot: ReturnType<ProcessTable['getSnapshotBeforeUpdate']>) {
+    const { anchors, button } = snapshot;
+    const anchor = anchors.find(item => item.row.isConnected);
+    if (button && document.activeElement !== button) {
+      const target = button.isConnected ? button : anchor?.row.querySelector('button')
+        ?? this.table.current!.querySelector('button');
+      target?.focus({ preventScroll: true });
+    }
+    if (anchor) {
+      this.table.current!.parentElement!.scrollTop += anchor.row.getBoundingClientRect().top - anchor.y;
+    }
+  }
+
+  render() {
+    return <table ref={this.table}>{this.props.children}</table>;
+  }
+}
 
 function MetricSummary({ total, system, resident }: { total: Row; system: System; resident: boolean }) {
   const id = useId();
@@ -82,8 +139,9 @@ function MetricSummary({ total, system, resident }: { total: Row; system: System
 }
 
 export function ProcessManagement({ generation }: { generation: string }) {
-  const { snapshot, error, activity } = useProcessMonitor(generation);
-  const { display, failed } = useProcessDisplay(activity);
+  const { snapshot, error, activity, setIntervalMs } = useProcessMonitor(generation);
+  const { display, failed, settings, change } = useProcessDisplay(activity);
+  useEffect(() => setIntervalMs.current(settings.interval), [setIntervalMs, settings.interval]);
   const pin = usePin();
   const [expanded, setExpanded] = useState(() => new Set(['hub', 'pool']));
 
@@ -104,21 +162,36 @@ export function ProcessManagement({ generation }: { generation: string }) {
     }
     rows.push(<ProcessRow key={row.key} row={row} depth={depth} expanded={open}
       toggle={toggle} capacity={snapshot?.system.memoryCapacity ?? null} />);
-    if (open) row.children.forEach(child => append(child, depth + 1));
+    if (open) siblings(row.children, settings).forEach(child => append(child, depth + 1));
   }
-  total?.children.forEach(row => append(row, 0));
+  if (total) siblings(total.children, settings).forEach(row => append(row, 0));
+
+  function header(metric: Metric, title: string) {
+    const direction = settings.metric === metric ? settings.direction : undefined;
+    return <th scope="col" aria-sort={direction}>
+      <button type="button" onClick={() => change({ ...settings, metric,
+        direction: direction === 'descending' ? 'ascending' : 'descending' })}>
+        {title}<span aria-hidden="true">{direction === 'descending' ? '↓' : direction ? '↑' : '↕'}</span>
+      </button>
+    </th>;
+  }
   const label = t('processManagement.pin');
-  return <main className="hub process-management" data-theme={display?.theme}>
+  return <main className="hub process-management" aria-label={t('processManagement.title')} data-theme={display?.theme}>
     <header>
-      <h1>{t('processManagement.title')}</h1>
+      <label>{t('processManagement.refresh')}
+        <select value={settings.interval} onChange={event => {
+          const interval = processIntervals.find(ms => ms === Number(event.target.value));
+          if (interval) change({ ...settings, interval });
+        }}>
+          {processIntervals.map(ms => <option key={ms} value={ms}>{t('processManagement.interval', { ms })}</option>)}
+        </select>
+      </label>
       <button type="button" title={label} aria-label={label} aria-pressed={pin.pinned}
         disabled={pin.pending} onClick={pin.toggle}>
         <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" stroke="currentColor"
           strokeWidth="2" strokeLinejoin="round" fill={pin.pinned ? 'currentColor' : 'none'}>
           <path d="M7 3h10l-1 9 4 4H4l4-4zM12 16v6" />
         </svg>
-        {label}
-        {pin.pinned && <span aria-hidden="true">✓</span>}
       </button>
     </header>
     {pin.failed && <div role="alert" className="process-error">{t('processManagement.pinError')}</div>}
@@ -128,13 +201,13 @@ export function ProcessManagement({ generation }: { generation: string }) {
         : busy && <span role="status" className="process-busy">{t('processManagement.loading')}</span>}
     </div>
     <div className="process-table" aria-busy={busy}>
-      {total && <table>
+      {total && <ProcessTable sort={String(settings.metric) + settings.direction}>
         <thead><tr>
           <th>{t('processManagement.process')}</th><th>{t('processManagement.pid')}</th>
-          <th>{t('processManagement.cpu')}</th><th>{memoryLabel}</th>
+          {header('cpu', t('processManagement.cpu'))}{header('memory', memoryLabel)}
         </tr></thead>
         <tbody>{rows}</tbody>
-      </table>}
+      </ProcessTable>}
     </div>
     <div role="status" className="process-error process-status">
       {error && t(snapshot ? 'processManagement.stale' : 'processManagement.error')}

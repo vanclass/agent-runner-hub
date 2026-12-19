@@ -82,7 +82,7 @@ test('automatic process tree keeps partial values, promotion and exit distinct',
   await expect(row(13).locator('td').last()).toHaveText('<0.1% (1.0 MiB)');
   await dialog.locator('.metric-heading button').last().hover();
   await expect(dialog.getByRole('tooltip')).toContainText(/usable physical memory.*WebView2.*Crashpad.*Task Manager/);
-  await dialog.locator('h1').hover();
+  await dialog.locator('header label').hover();
   await expect(total).toHaveText(['<0.1%', /^(Partial|일부) 10\.0%$/, '14.9% (2.38 GiB)', /^(Partial|일부) <0\.1% \(5\.0 MiB\)$/]);
   for (const [key, memory] of [['webview', '1'], ['hub', '2']]) {
     await expect(row(key).locator('small')).toHaveCount(2);
@@ -134,7 +134,7 @@ for (const [width, height] of [[500, 400], [820, 620]]) {
     const view = page.locator('.process-management');
     const headings = view.locator('.metric-heading button');
     const tips = view.getByRole('tooltip');
-    const away = view.locator('h1');
+    const away = view.locator('header label');
     const help = ['logical processors', 'Crashpad'];
     for (const index of [0, 1]) {
       await view.locator('header button').focus();
@@ -179,6 +179,50 @@ for (const [width, height] of [[500, 400], [820, 620]]) {
   });
 }
 
+test('sortable siblings retain raw precision and Hub settings', async ({ page }) => {
+  await page.goto('/tests/fixtures/hub.html?process');
+  await openAppMenu(page, 'tools');
+  await page.evaluate(() => {
+    const bridge = window.__TAURI_INTERNALS__;
+    const invoke = bridge.invoke;
+    const leaf = (pid, cpu, memory) => ({ pid, cpu, memory, name: 'leaf' });
+    bridge.invoke = async (cmd, args) => cmd !== 'hub_process_snapshot' ? invoke(cmd, args) : {
+      native: leaf(1, 2, 200), memoryKind: 'privateWorkingSet',
+      system: { cpu: 20, memoryCapacity: 10000, memoryUsed: 5000 },
+      webview: { processes: [leaf(7, null, null), leaf(6, 1.02, 101), leaf(5, 1.01, 102),
+        leaf(4, 1.01, 103), leaf(3, 10, 99)], complete: true },
+      runners: [{ session: 's', tab: null, complete: true, processes: [leaf(8, 99, 1)] }],
+    };
+  });
+  await appItem(page, 'process-management').click();
+  await page.locator('[data-process=webview] button').click();
+  const cpu = page.locator('thead th:nth-child(3) button');
+  const memory = page.locator('thead th:last-child button');
+  const order = () => page.locator('.process-leaf').evaluateAll(rows => rows.map(r => Number(r.dataset.process)));
+  await cpu.press('Enter');
+  await expect(page.locator('thead [aria-sort]')).toHaveAttribute('aria-sort', 'descending');
+  await expect(page.locator('tbody tr').first()).toHaveAttribute('data-process', 'pool');
+  expect(await order()).toEqual([3, 6, 4, 5, 7]);
+  await cpu.press('Space');
+  expect(await order()).toEqual([4, 5, 6, 3, 7]);
+  await memory.click();
+  expect(await order()).toEqual([4, 5, 6, 3, 7]);
+  await memory.click();
+  expect(await order()).toEqual([3, 6, 5, 4, 7]);
+  const refresh = page.locator('.process-management select');
+  await refresh.focus();
+  await refresh.press('ArrowDown');
+  await expect(refresh).toHaveValue('2000');
+  await page.locator('.process-management header button').press('Space');
+  await expect(page.locator('.process-management header button')).toHaveAttribute('aria-pressed', 'true');
+  await page.evaluate(() => window.closeProcesses());
+  await openAppMenu(page, 'tools');
+  await appItem(page, 'process-management').click();
+  await expect(page.locator('.process-management select')).toHaveValue('2000');
+  await expect(page.locator('.process-management header button')).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.locator('thead th:last-child')).toHaveAttribute('aria-sort', 'ascending');
+});
+
 test('minimum size keeps the inspected session in place during membership changes', async ({ page }, info) => {
   await page.goto('/tests/fixtures/hub.html?process');
   await openAppMenu(page, 'tools');
@@ -189,7 +233,7 @@ test('minimum size keeps the inspected session in place during membership change
     bridge.invoke = async (cmd, args) => {
       if (cmd !== 'hub_process_snapshot') return invoke(cmd, args);
       // One byte below 1 GiB must not round to 1024.0 MiB.
-      const leaf = pid => ({ name: 'worker', pid, cpu: window.change && pid === 114 ? 100 : 0, memory: 1073741823 });
+      const leaf = pid => ({ name: 'worker', pid, cpu: window.change && pid === 114 ? 80 : pid - 40, memory: 1073741823 });
       return {
         native: leaf(1), webview: { processes: [], complete: false }, memoryKind: 'privateWorkingSet',
         system: { cpu: 100, memoryCapacity: 1073741824, memoryUsed: 1073741824 },
@@ -206,6 +250,7 @@ test('minimum size keeps the inspected session in place during membership change
   await expect(page.getByRole('tooltip')).toContainText('logical processors');
   await page.keyboard.press('Escape');
   await expect(page.getByRole('tooltip')).toHaveCount(0);
+  await page.locator('thead th:nth-child(3) button').click();
   const row = page.locator('[data-process="session-14"]');
   const button = row.getByRole('button');
   await page.evaluate(() => {
@@ -229,7 +274,7 @@ test('minimum size keeps the inspected session in place during membership change
   const cards = await page.locator('.process-metric').evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().y));
   expect(cards[1]).toBe(cards[0]);
   await page.evaluate(() => { window.change = true; });
-  await expect(row).toContainText('100.0%');
+  await expect(row).toContainText('80.0%');
   await expect(button).toBeFocused();
   await expect(button).toHaveAttribute('aria-expanded', 'true');
   const after = await metrics();
@@ -328,6 +373,8 @@ test('slow deadlines are skipped, hidden work retires and restore takes a fresh 
   await page.evaluate(() => window.complete(null));
   await expect(page.locator('.process-summary .hub-family dd').first()).toHaveText(/Unavailable|확인 불가/);
   await page.evaluate(() => window.activity.onmessage(false));
+  const interval = page.locator('.process-management select');
+  await interval.selectOption('500');
   await page.clock.runFor(3000);
   expect(await requests()).toHaveLength(3);
   await page.evaluate(() => {
@@ -337,6 +384,25 @@ test('slow deadlines are skipped, hidden work retires and restore takes a fresh 
   const restored = await requests();
   expect(restored).toHaveLength(4);
   expect(restored[3]).toEqual([start + 9200, true]);
+  await page.evaluate(() => window.complete(null));
+  await page.clock.runFor(500);
+  expect((await requests())[4]).toEqual([start + 9700, false]);
+  await interval.selectOption('5000');
+  await interval.selectOption('2000');
+  await page.clock.runFor(4200);
+  expect(await requests()).toHaveLength(5);
+  await page.evaluate(() => window.complete(2));
+  await page.clock.runFor(1800);
+  expect((await requests())[5]).toEqual([start + 15700, false]);
+  await page.evaluate(() => window.complete(3));
+  for (const value of ['500', '1000', '5000']) await interval.selectOption(value);
+  await page.clock.runFor(4999);
+  expect(await requests()).toHaveLength(6);
+  await page.clock.runFor(1);
+  expect((await requests())[6]).toEqual([start + 20700, false]);
+  await page.evaluate(() => { window.closeProcesses(); window.complete(4); });
+  await page.clock.runFor(10000);
+  expect(await requests()).toHaveLength(7);
 });
 
 test('compact Tools keeps refresh status and missing readings distinct', async ({ page }, info) => {
@@ -370,7 +436,7 @@ test('compact Tools keeps refresh status and missing readings distinct', async (
   await dialog.screenshot({ path: info.outputPath('loading.png') });
   await page.evaluate(() => { window.first = window.finish; window.finish(); });
   await expect(dialog.locator('dd')).toHaveText(['확인 불가', '확인 불가', '확인 불가', '일부 0.0 MiB']);
-  await expect(dialog.locator('thead th').last()).toHaveText('상주 메모리');
+  await expect(dialog.locator('thead button').last()).toHaveAccessibleName('상주 메모리');
   await expect(dialog.locator('.process-metric dt')).toHaveText(['PC 전체', '허브 계열', 'PC 전체', '허브 계열']);
   await expect.poll(() => page.evaluate(() => window.finish !== window.first)).toBe(true);
   await expect(dialog.locator('.process-busy')).toHaveCount(0);
@@ -392,6 +458,9 @@ test('compact Tools keeps refresh status and missing readings distinct', async (
   await expect(dialog.locator('.process-error')).toBeEmpty();
   const pin = dialog.getByRole('button', { name: '항상 위에 표시' });
   await expect(pin).toHaveAttribute('title', '항상 위에 표시');
+  await expect(pin).toHaveText('');
+  await expect(dialog.locator('h1')).toHaveCount(0);
+  await expect(dialog.getByRole('combobox', { name: '새로 고침 간격' })).toHaveValue('1000');
   await expect(pin).toHaveAttribute('aria-pressed', 'false');
   await pin.click();
   await expect(pin).toHaveAttribute('aria-pressed', 'true');

@@ -10,6 +10,17 @@ pub(crate) struct Display {
     language: String,
     theme: String,
     tabs: Vec<Tab>,
+    settings: ViewSettings,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ViewSettings {
+    interval: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    metric: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    direction: Option<String>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -29,6 +40,7 @@ impl Display {
 struct Projection {
     display: Option<Display>,
     listener: Option<Channel<Display>>,
+    changes: Option<Channel<ViewSettings>>,
     activity: Option<Channel<bool>>,
     active: Option<bool>,
 }
@@ -47,6 +59,7 @@ pub(crate) fn destroyed<R: Runtime>(window: &Window<R>) {
         LABEL => {
             let mut projection = state.projection.lock().unwrap();
             projection.listener = None;
+            projection.changes = None;
             projection.activity = None;
             projection.active = None;
             window.state::<Arc<Monitor>>().retire();
@@ -118,11 +131,22 @@ pub(crate) fn hub_process_subscribe<R: Runtime>(
 }
 
 #[tauri::command]
+pub(crate) fn hub_process_settings<R: Runtime>(
+    window: Window<R>, state: State<'_, ProcessWindow>, settings: ViewSettings,
+) -> Result<(), String> {
+    if window.label() != LABEL { return Err("Expected process window".into()); }
+    let changes = state.projection.lock().unwrap().changes.clone().ok_or("Missing Hub listener")?;
+    changes.send(settings).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub(crate) async fn hub_process_open<R: Runtime>(
     window: Window<R>, state: State<'_, ProcessWindow>, monitor: State<'_, Arc<Monitor>>,
+    changes: Channel<ViewSettings>,
 ) -> Result<(), String> {
     if window.label() != "main" { return Err("Expected Hub window".into()); }
     let _opening = state.opening.lock().await;
+    state.projection.lock().unwrap().changes = Some(changes);
     if state.exiting.load(Ordering::Acquire) { return Err("Hub is exiting".into()); }
     let view = match window.get_webview_window(LABEL) {
         Some(existing) => existing,
@@ -156,22 +180,38 @@ pub(crate) async fn hub_process_pin<R: Runtime>(
     }
     #[cfg(windows)]
     {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowLongW, GWL_EXSTYLE, WS_EX_TOPMOST};
-        // Tao queues an asynchronous SetWindowPos. Observe the actual style without
-        // repeating the setter or blocking the UI thread while the change settles.
+        // Keep Tao's flags in sync for subsequent frame changes. Its asynchronous
+        // position request and style rewrite alone don't confirm a Z-order move.
+        let (send, receive) = std::sync::mpsc::channel();
+        window.clone().run_on_main_thread(move || {
+            let _ = send.send(apply_pin(&window, pinned));
+        }).map_err(|e| e.to_string())?;
         tauri::async_runtime::spawn_blocking(move || {
-            let deadline = std::time::Instant::now() + crate::window_activation::ACTIVATION_WAIT;
-            loop {
-                let hwnd = window.hwnd().map_err(|e| e.to_string())?;
-                let style = unsafe { GetWindowLongW(hwnd.0, GWL_EXSTYLE) };
-                let actual = style as u32 & WS_EX_TOPMOST != 0;
-                if pinned.is_none() || pinned == Some(actual) || std::time::Instant::now() >= deadline {
-                    return Ok(actual);
-                }
-                std::thread::sleep(std::time::Duration::from_millis(15));
-            }
-        }).await.map_err(|error| error.to_string())?
+            receive.recv_timeout(crate::window_activation::ACTIVATION_WAIT)
+                .map_err(|e| e.to_string())?
+        }).await.map_err(|e| e.to_string())?
     }
     #[cfg(target_os = "macos")]
     window.is_always_on_top().map_err(|e| e.to_string())
+}
+
+#[cfg(windows)]
+fn apply_pin<R: Runtime>(window: &WebviewWindow<R>, pinned: Option<bool>) -> Result<bool, String> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongW, SetWindowPos, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOOWNERZORDER, WS_EX_TOPMOST,
+    };
+    let hwnd = window.hwnd().map_err(|e| e.to_string())?.0;
+    if let Some(value) = pinned {
+        let order = if value { HWND_TOPMOST } else { HWND_NOTOPMOST };
+        // Move this root alone. Without NOOWNERZORDER a successful request
+        // can leave the window in the ordinary band on Windows.
+        let flags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER;
+        if unsafe { SetWindowPos(hwnd, order, 0, 0, 0, 0, flags) } == 0 {
+            return Err(format!("SetWindowPos: {}", std::io::Error::last_os_error()));
+        }
+    }
+    let style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) };
+    if style == 0 { return Err("Process window style unavailable".into()); }
+    Ok(style as u32 & WS_EX_TOPMOST != 0)
 }

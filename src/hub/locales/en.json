@@ -4,6 +4,8 @@
     "cpu": "CPU",
     "title": "Process Management",
     "pin": "Always on top",
+    "refresh": "Refresh interval",
+    "interval": "{{ms}} ms",
     "pinError": "Could not confirm the always-on-top setting.",
     "displayError": "Could not load Hub appearance and tab names.",
     "process": "Process",
