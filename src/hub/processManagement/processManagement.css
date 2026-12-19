@@ -17,10 +17,11 @@
   border-color: var(--accent);
 }
 .process-status { min-height: 20px; font-size: 13px; }
-.process-summary button {
+.metric-heading h2 { margin: 0; font-size: inherit; }
+.metric-heading button {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: flex-start;
   gap: 5px;
   width: 100%;
   padding: 0;
@@ -30,7 +31,7 @@
   font: inherit;
   cursor: help;
 }
-.process-summary button span {
+.metric-heading button span {
   border: 1px solid currentColor;
   border-radius: 50%;
   flex: 0 0 16px;
@@ -40,19 +41,34 @@
 }
 .process-summary {
   position: relative;
-  text-align: end;
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   flex: 1;
   gap: 12px;
-  margin: 0;
 }
-.process-summary div {
-  flex: 1;
+.process-metric {
   background: var(--toolbar);
   border-radius: 8px;
   padding: 10px 14px;
 }
-.process-summary dt { color: var(--muted); font-weight: 500; }
+/* Fixed line boxes keep both cards aligned when Korean and Latin labels use different fallback fonts. */
+.metric-heading { color: var(--muted); font-weight: 500; line-height: 20px; }
+.process-metric dl { margin: 6px 0 0; }
+.process-metric dl div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  height: 30px;
+  line-height: 30px;
+}
+.process-metric dt { color: var(--muted); white-space: nowrap; }
+.process-metric dd { margin: 0; text-align: end; white-space: nowrap; }
+.process-metric strong { font-size: clamp(16px, 2.4vw, 20px); font-weight: 650; }
+.process-metric .hub-family strong { color: var(--accent); }
+.process-table strong { font-weight: 600; }
+.reading-amount { color: var(--muted); font-size: 12px; font-weight: 400; }
+.reading-unavailable { color: var(--muted); font-weight: 400; }
 .process-summary [role=tooltip] {
   position: absolute;
   inset-inline: 0;
@@ -67,12 +83,7 @@
   line-height: 1.5;
   text-align: start;
 }
-.process-summary div:last-child [role=tooltip] { margin-left: auto; }
-.process-summary dd {
-  font-size: clamp(17px, 2.6vw, 22px);
-  font-weight: 650;
-  margin: 4px 0 0;
-}
+.process-metric:last-child [role=tooltip] { margin-left: auto; }
 .process-summary small, .process-table small {
   color: var(--attention);
   font-size: 12px;
@@ -184,28 +195,16 @@
 }
 .process-peer th, .process-peer td { padding-block: 13px; }
 .process-peer th button span { color: var(--accent); }
-.process-peer td:last-child { position: relative; }
-.memory-share {
-  position: absolute;
-  inset: auto 12px 6px;
-  height: 3px;
-  background: var(--border);
-  border-radius: 3px;
-  overflow: hidden;
-}
-.memory-share span { display: block; height: 100%; background: var(--accent); }
-.process-summary button:hover { color: var(--accent); }
+.metric-heading button:hover { color: var(--accent); }
 .process-table:empty { display: none; }
 .process-table tbody tr:hover { background: var(--hover); }
 @media (max-width: 680px) {
   .process-actions { flex-wrap: wrap; gap: 8px; }
   .process-summary { flex-basis: 100%; gap: 8px; }
-  .process-summary div { padding: 8px; }
+  .process-metric { padding: 8px; }
   .process-table small { display: block; margin: 0; }
-  .memory-share { inset-inline: 6px; }
-  .process-summary dt { font-size: 12px; }
-  .process-summary div:last-child { flex-grow: 1.2; }
-  .process-summary button { text-align: end; }
+  .process-summary { grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); }
+  .process-metric dt, .metric-heading { font-size: 12px; }
   .process-table table, .process-peer { font-size: 12px; line-height: 18px; }
   .process-table tbody tr:not(.process-leaf) { height: 55px; }
   .process-table tr.process-peer { height: 63px; }

@@ -12,15 +12,17 @@
     "runner": "Runner",
     "privateWorkingSet": "Private working set",
     "resident": "Resident memory",
-    "residentNote": "macOS resident memory includes shared pages. Bars show each group’s share of measured memory. WebView helpers are excluded.",
-    "cpuHelp": "100% is the combined capacity of all logical processors. Partial totals include only processes with readings.",
+    "residentNote": "macOS resident memory includes shared pages. PC-wide CPU and memory are not measured on macOS, so memory percentages are unavailable. WebView helpers are excluded.",
+    "cpuHelp": "100% is the combined capacity of all logical processors. PC total is the share of processor time that was not idle over the same interval. Hub family adds the measured Hub, Runner and pool processes; partial totals include only processes with readings. Recent Windows 11 Task Manager uses the same time basis; older builds and its CPU Utility column scale with clock speed and can differ.",
     "loading": "Measuring usage…",
     "error": "Measurement failed. Waiting for the next sample.",
     "stale": "Measurement failed. Showing the last readings.",
     "unavailable": "Unavailable",
     "partial": "Partial",
-    "observed": "Observed total",
-    "note": "Windows private working set excludes shared pages. Bars show each group’s share of measured memory. Views can share WebView2 processes. Crashpad is excluded from WebView, Hub and overall totals."
+    "note": "Percentages use usable physical memory, which excludes hardware-reserved memory. PC total is memory that is not available, including modified and compressed pages. Hub family counts each process’s private working set once and excludes shared pages. Views can share WebView2 processes, and Crashpad is excluded, so WebView, Hub and Hub family totals are partial. Task Manager’s Performance header shows installed memory, which includes the reserved part.",
+    "memory": "Memory",
+    "pcTotal": "PC total",
+    "hubFamily": "Hub family"
   },
   "avatar": {
     "title": "Account Avatar Settings",

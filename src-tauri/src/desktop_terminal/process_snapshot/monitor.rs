@@ -1,4 +1,4 @@
-use super::{Counter, Process};
+use super::{Counter, Process, Processors};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -30,6 +30,7 @@ impl Drop for Flight {
 pub(super) struct Baseline {
     processors: u32,
     counters: HashMap<u32, Counter>,
+    system: Option<Processors>,
 }
 
 impl Baseline {
@@ -45,6 +46,16 @@ impl Baseline {
                 .and_then(|start| end.usage(start, self.processors));
         }
         self.counters.insert(process.pid, end);
+    }
+
+    // Uses the same continuity rules as process rates. A missing sample breaks the baseline.
+    pub(super) fn observe_system(&mut self, before: &Self, sample: Option<Processors>) -> Option<f64> {
+        self.system = sample;
+        let (end, start) = (sample?, before.system?);
+        if self.processors == 0 || self.processors != before.processors {
+            return None;
+        }
+        end.usage(&start)
     }
 }
 

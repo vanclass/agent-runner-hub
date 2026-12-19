@@ -12,8 +12,12 @@ test('automatic process tree keeps partial values, promotion and exit distinct',
       if (command !== 'hub_process_snapshot') return original(command, args);
       const n = ++window.samples;
       const leaf = (pid, cpu) => ({ pid, cpu, name: 'worker.exe', memory: 1048576 });
+      const GiB = 1073741824;
       return {
         memoryKind: 'privateWorkingSet',
+        system: n === 1 ? { cpu: 40, memoryCapacity: 10 * 1048576, memoryUsed: 6 * 1048576 }
+          : n === 4 ? { cpu: null, memoryCapacity: null, memoryUsed: null }
+          : { cpu: n === 2 ? 0.01 : 23.4, memoryCapacity: 16 * GiB, memoryUsed: Math.round(2.384 * GiB) },
         native: n === 4 ? { ...leaf(10, 0), memory: null } : leaf(10, 0),
         webview: n === 2 ? { complete: true, processes: [leaf(14, 2)] } : { complete: false, processes: [] },
         runners: n > 2 ? [] : [
@@ -35,12 +39,25 @@ test('automatic process tree keeps partial values, promotion and exit distinct',
   const row = id => page.locator(`[data-process="${id}"]`);
   const dialog = page.locator('.process-management');
   const total = dialog.locator('.process-summary dd');
-  await expect(total).toHaveText([/8\.0%/, /4\.0 MiB/]);
+  await expect(total).toHaveText(['40.0%', /^(Partial|일부) 8\.0%$/, '60.0% (6.0 MiB)', /^(Partial|일부) 40\.0% \(4\.0 MiB\)$/]);
+  await expect(dialog.locator('.process-metric h2')).toHaveText([/CPU/, /Memory|메모리/]);
+  await expect(dialog.locator('.process-metric dt')).toHaveText([/PC total|PC 전체/, /Hub family|허브 계열/,
+    /PC total|PC 전체/, /Hub family|허브 계열/]);
+  const boxes = await dialog.locator('.process-metric, .process-metric dl > div').evaluateAll(nodes =>
+    nodes.map(node => node.getBoundingClientRect()).map(({ x, y, width }) => ({ x, y, width })));
+  // CPU comes first, and both cards align their PC total and Hub family rows.
+  expect(boxes[3].x).toBeGreaterThan(boxes[0].x + boxes[0].width);
+  expect(boxes[3].y).toBe(boxes[0].y);
+  expect(boxes[4].y).toBe(boxes[1].y);
+  expect(boxes[5].y).toBe(boxes[2].y);
   await expect(dialog.locator('thead th').last()).toHaveText(/Private working set|전용 작업 집합/);
   await expect(total.locator('small')).toHaveCount(2);
   await expect(row('hub')).toContainText('0.0%');
   await expect(row('hub')).toContainText('1.0 MiB');
-  await expect(row('session-one').locator('.memory-share span')).toHaveAttribute('style', /50%/);
+  await expect(dialog.locator('.memory-share')).toHaveCount(0);
+  await expect(row('session-one').locator('td').last()).toHaveText('20.0% (2.0 MiB)');
+  await expect(row('session-one').locator('td').last().locator('strong')).toHaveText('20.0%');
+  await expect(row('session-one').locator('.reading-amount')).toHaveText('(2.0 MiB)');
   await expect(row('session-one')).toContainText('Plan the desktop shell');
   await expect(row('session-one')).toContainText(/Partial|일부/);
   await expect(row('webview')).toContainText(/Unavailable|확인 불가/);
@@ -61,11 +78,12 @@ test('automatic process tree keeps partial values, promotion and exit distinct',
   await expect(promoted).toBeFocused();
   await expect(row(13)).toBeVisible();
   await expect(row('session-two')).toContainText('A very long Runner name');
-  await expect(row('pool')).toContainText('0.0 MiB');
-  await dialog.locator('dt button').last().hover();
-  await expect(dialog.getByRole('tooltip')).toContainText(/WebView2.*Crashpad/);
+  await expect(row('pool').locator('td').last()).toHaveText('0.0% (0.0 MiB)');
+  await expect(row(13).locator('td').last()).toHaveText('<0.1% (1.0 MiB)');
+  await dialog.locator('.metric-heading button').last().hover();
+  await expect(dialog.getByRole('tooltip')).toContainText(/usable physical memory.*WebView2.*Crashpad.*Task Manager/);
   await dialog.locator('h1').hover();
-  await expect(total).toHaveText([/10\.0%/, /5\.0 MiB/]);
+  await expect(total).toHaveText(['<0.1%', /^(Partial|일부) 10\.0%$/, '14.9% (2.38 GiB)', /^(Partial|일부) <0\.1% \(5\.0 MiB\)$/]);
   for (const [key, memory] of [['webview', '1'], ['hub', '2']]) {
     await expect(row(key).locator('small')).toHaveCount(2);
     await expect(row(key)).toContainText(memory + '.0 MiB');
@@ -84,9 +102,11 @@ test('automatic process tree keeps partial values, promotion and exit distinct',
   await expect(row('session-two')).toHaveCount(0);
   await expect(row('hub')).toContainText('1.0 MiB');
   await page.clock.fastForward(1000);
-  await expect(total.last()).toHaveText(/Unavailable|확인 불가/);
-  await expect(total.first()).toContainText('0.0%');
-  await expect(row('pool')).toContainText('0.0 MiB');
+  await expect(total.nth(0)).toHaveText(/^(Unavailable|확인 불가)$/);
+  await expect(total.nth(1)).toContainText('0.0%');
+  await expect(total.nth(2)).toHaveText(/^(Unavailable|확인 불가)$/);
+  await expect(total.nth(3)).toHaveText(/^(Unavailable|확인 불가)$/);
+  await expect(row('pool').locator('td').last()).toHaveText('0.0 MiB');
   await page.evaluate(() => window.closeProcesses());
   await expect(page.locator('.process-management')).toHaveCount(0);
   await page.clock.fastForward(3000);
@@ -103,6 +123,7 @@ for (const [width, height] of [[500, 400], [820, 620]]) {
       let sample = 0;
       bridge.invoke = async (command, args) => command !== 'hub_process_snapshot' ? invoke(command, args) : {
         memoryKind: 'privateWorkingSet',
+        system: { cpu: 50, memoryCapacity: 1073741824, memoryUsed: 536870912 },
         native: { pid: 1, name: 'hub', cpu: ++sample, memory: 0 },
         webview: { processes: [], complete: true },
         runners: [],
@@ -111,7 +132,7 @@ for (const [width, height] of [[500, 400], [820, 620]]) {
     await appItem(page, 'process-management').click();
     await page.setViewportSize({ width, height });
     const view = page.locator('.process-management');
-    const headings = view.locator('dt button');
+    const headings = view.locator('.metric-heading button');
     const tips = view.getByRole('tooltip');
     const away = view.locator('h1');
     const help = ['logical processors', 'Crashpad'];
@@ -141,7 +162,7 @@ for (const [width, height] of [[500, 400], [820, 620]]) {
       await other.hover();
       await page.keyboard.press('Escape');
       await expect(tips).toHaveCount(0);
-      const cpu = view.locator('.process-summary dd').first();
+      const cpu = view.locator('.process-summary .hub-family dd').first();
       await expect(cpu).not.toHaveText(await cpu.innerText());
       await expect(tips).toHaveCount(0);
       await expect(headings.nth(index)).toBeFocused();
@@ -167,9 +188,11 @@ test('minimum size keeps the inspected session in place during membership change
     window.change = false;
     bridge.invoke = async (cmd, args) => {
       if (cmd !== 'hub_process_snapshot') return invoke(cmd, args);
-      const leaf = pid => ({ name: 'worker', pid, cpu: window.change && pid === 114 ? 100 : 0, memory: 1048576 });
+      // One byte below 1 GiB must not round to 1024.0 MiB.
+      const leaf = pid => ({ name: 'worker', pid, cpu: window.change && pid === 114 ? 100 : 0, memory: 1073741823 });
       return {
         native: leaf(1), webview: { processes: [], complete: false }, memoryKind: 'privateWorkingSet',
+        system: { cpu: 100, memoryCapacity: 1073741824, memoryUsed: 1073741824 },
         runners: Array.from({ length: 24 }, (_, i) => ({
           session: String(i), tab: String(i), complete: true, processes: [leaf(100 + i)],
         })).slice(window.change ? 1 : 0),
@@ -178,7 +201,7 @@ test('minimum size keeps the inspected session in place during membership change
   });
   await appItem(page, 'process-management').click();
   await page.setViewportSize({ width: 500, height: 400 });
-  const cpu = page.locator('dt button').first();
+  const cpu = page.locator('.metric-heading button').first();
   await cpu.focus();
   await expect(page.getByRole('tooltip')).toContainText('logical processors');
   await page.keyboard.press('Escape');
@@ -202,6 +225,9 @@ test('minimum size keeps the inspected session in place during membership change
   }));
   const before = await metrics();
   expect(before.overflow).toBe(false);
+  await expect(row.locator('td').last()).toHaveText('100.0% (1.00 GiB)');
+  const cards = await page.locator('.process-metric').evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().y));
+  expect(cards[1]).toBe(cards[0]);
   await page.evaluate(() => { window.change = true; });
   await expect(row).toContainText('100.0%');
   await expect(button).toBeFocused();
@@ -227,6 +253,7 @@ test('reopen ignores a late response addressed to the retired view', async ({ pa
       if (window.calls.length === 1) await new Promise(resolve => { window.release = resolve; });
       return {
         memoryKind: 'privateWorkingSet',
+        system: { cpu: 5, memoryCapacity: 104857600, memoryUsed: 52428800 },
         native: { pid: 10, name: 'Hub', cpu: sequence, memory: null },
         webview: { processes: [], complete: false },
         runners: [{ session: 'one', tab: 'first', complete: true, processes: [
@@ -246,7 +273,7 @@ test('reopen ignores a late response addressed to the retired view', async ({ pa
     }
   }
   await page.evaluate(() => window.release());
-  await expect(page.locator('.process-summary dd')).toHaveText([/2\.0%/, /1\.0 MiB/]);
+  await expect(page.locator('.process-summary dd')).toHaveText(['5.0%', /2\.0%/, '50.0% (50.0 MiB)', /1\.0% \(1\.0 MiB\)/]);
   const session = page.locator('[data-process="session-one"]');
   await expect(session.locator('small')).toHaveCount(1);
   await expect(session.locator('td').last()).toContainText(/Partial|일부/);
@@ -269,6 +296,7 @@ test('slow deadlines are skipped, hidden work retires and restore takes a fresh 
       return new Promise(resolve => {
         window.complete = cpu => resolve({
           memoryKind: 'privateWorkingSet',
+          system: { cpu: null, memoryCapacity: null, memoryUsed: null },
           native: { pid: 10, name: 'Hub', cpu, memory: 0 },
           webview: { processes: [], complete: false },
           runners: [],
@@ -294,11 +322,11 @@ test('slow deadlines are skipped, hidden work retires and restore takes a fresh 
   await page.evaluate(() => { window.suspend(false); window.suspend(false); });
   expect(await requests()).toHaveLength(2);
   await page.evaluate(() => window.complete(99));
-  await expect(page.locator('.process-summary dd').first()).toContainText('1.0%');
+  await expect(page.locator('.process-summary .hub-family dd').first()).toContainText('1.0%');
   const [[start], [next, fresh], [resume, reset]] = await requests();
   expect([next - start, fresh, resume - start, reset]).toEqual([3000, false, 6200, true]);
   await page.evaluate(() => window.complete(null));
-  await expect(page.locator('.process-summary dd').first()).toHaveText(/Unavailable|확인 불가/);
+  await expect(page.locator('.process-summary .hub-family dd').first()).toHaveText(/Unavailable|확인 불가/);
   await page.evaluate(() => window.activity.onmessage(false));
   await page.clock.runFor(3000);
   expect(await requests()).toHaveLength(3);
@@ -326,6 +354,7 @@ test('compact Tools keeps refresh status and missing readings distinct', async (
       : new Promise((resolve, reject) => {
         window.finish = () => resolve({
           memoryKind: 'resident',
+          system: { cpu: null, memoryCapacity: null, memoryUsed: null },
           native: { pid: 10, name: 'hub.exe', cpu: null, memory: 0 },
           webview: { processes: [], complete: false },
           runners: null,
@@ -340,15 +369,16 @@ test('compact Tools keeps refresh status and missing readings distinct', async (
   await expect(dialog.locator('.process-busy')).toBeVisible();
   await dialog.screenshot({ path: info.outputPath('loading.png') });
   await page.evaluate(() => { window.first = window.finish; window.finish(); });
-  await expect(dialog.locator('dd')).toHaveText(['확인 불가', '일부 0.0 MiB']);
+  await expect(dialog.locator('dd')).toHaveText(['확인 불가', '확인 불가', '확인 불가', '일부 0.0 MiB']);
   await expect(dialog.locator('thead th').last()).toHaveText('상주 메모리');
+  await expect(dialog.locator('.process-metric dt')).toHaveText(['PC 전체', '허브 계열', 'PC 전체', '허브 계열']);
   await expect.poll(() => page.evaluate(() => window.finish !== window.first)).toBe(true);
   await expect(dialog.locator('.process-busy')).toHaveCount(0);
   await expect(dialog.locator('.memory-share')).toHaveCount(0);
   await expect(dialog.locator('[data-process="pool"]')).toContainText('확인 불가');
   await dialog.screenshot({ path: info.outputPath('compact.png') });
   const before = await dialog.locator('table').boundingBox();
-  await dialog.locator('dt button').last().focus();
+  await dialog.locator('.metric-heading button').last().focus();
   await expect(dialog.getByRole('tooltip')).toContainText('공유 페이지');
   await page.keyboard.press('Escape');
   await expect(dialog.getByRole('tooltip')).toHaveCount(0);
@@ -356,7 +386,7 @@ test('compact Tools keeps refresh status and missing readings distinct', async (
   expect(await dialog.locator('table').boundingBox()).toEqual(before);
   await page.evaluate(() => { window.previous = window.finish; window.fail(); });
   await expect(dialog.locator('.process-error')).toContainText('마지막');
-  await expect(dialog.locator('dd')).toHaveText(['확인 불가', '일부 0.0 MiB']);
+  await expect(dialog.locator('dd')).toHaveText(['확인 불가', '확인 불가', '확인 불가', '일부 0.0 MiB']);
   await expect.poll(() => page.evaluate(() => window.finish !== window.previous)).toBe(true);
   await page.evaluate(() => window.finish());
   await expect(dialog.locator('.process-error')).toBeEmpty();

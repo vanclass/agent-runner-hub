@@ -1,7 +1,7 @@
 use super::*;
 use crate::desktop_terminal::{job::Job, pty::{attachment::Binding, OpenRequest}};
 use std::sync::Arc;
-use super::super::{Baseline, Monitor};
+use super::super::{Baseline, Monitor, Processors};
 
 #[test]
 fn private_coverage_requires_supported_result() {
@@ -14,6 +14,47 @@ fn private_coverage_requires_supported_result() {
     assert_eq!(private_bytes(true, &counters), Some(0));
     counters.PrivateWorkingSetSize = usize::MAX;
     assert_eq!(private_bytes(true, &counters), None);
+}
+
+#[test]
+fn physical_memory_requires_valid_capacity() {
+    let mut status: MEMORYSTATUSEX = unsafe { zeroed() };
+    assert_eq!(physical(true, &status), None);
+    status.ullTotalPhys = 16 << 30;
+    status.ullAvailPhys = 12 << 30;
+    assert_eq!(physical(false, &status), None);
+    assert_eq!(physical(true, &status), Some((16 << 30, 4 << 30)));
+    status.ullAvailPhys = 16 << 30;
+    assert_eq!(physical(true, &status), Some((16 << 30, 0)));
+    status.ullAvailPhys = (16 << 30) + 1;
+    assert_eq!(physical(true, &status), None);
+}
+
+#[test]
+fn system_cpu_follows_process_continuity() {
+    let times = |idle, total| Some(Processors { idle, total });
+    let mut history = Baseline::default();
+    let mut step = |count, sample| {
+        let mut next = Baseline::new(count);
+        let cpu = next.observe_system(&history, sample);
+        history = next;
+        cpu
+    };
+    assert_eq!(step(4, times(100, 400)), None);
+    assert_eq!(step(4, times(400, 800)), Some(25.));
+    assert_eq!(step(4, times(400, 800)), None);
+    assert_eq!(step(4, times(1_000_399, 1_000_800)), Some(1e-4));
+    assert_eq!(step(4, times(1_000_399, 1_000_700)), None);
+    assert_eq!(step(4, times(1_000_500, 1_000_800)), None);
+    assert_eq!(step(4, None), None);
+    assert_eq!(step(4, times(1_000_600, 1_000_900)), None);
+    assert_eq!(step(4, times(1_000_600, 1_001_000)), Some(100.));
+    assert_eq!(step(8, times(1_000_700, 1_001_100)), None);
+    assert_eq!(step(0, times(1_000_800, 1_001_200)), None);
+    assert_eq!(step(0, times(1_000_900, 1_001_300)), None);
+    let start = Processors { idle: 10, total: 20 };
+    assert_eq!(Processors { idle: 9, total: 30 }.usage(&start), None);
+    assert_eq!(Processors { idle: 30, total: 25 }.usage(&start), None);
 }
 
 #[test]
@@ -203,4 +244,40 @@ fn installed_process_snapshot() {
         std::thread::sleep(Duration::from_millis(100));
     }
     panic!("Runner exit or command did not settle");
+}
+
+#[test]
+#[ignore = "Prints actual host readings and overhead for manual comparison"]
+fn host_system_readings() {
+    let processors = processors();
+    let pid = std::process::id();
+    let mut history = Baseline::new(processors);
+    let mut native = Process::new(pid);
+    history.observe_system(&Baseline::default(), processor_times());
+    let sample = read(pid, Some(&mut native));
+    history.observe(&Baseline::default(), &mut native, sample);
+    let start = Instant::now();
+    let rounds = 1000;
+    for _ in 0..rounds {
+        std::hint::black_box((processor_times(), physical_memory()));
+    }
+    let system = start.elapsed() / rounds;
+    let start = Instant::now();
+    for _ in 0..rounds {
+        std::hint::black_box(read(pid, Some(&mut Process::new(pid))));
+    }
+    let process = start.elapsed() / rounds;
+    println!("overhead system={system:?} process={process:?} per sample");
+    for _ in 0..5 {
+        std::thread::sleep(Duration::from_secs(1));
+        let mut next = Baseline::new(processors);
+        let cpu = next.observe_system(&history, processor_times()).unwrap();
+        let sample = read(pid, Some(&mut native));
+        next.observe(&history, &mut native, sample);
+        history = next;
+        let (capacity, used) = physical_memory().unwrap();
+        let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
+        println!("{:.3} cpu={cpu:.2}% capacity={capacity} used={used} ({:.2}%) self_cpu={:.3}% self_private={}",
+            unix.as_secs_f64(), 100.0 * used as f64 / capacity as f64, native.cpu.unwrap(), native.memory.unwrap());
+    }
 }

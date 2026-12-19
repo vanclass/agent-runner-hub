@@ -21,9 +21,34 @@ mod platform;
 pub(crate) struct Snapshot {
     #[serde(rename = "memoryKind")]
     memory_kind: &'static str,
+    system: System,
     native: Process,
     webview: Group,
     runners: Option<Vec<Group>>,
+}
+
+// PC-wide readings from the same acquisition as the process inventory.
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct System {
+    cpu: Option<f64>,
+    memory_capacity: Option<u64>,
+    memory_used: Option<u64>,
+}
+
+// Cumulative time of all logical processors. The total includes idle time.
+#[derive(Clone, Copy)]
+struct Processors {
+    idle: u64,
+    total: u64,
+}
+
+impl Processors {
+    fn usage(&self, before: &Self) -> Option<f64> {
+        let total = self.total.checked_sub(before.total)?;
+        let idle = self.idle.checked_sub(before.idle)?;
+        (total > 0 && idle <= total).then(|| 100.0 * (total - idle) as f64 / total as f64)
+    }
 }
 
 #[derive(Default, Serialize)]
@@ -116,6 +141,9 @@ pub async fn hub_process_snapshot<R: Runtime>(
         let mut native = Process::new(std::process::id());
         let mut latest = Inventory::collect(&main, &sessions, &monitor);
         let mut next = Baseline::new(platform::processors());
+        let cpu = next.observe_system(&before, platform::processor_times());
+        let (memory_capacity, memory_used) = platform::physical_memory().unzip();
+        let system = System { cpu, memory_capacity, memory_used };
         for p in std::iter::once(&mut native)
             .chain(latest.groups().flat_map(|group| &mut group.processes))
         {
@@ -126,7 +154,7 @@ pub async fn hub_process_snapshot<R: Runtime>(
         monitor.replace(&generation, next)?;
         Ok(Some(Snapshot {
             memory_kind: platform::MEMORY_KIND,
-            native, webview: latest.webview, runners: latest.runners,
+            system, native, webview: latest.webview, runners: latest.runners,
         }))
     })
     .await

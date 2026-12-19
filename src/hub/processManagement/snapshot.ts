@@ -5,16 +5,18 @@ export type ProcessTab = { id: string; name: string };
 type Usage = { cpu: number | null; memory: number | null };
 type Process = Usage & { pid: number; name: string | null };
 type Group = { session: string | null; tab: string | null; complete: boolean; processes: Process[] };
+// PC-wide readings. Memory capacity is usable physical memory in bytes.
+export type System = { cpu: number | null; memoryCapacity: number | null; memoryUsed: number | null };
 export type Snapshot = {
   memoryKind: 'privateWorkingSet' | 'resident';
-  native: Process; webview: Group; runners: Group[] | null;
+  system: System; native: Process; webview: Group; runners: Group[] | null;
 };
 
 export function sample(generation: string, fresh: boolean) {
   return invoke<Snapshot | null>('hub_process_snapshot', { generation, fresh });
 }
 
-type Metric = { value: number | null; partial: boolean };
+export type Metric = { value: number | null; partial: boolean };
 export type Row = {
   key: string; label: string; pid?: number; children: Row[];
   cpu: Metric; memory: Metric;
@@ -60,7 +62,7 @@ export function processTree(snapshot: Snapshot, tabs: readonly ProcessTab[]): Ro
     // Even a successful WebView2 inventory excludes Crashpad. WKWebView has no helper inventory.
     group('webview', 'WebView', snapshot.webview.processes.map(processRow), false),
   ]);
-  return group('total', t('processManagement.observed'), [
+  return group('total', t('processManagement.hubFamily'), [
     hub, ...visible,
     group('pool', t('processManagement.pool'), standby, snapshot.runners !== null),
   ]);

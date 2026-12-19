@@ -1,21 +1,14 @@
 import { useEffect, useId, useState, type ReactNode } from 'react';
 import { usePin, useProcessDisplay } from './window';
 import { t } from '../i18n';
-import { processTree, type Row } from './snapshot';
+import { processTree, type Row, type System } from './snapshot';
+import { CpuReading, MemoryReading } from './readings';
 import { useProcessMonitor } from './monitor';
 import './processManagement.css';
 
-function reading(metric: Row['cpu'], unit: '%' | 'MiB') {
-  if (metric.value === null) return t('processManagement.unavailable');
-  const value = unit === '%' ? metric.value : metric.value / 1048576;
-  const amount = value > 0 && value < 0.05 ? '<0.1' : value.toFixed(1);
-  return <>{metric.partial && <small>{t('processManagement.partial')} </small>}{amount}{unit === '%' ? '%' : ' MiB'}</>;
-}
-
-function ProcessRow({ row, totalMemory, depth, expanded, toggle }: {
-  row: Row; totalMemory: number | null; depth: number; expanded: boolean; toggle: () => void;
+function ProcessRow({ row, capacity, depth, expanded, toggle }: {
+  row: Row; capacity: number | null; depth: number; expanded: boolean; toggle: () => void;
 }) {
-  const share = depth === 0 && totalMemory && row.memory.value ? row.memory.value / totalMemory : 0;
   const branch = row.pid === undefined;
   return (
     <tr data-process={row.key} className={depth === 0 ? 'process-peer' : row.pid ? 'process-leaf' : 'process-group'}>
@@ -26,20 +19,15 @@ function ProcessRow({ row, totalMemory, depth, expanded, toggle }: {
         </button> : <span>{row.label}</span>}
       </th>
       <td>{row.pid}</td>
-      <td>{reading(row.cpu, '%')}</td>
-      <td>
-        {reading(row.memory, 'MiB')}
-        {share > 0 && <span className="memory-share" aria-hidden="true">
-          <span style={{ width: `${share * 100}%` }} />
-        </span>}
-      </td>
+      <td><CpuReading metric={row.cpu} /></td>
+      <td><MemoryReading metric={row.memory} capacity={capacity} /></td>
     </tr>
   );
 }
 
 type Metric = 'cpu' | 'memory';
 
-function MetricSummary({ total, resident, memoryLabel }: { total: Row; resident: boolean; memoryLabel: string }) {
+function MetricSummary({ total, system, resident }: { total: Row; system: System; resident: boolean }) {
   const id = useId();
   const [focused, setFocused] = useState<Metric | null>(null);
   const [hovered, setHovered] = useState<Metric | null>(null);
@@ -56,35 +44,41 @@ function MetricSummary({ total, resident, memoryLabel }: { total: Row; resident:
     return () => document.removeEventListener('keydown', dismiss);
   }, [active]);
 
-  function heading(metric: Metric, label: string, help: string) {
+  function card(metric: Metric, label: string, help: string, pc: ReactNode, family: ReactNode) {
     const description = id + metric;
-    return <dt onPointerEnter={() => setHovered(metric)} onPointerLeave={() => setHovered(null)}>
-      <button type="button" aria-describedby={description}
-        onFocus={() => {
-          setFocused(metric);
-          if (hovered !== metric) setHovered(null);
-        }}
-        onBlur={() => setFocused(null)}
-        onClick={event => {
-          if (event.currentTarget.matches(':focus')) setFocused(metric);
-          else setHovered(metric);
-        }}>
-        {total.label + ' · ' + label}<span aria-hidden="true">?</span>
-      </button>
-      <span role="tooltip" id={description} hidden={active !== metric}>{help}</span>
-    </dt>;
+    return <section className="process-metric" aria-labelledby={description + '-title'}>
+      <div className="metric-heading" onPointerEnter={() => setHovered(metric)} onPointerLeave={() => setHovered(null)}>
+        <h2 id={description + '-title'}>
+          <button type="button" aria-describedby={description}
+            onFocus={() => {
+              setFocused(metric);
+              if (hovered !== metric) setHovered(null);
+            }}
+            onBlur={() => setFocused(null)}
+            onClick={event => {
+              if (event.currentTarget.matches(':focus')) setFocused(metric);
+              else setHovered(metric);
+            }}>
+            {label}<span aria-hidden="true">?</span>
+          </button>
+        </h2>
+        <span role="tooltip" id={description} hidden={active !== metric}>{help}</span>
+      </div>
+      <dl>
+        <div><dt>{t('processManagement.pcTotal')}</dt><dd>{pc}</dd></div>
+        <div className="hub-family"><dt>{total.label}</dt><dd>{family}</dd></div>
+      </dl>
+    </section>;
   }
 
-  return <dl className="process-summary" aria-label={total.label}>
-    <div>
-      {heading('cpu', t('processManagement.cpu'), t('processManagement.cpuHelp'))}
-      <dd>{reading(total.cpu, '%')}</dd>
-    </div>
-    <div>
-      {heading('memory', memoryLabel, t(resident ? 'processManagement.residentNote' : 'processManagement.note'))}
-      <dd>{reading(total.memory, 'MiB')}</dd>
-    </div>
-  </dl>;
+  const capacity = system.memoryCapacity;
+  return <div className="process-summary">
+    {card('cpu', t('processManagement.cpu'), t('processManagement.cpuHelp'),
+      <CpuReading metric={{ value: system.cpu, partial: false }} />, <CpuReading metric={total.cpu} />)}
+    {card('memory', t('processManagement.memory'), t(resident ? 'processManagement.residentNote' : 'processManagement.note'),
+      <MemoryReading metric={{ value: system.memoryUsed, partial: false }} capacity={capacity} />,
+      <MemoryReading metric={total.memory} capacity={capacity} />)}
+  </div>;
 }
 
 export function ProcessManagement({ generation }: { generation: string }) {
@@ -109,7 +103,7 @@ export function ProcessManagement({ generation }: { generation: string }) {
       });
     }
     rows.push(<ProcessRow key={row.key} row={row} depth={depth} expanded={open}
-      toggle={toggle} totalMemory={total?.memory.value ?? null} />);
+      toggle={toggle} capacity={snapshot?.system.memoryCapacity ?? null} />);
     if (open) row.children.forEach(child => append(child, depth + 1));
   }
   total?.children.forEach(row => append(row, 0));
@@ -130,7 +124,7 @@ export function ProcessManagement({ generation }: { generation: string }) {
     {pin.failed && <div role="alert" className="process-error">{t('processManagement.pinError')}</div>}
     {failed && <div role="alert" className="process-error">{t('processManagement.displayError')}</div>}
     <div className="process-actions">
-      {total ? <MetricSummary total={total} resident={resident} memoryLabel={memoryLabel} />
+      {snapshot && total ? <MetricSummary total={total} system={snapshot.system} resident={resident} />
         : busy && <span role="status" className="process-busy">{t('processManagement.loading')}</span>}
     </div>
     <div className="process-table" aria-busy={busy}>

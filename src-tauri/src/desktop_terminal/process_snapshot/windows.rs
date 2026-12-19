@@ -1,4 +1,4 @@
-use super::{Counter, Group, Inventory, Process, Sessions};
+use super::{Counter, Group, Inventory, Process, Processors, Sessions};
 
 #[cfg(test)]
 #[path = "windows_tests.rs"]
@@ -14,7 +14,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment8;
 use windows::core::Interface;
 use windows_sys::Win32::{
     Foundation::{ERROR_MORE_DATA, FILETIME, HANDLE},
-    System::{JobObjects::*, ProcessStatus::*, Threading::*},
+    System::{JobObjects::*, ProcessStatus::*, SystemInformation::*, Threading::*},
 };
 
 fn members(job: HANDLE) -> Option<Vec<u32>> {
@@ -121,6 +121,36 @@ pub(super) fn processors() -> u32 {
 
 fn ticks(time: FILETIME) -> u64 {
     (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)
+}
+
+// Kernel time includes idle time, so kernel plus user covers every logical processor.
+// GetSystemTimes reports only the calling thread's processor group, so several groups are unavailable.
+pub(super) fn processor_times() -> Option<Processors> {
+    unsafe {
+        if GetActiveProcessorGroupCount() != 1 {
+            return None;
+        }
+        let (mut idle, mut kernel, mut user) = (zeroed(), zeroed(), zeroed());
+        (GetSystemTimes(&mut idle, &mut kernel, &mut user) != 0).then(|| Processors {
+            idle: ticks(idle),
+            total: ticks(kernel) + ticks(user),
+        })
+    }
+}
+
+// Capacity is usable physical memory. Used memory is everything that is not available.
+fn physical(ok: bool, status: &MEMORYSTATUSEX) -> Option<(u64, u64)> {
+    let total = status.ullTotalPhys;
+    (ok && total > 0 && status.ullAvailPhys <= total).then(|| (total, total - status.ullAvailPhys))
+}
+
+pub(super) fn physical_memory() -> Option<(u64, u64)> {
+    unsafe {
+        let mut status: MEMORYSTATUSEX = zeroed();
+        status.dwLength = size_of_val(&status) as u32;
+        let ok = GlobalMemoryStatusEx(&mut status) != 0;
+        physical(ok, &status)
+    }
 }
 
 fn private_bytes(ok: bool, counters: &PROCESS_MEMORY_COUNTERS_EX2) -> Option<u64> {

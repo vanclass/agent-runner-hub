@@ -1,4 +1,6 @@
 import { execFileSync } from 'node:child_process';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { defineNativeCase } from '../../../tools/native-probe/case.mjs';
@@ -32,6 +34,8 @@ async function observe(hub) {
         pending--;
         entry.cpu = result?.native.cpu;
         entry.memory = result?.native.memory;
+        entry.system = result?.system;
+        entry.at = Date.now();
         return callback(result);
       });
     }
@@ -137,16 +141,116 @@ async function inspect(hub, existing = false) {
       for (const button of collapsed) button.click();
       return false;
     }
-    const [cpu, memory] = Array.from(document.querySelectorAll('.process-summary dd'), cell => cell.textContent);
+    const [pcCpu, cpu, pcMemory, memory] = Array.from(document.querySelectorAll('.process-summary dd'),
+      cell => cell.textContent);
     const groups = Array.from(document.querySelectorAll('.process-table tbody tr'), row => {
       const [name, pid, cpu, memory] = Array.from(row.cells, c => c.textContent);
       return { key: row.dataset.process, name, pid: Number(pid), cpu, memory };
     });
-    return [{ key: 'total', cpu, memory }, ...groups];
+    return [{ key: 'pc', cpu: pcCpu, memory: pcMemory }, { key: 'total', cpu, memory }, ...groups];
   }), { timeout: 5000, timeoutMsg: 'Incomplete expanded process tree' });
-  return rows.map(row => ({
-    ...row, cpu: reading(row.cpu, '%'), memory: reading(row.memory, ' MiB'),
+  const capacity = await hub.browser.execute(() => window.measurements.at(-1)?.system?.memoryCapacity);
+  assert.ok(capacity > 0, 'Missing usable physical memory');
+  const [pc, ...tree] = rows.map(row => ({
+    ...row, cpu: reading(row.cpu), memory: reading(row.memory, capacity),
   }));
+  assert.ok(pc.cpu && !pc.cpu.partial && pc.memory && !pc.memory.partial, 'PC totals ' + JSON.stringify(pc));
+  return tree;
+}
+
+const layouts = path.resolve('temp/native-probe/process-layout-' + Date.now());
+
+// Capture the summary and table at the window's minimum, default and maximized sizes.
+async function captureLayouts(hub, name) {
+  const { browser } = hub;
+  await fs.mkdir(layouts, { recursive: true });
+  const original = await browser.getWindowRect();
+  const sizes = [];
+  for (const [size, apply] of [
+    ['minimum', () => browser.setWindowRect(original.x, original.y, 500, 400)],
+    ['default', () => browser.setWindowRect(original.x, original.y, 820, 620)],
+    ['maximized', () => browser.maximizeWindow()],
+  ]) {
+    await apply();
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    const layout = await browser.execute(() => {
+      const box = node => node.getBoundingClientRect();
+      const cards = Array.from(document.querySelectorAll('.process-metric'), box);
+      const rows = Array.from(document.querySelectorAll('.process-metric dl > div'), box);
+      return {
+        width: innerWidth, height: innerHeight,
+        sideBySide: cards.length === 2 && cards[1].left >= cards[0].right && cards[1].top === cards[0].top,
+        rowsAligned: rows.length === 4 && rows[0].top === rows[2].top && rows[1].top === rows[3].top,
+        overflow: Array.from(document.querySelectorAll('.process-summary, .process-metric dd, .process-table td'))
+          .some(node => node.scrollWidth > node.clientWidth),
+        summary: Array.from(document.querySelectorAll('.process-summary dd'), cell => cell.textContent),
+      };
+    });
+    assert.ok(layout.sideBySide && layout.rowsAligned && !layout.overflow, size + ' layout ' + JSON.stringify(layout));
+    const file = path.join(layouts, name + '-' + size + '.png');
+    await browser.saveScreenshot(file);
+    sizes.push({ size, file, ...layout });
+  }
+  await browser.setWindowRect(original.x, original.y, original.width, original.height);
+  return sizes;
+}
+
+function osCounters(pids) {
+  const list = pids.join(',');
+  const script = `$c = Get-Counter -Counter '\\Processor(_Total)\\% Processor Time',
+      '\\Processor Information(_Total)\\% Processor Utility', '\\Memory\\Available Bytes',
+      '\\Memory\\Modified Page List Bytes' -SampleInterval 1 -MaxSamples 5
+    $ids = @(${list})
+    $private = Get-CimInstance Win32_PerfRawData_PerfProc_Process |
+      Where-Object { $ids -contains [int]$_.IDProcess } |
+      ForEach-Object { [pscustomobject]@{ pid = [int]$_.IDProcess; bytes = [int64]$_.WorkingSetPrivate } }
+    [pscustomobject]@{
+      samples = @($c | ForEach-Object { [pscustomobject]@{
+        at = [DateTimeOffset]::new($_.Timestamp).ToUnixTimeMilliseconds()
+        values = @($_.CounterSamples | ForEach-Object { $_.CookedValue }) } })
+      totalPhysical = (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory
+      private = @($private)
+    } | ConvertTo-Json -Compress -Depth 5`;
+  return JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-Command', script],
+    { windowsHide: true, encoding: 'utf8' }));
+}
+
+// Compare the Hub's readings with Windows counters over the same five seconds.
+async function compareWithWindows(hub, rows) {
+  const { browser } = hub;
+  const start = await browser.execute(() => window.measurements.length);
+  const leaves = rows.filter(row => row.pid && row.memory);
+  const os = osCounters(leaves.map(row => row.pid));
+  const samples = await browser.execute(i => window.measurements.slice(i).filter(s => s.system), start);
+  const from = os.samples[0].at - 1000, to = os.samples.at(-1).at;
+  const app = samples.filter(s => s.at > from && s.at <= to + 1000 && Number.isFinite(s.system.cpu));
+  const mean = values => values.reduce((a, b) => a + b, 0) / values.length;
+  const capacity = app.at(-1)?.system.memoryCapacity;
+  const processMemory = leaves.map(row => {
+    const counter = os.private.find(p => p.pid === row.pid)?.bytes;
+    return { pid: row.pid, name: row.name, shown: row.memory.text, counterMiB: counter / 1048576 };
+  });
+  const comparison = {
+    window: { from, to },
+    cpu: {
+      hubPcTotal: app.map(s => s.system.cpu),
+      processorTime: os.samples.map(s => s.values[0]),
+      processorUtility: os.samples.map(s => s.values[1]),
+      means: { hub: mean(app.map(s => s.system.cpu)), time: mean(os.samples.map(s => s.values[0])),
+        utility: mean(os.samples.map(s => s.values[1])) },
+    },
+    memory: {
+      capacity, totalPhysical: os.totalPhysical,
+      hubUsed: app.map(s => s.system.memoryUsed),
+      counterUsed: os.samples.map(s => os.totalPhysical - s.values[2]),
+      modified: os.samples.map(s => s.values[3]),
+    },
+    processMemory,
+  };
+  // Keep the comparison even if a later assertion fails.
+  await fs.mkdir(layouts, { recursive: true });
+  await fs.writeFile(path.join(layouts, 'windows.json'), JSON.stringify(comparison, null, 2) + '\n', 'utf8');
+  return comparison;
 }
 
 async function oneSecondSamples(hub, first, second) {
@@ -179,14 +283,30 @@ async function oneSecondSamples(hub, first, second) {
   return { samples, intervals, responses: responses.length, maxResponseMs: Math.max(...responses) };
 }
 
-function reading(text, unit) {
+// Express rounding bounds in hundredths. The renderer reserves <0.1 for (0, 0.05).
+function bounds(number, step = 5) {
+  const small = number === '<0.1';
+  const value = small ? 0 : Math.round(Number(number) * 100);
+  return { min: Math.max(0, value - step), max: small || value ? value + step : 0 };
+}
+
+// CPU shows a percentage. Memory shows its share of usable physical memory and the amount.
+function reading(text, capacity) {
   if (['Unavailable', '확인 불가'].includes(text)) return null;
-  const match = /^(Partial |일부 )?(<0\.1|\d+\.\d)(%| MiB)$/.exec(text);
-  assert.ok(match && match[3] === unit, 'Invalid measurement: ' + text);
-  // Express rounding bounds in hundredths. The renderer reserves <0.1 for (0, 0.05).
-  const small = match[2] === '<0.1';
-  const value = small ? 0 : Math.round(Number(match[2]) * 100);
-  return { text, partial: !!match[1], min: Math.max(0, value - 5), max: small || value ? value + 5 : 0 };
+  const match = /^(Partial |일부 )?(<0\.1|\d+\.\d)%(?: \((<0\.1|\d+\.\d\d?) (MiB|GiB)\))?$/.exec(text);
+  assert.ok(match && !!match[3] === !!capacity, 'Invalid measurement: ' + text);
+  const share = bounds(match[2]);
+  if (!capacity) return { text, partial: !!match[1], ...share };
+  // Amount bounds are hundredths of MiB. Two GiB decimals round within 5.12 MiB.
+  const gib = match[4] === 'GiB';
+  assert.ok(gib ? /^\d+\.\d\d$/.test(match[3]) && Number(match[3]) >= 1
+    : /^(<0\.1|\d+\.\d)$/.test(match[3]) && Number(match[3]) < 1024, 'Invalid amount: ' + text);
+  const amount = gib ? { min: Math.round((Number(match[3]) - 0.005) * 102400), max: Math.round((Number(match[3]) + 0.005) * 102400) }
+    : bounds(match[3]);
+  const percent = { min: amount.min / 100 * 1048576 / capacity * 100, max: amount.max / 100 * 1048576 / capacity * 100 };
+  assert.ok(percent.min <= share.max / 100 + 1e-9 && percent.max >= share.min / 100 - 1e-9,
+    'Percentage disagrees with amount: ' + text);
+  return { text, partial: !!match[1], ...amount };
 }
 
 function verifyGroups(rows, pool, metric) {
@@ -270,6 +390,8 @@ export function processManagementCase(runnerRoot) {
         await hub.settings.edit('language', 'en');
         const before = await inspect(hub);
         const stacking = await exerciseWindow(hub, owner);
+        // Capture after the stacking checks so resizing cannot affect their window order.
+        const layoutsEn = await captureLayouts(hub, 'en-default-theme');
         await browser.switchToWindow('main');
         await hub.settings.edit('language', 'ko');
         await hub.settings.setTheme('black');
@@ -291,6 +413,8 @@ export function processManagementCase(runnerRoot) {
         const names = await browser.execute(() => Array.from(document.querySelectorAll('.runner-row .nav-row'), n => n.title));
         const opened = await inspect(hub);
         verify(opened);
+        const windows = await compareWithWindows(hub, opened);
+        const layoutsKo = await captureLayouts(hub, 'ko-black');
         assert.ok(opened.find(row => row.key === 'native').cpu);
         const heading = await browser.execute(() =>
           document.querySelector('.process-table thead th:last-child').textContent);
@@ -340,7 +464,8 @@ export function processManagementCase(runnerRoot) {
         const hidden = await inspect(hub, true);
         assert.ok(hidden.some(r => r.key === 'session-' + first.session));
         // Leave the surface open through the real shutdown path.
-        return { stacking, sparePid, heading, timings, opened, refreshed, after };
+        return { stacking, sparePid, heading, timings, opened, refreshed, after, windows,
+          layouts: [...layoutsEn, ...layoutsKo] };
       } finally {
         await browser.switchToWindow('main');
         await stopWatching(browser);

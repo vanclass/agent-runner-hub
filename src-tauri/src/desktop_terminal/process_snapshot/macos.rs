@@ -1,4 +1,4 @@
-use super::{Counter, Inventory, Process, Sessions};
+use super::{Counter, Inventory, Process, Processors, Sessions};
 use std::{mem::zeroed, time::Instant};
 use tauri::{Runtime, WebviewWindow};
 
@@ -16,6 +16,15 @@ pub(super) fn processors() -> u32 {
             &mut size, std::ptr::null_mut(), 0)
     };
     if status == 0 { count } else { 0 }
+}
+
+// PC-wide readings are not measured on macOS. They stay unavailable rather than zero.
+pub(super) fn processor_times() -> Option<Processors> {
+    None
+}
+
+pub(super) fn physical_memory() -> Option<(u64, u64)> {
+    None
 }
 
 #[allow(deprecated)]
