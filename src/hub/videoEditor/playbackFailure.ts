@@ -5,7 +5,7 @@ import type { MediaDiagnostic } from './mediaService';
 // editor's existing asset URL expose. It never infers an unsupported codec from a failure of
 // a source that has already played.
 export type PlaybackStage = 'load' | 'seek' | 'play' | 'playback' | 'recovery';
-export type AssetAccess = { state: 'readable' | 'unavailable' | 'unknown'; status?: number };
+export type AssetAccess = { state: 'readable' | 'unavailable' | 'unknown' | 'timeout'; status?: number };
 export type PlaybackFailure = {
   kind: 'interrupted' | 'unavailable' | 'unsupported' | 'timing';
   automatic: boolean;
@@ -46,14 +46,24 @@ export function mediaEvidence(element: HTMLVideoElement, stage: PlaybackStage, e
 
 // One bounded HEAD request through the existing asset protocol distinguishes a revoked or
 // unreadable asset from a media pipeline failure. The response carries no source path.
-export async function assetAccess(url: string): Promise<AssetAccess> {
+export async function assetAccess(url: string, controller: AbortController): Promise<AssetAccess> {
   if (!/^https?:/i.test(url)) return { state: 'unknown' };
+  const { signal } = controller;
+  // Diagnostic metadata is optional. Settle even if the transport ignores cancellation.
+  const timeout = window.setTimeout(() => controller.abort(), 5000);
+  let cancel: () => void;
+  const aborted = new Promise<undefined>(resolve => { cancel = () => resolve(undefined); });
+  signal.addEventListener('abort', cancel!, { once: true });
   try {
-    const response = await fetch(url, { method: 'HEAD', cache: 'no-store' });
+    const response = await Promise.race([fetch(url, { method: 'HEAD', cache: 'no-store', signal }), aborted]);
+    if (!response) return { state: 'timeout' };
     return response.ok ? { state: 'readable', status: response.status }
       : { state: 'unavailable', status: response.status };
   } catch {
-    return { state: 'unknown' };
+    return { state: signal.aborted ? 'timeout' : 'unknown' };
+  } finally {
+    window.clearTimeout(timeout);
+    signal.removeEventListener('abort', cancel!);
   }
 }
 
@@ -64,7 +74,8 @@ export function classifyPlaybackFailure(evidence: PlaybackEvidence, access: Asse
   const kind: PlaybackFailure['kind'] = access.state === 'unavailable' ? 'unavailable'
     // A source that never became playable keeps the format guidance unless the browser reports
     // an aborted or network fetch; a previously playable source is never classified as unsupported.
-    : !evidence.everReady && code !== 1 && code !== 2 ? 'unsupported' : 'interrupted';
+    : access.state !== 'timeout' && evidence.stage !== 'recovery' && !evidence.everReady
+      && code !== 1 && code !== 2 ? 'unsupported' : 'interrupted';
   const detail = [
     evidence.error?.message || evidence.rejection,
     `readyState ${evidence.readyState}`, `networkState ${evidence.networkState}`,

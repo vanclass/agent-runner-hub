@@ -274,7 +274,7 @@ export function EditedVideo({ source, busy, activity, fullscreen, toggleFullscre
   return <div className="video-editor-workspace" ref={workspace} tabIndex={-1}
     onKeyDown={event => { if (playable) editorShortcut(event, player, segments, remove, mark); }}>
     <div className="video-editor-stage">
-      <video {...player.elementProps} preload="auto" playsInline crossOrigin="anonymous" aria-label={source.name}
+      <video key={player.resource} {...player.elementProps} preload="auto" playsInline crossOrigin="anonymous" aria-label={source.name}
         hidden={!segments.length} />
       <PreviewLoading activity={previewActivity} />
     </div>
@@ -294,7 +294,8 @@ export function EditedVideo({ source, busy, activity, fullscreen, toggleFullscre
     <Transport player={player} enabled={playable} fullscreen={fullscreen} toggleFullscreen={toggleFullscreen} />
     {menu && <TimelineMenu menu={menu} plan={selected} actions={menuActions(menu.target)}
       dismiss={() => setMenu(undefined)} />}
-    <TimelineView assetKey={source.assetKey} segments={segments} selected={selection.starts} total={player.total}
+    <TimelineView assetKey={source.assetKey} frames={probe.video_frame_pts}
+      segments={segments} selected={selection.starts} total={player.total}
       mode={mode} openMenu={(anchor, target) => setMenu({ anchor, target })}
       startMark={start} endMark={end}
       position={player.playhead} splitAt={split === undefined || !playable ? undefined : sequenceTime(joined, split)}
@@ -303,7 +304,7 @@ export function EditedVideo({ source, busy, activity, fullscreen, toggleFullscre
         player.seekSource(split);
         return split;
       }}
-      disabled={!playable} mediaOffset={player.mediaOffset} thumbnailsSuspended={player.playing || busy}
+      disabled={!playable} mediaOffset={player.mediaOffset} thumbnailsSuspended={!player.ready || player.playing || busy}
       select={select} selectSpan={selectSpan} seek={player.seek} />
     <div className="video-editor-actions video-editor-range">
       <button type="button" disabled={!canMark} onClick={() => mark('start')}>{t('videoEditor.markIn')}</button>

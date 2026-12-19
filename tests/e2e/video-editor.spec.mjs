@@ -64,7 +64,7 @@ async function simulateMedia(page, status = 'ready', originalStreamCopy = false,
         preview: { assetKey: 'video-fixture-' + window.mediaCalls.length, name: action.path?.split('/').at(-1) ?? 'clip.mkv' },
         media: reply({ metadata: { start: 6.979, duration: 6.021, sha256: 'a'.repeat(64) },
           range_coordinates: 'absolute_source_pts_seconds', source_range: { start: 7, end: 13 },
-          video_frame_pts: [7, 7.05, 7.18, 8, 8.12, 8.84, 9, 9.2, 10, 10.9, 11, 12, 12.8],
+          video_frame_pts: window.previewPoints ?? [7, 7.05, 7.18, 8, 8.12, 8.84, 9, 9.2, 10, 10.9, 11, 12, 12.8],
           fast: {
             formats: [{ format: 'mkv', byte_copy: true, stream_copy: originalStreamCopy },
               { format: 'mov', byte_copy: false, stream_copy: !window.byteOnly }],
@@ -1474,6 +1474,213 @@ async function mediaFailure(video, code = 3, message = 'PIPELINE_ERROR_DECODE') 
     delete element.error;
   }, { code, message });
 }
+
+for (const stage of ['load', 'seek']) test('stalled recovery ' + stage + ' expires and retries safely', async ({ page }) => {
+  const { dialog, video, clock } = await timelineFixture(page);
+  await position(video, 9.5);
+  await page.clock.install();
+  await page.evaluate(() => { window.holdPreview = true; });
+  await mediaFailure(video);
+  await page.waitForFunction(() => !!window.previewLoaded);
+  await page.evaluate(stage => {
+    window.late = window.previewLoaded;
+    window.lateSeek = window.previewSeeked;
+    if (stage === 'seek') window.previewLoaded();
+  }, stage);
+  await page.clock.fastForward(65_000);
+  const retry = dialog.getByRole('button', { name: 'Retry playback' });
+  await expect(retry).toBeEnabled({ timeout: 1500 });
+  await expect(dialog.locator('.video-editor-loading')).toHaveAttribute('data-active', 'false');
+  await retry.click();
+  await page.evaluate(() => { window.late(); window.lateSeek(); });
+  const play = dialog.locator('.video-editor-transport button').first();
+  await expect(play).toBeDisabled();
+  await page.evaluate(() => { window.previewLoaded(); window.previewSeeked(); });
+  await page.clock.fastForward(65_000);
+  await expect(play).toBeEnabled();
+  expect(await clock()).toBe(9.5);
+});
+
+for (const replace of [false, true]) test('pending HEAD aborts on ' + (replace ? 'replacement' : 'timeout'), async ({ page }) => {
+  const { dialog, video } = await timelineFixture(page);
+  await page.clock.install();
+  await page.evaluate(() => {
+    window.__TAURI_INTERNALS__.convertFileSrc = key => 'http://asset.localhost/' + key;
+    window.fetch = (_, { signal }) => new Promise(resolve => {
+      window.check = signal;
+      window.respond = () => resolve(new Response(null, { status: 404 }));
+    });
+  });
+  await mediaFailure(video);
+  if (replace) await dialog.getByRole('button', { name: 'Open video…' }).click();
+  else await page.clock.fastForward(6000);
+  expect(await page.evaluate(() => window.check?.aborted)).toBe(true);
+  await page.evaluate(() => window.respond());
+  await expect(dialog.locator('.video-editor-transport button').first()).toBeEnabled();
+  await expect(dialog.getByRole('alert')).toHaveCount(0);
+});
+
+for (const end of [false, true]) test('pending scrub recovery ends at ' + (end ? 'endpoint' : 'middle'), async ({ page }) => {
+  const { dialog, video, split, segments, clock } = await timelineFixture(page);
+  for (const point of [8, 9, 10, 12]) {
+    await position(video, point);
+    await split.click();
+  }
+  await segments.last().click();
+  await dialog.locator('.video-editor-remove').click();
+  await segments.first().click();
+  await segments.nth(2).click({ modifiers: ['Control'] });
+  await position(video, 8.5);
+  await page.keyboard.press('i');
+  await position(video, 11.5);
+  await page.keyboard.press('o');
+  await page.keyboard.press('>');
+  await page.keyboard.press('m');
+  const marks = await dialog.locator('.video-editor-range').innerText();
+  await controlSeeks(video);
+  const slider = dialog.locator('.video-editor-seek');
+  await scrubTo(slider, ...(end ? [2, 5] : [5, 2]));
+  await mediaFailure(video);
+  await expect.poll(clock, { timeout: 1500 }).toBe(end ? 11 : 9);
+  await expect(slider).toHaveValue(end ? '5' : '2');
+  await expect(slider).toBeEnabled();
+  expect(await segments.evaluateAll(nodes => nodes.map(n => n.ariaPressed))).toEqual(['true', 'false', 'true', 'false']);
+  expect(await dialog.locator('.video-editor-range').innerText()).toBe(marks);
+  await expect(video).toHaveJSProperty('playbackRate', 1.25);
+  await expect(video).toHaveJSProperty('muted', true);
+});
+
+test('presented PTS resolves clock drift without skipping microsecond neighbors', async ({ page }) => {
+  await simulateMedia(page);
+  await page.evaluate(() => {
+    window.previewPoints = [7, 8, 8.04, 8.12, 8.120001, 8.120002, 12];
+    HTMLVideoElement.prototype.requestVideoFrameCallback = function(callback) {
+      this.present = mediaTime => callback(performance.now(), { mediaTime });
+      return 1;
+    };
+    HTMLVideoElement.prototype.cancelVideoFrameCallback = function() { delete this.present; };
+  });
+  await openAppEntry(page, 'tools', 'video-editor');
+  const dialog = page.locator('.video-editor');
+  await dialog.getByRole('button', { name: 'Open video…' }).click();
+  await expect(dialog.locator('.video-editor-seek')).toBeEnabled();
+  await dialog.locator('.video-editor-workspace').focus();
+  const video = dialog.locator('video');
+  for (const [clock, presented, key, expected] of [
+    [8.039999, 8.04, '.', 8.12], [8.120001, 8.12, ',', 8.04],
+    [8.04, 8.04, '.', 8.12], [8.12, 8.12, '.', 8.120001],
+    [8.120001, 8.120001, '.', 8.120002], [8.120002, 8.120002, ',', 8.120001],
+    [8.120001, 8.120001, ',', 8.12], [8.1, 8.04, ',', 8],
+  ]) {
+    await video.evaluate((v, [clock, pts]) => {
+      v.currentTime = clock;
+      v.present?.(pts);
+    }, [clock, presented]);
+    await page.keyboard.press(key);
+    const assigned = await video.evaluate(v => v.currentTime);
+    // 8.04 truncates to the preceding tick. 8.12 has no spare tick before 8.120001.
+    const imageClock = expected === 8.04 ? 8.040001 : expected === 8.120002 ? 8.120003 : expected;
+    expect(assigned).toBeCloseTo(imageClock, 9);
+    expect(Number(await dialog.locator('.video-editor-seek').inputValue())).toBeCloseTo(expected - 7, 9);
+  }
+});
+
+test('timeline waits for the requested frame and discards retired decoder callbacks', async ({ page }) => {
+  await simulateMedia(page);
+  await page.evaluate(() => {
+    window.decoders = [];
+    window.previewPoints = [7, 10];
+    HTMLVideoElement.prototype.requestVideoFrameCallback = function(callback) {
+      if (this.isConnected) return 1;
+      if (!window.decoders.includes(this)) window.decoders.push(this);
+      this.present = mediaTime => callback(performance.now(), { mediaTime });
+      return 1;
+    };
+    HTMLVideoElement.prototype.cancelVideoFrameCallback = function() {};
+    Object.defineProperties(HTMLVideoElement.prototype, {
+      videoWidth: { get: () => 128 }, videoHeight: { get: () => 72 },
+    });
+    window.drawOriginal = CanvasRenderingContext2D.prototype.drawImage;
+    CanvasRenderingContext2D.prototype.drawImage = function(video) {
+      this.fillStyle = video.color;
+      this.fillRect(0, 0, 128, 72);
+    };
+  });
+  await openAppEntry(page, 'tools', 'video-editor');
+  const dialog = page.locator('.video-editor');
+  const open = dialog.getByRole('button', { name: 'Open video…' });
+  await open.click();
+  await page.waitForFunction(() => window.decoders.length > 0);
+  await page.evaluate(() => {
+    const decoder = window.decoders.at(-1);
+    decoder.color = 'red';
+    decoder.onseeked();
+    decoder.present(7);
+    decoder.onseeked();
+    decoder.present(7);
+    window.staleDecoder = decoder;
+  });
+  const images = dialog.locator('.video-editor-track img');
+  await expect(images.first()).toBeVisible();
+  await expect(dialog.locator('.video-editor-track button > span:not(.video-editor-segment-caption)').first()).toBeVisible();
+  await open.click();
+  await page.waitForFunction(() => window.decoders.at(-1) !== window.staleDecoder);
+  await page.evaluate(() => {
+    window.staleDecoder.present(10);
+    const decoder = window.decoders.at(-1);
+    decoder.color = 'blue';
+    decoder.present(7);
+    decoder.present(10);
+  });
+  await expect(dialog.locator('.video-editor-track button > span:not(.video-editor-segment-caption)')).toHaveCount(0);
+  expect(await images.count()).toBeGreaterThan(2);
+  expect(await images.evaluateAll(async nodes => {
+    const ctx = document.createElement('canvas').getContext('2d');
+    for (const image of nodes) {
+      await image.decode();
+      window.drawOriginal.call(ctx, image, 0, 0);
+      if (image.naturalWidth !== 128 || ctx.getImageData(64, 36, 1, 1).data[2] < 245) return false;
+    }
+    return window.staleDecoder.onseeked === null && window.decoders.at(-1).onseeked === null;
+  })).toBe(true);
+});
+
+test('inconclusive initial asset check leaves retry available without format guidance', async ({ page }) => {
+  await simulateMedia(page);
+  await page.clock.install();
+  await page.evaluate(() => {
+    window.holdPreview = true;
+    window.__TAURI_INTERNALS__.convertFileSrc = key => 'http://asset.localhost/' + key;
+    window.fetch = () => new Promise(() => {});
+  });
+  await openAppEntry(page, 'tools', 'video-editor');
+  const dialog = page.locator('.video-editor');
+  await dialog.getByRole('button', { name: 'Open video…' }).click();
+  await page.waitForFunction(() => !!window.previewLoaded);
+  await mediaFailure(dialog.locator('video'), 4);
+  await page.clock.fastForward(6000);
+  const alert = dialog.getByRole('alert');
+  await alert.locator('summary').click();
+  await expect(alert).toContainText('asset timeout');
+  await expect(alert).not.toContainText('H.264');
+  await expect(dialog.getByRole('button', { name: 'Retry playback' })).toBeEnabled();
+});
+
+test('a seek during classification supersedes the failed destination', async ({ page }) => {
+  const { dialog, video, clock } = await timelineFixture(page);
+  await page.evaluate(() => {
+    window.__TAURI_INTERNALS__.convertFileSrc = key => 'http://asset.localhost/' + key;
+    window.fetch = () => new Promise(resolve => { window.readable = () => resolve(new Response()); });
+  });
+  await position(video, 8);
+  await mediaFailure(video);
+  await scrubTo(dialog.locator('.video-editor-seek'), 4);
+  await page.evaluate(() => { window.holdPreview = true; window.readable(); });
+  await page.waitForFunction(() => !!window.previewLoaded);
+  await page.evaluate(() => { window.previewLoaded(); window.previewSeeked(); });
+  await expect.poll(clock).toBe(11);
+  await expect(dialog.locator('.video-editor-seek')).toBeEnabled();
+});
 
 test('continuous seek-bar input keeps one seek in flight and settles at the final release', async ({ page }) => {
   const { dialog, video, clock } = await timelineFixture(page);

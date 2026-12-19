@@ -74,6 +74,22 @@ export function timeLabel(seconds: number, precise = false): string {
   ].join(':') + '.' + String(ms % 1000).padStart(3, '0');
 }
 
+// A source frame covers [PTS, next PTS). Keep arbitrary slider times between frames.
+export function frameAt(points: readonly number[], pts: number) {
+  const index = lowerBound(points, pts);
+  return points[index] === pts ? index : index - 1;
+}
+
+// Chromium can truncate an integral PTS (8.04 * 1e6) to the preceding tick
+// even after a sub-tick adjustment. Use the first interior tick only if it exists.
+export function frameClock(points: readonly number[], index: number, offset: number, end: number) {
+  const time = points[index] + offset;
+  const tick = Math.round(time * 1_000_000);
+  const limit = Math.min(end, points[index + 1] ?? end);
+  const interior = (tick + 1) / 1_000_000;
+  return time * 1_000_000 < tick && interior < limit + offset ? interior : time;
+}
+
 export function lowerBound(points: readonly number[], target: number) {
   let left = 0, right = points.length;
   while (left < right) {

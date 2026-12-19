@@ -1,14 +1,15 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ContextMenuAnchor } from '../HubContextMenu';
 import { useHubTranslation } from '../i18n';
 import { videoAssetUrl, type MediaRange } from './mediaService';
-import { duration, sequenceLocation, splitDifference, timeLabel } from './timeline';
+import { duration, frameAt, sequenceLocation, splitDifference, timeLabel } from './timeline';
 
-function useThumbnails(assetKey: string, points: readonly number[], offset: number | undefined, suspended: boolean) {
-  const cache = useRef(new Map<number, string | null>());
+function useThumbnails(assetKey: string, points: readonly number[], frames: readonly number[],
+  offset: number | undefined, suspended: boolean) {
+  const cache = useMemo(() => new Map<number, string>(), [assetKey, frames, offset]);
   const [, refresh] = useState(0);
-  useEffect(() => {
-    const missing = points.filter(point => !cache.current.has(point));
+  useLayoutEffect(() => {
+    const missing = [...new Set(points)].filter(point => !cache.has(point));
     if (suspended || offset === undefined || !missing.length) return;
     const decoder = document.createElement('video');
     const canvas = document.createElement('canvas');
@@ -17,8 +18,17 @@ function useThumbnails(assetKey: string, points: readonly number[], offset: numb
     const context = canvas.getContext('2d');
     if (!context) return;
     let index = 0;
+    let released = false;
+    let callback: number | undefined;
+    let presented: number | undefined;
+    let deadline: number;
     const capture = () => {
-      let thumbnail: string | null = null;
+      if (released || decoder.seeking || decoder.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
+      const point = missing[index];
+      if (callback !== undefined && presented !== point) return;
+      if (callback !== undefined) decoder.cancelVideoFrameCallback(callback);
+      callback = undefined;
+      let thumbnail: string | undefined;
       try {
         context.fillStyle = '#111';
         context.fillRect(0, 0, canvas.width, canvas.height);
@@ -27,18 +37,37 @@ function useThumbnails(assetKey: string, points: readonly number[], offset: numb
         context.drawImage(decoder, (canvas.width - width) / 2, (canvas.height - height) / 2, width, height);
         thumbnail = canvas.toDataURL('image/jpeg', .7);
       } catch { /* Preview remains usable if the thumbnail cannot be drawn. */ }
-      cache.current.set(missing[index++], thumbnail);
-      if (cache.current.size > 96) cache.current.delete(cache.current.keys().next().value!);
+      index += 1;
+      if (thumbnail) cache.set(point, thumbnail);
+      if (cache.size > 96) cache.delete(cache.keys().next().value!);
       refresh(value => value + 1);
       if (index < missing.length) seekNext();
       else release();
     };
     const seekNext = () => {
-      const time = missing[index] + offset;
-      if (Math.abs(decoder.currentTime - time) < .000001) capture();
+      const point = missing[index];
+      const frame = frameAt(frames, point);
+      presented = undefined;
+      // Seek inside the covering frame. A seeked event alone can precede presentation.
+      const next = frame < 0 ? undefined : frames[frame + 1];
+      const time = (next === undefined ? point : point + (next - point) / 2) + offset;
+      if (frame >= 0 && typeof decoder.requestVideoFrameCallback === 'function') {
+        const record: VideoFrameRequestCallback = (_, { mediaTime }) => {
+          if (released || missing[index] !== point) return;
+          presented = Math.round((mediaTime - offset) * 1_000_000) / 1_000_000;
+          if (presented !== point) callback = decoder.requestVideoFrameCallback(record);
+          else capture();
+        };
+        callback = decoder.requestVideoFrameCallback(record);
+      }
+      if (decoder.currentTime === time) capture();
       else decoder.currentTime = time;
     };
     const release = () => {
+      if (released) return;
+      released = true;
+      window.clearTimeout(deadline);
+      if (callback !== undefined) decoder.cancelVideoFrameCallback(callback);
       decoder.onloadeddata = decoder.onseeked = decoder.onerror = null;
       decoder.removeAttribute('src');
       decoder.load();
@@ -49,21 +78,24 @@ function useThumbnails(assetKey: string, points: readonly number[], offset: numb
     decoder.onloadeddata = seekNext;
     decoder.onseeked = capture;
     decoder.onerror = release;
+    // A stalled background decoder must not outlive the current batch indefinitely.
+    deadline = window.setTimeout(release, 60_000);
     decoder.src = videoAssetUrl(assetKey);
     return release;
-  }, [assetKey, points, offset, suspended]);
-  return cache.current;
+  }, [assetKey, points, frames, offset, suspended, cache]);
+  return cache;
 }
 
 export type TimelineTarget = 'segments' | 'marked' | { split: number };
 
-export function TimelineView({ assetKey, segments, selected, position, total, splitAt, disabled, mediaOffset,
+export function TimelineView({ assetKey, frames, segments, selected, position, total, splitAt, disabled, mediaOffset,
   startMark, endMark, thumbnailsSuspended, select, selectSpan, seek, inspectSplit, openMenu, mode }: {
   mode: string;
   openMenu: (anchor: ContextMenuAnchor, target: TimelineTarget) => void;
   startMark?: number;
   endMark?: number;
   assetKey: string;
+  frames: readonly number[];
   segments: readonly MediaRange[];
   selected: ReadonlySet<number>;
   position: number;
@@ -107,12 +139,18 @@ export function TimelineView({ assetKey, segments, selected, position, total, sp
     const density = Math.min(16, Math.floor(width / 76));
     return segments.map(segment => {
       const count = Math.floor(density * duration(segment) / total);
-      return Array.from({ length: count }, (_, index) =>
-        segment.start + duration(segment) * ((index + .5) / count));
+      return Array.from({ length: count }, (_, index) => {
+        // Interpolate integral probe ticks before division so an exact boundary
+        // such as 1.11 cannot round down into the preceding frame.
+        const start = Math.round(segment.start * 1_000_000);
+        const end = Math.round(segment.end * 1_000_000);
+        const point = (start + (end - start) * (2 * index + 1) / (2 * count)) / 1_000_000;
+        return frames[frameAt(frames, point)] ?? point;
+      });
     });
-  }, [width, segments, total]);
+  }, [width, segments, total, frames]);
   const points = useMemo(() => tiles.flat(), [tiles]);
-  const thumbnails = useThumbnails(assetKey, points, mediaOffset, thumbnailsSuspended);
+  const thumbnails = useThumbnails(assetKey, points, frames, mediaOffset, thumbnailsSuspended);
   const ticks = Math.max(2, Math.min(8, Math.floor(width / 120)));
   const percent = (time: number) => total ? (100 * time / total) + '%' : '0%';
 
@@ -199,9 +237,9 @@ export function TimelineView({ assetKey, segments, selected, position, total, sp
           onClick={event => {
             if (!event.detail) select(index, event.shiftKey, event.ctrlKey || event.metaKey);
           }}>
-          {tiles[index].map(point => {
+          {tiles[index].map((point, tile) => {
             const thumbnail = thumbnails.get(point);
-            return thumbnail ? <img key={point} src={thumbnail} alt="" draggable={false} /> : <span key={point} />;
+            return thumbnail ? <img key={tile} src={thumbnail} alt="" draggable={false} /> : <span key={tile} />;
           })}
           <span className="video-editor-segment-caption" aria-hidden="true">{timeLabel(start)}</span>
         </button>;

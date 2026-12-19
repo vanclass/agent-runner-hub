@@ -1,12 +1,13 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useHubTranslation } from '../i18n';
 import { videoAssetUrl, type MediaProbe, type MediaRange } from './mediaService';
 import { assetAccess, classifyPlaybackFailure, failureText, mediaEvidence, type PlaybackFailure,
   type PlaybackStage } from './playbackFailure';
-import { duration, lowerBound, sequenceTime, sourceTime, timeLabel } from './timeline';
+import { duration, frameAt, frameClock, lowerBound, sequenceTime, sourceTime, timeLabel } from './timeline';
 
 type SeekTarget = { pts: number; finalRange?: MediaRange };
-type Intent = { pts: number; end: boolean };
+// One minute for local resource startup and restoration, separate from optional diagnostics.
+const recoveryMs = 60_000;
 // The single lifecycle of the replaceable <video> resources. Editing state stays in EditedVideo.
 type Playback = { phase: 'loading' } | { phase: 'ready' }
   | { phase: 'recovering'; attempt: 'automatic' | 'manual' } | { phase: 'failed'; failure: PlaybackFailure };
@@ -20,11 +21,16 @@ export function useEditedPlayer(assetKey: string, probe: MediaProbe, ranges: rea
   const cut = useRef<number>();
   // Scrubbing keeps at most one seek in flight plus the latest destination; discrete seeks clear it.
   const pendingScrub = useRef<SeekTarget>();
-  const requested = useRef<number>();
+  const requested = useRef<{ pts: number; clock: number }>();
+  const presented = useRef<number>();
+  const frameCallback = useRef<number>();
   // Each failure or reload starts a new generation so late events and probes cannot act on it.
   const generation = useRef(0);
-  const classifying = useRef<number>();
-  const restore = useRef<Intent>();
+  const classifying = useRef<AbortController>();
+  const restore = useRef<SeekTarget>();
+  const deadline = useRef<number>();
+  const [resource, setResource] = useState(0);
+  const cancelHold = useRef<() => void>();
   const everReady = useRef(false);
   // One automatic attempt; restored only after user-driven playback or seeking succeeds again.
   const automaticRecovery = useRef(true);
@@ -42,11 +48,31 @@ export function useEditedPlayer(assetKey: string, probe: MediaProbe, ranges: rea
   const [muted, setMuted] = useState(false);
   const [speed, setSpeed] = useState(1);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = video.current!;
+    const run = generation.current;
+    if (lifecycle.current.phase === 'recovering') {
+      deadline.current = window.setTimeout(() => {
+        if (generation.current !== run || lifecycle.current.phase !== 'recovering') return;
+        const evidence = mediaEvidence(element, 'recovery', everReady.current, restore.current?.pts,
+          offset.current, offset.current === undefined ? 'Reload timed out' : 'Restoration seek timed out');
+        generation.current += 1;
+        stopObserving(element);
+        transition({ phase: 'failed', failure: classifyPlaybackFailure(evidence, { state: 'unknown' }) });
+        element.pause();
+        element.removeAttribute('src');
+        element.load();
+      }, recoveryMs);
+    }
+    observeFrame(element);
     element.src = videoAssetUrl(assetKey);
     return () => {
       generation.current += 1;
+      classifying.current?.abort();
+      stopObserving(element);
+      classifying.current = undefined;
+      cancelHold.current?.();
+      window.clearTimeout(deadline.current);
       window.clearTimeout(cut.current);
       offset.current = undefined;
       pendingScrub.current = undefined;
@@ -54,7 +80,7 @@ export function useEditedPlayer(assetKey: string, probe: MediaProbe, ranges: rea
       element.removeAttribute('src');
       element.load();
     };
-  }, [assetKey]);
+  }, [assetKey, resource]);
 
   useEffect(() => {
     if (busy) video.current?.pause();
@@ -73,21 +99,44 @@ export function useEditedPlayer(assetKey: string, probe: MediaProbe, ranges: rea
   function seekSource(pts: number, finalRange?: MediaRange) {
     if (offset.current === undefined) return;
     pendingScrub.current = undefined;
+    if (classifying.current) restore.current = { pts, finalRange };
     applySeek({ pts, finalRange });
   }
 
+  function stopObserving(element: HTMLVideoElement) {
+    if (frameCallback.current !== undefined) element.cancelVideoFrameCallback(frameCallback.current);
+    frameCallback.current = presented.current = undefined;
+  }
+
+  function observeFrame(element: HTMLVideoElement) {
+    stopObserving(element);
+    if (!element.requestVideoFrameCallback) return;
+    const record: VideoFrameRequestCallback = (_, metadata) => {
+      if (video.current !== element) return;
+      presented.current = metadata.mediaTime;
+      frameCallback.current = element.requestVideoFrameCallback(record);
+    };
+    frameCallback.current = element.requestVideoFrameCallback(record);
+  }
+
   function applySeek({ pts, finalRange }: SeekTarget) {
-    requested.current = pts;
     const exclusiveEnd = finalRange && pts < probe.source_range.end;
     heldEnd.current = exclusiveEnd ? pts : undefined;
     const finalFrame = exclusiveEnd ? probe.video_frame_pts[lowerBound(probe.video_frame_pts, pts) - 1] : undefined;
     const imagePts = exclusiveEnd ? Math.max(finalRange.start, finalFrame ?? pts - .000001) : pts;
-    video.current!.currentTime = imagePts + offset.current!;
+    observeFrame(video.current!);
+    const frames = probe.video_frame_pts;
+    const index = lowerBound(frames, imagePts);
+    const clock = frames[index] === imagePts
+      ? frameClock(frames, index, offset.current!, finalRange?.end ?? probe.source_range.end)
+      : imagePts + offset.current!;
+    requested.current = { pts, clock };
+    video.current!.currentTime = clock;
     setPosition(pts);
   }
 
   function loaded() {
-    if (offset.current !== undefined) return;
+    if (offset.current !== undefined || classifying.current || lifecycle.current.phase === 'failed') return;
     const element = video.current!;
     const { source_range: bounds, metadata } = probe;
     // WebView2 may expose either an origin-relative or a non-zero initial media clock.
@@ -100,14 +149,15 @@ export function useEditedPlayer(assetKey: string, probe: MediaProbe, ranges: rea
     }
     offset.current = validatedOffset.current = offsetSeconds;
     const intent = restore.current;
-    restore.current = undefined;
-    // Recovery restores the intended position through the canonical edited-sequence mapping.
-    if (intent) applySeek(target(intent.end ? total : sequenceTime(ranges, intent.pts)));
+    // Map the destination and its endpoint semantics together through the committed ranges.
+    if (intent) applySeek(target(intent.finalRange ? total : sequenceTime(ranges, intent.pts)));
     else if (element.currentTime !== start) applySeek({ pts: bounds.start });
     if (!element.seeking) settle();
   }
 
   function settle() {
+    window.clearTimeout(deadline.current);
+    restore.current = undefined;
     const element = video.current!;
     // A reload resets the rate to the default; restore the user's preview configuration.
     element.playbackRate = speed;
@@ -118,6 +168,7 @@ export function useEditedPlayer(assetKey: string, probe: MediaProbe, ranges: rea
   }
 
   function seeked() {
+    if (video.current?.seeking || classifying.current || deferredRecovery.current || lifecycle.current.phase === 'failed') return;
     const next = pendingScrub.current;
     if (next && offset.current !== undefined) {
       pendingScrub.current = undefined;
@@ -134,14 +185,17 @@ export function useEditedPlayer(assetKey: string, probe: MediaProbe, ranges: rea
     if (!video.current || offset.current === undefined) return position;
     if (pendingScrub.current) return pendingScrub.current.pts;
     const bounds = probe.source_range;
-    const pts = video.current.currentTime - offset.current;
+    const clock = video.current.currentTime;
+    if (video.current.paused && requested.current?.clock === clock) return requested.current.pts;
+    const pts = clock - offset.current;
     return heldEnd.current ?? Math.max(bounds.start, Math.min(bounds.end, pts));
   }
 
   function sync() {
     window.clearTimeout(cut.current);
     const element = video.current;
-    if (!element || offset.current === undefined || element.seeking) return;
+    if (!element || offset.current === undefined || element.seeking || classifying.current
+      || lifecycle.current.phase !== 'ready') return;
     const bounds = probe.source_range;
     const pts = currentPosition();
     setPosition(pts);
@@ -196,13 +250,13 @@ export function useEditedPlayer(assetKey: string, probe: MediaProbe, ranges: rea
     const element = video.current;
     if (!ranges.length || !element || offset.current === undefined) return;
     const next = target(elapsed);
+    if (classifying.current) restore.current = next;
     if (!element.seeking) {
       pendingScrub.current = undefined;
       applySeek(next);
       return;
     }
     pendingScrub.current = next;
-    requested.current = next.pts;
     setPosition(next.pts);
   }
 
@@ -211,11 +265,15 @@ export function useEditedPlayer(assetKey: string, probe: MediaProbe, ranges: rea
     scrubbing.current = true;
     const resume = video.current?.paused === false;
     const release = () => {
+      cancelHold.current?.();
+      latestRelease.current?.(resume);
+    };
+    cancelHold.current = () => {
       window.removeEventListener('pointerup', release, true);
       window.removeEventListener('pointercancel', release, true);
       window.removeEventListener('blur', release);
       scrubbing.current = false;
-      latestRelease.current?.(resume);
+      cancelHold.current = undefined;
     };
     window.addEventListener('pointerup', release, true);
     window.addEventListener('pointercancel', release, true);
@@ -240,17 +298,25 @@ export function useEditedPlayer(assetKey: string, probe: MediaProbe, ranges: rea
   function frame(direction: number) {
     if (!video.current?.paused || offset.current === undefined) return;
     const points = probe.video_frame_pts;
-    const pts = intendedPts();
-    const epsilon = 0.0000005;
+    const element = video.current;
+    const pending = pendingScrub.current;
+    // While seeking, step from the newest destination. Once presented, the frame
+    // timestamp takes precedence over a quantized element clock.
+    const media = presented.current;
+    const pts = pending?.pts ?? (element.seeking ? requested.current?.pts : undefined)
+      ?? (media === undefined ? currentPosition() : media - offset.current);
+    const end = pending ? pending.finalRange : heldEnd.current;
+    const index = end !== undefined ? lowerBound(points, intendedPts()) - 1
+      : frameAt(points, Math.round(pts * 1_000_000) / 1_000_000);
     if (direction > 0) {
       for (const range of ranges) {
-        const candidate = points[lowerBound(points, Math.max(pts + epsilon, range.start))];
+        const candidate = points[Math.max(index + 1, lowerBound(points, range.start))];
         if (candidate < range.end) { seekSource(candidate); return; }
       }
     } else {
       for (let i = ranges.length - 1; i >= 0; i -= 1) {
         const range = ranges[i];
-        const candidate = points[lowerBound(points, Math.min(pts - epsilon, range.end)) - 1];
+        const candidate = points[Math.min(index, lowerBound(points, range.end)) - 1];
         if (candidate >= range.start) { seekSource(candidate); return; }
       }
     }
@@ -275,21 +341,29 @@ export function useEditedPlayer(assetKey: string, probe: MediaProbe, ranges: rea
 
   // A genuine failure stops obsolete playback and seek work, keeps the intended position and
   // classifies the failure before any bounded automatic recovery.
+  function seekIntent(): SeekTarget {
+    return pendingScrub.current ?? { pts: video.current?.seeking && requested.current ? requested.current.pts : currentPosition(),
+      finalRange: heldEnd.current === undefined ? undefined : ranges.at(-1) };
+  }
+
   async function fail(stage: PlaybackStage, rejection?: string) {
     const element = video.current;
     const phase = lifecycle.current.phase;
-    if (!element || phase === 'failed' || classifying.current !== undefined) return;
+    if (!element || phase === 'failed' || classifying.current || deferredRecovery.current) return;
     const recovering = phase === 'recovering';
     const evidence = mediaEvidence(element, recovering ? 'recovery' : stage, everReady.current,
-      pendingScrub.current?.pts ?? requested.current, offset.current, rejection);
-    restore.current ??= { pts: currentPosition(), end: heldEnd.current !== undefined };
+      pendingScrub.current?.pts ?? requested.current?.pts, offset.current, rejection);
+    restore.current ??= seekIntent();
+    stopObserving(element);
     const run = generation.current += 1;
-    classifying.current = run;
+    const controller = classifying.current = new AbortController();
+    window.clearTimeout(deadline.current);
+    cancelHold.current?.();
     window.clearTimeout(cut.current);
     pendingScrub.current = undefined;
     element.pause();
     setPlaying(false);
-    const access = await assetAccess(videoAssetUrl(assetKey));
+    const access = await assetAccess(videoAssetUrl(assetKey), controller);
     if (generation.current !== run) return;
     classifying.current = undefined;
     const failure = classifyPlaybackFailure(evidence, access);
@@ -315,8 +389,10 @@ export function useEditedPlayer(assetKey: string, probe: MediaProbe, ranges: rea
   function reload(attempt: 'automatic' | 'manual') {
     const element = video.current;
     if (!element) return;
-    restore.current ??= { pts: currentPosition(), end: heldEnd.current !== undefined };
+    restore.current ??= seekIntent();
+    requested.current = undefined;
     generation.current += 1;
+    classifying.current?.abort();
     classifying.current = undefined;
     window.clearTimeout(cut.current);
     pendingScrub.current = undefined;
@@ -324,10 +400,8 @@ export function useEditedPlayer(assetKey: string, probe: MediaProbe, ranges: rea
     heldEnd.current = undefined;
     setPlaying(false);
     transition({ phase: 'recovering', attempt });
-    element.pause();
-    element.removeAttribute('src');
-    element.load();
-    element.src = videoAssetUrl(assetKey);
+    // Remount only the video. Queued media events belong to the retired DOM node.
+    setResource(value => value + 1);
   }
 
   const failure = playback.phase === 'failed' ? playback.failure : undefined;
@@ -349,7 +423,7 @@ export function useEditedPlayer(assetKey: string, probe: MediaProbe, ranges: rea
     onRateChange: sync,
   };
   return {
-    elementProps, position, currentPosition, ready: playback.phase === 'ready', playing,
+    elementProps, resource, position, currentPosition, ready: playback.phase === 'ready', playing,
     issue: failure && failureText[failure.kind], failure, canRetry, retry,
     recovering: playback.phase === 'recovering',
     total, playhead, seek, scrub, holdScrub, seekSource, toggle, frame,
