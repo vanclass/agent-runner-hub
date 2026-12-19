@@ -98,6 +98,12 @@ async function watchProjectRequests(browser) {
           if (view?.draft_id) probe.drafts[view.draft_id] = { worker: reply.workerId, view };
           if (reply.operation) probe.operations[reply.operation.request_id] = reply.operation;
           probe.requests.push({ id: reply.response.id, worker: reply.workerId,
+            draft: view?.draft_id, screen: view?.screen, interaction: view?.interaction_id,
+            admittedDraft: reply.response.result?.draft_id, admittedInteraction: reply.response.result?.interaction_id,
+            admittedOperation: reply.response.result?.operation_id,
+            review: view?.review_id, operation: view?.operation_id, terminal: reply.operation?.outcome,
+            busy: view?.busy, closed: view?.closed, language: view?.language,
+            diagnostic: (view?.diagnostic ?? reply.response.diagnostic)?.failure_code,
             outcome: reply.response.outcome, followFailure: reply.followFailure?.kind });
         }
         return callback(reply);
@@ -123,20 +129,34 @@ async function visible(browser) {
 
 async function waitForSettings(browser, condition, description, timeout = commandMs) {
   try {
-    await browser.waitUntil(condition, { timeout, timeoutMsg: description });
+    return await browser.waitUntil(condition, { timeout, timeoutMsg: description });
   } catch (error) {
-    const state = await browser.execute(() => ({
+    throw new Error(description + ' · ' + JSON.stringify(await settingsState(browser)), { cause: error });
+  }
+}
+
+function settingsState(browser) {
+  return browser.execute(() => {
+    const workspace = document.querySelector('.management-projects [data-project-key="Workspace"] [aria-current="true"]');
+    return {
       screen: document.querySelector('[data-settings-screen]')?.dataset.settingsScreen,
       draft: document.querySelector('[data-draft-id]')?.dataset.draftId,
       selected: document.querySelector('.management-projects [aria-current]')?.textContent,
       registration: [...document.querySelectorAll('[data-registration-draft]')]
         .map(node => [node.dataset.registrationScreen, node.dataset.registrationInteraction, node.getAttribute('aria-busy')]),
-      requests: window.projectProbe?.requests.slice(-4),
+      language: document.documentElement.lang,
+      requests: window.projectProbe?.requests.slice(-6),
+      ...workspace && {
+        controls: [...document.querySelectorAll('.management-content button')].filter(node => node.getClientRects().length)
+          .map(node => [node.textContent, node.disabled]),
+        statuses: [...document.querySelectorAll('.management-content [role="status"]')].map(node => node.textContent),
+        review: document.querySelector('.management-settings > div.management-review')?.innerText,
+        result: document.querySelector('.management-content .project-result')?.dataset.resultOutcome,
+      },
       feedback: [...document.querySelectorAll('.project-management [role="alert"], .management-feedback [role="status"]')]
         .map(node => node.textContent),
-    }));
-    throw new Error(description + ' · ' + JSON.stringify(state), { cause: error });
-  }
+    };
+  });
 }
 
 async function operationOwner({ root, python }, id) {
@@ -266,23 +286,23 @@ async function verifyDraftThroughResize(browser, pid) {
   return { worker, retainedDraft: draft.draft_id, sameWorkerWorkloadQuery: true };
 }
 
-async function verifyApplyCancellation(browser, hub, installation, chooseApply, project) {
+async function verifyApplyCancellation(browser, hub, installation, chooseApply, project, cancel = 'Cancel operation') {
   const release = await holdQueue(installation);
   try {
     await chooseApply();
     let operationId;
     await hub.wait(async () => {
-      operationId = await browser.execute(() => {
+      operationId = await browser.execute(cancel => {
         const details = document.querySelector('.management-content details.management-operations');
         if (!details) return;
         details.open = true;
         const button = [...details.querySelectorAll('button')].find(node =>
-          node.textContent === 'Cancel operation' && !node.disabled);
+          node.textContent === cancel && !node.disabled);
         if (!button) return;
         const id = details.querySelector('[data-operation-id]')?.dataset.operationId;
         if (id) button.click();
         return id;
-      });
+      }, cancel);
       return operationId;
     }, 'Runner did not expose cancellation for the waiting Apply');
     let receipt;
@@ -696,13 +716,104 @@ async function exerciseMixedFifo(hub, installation, context, clickApply, project
     queuedAt: applyQueued.time, assignedAt: applyAssigned.time } };
 }
 
-async function exerciseWorkspaceComponents(browser, hub, installation, workspace, choose, review) {
+const workspaceLabels = {
+  en: { name: 'Workspace', initialize: 'Files to initialize', saved: 'Workspace settings saved.',
+    before: 'Before', after: 'After', setting: 'Setting ID', reopen: 'Reopen Settings',
+    apply: 'Apply Changes', cancel: 'Cancel operation', cancelled: 'Cancelled',
+    Add: 'Add', Update: 'Update', Remove: 'Remove' },
+  ko: { name: '워크스페이스', initialize: '초기화할 파일', saved: '워크스페이스 설정을 저장했습니다.',
+    before: '변경 전', after: '변경 후', setting: '설정 ID', reopen: '설정 다시 열기',
+    apply: '변경 사항 적용', cancel: '실행 취소', cancelled: '취소됨',
+    Add: '추가', Update: '업데이트', Remove: '제거' },
+};
+
+async function workspaceReview(browser, labels, settled) {
+  let review;
+  await waitForSettings(browser, async () => {
+    review = await browser.execute(() => {
+      const section = document.querySelector('.management-settings[data-settings-screen="project_settings_review"][aria-busy="false"]');
+      const text = section?.querySelector(':scope > div.management-review')?.innerText;
+      if (!text?.trim()) return null;
+      const draft = section.dataset.draftId;
+      const { worker, view } = window.projectProbe.drafts[draft];
+      if (!view.review_id || !view.review || view.busy || view.closed || view.screen !== section.dataset.settingsScreen) return null;
+      return { cursor: window.projectProbe.requests.length, text, draft, worker, review: view.review_id,
+        operation: view.operation_id, interaction: view.interaction_id,
+        language: view.language, initialize: view.review.initialize,
+        changes: view.review.changes.map(change => change.setting_id),
+        components: view.review.component_operations.map(row => [row.action, row.component]) };
+    });
+    return review && (!settled || (review.language === settled.language &&
+      review.operation === settled.operation && review.interaction === settled.interaction &&
+      review.draft === settled.draft && review.worker === settled.worker && review.review === settled.review));
+  }, 'Missing current Workspace Review ' + JSON.stringify(settled));
+  await waitForSettings(browser, () => browser.execute(({ draft, review, apply }) => {
+    const section = document.querySelector('.management-settings[data-draft-id="' + draft + '"]');
+    const button = section?.querySelector('[data-entry-id="apply"] button:enabled');
+    return button?.innerText === apply && window.projectProbe.drafts[draft].view.review_id === review;
+  }, { ...review, apply: labels.apply }), 'Missing enabled ' + labels.apply);
+  return review;
+}
+
+async function workspaceReceipt(browser, prior, outcome) {
+  let receipt;
+  await waitForSettings(browser, async () => {
+    receipt = await browser.execute(({ draft, worker, interaction, cursor }) =>
+      window.projectProbe.requests.slice(cursor).find(item => item.draft === draft && item.worker === worker &&
+        item.interaction && item.interaction !== interaction && (item.closed || item.terminal)),
+      prior);
+    return !!receipt;
+  }, 'No Workspace ' + outcome + ' receipt for ' + prior.review);
+  assert.equal(receipt.language, prior.language);
+  assert.ok(!receipt.followFailure);
+  assert.equal(receipt.admittedDraft, prior.draft);
+  assert.equal(receipt.admittedInteraction, receipt.interaction);
+  assert.equal(receipt.admittedOperation, receipt.operation);
+  assert.equal(receipt.busy, false);
+  if (!receipt.operation) {
+    assert.equal(receipt.outcome, 'success');
+    assert.equal(receipt.closed, true);
+    assert.ok(!receipt.diagnostic);
+  } else {
+    assert.equal(receipt.outcome, 'accepted');
+    const operation = await browser.execute(id => window.projectProbe.operations[id], receipt.operation);
+    assert.equal(operation.request_id, receipt.operation);
+    assert.equal(operation.owner, 'Workspace');
+    assert.equal(operation.operation, 'workspace_components');
+    assert.equal(operation.terminal, true);
+    assert.equal(receipt.terminal, outcome);
+    assert.equal(receipt.closed, outcome === 'success');
+    assert.notEqual(receipt.operation, prior.operation);
+    assert.notEqual(receipt.review, prior.review);
+  }
+  return receipt;
+}
+
+async function exerciseWorkspaceComponents(browser, hub, installation, workspace, choose, review, labels) {
   const file = (...parts) => path.join(installation.root, ...parts);
   const alpha = file('.project-config/tools/alpha/main.py');
   const beta = file('.project-config/tools/beta/main.py');
   const failure = file('temp/fail-beta');
-  const result = outcome => waitForSettings(browser, () =>
-    hub.dom.state('.management-content [data-result-outcome="' + outcome + '"]'), 'Expected ' + outcome);
+  const check = (current, action, ...keys) => {
+    assert.deepEqual(current.components, keys.map(key => [action, key]));
+    assert.ok(current.text.includes(labels[action]), current.text);
+    for (const key of ['alpha', 'beta']) assert.equal(current.text.includes(key), keys.includes(key), current.text);
+    assert.ok(!current.initialize);
+  };
+  const result = async (prior, outcome) => {
+    // A terminal event can render the result before the native command returns the refreshed draft.
+    const firstResult = await waitForSettings(browser, () => browser.execute(outcome => {
+      const result = document.querySelector('.management-content .project-result');
+      if (result?.dataset.resultOutcome !== outcome || !result.checkVisibility()) return false;
+      const section = document.querySelector('.management-settings');
+      return { screen: section?.dataset.settingsScreen, draft: section?.dataset.draftId,
+        reviewVisible: !!section?.querySelector(':scope > div.management-review')?.checkVisibility(),
+        applyEnabled: !!section?.querySelector('[data-entry-id="apply"] button:enabled') };
+    }, outcome), 'Expected ' + outcome + ' for Review ' + prior.review);
+    const receipt = await workspaceReceipt(browser, prior, outcome);
+    assert.ok(receipt.operation);
+    return { ...receipt, submittedReview: prior.review, firstResult };
+  };
   const toggle = async (key, checked) => {
     const input = entry('component.' + key + '.selected') + ' input:enabled';
     await waitForSettings(browser, () => hub.dom.state(input), key + ' not offered');
@@ -717,40 +828,55 @@ async function exerciseWorkspaceComponents(browser, hub, installation, workspace
   await hub.dom.click(workspace);
   await toggle('alpha', true);
   await toggle('beta', true);
-  await review();
-  await verifyApplyCancellation(browser, hub, installation, () => choose('apply'));
-  await result('cancelled');
+  const add = await review();
+  check(add, 'Add', 'alpha', 'beta');
+  const cancellation = await verifyApplyCancellation(browser, hub, installation, () => choose('apply'), undefined, labels.cancel);
+  const cancelled = await result(add, 'cancelled');
+  assert.equal(cancelled.operation, cancellation.operation);
+  const pending = await workspaceReview(browser, labels, cancelled);
+  check(pending, 'Add', 'alpha', 'beta');
   await fs.writeFile(failure, '');
   await choose('apply');
-  await result('partial');
-  const remaining = await browser.execute(() => document.querySelector('.management-settings .management-review')?.textContent);
-  assert.ok(remaining.includes('beta') && !remaining.includes('alpha'), remaining);
+  const partial = await result(pending, 'partial');
+  const remaining = await workspaceReview(browser, labels, partial);
+  check(remaining, 'Add', 'beta');
+  assert.deepEqual(remaining.changes, ['operation.beta']);
   assert.equal(await fs.readFile(alpha, 'utf8'), 'initial');
   const stamp = (await fs.stat(alpha)).mtimeMs;
   await fs.unlink(failure);
   await choose('apply');
-  await result('success');
+  const retry = await result(remaining, 'success');
   assert.equal((await fs.stat(alpha)).mtimeMs, stamp);
+  assert.equal(await fs.readFile(alpha, 'utf8'), 'initial');
   assert.equal(await fs.readFile(beta, 'utf8'), 'initial');
   await fs.writeFile(file('resources/alpha/main.py'), 'updated');
   await hub.dom.click(workspace);
-  assert.match(await review(), /Update/);
+  const maintenance = await review();
+  check(maintenance, 'Update', 'alpha');
+  assert.deepEqual(maintenance.changes, ['operation.alpha']);
   await choose('apply');
-  await result('success');
+  const updated = await result(maintenance, 'success');
   assert.equal(await fs.readFile(alpha, 'utf8'), 'updated');
   await hub.dom.click(workspace);
   await toggle('alpha', false);
-  assert.match(await review(), /Remove/);
+  const remove = await review();
+  check(remove, 'Remove', 'alpha');
   await choose('apply');
-  await result('success');
+  const removed = await result(remove, 'success');
   await assert.rejects(fs.stat(alpha), { code: 'ENOENT' });
   await hub.dom.click('.project-return');
-  await hub.wait(() => hub.dom.state('.project-activity-list [data-operation-outcome="success"]'),
-    'Missing Workspace activity');
+  const latest = '.project-activity-list [data-operation-id="' + removed.operation + '"]' +
+    '[data-operation-terminal="true"][data-operation-outcome="success"] strong';
+  await waitForSettings(browser, async () => (await hub.dom.state(latest))?.text === labels.name,
+    'Missing latest Workspace activity ' + removed.operation);
+  return { cancelled, partial, remaining, retry, updated, removed };
 }
 
-async function exerciseWorkspaceApply(browser, installation) {
+async function exerciseWorkspaceApply(browser, installation, language) {
+  const labels = workspaceLabels[language];
   const hub = await openRenameManagement(browser);
+  await waitForSettings(browser, () => browser.execute(lang => document.documentElement.lang === lang, language),
+    'Management language did not become ' + language);
   const size = await browser.getWindowRect();
   await browser.setWindowRect(size.x, size.y, 535, 480);
   const settings = '.management-settings';
@@ -768,21 +894,38 @@ async function exerciseWorkspaceApply(browser, installation) {
   };
   const checked = () => browser.execute(selector => document.querySelector(selector)?.checked, field);
   const workspace = '.management-projects [data-project-key="Workspace"] button';
-  const reviewText = () => browser.execute(() => document.querySelector('.management-settings .management-review')?.textContent);
   const review = async () => {
     await waitForSettings(browser, () => hub.dom.state('.settings-review-trigger:enabled'), 'Review unavailable');
     await hub.dom.click('.settings-review-trigger');
-    await waitForSettings(browser, () => hub.dom.state(entry('apply') + ' button:enabled'), 'Review did not open');
-    return reviewText();
+    const current = await workspaceReview(browser, labels);
+    assert.equal(current.language, language);
+    return current;
   };
-  const savedStatus = () => browser.execute(() => document.querySelector('.management-settings [role="status"]')?.textContent);
   await hub.dom.click(workspace);
+  const save = async prior => {
+    await choose('apply');
+    const receipt = await workspaceReceipt(browser, prior, 'success');
+    assert.ok(!receipt.operation);
+    const status = await waitForSettings(browser, () => browser.execute(({ saved, reopen }) => {
+      const section = document.querySelector('.management-settings:not([data-draft-id])');
+      const confirmation = section?.querySelector(':scope > [role="status"]');
+      const button = section?.querySelector('button:enabled');
+      return confirmation?.innerText === saved && confirmation.checkVisibility() && button?.innerText === reopen &&
+        button.checkVisibility() && confirmation.innerText;
+    }, labels), 'Missing visible ' + labels.saved + ' and ' + labels.reopen);
+    await hub.dom.click(settings + ' button:enabled');
+    await waitForSettings(browser, () => browser.execute(id => {
+      const draft = document.querySelector('.management-settings')?.dataset.draftId;
+      return draft && draft !== id;
+    }, prior.draft), 'Reopen did not create a new draft');
+    return { status, receipt, submittedReview: prior.review };
+  };
   const initial = await review();
-  assert.match(initial, /Files to initialize/);
-  for (const file of ['.project-config/project.json', '.project-config/components.json']) assert.ok(initial.includes(file));
-  await choose('apply');
-  await waitForSettings(browser, async () => await savedStatus() === 'Workspace settings saved.', 'Initialization did not settle');
-  await hub.dom.click(settings + ' button');
+  assert.deepEqual(initial.initialize, ['.project-config/project.json', '.project-config/components.json']);
+  assert.deepEqual(initial.changes, []);
+  assert.deepEqual(initial.components, []);
+  for (const term of [labels.initialize, ...initial.initialize]) assert.ok(initial.text.includes(term), initial.text);
+  const initialized = await save(initial);
   await report();
   const before = await checked();
   assert.equal(typeof before, 'boolean');
@@ -791,39 +934,42 @@ async function exerciseWorkspaceApply(browser, installation) {
   const back = settings + ' .management-buttons button:first-child:enabled';
   await hub.wait(() => hub.dom.state(back), 'Workspace Back did not become available');
   await hub.dom.click(back);
-  assert.ok(!(await review()).includes('Files to initialize'));
+  const edited = await review();
+  assert.ok(!edited.initialize && !edited.text.includes(labels.initialize));
   await choose('return');
   await waitForSettings(browser, () => browser.execute(() => document.activeElement.matches('.settings-review-trigger')),
     'Return did not restore Review focus');
-  await review();
-  const terms = await browser.execute(() => [...document.querySelectorAll('.management-review dt')]
+  const reopened = await review();
+  assert.equal(reopened.draft, edited.draft);
+  assert.equal(reopened.worker, edited.worker);
+  assert.deepEqual(reopened.changes, ['project.scm.report.title_numbering']);
+  const terms = await browser.execute(() => [...document.querySelectorAll('.management-settings > div.management-review dt')]
     .map(term => [term.textContent, term.nextElementSibling?.textContent]));
-  assert.deepEqual(terms.filter(([label]) => label === 'Before'), [['Before', String(before)]]);
-  assert.deepEqual(terms.filter(([label]) => label === 'After'), [['After', String(!before)]]);
-  assert.equal(Object.fromEntries(terms)['Setting ID'], 'project.scm.report.title_numbering');
+  for (const [key, value] of [[labels.before, String(before)], [labels.after, String(!before)],
+    [labels.setting, 'project.scm.report.title_numbering']]) {
+    assert.deepEqual(terms.filter(([label]) => label === key), [[key, value]]);
+  }
   const layout = await browser.execute(() => ({ width: innerWidth, scroll: document.querySelector('.management-content').scrollWidth,
     content: document.querySelector('.management-content').clientWidth }));
   assert.ok(layout.width < 600 && layout.scroll <= layout.content + 1, JSON.stringify(layout));
-  await choose('apply');
-  await waitForSettings(browser, async () => await savedStatus() === 'Workspace settings saved.', 'Workspace Apply did not settle');
-  const saved = await savedStatus();
-  assert.equal(saved, 'Workspace settings saved.');
-  await hub.dom.click(settings + ' button');
+  const reportSave = await save(reopened);
   await report();
   assert.equal(await checked(), !before);
   await hub.dom.click(field);
   const discard = settings + ' .management-buttons button:last-child:enabled';
   await hub.wait(async () => await checked() === before && await hub.dom.state(discard), 'Discard edit did not stage');
   await hub.dom.click(discard);
-  await hub.wait(() => browser.execute(() => document.querySelector('.management-feedback [role="status"]')
-    ?.textContent === 'Cancelled'), 'Discard did not settle as cancelled');
+  await waitForSettings(browser, () => browser.execute(cancelled =>
+    document.querySelector('.management-feedback [role="status"]')?.textContent === cancelled, labels.cancelled),
+    'Discard did not settle as cancelled');
   await hub.dom.click('.management-projects [data-project-key="Workspace"] button');
   await report();
   assert.equal(await checked(), !before);
   await hub.dom.click(discard);
   await hub.wait(() => browser.execute(() => !document.querySelector('.management-settings')), 'Clean draft remained open');
-  await exerciseWorkspaceComponents(browser, hub, installation, workspace, choose, review);
-  return { before, persisted: !before, saved, discarded: true, layout, components: true };
+  const components = await exerciseWorkspaceComponents(browser, hub, installation, workspace, choose, review, labels);
+  return { language, runner: installation.runner, initialized, reportSave, before, persisted: !before,
+    saved: reportSave.status, discarded: true, layout, components: true, operations: components };
 }
 
 async function exerciseBuildWeave(browser) {
@@ -925,7 +1071,7 @@ async function exerciseUpdatePopups(browser, hub, { python, root }, openPopup, c
 
 export function projectManagementCase(installed, isolated = true, partial = false, diagnostic = false,
   { rename = false, cancel = false, mixedFifo = false, refresh = false, workspaceApply = false, buildWeave = false,
-    updates = false, notifications = updates, registration: registrationScope } = {}) {
+    updates = false, notifications = updates, registration: registrationScope, language = 'en' } = {}) {
   let installation;
   const inputOnly = registrationScope === 'input';
   const flowsOnly = registrationScope === 'flows';
@@ -939,7 +1085,8 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       : registrationScope === 'multi' ? 'project-management-multi'
       : registrationScope === 'repository' ? 'project-management-repository'
       : settingsRecovery ? 'project-settings-recovery'
-      : buildWeave ? 'project-management-buildweave' : workspaceApply ? 'project-management-workspace-apply'
+      : buildWeave ? 'project-management-buildweave'
+      : workspaceApply ? (language === 'ko' ? 'project-management-workspace-apply-ko' : 'project-management-workspace-apply')
       : refresh ? 'project-management-registration-refresh'
       : mixedFifo ? 'external-work-mixed-fifo'
       : cancel ? 'project-management-cancel' : rename ? 'project-management-rename' :
@@ -1009,12 +1156,27 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         await exec(installation.python, ['-B', '-I', fixture, 'repository', installation.root], { ...options, cwd: installation.root });
       if (flowsOnly) await exec(installation.python, ['-B', '-I', fixture, 'seed-new-reuse', installation.root],
         { ...options, cwd: installation.root });
-      if (workspaceApply) await fs.writeFile(path.join(installation.root, 'temp', 'workspace-probe'), '', { flag: 'wx' });
+      if (workspaceApply) {
+        const git = async (root, ...args) => (await exec('git', ['-C', root, ...args], options)).stdout.trim();
+        const revision = await git(installed, 'rev-parse', 'HEAD');
+        const trees = ['src/runner/commands/project', 'src/runner/project_management'];
+        const source = await git(installed, 'ls-tree', revision, ...trees);
+        assert.equal(source.split('\n').length, trees.length);
+        assert.equal(await git(installation.root, 'ls-tree', 'HEAD', ...trees), source,
+          'Disposable management source differs from installed Runner');
+        installation.runner = { revision, source };
+        await fs.writeFile(path.join(installation.root, 'temp', 'workspace-probe'), '', { flag: 'wx' });
+      }
       if (buildWeave) await fs.writeFile(path.join(installation.root, 'temp', 'buildweave-probe'), '', { flag: 'wx' });
       if (recoveryOnly || settingsRecovery || registrationScope === 'multi')
         await fs.writeFile(path.join(installation.root, 'temp', 'registration-recovery-probe'), '', { flag: 'wx' });
       await watchObservations(browser);
       const hub = new HubActions(browser);
+      if (workspaceApply) {
+        await hub.settings.edit('language', language);
+        await hub.wait(async () => (await hub.settings.appearance()).language === language,
+          'Installation setup did not select ' + language);
+      }
       await hub.installationPath(installation.root);
       const result = await hub.verifyInstallation();
       assert.equal(result.rejection, null, JSON.stringify(result));
@@ -1023,7 +1185,15 @@ export function projectManagementCase(installed, isolated = true, partial = fals
     async run(browser, context) {
       if (settingsRecovery) return recoverSettingsApply(browser, installation);
       if (buildWeave) return exerciseBuildWeave(browser);
-      if (workspaceApply) return exerciseWorkspaceApply(browser, installation);
+      if (workspaceApply) {
+        try { return await exerciseWorkspaceApply(browser, installation, language); }
+        catch (error) {
+          const location = error.stack.split('\n').find(line => line.includes('project-management.mjs'));
+          const state = error.cause ? undefined : await settingsState(browser);
+          throw new Error(error.message + ' · ' + location + ' · ' + JSON.stringify({ runner: installation.runner, state }),
+            { cause: error });
+        }
+      }
       if (cancel) return exerciseRename(browser, installation);
       if (rename) {
         const { pid } = await context.snapshot();
