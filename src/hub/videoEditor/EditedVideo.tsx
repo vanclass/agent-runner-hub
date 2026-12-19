@@ -1,4 +1,4 @@
-import { useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref } from 'react';
+import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react';
 import { HubContextMenu, type ContextMenuAnchor, type ContextMenuItem } from '../HubContextMenu';
 import { useHubTranslation } from '../i18n';
 import { ExportControls } from './ExportControls';
@@ -41,9 +41,10 @@ type Edit = { mode: ExportMode; segments: MediaRange[] };
 type Selection = { starts: ReadonlySet<number>; anchor: number | undefined };
 type EditIssue = 'fastBoundary' | 'fastJoin' | 'fastUnavailable';
 
-export function EditedVideo({ source, busy, activity, fullscreen, toggleFullscreen, tools, feedback, save, dismissEdit }: {
+export function EditedVideo({ source, visible, busy, activity, fullscreen, toggleFullscreen, tools, feedback, save, dismissEdit }: {
   dismissEdit: Ref<(() => void) | null>;
   source: SelectedVideo;
+  visible: boolean;
   busy: boolean;
   activity?: PreviewActivity | null;
   fullscreen: boolean;
@@ -67,6 +68,9 @@ export function EditedVideo({ source, busy, activity, fullscreen, toggleFullscre
   const [issue, setIssue] = useState<EditIssue>();
   const workspace = useRef<HTMLDivElement>(null);
   useEffect(() => { workspace.current?.focus(); }, []);
+  useLayoutEffect(() => {
+    if (!visible) setMenu(undefined);
+  }, [visible]);
   useEffect(() => {
     const focused = document.activeElement;
     if (fullscreen && (!focused?.closest('.video-editor') || focused.classList.contains('settings-close'))) {
@@ -292,9 +296,9 @@ export function EditedVideo({ source, busy, activity, fullscreen, toggleFullscre
       </details>}
     </div>}
     <Transport player={player} enabled={playable} fullscreen={fullscreen} toggleFullscreen={toggleFullscreen} />
-    {menu && <TimelineMenu menu={menu} plan={selected} actions={menuActions(menu.target)}
+    {visible && menu && <TimelineMenu menu={menu} plan={selected} actions={menuActions(menu.target)}
       dismiss={() => setMenu(undefined)} />}
-    <TimelineView assetKey={source.assetKey} frames={probe.video_frame_pts}
+    <TimelineView visible={visible} assetKey={source.assetKey} frames={probe.video_frame_pts}
       segments={segments} selected={selection.starts} total={player.total}
       mode={mode} openMenu={(anchor, target) => setMenu({ anchor, target })}
       startMark={start} endMark={end}

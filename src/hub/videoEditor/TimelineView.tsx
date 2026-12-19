@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ContextMenuAnchor } from '../HubContextMenu';
 import { useHubTranslation } from '../i18n';
 import { videoAssetUrl, type MediaRange } from './mediaService';
@@ -88,8 +88,9 @@ function useThumbnails(assetKey: string, points: readonly number[], frames: read
 
 export type TimelineTarget = 'segments' | 'marked' | { split: number };
 
-export function TimelineView({ assetKey, frames, segments, selected, position, total, splitAt, disabled, mediaOffset,
+export function TimelineView({ visible, assetKey, frames, segments, selected, position, total, splitAt, disabled, mediaOffset,
   startMark, endMark, thumbnailsSuspended, select, selectSpan, seek, inspectSplit, openMenu, mode }: {
+  visible: boolean;
   mode: string;
   openMenu: (anchor: ContextMenuAnchor, target: TimelineTarget) => void;
   startMark?: number;
@@ -124,16 +125,18 @@ export function TimelineView({ assetKey, frames, segments, selected, position, t
     setDragSpan(undefined);
   }
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     cancelGesture();
+    if (!visible) return;
     window.addEventListener('blur', cancelGesture);
     return () => window.removeEventListener('blur', cancelGesture);
-  }, [disabled, segments, assetKey, mode, startMark, endMark]);
-  useEffect(() => {
+  }, [visible, disabled, segments, assetKey, mode, startMark, endMark]);
+  useLayoutEffect(() => {
+    if (!visible) return;
     const resize = new ResizeObserver(entries => setWidth(entries[0].contentRect.width));
     resize.observe(track.current!);
     return () => resize.disconnect();
-  }, []);
+  }, [visible]);
 
   const tiles = useMemo(() => {
     const density = Math.min(16, Math.floor(width / 76));

@@ -197,6 +197,14 @@ const format = editor + ' .video-editor-export select';
 
       await hub.dom.click(close);
       await hub.wait(async () => !await hub.dom.state(editor), 'Video Editor did not close');
+      await enter(hub);
+      const retained = await playback(browser);
+      assert.equal(retained.source, loaded.source);
+      assert.ok(retained.paused);
+      await hub.dom.click(editor + ' .video-editor-tools > button:nth-child(2)');
+      await hub.wait(async () => !await playback(browser), 'Close video did not release the player');
+      await hub.dom.click(close);
+      await hub.wait(async () => !await hub.dom.state(editor), 'Empty editor did not hide');
       const released = await browser.execute(async source => {
         const response = await fetch(source, { headers: { Range: 'bytes=0-0' } });
         return { status: response.status, focused: document.activeElement?.dataset.menuTrigger };

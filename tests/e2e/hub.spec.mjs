@@ -3,6 +3,9 @@ import { test, expect } from '../../.project-config/managed/web-app-testing/fixt
 
 test.use({ navigationTimeout: 60_000 });
 test.setTimeout(90_000);
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => { window.hubFixtureEvents = true; });
+});
 
 const longName = 'A very long Runner name that must remain intact when truncated in the sidebar';
 

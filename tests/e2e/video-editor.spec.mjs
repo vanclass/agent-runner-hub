@@ -91,7 +91,9 @@ async function simulateMedia(page, status = 'ready', originalStreamCopy = false,
         });
       }
       case 'fullscreen':
-      case 'close': return null;
+      case 'release':
+      case 'hide': return null;
+      case 'resume': return !window.runtimeChanged;
       default: throw Error('Unrecognized fixture command');
       }
     };
@@ -418,7 +420,7 @@ test('secondary ownership ends on interruption, source replacement and close', a
   await right(2.5);
   await expect(menu).toHaveCount(1);
   await dialog.locator('.settings-close').evaluate(button => button.click());
-  await expect(dialog).toHaveCount(0);
+  await expect(page.locator('dialog.video-editor[open]')).toHaveCount(0);
   expect(await calls()).toEqual([]);
 });
 
@@ -676,10 +678,10 @@ test('range marks protect segments and Escape dismisses one layer at a time', as
   await page.keyboard.press('Escape');
   await expect(dialog).not.toHaveClass(/video-editor-fullscreen/);
   await page.keyboard.press('Escape');
-  await expect(dialog).toHaveCount(0);
+  await expect(page.locator('dialog.video-editor[open]')).toHaveCount(0);
 });
 
-test('range trims through each sequence edge and reopening starts without marks', async ({ page }) => {
+test('range trims through each sequence edge and only Close video clears marks', async ({ page }) => {
   const { dialog, clock, video } = await timelineFixture(page);
   const remove = dialog.getByText('Delete Selected Range');
   await page.keyboard.press('i');
@@ -698,8 +700,14 @@ test('range trims through each sequence edge and reopening starts without marks'
   await page.keyboard.press('o');
   await expect(dialog.getByText('Clear range')).toBeEnabled();
   await dialog.getByRole('button', { name: 'Close', exact: true }).click();
-  await expect(dialog).toHaveCount(0);
+  await expect(page.locator('dialog.video-editor[open]')).toHaveCount(0);
   await openAppEntry(page, 'tools', 'video-editor');
+  await expect(dialog.getByText('Clear range')).toBeEnabled();
+  await expect(dialog.getByText('Edited duration 00:02.000')).toBeVisible();
+  const release = dialog.getByRole('button', { name: 'Close video' });
+  await release.click();
+  await expect(dialog.locator('video')).toHaveCount(0);
+  await expect(release).toBeDisabled();
   await dialog.getByRole('button', { name: 'Open video…' }).click();
   await expect(dialog.getByText('Clear range')).toBeDisabled();
   await expect(dialog.getByText('Edited duration 00:06.000')).toBeVisible();
@@ -717,6 +725,10 @@ test('range deletion previews Fast projection and preserves marks until committe
   await expect(proposal).toContainText('00:00.000–00:01.000, 00:04.000–00:06.000');
   await expect(segments).toHaveCount(1);
   await expect(proposal).toContainText('Requested removal · Source intervals 00:01.300–00:03.600');
+  await dialog.locator('.settings-close').click();
+  await expect(dialog).toBeHidden();
+  await openAppEntry(page, 'tools', 'video-editor');
+  await expect(proposal.getByText('Apply')).toBeEnabled();
   await page.keyboard.press('Escape');
   await expect(proposal).toHaveCount(0);
   await remove.click();
@@ -1003,7 +1015,7 @@ test('timeline modifiers, keyboard, drags and cancellation preserve the preview'
 test('Video Editor uses its own timeline, retains source order and preserves a published result with cleanup errors', async ({ page }) => {
   await page.setViewportSize({ width: 1000, height: 700 });
   await simulateMedia(page, 'ready', false, true);
-  await holdMedia(page, 'save', 'close');
+  await holdMedia(page, 'save', 'hide');
   const runnerRows = await page.locator('.runner-row').count();
 
   await appTrigger(page, 'tools').focus();
@@ -1093,11 +1105,11 @@ test('Video Editor uses its own timeline, retains source order and preserves a p
   await dialog.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(loader).toHaveText('Closing the editor…');
   await expect(loader).toBeVisible();
-  await finishMedia(page, 'close');
-  await expect(dialog).toHaveCount(0);
+  await finishMedia(page, 'hide');
+  await expect(page.locator('dialog.video-editor[open]')).toHaveCount(0);
   await expect(appTrigger(page, 'tools')).toBeFocused();
   expect(await page.evaluate(() => window.mediaCalls.map(call => call.kind)))
-    .toEqual(['status', 'open', 'save', 'save', 'close']);
+    .toEqual(['status', 'open', 'save', 'save', 'hide']);
   expect(await page.evaluate(() => window.mediaCalls.find(call => call.kind === 'save')))
     .toMatchObject({ mode: 'fast', output_format: 'mov', ranges: [{ start: 8, end: 9 }, { start: 11, end: 12 }] });
   await expect(page.locator('.runner-row')).toHaveCount(runnerRows);
@@ -1217,7 +1229,7 @@ test('chooser loading waits for playback preparation and preserves edits when ac
 
 test('closing during a media check replaces its activity and proceeds to closure', async ({ page }) => {
   await simulateMedia(page);
-  await holdMedia(page, 'status', 'close');
+  await holdMedia(page, 'status', 'hide');
   await openAppEntry(page, 'tools', 'video-editor');
   const dialog = page.getByRole('dialog', { name: 'Video Editor' });
   const loader = dialog.locator('.video-editor-loading');
@@ -1229,8 +1241,8 @@ test('closing during a media check replaces its activity and proceeds to closure
   await finishMedia(page, 'status');
   await expect(loader).toHaveText('Closing the editor…');
   await expect(loader).toBeVisible();
-  await finishMedia(page, 'close');
-  await expect(dialog).toHaveCount(0);
+  await finishMedia(page, 'hide');
+  await expect(page.locator('dialog.video-editor[open]')).toHaveCount(0);
 });
 
 test('scripted Tauri file drops exclusively reach the editor and preserve edits after rejection', async ({ page }) => {
@@ -1298,10 +1310,47 @@ test('scripted Tauri file drops exclusively reach the editor and preserve edits 
   await page.keyboard.press('Escape');
   await expect(dialog.locator('.video-editor-source')).toHaveText('second.mkv');
   await dialog.getByRole('button', { name: 'Close', exact: true }).click();
-  await expect(dialog).toHaveCount(0);
+  await expect(page.locator('dialog.video-editor[open]')).toHaveCount(0);
   await expect(page.locator('.attachment-chip')).toHaveCount(0);
   await scriptedDropEvent(page.locator('header.toolbar'), 'drop', first);
   await expect(page.locator('.attachment-chip')).toHaveCount(1);
+});
+
+test('readiness failure on replacement requires fresh status and retains the old video', async ({ page }) => {
+  const { dialog, split, video, segments } = await timelineFixture(page);
+  await position(video, 9);
+  await split.click();
+  await page.evaluate(() => {
+    const bridge = window.__TAURI_INTERNALS__, original = bridge.invoke;
+    bridge.invoke = async (command, args) => {
+      if (command === 'video_editor' && args.action.kind === 'open') {
+        return { media: { ok: false, result: null, cleanup_errors: [],
+          error: { code: 'CAPABILITY_MISSING', phase: 'readiness' } } };
+      }
+      return original(command, args);
+    };
+  });
+  const open = dialog.getByRole('button', { name: 'Open video…' });
+  await open.click();
+  await expect(open).toBeDisabled();
+  await expect(dialog.locator('.video-editor-save')).toBeDisabled();
+  await dialog.locator('.settings-close').click();
+  await openAppEntry(page, 'tools', 'video-editor');
+  await expect(open).toBeEnabled();
+  await expect(segments).toHaveCount(2);
+  expect(await page.evaluate(() => window.mediaCalls.map(a => a.kind))).toEqual(['status', 'open', 'hide', 'status']);
+});
+
+test('declining installation does not cache a missing runtime', async ({ page }) => {
+  await simulateMedia(page, 'installation_required');
+  const requests = () => page.evaluate(() => window.mediaCalls.map(a => a.kind));
+  expect(await requests()).toEqual([]);
+  await openAppEntry(page, 'tools', 'video-editor');
+  await expect(page.getByRole('button', { name: /Download and install/ })).toBeEnabled();
+  await page.keyboard.press('Escape');
+  await openAppEntry(page, 'tools', 'video-editor');
+  await expect(page.getByRole('button', { name: /Download and install/ })).toBeEnabled();
+  expect(await requests()).toEqual(['status', 'hide', 'status']);
 });
 
 test('compact Tools opens the localized editor and install requires an explicit click', async ({ page }, testInfo) => {
@@ -1666,6 +1715,25 @@ test('inconclusive initial asset check leaves retry available without format gui
   await expect(dialog.getByRole('button', { name: 'Retry playback' })).toBeEnabled();
 });
 
+test('an interrupted preview defers its classified recovery until reopening', async ({ page }) => {
+  const { dialog, video, clock } = await timelineFixture(page);
+  await position(video, 9);
+  await page.evaluate(() => {
+    window.__TAURI_INTERNALS__.convertFileSrc = key => 'http://asset.localhost/' + key;
+    window.fetch = () => new Promise(resolve => { window.readable = () => resolve(new Response()); });
+    window.original = document.querySelector('.video-editor video');
+  });
+  await mediaFailure(video);
+  await dialog.locator('.settings-close').click();
+  await expect(dialog).toBeHidden();
+  await page.evaluate(() => window.readable());
+  expect(await video.evaluate(v => v === window.original)).toBe(true);
+  await openAppEntry(page, 'tools', 'video-editor');
+  await expect(dialog.locator('.video-editor-seek')).toBeEnabled();
+  expect(await video.evaluate(v => v !== window.original && v.paused)).toBe(true);
+  expect(await clock()).toBe(9);
+});
+
 test('a seek during classification supersedes the failed destination', async ({ page }) => {
   const { dialog, video, clock } = await timelineFixture(page);
   await page.evaluate(() => {
@@ -1680,6 +1748,26 @@ test('a seek during classification supersedes the failed destination', async ({ 
   await page.evaluate(() => { window.previewLoaded(); window.previewSeeked(); });
   await expect.poll(clock).toBe(11);
   await expect(dialog.locator('.video-editor-seek')).toBeEnabled();
+});
+
+test('hiding during a held seek preserves the final target without resuming', async ({ page }) => {
+  const { dialog, video, clock } = await timelineFixture(page);
+  const slider = dialog.locator('.video-editor-seek');
+  const seeks = await controlSeeks(video);
+  await page.keyboard.press('k');
+  await expect(video).toHaveJSProperty('paused', false);
+  await slider.dispatchEvent('pointerdown', { isPrimary: true });
+  await scrubTo(slider, 1, 6, 3.25);
+  await dialog.locator('.settings-close').evaluate(button => button.click());
+  await expect(dialog).toBeHidden();
+  await seeks.settle();
+  await seeks.settle();
+  await openAppEntry(page, 'tools', 'video-editor');
+  await page.evaluate(() => window.dispatchEvent(new PointerEvent('pointerup')));
+  await expect(slider).toBeEnabled();
+  await expect(video).toHaveJSProperty('paused', true);
+  expect(await clock()).toBe(10.25);
+  expect(await seeks.overlapping()).toBe(0);
 });
 
 test('continuous seek-bar input keeps one seek in flight and settles at the final release', async ({ page }) => {
@@ -1747,6 +1835,58 @@ test('scrubbing an edited sequence maps across retained boundaries and the exclu
   expect(await seeks.overlapping()).toBe(0);
 });
 
+test('changing Runner while hidden preserves edits until explicit release', async ({ page }) => {
+  const { dialog, video, split, segments } = await timelineFixture(page);
+  await position(video, 9);
+  await split.click();
+  await dialog.locator('.settings-close').click();
+  await page.evaluate(() => {
+    const bridge = window.__TAURI_INTERNALS__, original = bridge.invoke;
+    bridge.invoke = async (command, args) => {
+      if (command === 'runner_resolve') return { root: args.location, python: args.location + '/python' };
+      if (command !== 'runner_location_save') return original(command, args);
+    };
+  });
+  await openAppEntry(page, 'runner', 'installation');
+  await page.locator('.runner-location input').fill('/new');
+  await page.locator('.installation-verify').click();
+  await expect(page.locator('.installation-success')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await openAppEntry(page, 'tools', 'video-editor');
+  await expect(segments).toHaveCount(2);
+  await expect(dialog.getByRole('alert')).toContainText('Runner installation changed');
+  await expect(dialog.locator('.video-editor-save')).toBeDisabled();
+  await dialog.getByRole('button', { name: 'Close video' }).click();
+  await expect(dialog.getByRole('button', { name: 'Open video…' })).toBeEnabled();
+  expect(await page.evaluate(() => window.mediaCalls.at(-1))).toEqual({ kind: 'status', location: '/new' });
+});
+
+test('ten dismissals preserve a paused workspace and refresh only invalid readiness', async ({ page }) => {
+  const { dialog, video, split, segments } = await timelineFixture(page);
+  await position(video, 9);
+  await split.click();
+  await video.evaluate(v => { window.original = v; return v.play(); });
+  for (let cycle = 0; cycle < 10; cycle++) {
+    await dialog.locator('.settings-close').click();
+    await expect(dialog).toBeHidden();
+    await expect(appTrigger(page, 'tools')).toBeFocused();
+    expect(await video.evaluate(v => v.paused && !v.closest(':modal'))).toBe(true);
+    await page.keyboard.press('Delete');
+    await page.setViewportSize({ width: cycle % 2 ? 1280 : 930, height: 770 });
+    await openAppEntry(page, 'tools', 'video-editor');
+    await expect(dialog.locator('.video-editor-seek')).toBeEnabled();
+    await expect(segments).toHaveCount(2);
+    expect(await video.evaluate(v => v === window.original && v.paused && v.currentTime === 9)).toBe(true);
+  }
+  const requests = () => page.evaluate(() => window.mediaCalls.map(a => a.kind));
+  expect(await requests()).toEqual(['status', 'open', ...Array(10).fill(['hide', 'resume']).flat()]);
+  await page.evaluate(() => { window.runtimeChanged = true; });
+  await page.keyboard.press('Escape');
+  await openAppEntry(page, 'tools', 'video-editor');
+  await expect(dialog.locator('.video-editor-seek')).toBeEnabled();
+  expect((await requests()).slice(-3)).toEqual(['hide', 'resume', 'status']);
+});
+
 test('playback recovers automatically after a runtime failure and preserves the editing session', async ({ page }) => {
   const { dialog, video, split, segments, clock } = await timelineFixture(page);
   for (const point of [8, 9, 10]) {
@@ -1777,6 +1917,14 @@ test('playback recovers automatically after a runtime failure and preserves the 
   const before = await snapshot();
   expect(before.pressed).toEqual(['true', 'false', 'true', 'false']);
   expect(before.range).toContain('00:01.500');
+  await dialog.locator('.settings-close').click();
+  await expect(dialog).toBeHidden();
+  await page.keyboard.press('Control+2');
+  await expect(page.locator('.runner-row .nav-row').nth(1)).toHaveAttribute('aria-current', 'page');
+  await page.keyboard.press('Control+1');
+  await openAppEntry(page, 'tools', 'video-editor');
+  await expect(dialog.locator('.video-editor-seek')).toBeEnabled();
+  expect(await snapshot()).toEqual(before);
   const calls = await page.evaluate(() => window.mediaCalls.length);
   const play = dialog.locator('.video-editor-transport button').first();
   await page.evaluate(() => { window.holdPreview = true; });
@@ -1820,7 +1968,7 @@ test('a failed automatic recovery offers Retry Playback without an automatic loo
   await page.waitForTimeout(300);
   await expect(retry).toBeVisible();
   await expect(loader).toHaveAttribute('data-active', 'false');
-  await expect(dialog.locator('.video-editor-tools > button')).toBeEnabled();
+  await expect(dialog.getByRole('button', { name: 'Open video…' })).toBeEnabled();
 
   await retry.focus();
   await page.keyboard.press('Enter');
@@ -1883,7 +2031,7 @@ test('unavailable and never-playable sources give accurate guidance and keep rep
   await mediaFailure(dialog.locator('video'), 4, 'MEDIA_ELEMENT_ERROR: Format error');
   await expect(alert).toContainText('Try a local H.264 MP4');
   await expect(dialog.getByRole('button', { name: 'Retry playback' })).toHaveCount(0);
-  await expect(dialog.locator('.video-editor-tools > button')).toBeEnabled();
+  await expect(dialog.getByRole('button', { name: 'Open video…' })).toBeEnabled();
   await dialog.locator('.settings-close').click();
   await expect(dialog).toBeHidden();
 });
@@ -1910,5 +2058,15 @@ test('replacing or closing during recovery cannot revive the previous player', a
   await expect(dialog.locator('.video-editor-loading')).toContainText('Restoring playback');
   await dialog.locator('.settings-close').click();
   await expect(dialog).toBeHidden();
-  expect(await page.evaluate(() => window.mediaCalls.at(-1).kind)).toBe('close');
+  expect(await page.evaluate(() => window.mediaCalls.at(-1).kind)).toBe('hide');
+  await page.evaluate(() => { window.previewLoaded(); window.previewSeeked(); });
+  await openAppEntry(page, 'tools', 'video-editor');
+  await expect(play).toBeEnabled();
+  await expect(video).toHaveJSProperty('paused', true);
+  await mediaFailure(video);
+  await expect(dialog.locator('.video-editor-loading')).toContainText('Restoring playback');
+  await dialog.getByRole('button', { name: 'Close video' }).click();
+  await page.evaluate(() => { window.previewLoaded(); window.previewSeeked(); });
+  await expect(video).toHaveCount(0);
+  await expect(dialog.locator('.video-editor-empty')).toBeVisible();
 });

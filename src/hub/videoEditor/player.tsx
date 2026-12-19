@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { useHubTranslation } from '../i18n';
 import { videoAssetUrl, type MediaProbe, type MediaRange } from './mediaService';
 import { assetAccess, classifyPlaybackFailure, failureText, mediaEvidence, type PlaybackFailure,
@@ -82,9 +82,13 @@ export function useEditedPlayer(assetKey: string, probe: MediaProbe, ranges: rea
     };
   }, [assetKey, resource]);
 
-  useEffect(() => {
-    if (busy) video.current?.pause();
-    else if (deferredRecovery.current) {
+  useLayoutEffect(() => {
+    if (busy) {
+      cancelHold.current?.();
+      window.clearTimeout(cut.current);
+      video.current?.pause();
+      setPlaying(false);
+    } else if (deferredRecovery.current) {
       deferredRecovery.current = false;
       reload('automatic');
     }
@@ -199,7 +203,7 @@ export function useEditedPlayer(assetKey: string, probe: MediaProbe, ranges: rea
     const bounds = probe.source_range;
     const pts = currentPosition();
     setPosition(pts);
-    if (element.paused || element.ended || !ranges.length) return;
+    if (busyNow.current || element.paused || element.ended || !ranges.length) return;
     const next = ranges.find(range => range.end > pts);
     if (!next) {
       if (scrubbing.current) return;
@@ -413,11 +417,15 @@ export function useEditedPlayer(assetKey: string, probe: MediaProbe, ranges: rea
   const elementProps = {
     ref: video, onLoadedData: loaded, onError: () => void fail(failureStage()),
     onTimeUpdate: sync, onSeeked: seeked, onPlaying: () => {
+      if (busyNow.current || video.current?.paused) return;
       setPlaying(true);
       if (lifecycle.current.phase === 'ready') automaticRecovery.current = true;
       sync();
     },
-    onPlay: () => setPlaying(true),
+    onPlay: () => {
+      if (busyNow.current) video.current?.pause();
+      else if (!video.current?.paused) setPlaying(true);
+    },
     onPause: () => { setPlaying(false); sync(); }, onEnded: () => { setPlaying(false); sync(); },
     onSeeking: () => window.clearTimeout(cut.current), onWaiting: () => window.clearTimeout(cut.current),
     onRateChange: sync,

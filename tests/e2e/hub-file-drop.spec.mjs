@@ -91,7 +91,7 @@ test('Hub video drop routing takes priority over the active Runner composer', as
       const { action } = args;
       if (action.kind === 'status') return { ok: true, result: { status: 'ready' },
         cleanup_errors: [], supported_extensions: ['mp4'] };
-      if (action.kind === 'close') return null;
+      if (action.kind === 'hide') return null;
       window.videoDropCalls.push(action);
       throw { code: 'SOURCE_INVALID' };
     };

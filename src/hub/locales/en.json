@@ -115,6 +115,8 @@
     "fullscreen": "Fullscreen editor",
     "exitFullscreen": "Exit fullscreen",
     "open": "Open video…",
+    "closeVideo": "Close video",
+    "installationChanged": "Runner installation changed. Restore the previous installation or close this video to use the new one.",
     "save": "Save full video",
     "exportSelection": "Export selection",
     "menuExportSelection": "Export Selection",

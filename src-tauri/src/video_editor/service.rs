@@ -91,6 +91,7 @@ pub struct Reply {
 pub struct Service {
     installation: Installation,
     entry: PathBuf,
+    readiness: Option<(String, Vec<(u64, std::time::SystemTime)>)>,
 }
 
 impl Service {
@@ -101,7 +102,45 @@ impl Service {
         if !entry.is_file() {
             return Err(Failure::new("MEDIA_SERVICE_MISSING", entry.display().to_string()));
         }
-        Ok(Self { installation, entry })
+        Ok(Self { installation, entry, readiness: None })
+    }
+
+    pub fn same_installation(&self, other: &Self) -> bool {
+        self.installation.root == other.installation.root && self.installation.python == other.installation.python
+    }
+
+    // A change hint only. Probe and Edit always go through the Runner's full verification.
+    fn stamps(&self, id: &str) -> Option<Vec<(u64, std::time::SystemTime)>> {
+        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+            return None;
+        }
+        let media = Path::new(&self.installation.root).join("local/runtime/media");
+        let tools = media.join("versions").join(id);
+        [self.entry.clone(), self.entry.with_file_name("catalog.py"), self.entry.with_file_name("runtime.py"),
+            PathBuf::from(&self.installation.python), media.join("active.json"),
+            tools.join("ffmpeg.exe"), tools.join("ffprobe.exe")].iter().map(|path| {
+                let metadata = fs::metadata(path).ok()?;
+                Some((metadata.len(), metadata.modified().ok()?))
+            }).collect()
+    }
+
+    pub fn reusable(&self, location: &str) -> bool {
+        let root = Path::new(location);
+        root.is_absolute() && root.canonicalize().is_ok_and(|path| installation::installation_path(&path) == self.installation.root)
+            && self.readiness.as_ref().is_some_and(|(id, stamps)| self.stamps(id).as_ref() == Some(stamps))
+    }
+
+    pub fn check(&mut self, operation: Operation<'_>) -> Result<Reply, Failure> {
+        self.readiness = None;
+        let reply = self.run(operation)?;
+        if reply.ok && reply.error.is_none() && reply.response_error.is_none() {
+            if let Some(result) = reply.result.as_ref().filter(|r| r["status"] == "ready" && r["readiness_error"].is_null()) {
+                if let Some(id) = result["runtime"]["runtime_id"].as_str() {
+                    self.readiness = self.stamps(id).map(|stamps| (id.to_owned(), stamps));
+                }
+            }
+        }
+        Ok(reply)
     }
 
     pub fn run(&self, operation: Operation<'_>) -> Result<Reply, Failure> {

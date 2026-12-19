@@ -83,7 +83,9 @@ pub enum Action {
     OpenDrop { path: PathBuf },
     Save { title: String, asset_key: String, ranges: Vec<Range>, mode: ExportMode, output_format: String },
     Fullscreen { enabled: bool },
-    Close,
+    Hide,
+    Resume { location: String },
+    Release { asset_key: String },
 }
 
 impl Editor {
@@ -123,18 +125,23 @@ impl Editor {
                 if session.as_ref().is_some_and(|current| current.id != id) {
                     return Err(Failure::new("EDITOR_ALREADY_OPEN", "Close the other video editor before opening a new one."));
                 }
-                if session.is_none() {
-                    let service = Service::resolve(&location)?;
-                    *self.drop_selection.lock().unwrap() = Some(DropSelection { session_id: id.clone(), path: None });
-                    *session = Some(Session { id, service, source: None, previous_fullscreen: None });
+                *self.drop_selection.lock().unwrap() = None;
+                let service = Service::resolve(&location)?;
+                if let Some(current) = session.as_mut() {
+                    if current.source.is_some() && !current.service.same_installation(&service) {
+                        return Err(Failure::new("EDITOR_INSTALLATION_CHANGED", "Restore the original Runner or close the video."));
+                    }
+                    current.service = service;
+                } else {
+                    *session = Some(Session { id: id.clone(), service, source: None, previous_fullscreen: None });
                 }
-                let mut reply = serialize(session.as_ref().unwrap().service.run(Operation::Status)?)?;
+                let mut reply = self.check(session.as_mut().unwrap(), Operation::Status)?;
                 reply["supported_extensions"] = json!(asset::EXTENSIONS);
                 Ok(reply)
             }
             Action::Install { authorized } => {
-                let session = self.active(&id)?;
-                serialize(session.as_ref().unwrap().service.run(Operation::Install { authorized })?)
+                let mut session = self.active(&id)?;
+                self.check(session.as_mut().unwrap(), Operation::Install { authorized })
             }
             Action::Open { title, filter } => {
                 // The native chooser owns selection.
@@ -160,15 +167,43 @@ impl Editor {
                 session.as_mut().unwrap().fullscreen(window, enabled)?;
                 Ok(Value::Null)
             }
-            Action::Close => {
-                let mut session = self.session.lock().unwrap();
+            Action::Resume { location } => {
+                let session = self.active(&id)?;
+                let service = &session.as_ref().unwrap().service;
+                let valid = service.reusable(&location);
+                if valid {
+                    *self.drop_selection.lock().unwrap() = Some(DropSelection { session_id: id, path: None });
+                }
+                Ok(json!(valid))
+            }
+            Action::Hide => {
+                let session = self.session.lock().unwrap();
                 if session.as_ref().is_some_and(|current| current.id == id) {
-                    session.as_mut().unwrap().fullscreen(window, false)?;
-                    self.clear(&mut session);
+                    *self.drop_selection.lock().unwrap() = None;
+                }
+                Ok(Value::Null)
+            }
+            Action::Release { asset_key } => {
+                let mut session = self.active(&id)?;
+                let current = session.as_mut().unwrap();
+                current.source(&asset_key)?;
+                current.source = None;
+                *self.asset.lock().unwrap() = None;
+                if let Some(selection) = self.drop_selection.lock().unwrap().as_mut() {
+                    selection.path = None;
                 }
                 Ok(Value::Null)
             }
         }
+    }
+
+    fn check(&self, session: &mut Session, operation: Operation<'_>) -> Result<Value, Failure> {
+        *self.drop_selection.lock().unwrap() = None;
+        let reply = serialize(session.service.check(operation)?)?;
+        if reply["ok"] == true && reply["result"]["status"] == "ready" {
+            *self.drop_selection.lock().unwrap() = Some(DropSelection { session_id: session.id.clone(), path: None });
+        }
+        Ok(reply)
     }
 
     fn open(&self, session: &mut Session, path: PathBuf) -> Result<Value, Failure> {

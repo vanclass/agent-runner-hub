@@ -77,7 +77,13 @@ export class VideoMedia {
   fullscreen(enabled: boolean) {
     return this.request<void>({ kind: 'fullscreen', enabled });
   }
-  close() {
-    return this.request<void>({ kind: 'close' });
+  resume(location: string) {
+    return this.request<boolean>({ kind: 'resume', location });
+  }
+  hide() {
+    return this.request<void>({ kind: 'hide' });
+  }
+  release(assetKey: string) {
+    return this.request<void>({ kind: 'release', asset_key: assetKey });
   }
 }

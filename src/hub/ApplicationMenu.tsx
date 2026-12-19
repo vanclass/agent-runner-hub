@@ -85,6 +85,7 @@ export function ApplicationMenu({ workspace, projectStatus, videoDrop, onRestart
   const [projectIssue, setProjectIssue] = useState<HubText>();
   const [workloadIssue, setWorkloadIssue] = useState<HubText>();
   const [path, setPath] = useState<MenuPath>();
+  const [videoMounted, setVideoMounted] = useState(false);
   const [editor, setEditor] = useState<{ kind: Editor; trigger: Trigger }>();
   const root = useRef<HTMLElement>(null);
   const restore = useRef<Trigger>();
@@ -228,6 +229,7 @@ export function ApplicationMenu({ workspace, projectStatus, videoDrop, onRestart
   function editorItem(id: Editor, label: MessageKey, icon: ReactNode, value?: string, title?: string) {
     return <MenuItem id={id} label={t(label)} icon={icon} value={value} title={title} dialog
       onSelect={() => {
+        if (id === 'video-editor') setVideoMounted(true);
         setEditor({ kind: id, trigger: path!.trigger });
         setPath(undefined);
       }} />;
@@ -419,7 +421,8 @@ export function ApplicationMenu({ workspace, projectStatus, videoDrop, onRestart
     {editor?.kind === 'installation' && <InstallationDialog installation={props.installation} onVerified={props.onVerified} onClose={close} />}
     {editor?.kind === 'shortcuts' && <ShortcutSettings value={props.shortcuts} onSave={props.onShortcutsSave} onClose={close} />}
     {editor?.kind === 'preview' && <PreviewHelp onClose={close} />}
-    {editor?.kind === 'video-editor' && <VideoEditor installation={props.installation} videoDrop={videoDrop} onClose={close} />}
+    {videoMounted && <VideoEditor visible={editor?.kind === 'video-editor'}
+      installation={props.installation} videoDrop={videoDrop} onClose={close} />}
     {processIssue && <p className="application-menu-panel" role="alert">{tr(processIssue)}</p>}
   </nav>;
 }

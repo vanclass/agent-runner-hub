@@ -3,6 +3,7 @@ import { useDialogBackdropDismiss } from './useDialogBackdropDismiss';
 
 type Props = Omit<ComponentPropsWithoutRef<'dialog'>, 'open' | 'onCancel' | 'onClose'> & {
   onDismiss: () => void;
+  presented?: boolean;
   dismissible?: boolean;
   dismissOnBackdrop?: boolean;
   initialFocus?: (dialog: HTMLDialogElement) => void;
@@ -45,11 +46,12 @@ function keepTabInModal(event: KeyboardEvent<HTMLDialogElement>) {
 
 export function HubModal({
   onDismiss, dismissible = true, dismissOnBackdrop = true, initialFocus, invoker, onPresentationError,
-  onKeyDown, ...props
+  onKeyDown, presented = true, ...props
 }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
-  useDialogBackdropDismiss(dialog, onDismiss, dismissible && dismissOnBackdrop);
+  useDialogBackdropDismiss(dialog, onDismiss, presented && dismissible && dismissOnBackdrop);
   useLayoutEffect(() => {
+    if (!presented) return;
     const element = dialog.current!;
     const document = element.ownerDocument;
     const opener = document.activeElement;
@@ -67,10 +69,9 @@ export function HubModal({
       else if (document.activeElement === document.body && opener instanceof HTMLElement && opener.isConnected)
         opener.focus({ preventScroll: true });
     };
-    // Presentation and the original focus target belong to this mounted instance.
-  }, []);
+  }, [presented]);
 
-  return <dialog {...props} ref={dialog} onCancel={event => {
+  return <dialog {...props} hidden={!presented || props.hidden} ref={dialog} onCancel={event => {
     if (event.target !== event.currentTarget) return;
     event.preventDefault();
     if (dismissible) onDismiss();
