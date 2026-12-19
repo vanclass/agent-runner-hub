@@ -89,6 +89,8 @@
     "exportedVideo": "영상 원본 PTS {{start}}–{{end}}초",
     "exportedAudio": "AAC 원본 {{start}}–{{end}}초 · 출력 {{outStart}}–{{outEnd}}초",
     "merge": "병합",
+    "undo": "실행 취소",
+    "redo": "다시 실행",
     "fast": "빠른 저장",
     "exact": "정밀 저장",
     "format": "출력 확장자",

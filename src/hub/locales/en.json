@@ -89,6 +89,8 @@
     "exportedVideo": "Video source PTS {{start}}–{{end}} s",
     "exportedAudio": "AAC source {{start}}–{{end}} s · Output {{outStart}}–{{outEnd}} s",
     "merge": "Merge",
+    "undo": "Undo",
+    "redo": "Redo",
     "fast": "Fast",
     "exact": "Exact",
     "format": "Output extension",

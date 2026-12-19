@@ -3,10 +3,11 @@ import { HubContextMenu, type ContextMenuAnchor, type ContextMenuItem } from '..
 import { useHubTranslation } from '../i18n';
 import { ExportControls } from './ExportControls';
 import { prepareExport, type ExportPlan } from './exportPlan';
-import { type ExportMode, type ExportSelection, type MediaProbe, type MediaRange } from './mediaService';
+import { type ExportSelection, type MediaProbe, type MediaRange } from './mediaService';
 import { Transport, useEditedPlayer } from './player';
 import { PreviewLoading, type PreviewActivity } from './PreviewLoading';
-import { editorShortcut } from './shortcuts';
+import { editorShortcut, historyKeys, historyShortcut, type HistoryCommand } from './shortcuts';
+import { useEditHistory, type Edit, type Selection } from './editHistory';
 import { TimelineView, type TimelineTarget } from './TimelineView';
 import { contiguousSelection, duration, fastProjection, formatsFor, joinedRanges,
   markPoint, type RangeMarks, resolveRange,
@@ -37,11 +38,11 @@ function TimelineMenu({ menu, plan, actions, dismiss }: {
 }
 
 export type SelectedVideo = { assetKey: string; name: string; probe: MediaProbe };
-type Edit = { mode: ExportMode; segments: MediaRange[] };
-type Selection = { starts: ReadonlySet<number>; anchor: number | undefined };
 type EditIssue = 'fastBoundary' | 'fastJoin' | 'fastUnavailable';
 
-export function EditedVideo({ source, visible, busy, activity, fullscreen, toggleFullscreen, tools, feedback, save, dismissEdit }: {
+export function EditedVideo({ source, visible, busy, activity, fullscreen, toggleFullscreen, tools, feedback, save,
+  dismissEdit, historyKey }: {
+  historyKey: Ref<HistoryCommand>;
   dismissEdit: Ref<(() => void) | null>;
   source: SelectedVideo;
   visible: boolean;
@@ -55,6 +56,7 @@ export function EditedVideo({ source, visible, busy, activity, fullscreen, toggl
 }) {
   const { t } = useHubTranslation();
   const { probe } = source;
+  const history = useEditHistory();
   const [{ mode, segments }, setEdit] = useState<Edit>({ mode: 'fast', segments: [probe.source_range] });
   const [selection, setSelection] = useState<Selection>({
     starts: new Set([probe.source_range.start]), anchor: probe.source_range.start,
@@ -109,6 +111,29 @@ export function EditedVideo({ source, visible, busy, activity, fullscreen, toggl
   const end = marks.end === undefined ? undefined : sequenceTime(joined, marks.end);
   const canMark = playable && (mode === 'fast' || !!probe.video_frame_pts.length);
 
+  const historyEnabled = visible && enabled && !player.checkingFailure;
+  function restore(direction: 'undo' | 'redo') {
+    if (!historyEnabled) return;
+    const state = history.step(direction, mode, probe);
+    if (!state) return;
+    setMenu(undefined);
+    setIssue(undefined);
+    if (mode !== state.mode) setFormat(undefined);
+    setEdit({ mode: state.mode, segments: state.segments });
+    setMarks(state.marks);
+    setSelection(state.selection);
+    player.restorePosition(state.position, state.segments.at(-1));
+    workspace.current?.focus({ preventScroll: true });
+  }
+
+  useImperativeHandle(historyKey, () => event => {
+    const direction = historyShortcut(event);
+    if (!direction || !historyEnabled || !history[direction]) return;
+    event.preventDefault();
+    event.stopPropagation();
+    restore(direction);
+  });
+
   function mark(edge: keyof RangeMarks) {
     if (!canMark) return;
     const point = markPoint(player.currentPosition(), joined, mode === 'exact' ? points : undefined);
@@ -161,7 +186,7 @@ export function EditedVideo({ source, visible, busy, activity, fullscreen, toggl
     });
   }
 
-  function apply(next: Edit, selected?: Selection) {
+  function apply(next: Edit, selected?: Selection, splitPosition?: number) {
     if (document.activeElement?.closest('.video-editor-actions')) workspace.current?.focus();
     const restoreSegmentFocus = document.activeElement?.closest('.video-editor-track');
     player.pause();
@@ -179,8 +204,9 @@ export function EditedVideo({ source, visible, busy, activity, fullscreen, toggl
       range.start < previous.end && range.end > previous.start)).map(range => range.start));
     const position = player.currentPosition();
     const following = nextSegments.find(range => range.end > position);
-    if (following && position < following.start) player.seekSource(following.start);
-    else if (!following && nextSegments.length) player.seekSource(nextSegments.at(-1)!.end, nextSegments.at(-1));
+    const final = following ? undefined : nextSegments.at(-1);
+    const destination = splitPosition ?? (following ? Math.max(position, following.start) : final?.end ?? position);
+    let nextMarks: RangeMarks = {};
     if (switching) {
       // A removed split must never expand a partial selection into the merged segment.
       const retainedSelection = joinedRanges(selectedRanges);
@@ -191,12 +217,16 @@ export function EditedVideo({ source, visible, busy, activity, fullscreen, toggl
         && nextSegments.some(range => range.start <= point && point <= range.end) ? point : undefined;
       const surviving = { start: retained(marks.start), end: retained(marks.end) };
       if (marked && surviving.start === undefined && surviving.end === undefined) starts.clear();
-      setMarks(surviving);
+      nextMarks = surviving;
     } else {
       if (!starts.size && nextSegments.length) starts.add((following ?? nextSegments.at(-1)!).start);
-      setMarks({});
     }
-    setSelection(selected ?? { starts, anchor: starts.values().next().value });
+    const nextSelection = selected ?? { starts, anchor: starts.values().next().value };
+    if (splitPosition !== undefined || final || destination !== position) player.seekSource(destination, final);
+    history.record({ mode, segments, selection, marks: rawMarks, position },
+      { ...next, selection: nextSelection, marks: nextMarks, position: destination });
+    setMarks(nextMarks);
+    setSelection(nextSelection);
     setEdit(next);
     setPending(undefined);
     setIssue(undefined);
@@ -232,8 +262,7 @@ export function EditedVideo({ source, visible, busy, activity, fullscreen, toggl
     const range = segments[splitIndex];
     const next = segments.slice();
     next.splice(splitIndex, 1, { start: range.start, end: split }, { start: split, end: range.end });
-    apply({ mode, segments: next }, { starts: new Set([split]), anchor: split });
-    player.seekSource(split);
+    apply({ mode, segments: next }, { starts: new Set([split]), anchor: split }, split);
   }
 
   function mergeSegments() {
@@ -383,6 +412,18 @@ export function EditedVideo({ source, visible, busy, activity, fullscreen, toggl
         <button type="button" className="video-editor-remove" disabled={!playable || marked || !selection.starts.size}
           onClick={remove}>{t('videoEditor.remove')}</button>
         <button type="button" disabled={!playable || !merge} onClick={mergeSegments}>{t('videoEditor.merge')}</button>
+        {(['undo', 'redo'] as const).map(direction => {
+          const label = `${t(`videoEditor.${direction}`)} (${historyKeys[direction]})`;
+          return <button key={direction} type="button" className="video-editor-history"
+            aria-label={label} title={label} disabled={!historyEnabled || !history[direction]}
+            onClick={() => restore(direction)}>
+            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none"
+              stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path transform={direction === 'redo' ? 'translate(24 0) scale(-1 1)' : undefined}
+                d="M9 4 3 10l6 6M3 10h11a7 7 0 0 1 7 7v2" />
+            </svg>
+          </button>;
+        })}
       </div>
       <ExportControls mode={mode} whole={whole} selected={selected} disabled={busy || !!proposal}
         changeMode={next => { if (mode !== next) propose({ mode: next, segments }); }}

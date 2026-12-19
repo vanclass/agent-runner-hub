@@ -27,6 +27,7 @@ export function useEditedPlayer(assetKey: string, probe: MediaProbe, ranges: rea
   // Each failure or reload starts a new generation so late events and probes cannot act on it.
   const generation = useRef(0);
   const classifying = useRef<AbortController>();
+  const [checkingFailure, setCheckingFailure] = useState(false);
   const restore = useRef<SeekTarget>();
   const deadline = useRef<number>();
   const [resource, setResource] = useState(0);
@@ -361,6 +362,7 @@ export function useEditedPlayer(assetKey: string, probe: MediaProbe, ranges: rea
     stopObserving(element);
     const run = generation.current += 1;
     const controller = classifying.current = new AbortController();
+    setCheckingFailure(true);
     window.clearTimeout(deadline.current);
     cancelHold.current?.();
     window.clearTimeout(cut.current);
@@ -370,6 +372,7 @@ export function useEditedPlayer(assetKey: string, probe: MediaProbe, ranges: rea
     const access = await assetAccess(videoAssetUrl(assetKey), controller);
     if (generation.current !== run) return;
     classifying.current = undefined;
+    setCheckingFailure(false);
     const failure = classifyPlaybackFailure(evidence, access);
     if (recovering || !failure.automatic || !automaticRecovery.current) {
       transition({ phase: 'failed', failure });
@@ -435,6 +438,13 @@ export function useEditedPlayer(assetKey: string, probe: MediaProbe, ranges: rea
     issue: failure && failureText[failure.kind], failure, canRetry, retry,
     recovering: playback.phase === 'recovering',
     total, playhead, seek, scrub, holdScrub, seekSource, toggle, frame,
+    checkingFailure,
+    restorePosition(pts: number, last?: MediaRange) {
+      cancelHold.current?.();
+      window.clearTimeout(cut.current);
+      video.current?.pause();
+      seekSource(pts, last?.end === pts ? last : undefined);
+    },
     volume, muted, speed, adjustSpeed, adjustVolume, toggleMute, pause: () => video.current?.pause(),
     mediaOffset: offset.current,
   };

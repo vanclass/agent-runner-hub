@@ -6,7 +6,7 @@ import type { RunnerInstallation } from '../runnerInstallation';
 import { EditedVideo, type SelectedVideo } from './EditedVideo';
 import { ExportResult } from './ExportControls';
 import { PreviewLoading } from './PreviewLoading';
-import { ShortcutList } from './shortcuts';
+import { ShortcutList, type HistoryCommand } from './shortcuts';
 import { VideoMedia, videoEditorAvailable, type ExportSelection, type MediaDiagnostic, type MediaExport, type MediaOpen, type MediaStatus, type MediaReply } from './mediaService';
 import { duration, timeLabel } from './timeline';
 import './videoEditor.css';
@@ -77,6 +77,7 @@ export const VideoEditor = memo(function VideoEditor({ visible, installation, vi
   const available = videoEditorAvailable() && !!installation;
   const [help, setHelp] = useState(false);
   const dismissEdit = useRef<(() => void) | null>(null);
+  const historyKey = useRef<HistoryCommand>(null);
   const [boundRoot, setBoundRoot] = useState<string>();
   const root = installation?.root;
   const pending = useRef<{ stage: Operation['stage']; task: Promise<void> }>();
@@ -298,6 +299,8 @@ export const VideoEditor = memo(function VideoEditor({ visible, installation, vi
     title={t('videoEditor.title')} onClose={() => void (fullscreen ? toggleFullscreen() : close())}
     onKeyDown={event => {
       if (event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+      if (visible && event.ctrlKey) historyKey.current?.(event);
+      if (event.defaultPrevented) return;
       if (event.key === 'Escape') {
         if (event.repeat || help || dismissEdit.current) {
           event.preventDefault();
@@ -324,7 +327,7 @@ export const VideoEditor = memo(function VideoEditor({ visible, installation, vi
       <span className="video-editor-length">{t('videoEditor.sourceDuration', { duration: timeLabel(duration(source.probe.source_range)) })}</span>
     </div>}
     {source ? <EditedVideo key={source.assetKey} source={source} visible={visible} busy={busy || !canOpen} save={save} activity={activity}
-      dismissEdit={dismissEdit}
+      dismissEdit={dismissEdit} historyKey={historyKey}
       tools={tools} feedback={feedback} fullscreen={fullscreen} toggleFullscreen={() => void toggleFullscreen()} />
       : <div className="video-editor-stage video-editor-empty">
         <PreviewLoading activity={activity ?? undefined} />

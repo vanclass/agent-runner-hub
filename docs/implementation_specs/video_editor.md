@@ -46,6 +46,14 @@ The timeline renders a width-bounded set of thumbnails using a separate decoder 
 
 F and the transport fullscreen button toggle Tauri's Windows borderless window mode for the same editor. The fullscreen presentation hides the dialog title, source header and upper close button, while keeping the preview, transport, full-width timeline and toolbar. F restores the window. Escape dismisses one layer at a time, starting with the timeline menu, then shortcut help, a pending proposal, marks, fullscreen and finally the dialog. The player and timeline remain mounted through both transitions.
 
+## Timeline history
+
+[EditedVideo](../../src/hub/videoEditor/EditedVideo.tsx) records changes in [in-memory history](../../src/hub/videoEditor/editHistory.ts) at the shared structural commit. Split, merge, segment or marked-range removal and accepted Fast corrections compare ordered source boundaries before joining adjacent ranges. A correction and its initiating edit share one operation. The newest 100 operations retain independent before and after copies of the ranges, selection and anchor, raw marks, source position and mode. Only another structural commit replaces the redo branch. Navigation, inspection, selection, marks, format or mode alone, proposals, rejected edits, export and restoration leave the operation list intact.
+
+The toolbar and [keyboard commands](../../src/hub/videoEditor/shortcuts.tsx) support Undo (Ctrl+Z) and Redo (Ctrl+Y or Ctrl+Shift+Z) even after the final segment is removed. Restoration dismisses transient targets, pauses playback and supersedes pending scrubs through the player's discrete seek. The current mode stays active unless Fast would change or reject the stored structure. In that case Exact restores the recorded boundaries directly. The same timeline and export calculations derive duration, selection output, legal formats and action availability.
+
+History belongs to the mounted source key. Hiding, exporting, failed or canceled acquisition and player recovery preserve it. A committed replacement, Close video or Hub termination discards it. No player, media data, thumbnail cache or exported file belongs to an operation.
+
 ## Export and settlement
 
 The editor resolves the Hub's configured Runner installation. Each status, authorized install, probe, or edit uses that installation's managed Python to run `src/runner/media/hub_service.py` with `-I -B --request … --response …`. The one-shot version 1 exchange uses fresh files in an editor-owned temporary directory. Installation requires the user to select Download and install media tools.

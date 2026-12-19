@@ -6,9 +6,22 @@ import type { MediaRange } from './mediaService';
 
 const mac = () => /Mac/.test(navigator.platform);
 
+export const historyKeys = { undo: 'Ctrl+Z', redo: 'Ctrl+Y / Ctrl+Shift+Z' };
+export type HistoryCommand = (event: KeyboardEvent) => void;
+
+export function historyShortcut(event: KeyboardEvent) {
+  if (!event.ctrlKey || event.altKey || event.metaKey || event.defaultPrevented
+    || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229
+    || (event.target as HTMLElement).closest('select, textarea, [contenteditable], input:not([type="range"]), [role="textbox"]')) return;
+  const key = event.key.toLowerCase();
+  if (key === 'z') return event.shiftKey ? 'redo' : 'undo';
+  if (key === 'y' && !event.shiftKey) return 'redo';
+}
+
 export function ShortcutList({ open, toggle }: { open: boolean; toggle: () => void }) {
   const { t } = useHubTranslation();
   const shortcuts = [
+    [historyKeys.undo, t('videoEditor.undo')], [historyKeys.redo, t('videoEditor.redo')],
     ['I', t('videoEditor.markIn')], ['O', t('videoEditor.markOut')], ['Esc', t('videoEditor.clearRange')],
     ['K / Space', t('videoEditor.shortcutPlay')], ['← / →', t('videoEditor.shortcutSeek5')],
     ['J / L', t('videoEditor.shortcutSeek10')], ['0–9', t('videoEditor.shortcutPercent')],

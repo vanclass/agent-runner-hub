@@ -262,7 +262,12 @@
 }
 .video-editor-in { border-radius: 0 6px 0 0; bottom: 22px; }
 .video-editor-out { translate: -100% 0; border-radius: 6px 0 0 0; }
-.video-editor-transport, .video-editor-toolbar { flex-wrap: wrap; }
+.video-editor-transport, .video-editor-toolbar, .video-editor-toolbar .video-editor-actions { flex-wrap: wrap; }
+.video-editor .video-editor-actions button.video-editor-history {
+  padding: 4px 6px;
+  display: grid;
+  place-items: center;
+}
 .video-editor-export { margin-inline-start: auto; flex-wrap: wrap; }
 .video-editor-export select { max-width: clamp(100px, 24vw, 175px); }
 .video-editor-modes { gap: 0; }
@@ -315,6 +320,7 @@
 }
 .video-editor-fullscreen > :is(h1, .settings-close, .video-editor-header),
 .video-editor-fullscreen .video-editor-open-label { display: none; }
+.video-editor-fullscreen .video-editor-workspace { gap: 4px; }
 .video-editor-fullscreen .video-editor-stage { border: 0; border-radius: 0; }
 .video-editor-fullscreen :is(.video-editor-transport, .video-editor-toolbar, .video-editor-timeline,
   .video-editor-note, .video-editor-proposal, .video-editor-status, .video-editor-issue) { padding-inline: 8px; }

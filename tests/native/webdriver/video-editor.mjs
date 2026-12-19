@@ -93,7 +93,7 @@ export function videoEditorAcceptance({ runnerRoot, source, destination, choose,
         const pcm = new Float32Array(analyser.fftSize);
         const deadline = performance.now() + 3000;
         let amplitude = 0;
-        while (performance.now() < deadline && (media.currentTime < .2 || amplitude <= .01)) {
+        while (performance.now() < deadline && (media.currentTime <= .2 || amplitude <= .01)) {
           await new Promise(resolve => setTimeout(resolve, 50));
           analyser.getFloatTimeDomainData(pcm);
           amplitude = Math.max(amplitude, ...pcm.map(Math.abs));
@@ -134,6 +134,23 @@ const format = editor + ' .video-editor-export select';
       await hub.dom.click(remove);
       await hub.wait(async () => (await text(editor + ' .video-editor-transport .video-editor-length')).endsWith('00:10.000'),
         'Batch removal did not leave 10 seconds');
+      const history = editor + ' .video-editor-history';
+      const count = () => browser.execute(selector => document.querySelectorAll(selector).length, segment);
+      await hub.dom.click(history);
+      await hub.wait(async () => await count() === 5 && !(await playback(browser)).seeking,
+        'Undo did not restore the five original segments');
+      assert.equal(await browser.execute(selector => document.querySelectorAll(selector + '[aria-pressed=true]').length,
+        segment), 3);
+      await browser.execute(selector => {
+        document.querySelector(selector).dispatchEvent(new KeyboardEvent('keydown', {
+          key: 'y', ctrlKey: true, bubbles: true, cancelable: true,
+        }));
+      }, editor + ' .video-editor-workspace');
+      await hub.wait(async () => await count() === 2 && !(await playback(browser)).seeking,
+        'Redo did not reinstate the two remaining segments');
+      const restored = await playback(browser);
+      assert.ok(restored.paused && Math.abs(restored.time - 18) < .04);
+      assert.equal(restored.source, loaded.source);
       await seek(hub, 3.8, 5.8);
       await hub.dom.click(transport);
       await hub.wait(async () => (await playback(browser)).time >= 12, 'Preview did not skip the removed middle');
@@ -163,7 +180,7 @@ const format = editor + ' .video-editor-export select';
       assert.ok(!fullscreen.close && !fullscreen.source && fullscreen.track && fullscreen.toolbar);
       assert.equal(fullscreen.stageTop, 0);
       assert.equal(fullscreen.stageWidth, fullscreen.width);
-      assert.ok(fullscreen.stageHeight > fullscreen.height * .7);
+      assert.ok(fullscreen.stageHeight > fullscreen.height * .7, JSON.stringify(fullscreen));
       await press('Escape');
       await hub.wait(async () => {
         const state = await layout();
