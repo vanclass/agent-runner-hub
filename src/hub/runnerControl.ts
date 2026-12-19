@@ -12,6 +12,7 @@ import { RunnerRecovery } from './RunnerRecovery';
 import { same, type FeatureSnapshot, type ObservedConfig, type QualifiedModel } from './runnerConfigContract';
 import { controlUpdate, type RunnerNotification } from './RunnerEvents';
 import { RunnerCommands } from './RunnerCommands';
+import { RunnerLanguage } from './RunnerLanguage';
 import { RunnerInteraction } from './RunnerInteraction';
 import { RunnerAccountUsage } from './RunnerAccountUsage';
 import { RunnerAttachments } from './RunnerAttachments';
@@ -55,6 +56,7 @@ export type RunnerObservation = {
       turn_id: string; instance_id: string } | null;
   };
   design_run?: import('./runnerRunContract').DesignObservation | null;
+  language_run?: import('./languageRun').LanguageView | null;
   art_run?: import('./runnerRunContract').ArtObservation | null;
   run_mode: string;
   target: { binding_state: string; owner: string; project: string };
@@ -172,6 +174,7 @@ export class RunnerControl {
   }
   readonly commands: RunnerCommands;
   readonly interactions: RunnerInteraction;
+  readonly language: RunnerLanguage;
   readonly detachments: RunnerDetach;
   readonly accountUsage: RunnerAccountUsage;
   readonly attachments: RunnerAttachments;
@@ -202,6 +205,7 @@ export class RunnerControl {
     };
     this.attachments = new RunnerAttachments(connection, changed);
     this.interactions = new RunnerInteraction(connection);
+    this.language = new RunnerLanguage(connection, this.interactions, () => this.fresh(false, controlTiming.completionMs), changed);
     this.accountUsage = new RunnerAccountUsage(connection, observeAccountUsage);
     const run = (id: string, request: RunRequest, ticket?: string) =>
       submitRunnerFeature(id, 'run', request, ticket);
@@ -264,11 +268,11 @@ export class RunnerControl {
     this.images.start(id);
   }
   covers(topic: string) { return !!this.snapshot.coverage?.includes(topic); }
-  fresh(reuseCurrent = false): Promise<ControlSnapshot> {
+  fresh(reuseCurrent = false, timeout: number = controlTiming.refreshMs): Promise<ControlSnapshot> {
     if (reuseCurrent && this.observationFresh && !this.work.busy && !this.config.busy) return Promise.resolve(this.snapshot);
-    return this.reading ??= this.readObservation(reuseCurrent).finally(() => { this.reading = undefined; });
+    return this.reading ??= this.readObservation(reuseCurrent, timeout).finally(() => { this.reading = undefined; });
   }
-  private async readObservation(reuseCurrent: boolean) {
+  private async readObservation(reuseCurrent: boolean, timeout: number) {
     if (this.snapshot.state === 'connecting')
       await this.when(() => this.tabClosing || this.observationFailed || this.snapshot.state !== 'connecting' ? true : undefined);
     const available = () => this.snapshot.state === 'ready' && !this.work.busy && !this.config.busy;
@@ -280,7 +284,7 @@ export class RunnerControl {
       const snapshot = await this.when(() => this.snapshot.state === 'disconnected'
         || this.snapshot.observationFailure && this.snapshot.observationFailure.requestId !== failed
         ? false : available() && this.snapshot.observationCurrent
-          && (this.snapshot.observationSerial ?? 0) > after ? this.snapshot : undefined, controlTiming.refreshMs);
+          && (this.snapshot.observationSerial ?? 0) > after ? this.snapshot : undefined, timeout);
       if (snapshot) return snapshot;
       if (snapshot === undefined) {
         this.refreshDiagnostic = msg('runtime.control.freshUnavailable');
@@ -386,6 +390,7 @@ export class RunnerControl {
       snapshot.presentationGeneration !== previous.presentationGeneration) {
       this.images.invalidate(this.tabClosing);
     }
+    this.language.observe();
     this.commands.observe();
     this.typedRun.observe();
     this.brief.observe(snapshot);
@@ -455,7 +460,7 @@ export class RunnerControl {
     });
   }
   private get pendingExceptAssignment() {
-    return this.otherControlBusy || this.config.busy || this.work.writing || this.brief.busy;
+    return this.language.busy || this.otherControlBusy || this.config.busy || this.work.writing || this.brief.busy;
   }
   get pending() { return this.assignmentLocked || this.pendingExceptAssignment; }
   get busy() { return this.tabClosing || this.pending; }
@@ -496,6 +501,7 @@ export class RunnerControl {
           ? { ...result, state: 'outcome-unknown' } : result) },
       results: final.results.map(result => ['sending', 'queued', 'pending-interaction'].includes(result.state)
         ? { ...result, state: 'outcome-unknown' } : result) };
+    this.language.observe();
     this.commands.observe();
     this.typedRun.observe();
     this.brief.observe(this.snapshot);

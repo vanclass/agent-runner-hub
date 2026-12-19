@@ -159,7 +159,8 @@ export class RunnerQuickConfig {
       if (!current()) return;
       if (product) {
         if (!await bindProduct(product.control, product.request, current) || !current()) return fail();
-        owner.synchronizeConfirmed(config, { run_mode: mode });
+        if (mode === 'language-run') owner.confirmTabMode(mode);
+        else owner.synchronizeConfirmed(config, { run_mode: mode });
         this.feedback.changed();
         return;
       }

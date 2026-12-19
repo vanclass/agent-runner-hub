@@ -59,7 +59,7 @@ fn design_registration_has_publication_without_issue_authority() {
     run["publication_revision"] = json!("project-rev");
     run["outcome"] = json!("published");
     run["design"] = json!({"target":{"project":"App","generation":"g","product":"Client","product_id":"g"},
-        "operation":"modify","domain":"web-app-ui",
+        "operation":"modify","domain":"web-app-ui","discussion_run_id":null,
         "registered":true,"concept":"design-concepts/web-app-ui.json","revision":"project-rev",
         "reference_integrity":[]});
     let request = run::Request::Status { api_version: 1, invocation_request_id: 2 };

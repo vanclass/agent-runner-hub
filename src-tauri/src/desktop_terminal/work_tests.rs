@@ -86,13 +86,93 @@ fn cap() -> Value {
         "origins":["api","terminal"],"max_page_size":100,
         "observation_lifetime":"process_session","automatic_retry":false})
 }
+#[test]
+fn language_requests_keep_checkpoint_and_reject_envelope_overrides() {
+    let mut p = ready();
+    let mut work = cap();
+    work["product_discussion"] = json!(true);
+    work["discussion_run_id"] = json!(true);
+    let mut caps = json!({"language_run":{"version":1,"operations":["language.subject"],
+        "domains":["system"],"run_mode":"language-run","automatic_retry":false,
+        "subjects":["new"],"details":[],"decisions":[]}, "work":work});
+    let mut fields = json!({"operation":"language.subject","api_version":1,"checkpoint":"C",
+        "action":"new","domain":"system","name":"한글 | 🚀"});
+    let request = |v:&Value| features::Request::Language(serde_json::from_value(v.clone()).unwrap());
+    p.snapshot.features.discover(&caps);
+    assert!(!p.snapshot.features.supports(&request(&fields)));
+    caps["interaction"] = json!({"version":1,"operations":["interaction.observe","interaction.respond"],
+        "dispatch_boundary":"foreground_input","automatic_replay":false,"lifetime":"current_owner"});
+    p.snapshot.features.discover(&caps);
+    let wire:Value = serde_json::from_slice(&p.feature_request(request(&fields),"private").unwrap()).unwrap();
+    assert_eq!(wire["name"], fields["name"]);
+    assert_eq!(wire["checkpoint"], "C");
+    fields["session_id"] = json!("different");
+    assert!(p.feature_request(request(&fields),"private").is_err());
+    assert!(submit().fields().get("checkpoint").is_none());
+    let consultation = features::Request::Work(work::Request::Submit {
+        api_version: 1, checkpoint: Some("C".into()), instruction: "안녕 | 🚀".into()
+    });
+    assert!(p.snapshot.features.supports(&consultation));
+    assert_eq!(consultation.fields()["checkpoint"], "C");
+    p.snapshot.features.discover(&json!({"work":cap()}));
+    assert!(!p.snapshot.features.supports(&consultation));
+}
+
+#[test]
+fn language_disconnect_never_settles_an_unfinished_effect_or_replays_consent() {
+    let mut work = cap();
+    work["product_discussion"] = json!(true);
+    work["discussion_run_id"] = json!(true);
+    let caps = json!({"language_run":{"version":1,"operations":["language.run","language.resume"],
+        "domains":["system"],"run_mode":"language-run","automatic_retry":false,
+        "subjects":[],"details":[],"decisions":["approve"]}, "work":work, "interaction":{
+        "version":1,"operations":["interaction.observe","interaction.respond"],
+        "dispatch_boundary":"foreground_input","automatic_replay":false,"lifetime":"current_owner"}});
+    for (request, waiting) in [
+        (json!({"operation":"work.submit","instruction":"한글","checkpoint":"C","api_version":1}), false),
+        (json!({"operation":"language.run","action":"approve","checkpoint":"C","api_version":1}), true),
+        (json!({"operation":"language.resume","checkpoint":"C","api_version":1}), false)] {
+        let mut p = ready();
+        p.snapshot.features.discover(&caps);
+        let feature = if request["operation"] == "work.submit" { "work" } else { "language" };
+        let input: features::Request = serde_json::from_value(json!({"feature":feature,"request":request})).unwrap();
+        p.feature_request(input.clone(), "key").unwrap();
+        p.response(packet(2,"accepted","queued")).unwrap();
+        if waiting { p.response(packet(2,"pending-interaction","awaiting_interaction")).unwrap(); }
+        p.disconnect("fixture EOF");
+        assert_eq!(p.snapshot.features.results.last().unwrap().state,"outcome-unknown");
+        assert!(p.feature_request(input,"key").is_err());
+    }
+}
+
+#[test]
+fn language_projection_keeps_nullable_evidence_and_exact_pages_separate() {
+    let mut observed = observation();
+    let target = json!({"project":"P","product":"A","product_id":"id"});
+    observed["run_mode"] = json!("language-run");
+    let view = json!({"mode":"language-run","target":target,"checkpoint":"C","domain":"system",
+        "state":"ready_for_review","approval_eligible":null,"proposal_id":"P"});
+    observed["language_run"] = view.clone();
+    assert_eq!(json!(serde_json::from_value::<Observation>(observed).unwrap())["language_run"], view);
+    let request: language::Request = serde_json::from_value(json!({"operation":"language.detail",
+        "action":"review","api_version":1,"checkpoint":"C","offset":0})).unwrap();
+    let mut response = packet(9, "accepted", "completed");
+    assert!(request.response(&response).is_err());
+    response["language_run"] = view;
+    response["document"] = json!({"content":"한🚀 | ","offset":0,"next_offset":5,"sha256":"a".repeat(64)});
+    let projected = request.response(&response).unwrap();
+    assert_eq!(projected["document"], response["document"]);
+    assert_eq!(projected["language_run"], response["language_run"]);
+    assert!(projected.get("session_id").is_none());
+}
+
 fn configured() -> Protocol {
     let mut p = ready();
     p.snapshot.features.discover(&json!({"work":cap()}));
     p
 }
 fn submit() -> features::Request {
-    features::Request::Work(work::Request::Submit { api_version:1, instruction:"exact instruction\n한글".into() })
+    features::Request::Work(work::Request::Submit { api_version:1, checkpoint: None, instruction:"exact instruction\n한글".into() })
 }
 fn status(original: u64) -> features::Request {
     features::Request::Work(work::Request::Status { api_version:1, submission_request_id:original })
@@ -120,7 +200,7 @@ fn work_frames_exact_text_and_checks_only_capability_and_request_shape() {
     }
     let mut p = configured();
     for instruction in [" \n\t ", "\0", "/status"] {
-        let request = features::Request::Work(work::Request::Submit { api_version:1, instruction:instruction.into() });
+        let request = features::Request::Work(work::Request::Submit { api_version:1, checkpoint: None, instruction:instruction.into() });
         let wire: Value = serde_json::from_slice(&p.feature_request(request, "key").unwrap()).unwrap();
         assert_eq!(wire["instruction"], instruction);
     }

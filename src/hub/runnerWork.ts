@@ -8,7 +8,7 @@ import type { ConnectedRunMode, RecoveryReference } from './RunnerRecovery';
 import { copy, record, same, type ConfigIdentity, type FeatureAdmission, type FeatureResult, type FeatureSnapshot } from './runnerConfigContract';
 
 export const selectableModes = ['pure-direct-run', 'direct-run', 'task-run', 'issue-run', 'subagent-run'] as const;
-export const runModes = [...selectableModes, 'design-run', 'art-run'] as const;
+export const runModes = [...selectableModes, 'design-run', 'art-run', 'language-run'] as const;
 export const selectableMode = (mode: unknown) => selectableModes.some(id => id === mode);
 export function supportsRunMode(mode: unknown): mode is typeof runModes[number] {
   return runModes.some(id => id === mode);
@@ -16,7 +16,7 @@ export function supportsRunMode(mode: unknown): mode is typeof runModes[number] 
 
 // Hub delivery/start grace beyond the native FIFO deadline; all work waits share it.
 const deliveryTimeoutMs = 90000;
-export type WorkRequest = { operation: 'work.submit'; api_version: 1; instruction: string }
+export type WorkRequest = { operation: 'work.submit'; api_version: 1; instruction: string; checkpoint?: string }
   | { operation: 'work.status'; api_version: 1; submission_request_id: number }
   | { operation: 'work.list'; api_version: 1; after_event_id: number; limit: number }
   | { operation: 'work.history'; api_version: 1; page: PageSelector; cursor: string }
@@ -180,7 +180,7 @@ export function provisionalSubagentInvocation(work: WorkObservation) {
 
 // The caller scopes both observations to the same Run Mode.
 export function bindsSubagent(invocation: string | undefined, work: WorkObservation) {
-  return !!invocation && ['subagent-run', 'design-run', 'art-run'].includes(work.run_mode)
+  return !!invocation && ['subagent-run', 'design-run', 'art-run', 'language-run'].includes(work.run_mode)
     && work.work_id?.kind === 'subagent_turn' && !!work.work_id.role_id && !!work.work_id.original_session_id
     && (!work.execution_id || work.execution_id === invocation);
 }
@@ -197,6 +197,7 @@ export function allocatedWork(work: WorkObservation) {
     case 'issue-run': return id.kind === 'issue';
     case 'direct-run':
     case 'pure-direct-run': return id.kind === 'direct_turn';
+    case 'language-run': return id.kind === 'subagent_turn' && id.role_id === 'language_advisor' && !!id.workload_name?.trim();
     case 'design-run': return id.kind === 'subagent_turn' && id.role_id === 'design_advisor' && !!id.workload_name?.trim();
     case 'art-run':
     case 'subagent-run': return id.kind === 'subagent_turn' && !!id.role_id?.trim() && !!id.workload_name?.trim();
@@ -345,7 +346,7 @@ function validWork(value: unknown, original?: number, allowUnknown = false): val
     || value.operation_id !== undefined && typeof value.operation_id !== 'string'
     || Number(value.started_event_id) > Number(value.event_id) || !Number.isSafeInteger(value.owner_revision)
     || Number(value.owner_revision) < 0 || typeof value.run_mode !== 'string' || !value.run_mode
-    || value.discussion !== undefined && (value.origin !== 'api' || !isDesignMode(value.run_mode)
+    || value.discussion !== undefined && (value.origin !== 'api' || value.run_mode !== 'language-run' && !isDesignMode(value.run_mode)
       || !validDiscussion(value.discussion))
     || !allowUnknown && !supportsRunMode(value.run_mode)) return false;
   const input = record(value.work_id) && (value.work_id.kind === 'task_input' && value.run_mode === 'task-run'
@@ -801,6 +802,7 @@ export class RunnerWork {
   }
   private observeSuccess(attempt: WorkAttempt, work: WorkObservation, previous: WorkObservation | undefined,
     source: WorkSource): WorkSuccess | undefined {
+    if (work.run_mode === 'language-run') return;
     // Surveyor and Artist turns belong to one inspection, including retries.
     if (work.run_mode === 'art-run' && work.work_id?.role_id !== 'design_advisor') return;
     const revision = publishedRevision(work);
@@ -836,7 +838,7 @@ export class RunnerWork {
 
   private request(request: WorkRequest, attempt?: WorkAttempt, attachmentLease?: symbol, ticket?: string): Promise<FeatureResult> {
     const identity = this.transport.identity();
-    const mode = request.operation === 'work.submit' && this.runMode !== 'design-run' && this.runMode !== 'art-run' ? null
+    const mode = request.operation === 'work.submit' && this.runMode !== 'design-run' && this.runMode !== 'art-run' && this.runMode !== 'language-run' ? null
       : request.operation === 'work.history' ? request.page.run_mode : this.runMode;
     const slot = request.operation === 'work.submit' ? 'delivery' : request.operation === 'work.history' ? 'history' : 'query';
     if (!this.supports(request.operation, mode) || !identity || !same(identity, this.identity)
@@ -885,7 +887,8 @@ export class RunnerWork {
       }, () => finish(unknown()));
     });
   }
-  async submit(instruction: string, attachmentLease?: symbol, ticket?: string) {
+  async submit(instruction: string, attachmentLease?: symbol, ticket?: string, checkpoint?: string) {
+    if ((this.runMode === 'language-run') !== !!checkpoint) throw new HubError(msg('work.unavailable'));
     const identity = this.transport.identity();
     if (!identity) throw new HubError(msg('work.unavailable'));
     const parent = this.current?.work;
@@ -893,7 +896,7 @@ export class RunnerWork {
     const attempt: WorkAttempt = { identity: copy(identity), instruction, issueFollowup, uncertain: false, notSent: true };
     this.attempts.push(attempt);
     try {
-      const result = await this.request({ operation: 'work.submit', api_version: 1, instruction }, attempt, attachmentLease, ticket);
+      const result = await this.request({ operation: 'work.submit', api_version: 1, instruction, ...(checkpoint && { checkpoint }) }, attempt, attachmentLease, ticket);
       attempt.submission = copy(result);
       if (result.state === 'not-sent') { attempt.notSent = true; return attempt; }
       attempt.notSent = false;

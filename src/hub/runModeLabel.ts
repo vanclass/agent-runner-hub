@@ -24,6 +24,7 @@ export function runModeLabel(mode: string): string {
     case 'issue-run': return 'Issue Run';
     case 'design-run': return 'Design Run';
     case 'art-run': return 'Art Run';
+    case 'language-run': return 'Language Run';
     case 'subagent-run': return 'Subagent Run';
     default: return mode;
   }

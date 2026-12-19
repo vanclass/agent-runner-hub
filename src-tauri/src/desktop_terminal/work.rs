@@ -3,12 +3,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::Duration;
 
-pub const RUN_MODES: [&str; 7] = ["pure-direct-run", "direct-run", "task-run", "issue-run", "subagent-run", "design-run", "art-run"];
+pub const RUN_MODES: [&str; 8] = ["pure-direct-run", "direct-run", "task-run", "issue-run", "subagent-run", "design-run", "art-run", "language-run"];
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "operation", deny_unknown_fields)]
 pub enum Request {
     #[serde(rename = "work.submit")]
-    Submit { api_version: u32, instruction: String },
+    Submit { api_version: u32, instruction: String,
+        #[serde(skip_serializing_if = "Option::is_none")] checkpoint: Option<String> },
     #[serde(rename = "work.status")]
     Status { api_version: u32, submission_request_id: u64 },
     #[serde(rename = "work.list")]
@@ -182,7 +183,7 @@ impl Observation {
     }
     pub(super) fn valid_envelope(&self) -> bool {
         if let Some(discussion) = &self.discussion {
-            if self.origin != "api" || !matches!(self.run_mode.as_str(), "design-run" | "art-run")
+            if self.origin != "api" || !matches!(self.run_mode.as_str(), "design-run" | "art-run" | "language-run")
                 || !valid_discussion(discussion) { return false; }
         }
         let identity = match (self.observation_id.as_str(), self.origin.as_str(), self.submission_request_id) {

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { selectSubject } from './RunnerCommands';
+import { confirmedCommand } from './RunnerCommands';
 import { errorText, HubError, msg, t, tr } from './i18n';
 import type { RunnerControl } from './runnerControl';
 import { isDesignMode, selectedArt, type ArtObservation } from './runnerRunContract';
@@ -102,7 +102,7 @@ export function useDesignSelection(control: RunnerControl, follow: () => void, p
       if (!artMode) return view?.design_run?.domain === id;
       return (stage === 'operation' ? view?.art_run?.operation : view?.art_run?.domain) === id;
     };
-    const action = id ? selectSubject(control, '/subject ' + id, available, currentScope, observed)
+    const action = id ? confirmedCommand(control, '/subject ' + id, available, currentScope, observed)
       .then(valid => {
         if (valid && !observed()) throw new HubError(msg('quick.reviewAgain'));
       }) : commands.command('/subject --list', available);

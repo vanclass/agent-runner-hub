@@ -85,11 +85,11 @@ export function projectTabWork(control: Pick<RunnerSession['control'], 'snapshot
     && (submitting || control.commands.designCommandPending || control.commands.designWorkPending);
   const taskFree = !control.taskTabActionPending && !control.operations.processing && !submitting;
   return {
-    run: !designBusy && !!control.authenticatedConnection && control.commands.canRunTyped && enabled('run')
+    run: observation?.run_mode !== 'language-run' && !designBusy && !!control.authenticatedConnection && control.commands.canRunTyped && enabled('run')
       && (observation?.run_mode !== 'design-run' && observation?.run_mode !== 'art-run'
         || control.commands.productReady && !control.work.hasUnresolvedAttempts),
     interrupt: enabled('interrupt'),
-    resume: !designBusy && (observation?.run_mode !== 'task-run' || taskFree) && enabled('resume'),
+    resume: observation?.run_mode !== 'language-run' && !designBusy && (observation?.run_mode !== 'task-run' || taskFree) && enabled('resume'),
     finalize: !!control.authenticatedConnection && taskFree && enabled('finalize') && approvalAvailable(control),
     settle: taskFree && recoveryIdle && control.snapshot.features?.workloadActions?.operations.includes('workload.settle')
       ? control.recovery.lastDetachedTask : undefined,

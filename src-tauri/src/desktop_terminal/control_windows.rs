@@ -263,7 +263,7 @@ fn serve(read: &OwnedHandle, write: &OwnedHandle, protocol: &mut Protocol, key: 
                 let (request, generation, admitted) = deferred.remove(index).unwrap();
                 if generation != protocol.snapshot.presentation_generation && matches!(&request,
                     Request::Command(_) | Request::Feature(super::features::Request::Work(work::Request::Submit { .. })
-                        | super::features::Request::Brief(_) | super::features::Request::Run(run::Request::Invoke { .. }))) {
+                        | super::features::Request::Language(_) | super::features::Request::Brief(_) | super::features::Request::Run(run::Request::Invoke { .. }))) {
                     let _ = admitted.send(Err("Runner control destination changed before delivery".into()));
                     continue;
                 }

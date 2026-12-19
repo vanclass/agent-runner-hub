@@ -1,0 +1,229 @@
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { t, type MessageKey } from './i18n';
+import { record } from './runnerConfigContract';
+import { WorkloadConfirmation } from './WorkloadActionPresentation';
+import { MarkdownPreview } from './MarkdownPreview';
+import type { RunnerLanguage } from './RunnerLanguage';
+import type { Concept, LanguageDocument, LanguageView } from './languageRun';
+import { runModeLabel } from './runModeLabel';
+import './language.css';
+
+type Props = { language: RunnerLanguage; view: LanguageView };
+type Detail = 'response' | 'summary' | 'exact' | 'review';
+const labels: Record<string, MessageKey> = {
+  title: 'language.title', unsupported: 'language.unsupported', domain: 'language.domain', new: 'language.new',
+  modify: 'language.modify', rename: 'language.rename', fresh: 'language.fresh', copy: 'language.copy',
+  inspect: 'language.inspect', record: 'language.record', source: 'language.source', name: 'language.name',
+  subdomain: 'language.subdomain', reason: 'language.reason', retire: 'language.retire', independent: 'language.independent',
+  start: 'language.start', list: 'language.list', empty: 'language.empty', response: 'language.response',
+  summary: 'language.summary', exact: 'language.exact', review: 'language.review', reference: 'language.reference',
+  raw: 'language.raw', approve: 'language.approve', reject: 'language.reject', renew: 'language.renew',
+  withdraw: 'language.withdraw', resume: 'language.resume', recover: 'language.recover', refresh: 'language.refresh',
+  leave: 'language.leave', identity: 'language.identity', waiting: 'language.waiting', replace: 'language.replace',
+  idle: 'language.idle', selected: 'language.selected', consulting: 'language.consulting', ready_for_review: 'language.ready_for_review',
+  held: 'language.held', rejected: 'language.rejected', interrupted: 'language.interrupted', awaiting_confirmation: 'language.awaiting_confirmation',
+  publishing: 'language.publishing', completed: 'language.completed', withdrawn: 'language.withdrawn', unchanged: 'language.unchanged',
+  stale: 'language.stale', recoverable: 'language.recoverable', unresolved_publication: 'language.unresolved_publication', publication_pending: 'language.publication_pending',
+  readback_pending: 'language.readback_pending', accepted: 'language.accepted', executing: 'language.executing', returned: 'language.returned',
+  incorporated: 'language.incorporated', unsuccessful: 'language.unsuccessful', unverified: 'language.unverified', back: 'language.back',
+  decision: 'language.decision', responseHint: 'language.responseHint',
+};
+const label = (key: string) => labels[key] ? t(labels[key]) : key;
+const display = (value: unknown): string => Array.isArray(value) ? value.map(display).join(' · ')
+  : record(value) ? Object.values(value).map(display).join(' · ') : String(value ?? '');
+
+function Sheet({ title, children, close, back }: { title: string; children: ReactNode; close?: () => void; back?: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = ref.current!;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+  return <dialog className="language-sheet" ref={ref} aria-label={title}
+    onCancel={e => { e.preventDefault(); (back ?? close)?.(); }}>
+    <header><strong>{title}</strong>{close && <button onClick={close}>{label('back')}</button>}</header>
+    {children}
+  </dialog>;
+}
+
+function Fields({ value }: { value: unknown }) {
+  if (Array.isArray(value)) return <ol>{value.map((item, i) => <li key={i}><Fields value={item} /></li>)}</ol>;
+  if (!record(value)) return <span>{String(value)}</span>;
+  return <dl>{Object.entries(value).map(([name, item]) => <div key={name}>
+    <dt>{name}</dt><dd><Fields value={item} /></dd>
+  </div>)}</dl>;
+}
+
+function Reading({ doc }: { doc: LanguageDocument }) {
+  const { value } = doc;
+  const turn = record(value.turn) ? value.turn : undefined;
+  const body = value.summary ?? value.review ?? (turn?.answer || turn?.preparation);
+  const concept = value.concept ?? (record(value.record) ? value.record.concept : undefined);
+  return <>
+    {typeof body === 'string' && body && <MarkdownPreview text={body} />}
+    {turn && !body && <p>{label('responseHint')}</p>}
+    {record(concept) && <Fields value={concept} />}
+    {typeof value.instructions === 'string' && <MarkdownPreview text={value.instructions} />}
+    {typeof value.base === 'string' && <code>{value.base}</code>}
+    <details><summary>{label('raw')}</summary><small>{doc.digest}</small><pre>{doc.raw}</pre></details>
+  </>;
+}
+
+function Concepts({ language, view, close }: Props & { close: () => void }) {
+  const [source, setSource] = useState(view.target.product);
+  const [rows, setRows] = useState<Concept[]>();
+  const [id, select] = useState('');
+  const [action, choose] = useState('new');
+  const [name, setName] = useState('');
+  const [subdomain, setSubdomain] = useState('');
+  const [reason, setReason] = useState('');
+  const [reading, show] = useState<LanguageDocument>();
+  const selected = rows?.find(item => item.id === id);
+  const copy = action === 'copy';
+  const destination = copy ? source : view.target.product;
+  const named = action !== 'modify';
+  const optional = ['new', 'fresh', 'copy'].includes(action);
+  const supports = (op: string) => !!language.capability?.subjects.includes(op);
+  async function list() {
+    show(undefined);
+    const doc = await language.read(view, { operation: 'language.subject', action: 'list',
+      ...(destination !== view.target.product && { product: destination }) });
+    const target = doc?.value.target;
+    if (!record(target) || target.project !== view.target.project || target.product !== destination
+      || !target.product_id || destination === view.target.product && target.product_id !== view.target.product_id
+      || !Array.isArray(doc?.value.concepts)) {
+      setRows(undefined);
+      if (doc) language.report('LANGUAGE_PRODUCT_CHANGED');
+      return;
+    }
+    setRows(doc.value.concepts);
+    select('');
+  }
+  return <Sheet title={label('title') + ' · ' + view.target.product} close={close}>
+    <p>{label('domain')}</p>
+    <fieldset disabled={language.busy}>
+      <div className="language-actions">
+        {['new','modify','rename','fresh','copy'].filter(supports).map(op =>
+          <button key={op} aria-pressed={op === action} onClick={() => {
+            if (copy !== (op === 'copy')) { select(''); setRows(undefined); }
+            choose(op); show(undefined);
+          }}>{label(op)}</button>)}
+      </div>
+      {copy && <label>{label('source')}<select value={source} onChange={e => {
+        setSource(e.target.value); select(''); setRows(undefined);
+      }}>{language.members.map(product => <option key={product}>{product}</option>)}</select></label>}
+      {action === 'fresh' && <p>{label('retire')}</p>}
+      {copy && <p>{label('independent')}</p>}
+      <button disabled={!supports('list')} onClick={list}>{label('list')} · {destination}</button>
+      {rows?.length === 0 && <p>{label('empty')}</p>}
+      {rows?.map(item => <label className="language-row" key={item.id}>
+        <input type="radio" name="concept" value={item.id} checked={item.id === id} onChange={() => {
+          select(item.id); show(undefined);
+          if (action === 'new') choose('modify');
+        }} />
+        <span><strong>{item.name}</strong> · r{item.revision} · {display(item.subject)}
+          <small>{display(item.scope)} · {item.id}</small></span>
+      </label>)}
+      {selected && !copy && <div className="language-actions">{['inspect', 'exact'].filter(supports).map(op =>
+        <button key={op} onClick={async () => show(await language.read(view,
+          { operation: 'language.subject', action: op, id }))}>{label(op === 'exact' ? 'record' : op)}</button>)}</div>}
+      {reading && <Reading doc={reading} />}
+      <form onSubmit={async e => {
+        e.preventDefault();
+        if (language.busy || !supports(action) || action !== 'new' && !selected) return;
+        if (await language.act(view, { operation: 'language.subject', action,
+          ...(action === 'new' ? { domain: 'system' } : { id }), ...(copy && { product: source }),
+          ...(named && { name }), ...(optional && subdomain && { subdomain, reason }) })) close();
+      }}>
+        {named && <label>{label('name')}<input required value={name} onChange={e => setName(e.target.value)} /></label>}
+        {optional && <label>{label('subdomain')}<input value={subdomain} onChange={e => setSubdomain(e.target.value)} /></label>}
+        {optional && subdomain && <label>{label('reason')}<input required value={reason} onChange={e => setReason(e.target.value)} /></label>}
+        <button className="language-primary" disabled={!supports(action) || action !== 'new' && !selected
+          || named && !name.trim() || optional && !!subdomain && (!reason.trim() || !subdomain.trim())}>
+          {label('start')} · {label(action)}
+        </button>
+      </form>
+    </fieldset>
+    <Status language={language} />
+  </Sheet>;
+}
+
+function Status({ language }: Pick<Props, 'language'>) {
+  return language.error ? <p role="alert">{language.error} · {label('refresh')}</p>
+    : language.busy && !language.confirming ? <span role="status">{label('waiting')}</span> : null;
+}
+
+function Discussion({ language, view, leave }: Props & { leave: () => void }) {
+  const [concepts, manage] = useState(false);
+  const [reading, show] = useState<{ action: Detail; doc: LanguageDocument }>();
+  const { state, proposal_id: proposal, concept, target, publication } = view;
+  const pending = ['publication_pending','unresolved_publication','readback_pending'].includes(state);
+  const reference = !proposal || state !== 'ready_for_review';
+  const run = (action: string) => language.act(view, { operation: 'language.run', action });
+  const has = (action: string) => language.capability?.decisions.includes(action);
+  const details: Detail[] = ['response','summary','exact','review'];
+  const blocked = language.busy || ['consulting','publishing','awaiting_confirmation'].includes(state)
+    || language.progress === 'accepted' || language.progress === 'executing';
+  const verified = state !== 'completed' || publication?.outcome === 'published' && !!publication.revision && !!publication.sha256;
+  return <div className="language-bar">
+    <div className="language-actions">
+      <strong>{runModeLabel('language-run')} · {target.product}</strong>
+      {concept && <span>{concept.name} · r{concept.revision} {concept.subdomain} · {label(view.operation!)}</span>}
+      <span role="status">{label(verified ? state : 'unverified')}{language.progress && ' · ' + label(language.progress)}</span>
+      <details><summary>{label('identity')}</summary>
+        <code>{[target.project, target.product_id, concept?.id, view.discussion_run_id, proposal,
+          view.checkpoint, publication?.revision ?? view.publication_revision].filter(Boolean).join(' · ')}</code>
+      </details>
+    </div>
+    {view.blocker && <p role="alert">{view.blocker}</p>}
+    <fieldset className="language-actions" disabled={blocked}>
+      <button onClick={() => manage(true)}>{label('title')}</button>
+      {view.discussion_run_id && details.filter(action => language.capability?.details.includes(action)
+        && (action !== 'summary' || proposal)).map(action =>
+        <button key={action} onClick={async () => {
+          const doc = await language.read(view, { operation: 'language.detail', action });
+          if (doc) show({ action, doc });
+        }}>{label(action)}</button>)}
+      {(view.next_action === 'resume' || view.recoverable && ['stale','recoverable','interrupted'].includes(state)
+        || language.error.includes('LANGUAGE_RESUME_REQUIRED')) &&
+        <button onClick={() => language.act(view, { operation: 'language.resume' })}>{label(pending ? 'recover' : 'resume')}</button>}
+      {view.next_action === 'renew' && has('renew') && <button onClick={() => run('renew')}>{label('renew')}</button>}
+      {view.withdrawal_available && has('withdraw') && <button onClick={() => run('withdraw')}>{label('withdraw')}</button>}
+      {(!blocked || language.busy) && <button onClick={() => language.update()}>{label('refresh')}</button>}
+      <button onClick={async () => { if (await language.act(view, { operation: 'language.leave' })) leave(); }}>{label('leave')}</button>
+    </fieldset>
+    {blocked && !language.busy && <button onClick={() => language.update()}>{label('refresh')}</button>}
+    <Status language={language} />
+    {concepts && <Concepts language={language} view={view} close={() => manage(false)} />}
+    {reading && <Sheet title={label(reading.action) + ' · ' + concept?.name} close={() => show(undefined)}>
+      {reading.action === 'summary' && <p>{t('language.input')}</p>}
+      {reference && <strong>{label('reference')}</strong>}
+      <Reading doc={reading.doc} />
+      {!reference && <fieldset className="language-actions" disabled={blocked}>
+        {has('reject') && <button onClick={() => run('reject')}>{label('reject')}</button>}
+        {has('approve') && reading.action !== 'response' && <button className="language-primary"
+          disabled={view.approval_eligible !== true} onClick={() => run('approve')}>{label('approve')}</button>}
+      </fieldset>}
+      <Status language={language} />
+    </Sheet>}
+  </div>;
+}
+
+export function LanguagePanel({ language, leave }: { language: RunnerLanguage; leave: () => void }) {
+  const { view, prompt } = language;
+  return <>
+    {view ? <Discussion key={JSON.stringify([view.target,view.discussion_run_id,view.checkpoint,view.proposal_id,view.state])}
+      language={language} view={view} leave={leave} />
+      : <div className="composer-note">{label(language.available ? 'unverified' : 'unsupported')}
+        <button disabled={language.busy || !language.available} onClick={() => language.update()}>{label('refresh')}</button></div>}
+    {language.confirming && !prompt && <button onClick={() => language.checkDecision()}>{label('refresh')}</button>}
+    {prompt && <Sheet title={label(prompt.decision)} back={() => {
+      if (prompt.menu.actions.includes('back')) void language.respond(prompt, { action: 'back' });
+    }}>
+      <p>{label('decision')}</p>
+      <WorkloadConfirmation interaction={prompt.menu} pending={prompt.sending}
+        runner={[prompt.view.target.product, prompt.view.concept?.name, prompt.view.concept?.id, prompt.view.proposal_id].join(' · ')}
+        respond={action => void language.respond(prompt, action)} />
+    </Sheet>}
+  </>;
+}

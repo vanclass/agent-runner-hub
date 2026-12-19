@@ -106,7 +106,7 @@ export class SingleEntry {
     private readonly affiliation: (id: string) => string | undefined = () => undefined,
     private readonly completionUrlSettings?: EntryCompletionUrlSettings) {
     this.defaults = projectSingleEntryDefaults(defaults) ?? {};
-    if (this.defaults.runMode === 'design-run' || this.defaults.runMode === 'art-run')
+    if (this.defaults.runMode === 'language-run' || this.defaults.runMode === 'design-run' || this.defaults.runMode === 'art-run')
       this.defaults = { ...this.defaults, runMode: undefined };
     this.attachments = new RunnerReferenceSelection(undefined, changed);
     this.completionUrl = completionUrlSettings?.initial;
@@ -128,6 +128,7 @@ export class SingleEntry {
         continue;
       if (submission.roleId && !this.compatibleRole(submission, candidate)) continue;
       const observed = control.snapshot.observation;
+      if (observed?.run_mode === 'language-run') continue;
       if (!command && (observed?.run_mode === 'design-run' && observed.design_run?.domain
         || observed?.run_mode === 'art-run' && observed.art_run?.domain)) continue;
       if (!candidate.actions.reuse(command)) {

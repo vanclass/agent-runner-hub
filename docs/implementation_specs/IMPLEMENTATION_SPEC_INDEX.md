@@ -16,7 +16,8 @@
 
 - [Runner tab duplication](runner_session_config.md#duplicating-a-runner-tab) connects [Tab Management](runner_terminals.md#tab-status-and-closing), [placement](runner_navigation.md#ordering-and-interaction) and [selection capture and application](../../src/hub/RunnerSelectionCopy.ts). See [Chromium cases](../../tests/e2e/runner-duplicate.spec.mjs) and the [Windows menu probe](../../tests/native/webdriver/runner-tab-menu.mjs).
 
-- [Product-specific Design and Art entry](project_management.md#product-execution) connects [Product actions](../../src/hub/ProductRunActions.tsx), [session binding](../../src/hub/productRun.ts) and [interaction checks](../../tests/e2e/product-run.mjs).
+- [Product-specific Design, Art and Language entry](project_management.md#product-execution) connects [Product actions](../../src/hub/ProductRunActions.tsx), [session binding](../../src/hub/productRun.ts) and [interaction checks](../../tests/e2e/product-run.mjs).
+- [Language Run](runner_terminals.md#language-run) connects the [discussion](../../src/hub/RunnerLanguage.ts), [native request adapter](../../src-tauri/src/desktop_terminal/language.rs) and [rendered checks](../../tests/e2e/language-run.spec.mjs).
 
 - [Process Management](process_management.md) covers live process attribution including management Workers and WebView roles, executable grouping, on-demand details, resource totals, sorting, refresh controls and native pinning in the [native sampler](../../src-tauri/src/desktop_terminal/process_snapshot/mod.rs), [window lifecycle](../../src-tauri/src/desktop_terminal/process_snapshot/window.rs) and [process view](../../src/hub/processManagement/ProcessManagement.tsx). See the [tree checks](../../tests/e2e/process-management.spec.mjs) and [Windows probe](../../tests/native/webdriver/process-management.mjs).
 

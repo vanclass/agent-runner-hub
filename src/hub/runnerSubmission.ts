@@ -23,7 +23,10 @@ export async function submitInstruction(control: RunnerControl, text: string, br
   }
   assignment?.beforeDelivery();
   const lease = selection.deliveryLease;
-  const receipt = brief ? await control.brief.submit(text, lease, undefined, ticket) : await control.work.submit(text, lease, ticket);
+  const language = control.snapshot.observation?.run_mode === 'language-run' ? control.language : undefined;
+  const receipt = brief ? await control.brief.submit(text, lease, undefined, ticket)
+    : language ? await language.consult(checkpoint => control.work.submit(text, lease, ticket, checkpoint))
+    : await control.work.submit(text, lease, ticket);
   if (!selection.ownsPendingReferences) selection.finishSubmission(false);
   return receipt;
 }

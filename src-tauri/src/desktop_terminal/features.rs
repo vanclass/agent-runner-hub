@@ -2,18 +2,19 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use super::{account_usage, session_config, work, brief, run, interaction, recovery, workload_actions};
-use super::workload_detach;
+use super::{language, workload_detach};
 use super::startup_defaults;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "feature", content = "request", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Request { StartupDefaults(startup_defaults::Request), AccountUsage(account_usage::Request), Recovery(recovery::Request), SessionConfig(session_config::Request), Work(work::Request), Brief(brief::Request), Run(run::Request), Interaction(interaction::Request), WorkloadActions(workload_actions::Request), WorkloadDetach(workload_detach::Request) }
+pub enum Request { Language(language::Request), StartupDefaults(startup_defaults::Request), AccountUsage(account_usage::Request), Recovery(recovery::Request), SessionConfig(session_config::Request), Work(work::Request), Brief(brief::Request), Run(run::Request), Interaction(interaction::Request), WorkloadActions(workload_actions::Request), WorkloadDetach(workload_detach::Request) }
 impl Request {
     pub fn recovery_mutation(&self) -> Option<&recovery::Reference> {
         match self { Self::Recovery(request) => request.mutation_reference(), _ => None }
     }
-    pub fn name(&self) -> &'static str { match self { Self::StartupDefaults(_) => "startup_defaults", Self::AccountUsage(_) => "account_usage", Self::Recovery(_) => "recovery", Self::Interaction(_) => "interaction", Self::SessionConfig(_) => "session_config", Self::Work(_) => "work", Self::Brief(_) => "brief", Self::Run(_) => "run", Self::WorkloadActions(_) => "workload_actions", Self::WorkloadDetach(_) => "workload_detach" } }
+    pub fn name(&self) -> &'static str { match self { Self::Language(_) => "language", Self::StartupDefaults(_) => "startup_defaults", Self::AccountUsage(_) => "account_usage", Self::Recovery(_) => "recovery", Self::Interaction(_) => "interaction", Self::SessionConfig(_) => "session_config", Self::Work(_) => "work", Self::Brief(_) => "brief", Self::Run(_) => "run", Self::WorkloadActions(_) => "workload_actions", Self::WorkloadDetach(_) => "workload_detach" } }
     pub fn operation(&self) -> &'static str { match self {
+        Self::Language(r) => r.operation(),
         Self::AccountUsage(r) => r.operation(),
         Self::StartupDefaults(r) => r.operation(),
         Self::Recovery(r) => r.operation(),
@@ -21,6 +22,7 @@ impl Request {
         Self::WorkloadDetach(r) => r.operation(),
         Self::Interaction(r) => r.operation(), Self::SessionConfig(r) => r.operation(), Self::Work(r) => r.operation(), Self::Brief(_) => "brief.stage", Self::Run(r) => r.operation() } }
     pub fn validate(&self) -> Result<(), &'static str> { match self {
+        Self::Language(r) => r.validate(),
         Self::AccountUsage(r) => r.validate(),
         Self::StartupDefaults(r) => r.validate(),
         Self::Recovery(r) => r.validate(),
@@ -28,6 +30,7 @@ impl Request {
         Self::WorkloadDetach(r) => r.validate(),
         Self::Interaction(r) => r.validate(), Self::SessionConfig(r) => r.validate(), Self::Work(r) => r.validate(), Self::Brief(r) => r.validate(), Self::Run(r) => r.validate() } }
     pub fn fields(&self) -> Value { match self {
+        Self::Language(r) => serde_json::to_value(r).unwrap(),
         Self::AccountUsage(r) => serde_json::to_value(r).unwrap(),
         Self::StartupDefaults(r) => serde_json::to_value(r).unwrap(),
         Self::Recovery(r) => serde_json::to_value(r).unwrap(),
@@ -37,13 +40,17 @@ impl Request {
         Self::Brief(r) => serde_json::to_value(r).unwrap(), Self::Run(r) => serde_json::to_value(r).unwrap() } }
     pub fn wait_limit(&self) -> std::time::Duration { match self {
         Self::StartupDefaults(_) | Self::AccountUsage(_) | Self::Recovery(_) | Self::WorkloadActions(_) => super::COMPLETION_TIMEOUT,
-        Self::WorkloadDetach(_) => super::COMPLETION_TIMEOUT,
+        // Approval, withdrawal and reconciliation can include Git transport and readback.
+        Self::Language(r) if matches!(r.operation(), "language.run" | "language.resume") =>
+            std::time::Duration::from_secs(240),
+        Self::Language(_) | Self::WorkloadDetach(_) => super::COMPLETION_TIMEOUT,
         Self::Interaction(_) => super::COMPLETION_TIMEOUT, Self::SessionConfig(r) => r.wait_limit(), Self::Work(r) => r.wait_limit(), Self::Brief(_) | Self::Run(_) => super::COMPLETION_TIMEOUT } }
     pub fn response(&self, packet: &Value, id: u64) -> Result<Response, &'static str> {
         if let Self::Recovery(r) = self { return r.response(packet).map(Response::Recovery); }
         if let Self::WorkloadActions(r) = self { return r.response(packet).map(Response::WorkloadAction); }
         match self { Self::Interaction(r) => r.response(packet).map(Response::Interaction), Self::SessionConfig(r) => r.response(packet).map(Response::SessionConfig),
             Self::Work(r) => r.response(packet, id).map(Response::Work), Self::Brief(r) => r.response(packet).map(Response::Brief),
+            Self::Language(r) => r.response(packet).map(Response::Language),
             Self::Run(r) => r.response(packet, id).map(Response::Run),
             Self::AccountUsage(r) => r.response(packet).map(Response::AccountUsage),
             Self::StartupDefaults(r) => r.response(packet).map(Response::StartupDefaults),
@@ -101,7 +108,7 @@ impl Capability {
 }
 #[derive(Clone, Debug, Serialize)]
 #[serde(untagged)]
-pub enum Response { StartupDefaults(startup_defaults::Response), AccountUsage(account_usage::Response), Recovery(recovery::Response), SessionConfig(session_config::Response), Work(work::Response), Brief(brief::Response), Run(run::Response), Interaction(interaction::Response), WorkloadAction(Value), WorkloadDetach(Value) }
+pub enum Response { Language(Value), StartupDefaults(startup_defaults::Response), AccountUsage(account_usage::Response), Recovery(recovery::Response), SessionConfig(session_config::Response), Work(work::Response), Brief(brief::Response), Run(run::Response), Interaction(interaction::Response), WorkloadAction(Value), WorkloadDetach(Value) }
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResultView {
@@ -114,6 +121,7 @@ pub struct ResultView {
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Features {
+    pub language_run: Option<language::Capability>,
     pub account_usage: Option<account_usage::Capability>,
     pub startup_defaults: Option<startup_defaults::Capability>,
     pub recovery: Option<recovery::Capability>,
@@ -132,17 +140,28 @@ impl Features {
         self.recovery = recovery::Capability::read(&packet["recovery"]);
         self.workload_actions = workload_actions::Capability::read(&packet["workload_actions"]);
         self.workload_detach = workload_detach::Capability::read(&packet["workload_detach"]);
+        self.language_run = language::Capability::read(&packet["language_run"]);
         self.interaction = interaction::Capability::read(&packet["interaction"]);
         self.brief = brief::Capability::read(&packet["brief"]);
         self.run = run::Capability::read(&packet["run"]);
         self.session_config = Capability::read(&packet["session_config"]);
         self.work = work::Capability::read(&packet["work"]);
     }
+    fn language_ready(&self) -> bool {
+        self.language_run.as_ref().is_some_and(|cap| cap.domains.iter().any(|v| v == "system"))
+            && self.interaction.is_some() && self.work.as_ref().is_some_and(|work|
+                work.product_discussion && work.discussion_run_id
+                && work.run_modes.iter().any(|m| m == "language-run")
+                && ["work.submit", "work.status"].iter().all(|op| work.operations.iter().any(|v| v == op)))
+    }
     pub fn supports(&self, request: &Request) -> bool { match request {
         Request::AccountUsage(r) => self.account_usage.as_ref().is_some_and(|cap| cap.supports(r)),
         Request::Recovery(r) => self.recovery.as_ref().is_some_and(|cap| cap.supports(r)),
         Request::WorkloadActions(r) => self.workload_actions.as_ref().is_some_and(|cap| cap.operations.iter().any(|op| op == r.operation())),
         Request::WorkloadDetach(r) => self.workload_detach.as_ref().is_some_and(|cap| cap.supports(r)),
+        Request::Language(r) => self.language_ready() && self.language_run.as_ref().is_some_and(|cap| cap.supports(r)),
+        Request::Work(work::Request::Submit { checkpoint: Some(value), .. }) =>
+            self.language_ready() && !value.trim().is_empty(),
         Request::Interaction(r) => self.interaction.is_some() && match r {
             interaction::Request::Observe { .. } => true,
             _ => self.results.iter().rev().find(|result| result.feature == "interaction")
@@ -212,6 +231,7 @@ impl Features {
                         Request::StartupDefaults(_) => (request.operation() == "startup_defaults.set", "STARTUP_DEFAULT_UNCONFIRMED"),
                         Request::AccountUsage(r) => (matches!(r, account_usage::Request::Consume { .. }), "ACCOUNT_USAGE_RECEIPT_UNVERIFIED"),
                         Request::Work(r) => (matches!(r, work::Request::Submit { .. }), "WORK_RECEIPT_UNVERIFIED"),
+                        Request::Language(_) => (true, "LANGUAGE_RECEIPT_UNVERIFIED"),
                         Request::Brief(_) => (true, "BRIEF_RECEIPT_UNVERIFIED"),
                         Request::Run(r) => (matches!(r, run::Request::Invoke { .. }), "RUN_RECEIPT_UNVERIFIED"),
                         Request::Interaction(r) => (matches!(r, interaction::Request::Respond { .. }), "INTERACTION_RECEIPT_UNVERIFIED"),
@@ -232,6 +252,7 @@ impl Features {
         self.recovery = None;
         self.workload_actions = None;
         self.workload_detach = None;
+        self.language_run = None;
         self.interaction = None;
         self.brief = None;
         self.run = None;

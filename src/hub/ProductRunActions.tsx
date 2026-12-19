@@ -53,7 +53,7 @@ export function ProductRunActions({ selected, members, enabled }: {
   const registered = enabled && members.some(item => projectKey(item) === projectKey(selected));
   return <fieldset className="product-runs">
     <legend>{t('quick.productTitle')} · {selected.project}</legend>
-    {(['design-run', 'art-run'] as const).map(mode =>
+    {(['design-run', 'art-run', 'language-run'] as const).map(mode =>
       <button key={mode} disabled={!registered || !!waiting} onClick={() => {
         show(undefined);
         wait({ id: crypto.randomUUID(), run: { mode, product: selected.project, registration: selected.registration_id ?? null,

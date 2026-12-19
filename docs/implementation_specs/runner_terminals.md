@@ -288,6 +288,24 @@ After interruption use `/resume` in the original discussion or an empty one with
 
 See [mounted interaction fixtures](../../tests/e2e/design-run.spec.mjs), [native receipts](../../src-tauri/src/desktop_terminal/run_tests.rs) and the [installed Runner probe](../../tests/native/webdriver/configuration.mjs).
 
+### Language Run
+
+Restart the serving Runner after installing Language Run v1 with superseded-document protection. [Product entry](project_management.md#product-execution) checks discovery, Work discussion identities and Interaction support before configuration. Codex account, Git registration and the reviewed Korean library are independent runtime requirements. [Binding](../../src/hub/RunnerLanguage.ts) verifies the selected key and registration, echoes the opaque Product binding and checks the resulting observation. A replacement Runner needs the same Product binding again.
+
+The [panel](../../src/hub/LanguagePanel.tsx) separates committed concepts from discussion documents. Fresh replacement retires a record on publication. A sibling copy starts independently. Use the regular composer for consultation and refinement. Work dispatch, Advisor success, incorporation into this discussion and registration have separate evidence. The response reader opens on request to avoid appending a second copy to terminal history.
+
+1. Choose Language Run in [Product Settings](language-run/product-ko.png). If Runner requires a context release, use the explicit release action and finish any terminal decision. Setup must verify the intended Project again. A failed setup can be checked again without resubmitting a discussion.
+2. Open [Language Concepts](language-run/selection.png). Enter a name for Korean system copy, leaving the subdomain blank unless a persistent distinction and its reason are needed. For existing work list the records, select one and inspect its committed summary or original. Modify retains identity. Rename changes the name. Choose the source Product before listing its records for a copy.
+3. If an [unfinished draft](language-run/unfinished.png) exists, keep it, resume it or explicitly discard it. Describe the audience and situation in the tab. Read the [Advisor response](language-run/consultation.png), return to the composer and refine in ordinary text.
+4. Check [Proposal and changes](language-run/proposal.png), Complete proposal and [Preparation review](language-run/review.png). Original JSON exposes the exact returned document. Use Hub buttons for actions even when a Runner document mentions terminal syntax. Reject draft keeps the discussion available for revision. Register proposal opens the [Runner confirmation](language-run/confirmation.png) with No as the default.
+5. Use Refresh state after uncertain delivery. Reconcile registration may finish publication. Withdraw unpublished registration requests a separate decision. Follow Restore discussion or Renew review when offered. Return to Product Settings at idle leaves through Runner and brings the management window forward.
+
+These captures use disposable Products and simulated desktop IPC. The three review captures show real Advisor output before Markdown styling was extended to the summary and preparation views. The [formatted summary](language-run/summary.png) and registration captures use a scripted provider.
+
+[Document reads](../../src/hub/languageRun.ts) follow returned code-point offsets and require a stable digest and draft identity. A changed observation retires the reader. Restore explicitly after supersession and read again from zero. Review the proposal and preparation separately. Registration requires an eligible observation and the matching Runner decision. A decision receipt settles input only. The original operation owns completion. Resume may reconcile a pending publication. Withdrawal and rejection apply to different states. Neither a tab restore nor a provider receipt grants consent.
+
+[Rendered checks](../../tests/e2e/language-run.spec.mjs) use simulated native IPC. The opt-in [private-pipe adapter](../../tests/fixtures/language_control.py) requires HUB_LANGUAGE_RUNNER pointing to compatible Runner source and LKL_REFERENCE_ROOT pointing to the reviewed library. RUNNER_LANGUAGE_NATIVE selects a configured managed test installation for a consultation without publication. Keep provider, Git fixture and native desktop claims separate.
+
 ### Art Run
 
 Manual Art Run uses one registered Project independently of the automatic Art Director setting. The [Design control](../../src/hub/DesignSelection.tsx) opens the authenticated subject list. Selecting a registered domain advances the same menu to Runner's operation choices. Only the current Project's `art_run` supplies the selection. Availability diagnostics stay separate from selectable rows. Runner presents the reason in terminal output when the command returns only an error code.
@@ -314,7 +332,7 @@ See [renderer checks](../../tests/e2e/subagent-roles.spec.mjs) and the [native w
 
 `RunnerWork` retains exact original requests and canonical attempts for submission, recovery, allocation and tab lifecycle; their instruction history, attempt/start-event and work/result presentation is removed. Internal `refreshStatus`, `work.status`, `work.observe` and discovery/reconciliation remain authoritative. No user-facing refresh action or UI-only refresh error handler remains. No Hub instruction, status, diagnostic or result content is projected into PTY output.
 
-Both composers send slash commands unchanged to Runner, including partial, unknown and disabled commands. With typed Run support in the destination Issue Run, Design Run or Art Run session, canonical `/run` uses `run.invoke` and preserves all text after the parser's argument separator. The native adapter bounds the complete serialized Local Control frame, including LF, to 64 KiB. Runner owns command acceptance and availability. Foreground composer responses use the [PTY input path](#input-and-process-observations).
+Outside Language Run, both composers send slash commands unchanged to Runner, including partial, unknown and disabled commands. With typed Run support in the destination Issue Run, Design Run or Art Run session, canonical `/run` uses `run.invoke` and preserves all text after the parser's argument separator. The native adapter bounds the complete serialized Local Control frame, including LF, to 64 KiB. Runner owns command acceptance and availability. Foreground composer responses use the [PTY input path](#input-and-process-observations).
 
 Both composers leave staged attachments in their editor when dispatching a slash command. Command dispatch neither registers those attachments nor transfers them to its destination Runner. The next instruction still owns the staged files.
 
@@ -324,7 +342,7 @@ Command delivery advances on native request admission. Typed Run keeps the match
 
 Enter delivers ordinary instruction text unchanged through Runner's Work API. IssueRun sends Discussion to its Interpreter. IssueRun Ctrl+Enter stages the exact draft as Brief, including text beginning with `/run`. Empty input, repeated keys, IME composition, disabled inputs and open dialogs retain their existing submission behavior.
 
-The Runner-tab composer binds work to the originating session and retains destination and reference ownership checks for attached work. Authenticated slash commands send the original draft. Runner handles availability, with an additional check for [uncertain Design Run recovery](#design-run) and [Art Run recovery](#art-run). Foreground input goes directly to the session PTY. Navigation never retargets a submission.
+The Runner-tab composer binds work to the originating session and retains destination and reference ownership checks for attached work. Language Run uses structured decisions and ordinary text only. Elsewhere authenticated slash commands send the original draft. Runner handles availability, with an additional check for [uncertain Design Run recovery](#design-run) and [Art Run recovery](#art-run). Foreground input goes directly to the session PTY. Navigation never retargets a submission.
 
 Single Entry option loading and destination allocation can overlap editing. Work delivery still needs the applicable captured settings and their configuration receipts.
 

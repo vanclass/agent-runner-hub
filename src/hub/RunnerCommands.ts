@@ -48,11 +48,11 @@ export function commandNamed(snapshot: ControlSnapshot, text: string) {
   return flattenCommands(snapshot.observation?.commands ?? []).find(command => command.text === text && command.visible);
 }
 
-export async function selectSubject(control: Pick<RunnerControl, 'commands' | 'when' | 'fresh'>,
+export async function confirmedCommand(control: Pick<RunnerControl, 'commands' | 'when' | 'fresh'>,
   command: string, available: () => boolean, current: () => boolean, observed: () => boolean) {
   const attempt = await control.commands.command(command, available);
   const settled = () => !current() || attempt.state !== 'pending' || undefined;
-  const choosing = () => attempt.designEpoch !== undefined && attempt.result?.state === 'pending-interaction';
+  const choosing = () => (command === '/clear' || attempt.designEpoch !== undefined) && attempt.result?.state === 'pending-interaction';
   await control.when(() => settled() || choosing() || undefined, controlTiming.completionMs);
   // Runner suspends its command deadline while the user owns the picker.
   if (!settled() && choosing()) await control.when(settled);
@@ -215,6 +215,8 @@ export class RunnerCommands {
     const connection = this.connection.snapshot.presentationGeneration;
     const epoch = this.designEpoch;
     const design = isDesignMode(this.connection.snapshot.observation?.run_mode);
+    if (this.connection.snapshot.observation?.run_mode === 'language-run'
+      && ['/subject','/run','/resume'].includes(runnerCommandName(text))) throw new HubError(msg('language.input'));
     return this.commandAdmissions.enqueue(async () => {
       if (this.commandSession() !== id || generation !== this.connection.snapshot.features?.generation
         || connection !== this.connection.snapshot.presentationGeneration || stillAvailable && !stillAvailable())

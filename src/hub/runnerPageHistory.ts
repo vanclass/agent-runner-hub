@@ -63,8 +63,9 @@ class AgentRanges {
 function matches(page: PageSelector, work: WorkObservation) {
   const id = work.work_id;
   // Design Advisor journals use Runner's subagent owner even for Design Work.
-  const advisor = work.run_mode === 'design-run' && page.run_mode === 'subagent-run'
-    && id?.kind === 'subagent_turn' && id.role_id === 'design_advisor';
+  const advisor = page.run_mode === 'subagent-run' && id?.kind === 'subagent_turn'
+    && (work.run_mode === 'design-run' && id.role_id === 'design_advisor'
+      || work.run_mode === 'language-run' && id.role_id === 'language_advisor');
   if (!id || work.run_mode !== page.run_mode && !advisor || work.admission !== 'admitted') return false;
   switch (id.kind) {
     case 'task': return id.id === page.task_workload_id;
@@ -123,6 +124,7 @@ export function settledPage(page: PageSelector, attempt: WorkAttempt, control?: 
       // A settled native turn may still own a recoverable Direct generation.
       return work.owner === 'direct_settlement' && !!recovery?.contextReconciled
         && (work.state === 'failed' || work.state === 'interrupted');
+    case 'language-run':
     case 'design-run':
     case 'art-run':
     case 'subagent-run': {
@@ -160,7 +162,7 @@ export function settledForHistory(control: RunnerControl, page: PageSelector) {
   const lifecycle = recovery.connectedLifecycle;
   if (lifecycle) return lifecycle.terminal || !!lifecycle.idleConversation;
   return !recovery.saved?.reference && (recovery.contextReconciled
-    || ['subagent-run', 'design-run', 'art-run'].includes(observation.run_mode));
+    || ['subagent-run', 'design-run', 'art-run', 'language-run'].includes(observation.run_mode));
 }
 
 const styles: Record<string, string> = {

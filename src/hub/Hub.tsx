@@ -317,7 +317,10 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
         preferences.update({ sidebarWidth });
         refreshPreferences(revision => revision + 1);
       }} />
-      <Workspace key={selectedId ?? 'single-entry'} runner={selected}
+      <Workspace returnToProduct={() => {
+        if (installation) void showProjectManagement(installation, { language, theme }, undefined, true)
+          .catch(() => sessions.get(selectedId ?? undefined)?.showDiagnostic(t('project.connectionProblem')));
+      }} key={selectedId ?? 'single-entry'} runner={selected}
         completionUrl={preferences.workCompletionUrlEnabled ? {
           scheduleOpenPage: desktopNotifications.scheduleOpenPage,
           lastTrigger: preferences.workCompletionLastTrigger,

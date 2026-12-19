@@ -175,7 +175,7 @@ export type ConfigAction = ConfigRequest['operation'] extends `session_config.${
 export type DetachSelection = Readonly<{ run_mode: 'task-run' | 'issue-run'; workload_id: string; claim_id: string }>;
 export type DetachRequest = { operation: 'workload.detach.inspect' }
   | { operation: 'workload.detach'; selection: DetachSelection };
-export type FeatureResult = { id: number; feature: 'startup_defaults' | 'account_usage' | 'recovery' | 'session_config' | 'work' | 'brief' | 'run' | 'interaction' | 'workload_actions' | 'workload_detach'; operation: import('./startupDefaults').DefaultRequest['operation'] | import('./accountUsageContract').UsageOperation | RecoveryRequest['operation'] | ConfigRequest['operation'] | WorkRequest['operation'] | RunRequest['operation'] | InteractionRequest['operation'] | WorkloadOperation | DetachRequest['operation'] | 'brief.stage';
+export type FeatureResult = { id: number; feature: 'language' | 'startup_defaults' | 'account_usage' | 'recovery' | 'session_config' | 'work' | 'brief' | 'run' | 'interaction' | 'workload_actions' | 'workload_detach'; operation: `language.${string}` | import('./startupDefaults').DefaultRequest['operation'] | import('./accountUsageContract').UsageOperation | RecoveryRequest['operation'] | ConfigRequest['operation'] | WorkRequest['operation'] | RunRequest['operation'] | InteractionRequest['operation'] | WorkloadOperation | DetachRequest['operation'] | 'brief.stage';
   presentation_disposition?: unknown;
   state: 'sending' | 'queued' | 'pending-interaction' | 'accepted' | 'rejected' | 'failure' | 'outcome-unknown' | 'not-sent';
   admission: 'unconfirmed' | 'queued' | 'rejected' | 'not-sent'; phase?: string | null; code?: string | null;
@@ -186,6 +186,7 @@ export type FeatureSnapshot = { generation: number; runnerRoot?: string | null; 
   recovery?: RecoveryCapability | null;
   workloadActions?: { version: 1; operations: WorkloadOperation[] } | null;
   workloadDetach?: { version: 1; operations: DetachRequest['operation'][]; run_modes: DetachSelection['run_mode'][] } | null;
+  languageRun?: import('./languageRun').LanguageCapability | null;
   interaction?: InteractionCapability | null;
   brief?: { version: 1; operations: string[] } | null; run?: RunCapability | null; results: FeatureResult[] };
 export type FeatureAdmission = { state: 'submitted'; id: number; generation: number }

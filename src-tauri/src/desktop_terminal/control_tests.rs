@@ -987,7 +987,7 @@ fn partial_observation_retires_full_view_without_disconnect_and_can_recover() {
     assert!(protocol.public_snapshot().observation_age_ms.is_none());
     assert!(protocol.request(Some("/status".into()), "private").is_ok());
     assert!(protocol.feature_request(features::Request::Work(work::Request::Submit {
-        api_version: 1, instruction: "must not submit".into(),
+        api_version: 1, checkpoint: None, instruction: "must not submit".into(),
     }), "private").is_err());
     assert!(protocol.feature_request(features::Request::Recovery(recovery::Request::Reference {
         api_version: 1, observation_id: "terminal:1".into(),

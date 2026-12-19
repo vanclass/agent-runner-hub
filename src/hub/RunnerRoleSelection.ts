@@ -3,7 +3,7 @@ import type { RunnerControl } from './runnerControl';
 import type { RunnerQuickConfig } from './RunnerQuickConfig';
 import { appliedRunMode } from './RunnerConfigService';
 import type { SubagentRole } from './runnerConfigContract';
-import { selectSubject } from './RunnerCommands';
+import { confirmedCommand } from './RunnerCommands';
 
 const mode = 'subagent-run';
 type Control = Pick<RunnerControl, 'config' | 'snapshot' | 'commands'
@@ -93,7 +93,7 @@ export class RunnerRoleSelection {
         && this.control.tabCommand('/subject', assignment?.token).state === 'available';
       if (!available()) throw new HubError(msg('quick.reviewAgain'));
       const command = '/subject ' + (restart ? '--new ' : '') + row.id;
-      if (!await selectSubject(this.control, command, available, current,
+      if (!await confirmedCommand(this.control, command, available, current,
         () => this.live?.role_id === row.id && !this.live.subagent_run_id && !restart)) return false;
       const live = this.live;
       if (!current() || !this.control.observationFresh || live?.role_id !== row.id

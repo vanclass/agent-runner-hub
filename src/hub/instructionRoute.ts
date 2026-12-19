@@ -3,9 +3,11 @@ import { browserAuthentication, issueUserAction, matchesWorkReference } from './
 import { HubError, msg } from './i18n';
 import { copy, same } from './runnerConfigContract';
 
-export function submissionDestination({ art_run, design_run, run_mode, target, context_location, subagent_run }: RunnerObservation) {
+export function submissionDestination({ language_run, art_run, design_run, run_mode, target, context_location, subagent_run }: RunnerObservation) {
   return { run_mode, target, root: context_location?.kind === 'direct_root' ? context_location.path : undefined,
     ...(run_mode === 'design-run' && { domain: design_run?.domain, binding: design_run?.target, operation: design_run?.operation }),
+    ...(run_mode === 'language-run' && { checkpoint: language_run?.checkpoint, binding: language_run?.target,
+      operation: language_run?.operation, discussion: language_run?.discussion_run_id }),
     ...(run_mode === 'art-run' && { domain: art_run?.domain, binding: art_run?.target, operation: art_run?.operation }),
     ...(run_mode === 'subagent-run' && { role: subagent_run?.role_id, session: subagent_run?.subagent_run_id }) };
 }

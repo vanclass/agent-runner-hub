@@ -30,6 +30,8 @@ pub mod brief;
 pub mod run;
 #[path = "interaction.rs"]
 pub mod interaction;
+#[path = "language.rs"]
+pub mod language;
 #[path = "presentation.rs"]
 pub mod presentation;
 #[path = "geometry.rs"]
@@ -225,6 +227,8 @@ pub struct Observation {
     pub design_run: Option<run::Design>,
     #[serde(default, deserialize_with = "run::art_view", skip_serializing_if = "Option::is_none")]
     pub art_run: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language_run: Option<Value>,
     pub run_mode: String, pub target: Target, pub selection: Selection,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_location: Option<ContextLocation>,
@@ -706,6 +710,7 @@ impl Protocol {
             for request in self.pending.values_mut() {
                 if request.feature.as_ref().is_some_and(|feature| matches!(feature,
                     features::Request::Recovery(recovery::Request::Adopt { .. }) | features::Request::WorkloadActions(_)
+                    | features::Request::Language(_)
                     | features::Request::SessionConfig(session_config::Request::ConfirmReservation { .. }))) {
                     request.awaiting_interaction = false;
                     request.started = Instant::now();

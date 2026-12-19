@@ -174,6 +174,11 @@ export class RunnerTabSubmission {
     const text = this.host.read().view.draft ?? '';
     if (!this.canCompose) { this.submissionBlocked(new HubError(msg('runtime.session.inputUnavailable'))); return; }
     const foreground = this.foregroundInteraction;
+    if (this.control.snapshot.observation?.run_mode === 'language-run'
+      && (foreground || !this.control.language.canConsult || !text.trim() || isRunnerCommand(text) || briefRun)) {
+      this.submissionBlocked(new HubError(msg('language.input')));
+      return;
+    }
     if (!foreground && this.executingProduct) return;
     if (!briefRun && !foreground && !text && this.references.hasUncertainMutation) {
       this.submissionBlocked(new HubError(msg('runtime.references.unresolved')));

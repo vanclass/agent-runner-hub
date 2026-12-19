@@ -31,6 +31,26 @@ const launch = async (manager, mode) => {
 };
 
 export function productCases(openManagement, multi) {
+  test('Language Product entry preserves unsaved Settings on older Runner', async ({ page }, info) => {
+    test.setTimeout(90000);
+    const main = await connect(page);
+    await openManagement(page, 'settings-controls');
+    await page.getByRole('button', { name: 'Game', exact: true }).click();
+    const name = page.getByRole('textbox', { name: 'Name', exact: true });
+    await name.fill('Pending 🚀 | 원고');
+    const button = page.getByRole('button', { name: 'Language Run', exact: true });
+    await button.focus();
+    await page.screenshot({ path: info.outputPath('product.png') });
+    await button.press('Enter');
+    await expect(main.locator('.composer-note').first()).toContainText('Restart Runner');
+    await expect(name).toHaveValue('Pending 🚀 | 원고');
+    await page.setViewportSize({ width: 980, height: 700 });
+    await page.evaluate(() => window.managementFixture.language('ko'));
+    await expect(button).toBeVisible();
+    await expect(page.getByRole('textbox', { name: '이름', exact: true })).toHaveValue('Pending 🚀 | 원고');
+    await page.screenshot({ path: info.outputPath('product-ko.png') });
+  });
+
   for (const close of [true, false]) test('Delayed Product plan ' + (close ? 'cancelled by closure' : 'finishes out of order'),
     async ({ page }) => {
       test.setTimeout(60000);

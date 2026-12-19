@@ -33,6 +33,7 @@ export class RunnerTabIdentity {
     const identity = provider && account?.agent_id === provider && account.profile_name
       ? { ...account, installationRoot } : undefined;
     const subject = observation.run_mode === 'design-run' ? observation.design_run
+      : observation.run_mode === 'language-run' ? observation.language_run
       : observation.run_mode === 'art-run' ? observation.art_run : undefined;
     const binding = subject?.target;
     const productLabel = binding?.product && binding.product_id && observation.target.binding_state === 'bound'

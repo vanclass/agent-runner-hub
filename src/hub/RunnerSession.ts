@@ -213,7 +213,9 @@ export class RunnerSession {
     if (!this.tabRecord) throw new Error('Hidden Runner has no workspace tab');
     const { recovery: _prior, detachedRecovery: _detached, failure, incidents, retiredRecoveryTargets, ...tab } = this.tabRecord;
     const { saved, lastDetached, retiredTargets } = this.control.recovery;
+    const language = this.control.language.restoreProduct;
     return { ...tab, lastPage: this.presentation.pages.latest,
+      ...(language && !saved && { initializingMode: language.mode, productRun: language }),
       incidents: this.presentation.notifications.retained,
       retiredRecoveryTargets: [...retiredTargets],
       ...(saved ? { recovery: saved } : {}), ...(lastDetached ? { detachedRecovery: lastDetached } : {}) };
@@ -237,7 +239,13 @@ export class RunnerSession {
           return false;
         return command ? control.snapshot.activity === 'idle' : control.freshWork.state === 'available';
       },
-      get compose() { return !session.pendingProduct && session.submission.canCompose; },
+      get compose() {
+        return (!session.pendingProduct || session.pendingProduct.mode === 'language-run'
+          && (session.control.config.progress?.state === 'pending-interaction' || session.foregroundInteraction))
+          && !(session.control.snapshot.observation?.run_mode === 'language-run'
+            && (session.foregroundInteraction || session.control.language.confirming))
+          && session.submission.canCompose;
+      },
       get brief() {
         return this.compose && (control.snapshot.observation?.run_mode ?? session.requestedRunMode) === 'issue-run';
       },
@@ -488,7 +496,7 @@ export class RunnerSession {
     if (this.disposed || this.terminationIssue || !this.process.running || !this.pty
       || this.view.status !== 'running' || !control.observationFresh || !observation || deliveryIncomplete
       || control.detachments.unsettled || activity === 'unknown' || !activity) return 'unknown';
-    if (activity !== 'idle') return 'active';
+    if (activity !== 'idle' || control.language.busy) return 'active';
     const connected = control.recovery.connectedLifecycle;
     if (connected && !connected.terminal)
       return control.recovery.saved?.runMode === observation.run_mode ? 'active' : 'unknown';

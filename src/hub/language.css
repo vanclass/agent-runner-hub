@@ -1,0 +1,58 @@
+.language-bar, .language-sheet {
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  user-select: text;
+}
+.language-bar { margin: 4px var(--composer-inline-inset); max-height: 28%; overflow: auto; }
+.language-sheet {
+  width: min(740px, 90vw);
+  max-height: 84vh;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 0 20px 20px;
+  box-shadow: 0 15px 60px #0004;
+}
+.language-sheet::backdrop { background: #10172766; }
+.language-sheet header {
+  position: sticky;
+  top: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: var(--surface);
+  padding: 14px 0;
+  font-size: 16px;
+  border-bottom: 1px solid var(--border);
+}
+.language-sheet fieldset, .language-bar fieldset { padding: 0; margin: 0; border: 0; min-width: 0; }
+.language-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-block: 5px; }
+.language-sheet .language-actions { margin-block: 12px; }
+.language-bar button, .language-sheet :is(button, input, select) {
+  color: inherit;
+  background: var(--inset);
+  font: inherit;
+  padding: 5px 10px;
+  white-space: normal;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.language-sheet button:is([aria-pressed=true], .language-primary), .language-bar strong {
+  background: var(--selected);
+  color: var(--selected-text);
+  font-weight: 600;
+}
+.language-sheet button:hover, .language-bar button:hover, .language-row:hover { background: var(--hover); }
+.language-sheet label { display: grid; gap: 4px; margin-block: 10px; }
+.language-sheet .language-row { grid-template-columns: auto 1fr; padding: 8px; border-bottom: 1px solid var(--border); }
+.language-sheet small { display: block; color: var(--muted); overflow-wrap: anywhere; }
+.language-sheet :is(pre,p), .language-bar p { white-space: pre-wrap; }
+.language-sheet :is(pre,code), .language-bar code { font-size: 12px; }
+.language-sheet dl > div { padding: 5px 0; border-block-start: 1px solid var(--border); }
+.language-sheet dt { color: var(--muted); font-weight: 600; }
+.language-sheet dd { margin: 0; white-space: pre-wrap; }
+.language-sheet .preview-markdown { max-height: 54vh; overflow: auto; }
+.language-sheet summary, .language-bar summary { cursor: pointer; color: var(--accent); }
+.language-sheet :disabled, .language-bar :disabled { opacity: .65; }

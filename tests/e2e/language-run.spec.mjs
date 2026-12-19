@@ -1,0 +1,191 @@
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import { test, expect, configure, launchProduct, transport } from './runner-test-setup.mjs';
+
+const root = process.env.HUB_LANGUAGE_RUNNER;
+const live = !!process.env.RUNNER_LANGUAGE_NATIVE;
+
+test('Language Run explains an older Runner without changing its mode', async ({ page }) => {
+  await transport(page, undefined, { auto: true, work: true, quick: true });
+  await configure(page);
+  await launchProduct(page, 'language-run');
+  await expect(page.locator('.composer-note').first()).toContainText('Restart Runner');
+  expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([]);
+});
+
+async function bridge(page, features) {
+  await transport(page, undefined, { auto: true, work: true, quick: true,
+    extraTargetProjects: ['local'], languageFeatures: features });
+  await configure(page);
+  await page.evaluate(() => {
+    const fixture = window.__nativeFixture, bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    const requests = new Map();
+    bridge.invoke = async (command, args, ...rest) => {
+      const session = fixture.sessions.get(args?.id);
+      if (session && command === 'runner_refresh_observation' && session.control.observation.language_run) {
+        const { observation } = await window.languageCall({ operation: 'observe' });
+        session.control.observation.language_run = observation.language_run;
+      }
+      if (session && command === 'runner_feature') {
+        const { feature, request } = args.request;
+        if (['language','interaction'].includes(feature) || request.operation === 'work.submit') {
+          const reply = await window.languageCall(request);
+          const id = reply.request_id;
+          const receipt = { id, feature, operation: request.operation, state: reply.status, phase: reply.phase,
+            reply, code: reply.code, admission: 'queued' };
+          requests.set(id, receipt);
+          if (reply.original) Object.assign(requests.get(reply.original.request_id), { phase: 'completed',
+            state: reply.original.status, reply: reply.original, code: reply.original.code });
+          if (request.operation === 'language.bind' && reply.language_run) {
+            session.feature.config.current.run_mode = 'language-run';
+            session.control.observation.language_run = reply.language_run;
+          } else if (request.operation === 'language.leave') {
+            session.feature.config.current.run_mode = reply.run_mode;
+            delete session.control.observation.language_run;
+          }
+          session.feature.features.results.push(receipt);
+          if (request.operation === 'work.submit' && reply.work) {
+            session.feature.observations.set(reply.work.observation_id, reply.work);
+            void window.languageCall({ operation: 'work.status', api_version: 1, submission_request_id: id })
+              .then(({ work }) => {
+                session.feature.observations.set(work.observation_id, work);
+                session.feature.push(work, 'updated');
+              });
+          }
+          await fixture.publish(args.id);
+          return { id, state: 'submitted', generation: session.feature.features.generation };
+        }
+      }
+      return invoke(command, args, ...rest);
+    };
+  });
+  await launchProduct(page, 'language-run', 'side', ['local','side'], 'b'.repeat(32));
+}
+
+test('Language decisions and sibling copy with simulated foreground interactions', async ({ page }) => {
+  test.setTimeout(90000);
+  const { exerciseDecisions } = await import('../fixtures/language-decisions.mjs');
+  await exerciseDecisions(page, bridge, expect);
+});
+
+for (const refinement of live ? [false] : [false, true]) test(
+  refinement ? 'Language refinement and rejection through the private pipe' : 'Language Run through authenticated disposable Git Product',
+  async ({ page }, info) => {
+  test.skip(!root || !process.env.LKL_REFERENCE_ROOT, 'Requires Runner source and reviewed LKL');
+  test.setTimeout(900000);
+  page.setDefaultTimeout(90000);
+  const child = spawn('python', ['-B', fileURLToPath(new URL('../fixtures/language_control.py', import.meta.url))],
+    { cwd: root, windowsHide: true, env: { ...process.env, PYTHONPATH: [root + '/src', root].join(process.platform === 'win32' ? ';' : ':') } });
+  const closed = once(child, 'close');
+  child.stderr.pipe(process.stderr);
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const call = async data => {
+    child.stdin.write(JSON.stringify(data) + '\n');
+    const reply = JSON.parse((await lines.next()).value);
+    console.log([Date.now(), data.operation, data.action, reply.status, reply.code, reply.language_run?.state,
+      reply.work?.discussion?.state, reply.work?.execution_id, reply.original?.publication?.revision].filter(Boolean).join(' '));
+    return reply;
+  };
+  const click = name => page.getByRole('button', { name, exact: true }).click({ timeout: 100000 });
+  const capture = async name => info.attach(name, { body: await page.screenshot({ path: info.outputPath(name + '.png') }), contentType: 'image/png' });
+  const bar = page.locator('.language-bar');
+  const check = expect.configure({ timeout: 120000 });
+  try {
+    const { capabilities } = await call({ operation: 'observe' });
+    await page.exposeFunction('languageCall', call);
+    await bridge(page, { languageRun: capabilities.language_run, interaction: capabilities.interaction, work: capabilities.work });
+    await click('Language Concepts');
+    await page.getByLabel('Concept name').fill('Alpha 🚀 | 저녁');
+    await capture('concepts');
+    await click('Begin · New concept');
+    await expect(bar).toContainText('Alpha', { timeout: 120000 });
+    const input = page.locator('textarea[data-instruction]');
+    await input.fill('일반 성인용 앱입니다. 원고 목록에서 원고 한 건을 보관한 직후에 보일 한국어 결과 알림만 다룹니다. 성공하면 목록에서 빠지고 보관함에 들어가며 실패하면 목록에 그대로 있고 보관함에 들어가지 않습니다. 공식 용어는 원고와 보관함이고 이 사실은 확정됐습니다. 삭제, 재시도, 동기화, 취소는 언급하지 마세요. 결과를 먼저 전달하는 친근한 해요체로 사용자를 탓하지 마세요. 글자 수 제한이나 고정 문구, 다른 예외는 없습니다. 두 예시와 전체 제안을 준비해 주세요.');
+    await input.press('Enter');
+    await expect(bar).toContainText('Response incorporated', { timeout: live ? 340000 : 120000 });
+    if (refinement) {
+      const identity = async () => page.evaluate(() =>
+        window.__nativeFixture.sessions.get('pty-1').control.observation.language_run.discussion_run_id);
+      const original = await identity();
+      await click('Proposal and changes');
+      await click('Reject draft');
+      await check(bar).toContainText('Draft rejected');
+      await input.fill('두 문구의 조건을 더 자세히 설명해 주세요.');
+      await input.press('Enter');
+      await check(bar).toContainText('Response incorporated');
+      await check(bar).toContainText('Ready for review');
+      expect(await identity()).toBe(original);
+      await click('Complete proposal');
+      await check(page.locator('.language-sheet')).toContainText('달라진 점을 먼저 말해요.');
+      return;
+    }
+    await click('Advisor response');
+    await check(page.locator('.language-sheet')).toBeVisible();
+    await capture('consultation');
+    await click('Back to consultation');
+    if (live && (await bar.textContent()).includes('on hold')) return;
+    await click('Preparation review');
+    await check(page.locator('.language-sheet')).toContainText('READY');
+    await capture('review');
+    await click('Back to consultation');
+    await click('Proposal and changes');
+    await check(page.locator('.language-sheet')).toContainText('Alpha');
+    await capture('proposal');
+    if (live) return;
+    await click('Register proposal');
+    await check(page.locator('.workload-confirmation')).toBeVisible();
+    await capture('confirmation');
+    const choice = async decision => {
+      const index = await page.evaluate(key => window.__nativeFixture.sessions.get('pty-1').feature.features.results
+        .filter(r => r.operation === 'interaction.observe').at(-1).reply.interaction.choices.findIndex(c => c.decision === key), decision);
+      expect(index).toBeGreaterThanOrEqual(0);
+      await page.locator('.workload-confirm-choice').nth(index).click();
+      await check(page.locator('.workload-confirmation')).toHaveCount(0);
+    };
+    await choice('no');
+    await click('Back to consultation');
+    await click('Language Concepts');
+    await page.getByLabel('Concept name').fill('Discard candidate');
+    await click('Begin · New concept');
+    await check(page.locator('.workload-confirmation')).toBeVisible();
+    await capture('unfinished');
+    await choice('no');
+    await click('Back to consultation');
+    await click('Proposal and changes');
+    await click('Register proposal');
+    await check(page.locator('.workload-confirmation')).toBeVisible();
+    await choice('yes');
+    await check(bar).toContainText('Registration complete');
+    await click('Language Concepts');
+    await click('Registered concepts · side');
+    await page.getByRole('radio').check();
+    await capture('selection');
+    await click('Committed original');
+    await check(page.locator('.language-sheet details')).toContainText('Alpha');
+    await click('Begin · Modify');
+    await check(page.locator('.language-sheet')).toHaveCount(0);
+    await check(bar).toContainText('Modify');
+    await input.fill('다시 검토해 주세요');
+    await input.press('Enter');
+    await check(bar).toContainText('Response incorporated');
+    await call({ operation: 'peer' });
+    await click('Refresh state');
+    await check(bar).toContainText('Beta');
+    await click('Preparation review');
+    await check(bar).toContainText('LANGUAGE_RESUME_REQUIRED');
+    await expect(page.locator('.language-sheet')).toHaveCount(0);
+    await click('Restore discussion');
+    await check(bar).toContainText('Ready for review');
+    await click('Preparation review');
+    await check(page.locator('.language-sheet')).toContainText('Beta');
+    await expect(page.locator('.language-sheet')).not.toContainText('Alpha');
+    await click('Back to consultation');
+    await click('Return to Product Settings');
+    await check(bar).toHaveCount(0);
+  } finally {
+    child.stdin.end();
+    expect((await closed)[0]).toBe(0);
+  }
+});

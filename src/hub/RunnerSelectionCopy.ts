@@ -86,7 +86,7 @@ export async function applySelections(session: Pick<RunnerSession, 'control' | '
         await apply({ service_tier: model.service_tier });
     }
     field = msg(labels.run_mode);
-    if (runMode && !supportsRunMode(runMode)) fail(msg('assignment.unsupported'));
+    if (runMode === 'language-run' || runMode && !supportsRunMode(runMode)) fail(msg('assignment.unsupported'));
     else if (!runMode || await apply({ run_mode: runMode })) {
       if (root !== undefined) await apply({ root });
       if (target !== undefined && await apply({ target })) session.hubSelections?.rememberTarget(target);
