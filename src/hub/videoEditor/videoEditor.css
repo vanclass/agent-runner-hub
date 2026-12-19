@@ -213,13 +213,31 @@
   position: absolute;
   top: 1px;
   white-space: nowrap;
-  pointer-events: none;
+  pointer-events: auto;
+  cursor: pointer;
   box-shadow: 0 1px 3px #0004;
   padding: 1px 3px;
   background: var(--surface);
   border-radius: 3px;
   color: var(--accent);
   font: 10px ui-monospace, monospace;
+}
+.video-editor-track:has(> :is(.video-editor-cut, .video-editor-cut-label):hover) {
+  .video-editor-cut {
+    /* 강조 영역의 불투명도다. 높이면 더 진해지고 낮추면 영상이 더 잘 보인다. */
+    background: color-mix(in srgb, var(--accent) 30%, transparent);
+  }
+  .video-editor-cut::before {
+    left: 50%;
+    translate: -50%;
+    /* 흰색 비율을 높이면 더 밝아지고 낮추면 기본 강조색에 가까워진다. */
+    border-left: 3px solid color-mix(in srgb, var(--accent) 35%, white);
+    box-shadow: 0 0 0 1px var(--accent);
+  }
+  .video-editor-cut-label {
+    background: var(--accent);
+    color: var(--surface);
+  }
 }
 .video-editor-range { flex-wrap: wrap; font-size: 12px; font-variant-numeric: tabular-nums; }
 .video-editor-fullscreen .video-editor-range { padding-inline: 8px; }

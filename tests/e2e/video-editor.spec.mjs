@@ -387,6 +387,9 @@ test('secondary compact Korean menu keeps dark theme, focus and mark priority', 
   await track.locator('button').click({ button: 'right' });
   await expect(menu.getByRole('menuitem')).toHaveText(['선택 구간 내보내기', '병합', '삭제']);
   await dialog.screenshot({ path: testInfo.outputPath('compact-menu.png') });
+  await page.keyboard.press('Escape');
+  await position(dialog.locator('video'), 8.98);
+  await checkSplitHover(page, track, testInfo);
   await dialog.locator('.video-editor-split').focus();
   await expect(menu).toHaveCount(0);
   await markInterval(dialog, dialog.locator('video'), 8, 11);
@@ -894,6 +897,123 @@ test('thumbnail navigation follows the edited clock, including both sides of a d
 });
 
 
+async function checkSplitHover(page, track, testInfo) {
+  const cut = track.locator('.video-editor-cut');
+  const label = track.locator('.video-editor-cut-label');
+  const line = () => cut.evaluate(node => {
+    const style = getComputedStyle(node, '::before');
+    return [style.borderLeftWidth, style.borderLeftStyle, getComputedStyle(node).backgroundColor];
+  });
+  const background = () => label.evaluate(node => getComputedStyle(node).backgroundColor);
+  const stripe = await cut.boundingBox();
+  const caption = await label.boundingBox();
+  const normal = await background();
+  const x = stripe.x + 7;
+  const y = stripe.y + 30;
+  expect(stripe.width).toBe(14);
+  await page.mouse.move(x - 8, y);
+  const idle = ['2px', 'dashed', 'rgba(0, 0, 0, 0)'];
+  expect(await line()).toEqual(idle);
+  await track.screenshot({ path: testInfo.outputPath('normal.png') });
+  const side = caption.x + caption.width / 2 < x ? caption.x + 5 : caption.x + caption.width - 5;
+  const onLabel = [side, caption.y + caption.height / 2];
+  expect(Math.abs(side - x)).toBeGreaterThan(7);
+  for (const point of [[x - 6, y], [x, y], [x + 6, y], [x, onLabel[1]], onLabel]) {
+    await page.mouse.move(...point);
+    const [width, style, band] = await line();
+    expect([width, style]).toEqual(['3px', 'solid']);
+    expect(band).not.toBe(idle[2]);
+    expect(await background()).not.toBe(normal);
+    expect(await cut.boundingBox()).toEqual(stripe);
+    expect(await label.boundingBox()).toEqual(caption);
+    expect(await page.evaluate(([a, b]) => getComputedStyle(document.elementFromPoint(a, b)).cursor, point))
+      .toBe('pointer');
+  }
+  await track.screenshot({ path: testInfo.outputPath('hover.png') });
+  for (const point of [[side, caption.y + caption.height + 1], [x + 8, y]]) {
+    await page.mouse.move(...point);
+    expect(await line()).toEqual(idle);
+    expect(await background()).toBe(normal);
+  }
+  return { x, y, onLabel };
+}
+
+for (const mode of ['Fast', 'Exact']) {
+  test(mode + ' split stripe and visible label share hover and inspection', async ({ page }, testInfo) => {
+    const { dialog, track, video, segments, clock, split } = await timelineFixture(page);
+    if (mode === 'Exact') await dialog.getByRole('button', { name: mode, exact: true }).click();
+    await position(video, 11);
+    await split.click();
+    await segments.last().press('Enter');
+    await position(video, 8.98);
+    const { x, y, onLabel } = await checkSplitHover(page, track, testInfo);
+    for (const [start, row] of [[x, y], onLabel]) {
+      await page.mouse.move(start, row);
+      await page.mouse.down({ button: 'right' });
+      await page.mouse.move(start + 5, row);
+      await page.mouse.up({ button: 'right' });
+      await expect(dialog.getByRole('menu')).toHaveCount(0);
+    }
+    expect(await clock()).toBe(8.98);
+    const menu = dialog.getByRole('menu');
+    for (const button of ['left', 'right']) {
+      for (const point of [[x, y], [x - 6, y], [x + 6, y], onLabel]) {
+        await position(video, 8.98);
+        await page.mouse.move(...point);
+        await page.mouse.down({ button });
+        if (point === onLabel) await position(video, 10.1);
+        await page.mouse.up({ button });
+        await expect.poll(clock).toBe(9);
+        await expect(segments).toHaveCount(2);
+        await expect(segments.last()).toHaveAttribute('aria-pressed', 'true');
+        await expect(segments.first()).toHaveAttribute('aria-pressed', 'false');
+        if (button === 'right') {
+          await expect(menu).toHaveText('Split');
+          await page.keyboard.press('Escape');
+        }
+        await expect(menu).toHaveCount(0);
+      }
+    }
+    for (const [offset, button] of [[-8, 'left'], [8, 'right']]) {
+      await segments.last().press('Enter');
+      await position(video, 8.98);
+      await page.mouse.click(x + offset, y, { button });
+      await expect(segments.first()).toHaveAttribute('aria-pressed', 'true');
+      expect((await clock() - 9) * offset).toBeGreaterThan(0);
+      if (button === 'right') {
+        await expect(menu.getByRole('menuitem')).toHaveCount(3);
+        await page.keyboard.press('Escape');
+      }
+    }
+    await position(video, 8.98);
+    await page.mouse.click(...onLabel, { button: 'right' });
+    await menu.getByText('Split').click();
+    await expect(segments.first()).toHaveAccessibleName(/to 00:02\.000/);
+  });
+}
+
+test('split inspection wins over In and Out and only pauses playback on release', async ({ page }) => {
+  const { track, cut, video, dialog, clock } = await timelineFixture(page);
+  await markInterval(dialog, video, 9, 11);
+  for (const [mark, offset, time] of [['in', 3, 9], ['out', -3, 11]]) {
+    await position(video, time - .1);
+    await dialog.getByRole('button', { name: 'Play', exact: true }).click();
+    const stripe = await cut.boundingBox();
+    const badge = await track.locator('.video-editor-' + mark).boundingBox();
+    await page.mouse.move(stripe.x + 7 + offset, badge.y + badge.height / 2);
+    await expect(video).toHaveJSProperty('paused', false);
+    expect(await clock()).toBe(time - .1);
+    await page.mouse.down({ button: 'right' });
+    await position(video, time + .7);
+    await page.mouse.up({ button: 'right' });
+    await expect(video).toHaveJSProperty('paused', true);
+    await expect.poll(clock).toBe(time);
+    await expect(dialog.getByRole('menu')).toHaveText('Split');
+    await page.keyboard.press('Escape');
+    await expect(track.locator('.video-editor-interval')).toBeVisible();
+  }
+});
+
 test('Fast proposal keeps source precision and wins only the narrow marker hit area', async ({ page }) => {
   const { track, video, split, segments, cut, label, clock } = await timelineFixture(page, [7, 9.033333, 12, 13]);
   await position(video, 8.112);
@@ -901,7 +1021,7 @@ test('Fast proposal keeps source precision and wins only the narrow marker hit a
   await expect(cut).toHaveAccessibleName(/Preview split at 00:02.033333/);
   const box = await cut.boundingBox();
   const x = box.x + box.width / 2;
-  await page.mouse.click(x + 11, box.y + 10);
+  await page.mouse.click(x + 11, box.y + 30);
   expect(await clock()).toBeGreaterThan(9.033333);
   await expect(label).toHaveText(/\(-0\./);
   await position(video, 8.112);
@@ -953,6 +1073,14 @@ test('Exact proposed frames stay readable near both edges in both layouts', asyn
       expect(rect.x + rect.width).toBeLessThanOrEqual(bounds.x + bounds.width + 1);
       expect(rect.y + rect.height).toBeLessThan(bounds.y + bounds.height);
       await track.screenshot({ path: testInfo.outputPath('edge-' + fullscreen + '-' + pts + '.png') });
+      await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height / 2);
+      await expect(label).toHaveCSS('cursor', 'pointer');
+      expect(await cut.evaluate(node => getComputedStyle(node, '::before').borderLeftStyle)).toBe('solid');
+      expect(await label.boundingBox()).toEqual(rect);
+      await track.screenshot({ path: testInfo.outputPath('hover-edge-' + fullscreen + '-' + pts + '.png') });
+      await page.mouse.click(rect.x + rect.width / 2, rect.y + rect.height / 2);
+      await expect.poll(clock).toBe(pts === 7.03 ? 7.05 : 12.8);
+      await page.mouse.move(0, 0);
     }
   }
   await position(video, 9.6);

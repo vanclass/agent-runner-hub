@@ -184,7 +184,7 @@ export function TimelineView({ visible, assetKey, frames, segments, selected, po
         if (gesture.current) cancelGesture();
         if (event.button !== 0 && event.button !== 2) return;
         const target = event.target as Element;
-        const inspect = target.closest('.video-editor-cut') ? inspectSplit : undefined;
+        const inspect = target.closest('.video-editor-cut, .video-editor-cut-label') ? inspectSplit : undefined;
         if (!inspect && !target.closest('button')) return;
         gesture.current = {
           pointer: event.pointerId, x: event.clientX, start: segmentAt(event.clientX).index,
