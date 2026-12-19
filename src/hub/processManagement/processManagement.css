@@ -203,6 +203,26 @@
 }
 .process-table th button[aria-disabled="true"] { cursor: default; }
 .process-table th button span { flex: 0 0 20px; color: var(--muted); }
+.process-table th .process-tag {
+  display: inline;
+  margin-inline-start: 8px;
+  color: var(--muted);
+  font-weight: 400;
+}
+.process-table th button.process-name { display: block; padding-inline-start: 20px; font-weight: inherit; }
+.process-table th button.process-name:hover,
+.process-table th button.process-name[aria-expanded="true"] { color: var(--accent); }
+.process-details td {
+  text-align: start;
+  white-space: normal;
+  padding-inline-start: 46px;
+  background: color-mix(in srgb, var(--accent) 4%, var(--surface));
+  color: var(--muted);
+}
+.process-details dl { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 0; }
+.process-details dl > div { display: flex; gap: 6px; min-width: 0; }
+.process-details dt { font-weight: 500; }
+.process-details dd { margin: 0; color: var(--text); overflow-wrap: anywhere; }
 .process-table .process-leaf th { font-weight: normal; user-select: text; }
 .process-table thead th button { justify-content: flex-end; align-items: center; white-space: normal; text-align: end; }
 .process-table thead th button:hover,
@@ -228,7 +248,8 @@
   .process-summary { grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); }
   .process-metric dt, .metric-heading { font-size: 12px; }
   .process-table table, .process-peer { font-size: 12px; line-height: 18px; }
-  .process-table tbody tr:not(.process-leaf) { height: 55px; }
+  .process-table tbody tr:not(.process-leaf, .process-details) { height: 55px; }
+  .process-table th .process-tag { display: block; margin: 0; }
   .process-table tr.process-peer { height: 63px; }
   .process-table th, .process-table td { padding-inline: 6px; }
   .process-table thead th:nth-child(2) { width: 82px; }

@@ -11,7 +11,7 @@ fn job(id: impl ToString, affinity: Option<WorkerId>) -> (Arc<Job>, Receiver<Res
 }
 
 fn idle() -> Slot {
-    Slot { phase: Phase::Idle, connection: None, lost: false, leases: HashSet::new(), surplus: false,
+    Slot { phase: Phase::Idle, connection: None, containment: None, lost: false, leases: HashSet::new(), surplus: false,
         supports_update_watch: false }
 }
 
@@ -337,4 +337,88 @@ fn installed_unified_process_supports_both_domains_on_the_same_worker() {
     });
     assert_eq!(observations, [json!("1"), json!("2"), json!("3")]);
     process.stop().unwrap();
+}
+
+#[test]
+fn process_inventory_lists_launched_workers_with_their_phase() {
+    let mut state = ready_schedule();
+    let job = Arc::new(crate::desktop_terminal::job::Job::new().unwrap());
+    state.workers.get_mut(&1).unwrap().containment = Some((job.clone(), 41));
+    state.workers.get_mut(&2).unwrap().containment = Some((job.clone(), 42));
+    state.workers.get_mut(&2).unwrap().phase = Phase::Retiring;
+    // A slot that has not launched its process has no ownership evidence yet.
+    state.workers.insert(3, Slot { phase: Phase::Starting, ..idle() });
+    let owner = ExternalWorkManager { schedule: Mutex::new(state), ..ExternalWorkManager::default() };
+    let workers = owner.processes();
+    let listed: Vec<_> = workers.iter().map(|worker| (worker.id, worker.state, worker.root)).collect();
+    assert_eq!(listed, [(1, "idle", 41), (2, "retiring", 42)]);
+    assert!(workers.iter().all(|worker| Arc::ptr_eq(&worker.job, &job)));
+    owner.schedule.lock().unwrap().workers.remove(&2);
+    assert_eq!(owner.processes().len(), 1);
+}
+
+// Active members of a job. Exited processes no longer count.
+fn active(job: &crate::desktop_terminal::job::Job) -> u32 {
+    use windows_sys::Win32::System::JobObjects::*;
+    let mut state: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
+    assert_ne!(unsafe { QueryInformationJobObject(job.raw_handle(), JobObjectBasicAccountingInformation,
+        (&raw mut state).cast(), std::mem::size_of_val(&state) as u32, std::ptr::null_mut()) }, 0);
+    state.ActiveProcesses
+}
+
+fn contains(job: &crate::desktop_terminal::job::Job, pid: u32) -> Option<bool> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::System::{JobObjects::IsProcessInJob, Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION}};
+    let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if raw.is_null() { return None; }
+    let process = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let mut result = 0;
+    (unsafe { IsProcessInJob(process.as_raw_handle(), job.raw_handle(), &mut result) } != 0).then_some(result != 0)
+}
+
+#[test]
+#[ignore = "Requires the normally installed Runner at HUB_RUNNER_ACCEPTANCE_ROOT"]
+fn installed_worker_inventory_follows_startup_reuse_and_retirement() {
+    let verified = crate::desktop_terminal::installation::resolve(&std::env::var("HUB_RUNNER_ACCEPTANCE_ROOT").unwrap()).unwrap();
+    let root = verified.root.clone();
+    let owner = Arc::new(ExternalWorkManager::default());
+    owner.remember_installation(verified);
+    owner.configure(&root, 2).unwrap();
+    let wait = |label: &str, ready: &dyn Fn(&[WorkerProcesses]) -> bool| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(45);
+        loop {
+            let workers = owner.processes();
+            if ready(&workers) { return workers; }
+            if std::time::Instant::now() >= deadline {
+                owner.settle();
+                panic!("{label}: {:?}", workers.iter().map(|w| (w.id, w.state, w.root)).collect::<Vec<_>>());
+            }
+            thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    let started = wait("startup", &|workers| workers.len() == 2 && workers.iter().all(|w| w.state == "idle"));
+    for worker in &started {
+        // The launch handle's job contains the root before any Runner code runs.
+        assert_eq!(contains(&worker.job, worker.root), Some(true), "worker {} root", worker.id);
+        assert_eq!(contains(&worker.job, std::process::id()), Some(false));
+    }
+    let identity: Vec<_> = started.iter().map(|w| (w.id, w.root)).collect();
+    println!("Started workers (id, root): {identity:?}");
+    for round in 0..3 {
+        let (first, mut reply) = job(format!("reuse-{round}"), None);
+        owner.enqueue(first).unwrap();
+        assert_eq!(reply.blocking_recv().unwrap().unwrap().response["outcome"], "success");
+    }
+    let reused = wait("reuse", &|workers| workers.len() == 2 && workers.iter().all(|w| w.state == "idle"));
+    assert_eq!(reused.iter().map(|w| (w.id, w.root)).collect::<Vec<_>>(), identity);
+    owner.configure(&root, 1).unwrap();
+    let remaining = wait("retirement", &|workers| workers.len() == 1);
+    let retired = started.iter().find(|w| w.id != remaining[0].id).unwrap();
+    assert_eq!((remaining[0].id, remaining[0].root), identity.iter().copied().find(|(id, _)| *id == remaining[0].id).unwrap());
+    // The retired slot leaves only after its contained job has settled.
+    assert_eq!(active(&retired.job), 0);
+    assert!(active(&remaining[0].job) > 0);
+    println!("Retired worker {} root {}; remaining {:?}", retired.id, retired.root, (remaining[0].id, remaining[0].root));
+    owner.settle();
+    assert!(owner.processes().is_empty());
 }

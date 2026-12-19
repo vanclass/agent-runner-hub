@@ -80,6 +80,14 @@ impl Monitor {
         self.replace(generation, Baseline::default())
     }
 
+    // The creation identity a PID had in the latest completed sample of this generation.
+    pub(super) fn observed(&self, generation: &str, pid: u32) -> Result<Option<u64>, String> {
+        let current = self.current.lock().unwrap();
+        let (_, baseline) = current.as_ref().filter(|(id, _)| id == generation)
+            .ok_or("Process monitor closed")?;
+        Ok(baseline.counters.get(&pid).map(|counter| counter.identity))
+    }
+
     pub(super) fn replace(&self, generation: &str, next: Baseline) -> Result<Baseline, String> {
         let mut current = self.current.lock().unwrap();
         let (_, previous) = current.as_mut().filter(|(id, _)| id == generation)

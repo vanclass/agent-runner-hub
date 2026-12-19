@@ -37,6 +37,7 @@ pub fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
         runner_presentation, runner_terminal_geometry, runner_feature, runner_reference, runner_images_list, runner_image_read, runner_stage_clipboard, pty_open, pty_write,
         process_window::hub_process_update, process_window::hub_process_open, process_window::hub_process_subscribe,
         process_window::hub_process_pin, process_window::hub_process_settings, pty::process_snapshot::hub_process_snapshot,
+        pty::process_snapshot::hub_process_details,
         hub_attach, hub_rendered, hub_detach, hub_checkpoint, pty_attach, pty_release, pty_promote,
         pty_resize, pty_ack, pty_close, local_file_preview, crate::hub_log::hub_log, crate::hub_instance::hub_instance_language,
         crate::notification_sounds::list_notification_sounds, crate::notification_sounds::read_notification_sound,
@@ -65,6 +66,7 @@ pub fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
         runner_presentation, runner_feature, runner_reference, runner_stage_clipboard, pty_open, pty_write, pty_resize, pty_ack, pty_close,
         process_window::hub_process_update, process_window::hub_process_open, process_window::hub_process_subscribe,
         process_window::hub_process_pin, process_window::hub_process_settings, pty::process_snapshot::hub_process_snapshot,
+        pty::process_snapshot::hub_process_details,
         hub_attach, hub_detach, hub_checkpoint, pty_attach, pty_release, pty_promote, local_file_preview, crate::hub_log::hub_log,
         crate::hub_instance::hub_instance_language,
         crate::notification_sounds::list_notification_sounds, crate::notification_sounds::read_notification_sound,
@@ -78,7 +80,7 @@ pub fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
     builder.invoke_handler(move |invoke| {
         if invoke.message.webview_ref().label() == process_window::LABEL
             && !matches!(invoke.message.command(), "hub_process_subscribe" | "hub_process_settings"
-                | "hub_process_pin" | "hub_process_snapshot") {
+                | "hub_process_pin" | "hub_process_snapshot" | "hub_process_details") {
             invoke.resolver.reject("Process Management is read-only");
             return true;
         }

@@ -1,4 +1,4 @@
-use super::{Counter, Inventory, Process, Processors, Sessions};
+use super::{Counter, Details, Inventory, Process, Processors, Sessions};
 use std::{mem::zeroed, time::Instant};
 use tauri::{Runtime, WebviewWindow};
 
@@ -6,6 +6,15 @@ pub(super) const MEMORY_KIND: &str = "resident";
 
 pub(super) fn discover<R: Runtime>(_: &WebviewWindow<R>, _: &Sessions, _: &super::Monitor) -> Inventory {
     Inventory::default()
+}
+
+// macOS identities are PIDs, so details are not offered.
+pub(super) fn unix_ms(_: u64) -> Option<u64> {
+    None
+}
+
+pub(super) fn details(_: u32, _: u64) -> Option<Details> {
+    None
 }
 
 pub(super) fn processors() -> u32 {

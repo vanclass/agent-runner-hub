@@ -25,6 +25,7 @@ pub(crate) struct Snapshot {
     native: Process,
     webview: Group,
     runners: Option<Vec<Group>>,
+    workers: Option<Vec<Worker>>,
 }
 
 // PC-wide readings from the same acquisition as the process inventory.
@@ -56,6 +57,20 @@ struct Group {
     session: Option<String>,
     tab: Option<String>,
     complete: bool,
+    // The launched root PID, present only while it is a verified member of the job.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    root: Option<u32>,
+    processes: Vec<Process>,
+}
+
+// A launched Runner management Worker and the members of its contained job.
+#[derive(Serialize)]
+struct Worker {
+    id: u32,
+    state: &'static str,
+    complete: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    root: Option<u32>,
     processes: Vec<Process>,
 }
 
@@ -63,8 +78,27 @@ struct Group {
 struct Process {
     pid: u32,
     name: Option<String>,
+    // Full image path. Rows group repeated instances of the same executable by it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
+    // Creation time in Unix milliseconds. Together with the PID it identifies one process.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    created: Option<u64>,
     cpu: Option<f64>,
     memory: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    role: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    views: Option<Views>,
+}
+
+// Hub views served by one WebView2 process. Shared readings are never divided between views.
+#[derive(Debug, PartialEq, Serialize)]
+struct Views {
+    // window, shared, unidentified or unavailable
+    kind: &'static str,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    windows: Vec<String>,
 }
 
 struct Counter {
@@ -86,11 +120,15 @@ impl Counter {
 struct Inventory {
     webview: Group,
     runners: Option<Vec<Group>>,
+    workers: Option<Vec<Worker>>,
 }
 
 impl Inventory {
-    fn groups(&mut self) -> impl Iterator<Item = &mut Group> {
-        self.runners.iter_mut().flatten().chain(std::iter::once(&mut self.webview))
+    // Earlier memberships take precedence when a PID appears more than once.
+    fn memberships(&mut self) -> impl Iterator<Item = &mut Vec<Process>> {
+        self.runners.iter_mut().flatten().map(|group| &mut group.processes)
+            .chain(self.workers.iter_mut().flatten().map(|worker| &mut worker.processes))
+            .chain(std::iter::once(&mut self.webview.processes))
     }
 
     fn collect<R: Runtime>(window: &WebviewWindow<R>, sessions: &Sessions, monitor: &Monitor) -> Self {
@@ -101,15 +139,15 @@ impl Inventory {
 
     fn deduplicate(&mut self) {
         let mut seen = std::collections::HashSet::from([std::process::id()]);
-        for group in self.groups() {
-            group.processes.retain(|process| seen.insert(process.pid));
+        for processes in self.memberships() {
+            processes.retain(|process| seen.insert(process.pid));
         }
     }
 }
 
 impl Process {
     fn new(pid: u32) -> Self {
-        Self { pid, name: None, cpu: None, memory: None }
+        Self { pid, name: None, path: None, created: None, cpu: None, memory: None, role: None, views: None }
     }
 }
 
@@ -145,7 +183,7 @@ pub async fn hub_process_snapshot<R: Runtime>(
         let (memory_capacity, memory_used) = platform::physical_memory().unzip();
         let system = System { cpu, memory_capacity, memory_used };
         for p in std::iter::once(&mut native)
-            .chain(latest.groups().flat_map(|group| &mut group.processes))
+            .chain(latest.memberships().flatten())
         {
             let pid = p.pid;
             let after = platform::read(pid, Some(p));
@@ -154,9 +192,43 @@ pub async fn hub_process_snapshot<R: Runtime>(
         monitor.replace(&generation, next)?;
         Ok(Some(Snapshot {
             memory_kind: platform::MEMORY_KIND,
-            system, native, webview: latest.webview, runners: latest.runners,
+            system, native, webview: latest.webview, runners: latest.runners, workers: latest.workers,
         }))
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+// On-demand metadata for one process of the latest sample.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Details {
+    parent: Option<u32>,
+    // False when the parent PID no longer identifies a process created before this one.
+    parent_running: Option<bool>,
+    path: Option<String>,
+    purpose: Option<String>,
+}
+
+// Waits for any sampling flight, so a request never overlaps an acquisition.
+#[tauri::command]
+pub async fn hub_process_details<R: Runtime>(
+    window: tauri::Window<R>,
+    monitor: State<'_, Arc<Monitor>>,
+    generation: String,
+    pid: u32,
+    created: u64,
+) -> Result<Option<Details>, String> {
+    if window.label() != window::LABEL { return Err("Expected process window".into()); }
+    let monitor = monitor.inner().clone();
+    let flight = monitor.sampling.clone().lock_owned().await;
+    // Only a process from the latest Hub family sample with the same creation identity.
+    let Some(identity) = monitor.observed(&generation, pid)?
+        .filter(|&identity| platform::unix_ms(identity) == Some(created)) else { return Ok(None) };
+    tauri::async_runtime::spawn_blocking(move || {
+        let _flight = flight;
+        platform::details(pid, identity)
+    })
+    .await
+    .map_err(|error| error.to_string())
 }

@@ -469,3 +469,133 @@ test('compact Tools keeps refresh status and missing readings distinct', async (
   await page.evaluate(() => window.closeProcesses());
   await expect(dialog).toHaveCount(0);
 });
+
+test('Runner members group by executable while workers, roots and WebView roles stay distinct', async ({ page }) => {
+  await page.goto('/tests/fixtures/hub.html?process');
+  await openAppMenu(page, 'tools');
+  await page.evaluate(() => {
+    const bridge = window.__TAURI_INTERNALS__;
+    const invoke = bridge.invoke;
+    const MiB = 1048576;
+    const base = 'C:\\Python312\\python.exe';
+    const venv = 'C:\\work\\.venv\\Scripts\\python.exe';
+    const host = 'C:\\Windows\\System32\\conhost.exe';
+    const at = (pid, path, cpu, memory, extra = {}) => ({
+      pid, path, name: path.split('\\').pop(), created: 1700000000000 + pid, cpu, memory: memory * MiB, ...extra,
+    });
+    const view = (pid, role, views, memory) => at(pid, 'C:\\WebView\\msedgewebview2.exe', 1, memory, { role, views });
+    window.phase = 1;
+    window.detailRequests = [];
+    bridge.invoke = async (cmd, args) => {
+      if (cmd === 'hub_process_details') {
+        window.detailRequests.push(args);
+        return { parent: 100, parentRunning: args.pid !== 105, path: base, purpose: 'python -m runner.agents.codex.computer_use.mcp' };
+      }
+      if (cmd !== 'hub_process_snapshot') return invoke(cmd, args);
+      const second = window.phase === 2;
+      const runner = [at(100, base, 1, 40), at(101, base, 1, 1), at(102, base, 2, 2), at(103, base, null, 3),
+        at(104, venv, 0, 4), at(105, venv, 0, 5), at(106, host, 0, 1), at(107, host, 0, 1), at(108, host, 0, 1),
+        at(109, 'C:\\codex\\codex.exe', 3, 20)];
+      return {
+        memoryKind: 'privateWorkingSet',
+        system: { cpu: 30, memoryCapacity: 1000 * MiB, memoryUsed: 500 * MiB },
+        native: at(10, 'C:\\Hub\\hub.exe', 1, 10),
+        webview: { complete: true, processes: [
+          view(20, 'browser', { kind: 'shared' }, 30),
+          view(21, 'renderer', { kind: 'window', windows: ['Agent Runner Hub'] }, 50),
+          view(22, 'renderer', { kind: 'shared', windows: ['Agent Runner Hub', 'Process Management'] }, 10),
+          view(23, 'gpu', { kind: 'shared' }, 20),
+          view(24, 'renderer', { kind: 'unidentified' }, 5),
+          view(25, 'renderer', { kind: 'unavailable' }, 5),
+        ] },
+        workers: [
+          { id: 1, state: 'idle', complete: true, root: 200, processes: [at(200, base, 0, 30), at(201, host, 0, 1)] },
+          { id: 2, state: 'busy', complete: true, root: 210, processes: [at(210, base, 4, 32)] },
+        ],
+        runners: [{ session: 'one', tab: 'first', complete: true, root: 100, processes: second
+          ? [...runner.filter(p => p.pid !== 106 && p.pid !== 107), at(111, base, 1, 4)] : runner }],
+      };
+    };
+  });
+  await appItem(page, 'process-management').click();
+  const row = key => page.locator(`[data-process="${key.replaceAll('\\', '\\\\')}"]`);
+  const group = path => row('session-one/' + path.toLowerCase());
+  const base = 'C:\\Python312\\python.exe';
+  const venv = 'C:\\work\\.venv\\Scripts\\python.exe';
+  // Workers are a separate peer and part of the Hub family total.
+  await expect(row('workers')).toContainText(/Runner management|러너 관리/);
+  await expect(row('workers').locator('td').last()).toHaveText('6.3% (63.0 MiB)');
+  await expect(page.locator('.process-summary dd').last()).toHaveText(/^(Partial|일부) 27\.1% \(271\.0 MiB\)$/);
+  await row('workers').locator('button').click();
+  await expect(row('worker-1')).toContainText(/Idle|대기/);
+  await expect(row('worker-2')).toContainText(/Busy|작업 중/);
+  await row('worker-1').locator('button').click();
+  await expect(row('200@1700000000200')).toContainText(/Worker root|워커 루트/);
+  await expect(row('201@1700000000201')).toContainText('conhost.exe');
+  // WebView roles and their verified, shared, unidentified or unavailable associations.
+  await row('webview').locator('button').click();
+  await expect(row('20@1700000000020')).toContainText(/(Browser|브라우저) · (Shared|공유)/);
+  await expect(row('21@1700000000021')).toContainText(/(Renderer|렌더러) · Agent Runner Hub/);
+  await expect(row('22@1700000000022')).toContainText(/(Shared|공유): Agent Runner Hub, Process Management/);
+  await expect(row('23@1700000000023')).toContainText(/GPU · (Shared|공유)/);
+  await expect(row('24@1700000000024')).toContainText(/Unidentified view|확인되지 않은 화면/);
+  await expect(row('25@1700000000025')).toContainText(/View unavailable|화면 확인 불가/);
+  // The verified Runner root precedes repeated executables consolidated by image path.
+  await row('session-one').locator('button').click();
+  const children = () => page.locator('tbody tr').evaluateAll(rows => {
+    const start = rows.findIndex(r => r.dataset.process === 'session-one');
+    const depth = r => parseInt(r.cells[0].style.paddingInlineStart, 10);
+    const inside = [];
+    for (const r of rows.slice(start + 1)) {
+      if (depth(r) <= depth(rows[start])) break;
+      if (depth(r) === depth(rows[start]) + 18) inside.push(r.cells[0].textContent.replace(/^[▸▾]/, ''));
+    }
+    return inside;
+  });
+  await expect.poll(children).toEqual([
+    expect.stringMatching(/^python\.exe(Runner root|러너 루트)$/), 'python.exe (3)Python312', 'python.exe (2)Scripts',
+    'conhost.exe (3)', 'codex.exe',
+  ]);
+  await expect(group(base).locator('td').nth(1)).toHaveText(/^(Partial|일부) 3\.0%$/);
+  await expect(group(base).locator('td').last()).toHaveText('0.6% (6.0 MiB)');
+  await expect(group(venv).locator('td').last()).toHaveText('0.9% (9.0 MiB)');
+  await group(base).locator('button').click();
+  for (const pid of [101, 102, 103]) await expect(row(`${pid}@${1700000000000 + pid}`)).toBeVisible();
+  await expect(row('103@1700000000103')).toContainText(/Unavailable|확인 불가/);
+  // Sorting reorders supporting processes and leaves the root first.
+  await page.locator('thead th:last-child button').click();
+  await expect.poll(children).toEqual([
+    expect.stringMatching(/^python\.exe(Runner root|러너 루트)$/), 'codex.exe', 'python.exe (2)Scripts',
+    'python.exe (3)Python312', 'conhost.exe (3)',
+  ]);
+  // Membership changes keep the expanded group and update its count and totals.
+  await page.evaluate(() => { window.phase = 2; });
+  await expect(group(base)).toContainText('python.exe (4)');
+  await expect(group(base).locator('button')).toHaveAttribute('aria-expanded', 'true');
+  await expect(row('111@1700000000111')).toBeVisible();
+  await expect(group(base).locator('td').last()).toHaveText('1.0% (10.0 MiB)');
+  await expect(row('108@1700000000108')).toContainText('conhost.exe');
+  await expect(row('session-one/c:\\windows\\system32\\conhost.exe')).toHaveCount(0);
+  // Details are requested once when opened and stay out of the sampling ticks.
+  const leaf = row('101@1700000000101').locator('button');
+  await leaf.focus();
+  await leaf.press('Enter');
+  await expect(leaf).toHaveAttribute('aria-expanded', 'true');
+  const details = page.locator(`[id="${await leaf.getAttribute('aria-controls')}"]`);
+  await expect(details).toContainText(/Parent PID|부모 PID/);
+  await expect(details).toContainText('100');
+  await expect(details).toContainText('python -m runner.agents.codex.computer_use.mcp');
+  await expect(details).toContainText(base);
+  const requests = await page.evaluate(() => window.detailRequests.length);
+  expect(requests).toBe(1);
+  await page.waitForTimeout(2200);
+  expect(await page.evaluate(() => window.detailRequests)).toEqual([
+    expect.objectContaining({ pid: 101, created: 1700000000101 })]);
+  await expect(leaf).toBeFocused();
+  await leaf.press('Space');
+  await expect(leaf).toHaveAttribute('aria-expanded', 'false');
+  await expect(details).toHaveCount(0);
+  await group(venv).locator('button').click();
+  await row('105@1700000000105').locator('button').click();
+  await expect(page.locator('.process-details')).toContainText(/100 \(exited\)|100 \(종료됨\)/);
+});

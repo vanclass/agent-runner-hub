@@ -8,6 +8,7 @@ use std::{
     os::windows::{ffi::OsStrExt, io::{AsRawHandle, FromRawHandle, OwnedHandle}},
     process::Command,
     ptr::{null, null_mut},
+    sync::Arc,
     time::Duration,
 };
 use windows_sys::Win32::{
@@ -18,7 +19,8 @@ use windows_sys::Win32::{
 
 pub(super) struct Child {
     process: OwnedHandle,
-    job: Job,
+    job: Arc<Job>,
+    pid: u32,
 }
 
 impl Child {
@@ -36,6 +38,11 @@ impl Child {
 
     pub fn settle_tree(&self) -> Result<(), String> {
         self.job.terminate()
+    }
+
+    // The atomic launch containment is the ownership evidence for the whole tree.
+    pub fn containment(&self) -> (Arc<Job>, u32) {
+        (self.job.clone(), self.pid)
     }
 }
 
@@ -142,7 +149,7 @@ pub(super) fn spawn(command: &Command) -> Result<(Child, File, File, File), Stri
         let (output, child_output) = pipe(true)?;
         let (errors, child_errors) = pipe(true)?;
         let mut handles = [child_input.as_raw_handle(), child_output.as_raw_handle(), child_errors.as_raw_handle()];
-        let job = Job::new().map_err(io::Error::other)?;
+        let job = Arc::new(Job::new().map_err(io::Error::other)?);
         let mut jobs = [job.raw_handle()];
         let mut attributes = Attributes::new()?;
         attributes.set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &mut handles)?;
@@ -171,7 +178,7 @@ pub(super) fn spawn(command: &Command) -> Result<(Child, File, File, File), Stri
         let (process, _thread) = unsafe {
             (OwnedHandle::from_raw_handle(info.hProcess), OwnedHandle::from_raw_handle(info.hThread))
         };
-        Ok((Child { process, job }, input, output, errors))
+        Ok((Child { process, job, pid: info.dwProcessId }, input, output, errors))
     };
     spawn().map_err(|error| format!("Could not launch contained Runner management process: {error}"))
 }

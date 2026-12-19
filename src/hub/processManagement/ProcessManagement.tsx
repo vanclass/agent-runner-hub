@@ -5,20 +5,28 @@ import { t } from '../i18n';
 import { processTree, type Row, type System } from './snapshot';
 import { CpuReading, MemoryReading } from './readings';
 import { useProcessMonitor } from './monitor';
+import { ProcessDetails } from './details';
 import './processManagement.css';
 
-function ProcessRow({ row, capacity, depth, expanded, toggle }: {
-  row: Row; capacity: number | null; depth: number; expanded: boolean; toggle: () => void;
+function ProcessRow({ row, capacity, depth, expanded, toggle, details }: {
+  row: Row; capacity: number | null; depth: number; expanded: boolean; toggle: () => void; details: string;
 }) {
   const branch = row.pid === undefined;
+  const tag = row.tag && <small className="process-tag">{row.tag}</small>;
+  let name;
+  if (branch) {
+    name = <button type="button" aria-expanded={row.children.length ? expanded : undefined}
+      aria-disabled={!row.children.length} onClick={row.children.length ? toggle : undefined}>
+      <span aria-hidden="true">{row.children.length ? (expanded ? '▾' : '▸') : null}</span>{row.label}{tag}
+    </button>;
+  } else if (row.created !== undefined) {
+    // A process with a creation identity offers details on demand.
+    name = <button type="button" className="process-name" aria-expanded={expanded}
+      aria-controls={expanded ? details : undefined} onClick={toggle}>{row.label}{tag}</button>;
+  } else name = <span>{row.label}{tag}</span>;
   return (
     <tr data-process={row.key} className={depth === 0 ? 'process-peer' : row.pid ? 'process-leaf' : 'process-group'}>
-      <th scope="row" style={{ paddingInlineStart: 8 + depth * 18 }}>
-        {branch ? <button type="button" aria-expanded={row.children.length ? expanded : undefined}
-          aria-disabled={!row.children.length} onClick={row.children.length ? toggle : undefined}>
-          <span aria-hidden="true">{row.children.length ? (expanded ? '▾' : '▸') : null}</span>{row.label}
-        </button> : <span>{row.label}</span>}
-      </th>
+      <th scope="row" style={{ paddingInlineStart: 8 + depth * 18 }}>{name}</th>
       <td>{row.pid}</td>
       <td><CpuReading metric={row.cpu} /></td>
       <td><MemoryReading metric={row.memory} capacity={capacity} /></td>
@@ -31,6 +39,8 @@ type Metric = 'cpu' | 'memory';
 function siblings(rows: Row[], { metric, direction }: ProcessView) {
   if (!metric) return rows;
   return [...rows].sort((a, b) => {
+    // A verified root stays ahead of the processes that support it.
+    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
     const left = a[metric].value;
     const right = b[metric].value;
     if (left === right) return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
@@ -160,8 +170,12 @@ export function ProcessManagement({ generation }: { generation: string }) {
         return next;
       });
     }
-    rows.push(<ProcessRow key={row.key} row={row} depth={depth} expanded={open}
+    const details = `${generation}-details-${row.key}`;
+    rows.push(<ProcessRow key={row.key} row={row} depth={depth} expanded={open} details={details}
       toggle={toggle} capacity={snapshot?.system.memoryCapacity ?? null} />);
+    if (open && row.pid !== undefined && row.created !== undefined) {
+      rows.push(<ProcessDetails key={details} id={details} generation={generation} pid={row.pid} created={row.created} />);
+    }
     if (open) siblings(row.children, settings).forEach(child => append(child, depth + 1));
   }
   if (total) siblings(total.children, settings).forEach(row => append(row, 0));

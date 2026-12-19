@@ -24,7 +24,43 @@
     "note": "Percentages use usable physical memory, which excludes hardware-reserved memory. PC total is memory that is not available, including modified and compressed pages. Hub family counts each process’s private working set once and excludes shared pages. Views can share WebView2 processes, and Crashpad is excluded, so WebView, Hub and Hub family totals are partial. Task Manager’s Performance header shows installed memory, which includes the reserved part.",
     "memory": "Memory",
     "pcTotal": "PC total",
-    "hubFamily": "Hub family"
+    "hubFamily": "Hub family",
+    "runnerRoot": "Runner root",
+    "workers": "Runner management",
+    "worker": "Worker",
+    "workerRoot": "Worker root",
+    "workerState": {
+      "starting": "Starting",
+      "idle": "Idle",
+      "busy": "Busy",
+      "retiring": "Retiring"
+    },
+    "role": {
+      "browser": "Browser",
+      "renderer": "Renderer",
+      "gpu": "GPU",
+      "utility": "Utility",
+      "sandboxHelper": "Sandbox helper",
+      "ppapiPlugin": "Plugin",
+      "ppapiBroker": "Plugin broker",
+      "unknown": "Unknown role"
+    },
+    "views": {
+      "shared": "Shared",
+      "sharedBy": "Shared: {{windows}}",
+      "unidentified": "Unidentified view",
+      "unavailable": "View unavailable"
+    },
+    "details": {
+      "loading": "Loading details…",
+      "unavailable": "Details are unavailable. The process may have exited.",
+      "parent": "Parent PID",
+      "parentExited": "{{pid}} (exited)",
+      "started": "Started",
+      "purpose": "Purpose",
+      "unidentified": "Not identified",
+      "path": "Path"
+    }
   },
   "avatar": {
     "title": "Account Avatar Settings",

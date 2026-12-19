@@ -1,20 +1,24 @@
-use super::{Counter, Group, Inventory, Process, Processors, Sessions};
+use super::{Counter, Details, Group, Inventory, Process, Processors, Sessions, Worker};
 
 #[cfg(test)]
 #[path = "windows_tests.rs"]
 mod tests;
+#[path = "webview.rs"]
+mod webview;
 use std::{
     mem::{offset_of, size_of, size_of_val, zeroed},
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     sync::{atomic::Ordering, mpsc},
     time::{Duration, Instant},
 };
-use tauri::{Runtime, WebviewWindow};
-use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment8;
-use windows::core::Interface;
-use windows_sys::Win32::{
-    Foundation::{ERROR_MORE_DATA, FILETIME, HANDLE},
-    System::{JobObjects::*, ProcessStatus::*, SystemInformation::*, Threading::*},
+use tauri::{Manager, Runtime, WebviewWindow};
+use windows_sys::{
+    Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation, ProcessCommandLineInformation},
+    Win32::{
+        Foundation::{LocalFree, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, FILETIME, HANDLE, UNICODE_STRING},
+        System::{JobObjects::*, ProcessStatus::*, SystemInformation::*, Threading::*},
+        UI::Shell::CommandLineToArgvW,
+    },
 };
 
 fn members(job: HANDLE) -> Option<Vec<u32>> {
@@ -48,40 +52,38 @@ pub(super) const MEMORY_KIND: &str = "privateWorkingSet";
 struct WebViewRequest {
     _flight: super::monitor::Flight,
     tx: mpsc::Sender<Group>,
+    deadline: Instant,
 }
 
 fn webview(monitor: &super::Monitor, dispatch: impl FnOnce(WebViewRequest)) -> Option<Group> {
     let flight = super::monitor::Flight::enter(&monitor.webview)?;
+    let deadline = Instant::now() + Duration::from_secs(1);
     let (tx, rx) = mpsc::channel();
-    dispatch(WebViewRequest { _flight: flight, tx });
-    rx.recv_timeout(Duration::from_secs(1)).ok()
+    dispatch(WebViewRequest { _flight: flight, tx, deadline });
+    rx.recv_timeout(deadline.saturating_duration_since(Instant::now())).ok()
 }
 
+// The view inventory is dispatched first, so it is complete before the process query runs.
 fn enumerate<R: Runtime>(window: &WebviewWindow<R>, request: WebViewRequest) {
-    let _ = window.with_webview(move |view| unsafe {
-        let request = request;
-        let Ok(env) = view.environment().cast::<ICoreWebView2Environment8>() else { return };
-        let Ok(infos) = env.GetProcessInfos() else { return };
-        let mut count = 0;
-        if infos.Count(&mut count).is_err() {
-            return;
-        }
-        let mut group = Group { complete: count > 0, ..Group::default() };
-        for index in 0..count {
-            let mut pid = 0;
-            if infos.GetValueAtIndex(index).and_then(|info| info.ProcessId(&mut pid)).is_ok() && pid > 0 {
-                group.processes.push(Process::new(pid as u32));
-            } else {
-                group.complete = false;
-            }
-        }
-        let _ = request.tx.send(group);
-    });
+    let views = webview::views(window, request.deadline);
+    let _ = window.with_webview(move |view| webview::processes(view.environment(), views, request));
 }
 
 pub(super) fn discover<R: Runtime>(window: &WebviewWindow<R>, sessions: &Sessions, monitor: &super::Monitor) -> Inventory {
     let webview = webview(monitor, |request| enumerate(window, request)).unwrap_or_default();
-    Inventory { webview, runners: runners(sessions, window.label()) }
+    let manager = window.state::<std::sync::Arc<crate::external_work::ExternalWorkManager>>();
+    Inventory { webview, runners: runners(sessions, window.label()), workers: Some(workers(&manager)) }
+}
+
+// Launched Workers only. A retired Worker leaves once its contained job settles.
+fn workers(manager: &crate::external_work::ExternalWorkManager) -> Vec<Worker> {
+    manager.processes().into_iter().map(|worker| {
+        let ids = members(worker.job.raw_handle());
+        let mut processes: Vec<_> = ids.iter().flatten().copied().map(Process::new).collect();
+        processes.sort_by_key(|p| (p.pid != worker.root, p.pid));
+        let root = processes.first().map(|p| p.pid).filter(|&pid| pid == worker.root);
+        Worker { id: worker.id, state: worker.state, complete: ids.is_some(), root, processes }
+    }).collect()
 }
 
 fn runners(sessions: &Sessions, owner: &str) -> Option<Vec<Group>> {
@@ -106,8 +108,9 @@ fn runners(sessions: &Sessions, owner: &str) -> Option<Vec<Group>> {
             let mut processes: Vec<_> = ids.iter().flatten().copied().map(Process::new).collect();
             let root = session.pid.load(Ordering::Acquire) as u32;
             processes.sort_by_key(|p| (p.pid != root, p.pid));
+            let root = processes.first().map(|p| p.pid).filter(|&pid| pid == root && pid != 0);
             groups.push(Group {
-                session: Some(id), tab, complete: !processes.is_empty(), processes,
+                session: Some(id), tab, complete: !processes.is_empty(), root, processes,
             });
         }
         groups.sort_by(|a, b| a.session.cmp(&b.session));
@@ -121,6 +124,11 @@ pub(super) fn processors() -> u32 {
 
 fn ticks(time: FILETIME) -> u64 {
     (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)
+}
+
+// Process identity is the FILETIME creation time. Its Unix millisecond form identifies rows.
+pub(super) fn unix_ms(identity: u64) -> Option<u64> {
+    identity.checked_sub(116_444_736_000_000_000).map(|ticks| ticks / 10_000)
 }
 
 // Kernel time includes idle time, so kernel plus user covers every logical processor.
@@ -179,6 +187,10 @@ pub(super) fn read(pid: u32, details: Option<&mut Process>) -> Option<Counter> {
             if QueryFullProcessImageNameW(h, 0, path.as_mut_ptr(), &mut length) != 0 {
                 let path = String::from_utf16_lossy(&path[..length as usize]);
                 p.name = std::path::Path::new(&path).file_name().map(|s| s.to_string_lossy().into_owned());
+                p.path = Some(path);
+            }
+            if timed != 0 {
+                p.created = unix_ms(ticks(created));
             }
             // Probe the API itself. A legacy provider can leave the extension untouched.
             let mut counters = PROCESS_MEMORY_COUNTERS_EX2 {
@@ -195,4 +207,123 @@ pub(super) fn read(pid: u32, details: Option<&mut Process>) -> Option<Counter> {
             at,
         })
     }
+}
+
+// A short purpose from known launch arguments. Free-form values, which can carry secrets, are never shown.
+fn purpose(name: &str, args: &[String]) -> Option<String> {
+    let simple = |value: &str| !value.is_empty() && value.len() <= 96
+        && value.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c));
+    let name = name.to_ascii_lowercase();
+    if name == "conhost.exe" || name == "openconsole.exe" {
+        return Some("console host".into());
+    }
+    if name == "msedgewebview2.exe" {
+        let value = |key: &str| args.iter().skip(1).find_map(|arg| arg.strip_prefix(key));
+        return match (value("--type="), value("--utility-sub-type=")) {
+            (None, _) => Some("browser".into()),
+            (Some(kind), Some(sub)) if simple(kind) && simple(sub) => Some(format!("{kind}: {sub}")),
+            (Some(kind), _) => simple(kind).then(|| kind.to_string()),
+        };
+    }
+    if !name.starts_with("python") {
+        return None;
+    }
+    let mut rest = args.iter().skip(1).map(String::as_str);
+    while let Some(arg) = rest.next() {
+        match arg {
+            "-m" => {
+                let module = rest.next().filter(|module| simple(module))?;
+                return Some(match rest.next().filter(|word| simple(word) && !word.starts_with('-')) {
+                    Some(command) => format!("python -m {module} {command}"),
+                    None => format!("python -m {module}"),
+                });
+            }
+            "-c" => return Some("python -c".into()),
+            "-" => return Some("python -".into()),
+            "-X" | "-W" | "-Q" => {
+                rest.next();
+            }
+            option if option.starts_with('-') => {}
+            script => {
+                let file = std::path::Path::new(script).file_name()?.to_string_lossy().into_owned();
+                return simple(&file).then(|| format!("python {file}"));
+            }
+        }
+    }
+    None
+}
+
+fn arguments(handle: HANDLE) -> Option<Vec<String>> {
+    unsafe {
+        let mut length = 0;
+        NtQueryInformationProcess(handle, ProcessCommandLineInformation, std::ptr::null_mut(), 0, &mut length);
+        let mut buffer = vec![0usize; (length as usize).div_ceil(size_of::<usize>())];
+        let bytes = size_of_val(buffer.as_slice()) as u32;
+        let status = NtQueryInformationProcess(handle, ProcessCommandLineInformation,
+            buffer.as_mut_ptr().cast(), bytes, &mut length);
+        if status < 0 || buffer.is_empty() {
+            return None;
+        }
+        let line = &*buffer.as_ptr().cast::<UNICODE_STRING>();
+        if line.Buffer.is_null() {
+            return None;
+        }
+        let mut text = std::slice::from_raw_parts(line.Buffer, usize::from(line.Length) / 2).to_vec();
+        text.push(0);
+        let mut count = 0;
+        let argv = CommandLineToArgvW(text.as_ptr(), &mut count);
+        if argv.is_null() {
+            return None;
+        }
+        let args = (0..count.max(0) as usize).map(|index| {
+            let arg = *argv.add(index);
+            let length = (0..).take_while(|&offset| *arg.add(offset) != 0).count();
+            String::from_utf16_lossy(std::slice::from_raw_parts(arg, length))
+        }).collect();
+        LocalFree(argv.cast());
+        Some(args)
+    }
+}
+
+// Err(true) means the PID no longer identifies a running process. Err(false) leaves it unknown.
+fn open(pid: u32) -> Result<(OwnedHandle, u64), bool> {
+    unsafe {
+        let raw = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if raw.is_null() {
+            return Err(std::io::Error::last_os_error().raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32));
+        }
+        let handle = OwnedHandle::from_raw_handle(raw);
+        let (mut created, mut exit, mut kernel, mut user) = (zeroed(), zeroed(), zeroed(), zeroed());
+        if GetProcessTimes(handle.as_raw_handle(), &mut created, &mut exit, &mut kernel, &mut user) == 0 {
+            return Err(false);
+        }
+        if ticks(exit) != 0 {
+            return Err(true);
+        }
+        Ok((handle, ticks(created)))
+    }
+}
+
+// Collected only on request for a process whose creation identity is unchanged.
+pub(super) fn details(pid: u32, identity: u64) -> Option<Details> {
+    let (handle, created) = open(pid).ok()?;
+    if created != identity {
+        return None;
+    }
+    let h = handle.as_raw_handle();
+    let mut basic: PROCESS_BASIC_INFORMATION = unsafe { zeroed() };
+    let status = unsafe {
+        NtQueryInformationProcess(h, ProcessBasicInformation, (&raw mut basic).cast(),
+            size_of_val(&basic) as u32, std::ptr::null_mut())
+    };
+    let parent = (status >= 0).then_some(basic.InheritedFromUniqueProcessId as u32).filter(|&id| id != 0);
+    // A parent created later reuses the PID of the process that started this one.
+    let parent_running = parent.and_then(|id| match open(id) {
+        Ok((_, started)) => Some(started <= created),
+        Err(gone) => gone.then_some(false),
+    });
+    let mut process = Process::new(pid);
+    read(pid, Some(&mut process));
+    let purpose = process.name.as_deref().zip(arguments(h)).and_then(|(name, args)| purpose(name, &args));
+    Some(Details { parent, parent_running, path: process.path, purpose })
 }

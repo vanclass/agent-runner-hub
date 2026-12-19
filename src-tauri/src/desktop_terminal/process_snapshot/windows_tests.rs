@@ -97,14 +97,87 @@ fn shared_process_counted_once() {
         complete: true,
         ..Group::default()
     };
+    let worker = |pids: &[u32]| Worker {
+        id: 1, state: "idle", complete: true, root: pids.first().copied(),
+        processes: pids.iter().copied().map(Process::new).collect(),
+    };
     let mut inventory = Inventory {
-        webview: group(&[3, 3, std::process::id()]),
+        webview: group(&[3, 3, 6, std::process::id()]),
         runners: Some(vec![group(&[1, 2]), group(&[2, 5])]),
+        workers: Some(vec![worker(&[5, 6, 7])]),
     };
     inventory.deduplicate();
-    let ids: Vec<_> = inventory.groups()
-        .flat_map(|g| g.processes.iter().map(|p| p.pid)).collect();
-    assert_eq!(ids, [1, 2, 5, 3]);
+    let ids: Vec<_> = inventory.memberships().map(|processes| processes.iter().map(|p| p.pid).collect::<Vec<_>>()).collect();
+    assert_eq!(ids, [vec![1, 2], vec![5], vec![6, 7], vec![3]]);
+}
+
+#[test]
+fn webview_roles_and_view_associations() {
+    use webview2_com::Microsoft::Web::WebView2::Win32::*;
+    assert_eq!(webview::role(COREWEBVIEW2_PROCESS_KIND_BROWSER), "browser");
+    assert_eq!(webview::role(COREWEBVIEW2_PROCESS_KIND_RENDERER), "renderer");
+    assert_eq!(webview::role(COREWEBVIEW2_PROCESS_KIND_GPU), "gpu");
+    assert_eq!(webview::role(COREWEBVIEW2_PROCESS_KIND_UTILITY), "utility");
+    assert_eq!(webview::role(COREWEBVIEW2_PROCESS_KIND_SANDBOX_HELPER), "sandboxHelper");
+    assert_eq!(webview::role(COREWEBVIEW2_PROCESS_KIND(99)), "unknown");
+    let views = [(7, "Hub".to_string()), (9, "Process Management".to_string())];
+    let associate = |role, frames: Option<&[Option<u32>]>| webview::associate(role, frames, &views);
+    let kind = |role, frames: Option<&[Option<u32>]>| associate(role, frames).kind;
+    assert_eq!(associate("renderer", Some(&[Some(7), Some(7)])),
+        super::super::Views { kind: "window", windows: vec!["Hub".into()] });
+    assert_eq!(associate("renderer", Some(&[Some(7), Some(9)])).windows, ["Hub", "Process Management"]);
+    assert_eq!(kind("renderer", Some(&[Some(7), Some(9)])), "shared");
+    // A frame outside every Hub view keeps the renderer from being attributed to one window.
+    assert_eq!(kind("renderer", Some(&[Some(7), Some(3)])), "shared");
+    assert_eq!(kind("renderer", Some(&[Some(7), None])), "shared");
+    assert_eq!(kind("renderer", Some(&[Some(3)])), "unidentified");
+    assert_eq!(kind("renderer", Some(&[])), "unidentified");
+    assert_eq!(kind("renderer", None), "unavailable");
+    for role in ["browser", "gpu", "utility", "sandboxHelper"] {
+        assert_eq!(associate(role, None), super::super::Views { kind: "shared", windows: vec![] });
+    }
+    assert_eq!(kind("unknown", Some(&[Some(7)])), "unidentified");
+}
+
+#[test]
+fn purpose_exposes_only_known_argument_forms() {
+    let args = |line: &str| line.split(' ').map(String::from).collect::<Vec<_>>();
+    let purpose = |name, line| purpose(name, &args(line));
+    assert_eq!(purpose("python.exe", "python.exe -Xagent_runner_hub=Runner -I -m runner run --repo-root D:\\private"),
+        Some("python -m runner run".into()));
+    assert_eq!(purpose("python.exe", "python.exe -B -m runner.agents.codex.computer_use.mcp"),
+        Some("python -m runner.agents.codex.computer_use.mcp".into()));
+    assert_eq!(purpose("python.exe", "python.exe -m module --token=secret"), Some("python -m module".into()));
+    assert_eq!(purpose("python.exe", "python.exe -I -B -c import(secret)"), Some("python -c".into()));
+    assert_eq!(purpose("python.exe", "python.exe -X utf8 -B -"), Some("python -".into()));
+    assert_eq!(purpose("pythonw.exe", "pythonw.exe C:\\work\\tool.py --key=value"), Some("python tool.py".into()));
+    assert_eq!(purpose("python.exe", "python.exe C:\\work\\odd$name.py"), None);
+    assert_eq!(purpose("python.exe", "python.exe -m"), None);
+    assert_eq!(purpose("msedgewebview2.exe", "msedgewebview2.exe --embedded-browser-webview=1"), Some("browser".into()));
+    assert_eq!(purpose("msedgewebview2.exe",
+        "msedgewebview2.exe --type=utility --utility-sub-type=network.mojom.NetworkService --lang=ko"),
+        Some("utility: network.mojom.NetworkService".into()));
+    assert_eq!(purpose("msedgewebview2.exe", "msedgewebview2.exe --type=renderer"), Some("renderer".into()));
+    assert_eq!(purpose("conhost.exe", "conhost.exe 0x4"), Some("console host".into()));
+    assert_eq!(purpose("codex.exe", "codex.exe app-server --stdio"), None);
+}
+
+#[test]
+fn creation_identity_and_details_follow_the_live_process() {
+    assert_eq!(unix_ms(116_444_736_000_000_000), Some(0));
+    assert_eq!(unix_ms(116_444_736_000_000_000 + 12_345_678), Some(1234));
+    assert_eq!(unix_ms(1), None);
+    let pid = std::process::id();
+    let mut own = Process::new(pid);
+    let counter = read(pid, Some(&mut own)).unwrap();
+    assert_eq!(own.created, unix_ms(counter.identity));
+    assert!(own.path.as_deref().is_some_and(|path| path.ends_with(own.name.as_deref().unwrap())));
+    let details = details(pid, counter.identity).unwrap();
+    assert_eq!(details.path, own.path);
+    assert!(details.parent.is_some_and(|parent| parent != pid));
+    assert_ne!(details.parent_running, Some(false));
+    // A different creation time no longer identifies this process.
+    assert!(super::details(pid, counter.identity + 1).is_none());
 }
 
 #[test]

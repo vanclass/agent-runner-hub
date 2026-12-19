@@ -15,6 +15,7 @@ pub(crate) use observation::Presentation;
 pub(crate) use worker::{Active, Completion, Job, JobKey, LeaseChange, Observed, Request, Update};
 
 type WorkerId = u32;
+type Containment = (Arc<crate::desktop_terminal::job::Job>, u32);
 const WATCH_UPDATES: &str = "project.operations.watch_updates";
 pub(super) const UPDATE_SETTLED: &str = "project_update_settled";
 
@@ -26,6 +27,13 @@ pub(crate) struct ExternalWorkManager {
 }
 
 type ProjectNotices = Arc<dyn Fn(Option<WorkerId>, Notice) + Send + Sync>;
+
+pub(crate) struct WorkerProcesses {
+    pub(crate) id: WorkerId,
+    pub(crate) state: &'static str,
+    pub(crate) job: Arc<crate::desktop_terminal::job::Job>,
+    pub(crate) root: u32,
+}
 
 #[derive(Default)]
 struct Schedule {
@@ -47,6 +55,7 @@ struct Schedule {
 struct Slot {
     phase: Phase,
     connection: Option<Arc<Connection>>,
+    containment: Option<Containment>,
     lost: bool,
     leases: HashSet<String>,
     surplus: bool,
@@ -103,7 +112,7 @@ impl Schedule {
         (0..missing).map(|_| {
             self.sequence += 1;
             let id = self.sequence;
-            self.workers.insert(id, Slot { phase: Phase::Starting, connection: None, lost: false,
+            self.workers.insert(id, Slot { phase: Phase::Starting, connection: None, containment: None, lost: false,
                 leases: HashSet::new(), surplus: false, supports_update_watch: false });
             (id, installation.clone())
         }).collect()
@@ -255,6 +264,21 @@ impl ExternalWorkManager {
 
     pub(crate) fn closing(&self) -> bool { self.schedule.lock().unwrap().closed }
 
+    // Launched Workers keep their slot until the contained job settles after retirement.
+    pub(crate) fn processes(&self) -> Vec<WorkerProcesses> {
+        let state = self.schedule.lock().unwrap();
+        state.workers.iter().filter_map(|(&id, slot)| {
+            let (job, root) = slot.containment.clone()?;
+            let phase = match slot.phase {
+                Phase::Starting => "starting",
+                Phase::Idle => "idle",
+                Phase::Assigned(_) => "busy",
+                Phase::Retiring => "retiring",
+            };
+            Some(WorkerProcesses { id, state: phase, job, root })
+        }).collect()
+    }
+
     pub(crate) fn enqueue(self: &Arc<Self>, job: Arc<Job>) -> Result<(), Failure> {
         self.enqueue_with_lease(job, None)
     }
@@ -390,7 +414,9 @@ impl ExternalWorkManager {
         let connection = &process.connection;
         {
             let mut state = self.schedule.lock().unwrap();
-            state.workers.get_mut(&id).unwrap().connection = Some(connection.clone());
+            let slot = state.workers.get_mut(&id).unwrap();
+            slot.connection = Some(connection.clone());
+            slot.containment = Some(process.containment.clone());
         }
         let failure = if self.stopping(id) {
             None

@@ -224,6 +224,8 @@ impl Connection {
 
 pub(super) struct Process {
     pub(super) connection: Arc<Connection>,
+    // Job Object and root PID from the contained launch. The job settles before stop returns.
+    pub(super) containment: (Arc<crate::desktop_terminal::job::Job>, u32),
     monitor: Option<JoinHandle<Result<(), String>>>,
 }
 
@@ -236,6 +238,7 @@ impl Process {
     fn start(command: &Command, notify: impl Fn(Notice) + Send + Sync + 'static) -> Result<Self, Failure> {
         let (child, mut stdin, stdout, mut stderr) = pipes::spawn(command)
             .map_err(|e| Failure::new(FailureKind::Startup, e))?;
+        let containment = child.containment();
         let (writer, output) = mpsc::channel::<Vec<u8>>();
         let connection = Arc::new(Connection {
             link: Mutex::new(Link { writer: Some(writer), pending: HashMap::new(), methods: None,
@@ -302,7 +305,7 @@ impl Process {
             }
             cleanup
         });
-        Ok(Self { connection, monitor: Some(monitor) })
+        Ok(Self { connection, containment, monitor: Some(monitor) })
     }
 
     pub(super) fn stop(mut self) -> Result<(), String> {

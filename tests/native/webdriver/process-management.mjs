@@ -143,16 +143,18 @@ async function inspect(hub, existing = false) {
     throw new Error(error.message + JSON.stringify(detail));
   });
   const rows = await hub.browser.waitUntil(() => hub.browser.execute(() => {
-    const collapsed = document.querySelectorAll('.process-table [aria-expanded="false"]');
+    const collapsed = document.querySelectorAll('.process-table tr:not(.process-leaf) [aria-expanded="false"]');
     if (collapsed.length) {
       for (const button of collapsed) button.click();
       return false;
     }
     const [pcCpu, cpu, pcMemory, memory] = Array.from(document.querySelectorAll('.process-summary dd'),
       cell => cell.textContent);
-    const groups = Array.from(document.querySelectorAll('.process-table tbody tr'), row => {
+    const groups = Array.from(document.querySelectorAll('.process-table tbody tr:not(.process-details)'), row => {
       const [name, pid, cpu, memory] = Array.from(row.cells, c => c.textContent);
-      return { key: row.dataset.process, name, pid: Number(pid), cpu, memory };
+      return { key: row.dataset.process, name, pid: Number(pid), cpu, memory,
+        depth: parseInt(row.cells[0].style.paddingInlineStart, 10),
+        tag: row.querySelector('.process-tag')?.textContent ?? null };
     });
     return [{ key: 'pc', cpu: pcCpu, memory: pcMemory }, { key: 'total', cpu, memory }, ...groups];
   }), { timeout: 5000, timeoutMsg: 'Incomplete expanded process tree' });
@@ -236,6 +238,28 @@ async function captureLayouts(hub, name) {
       await hub.dom.key(cpu, 'Escape');
       await hub.wait(() => browser.execute(() =>
         !document.querySelector('[role=tooltip]:not([hidden])')), 'Escape did not dismiss help');
+      // WebDriver key actions are recorded only. They do not provide trusted Tab navigation here.
+      await browser.execute(() => document.querySelector('header select').focus());
+      await browser.keys(['Tab']);
+      await browser.keys(['Tab']);
+      layout.webdriverTab = await browser.execute(selector => ({
+        reached: document.activeElement === document.querySelector(selector),
+        active: document.activeElement?.tagName, document: document.hasFocus(),
+      }), cpu);
+      // Focus delivered inside the native WebView opens help after rendering, without activation.
+      await browser.execute(selector => document.querySelector(selector).focus(), cpu);
+      layout.focusHelp = await browser.waitUntil(() => browser.execute(selector => {
+        const node = document.querySelector(selector);
+        return document.activeElement === node && !!document.querySelector('[role=tooltip]:not([hidden])')
+          && { tooltip: true, document: document.hasFocus() };
+      }, cpu), { timeout: 3000 }).catch(() => browser.execute(() => ({
+        tooltip: false, document: document.hasFocus(), active: document.activeElement?.tagName })));
+      assert.ok(layout.focusHelp.tooltip || !layout.focusHelp.document,
+        'Focused help did not open ' + JSON.stringify(layout.focusHelp));
+      if (layout.focusHelp.tooltip) await browser.saveScreenshot(path.join(layouts, size + '-focus-tooltip.png'));
+      await hub.dom.key(cpu, 'Escape');
+      await hub.wait(() => browser.execute(() =>
+        !document.querySelector('[role=tooltip]:not([hidden])')), 'Escape did not dismiss focused help');
       await browser.execute(() => document.querySelector('header select').focus());
     }
     sizes.push({ size, file, ...layout });
@@ -358,15 +382,14 @@ function reading(text, capacity) {
   return { text, partial: !!match[1], ...amount };
 }
 
-function verifyGroups(rows, pool, metric) {
+// Each group's reading covers the process rows nested below it, including executable groups.
+function verifyGroups(rows, metric) {
   for (const [index, group] of rows.entries()) {
     if (group.pid) continue;
     const members = [];
     for (const row of rows.slice(index + 1)) {
+      if (group.key !== 'total' && row.depth <= group.depth) break;
       if (row.pid) members.push(row);
-      else if (group.key === 'hub') {
-        if (!['native', 'webview'].includes(row.key)) break;
-      } else if (group.key !== 'total' && index !== pool) break;
     }
     const readings = members.map(row => row[metric]).filter(Boolean);
     const actual = group[metric];
@@ -387,7 +410,8 @@ function verify(rows) {
   const leaves = rows.filter(r => r.pid);
   assert.equal(new Set(leaves.map(p => p.pid)).size, leaves.length);
   for (const p of leaves) {
-    assert.ok(p.name && p.key === String(p.pid) && !p.cpu?.partial && !p.memory?.partial);
+    assert.ok(p.name && (p.key === String(p.pid) || p.key.startsWith(p.pid + '@'))
+      && !p.cpu?.partial && !p.memory?.partial, JSON.stringify(p));
   }
   const pool = rows.findIndex(row => row.key === 'pool');
   assert.ok(pool > 0 && rows[pool + 1]?.key.startsWith('session-'));
@@ -399,8 +423,85 @@ function verify(rows) {
       assert.ok(rows.find(row => row.key === key)?.[metric]?.partial, 'Missing ' + key + ' subtotal for ' + metric);
     }
     assert.ok(leaves.some(p => p[metric]), 'No readings for ' + metric);
-    verifyGroups(rows, pool, metric);
+    verifyGroups(rows, metric);
   }
+}
+
+function descendants(rows, key) {
+  const start = rows.findIndex(row => row.key === key);
+  if (start < 0) return [];
+  const end = rows.findIndex((row, index) => index > start && row.depth <= rows[start].depth);
+  return rows.slice(start + 1, end < 0 ? undefined : end);
+}
+
+// WebView roles, verified roots, Hub-owned Workers and executable groups from the live tree.
+async function verifyAttribution(hub, rows) {
+  const { browser } = hub;
+  const webview = descendants(rows, 'webview').filter(row => row.pid);
+  const roles = webview.map(row => ({ pid: row.pid, tag: row.tag }));
+  assert.ok(webview.length && webview.every(row => row.tag?.includes(' · ')), 'WebView roles ' + JSON.stringify(roles));
+  for (const role of [/^(Browser|브라우저) · /, /^(Renderer|렌더러) · /]) {
+    assert.ok(webview.some(row => role.test(row.tag)), 'Missing ' + role + ' in ' + JSON.stringify(roles));
+  }
+  // At least the main view's renderer resolves to one named window.
+  const named = /^(Renderer|렌더러) · (?!(Shared|공유|Unidentified view|확인되지 않은 화면|View unavailable|화면 확인 불가))\S/;
+  assert.ok(webview.some(row => named.test(row.tag)), 'No renderer with a named window ' + JSON.stringify(roles));
+  const workers = rows.filter(row => /^worker-\d+$/.test(row.key));
+  assert.ok(rows.some(row => row.key === 'workers') && workers.length > 0, 'Missing management Workers');
+  for (const worker of workers) {
+    const [root] = descendants(rows, worker.key);
+    assert.ok(root?.pid && /Worker root|워커 루트/.test(root.tag ?? ''), worker.key + ' root ' + JSON.stringify(root));
+    assert.ok(worker.memory?.max > 0, worker.key + ' memory');
+  }
+  const sessions = rows.filter(row => /^session-[^/]+$/.test(row.key));
+  for (const session of sessions) {
+    const [root] = descendants(rows, session.key);
+    assert.ok(root?.pid && /Runner root|러너 루트/.test(root.tag ?? ''), session.key + ' root ' + JSON.stringify(root));
+  }
+  const images = rows.filter(row => row.key.includes('/') && !row.pid);
+  for (const image of images) {
+    const count = Number(/\((\d+)\)/.exec(image.name)?.[1]);
+    assert.equal(descendants(rows, image.key).filter(row => row.pid).length, count, image.key);
+  }
+  // Open details for one Runner root and confirm that refreshes do not repeat the request.
+  const root = descendants(rows, sessions[0].key)[0];
+  // Count at the IPC transport, as the sampler observation does.
+  await browser.execute(() => {
+    window.detailRequests = 0;
+    if (window.countingDetails) return;
+    window.countingDetails = true;
+    const endpoint = window.__TAURI_INTERNALS__.convertFileSrc('hub_process_details', 'ipc');
+    const fetch = window.fetch;
+    window.fetch = function(input, options) {
+      if (input === endpoint) window.detailRequests++;
+      return fetch.call(this, input, options);
+    };
+    const target = window.chrome.webview, post = target.postMessage;
+    target.postMessage = function(raw) {
+      const msg = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      if (msg.cmd === 'hub_process_details') window.detailRequests++;
+      return post.call(this, raw);
+    };
+  });
+  const started = Date.now();
+  await browser.execute(key => document.querySelector(`[data-process="${key}"] button`).click(), root.key);
+  const details = await browser.waitUntil(() => browser.execute(() => {
+    const row = document.querySelector('.process-details');
+    return row && !row.querySelector('[role=status]') && row.textContent;
+  }), { timeout: 5000, timeoutMsg: 'Process details did not load' });
+  const latency = Date.now() - started;
+  await new Promise(resolve => setTimeout(resolve, 2500));
+  const requests = await browser.execute(() => window.detailRequests);
+  assert.match(details, /python -m runner run/);
+  assert.equal(requests, 1, 'Details requested ' + requests + ' times');
+  await browser.execute(key => document.querySelector(`[data-process="${key}"] button`).click(), root.key);
+  const result = { roles, workers: workers.map(row => ({ key: row.key, name: row.name, memory: row.memory?.text })),
+    roots: sessions.map(session => descendants(rows, session.key)[0]?.tag),
+    images: images.map(row => row.name), details, latency, requests };
+  // Keep the observation even if a later assertion fails.
+  await fs.mkdir(layouts, { recursive: true });
+  await fs.writeFile(path.join(layouts, 'attribution.json'), JSON.stringify(result, null, 2) + '\n', 'utf8');
+  return result;
 }
 
 export function processManagementCase(runnerRoot) {
@@ -478,6 +579,7 @@ export function processManagementCase(runnerRoot) {
         const names = await browser.execute(() => Array.from(document.querySelectorAll('.runner-row .nav-row'), n => n.title));
         const opened = await inspect(hub);
         verify(opened);
+        const attribution = await verifyAttribution(hub, opened);
         const windows = await compareWithWindows(hub, opened);
         const layoutsKo = await captureLayouts(hub, 'ko-black');
         assert.ok(opened.find(row => row.key === 'native').cpu);
@@ -511,7 +613,18 @@ export function processManagementCase(runnerRoot) {
         const after = await inspect(hub, true);
         assert.ok(!after.some(r => r.key === spare.key || r.pid === sparePid));
         assert.ok(after.some(r => r.key === 'session-' + first.session));
-        const cadence = await measureCadence(hub);
+        const cadence = await measureCadence(hub).catch(async error => {
+          // Distinguish a replaced document or renderer from a slow sample.
+          const handles = await browser.getWindowHandles().catch(reason => String(reason));
+          const page = await browser.execute(() => ({ uptime: performance.now(), measured: !!window.measurements,
+            href: location.search })).catch(reason => String(reason));
+          const renderers = execFileSync('powershell.exe', ['-NoProfile', '-Command',
+            `Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -match '--type=renderer' } | ForEach-Object { $_.ProcessId }`],
+          { windowsHide: true, encoding: 'utf8' }).trim().split(/\s+/).map(Number);
+          const known = attribution.roles.filter(role => /^(Renderer|렌더러)/.test(role.tag)).map(role => role.pid);
+          throw new Error(error.message + ' ' + JSON.stringify({ handles, page, known,
+            survivingRenderers: known.filter(pid => renderers.includes(pid)) }));
+        });
         await hub.dom.click('thead th:last-child button');
         await hub.dom.click('header button');
         await hub.wait(() => browser.execute(() =>
@@ -542,7 +655,7 @@ export function processManagementCase(runnerRoot) {
         const hidden = await inspect(hub, true);
         assert.ok(hidden.some(r => r.key === 'session-' + first.session));
         // Leave the surface open through the real shutdown path.
-        return { stacking, reopened, controls, cadence, sparePid, heading, timings, opened, refreshed, after, windows,
+        return { stacking, reopened, controls, cadence, sparePid, heading, timings, opened, refreshed, after, windows, attribution,
           layouts: [...layoutsEn, ...layoutsKo] };
       } finally {
         await browser.switchToWindow('main');
