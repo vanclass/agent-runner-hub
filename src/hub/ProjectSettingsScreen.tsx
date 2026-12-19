@@ -54,6 +54,8 @@ export function ProjectSettingsScreen({ model, active, openDetails, windowGenera
   const operationId = model.view?.operation_id ?? model.view?.recovery?.request_id;
   const attempt = operationId ? model.observer.attempts.get(operationId) : undefined;
   const openLog = (id: string) => openDetails(id, true);
+  const reopenSettings = model.selected && <button disabled={model.pending || !connected}
+    onClick={() => void model.openSettings(model.selected!)}>{t('project.reopenSettings')}</button>;
   return <div className="management-main" hidden={!active}>
       <aside className="management-projects" aria-label={t('project.list')}>
         <input type="search" aria-label={t('project.search')} placeholder={t('project.searchPlaceholder')} value={query}
@@ -130,11 +132,9 @@ export function ProjectSettingsScreen({ model, active, openDetails, windowGenera
             <ProductRunActions key={selectedKey} selected={model.selected}
               members={repository?.projects ?? model.projects.filter(item => projectKey(item) === selectedKey)}
               enabled={connected && !model.connectionIssue} />}
-          {model.view?.workspaceApplied ? <section className="management-settings" aria-label={t('project.settings')}>
-            <p role="status">{t('project.workspaceSettingsSaved')}</p>
-            <button disabled={model.pending || !connected} onClick={() => void model.openSettings(model.selected!)}>
-              {t('project.reopenSettings')}
-            </button>
+          {model.view?.saved ? <section className="management-settings" aria-label={t('project.settings')}>
+            <p role="status">{t('project.settingsSaved', { target: name(model.selected) })}</p>
+            {reopenSettings}
           </section> : model.reopen ? null
           : model.view ? <ProjectSettingsView key={draftKey(model.view.workerId, model.view.draft_id)}
             view={model.view} projectName={name(model.selected)} active={active} windowGeneration={windowGeneration}
@@ -143,10 +143,7 @@ export function ProjectSettingsScreen({ model, active, openDetails, windowGenera
             inputMemory={settingsInputs.current} openLog={operationId ? () => openLog(operationId) : undefined} />
             : !model.pending && <p role="status">{t('project.settingsUnavailable')}</p>}
           {(model.reopen || (!model.view && !model.pending && !model.connectionIssue) ||
-            (model.view?.closed && model.view.operation_id && !model.view.workspaceApplied)) &&
-            <button disabled={model.pending || !connected} onClick={() => void model.openSettings(model.selected!)}>
-              {t('project.reopenSettings')}
-            </button>}
+            (model.view?.closed && model.view.operation_id)) && reopenSettings}
           {attempt && (attempt.operation.terminal || attempt.operation.outcome === 'unverified') &&
             <ProjectResultSummary operation={attempt.operation} />}
           {attempt && operationId && (model.view?.recovery?.request_id === operationId ||

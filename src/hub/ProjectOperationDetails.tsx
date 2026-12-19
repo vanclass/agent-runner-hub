@@ -12,6 +12,7 @@ const outcomes: Record<string, MessageKey> = {
 };
 export const readableLabel = (value: string) => value.replace(/[_-]+/g, ' ');
 const operations: Record<string, MessageKey> = {
+  workspace_components: 'project.reviewFields.component_operations',
   settings_apply: 'project.effectSettings', project_update: 'project.effectUpdate', publication_retry: 'project.effectRetry',
   new: 'project.effectCreate', link: 'project.effectLink', reconnect: 'project.effectReconnect', unlink: 'project.effectUnlink',
 };

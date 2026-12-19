@@ -61,6 +61,37 @@ class LocalGitPeer(subprocess.Popen):
 
 subprocess.Popen = LocalGitPeer
 
+def install_workspace_tools():
+    from runner.project_management.components.tools import catalog, reconcile
+
+    original_tools = catalog.tool_declarations
+    tools = tuple(catalog.ToolDeclaration(key, key, "resources/" + key,
+        ".project-config/tools/" + key, ("main.py",), workspace=True,
+        review_domain_label="Fixture", review_domain_order=0) for key in ("alpha", "beta"))
+
+    def fixture_tools():
+        return original_tools() + (tools if (root / "resources/alpha/main.py").is_file() else ())
+
+    catalog.tool_declarations = reconcile.tool_declarations = fixture_tools
+    original_copy = reconcile.copy_file_with_preservation
+
+    def fixture_copy(source, target, *args, **kwargs):
+        if target == root / tools[1].target_path / "main.py" and (root / "temp/fail-beta").exists():
+            raise OSError("second copy failed")
+        return original_copy(source, target, *args, **kwargs)
+
+    reconcile.copy_file_with_preservation = fixture_copy
+
+if (root / "temp" / "workspace-probe").is_file():
+    def on_management_ready(frame, event, _value):
+        if (event == "return" and frame.f_code.co_name == "__init__" and
+                frame.f_globals.get("__name__") == "runner.project_management.management"):
+            sys.setprofile(None)
+            install_workspace_tools()
+
+    sys.setprofile(on_management_ready)
+
+
 if (root / "temp" / "registration-recovery-probe").is_file():
     def consume_marker(name):
         try:

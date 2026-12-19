@@ -1,6 +1,6 @@
 import { t, type HubText, type MessageKey } from './i18n';
 import type { HubEvent } from './HubLog';
-import type { Json, Operation, ProjectUpdateSettlement } from './projectManagement';
+import { isSettingsApply, type Json, type Operation, type ProjectUpdateSettlement } from './projectManagement';
 import type { ProjectOperationAttempt, ProjectRequestIssue } from './ProjectOperationObservation';
 
 export type ProjectEffect = 'create' | 'link' | 'unlink' | 'settings' | 'publication_retry' | 'project_update';
@@ -50,7 +50,7 @@ export function projectUpdate(attempts: Iterable<ProjectOperationAttempt>, drain
     const item = attempt.operation;
     if (!item.terminal && item.outcome !== 'unverified' &&
       !jobs.some(row => row.jobId === attempt.binding?.jobId) &&
-      (attempt.binding?.effect || ['settings_apply', 'publication_retry'].includes(item.operation))) update.active++;
+      (attempt.binding?.effect || isSettingsApply(item.operation) || item.operation === 'publication_retry')) update.active++;
     const completed = completedEffect(attempt);
     const effect = completed ?? (attempt.requirement && attempt.binding?.effect);
     if (!effect) continue;
@@ -81,7 +81,7 @@ function completedEffect(attempt: ProjectOperationAttempt) {
   const operation = attempt.operation;
   if (!effect || operation.outcome !== 'success') return effect;
   if (!operation.terminal) return;
-  if (effect === 'settings') return operation.operation === 'settings_apply' ? effect : undefined;
+  if (effect === 'settings') return isSettingsApply(operation.operation) ? effect : undefined;
   if (effect === 'publication_retry') return operation.operation === effect ? effect : undefined;
   if (registrationEffect(operation) === effect) return effect;
 }

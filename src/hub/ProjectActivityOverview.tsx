@@ -2,14 +2,14 @@ import { useEffect } from 'react';
 import { useHubTranslation } from './i18n';
 import { DiagnosticDetails } from './ProjectDiagnostic';
 import { operationDiagnostic, operationLabel, operationPresentationDiagnostic, outcomeLabel, progressLabel } from './ProjectOperationDetails';
-import type { Operation, ProjectIdentity } from './projectManagement';
+import { isSettingsApply, projectKey, type Operation, type ProjectIdentity } from './projectManagement';
 import { asRecord, projectFailure } from './projectManagementResults';
 import type { ProjectOperationAttempt } from './ProjectOperationObservation';
 import type { useProjectManagement } from './useProjectManagement';
 
 export function latestProjectActivity(projects: ProjectIdentity[], attempts: Iterable<ProjectOperationAttempt>) {
   const ordered = [...attempts].filter(({ operation }) => operation.sequence != null &&
-    ['settings_apply', 'project_update', 'publication_retry'].includes(operation.operation))
+    (isSettingsApply(operation.operation) || ['project_update', 'publication_retry'].includes(operation.operation)))
     .sort((a, b) => b.operation.sequence! - a.operation.sequence!);
   const names = new Map(projects.flatMap(item => item.owner === 'Project' ? [[item.project, item] as const] : []));
   const identities = new Map(projects.flatMap(item => item.owner === 'Project' && item.registration_id
@@ -18,6 +18,11 @@ export function latestProjectActivity(projects: ProjectIdentity[], attempts: Ite
   const unmatched = new Map<string, ProjectOperationAttempt>();
   for (const attempt of ordered) {
     const item = attempt.operation;
+    if (item.owner === 'Workspace') {
+      const key = projectKey({ owner: item.owner });
+      if (!latest.has(key)) latest.set(key, attempt);
+      continue;
+    }
     const result = asRecord(item.result);
     const settingsApply = item.operation === 'settings_apply';
     const checkpoint = settingsApply
@@ -31,7 +36,8 @@ export function latestProjectActivity(projects: ProjectIdentity[], attempts: Ite
       unmatched.set(item.project, attempt);
     }
     if (!project) continue;
-    if (!latest.has(project.project)) latest.set(project.project, attempt);
+    const key = projectKey(project);
+    if (!latest.has(key)) latest.set(key, attempt);
   }
   return { latest, unmatched };
 }
@@ -84,9 +90,11 @@ export function ProjectActivityOverview({ model, openDetails }: {
     {connected && <p className="project-muted">{t('project.select')}</p>}
     {connected && !model.projects.some(item => item.owner === 'Project') && <p>{t('project.noRegisteredProjects')}</p>}
     <ul className="project-activity-list">{model.projects.flatMap(project => {
-      if (project.owner !== 'Project') return [];
-      const attempt = latest.get(project.project);
-      if (!attempt) return [<li key={project.project}><strong>{project.project}</strong>
+      const key = projectKey(project);
+      const attempt = latest.get(key);
+      if (!attempt && project.owner === 'Workspace') return [];
+      const name = project.owner === 'Workspace' ? t('project.workspace') : project.project;
+      if (!attempt) return [<li key={key}><strong>{name}</strong>
         <span className="project-muted">{t('project.noHistory')}</span></li>];
       const { operation, events } = attempt;
       const outcome = operation.outcome ?? operation.state;
@@ -94,10 +102,10 @@ export function ProjectActivityOverview({ model, openDetails }: {
       const diagnostic = operationDiagnostic(operation, events);
       const presentation = operationPresentationDiagnostic(operation);
       const progress = operation.last_progress ?? [...events].reverse().find(event => event.event === 'progress');
-      return [<li key={project.project} data-operation-id={operation.request_id}
+      return [<li key={key} data-operation-id={operation.request_id}
         data-operation-outcome={outcome} data-operation-terminal={operation.terminal}>
         <div className="project-activity-summary">
-          <div><strong>{project.project}</strong><span className="project-muted">{operationLabel(operation.operation, t)}</span></div>
+          <div><strong>{name}</strong><span className="project-muted">{operationLabel(operation.operation, t)}</span></div>
           <div className="project-activity-meta">
             <span className="project-outcome" data-outcome={outcome}>{outcomeLabel(outcome, t)}</span>
             {time ? <time dateTime={time.timestamp}>{time.label}</time> : <span>{t('project.timeUnavailable')}</span>}

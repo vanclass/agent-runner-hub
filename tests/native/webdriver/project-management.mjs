@@ -292,7 +292,8 @@ async function verifyApplyCancellation(browser, hub, installation, chooseApply, 
     }, 'The originating Worker did not settle cancellation');
     assert.equal(receipt.outcome, 'cancelled');
     const { result: { projects } } = await request(browser, 'projects.list');
-    assert.ok(projects.some(item => item.owner === 'Project' && item.project === project));
+    assert.ok(projects.some(item => project ? item.owner === 'Project' && item.project === project
+      : item.owner === 'Workspace'));
     return { operation: operationId, outcome: receipt.outcome, originalProject: project };
   } finally { await release(); }
 }
@@ -695,7 +696,60 @@ async function exerciseMixedFifo(hub, installation, context, clickApply, project
     queuedAt: applyQueued.time, assignedAt: applyAssigned.time } };
 }
 
-async function exerciseWorkspaceApply(browser) {
+async function exerciseWorkspaceComponents(browser, hub, installation, workspace, choose, review) {
+  const file = (...parts) => path.join(installation.root, ...parts);
+  const alpha = file('.project-config/tools/alpha/main.py');
+  const beta = file('.project-config/tools/beta/main.py');
+  const failure = file('temp/fail-beta');
+  const result = outcome => waitForSettings(browser, () =>
+    hub.dom.state('.management-content [data-result-outcome="' + outcome + '"]'), 'Expected ' + outcome);
+  const toggle = async (key, checked) => {
+    const input = entry('component.' + key + '.selected') + ' input:enabled';
+    await waitForSettings(browser, () => hub.dom.state(input), key + ' not offered');
+    await hub.dom.click(input);
+    await waitForSettings(browser, () => browser.execute(([selector, value]) =>
+      document.querySelector(selector)?.checked === value, [input, checked]), key + ' did not stage');
+  };
+  for (const key of ['alpha', 'beta']) {
+    await fs.mkdir(file('resources', key));
+    await fs.writeFile(file('resources', key, 'main.py'), 'initial');
+  }
+  await hub.dom.click(workspace);
+  await toggle('alpha', true);
+  await toggle('beta', true);
+  await review();
+  await verifyApplyCancellation(browser, hub, installation, () => choose('apply'));
+  await result('cancelled');
+  await fs.writeFile(failure, '');
+  await choose('apply');
+  await result('partial');
+  const remaining = await browser.execute(() => document.querySelector('.management-settings .management-review')?.textContent);
+  assert.ok(remaining.includes('beta') && !remaining.includes('alpha'), remaining);
+  assert.equal(await fs.readFile(alpha, 'utf8'), 'initial');
+  const stamp = (await fs.stat(alpha)).mtimeMs;
+  await fs.unlink(failure);
+  await choose('apply');
+  await result('success');
+  assert.equal((await fs.stat(alpha)).mtimeMs, stamp);
+  assert.equal(await fs.readFile(beta, 'utf8'), 'initial');
+  await fs.writeFile(file('resources/alpha/main.py'), 'updated');
+  await hub.dom.click(workspace);
+  assert.match(await review(), /Update/);
+  await choose('apply');
+  await result('success');
+  assert.equal(await fs.readFile(alpha, 'utf8'), 'updated');
+  await hub.dom.click(workspace);
+  await toggle('alpha', false);
+  assert.match(await review(), /Remove/);
+  await choose('apply');
+  await result('success');
+  await assert.rejects(fs.stat(alpha), { code: 'ENOENT' });
+  await hub.dom.click('.project-return');
+  await hub.wait(() => hub.dom.state('.project-activity-list [data-operation-outcome="success"]'),
+    'Missing Workspace activity');
+}
+
+async function exerciseWorkspaceApply(browser, installation) {
   const hub = await openRenameManagement(browser);
   const size = await browser.getWindowRect();
   await browser.setWindowRect(size.x, size.y, 535, 480);
@@ -713,7 +767,22 @@ async function exerciseWorkspaceApply(browser) {
     await hub.wait(() => hub.dom.state(field), 'Report preference is unavailable');
   };
   const checked = () => browser.execute(selector => document.querySelector(selector)?.checked, field);
-  await hub.dom.click('.management-projects [data-project-key="Workspace"] button');
+  const workspace = '.management-projects [data-project-key="Workspace"] button';
+  const reviewText = () => browser.execute(() => document.querySelector('.management-settings .management-review')?.textContent);
+  const review = async () => {
+    await waitForSettings(browser, () => hub.dom.state('.settings-review-trigger:enabled'), 'Review unavailable');
+    await hub.dom.click('.settings-review-trigger');
+    await waitForSettings(browser, () => hub.dom.state(entry('apply') + ' button:enabled'), 'Review did not open');
+    return reviewText();
+  };
+  const savedStatus = () => browser.execute(() => document.querySelector('.management-settings [role="status"]')?.textContent);
+  await hub.dom.click(workspace);
+  const initial = await review();
+  assert.match(initial, /Files to initialize/);
+  for (const file of ['.project-config/project.json', '.project-config/components.json']) assert.ok(initial.includes(file));
+  await choose('apply');
+  await waitForSettings(browser, async () => await savedStatus() === 'Workspace settings saved.', 'Initialization did not settle');
+  await hub.dom.click(settings + ' button');
   await report();
   const before = await checked();
   assert.equal(typeof before, 'boolean');
@@ -722,19 +791,20 @@ async function exerciseWorkspaceApply(browser) {
   const back = settings + ' .management-buttons button:first-child:enabled';
   await hub.wait(() => hub.dom.state(back), 'Workspace Back did not become available');
   await hub.dom.click(back);
-  await hub.wait(() => hub.dom.state('.settings-review-trigger:enabled'), 'Workspace root did not return');
-  await hub.dom.click('.settings-review-trigger');
-  await hub.wait(() => hub.dom.state(entry('apply') + ' button'), 'Workspace Review did not open');
-  const review = await browser.execute(() => Object.fromEntries([...document.querySelectorAll('.management-review dt')]
-    .map(term => [term.textContent, term.nextElementSibling?.textContent])));
-  assert.equal(review.Before, String(before));
-  assert.equal(review.After, String(!before));
-  assert.equal(review['Setting ID'], 'project.scm.report.title_numbering');
+  assert.ok(!(await review()).includes('Files to initialize'));
+  await choose('return');
+  await waitForSettings(browser, () => browser.execute(() => document.activeElement.matches('.settings-review-trigger')),
+    'Return did not restore Review focus');
+  await review();
+  const terms = await browser.execute(() => [...document.querySelectorAll('.management-review dt')]
+    .map(term => [term.textContent, term.nextElementSibling?.textContent]));
+  assert.deepEqual(terms.filter(([label]) => label === 'Before'), [['Before', String(before)]]);
+  assert.deepEqual(terms.filter(([label]) => label === 'After'), [['After', String(!before)]]);
+  assert.equal(Object.fromEntries(terms)['Setting ID'], 'project.scm.report.title_numbering');
   const layout = await browser.execute(() => ({ width: innerWidth, scroll: document.querySelector('.management-content').scrollWidth,
     content: document.querySelector('.management-content').clientWidth }));
   assert.ok(layout.width < 600 && layout.scroll <= layout.content + 1, JSON.stringify(layout));
   await choose('apply');
-  const savedStatus = () => browser.execute(() => document.querySelector('.management-settings [role="status"]')?.textContent);
   await waitForSettings(browser, async () => await savedStatus() === 'Workspace settings saved.', 'Workspace Apply did not settle');
   const saved = await savedStatus();
   assert.equal(saved, 'Workspace settings saved.');
@@ -750,7 +820,10 @@ async function exerciseWorkspaceApply(browser) {
   await hub.dom.click('.management-projects [data-project-key="Workspace"] button');
   await report();
   assert.equal(await checked(), !before);
-  return { before, persisted: !before, saved, discarded: true, layout };
+  await hub.dom.click(discard);
+  await hub.wait(() => browser.execute(() => !document.querySelector('.management-settings')), 'Clean draft remained open');
+  await exerciseWorkspaceComponents(browser, hub, installation, workspace, choose, review);
+  return { before, persisted: !before, saved, discarded: true, layout, components: true };
 }
 
 async function exerciseBuildWeave(browser) {
@@ -936,6 +1009,7 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         await exec(installation.python, ['-B', '-I', fixture, 'repository', installation.root], { ...options, cwd: installation.root });
       if (flowsOnly) await exec(installation.python, ['-B', '-I', fixture, 'seed-new-reuse', installation.root],
         { ...options, cwd: installation.root });
+      if (workspaceApply) await fs.writeFile(path.join(installation.root, 'temp', 'workspace-probe'), '', { flag: 'wx' });
       if (buildWeave) await fs.writeFile(path.join(installation.root, 'temp', 'buildweave-probe'), '', { flag: 'wx' });
       if (recoveryOnly || settingsRecovery || registrationScope === 'multi')
         await fs.writeFile(path.join(installation.root, 'temp', 'registration-recovery-probe'), '', { flag: 'wx' });
@@ -949,7 +1023,7 @@ export function projectManagementCase(installed, isolated = true, partial = fals
     async run(browser, context) {
       if (settingsRecovery) return recoverSettingsApply(browser, installation);
       if (buildWeave) return exerciseBuildWeave(browser);
-      if (workspaceApply) return exerciseWorkspaceApply(browser);
+      if (workspaceApply) return exerciseWorkspaceApply(browser, installation);
       if (cancel) return exerciseRename(browser, installation);
       if (rename) {
         const { pid } = await context.snapshot();

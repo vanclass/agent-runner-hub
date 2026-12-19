@@ -2,7 +2,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MutableRefObject } from 'react';
 import { useHubTranslation } from './i18n';
 import { draftKey, type Json, type PathSelection, type SettingsEntry, type SettingsView, type UserAction } from './projectManagement';
-import { DiagnosticDetails, ResultEvidence, Review } from './ProjectDiagnostic';
+import { DiagnosticDetails, ResultEvidence, Review, settingsReview } from './ProjectDiagnostic';
 import { useNativePathPicker } from './useNativePathPicker';
 import { StructureReview, StructureInput, type AccountRequest } from './ProjectStructure';
 import { asRecord } from './projectManagementResults';
@@ -192,7 +192,7 @@ function Row({ entry, select, presentation, view, disabled, edit, browse, picker
     <div>
       {!select && !disclosure(entry) && <strong>{label}</strong>}
       {!select && entry.description && <small>{entry.description}</small>}
-      {!select && entry.state_text && !type && !['choice', 'toggle'].includes(entry.kind) &&
+      {!select && entry.state_text && !type && entry.kind !== 'choice' && !label.includes(entry.state_text) &&
         <small>{entry.state_text}</small>}
       {!select && !type && !entry.state_text && disclosure(entry) && !field?.protected && field?.value != null &&
         <small>{display(field.value)}</small>}
@@ -347,7 +347,7 @@ export function ProjectSettingsView({ view, projectName, active, windowGeneratio
     {view.busy && <p role="status">{t('project.working')}</p>}
     {conversion ? <StructureReview key={view.review_id} view={view} disabled={locked}
       methods={methods} accounts={accounts} edit={dispatch} />
-      : view.review != null && <div className="management-review"><Review value={view.review}
+      : view.review != null && <div className="management-review"><Review value={settingsReview(view.review)}
       settingLabels={view.review_labels} localizeFields /></div>}
     {action?.kind === 'input' && inputIdentity && (structureInput
       ? <StructureInput key={inputIdentity} action={action} disabled={locked || !methods.includes('settings.submit')}

@@ -6,7 +6,8 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
     const listeners = new Map(), callbacks = new Map(), requests = [];
     const workspace = { owner: 'Workspace' };
     const original = { owner: 'Project', project: 'Game', registration_id: 'a'.repeat(32) };
-    const other = { owner: 'Project', project: 'Other', registration_id: 'b'.repeat(32) };
+    const other = { owner: 'Project', project: nested === 'same-name' ? 'Workspace' : 'Other',
+      registration_id: 'b'.repeat(32) };
     const current = [{ ...original, project: 'Renamed' }, workspace, other];
     let callback = 0, connected = 0, conflict = false, settled = true;
     let worker = 1;
@@ -60,6 +61,9 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
     const pick = (kind, field_id, extra) => ({
       kind, field_id, continuation: field_id ? 'settings.set' : 'settings.submit', invoke_actions: [], ...extra,
     });
+    let settledSettings;
+    const reportEdit = { setting_id: 'numbering', before: true, after: false };
+    const change = { ...reportEdit, display_name: 'numbering', scope: 'Workspace', protected: false };
     const projected = () => ({ draft_id: 'settings', interaction_id: 'exact', language: settingsLocale, busy: false,
       closed: false, path: child ? ['child'] : [], screen: 'project_settings_root', user_action: pathInput,
       ...(nested === 'retained' && { recovery: { draft_revision: 'accepted-revision', request_id: 'original-apply',
@@ -67,6 +71,17 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
       breadcrumb_labels: [label('Settings', '설정'), 'Game', ...(child ? [label('Child', '하위')] : [])],
       ...(review && { review_id: 'frozen', review: { changes: [{ setting_id: 'name', display_name: 'Name', after: values.name }] },
         review_labels: { name: label('Name', '이름') } }),
+      ...(review && nested === 'review-evidence' && {
+        review: {
+          initialize: ['.project-config/project.json', '.project-config/components.json'],
+          changes: [change, { setting_id: 'operation.alpha', display_name: 'alpha', before: 'Applied state', after: 'Update' },
+            { setting_id: 'protected', protected: true, after: { present: true, replacement: true } }],
+          setting_changes: [reportEdit, { setting_id: 'numbering', before: null, after: 'distinct' },
+            { setting_id: 'protected', after: 'must-never-display' }],
+          component_operations: [{ component: 'alpha', child: '', action: 'Update', resource: 'digest', disposition: 'Update' }],
+        },
+        review_labels: { numbering: label('Title numbering', '제목 번호'), 'operation.alpha': 'Alpha' },
+      }),
       entries: nested === 'publication-only' ? [row('retry_publish', 'Retry publication')] :
         nested === 'workspace-report' ? [row('scm', 'SCM', { kind: 'expand', expanded: false }),
           row('child', 'Report', { kind: 'navigate', parent_id: 'scm' })] :
@@ -286,6 +301,10 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
         }
         if (settingsFixture && method.startsWith('settings.')) {
           if (params.language) settingsLocale = params.language;
+          if (nested === 'same-name' && method === 'settings.open') {
+            return response({ ...projected(), draft_id: 'draft-' + params.owner,
+              breadcrumb_labels: ['Settings', params.owner, 'Workspace'] });
+          }
           if (method === 'settings.set') {
             if (params.value === 'invalid') return response(undefined, 'rejected',
               { failure_code: 'PROJECT_MANAGEMENT_SETTINGS_INPUT_REJECTED' });
@@ -308,6 +327,26 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
           if (method === 'settings.submit') pathInput = undefined;
           if (method === 'settings.back') child = false;
           if (method === 'settings.review') review = true;
+          if (method === 'settings.view' && settledSettings) return response(settledSettings);
+          if (method === 'settings.apply' && nested === 'component') {
+            const first = params.review_id === 'frozen';
+            if (!first && params.review_id !== 'remaining') throw Error('Wrong Review');
+            const id = first ? 'op1' : 'op2';
+            const admission = { draft_id: 'settings', operation_id: id, interaction_id: 'interaction-' + id,
+              busy: true, entries: [], path: [], screen: 'apply', closed: false };
+            const operation = { owner: 'Workspace', project: 'Game', operation: 'workspace_components',
+              sequence: first ? 2 : 3, terminal: true, request_id: id, state: first ? 'failed' : 'completed',
+              outcome: first ? 'partial' : 'success' };
+            const event = { event: 'completion', action: method, ...admission, operation };
+            if (!first) emit({ kind: 'event', workerId: 2, record: { ...event, interaction_id: 'interaction-op1',
+              operation: { ...operation, outcome: 'failed' } } });
+            emit({ kind: 'event', workerId: 2, record: event });
+            settledSettings = { ...admission, busy: false, closed: !first, ...(first && {
+              review_id: 'remaining', entries: [row('apply', 'Apply')], diagnostic: { failure_code: 'COPY_FAILED' },
+              review: { component_operations: [{ component: 'beta', action: 'Add' }] },
+            }) };
+            return response(admission, 'accepted');
+          }
           if (method === 'settings.retry_publication' || (method === 'settings.apply' &&
               ['live-apply', 'live-apply-failed'].includes(requestFailure))) {
             const operation = method === 'settings.apply' ? 'settings_apply' : 'publication_retry';
@@ -1887,6 +1926,66 @@ for (const completionFirst of [false, true]) {
       .toEqual({ cause: { winerror: 5 } });
     await start.click();
     await expect(page.getByText('BUILDWEAVE_FIXTURE_FAILURE')).toHaveCount(0);
+  });
+}
+
+test('keeps separate drafts for identical Workspace and Project display names', async ({ page }) => {
+  await openManagement(page, 'settings-controls', false, undefined, [], false, 'same-name');
+  await page.getByRole('searchbox').fill('workspace');
+  const items = page.locator('.management-projects button');
+  await expect(items).toHaveText(['Workspace', 'Workspace']);
+  for (const [index, owner] of [[0, 'Workspace'], [1, 'Project'], [0, 'Workspace']]) {
+    await items.nth(index).click();
+    await expect(page.locator('.management-settings')).toHaveAttribute('data-draft-id', 'draft-' + owner);
+    await expect(items.nth(index)).toHaveAttribute('aria-current', 'true');
+  }
+  expect(await page.evaluate(() => window.managementFixture.requests
+    .filter(([method]) => method === 'settings.open').map(([, params]) => params))).toEqual([
+    { owner: 'Workspace', language: 'en' }, { owner: 'Project', project: 'Workspace', language: 'en' },
+  ]);
+});
+
+test('binds Workspace retries to their remaining Review and separates owner-qualified activity', async ({ page }) => {
+  await openManagement(page, 'settings-controls', false, undefined, [
+    { request_id: 'registered', sequence: 1, project: 'Game', operation: 'settings_apply',
+      terminal: true, state: 'completed', outcome: 'success' },
+  ], false, 'component');
+  await page.getByRole('button', { name: 'Workspace', exact: true }).click();
+  await page.getByRole('button', { name: 'Review', exact: true }).click();
+  const apply = page.getByRole('button', { name: 'Apply', exact: true });
+  await apply.click();
+  await expect(page.locator('.management-settings')).toContainText('COPY_FAILED');
+  await expect(page.locator('.management-settings .management-review')).toContainText('beta');
+  await apply.click();
+  await expect(page.locator('.project-result')).toHaveAttribute('data-result-outcome', 'success');
+  await expect.poll(() => projectedResults(page)).toMatchObject([
+    { operationId: 'op1', outcome: 'partial' }, { operationId: 'op2', outcome: 'success' },
+  ]);
+  await page.locator('.project-return').click();
+  const list = page.locator('.project-activity-list');
+  await expect(list.locator('[data-operation-id="registered"] strong')).toHaveText('Game');
+  await expect(list.locator('[data-operation-id="op2"] strong')).toHaveText('Workspace');
+});
+
+for (const target of ['Workspace', 'Game']) {
+  test('presents distinct reviewed evidence in both languages for ' + target, async ({ page }) => {
+    await openManagement(page, 'settings-controls', false, undefined, [], false, 'review-evidence');
+    await page.getByRole('button', { name: target, exact: true }).click();
+    await page.getByRole('button', { name: 'Review', exact: true }).click();
+    const review = page.locator('.management-settings .management-review');
+    for (const text of ['Files to initialize', 'Title numbering', 'Update', 'digest', 'distinct', 'Alpha',
+      '.project-config/project.json', '.project-config/components.json']) {
+      await expect(review.getByText(text, { exact: true })).toHaveCount(1);
+    }
+    await expect(review).not.toContainText('must-never-display');
+    await expect(review.locator('dt').filter({ hasText: /^Before$/ })).toHaveCount(3);
+    await expect(review.getByText('false', { exact: true })).toHaveCount(2);
+    await page.evaluate(() => window.managementFixture.emit({ language: 'ko', theme: 'light' }, 'project-management-appearance'));
+    await expect(review).toContainText('초기화할 파일');
+    await expect(review.getByText('업데이트', { exact: true })).toHaveCount(1);
+    await expect(review.getByText('적용된 상태', { exact: true })).toHaveCount(1);
+    await expect(review).toContainText('제목 번호');
+    await expect(page.locator('.management-path')).toHaveText('설정 · Game');
   });
 }
 

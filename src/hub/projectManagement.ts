@@ -117,7 +117,12 @@ export function settingsCancellation(view: SettingsView, interactionId: string |
 export type RegistrationCompletion = {
   operation_id: string; operation: Exclude<RegistrationKind, 'unlink'>; project_id: string; phase_id: string;
 };
+export function isSettingsApply(operation: string) {
+  return operation === 'settings_apply' || operation === 'workspace_components';
+}
+
 export type Operation = {
+  owner?: ProjectIdentity['owner'];
   request_id: string; project?: string; registration_id?: string | null; operation: string; state: string; outcome?: string;
   sequence?: number; accepted_at?: string | null; started_at?: string | null; completed_at?: string | null;
   owner_presence?: string; cancellation_requested?: boolean;

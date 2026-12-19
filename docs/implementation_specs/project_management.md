@@ -27,7 +27,11 @@ New Project, Link Existing Project, and Project Settings use Runner's `project.m
 
 Settings and registration opens and localized view reads send the current Hub language. A language change reprojects the visible idle draft on its Worker. Hub retains the draft, interaction and Review identity, defers the read during active work, and preserves staged text. [Registration Review](../../src/hub/RegistrationReview.tsx) renders New Project's projected section and row labels directly. Link groups identity, SCM, versioning, and other available configuration under localized headings while retaining the canonical values.
 
-Successful Workspace Report Apply settles synchronously. An exact success reply with the closed Workspace draft shows that the settings were saved and offers Reopen Settings or return to latest activity. Failed or discarded edits do not show this result. The synchronous outcome creates no Runner operation or receipt. The shared native scheduler still observes the Apply request as a job.
+[Settings](../../src/hub/ProjectSettingsView.tsx) uses Runner's entries and breadcrumbs for both owners. Review can include initialization paths or pending Component work with no edited field. The [Review projection](../../src/hub/ProjectDiagnostic.tsx) keeps Runner's labels and protected status, omits matching raw edits and folds matching Component evidence into the reviewed row. Returning leaves edits with Runner. Apply submits only the current Review ID.
+
+[Settings requests](../../src/hub/useProjectManagement.ts) retain a successful closed Apply without an operation ID as a saved result. Workspace initialization and Report changes can finish this way. Reopen Settings starts a fresh draft. Discard and failure do not confirm a save.
+
+For accepted Apply, the [native adapter](../../src-tauri/src/project_management/requests.rs) binds the originating Worker and draft to separate interaction and operation IDs. The [observer](../../src/hub/ProjectOperationObservation.ts) consumes the durable receipt for both `settings_apply` and `workspace_components`. After partial completion or cancellation the matching settled view supplies the remaining Review and its new ID. Hub never reconstructs the outstanding work or retries it automatically.
 
 ## Repository membership and conversion
 
@@ -73,7 +77,7 @@ Registration attempts are identified by their originating Worker, draft, and ope
 
 ## Operation details
 
-The overview selects the highest durable Runner sequence per registered Project across Settings Apply, Project Update, and publication retry. It uses canonical identity and retained rename evidence. Dates display in local PC time as `yyyy-MM-dd HH:mm`, using completion for terminal operations, start for running operations, and acceptance for waiting operations. Missing timestamps display an unavailable marker. A newer success replaces an earlier failure in the overview.
+The overview selects the highest durable Runner sequence per owner-qualified target across Settings Apply, Project Update and publication retry. A Workspace operation never resolves through a registered Project name. Dates display in local PC time as `yyyy-MM-dd HH:mm`, using completion for terminal operations, start for running operations, and acceptance for waiting operations. Missing timestamps display an unavailable marker. A newer success replaces an earlier failure in the overview.
 
 The native adapter holds an accepted assignment until the exact operation receipt or Settings interaction state establishes completion. It reads on the originating connection and reuses terminal event evidence. The Project observer receives Worker-qualified events even between assignments and during shutdown. It retains registration receipts and uses `operations.list` for initial durable activity and explicit overview Refresh. Exact durable reads fill missing outcome, diagnostic, or rename evidence where the retained record is insufficient.
 
@@ -137,6 +141,6 @@ The observer uses matching Runner evidence to associate uncertain delivery with 
 - The focused `project-management-rename` case checks a retained draft across a hidden window, pool reduction, a Workload query on the originating Worker, and pool growth. It renames a disposable Project through Settings and verifies that the durable rename receipt still drives latest activity after Hub restart.
 - The focused `project-management-registration-refresh` case exercises stale eligibility after external Unlink, and explicit overview Refresh after a rename in a second Hub client.
 - The focused `project-management-cancel` case holds the Runner's Project queue, cancels a waiting Settings Apply through the management window, and checks the original Worker's terminal receipt and the retained Project identity.
-- The focused `project-management-workspace-apply` case checks synchronous Report preference persistence, the saved status, reopening, and Discard in a narrow Windows WebView.
+- The focused `project-management-workspace-apply` case covers initialization, Report persistence, Return, saved status, reopening and Discard in a narrow Windows WebView. Disposable tool declarations and a controlled second-copy failure exercise Component cancellation, partial completion, retry, update and removal.
 - The focused `project-management-buildweave` case scripts the disposable launch adapter and checks native cancellation and settled failure details through Hub and Runner.
 - [Renderer regression](../../tests/e2e/project-management.spec.mjs) exercises staged and immediate picker continuations, cancellation, late results, and request absence for directory traversal through a controlled bridge. It also covers exact Review and operation identity, settlement, progress, diagnostics and process loss. [Notification regression](../../tests/e2e/work-notifications.spec.mjs) covers the main Hub projection and operation navigation.

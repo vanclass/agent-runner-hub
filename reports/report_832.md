@@ -1,0 +1,37 @@
+# Session Report
+
+## 1. Task Info
+- Task Number: 832
+- Task Title: Unify Hub Settings review and completion for Workspace and Projects
+- Task Title (KR): Hub 워크스페이스 및 프로젝트 설정 검토와 완료 처리 통합
+- Summary: Align Hub with Runner’s current Settings responses, preserve target identity and verify correction after incomplete operations.
+- Summary (KR): Runner 설정 응답에 맞춰 Hub 처리를 통합하고 대상 식별 및 미완료 작업의 수정 흐름을 검증한다.
+
+## 2. Work Plan
+- Trace Runner responses and events through native validation, Hub requests, drafts, observers and rendered results.
+- Consolidate review evidence and outcome handling while retaining Runner’s authority over actions and writes.
+- Exercise isolated Runner and Hub workflows with focused tests, update affected specifications and separate observed results from WG6 follow-up.
+
+## 3. Work Summary
+- Runner owns eligibility, entries, edits, Review identity, admission and durable effects. Hub now projects Settings Review from the current response in ProjectDiagnostic.tsx and renders it through ProjectSettingsView.tsx for both owners. It retains distinct values, explicit Booleans, protected status, paths and Component metadata. Localized initialization and pending toggle text make no-edit work visible.
+- useProjectManagement.ts retains the exact closed successful Apply as a saved view and ProjectSettingsScreen.tsx shares its reopen control. Removed workspaceApplied, its localization copy and the Project-only job filter. No extra tracker, periodic reads, execution authority or automatic replay. Worker affinity and serialized writes remain necessary for connection-local drafts.
+- ProjectOperationObservation.ts binds live attempts and ProjectOperationDetails.tsx and projectManagementResults.ts consume workspace_components alongside settings_apply. ProjectActivityOverview.tsx uses owner-qualified keys. Settings open still omits Project identity for Workspace. Repository and Product entry, registration recovery and rename still need the corresponding Project evidence.
+- The native adapter already admitted separate interaction and operation IDs. Tightened follow-up Apply view matching in src-tauri/src/project_management/requests.rs. Hub uses Runner's refreshed draft for correction. A second editable Review model or Workspace adapter would duplicate authority and risk replay. No compatibility wrapper or new dependency on a controller was introduced.
+- Checked AgentRunnerHub/PROJECT_POLICY_INDEX.md and applied runner_information_retrieval_policy.md. Updated the existing docs/implementation_specs/project_management.md under IMPLEMENTATION_SPEC_INDEX.md. The existing route covers the same owners and focused tests in tests/e2e/project-management.spec.mjs and tests/native/webdriver/project-management.mjs.
+
+## 4. Validation Evidence
+- Actual Runner integration used the manifest checkout read-only and disposable Git roots. ManagementProtocolTests.test_workspace_transport_review_binding and test_workspace_report_choices_and_apply passed, including current Review, stale ID rejection, both transports and closed success without an operation ID. WorkspaceComponents.test_settings_install_partial_retry_update_remove and test_cancel_waiting_settings_and_reject_resource_drift passed. Direct observations included an empty catalog, clean unchanged Review, Korean breadcrumb 프로젝트 설정 · AgentWorkspace · 보고서 and label 제목 번호 표기. A root-level Report set was rejected as unavailable. Entering Report first succeeded. Workspace open takes language separately from the Project key.
+- The accepted Workspace Settings response carried separate draft_id, interaction_id and operation_id. Completion and the settled view retained all three. The durable receipt used request_id, owner Workspace and operation workspace_components. With the second copy interrupted, Runner reported partial and supplied a different review_id and only beta as remaining. No Runner incompatibility was established.
+- Native adapter and presentation. Direct locked Cargo lacked a source lockfile. Hub's staged node tools/hub-native.mjs test --test-filter project_management passed its exact Rust identity test and TypeScript/Vite build. The initial native fixture imported Runner before generation binding, causing RUNNER_GENERATION_BINDING_CONFLICT. Moving fixture declarations to the management initialization hook resolved it. npm run test:native:probe with project-management-workspace-apply passed against a disposable Runner archive. Background Windows WebView2 showed initialization-only Review, Report true to false, one before/after pair, Return focus, saved status, re-entry and Discard. The 522 px viewport had equal content and scroll widths of 361 px. The same probe checked queue cancellation, partial Add, unchanged first file timestamp on retry, maintenance-only Update, Remove and overview. Declarations and copy failure were controlled in tests/native/webdriver/project-management-external.py. Real Runner performed the writes and settlement. Probe resources released.
+- Controlled renderer checks. npm run test:e2e -- project-management.spec.mjs passed 82 cases including New, Link, Repository groups, ordering, rename, relocation input, cancellation, loss and recovery. After adding identical-name coverage and stronger Korean assertions, seven targeted cases passed including Workspace retry, notifications projection and owner-qualified search. Seven focused work-notifications and runner-restarts checks passed for Project menu, active results, independent updates, inactive tabs and restart.
+- npm run test:i18n failed on unused lifecycle.observationDiagnostic and runtime.control.compatibility. In-memory checkCatalogs on HEAD and current source found exactly the same two issues, independent of the Project keys. No unrelated cleanup. git diff --check, edited-file UTF-8/LF integrity and specification link paths passed. Source review confirmed shared rendering and receipt handling with existing registration, scheduler and recovery authority.
+
+- Registered Project native checks passed. The same staged probe ran project-management-rename and project-settings-recovery, covering Worker affinity, pool changes, retained rename activity after restart, interrupted Apply continuation and presentation failure. Native evidence directories under temp/native-probe were 9d924a28-23cf-497f-80d1-c3d099ab9a36 and dc1c6a37-68db-4699-b7a8-60d8400f60e7.
+- WG6 depends on deploying the corresponding Runner management projection, queue receipts and Component catalog with Hub. Verify the released pair with any actual eligible Workspace tools and Korean WebView2. Korean coverage here was Runner output and controlled Chromium. No live configuration, packaged installation, real Provider service, native physical folder relocation or native New/Link was exercised. Renderer navigation and staging do not establish these external effects.
+
+## 5. User Verification Message
+- Open Project Management and select Workspace. Review lists any initialization paths, Report edits and eligible Component work. Return preserves staged edits. A synchronous save offers Reopen Settings and latest activity. For a partial operation, check the diagnostic and remaining Review before applying again. Disposable integration tests covered these flows without touching live settings.
+
+<!-- TASK_END_RUNTIME_METADATA_BEGIN -->
+artifact_ref_json: {"repository_namespace":"project-d095b183621fc82fa74029d3","task_number":"832","task_workload_id":"330c35c86248475cac3e0b4f23f4ade6"}
+<!-- TASK_END_RUNTIME_METADATA_END -->

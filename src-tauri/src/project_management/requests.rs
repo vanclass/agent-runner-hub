@@ -150,22 +150,35 @@ struct Identity<'a> {
     interaction: &'a str,
     operation: Option<&'a str>,
     registration: bool,
+    settings_apply: bool,
 }
 
 impl<'a> Identity<'a> {
     fn new(request: &'a Request, reply: &'a Value) -> Result<Self, Failure> {
         let value = &reply["result"];
         let registration = request.method.starts_with("project.registration.");
-        let apply = matches!(request.method.as_str(), "project.settings.apply" | "project.settings.retry_publication")
-            || request.method == "project.settings.invoke" && matches!(request.params["action_id"].as_str(), Some("apply" | "retry_publish"));
+        let invoke = request.method == "project.settings.invoke";
+        let settings_apply = request.method == "project.settings.apply"
+            || invoke && request.params["action_id"] == "apply";
+        let apply = settings_apply || request.method == "project.settings.retry_publication"
+            || invoke && request.params["action_id"] == "retry_publish";
         let draft = identity(&value["draft_id"]).filter(|id| request.params["draft_id"] == *id);
         let interaction = identity(&value["interaction_id"]);
         let operation = (registration || apply).then(|| identity(&value["operation_id"])).flatten();
         match (draft, interaction) {
             (Some(draft), Some(interaction)) if (!registration || operation == Some(interaction))
-                && (!apply || operation.is_some()) => Ok(Self { draft, interaction, operation, registration }),
+                && (!apply || operation.is_some()) => Ok(Self {
+                    draft, interaction, operation, registration,
+                    settings_apply,
+                }),
             _ => Err(Failure::new(FailureKind::Transport, "Runner accepted a Project request without its matching draft receipt")),
         }
+    }
+
+    fn matching_view(&self, view: &Value) -> bool {
+        view["draft_id"] == self.draft
+            && (!self.settings_apply || view["interaction_id"] == self.interaction)
+            && (!(self.registration || self.settings_apply) || view["operation_id"].as_str() == self.operation)
     }
 
     fn matching_event(&self, event: &Value) -> bool {
@@ -254,8 +267,7 @@ fn observe(job: &Job, worker_id: u32, connection: &Connection, reply: &Value) ->
             result => result?,
         };
         let view = &response["result"];
-        if view["draft_id"] != identity.draft
-            || identity.registration && view["operation_id"].as_str() != identity.operation {
+        if !identity.matching_view(view) {
             if operation.is_some() {
                 let diagnostic = response.get("diagnostic").filter(|value| value.is_object());
                 let mut operation = presentation_failure(operation, "Runner did not return the matching draft view");
@@ -276,6 +288,30 @@ fn observe(job: &Job, worker_id: u32, connection: &Connection, reply: &Value) ->
             last_view = view.clone();
             job.publish(Update::Progress { worker_id, response, related: None });
         }
+    }
+}
+
+#[test]
+fn accepted_settings_binds_distinct_interaction_and_durable_operation() {
+    let request = Request { method: "project.settings.apply".into(), affinity: Some(2),
+        params: json!({"draft_id":"draft","review_id":"review"}), include_methods: false };
+    let reply = json!({"outcome":"accepted","result":{"draft_id":"draft","busy":true,
+        "interaction_id":"interaction","operation_id":"op"}});
+    let Ok(identity) = Identity::new(&request, &reply) else { panic!("missing Apply identity") };
+    let mut view = json!({"draft_id":"draft","interaction_id":"interaction","operation_id":"op",
+        "busy":false,"review_id":"remaining"});
+    assert!(identity.matching_view(&view));
+    assert!(identity.matching_operation(&json!({"request_id":"op","owner":"Workspace",
+        "operation":"workspace_components","terminal":true,"outcome":"partial"})));
+    assert!(identity.matching_event(&view));
+    for field in ["draft_id", "interaction_id", "operation_id"] {
+        let previous = view[field].take();
+        assert!(!identity.matching_view(&view));
+        assert!(!identity.matching_event(&view));
+        let mut missing = reply.clone();
+        missing["result"][field] = Value::Null;
+        assert!(Identity::new(&request, &missing).is_err());
+        view[field] = previous;
     }
 }
 

@@ -9,6 +9,7 @@ const evidenceFields = new Set([
   'project_identity', 'renamed_from', 'identity',
   'registration_state', 'registration_removed', 'reactivated', 'project_type', 'product_name', 'scm', 'path', 'branch', 'revision',
   'operations', 'operation', 'action', 'effect_id', 'component_id', 'component_operations', 'effects',
+  'component', 'child', 'disposition', 'operation_id', 'expected_condition', 'refresh_error',
   'completed_effect_ids', 'remaining_effect_ids', 'completed_side_effect_ids', 'pending_side_effect_ids',
   'completed_checkpoints', 'completed_operations', 'written_paths', 'missing_configuration',
   'entry_point_publication', 'final_git_publication', 'initial_build', 'publication', 'output_path',
@@ -98,6 +99,9 @@ const reviewFields: Readonly<Record<string, MessageKey>> = {
   project_identity: 'project.reviewFields.project_identity',
   project_type_read_only: 'project.reviewFields.project_type_read_only',
   changes: 'project.reviewFields.changes',
+  initialize: 'project.reviewFields.initialize',
+  resource: 'project.reviewFields.resource',
+  configuration: 'project.reviewFields.configuration',
   component_operations: 'project.reviewFields.component_operations',
   component: 'project.reviewFields.component',
   child: 'project.reviewFields.child',
@@ -151,6 +155,63 @@ export function reviewFieldLabel(key: string): MessageKey | undefined {
   return Object.hasOwn(reviewFields, key) ? reviewFields[key] : undefined;
 }
 
+function sameValue(left: Json, right: Json): boolean {
+  if (left === right) return true;
+  if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false;
+  if (Array.isArray(left)) return Array.isArray(right) && left.length === right.length &&
+    left.every((item, index) => sameValue(item, right[index]));
+  return !Array.isArray(right) && Object.keys(left).length === Object.keys(right).length &&
+    Object.entries(left).every(([key, item]) => Object.hasOwn(right, key) && sameValue(item, right[key]));
+}
+
+function operationFields(operation: Record<string, Json>) {
+  const fields = { ...operation };
+  if (fields.disposition === fields.action) delete fields.disposition;
+  if (!fields.child) delete fields.child;
+  if (!fields.resource) delete fields.resource;
+  if (Array.isArray(fields.configuration) && !fields.configuration.length) delete fields.configuration;
+  return fields;
+}
+
+export function settingsReview(value: Json): Json {
+  const review = record(value);
+  if (value !== review) return value;
+  const result = { ...review };
+  const changes = Array.isArray(review.changes) ? review.changes.map(record) : [];
+  const operations = Array.isArray(review.component_operations) ? review.component_operations.map(record) : [];
+  const edits = Array.isArray(review.setting_changes) ? review.setting_changes.map(record) : [];
+  const remaining = edits.filter(edit => !changes.some(change => change.setting_id === edit.setting_id &&
+    (change.protected || Object.entries(edit).every(([key, item]) => sameValue(item, change[key])))));
+  if (remaining.length) result.setting_changes = remaining;
+  else delete result.setting_changes;
+  const rows = changes.map(change => {
+    const index = operations.findIndex(({ component, child, action, disposition }) =>
+      change.setting_id === 'operation.' + component + (child ? ' / ' + child : '') &&
+      (change.after === disposition || change.after === action || change.before !== 'Applied state'));
+    if (index < 0) return change;
+    const fields = operationFields(operations.splice(index, 1)[0]);
+    if (change.after === fields.action) delete fields.action;
+    if (change.after === fields.disposition) delete fields.disposition;
+    if (fields.component === change.display_name) delete fields.component;
+    return { ...change, ...fields };
+  });
+  if (rows.length) result.changes = rows;
+  else delete result.changes;
+  if (operations.length) result.component_operations = operations.map(operationFields);
+  else delete result.component_operations;
+  return result;
+}
+
+const componentValues: Readonly<Record<string, MessageKey>> = {
+  'Applied state': 'project.reviewFields.appliedState',
+  Add: 'project.reviewFields.add',
+  Remove: 'project.reviewFields.remove',
+  Update: 'project.reviewFields.update',
+  Verify: 'project.reviewFields.verify',
+  MetadataRefresh: 'project.reviewFields.metadataRefresh',
+  'Metadata refresh': 'project.reviewFields.metadataRefresh',
+};
+
 export function Review({ value, settingLabels, localizeFields }: {
   value: Json; settingLabels?: Record<string, string>; localizeFields?: boolean;
 }) {
@@ -160,10 +221,15 @@ export function Review({ value, settingLabels, localizeFields }: {
   if (value && typeof value === 'object') {
     const label = typeof value.setting_id === 'string' && settingLabels &&
       Object.hasOwn(settingLabels, value.setting_id) && settingLabels[value.setting_id];
+    const operation = typeof value.setting_id === 'string' && value.setting_id.startsWith('operation.')
+      || typeof value.component === 'string' && typeof value.action === 'string';
     return <dl>{Object.entries(value).map(([key, item]) => {
       const heading = localizeFields && reviewFieldLabel(key);
+      const translated = localizeFields && operation && ['before', 'after', 'action', 'disposition'].includes(key)
+        && typeof item === 'string' && Object.hasOwn(componentValues, item) && componentValues[item];
+      const content = key === 'display_name' && label ? label : translated ? t(translated) : item;
       return <div key={key}><dt>{heading ? t(heading) : key.replaceAll('_', ' ')}</dt>
-        <dd>{child(key === 'display_name' && label ? label : item)}</dd></div>;
+        <dd>{child(content)}</dd></div>;
     })}</dl>;
   }
   return <>{typeof value === 'string' ? value : value == null ? '—' : JSON.stringify(value)}</>;

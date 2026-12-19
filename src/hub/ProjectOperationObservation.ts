@@ -1,4 +1,4 @@
-import { managementRequest, projectOperationId, registrationKey, type Diagnostic, type ManagementEvent, type ManagementResponse,
+import { isSettingsApply, managementRequest, projectOperationId, registrationKey, type Diagnostic, type ManagementEvent, type ManagementResponse,
   type Operation } from './projectManagement';
 import { asRecord, registrationEffect, type ProjectEffect } from './projectManagementResults';
 
@@ -171,7 +171,7 @@ export class ProjectOperationObservation {
         continue;
       }
       // Only attempts already bound in this Hub are eligible for delivery upon recovery.
-      const settings = item.operation === 'settings_apply' || item.operation === 'publication_retry';
+      const settings = isSettingsApply(item.operation) || item.operation === 'publication_retry';
       if (attempt.binding?.live && settings && attempt.operation.outcome === 'unverified') {
         void this.inspect(key);
       } else if (attempt.binding?.live && item.terminal && !attempt.operation.outcome) {
@@ -187,12 +187,16 @@ export class ProjectOperationObservation {
     const attempt = this.ensure(key, id, operation, binding.project, binding.workerId);
     const configuration = binding.effect === 'settings' || binding.effect === 'publication_retry';
     const acceptedSettings = key === id && !!binding.jobId && configuration &&
-      attempt.operation.operation === operation;
+      (attempt.operation.operation === operation ||
+        isSettingsApply(attempt.operation.operation) && isSettingsApply(operation));
     const differentWorker = attempt.workerId !== binding.workerId;
     if (differentWorker && !acceptedSettings) return;
     const previousJob = attempt.binding?.jobId;
     const retainedTerminal = attempt.operation.terminal && attempt.binding?.draftId !== binding.draftId;
-    if (acceptedSettings && (differentWorker || (previousJob && previousJob !== binding.jobId) || retainedTerminal)) {
+    const crossedInteraction = binding.interactionId && attempt.events.some(event =>
+      event.draft_id !== binding.draftId || event.interaction_id !== binding.interactionId);
+    if (acceptedSettings && (differentWorker || crossedInteraction ||
+        (previousJob && previousJob !== binding.jobId) || retainedTerminal)) {
       attempt.workerId = binding.workerId;
       attempt.operation = { request_id: id, operation, project: binding.project ?? attempt.operation.project,
         sequence: attempt.operation.sequence, accepted_at: attempt.operation.accepted_at,
