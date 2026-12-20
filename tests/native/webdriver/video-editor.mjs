@@ -110,8 +110,10 @@ const format = editor + ' .video-editor-export select';
       const text = async selector => (await hub.dom.state(selector))?.text ?? '';
       const publish = async file => {
         await choose({ target, file, kind: 'save', trigger: () => hub.dom.click(save) });
-        await hub.wait(async () => (await text(editor + ' .video-editor-saved')).includes(path.basename(file)),
-          'Native one-shot export did not report publication of ' + path.basename(file));
+        await hub.dom.click(editor + ' .export-status');
+        await hub.wait(async () => (await text('.export-list article:last-child .video-editor-saved')).includes(path.basename(file)),
+          'Native export did not report publication of ' + path.basename(file));
+        await hub.dom.click('.export-list .settings-close');
       };
       assert.equal(await value(format), 'mp4');
       assert.equal(await browser.execute(selector => document.querySelector(selector).ariaPressed, mode('fast')), 'true');
@@ -197,8 +199,10 @@ const format = editor + ' .video-editor-export select';
       assert.equal(await value(format), 'mov');
       const trimmed = destination.replace(/\.mp4$/i, '-trimmed.mov');
       await publish(trimmed);
-      await hub.dom.click(editor + ' .video-editor-result summary');
-      const timing = await text(editor + ' .video-editor-result details');
+      await hub.dom.click(editor + ' .export-status');
+      await hub.dom.click('.export-list article:last-child summary');
+      const timing = await text('.export-list article:last-child details');
+      await hub.dom.click('.export-list .settings-close');
       assert.match(timing, /00:10\.000/);
       assert.match(timing, /Video source PTS 2–6/);
       assert.match(timing, /Video source PTS 12–18/);
@@ -235,6 +239,60 @@ const format = editor + ' .video-editor-export select';
       await stopWatching(browser);
       return settle();
     },
+  });
+}
+
+// Use a sufficiently long H.264/AAC source so Exact remains active across the second dialog.
+export function videoQueueAcceptance({ runnerRoot, source, destination, choose, settle, inspectOutput }) {
+  return defineNativeCase({
+    id: 'video-editor-queue', presentation: 'focus-required',
+    async ready(browser) { await readyInstalledHub(browser, runnerRoot); },
+    async run(browser, target) {
+      const hub = new HubActions(browser);
+      const before = await digest(source);
+      const copy = destination.replace(/\.mp4$/i, '-copy.mp4');
+      const state = selector => hub.dom.state(selector);
+      const running = '.export-status[data-running="1"]';
+      await enter(hub);
+      await choose({ target, file: source, kind: 'open', trigger: () => hub.dom.click(openButton) });
+      await hub.wait(async () => (await playback(browser))?.width > 0 && !(await state(save)).disabled,
+        'Source did not become playable', 90000);
+      const loaded = await playback(browser);
+      await hub.dom.click(editor + ' .video-editor-modes button:last-child');
+      await choose({ target, file: destination, kind: 'save', trigger: () => hub.dom.click(save) });
+      await hub.wait(() => state(editor + ' ' + running), 'Exact was not running');
+      await seek(hub, 2, 2);
+      await hub.dom.click(transport);
+      await hub.wait(async () => (await playback(browser)).time > 2.15, 'Playback stalled');
+      await hub.dom.click(transport);
+      const played = await playback(browser);
+      await hub.dom.click(editor + ' .video-editor-modes button:first-child');
+      await choose({ target, file: copy, kind: 'save', trigger: () => hub.dom.click(save) });
+      const queued = running + '[data-queued="1"]';
+      await hub.wait(() => state(editor + ' ' + queued), 'Fast did not queue behind Exact');
+      await hub.dom.click(close);
+      await hub.wait(async () => !await state(editor), 'Editor remained open');
+      assert.ok(await state('.toolbar > ' + queued));
+      await hub.dom.click('.toolbar > ' + queued);
+      const states = () => browser.execute(() => [...document.querySelectorAll('.export-list article')]
+        .map(node => node.dataset.state));
+      const first = await states();
+      assert.deepEqual(first, ['running', 'queued']);
+      await hub.wait(async () => (await states()).every(value => !['running', 'queued'].includes(value)),
+        'Queue did not drain', 300000);
+      assert.deepEqual(await states(), ['completed', 'completed'], (await state('.export-list')).text);
+      assert.equal(await digest(copy), before);
+      assert.equal(await digest(source), before);
+      const output = await inspectOutput(destination);
+      assert.ok(Math.abs(output.duration - loaded.duration) < .1);
+      await hub.dom.click('.export-list .settings-close');
+      await enter(hub);
+      const retained = await playback(browser);
+      assert.ok(retained.paused && retained.source === loaded.source);
+      await hub.dom.click(close);
+      return { played, first, output, byteCopyVerified: true, retained };
+    },
+    async settle(browser) { await stopWatching(browser); return settle(); },
   });
 }
 

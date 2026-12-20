@@ -104,6 +104,8 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
     invoke: async (command, args) => {
       if (command === 'hub_attach') return { epoch: 1, sessions: [], edits: {} };
       if (['hub_checkpoint', 'hub_detach', 'pty_promote', 'pty_release'].includes(command)) return;
+      if (command === 'video_export_exit') return true;
+      if (command === 'video_editor' && args.action.kind === 'exports') return { jobs: [], revision: 0 };
       if (command === 'shutdown_hub') command = 'plugin:window|destroy';
       if (command === 'hub_instance_language') return;
       if (command === 'hub_process_update') return;

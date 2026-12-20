@@ -62,7 +62,7 @@ impl Operation<'_> {
 pub struct Failure {
     code: &'static str,
     detail: String,
-    destination: Option<PathBuf>,
+    pub(super) destination: Option<PathBuf>,
 }
 
 impl Failure {
@@ -88,6 +88,7 @@ pub struct Reply {
     cleanup_errors: Vec<Value>,
 }
 
+#[derive(Clone)]
 pub struct Service {
     installation: Installation,
     entry: PathBuf,
@@ -95,6 +96,14 @@ pub struct Service {
 }
 
 impl Service {
+    #[cfg(test)]
+    pub(super) fn fixture(root: &str) -> Self {
+        Self {
+            installation: Installation { root: root.into(), python: String::new(), interpreter: String::new() },
+            entry: PathBuf::new(), readiness: None,
+        }
+    }
+
     pub fn resolve(location: &str) -> Result<Self, Failure> {
         let installation = installation::resolve(location)
             .map_err(|error| Failure::new(error.code, error.detail))?;

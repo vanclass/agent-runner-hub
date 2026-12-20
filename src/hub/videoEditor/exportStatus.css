@@ -1,0 +1,20 @@
+.export-status, .export-list article button {
+  color: var(--text);
+  background: var(--toolbar);
+  border: 1px solid var(--border);
+  padding: 5px 9px;
+  border-radius: 6px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.export-status:hover, .export-list article button:hover { background: var(--hover); }
+.toolbar > .export-status { order: 1; margin-left: auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.video-editor > .export-status { position: absolute; right: 60px; top: 12px; max-width: 55%; }
+.video-editor-fullscreen > .export-status { display: none; }
+.hub-dialog.export-list { width: min(620px, 92vw); max-height: 82dvh; overflow: auto; font-size: 13px; }
+.export-list article { border-top: 1px solid var(--border); padding-block: 14px; overflow-wrap: anywhere; line-height: 1.6; }
+.export-list article header { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.export-list article header strong { margin-right: auto; }
+.export-list article > div { color: var(--muted); }
+.export-list .export-issue { padding: 8px; margin-top: 6px; background: var(--toolbar); color: var(--text); white-space: pre-wrap; }
+.export-list summary { cursor: pointer; }

@@ -69,7 +69,7 @@ export class VideoMedia {
     return this.request<MediaOpen>({ kind: 'open_drop', path });
   }
   save(title: string, assetKey: string, selection: ExportSelection) {
-    return this.request<MediaReply<MediaExport> | null>({
+    return this.request<boolean | null>({
       kind: 'save', title, asset_key: assetKey, ranges: selection.ranges,
       mode: selection.mode, output_format: selection.outputFormat,
     });

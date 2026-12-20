@@ -29,9 +29,16 @@ export function useHubWindowLifecycle(sessions: Pick<RunnerSessions, 'intentiona
     const exit = async () => {
       if (removed || shuttingDown || exiting) return;
       exiting = true;
+      const exports = (wait: boolean | null) => invoke<boolean>('video_export_exit', { wait });
+      let reserved = false;
       let resumePreparation: (() => void) | undefined;
       try {
-        if (!await confirmExit(lifetime.signal) || removed) return;
+        reserved = await exports(false);
+        if (!reserved) {
+          if (removed || !await confirmExit(lifetime.signal, true) || removed) return;
+          reserved = await exports(true);
+        }
+        if (!reserved || removed || !await confirmExit(lifetime.signal) || removed) return;
         await settleManagement();
         resumePreparation = shutdown();
         await sessionInvoke('shutdown_hub');
@@ -40,6 +47,7 @@ export function useHubWindowLifecycle(sessions: Pick<RunnerSessions, 'intentiona
         shuttingDown = false;
         report(error);
       } finally {
+        if (reserved && !shuttingDown) await exports(null).catch(report);
         exiting = false;
       }
     };

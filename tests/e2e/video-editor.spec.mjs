@@ -1,7 +1,7 @@
 import { test, expect } from '../../.project-config/managed/web-app-testing/fixture.mjs';
 import { appItem, appTrigger, chooseAppPreference, openAppEntry } from './application-menu.mjs';
 
-async function simulateMedia(page, status = 'ready', originalStreamCopy = false, drag = false) {
+async function simulateMedia(page, status = 'ready', originalStreamCopy = false) {
   await page.addInitScript(() => {
     // Playback events are controlled here. Windows WebView2 and the service have separate checks.
     Object.defineProperty(navigator, 'userAgent', { value: 'Windows Hub renderer fixture' });
@@ -42,16 +42,29 @@ async function simulateMedia(page, status = 'ready', originalStreamCopy = false,
     };
     media.load = function() {};
   });
-  await page.goto('/tests/fixtures/hub.html' + (drag ? '?drag' : ''));
+  await page.goto('/tests/fixtures/hub.html?drag');
   await expect(appTrigger(page, 'tools')).toBeVisible();
   await page.evaluate(({ initialStatus, originalStreamCopy }) => {
     const bridge = window.__TAURI_INTERNALS__;
     const invoke = bridge.invoke;
     bridge.convertFileSrc = key => 'asset-fixture:' + key;
     window.mediaCalls = [];
+    const jobs = [];
+    let revision = 0;
+    const changed = () => {
+      ++revision;
+      void bridge.invoke('plugin:event|emit', { event: 'video-exports-changed' });
+    };
     bridge.invoke = async (command, args) => {
       if (command !== 'video_editor') return invoke(command, args);
       const { action } = args;
+      if (action.kind === 'exports') return structuredClone({ revision, jobs });
+      if (action.kind === 'cancel_export') {
+        jobs[action.job].state = 'canceled';
+        changed();
+        return;
+      }
+      if (action.kind === 'export_folder') { window.folderJob = action.job; return; }
       window.mediaCalls.push(action);
       const reply = (result, extras = {}) => ({ ok: true, result, error: null, response_error: null, cleanup_errors: [], ...extras });
       switch (action.kind) {
@@ -77,18 +90,32 @@ async function simulateMedia(page, status = 'ready', originalStreamCopy = false,
       };
       case 'save': {
         const attempt = window.mediaCalls.filter(call => call.kind === 'save').length;
-        if (attempt === 1) return reply(null, { ok: false, error: { code: 'DESTINATION_EXISTS', phase: 'publish' } });
-        if (action.mode === 'exact') return reply({ published: true, output_path: 'C:/Selected/final.mp4',
-          effective_ranges: action.ranges, effective_duration: 6 });
-        return new Promise(resolve => {
-          window.finishSave = () => resolve(reply({ published: true, output_path: 'C:/Selected/final.mov',
-            effective_ranges: action.ranges, effective_duration: 2,
-            effective_audio_ranges: [{ range_index: 0, source_range: { start: 8.005333, end: 9.002667 },
-              output_range: { start: 0, end: 1 } }] }, {
-            ok: false, response_error: { code: 'RESPONSE_FAILED', phase: 'response' },
-            error: { code: 'OPERATION_CLEANUP_FAILED', phase: 'release' },
-          }));
-        });
+        const job = { id: jobs.length, mode: action.mode, destination: 'C:/Selected/final.' + action.output_format };
+        jobs.push(job);
+        if (attempt === 1) {
+          job.state = 'failed';
+          job.reply = reply(null, { ok: false, error: { code: 'DESTINATION_EXISTS', phase: 'publish' } });
+        } else if (window.holdQueue && attempt > 2) job.state = 'queued';
+        else if (action.mode === 'exact') {
+          job.state = 'completed';
+          job.reply = reply({ published: true, output_path: 'C:/Selected/final.mp4',
+            effective_ranges: action.ranges, effective_duration: 6 });
+        } else {
+          job.state = 'running';
+          window.finishSave = () => {
+            job.state = 'completed';
+            job.reply = reply({ published: true, output_path: 'C:/Selected/final.mov',
+              effective_ranges: action.ranges, effective_duration: 2,
+              effective_audio_ranges: [{ range_index: 0, source_range: { start: 8.005333, end: 9.002667 },
+                output_range: { start: 0, end: 1 } }] }, {
+              ok: false, response_error: { code: 'RESPONSE_FAILED', phase: 'response' },
+              error: { code: 'OPERATION_CLEANUP_FAILED', phase: 'release' },
+            });
+            changed();
+          };
+        }
+        changed();
+        return true;
       }
       case 'fullscreen':
       case 'release':
@@ -129,8 +156,7 @@ async function holdMedia(page, ...kinds) {
         window.finishMedia[args.action.kind] = outcome => {
           delete window.finishMedia[args.action.kind];
           if (outcome === 'cancel') resolve(null);
-          else if (outcome === 'conflict') resolve({ ok: false, result: null,
-            error: { code: 'SOURCE_DESTINATION_CONFLICT', phase: 'publish' }, cleanup_errors: [] });
+          else if (outcome === 'conflict') reject({ code: 'DESTINATION_RESERVED' });
           else if (outcome === 'fail') reject({ code: 'SOURCE_INVALID' });
           else resolve(invoke(command, args));
         };
@@ -873,13 +899,15 @@ test('a selection request owns saving through failure, retry and result review',
   });
   await expect(button).toBeDisabled();
   await expect(dialog.locator('.video-editor-save')).toBeDisabled();
-  await expect(dialog.getByText('Fast save · Preserves original quality')).toBeVisible();
+  await expect(dialog.locator('.video-editor-loading')).toBeHidden();
   await finishMedia(page, 'save');
-  await expect(dialog.locator('.video-editor-issue')).toContainText('DESTINATION_EXISTS');
+  await dialog.locator('.export-status').click();
+  await expect(page.locator('.export-list')).toContainText('DESTINATION_EXISTS');
+  await page.keyboard.press('Escape');
   expect(await page.evaluate(() => window.startedMedia)).toEqual(['save']);
   await button.click();
   await finishMedia(page, 'save', 'conflict');
-  await expect(dialog.locator('.video-editor-issue')).toContainText('SOURCE_DESTINATION_CONFLICT');
+  await expect(dialog.locator('.video-editor-issue')).toContainText('DESTINATION_RESERVED');
   await expect(dialog.locator('.video-editor-range')).toContainText('Duration 00:02.000');
   await expect(segments).toHaveCount(2);
   await expect(segments.last()).toHaveAttribute('aria-pressed', 'true');
@@ -887,11 +915,65 @@ test('a selection request owns saving through failure, retry and result review',
   await finishMedia(page, 'save');
   await page.waitForFunction(() => !!window.finishSave);
   await page.evaluate(() => window.finishSave());
-  await expect(dialog.locator('.video-editor-result')).toContainText('00:02.000');
+  await dialog.locator('.export-status').click();
+  await expect(page.locator('.export-list .video-editor-result')).toContainText('00:02.000');
+  await page.keyboard.press('Escape');
   await expect(dialog.locator('.video-editor-range')).toContainText('Duration 00:02.000');
   await expect(segments.last()).toHaveAttribute('aria-pressed', 'true');
   expect(await page.evaluate(() => window.mediaCalls.filter(call => call.kind === 'save').map(call => call.ranges)))
     .toEqual([[{ start: 8, end: 10 }], [{ start: 8, end: 10 }]]);
+});
+
+test('background export leaves playback, history, source and dismissal independent', async ({ page }) => {
+  const { dialog, video, split, segments } = await timelineFixture(page);
+  const save = dialog.locator('.video-editor-save');
+  await page.evaluate(() => { window.holdQueue = true; });
+  await save.click();
+  await save.click();
+  const status = dialog.locator('.export-status');
+  await expect(status).toHaveAttribute('data-running', '1');
+  await expect(dialog.locator('.video-editor-loading')).toBeHidden();
+  await dialog.locator('.video-editor-transport button').first().click();
+  await expect(video).toHaveJSProperty('paused', false);
+  await dialog.locator('.video-editor-transport button').first().click();
+  await expect(video).toHaveJSProperty('paused', true);
+  await dialog.getByRole('slider', { name: 'Seek in the edited video' }).press('Home');
+  await position(video, 9);
+  await split.click();
+  await expect(segments).toHaveCount(2);
+  const history = dialog.locator('.video-editor-history');
+  await history.first().click();
+  await expect(segments).toHaveCount(1);
+  await history.last().click();
+  await expect(segments).toHaveCount(2);
+  await dialog.locator('.video-editor-modes button').last().click();
+  await dialog.locator('.video-editor-export-selection').click();
+  await expect(status).toHaveAttribute('data-queued', '1');
+  await dialog.locator('.video-editor-tools > button').nth(1).click();
+  await expect(video).toHaveCount(0);
+  await dialog.locator('.video-editor-tools > button').first().click();
+  await expect(split).toBeEnabled();
+  await save.click();
+  await expect(status).toHaveAttribute('data-queued', '2');
+  await dialog.locator('.settings-close').click();
+  await expect(dialog).toBeHidden();
+  await page.locator('.toolbar > .export-status').click();
+  const list = page.locator('.export-list');
+  await expect(list.locator('article')).toHaveCount(4);
+  await list.getByText('Cancel waiting export').first().click();
+  await expect(list.locator('[data-state="canceled"]')).toHaveCount(1);
+  await page.keyboard.press('Escape');
+  await openAppEntry(page, 'tools', 'video-editor');
+  await expect(status).toHaveAttribute('data-queued', '1');
+  await expect(segments).toHaveCount(1);
+  await position(video, 10);
+  await page.evaluate(() => window.finishSave());
+  await expect(status).toHaveAttribute('data-running', '0');
+  await expect(video).toHaveJSProperty('currentTime', 10);
+  await expect(segments).toHaveCount(1);
+  const calls = await page.evaluate(() => window.mediaCalls.filter(call => call.kind === 'save'));
+  expect(calls[2]).toMatchObject({ mode: 'exact', output_format: 'mp4', ranges: [{ start: 9, end: 13 }] });
+  expect(calls[3].asset_key).not.toBe(calls[2].asset_key);
 });
 
 test('replacing a source discards export review and blocks stale acceptance', async ({ page }) => {
@@ -1443,7 +1525,7 @@ test('timeline modifiers, keyboard, drags and cancellation preserve the preview'
 
 test('Video Editor uses its own timeline, retains source order and preserves a published result with cleanup errors', async ({ page }) => {
   await page.setViewportSize({ width: 1000, height: 700 });
-  await simulateMedia(page, 'ready', false, true);
+  await simulateMedia(page);
   await holdMedia(page, 'save', 'hide');
   const runnerRows = await page.locator('.runner-row').count();
 
@@ -1498,45 +1580,40 @@ test('Video Editor uses its own timeline, retains source order and preserves a p
 
   const save = dialog.getByRole('button', { name: 'Save full video', exact: true });
   const loader = dialog.locator('.video-editor-loading');
-  const status = dialog.locator('.video-editor-status');
+  const status = page.locator('.export-list');
   const stage = dialog.locator('.video-editor-stage');
   const toolbar = dialog.locator('.video-editor-toolbar');
   const layout = [await stage.boundingBox(), await toolbar.boundingBox()];
   await save.click();
-  await expect(loader).toBeVisible();
-  await expect(loader).toContainText('Saving video…');
-  await expect(loader.locator('small')).toHaveText('Fast save · Preserves original quality');
-  await expect(status).toBeEmpty();
+  await expect(loader).toBeHidden();
   expect([await stage.boundingBox(), await toolbar.boundingBox()]).toEqual(layout);
   await finishMedia(page, 'save');
-  await expect(loader).toBeHidden();
-  await expect(dialog.getByRole('alert')).toContainText('That file already exists');
+  await dialog.locator('.export-status').click();
+  await expect(status).toContainText('That file already exists');
+  await page.keyboard.press('Escape');
   await save.click();
-  await expect(loader).toBeVisible();
+  await expect(loader).toBeHidden();
   await scriptedDropEvent(dialog.locator('.video-editor-stage'), 'enter', ['C:/Selected/clip.mp4']);
   await expect(page.locator('.video-editor-drop-active')).toHaveCount(0);
   await scriptedDropEvent(dialog.locator('.video-editor-stage'), 'drop', ['C:/Selected/clip.mp4']);
   await expect(dialog.getByRole('alert')).toContainText('Wait for the current action to finish');
   await dialog.getByRole('button', { name: 'Close', exact: true }).click();
-  await expect(loader).toHaveText('Waiting for save to finish…');
-  await expect(status).toBeEmpty();
   await finishMedia(page, 'save');
-  await page.waitForFunction(() => !!window.finishSave);
-  await page.evaluate(() => window.finishSave());
-  await expect(loader).toBeHidden();
-  await expect(status).toContainText('Review the result');
-  await expect(status).toContainText('Saved to C:/Selected/final.mov');
-  await dialog.getByText('Exported timing · 00:02.000').click();
-  await expect(dialog.getByText('AAC source 8.005333–9.002667 s · Output 0–1 s')).toBeVisible();
-  await expect(dialog.getByRole('alert')).toContainText('problem delivering');
-  await dialog.getByText('Details', { exact: true }).click();
-  await expect(dialog.getByText('OPERATION_CLEANUP_FAILED')).toBeVisible();
-  await dialog.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(loader).toHaveText('Closing the editor…');
-  await expect(loader).toBeVisible();
   await finishMedia(page, 'hide');
-  await expect(page.locator('dialog.video-editor[open]')).toHaveCount(0);
-  await expect(appTrigger(page, 'tools')).toBeFocused();
+  await expect(dialog).toBeHidden();
+  await page.locator('.toolbar > .export-status[data-running="1"]').click();
+  await expect(status).toContainText('Running');
+  await page.evaluate(() => window.finishSave());
+  await expect(status).toContainText('Saved to C:/Selected/final.mov');
+  await status.getByText('Exported timing · 00:02.000').click();
+  await expect(status.getByText('AAC source 8.005333–9.002667 s · Output 0–1 s')).toBeVisible();
+  await expect(status).toContainText('problem delivering');
+  await expect(status).toContainText('OPERATION_CLEANUP_FAILED');
+  await status.getByText('Open output folder').click();
+  await expect.poll(() => page.evaluate(() => window.folderJob)).toBe(1);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.toolbar > .export-status')).toBeFocused();
   expect(await page.evaluate(() => window.mediaCalls.map(call => call.kind)))
     .toEqual(['status', 'open', 'save', 'save', 'hide']);
   expect(await page.evaluate(() => window.mediaCalls.find(call => call.kind === 'save')))
@@ -1544,7 +1621,7 @@ test('Video Editor uses its own timeline, retains source order and preserves a p
   await expect(page.locator('.runner-row')).toHaveCount(runnerRows);
 });
 
-test('Exact save overlays the paused fullscreen preview and clears on settlement', async ({ page }) => {
+test('Exact Save As guards fullscreen interaction and leaves results in the queue', async ({ page }) => {
   await simulateMedia(page);
   await holdMedia(page, 'save');
   await chooseAppPreference(page, 'settings', 'language', 'ko');
@@ -1566,25 +1643,22 @@ test('Exact save overlays the paused fullscreen preview and clears on settlement
   const frame = await video.evaluate(element => element.currentTime);
   const layout = [await stage.boundingBox(), await toolbar.boundingBox()];
   await save.click();
-  await expect(loader).toBeVisible();
-  await expect(loader).toContainText('비디오 저장 중…');
-  await expect(loader.locator('small')).toHaveText('정밀 저장 · MP4 인코딩');
+  await expect(loader).toBeHidden();
+  await expect(save).toBeDisabled();
   await expect(video).toHaveJSProperty('paused', true);
   await expect(video).toHaveJSProperty('currentTime', frame);
   expect([await stage.boundingBox(), await toolbar.boundingBox()]).toEqual(layout);
   await finishMedia(page, 'save', 'cancel');
   await expect(loader).toBeHidden();
   await expect(save).toBeEnabled();
-  await expect(dialog.locator('.video-editor-status')).toBeEmpty();
-  await expect(dialog.getByRole('alert')).toHaveCount(0);
-  for (const outcome of ['failure', 'success']) {
+  await expect(dialog.locator('.export-status')).toHaveCount(0);
+  for (let attempt = 0; attempt < 2; attempt++) {
     await save.click();
-    await expect(loader).toBeVisible();
-    await finishMedia(page, 'save');
     await expect(loader).toBeHidden();
-    if (outcome === 'failure') await expect(dialog.getByRole('alert')).toBeVisible();
-    else await expect(dialog.locator('.video-editor-saved')).toContainText('C:/Selected/final.mp4');
+    await finishMedia(page, 'save');
+    await expect(save).toBeEnabled();
   }
+  await expect(dialog.locator('.export-status')).toContainText('완료 1');
   expect(await page.evaluate(() => window.mediaCalls.filter(call => call.kind === 'save')
     .map(({ mode, output_format }) => [mode, output_format]))).toEqual([['exact', 'mp4'], ['exact', 'mp4']]);
   await page.setViewportSize({ width: 1536, height: 864 });
@@ -1613,7 +1687,7 @@ test('chooser loading waits for playback preparation and preserves edits when ac
   await expect(loader).toHaveText('Opening video…');
   await expect(loader).toBeVisible();
   await expect(dialog.locator('.video-editor-drop-formats')).toHaveCount(0);
-  await expect(dialog.locator('.video-editor-status')).toBeEmpty();
+  await expect(dialog.locator('.export-status')).toHaveCount(0);
   await finishMedia(page, 'open');
   await expect(video).toBeVisible();
   await expect(play).toBeDisabled();
@@ -1668,7 +1742,7 @@ test('closing during a media check replaces its activity and proceeds to closure
   await dialog.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(loader).toHaveText('Waiting for the operation to finish…');
   await expect(loader).toBeVisible();
-  await expect(dialog.locator('.video-editor-status')).toBeEmpty();
+  await expect(dialog.locator('.export-status')).toHaveCount(0);
   await finishMedia(page, 'status');
   await expect(loader).toHaveText('Closing the editor…');
   await expect(loader).toBeVisible();
@@ -1677,7 +1751,7 @@ test('closing during a media check replaces its activity and proceeds to closure
 });
 
 test('scripted Tauri file drops exclusively reach the editor and preserve edits after rejection', async ({ page }) => {
-  await simulateMedia(page, 'ready', false, true);
+  await simulateMedia(page);
   await openAppEntry(page, 'tools', 'video-editor');
   const dialog = page.locator('.video-editor');
   const preview = dialog.locator('.video-editor-stage');
@@ -1787,7 +1861,7 @@ test('declining installation does not cache a missing runtime', async ({ page })
 test('compact Tools opens the localized editor and install requires an explicit click', async ({ page }, testInfo) => {
   // Initialize on the desktop layout, then exercise the compact entry.
   await page.setViewportSize({ width: 800, height: 620 });
-  await simulateMedia(page, 'installation_required', false, true);
+  await simulateMedia(page, 'installation_required');
   await holdMedia(page, 'install');
   await chooseAppPreference(page, 'view', 'theme', 'black');
   await chooseAppPreference(page, 'settings', 'language', 'ko');

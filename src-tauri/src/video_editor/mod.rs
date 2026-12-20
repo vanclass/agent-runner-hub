@@ -1,4 +1,5 @@
 mod asset;
+mod exports;
 mod service;
 #[cfg(test)]
 mod tests;
@@ -16,6 +17,7 @@ use tauri_plugin_dialog::DialogExt;
 
 #[derive(Default)]
 pub struct Editor {
+    exports: Arc<exports::Exports>,
     session: Mutex<Option<Session>>,
     drop_selection: Mutex<Option<DropSelection>>,
     asset: Mutex<Option<PlaybackAsset>>,
@@ -49,6 +51,7 @@ struct Session {
     previous_fullscreen: Option<bool>,
 }
 
+#[derive(Clone)]
 struct Source {
     path: PathBuf,
     asset_key: String,
@@ -84,6 +87,9 @@ pub enum Action {
     Save { title: String, asset_key: String, ranges: Vec<Range>, mode: ExportMode, output_format: String },
     Fullscreen { enabled: bool },
     Hide,
+    Exports,
+    CancelExport { job: usize },
+    ExportFolder { job: usize },
     Resume { location: String },
     Release { asset_key: String },
 }
@@ -176,6 +182,9 @@ impl Editor {
                 }
                 Ok(json!(valid))
             }
+            Action::Exports => Ok(self.exports.snapshot()),
+            Action::CancelExport { job } => self.exports.cancel(window.app_handle(), job),
+            Action::ExportFolder { job } => self.exports.folder(job),
             Action::Hide => {
                 let session = self.session.lock().unwrap();
                 if session.as_ref().is_some_and(|current| current.id == id) {
@@ -250,17 +259,20 @@ impl Editor {
         let destination = destination.into_path()
             .map_err(|error| Failure::new("DESTINATION_INVALID", error.to_string()))?;
 
-        let session = self.active(id)?;
-        let session = session.as_ref().unwrap();
-        let source = session.source(asset_key)?;
-        serialize(session.service.run(Operation::Edit {
-            source: &source.path, destination: &destination, ranges, source_sha256: &source.sha256,
-            mode, output_format,
-        })?)
+        let request = {
+            let session = self.active(id)?;
+            let session = session.as_ref().unwrap();
+            exports::Request {
+                source: session.source(asset_key)?.clone(), service: session.service.clone(),
+                destination, ranges: ranges.to_vec(), mode, output_format: output_format.to_owned(),
+            }
+        };
+        self.exports.submit(window.app_handle(), request)
     }
 
     fn shutdown(&self) {
         self.stopping.store(true, Ordering::Release);
+        self.exports.prepare_exit(true);
         self.clear(&mut self.session.lock().unwrap());
     }
 }
@@ -343,6 +355,13 @@ pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
         }
         _ => {}
     }
+}
+
+pub fn prepare_exit<R: Runtime>(app: &AppHandle<R>, wait: Option<bool>) -> bool {
+    let editor = app.state::<Arc<Editor>>();
+    if let Some(wait) = wait { return editor.exports.prepare_exit(wait); }
+    editor.exports.resume();
+    true
 }
 
 pub fn shutdown<R: Runtime>(app: &AppHandle<R>) {

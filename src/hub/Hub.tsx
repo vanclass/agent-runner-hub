@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { discardLegacyAccountUsage, transientHub } from './hubStorage';
 import { checkpoint, retained, inventory, reportRendering } from './hubAttachment';
 import { RunnerSessions } from './RunnerSessions';
+import { ExportStatus } from './videoEditor/ExportStatus';
 import { useHubWindowLifecycle } from './useHubWindowLifecycle';
 import { Sidebar } from './Sidebar';
 import { useProductRuns } from './ProductRunActions';
@@ -285,6 +286,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
   return <div ref={dropHost} className="hub" data-theme={theme}>
     <AccountAvatarProvider overrides={preferences.value.accountAvatars} commit={commitAvatar}>
     <header className="toolbar">
+      <ExportStatus />
       {!setupRequired &&
         <ApplicationMenu {...appPreferences} workspace={workspace} projectStatus={projectStatus} videoDrop={fileDrop.videoDrop}
           openProcesses={openProcesses}

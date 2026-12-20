@@ -5,6 +5,7 @@ import { errorText, HubError, msg, t, useHubTranslation } from './i18n';
 import type { RunnerRemovalTarget } from './model';
 
 type Decision = {
+  exports: boolean;
   targets: RunnerRemovalTarget[];
   resolve: (approved: boolean) => void;
   reject: (error: unknown) => void;
@@ -15,9 +16,9 @@ export function useHubExitConfirmation(getTargets: () => RunnerRemovalTarget[]) 
   const [decision, setDecision] = useState<Decision>();
   const pending = useRef<Decision>();
 
-  const confirmExit = useCallback(async (signal: AbortSignal) => {
-    const targets = getTargets();
-    if (!targets.length) return true;
+  const confirmExit = useCallback(async (signal: AbortSignal, exports = false) => {
+    const targets = exports ? [] : getTargets();
+    if (!exports && !targets.length) return true;
     const window = getCurrentWindow();
     try {
       const wasHidden = !await window.isVisible();
@@ -31,7 +32,7 @@ export function useHubExitConfirmation(getTargets: () => RunnerRemovalTarget[]) 
       const abort = () => pending.current?.resolve(false);
       signal.addEventListener('abort', abort, { once: true });
       const approved = await new Promise<boolean>((resolve, reject) => {
-        const request = { targets, resolve, reject };
+        const request = { targets, resolve, reject, exports };
         pending.current = request;
         setDecision(request);
       }).finally(() => signal.removeEventListener('abort', abort));
@@ -53,11 +54,12 @@ export function useHubExitConfirmation(getTargets: () => RunnerRemovalTarget[]) 
 
   const dialog = decision && <ConfirmationDialog title={t('hubExit.title')}
     describedBy="hub-exit-consequence hub-exit-targets"
-    cancelLabel={t('hubExit.cancel')} confirmLabel={t('hubExit.confirm')}
+    cancelLabel={t(decision.exports ? 'videoEditor.cancelExit' : 'hubExit.cancel')}
+    confirmLabel={t(decision.exports ? 'videoEditor.exitAfter' : 'hubExit.confirm')}
     onCancel={() => decision.resolve(false)} onConfirm={() => decision.resolve(true)}
     onPresentationError={presentationFailed}
     description={<>
-      <p id="hub-exit-consequence">{t('hubExit.consequence')}</p>
+      <p id="hub-exit-consequence">{t(decision.exports ? 'videoEditor.exitPrompt' : 'hubExit.consequence')}</p>
       <dl id="hub-exit-targets" className="tab-close-target">
         {decision.targets.map(({ id, name, risk }) => <div key={id}>
           <dt>{name}</dt><dd>{t(risk === 'active' ? 'hubExit.active' : 'hubExit.unknown')}</dd>

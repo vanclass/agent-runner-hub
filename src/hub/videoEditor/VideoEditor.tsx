@@ -4,67 +4,24 @@ import type { VideoDropDestination } from '../hubFileDrop';
 import { msg, useHubTranslation, type HubText, type MessageKey } from '../i18n';
 import type { RunnerInstallation } from '../runnerInstallation';
 import { EditedVideo, type SelectedVideo } from './EditedVideo';
-import { ExportResult } from './ExportControls';
+import { ExportStatus } from './ExportStatus';
+import { mediaIssue, nativeIssue, type Issue } from './mediaIssue';
 import { PreviewLoading } from './PreviewLoading';
 import { ShortcutList, type HistoryCommand } from './shortcuts';
-import { VideoMedia, videoEditorAvailable, type ExportSelection, type MediaDiagnostic, type MediaExport, type MediaOpen, type MediaStatus, type MediaReply } from './mediaService';
+import { VideoMedia, videoEditorAvailable, type ExportSelection, type MediaOpen, type MediaStatus, type MediaReply } from './mediaService';
 import { duration, timeLabel } from './timeline';
 import './videoEditor.css';
 
-type Operation = { stage: 'checking' | 'installing' | 'opening' | 'releasing' | 'resuming' }
-  | { stage: 'saving'; mode: ExportSelection['mode'] };
-type Issue = { text: HubText; diagnostics: MediaDiagnostic[] };
+type Operation = { stage: 'checking' | 'installing' | 'opening' | 'releasing' | 'resuming' | 'choosing' };
 const stageText = {
   checking: 'videoEditor.checking', installing: 'videoEditor.installing',
   releasing: 'videoEditor.closeVideo', resuming: 'videoEditor.checking',
-  opening: 'videoEditor.opening', saving: 'videoEditor.saving',
+  opening: 'videoEditor.opening', choosing: 'videoEditor.saveTitle',
 } as const satisfies Record<Operation['stage'], MessageKey>;
 const closeText = {
-  waitingForSave: 'videoEditor.waitingForSave',
   waiting: 'videoEditor.waitingForOperation',
   closing: 'videoEditor.closing',
 } as const satisfies Record<string, MessageKey>;
-
-const messages: Record<string, MessageKey> = {
-  DESTINATION_EXISTS: 'videoEditor.destinationExists',
-  DESTINATION_INVALID: 'videoEditor.destinationInvalid',
-  DESTINATION_FORMAT_MISMATCH: 'videoEditor.destinationInvalid',
-  SOURCE_DESTINATION_CONFLICT: 'videoEditor.destinationInvalid',
-  SOURCE_CHANGED: 'videoEditor.sourceChanged',
-  SOURCE_INVALID: 'videoEditor.sourceInvalid',
-  DROP_NOT_ADMITTED: 'videoEditor.dropRetry',
-  VIDEO_REQUIRED: 'videoEditor.sourceInvalid',
-  STREAMS_UNSUPPORTED: 'videoEditor.sourceInvalid',
-  TIMING_UNPROVEN: 'videoEditor.timingUnsupported',
-  EDITOR_INSTALLATION_CHANGED: 'videoEditor.installationChanged',
-  MEDIA_SERVICE_MISSING: 'videoEditor.unavailable',
-  MEDIA_INSPECTION_UNSUPPORTED: 'videoEditor.inspectionUnsupported',
-  VIDEO_EDIT_UNQUALIFIED: 'videoEditor.unsupported',
-  FAST_FORMAT_UNSUPPORTED: 'videoEditor.fastUnavailable',
-  FAST_BOUNDARY_UNSUPPORTED: 'videoEditor.fastBoundary',
-  FAST_JOIN_UNSUPPORTED: 'videoEditor.fastJoin',
-  EDITOR_FULLSCREEN_FAILED: 'videoEditor.fullscreenFailed',
-};
-
-function mediaIssue(reply: MediaReply<unknown>, readiness?: MediaDiagnostic): Issue | undefined {
-  const diagnostics = [reply.error, reply.response_error, readiness, ...reply.cleanup_errors]
-    .filter((item): item is MediaDiagnostic => !!item);
-  if (!diagnostics.length && reply.ok) return undefined;
-  const named = diagnostics.find(item => Object.hasOwn(messages, item.code));
-  return { text: msg(named ? messages[named.code] : reply.response_error ? 'videoEditor.responseIssue' : 'videoEditor.issue'),
-    diagnostics };
-}
-
-function nativeIssue(error: unknown): Issue {
-  const value = error && typeof error === 'object'
-    ? error as { code?: string; detail?: string; destination?: string } : undefined;
-  const code = value?.code ?? 'HUB_MEDIA_UNAVAILABLE';
-  return {
-    text: value?.destination ? msg('videoEditor.unverified', { path: value.destination })
-      : msg(messages[code] ?? (code === 'HUB_MEDIA_UNAVAILABLE' ? 'videoEditor.unavailable' : 'videoEditor.issue')),
-    diagnostics: [{ code, phase: 'hub', detail: value?.detail ?? String(error) }],
-  };
-}
 
 export const VideoEditor = memo(function VideoEditor({ visible, installation, videoDrop, onClose }: {
   visible: boolean;
@@ -80,10 +37,10 @@ export const VideoEditor = memo(function VideoEditor({ visible, installation, vi
   const historyKey = useRef<HistoryCommand>(null);
   const [boundRoot, setBoundRoot] = useState<string>();
   const root = installation?.root;
-  const pending = useRef<{ stage: Operation['stage']; task: Promise<void> }>();
+  const pending = useRef<Promise<void>>();
   const closing = useRef(false);
   const [operation, setOperation] = useState<Operation>();
-  const [closeState, setCloseState] = useState<keyof typeof closeText | 'review'>();
+  const [closeState, setCloseState] = useState<keyof typeof closeText>();
   const stage = operation?.stage;
   const [readiness, setReadiness] = useState<string>();
   const [extensions, setExtensions] = useState<string[]>([]);
@@ -91,7 +48,6 @@ export const VideoEditor = memo(function VideoEditor({ visible, installation, vi
   const [dropIssue, setDropIssue] = useState<HubText>();
   const [source, setSource] = useState<SelectedVideo>();
   const [issue, setIssue] = useState<Issue>();
-  const [result, setResult] = useState<MediaExport>();
   const [fullscreen, setFullscreen] = useState(false);
   const transitioning = useRef(false);
 
@@ -109,7 +65,7 @@ export const VideoEditor = memo(function VideoEditor({ visible, installation, vi
       pending.current = undefined;
       setOperation(undefined);
     });
-    pending.current = { stage: next.stage, task };
+    pending.current = task;
   }
 
   const changed = !!source && root !== boundRoot;
@@ -150,7 +106,6 @@ export const VideoEditor = memo(function VideoEditor({ visible, installation, vi
     perform({ stage: 'releasing' }, async () => {
       await media.release(source.assetKey);
       setSource(undefined);
-      setResult(undefined);
       if (available && root && (changed || !readiness)) await checkStatus(root);
     });
   }
@@ -168,18 +123,13 @@ export const VideoEditor = memo(function VideoEditor({ visible, installation, vi
       operationResult(reply);
       if (preview && reply.result) {
         setSource({ ...preview, probe: reply.result });
-        setResult(undefined);
       }
     });
   }
 
   function save(assetKey: string, selection: ExportSelection) {
-    perform({ stage: 'saving', mode: selection.mode }, async () => {
-      setResult(undefined);
-      const reply = await media.save(t('videoEditor.saveTitle'), assetKey, selection);
-      if (!reply) return;
-      setResult(reply.result?.published ? reply.result : undefined);
-      operationResult(reply);
+    perform({ stage: 'choosing' }, async () => {
+      await media.save(t('videoEditor.saveTitle'), assetKey, selection);
     });
   }
 
@@ -202,13 +152,8 @@ export const VideoEditor = memo(function VideoEditor({ visible, installation, vi
     const running = pending.current;
     try {
       if (running) {
-        setCloseState(running.stage === 'saving' ? 'waitingForSave' : 'waiting');
-        await running.task;
-        if (running.stage === 'saving') {
-          // Let the user see the destination or uncertainty even if Close was pressed during export.
-          setCloseState('review');
-          return;
-        }
+        setCloseState('waiting');
+        await running;
       }
       setCloseState('closing');
       if (videoEditorAvailable()) await media.hide();
@@ -225,13 +170,9 @@ export const VideoEditor = memo(function VideoEditor({ visible, installation, vi
   }
 
   const busy = !visible || !!stage || !!closeState;
-  const activity = stage === 'resuming' || closeState === 'review' ? null
+  const activity = stage === 'resuming' || stage === 'choosing' ? null
     : closeState ? { message: t(closeText[closeState]) }
-    : operation ? {
-      message: t(stageText[operation.stage]),
-      secondary: operation.stage === 'saving'
-        ? t(operation.mode === 'fast' ? 'videoEditor.savingFast' : 'videoEditor.savingExact') : undefined,
-    } : undefined;
+    : operation ? { message: t(stageText[operation.stage]) } : undefined;
   const canOpen = boundRoot === root && available && readiness === 'ready' && !busy;
   const extensionList = extensions.map(extension => `.${extension}`).join(', ');
   const supportsPath = (path: string) => extensions.includes(/\.([^.\\/]+)$/.exec(path)?.[1].toLowerCase() ?? '');
@@ -273,10 +214,6 @@ export const VideoEditor = memo(function VideoEditor({ visible, installation, vi
     <ShortcutList open={help} toggle={() => setHelp(value => !value)} />
   </div>;
   const feedback = <>
-    <div className="video-editor-status" role="status">
-      {closeState === 'review' && t('videoEditor.settleResult')}
-      {result && <ExportResult result={result} />}
-    </div>
     {changed && <div role="alert">{t('videoEditor.installationChanged')}</div>}
     {source && !changed && readiness === 'installation_required' &&
       <button type="button" onClick={install} disabled={busy}>{t('videoEditor.install')}</button>}
@@ -322,6 +259,7 @@ export const VideoEditor = memo(function VideoEditor({ visible, installation, vi
         if (!event.repeat) void toggleFullscreen();
       }
     }}>
+    <ExportStatus />
     {source && <div className="video-editor-header">
       <span className="video-editor-source" title={source.name}>{source.name}</span>
       <span className="video-editor-length">{t('videoEditor.sourceDuration', { duration: timeLabel(duration(source.probe.source_range)) })}</span>

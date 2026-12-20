@@ -45,7 +45,7 @@ pub fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
         desktop_notifications::desktop_notifications_region, desktop_notifications::desktop_notifications_click,
         desktop_notifications::desktop_notifications_client_failure,
         crate::work_completion_url::work_completion_url,
-        shutdown_hub, hub_window::configure_hub_tray, hub_window::activate_hub, project_management::project_management_open,
+        shutdown_hub, video_export_exit, hub_window::configure_hub_tray, hub_window::activate_hub, project_management::project_management_open,
         project_management::project_management_appearance, project_management::project_management_destination,
         project_management::project_management_set_title,
         project_management::requests::project_management_submit, project_management::requests::project_management_continue,
@@ -115,8 +115,24 @@ pub fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
 
 #[cfg(windows)]
 #[tauri::command]
+async fn video_export_exit<R: Runtime>(window: Window<R>, wait: Option<bool>) -> Result<bool, String> {
+    if window.label() != "main" { return Err("Expected Hub window".into()); }
+    #[cfg(all(target_arch = "x86_64", feature = "native-io"))]
+    return tauri::async_runtime::spawn_blocking(move ||
+        crate::video_editor::prepare_exit(window.app_handle(), wait)
+    ).await.map_err(|error| error.to_string());
+    #[cfg(not(all(target_arch = "x86_64", feature = "native-io")))]
+    Ok(true)
+}
+
+#[cfg(windows)]
+#[tauri::command]
 async fn shutdown_hub<R: Runtime>(window: Window<R>, epoch: u64) -> Result<(), String> {
     if window.label() != "main" { return Err("Expected Hub window".into()); }
+    #[cfg(all(target_arch = "x86_64", feature = "native-io"))]
+    if !crate::video_editor::prepare_exit(window.app_handle(), Some(false)) {
+        return Err("Video exports are pending.".into());
+    }
     window.state::<Arc<Sessions>>().begin_shutdown(window.label(), epoch)?;
     let result = window.state::<crate::hub_view::View>().shutdown(window.app_handle());
     if result.is_err() { window.state::<Arc<Sessions>>().cancel_shutdown(); }

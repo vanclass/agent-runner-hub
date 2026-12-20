@@ -74,6 +74,36 @@ for (const hasTab of [false, true]) {
   });
 }
 
+test('exit waits for video exports only after approval and tray hiding remains independent', async ({ page }) => {
+  await ready(page, { tray: true });
+  await page.evaluate(() => {
+    const bridge = window.__TAURI_INTERNALS__;
+    const invoke = bridge.invoke;
+    bridge.invoke = (command, args) => {
+      if (command !== 'video_export_exit') return invoke(command, args);
+      if (!args.wait) return Promise.resolve(false);
+      return new Promise(resolve => { window.finishExports = () => resolve(true); });
+    };
+  });
+  await closeButton(page);
+  await page.getByText('Cancel exit', { exact: true }).click();
+  expect((await tray(page)).commands).not.toContain('external_work_settle');
+  await page.evaluate(() => window.__nativeFixture.openTrayWindow());
+  await openAppMenu(page, 'settings');
+  await appItem(page, 'close-behavior').click();
+  await page.getByRole('menuitemradio', { name: 'Send to Tray' }).click();
+  await page.keyboard.press('Escape');
+  await expect.poll(async () => (await tray(page)).configuration.closeBehavior).toBe('tray');
+  await closeButton(page);
+  expect((await tray(page)).visible).toBe(false);
+  await requestExit(page);
+  await page.getByText('Exit after exports finish').click();
+  await page.waitForFunction(() => !!window.finishExports);
+  expect((await tray(page)).commands).not.toContain('external_work_settle');
+  await page.evaluate(() => window.finishExports());
+  await expect.poll(async () => (await tray(page)).commands.slice(-2)).toEqual(['external_work_settle', 'destroy']);
+});
+
 test('visible X prompts for active work and tray mode retains the same draft and session', async ({ page }) => {
   await ready(page, { tray: true }); await assign(page); await create(page);
   await row(page, 'Runner 1').locator('.nav-row').click();

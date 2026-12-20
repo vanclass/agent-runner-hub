@@ -381,7 +381,7 @@ export function useEditedPlayer(assetKey: string, probe: MediaProbe, ranges: rea
     automaticRecovery.current = false;
     if (!busyNow.current) reload('automatic');
     else {
-      // Opening, saving and closing keep priority; recovery starts after they settle.
+      // Opening, choosing a destination and closing keep priority; recovery starts after they settle.
       deferredRecovery.current = true;
       transition({ phase: 'recovering', attempt: 'automatic' });
     }
