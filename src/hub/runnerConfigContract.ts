@@ -195,7 +195,7 @@ export type FeatureResult = { id: number; feature: 'language' | 'startup_default
   admission: 'unconfirmed' | 'queued' | 'rejected' | 'not-sent'; phase?: string | null; code?: string | null;
   reply?: unknown };
 const quoted = String.raw`"(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)`;
-const value = '(?:' + quoted + String.raw`|[^\s,;"']+)`;
+const value = '(?:' + quoted + String.raw`|[^\s,;"'][^\s,;]*)`;
 const assignment = String.raw`["']?[ \t]*[:=][ \t]*`;
 const cookiePair = String.raw`[^\s=;,"']+[ \t]*=[ \t]*` + value + '?';
 const credential = new RegExp([

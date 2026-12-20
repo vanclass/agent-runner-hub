@@ -612,7 +612,10 @@ fn diagnostic_credentials_preserve_individual_causes() {
         "api_version": 1, "code": "PRIMARY", "error_code": "ORIGINAL",
         "actual_result": "refresh_token='hidden part' denied",
         "recommended_next_action": "check channel",
-        "messages": ["before password=\"one two\" after", "Cookie: a=one; b=\"two three\"; retry later"],
+        "messages": ["before password=\"one two\" after", "Cookie: a=one; b=\"two three\"; retry later",
+            "password=demo'part denied", "Cookie: id=demo'part; next=sample",
+            "token=demo\"part expired", "Cookie: id=demo\"part; next=sample; retry now",
+            "password=\"one\\\" two\" invalid"],
         "secondary_diagnostics": [{"code": "SECONDARY", "message": "Authorization: Basic abc== denied"},
             {"messages": ["api-key='one two' token=three", "Bearer abc sk-1234567890123456", "last"]}]
     }).as_object().unwrap().clone());
@@ -622,7 +625,9 @@ fn diagnostic_credentials_preserve_individual_causes() {
     let reply = serde_json::to_value(&result.reply).unwrap();
     assert_eq!(reply["actual_result"], "refresh_token=[redacted] denied");
     assert_eq!(result.diagnostics, ["ORIGINAL", "before password=[redacted] after",
-        "Cookie: [redacted]; retry later", "refresh_token=[redacted] denied", "check channel",
+        "Cookie: [redacted]; retry later", "password=[redacted] denied", "Cookie: [redacted]",
+        "token=[redacted] expired", "Cookie: [redacted]; retry now", "password=[redacted] invalid",
+        "refresh_token=[redacted] denied", "check channel",
         "SECONDARY", "Authorization: Basic [redacted] denied",
         "api-key=[redacted] token=[redacted]", "Bearer [redacted] [redacted]", "last"]);
 }

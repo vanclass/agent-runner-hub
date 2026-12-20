@@ -25,14 +25,18 @@ test('Quick Settings renders ordered transport causes without credential fragmen
     const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
     native.invoke = async (command, args) => {
       if (command === 'runner_feature' && args.request.request.operation === 'session_config.plan')
-        throw Error('FIRST "password": "one hidden" denied\nCookie: a=hidden; b=private\nLAST check channel');
+        throw Error('FIRST "password": "one hidden" denied\nCookie: a=hidden; b=private\n'
+          + "password=demo'part denied\nCookie: id=demo'part; next=sample\n"
+          + 'token=demo"part expired\nCookie: id=demo"part; next=sample; retry now\nLAST check channel');
       return invoke(command, args);
     };
   });
   await chooseQuick(page, 'Model', 'm2');
   const failure = page.locator('.runner-output-diagnostic');
-  await expect(failure).toContainText(/FIRST "password": \[redacted\] denied\s+Cookie: \[redacted\]\s+LAST check channel/);
-  await expect(failure).not.toContainText(/hidden|private/);
+  await expect(failure).toContainText('FIRST "password": [redacted] denied Cookie: [redacted] '
+    + 'password=[redacted] denied Cookie: [redacted] token=[redacted] expired '
+    + 'Cookie: [redacted]; retry now LAST check channel');
+  await expect(failure).not.toContainText(/hidden|private|demo|part|sample/);
 });
 
 test('unreadable configuration receipts leave running tab and independent controls intact', async ({ page }) => {

@@ -873,7 +873,7 @@ impl Protocol {
 fn mask_diagnostic(text: &mut String) {
     static SECRET: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         let quoted = r#""(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)"#;
-        let value = format!(r#"(?:{quoted}|[^\s,;"']+)"#);
+        let value = format!(r#"(?:{quoted}|[^\s,;"'][^\s,;]*)"#);
         let assignment = r#"["']?[ \t]*[:=][ \t]*"#;
         let pair = format!(r#"[^\s=;,"']+[ \t]*=[ \t]*{value}?"#);
         regex::Regex::new(&format!(
