@@ -285,8 +285,12 @@ the installation's configured integration.
 
 Supply `--runner-root` with the existing normally configured Runner Workspace root containing
 `src/runner/__main__.py` and `local/runtime/python-env/`.
-The standalone `tests/native/preview-views.mjs` cases read this root from
-`HUB_RUNNER_ACCEPTANCE_ROOT`.
+The standalone `tests/native/preview-views.mjs` and `tests/native/verified-settings.mjs`
+cases read this root from `HUB_RUNNER_ACCEPTANCE_ROOT`. On Windows, run
+`node --test tests/native/verified-settings.mjs` to check English and Korean
+Settings, numeric preferences, Runner help and restart in a background Hub.
+This case stages a disposable Runner from the installed repository's HEAD
+and reuses its Python dependencies.
 The fresh application profile needs its own installation
 selection; no user Hub profile is copied. The actual installation form/native
 resolver verifies the managed runtime before the Hub session owner launches a new

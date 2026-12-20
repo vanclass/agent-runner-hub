@@ -78,18 +78,6 @@ Settings → External Runner count controls the [shared Workload and Project poo
 
 `RunnerWorkspace.ts` owns the independent workspace record, and `runnerInstallation.ts` owns the installation verification and storage handoff. The preference projection includes no authentication material, PTY identity, terminal contents, drafts, instruction bodies, reference state or uncertain execution outcomes.
 
-## Unity Sandbox Count
-
-On Windows after installation verification, Settings → Unity Sandbox Count (Unity 샌드박스 수) follows External Runner Count. The [menu](../../src/hub/ApplicationMenu.tsx) shows the host value. [The setting](../../src/hub/useUnitySandboxCount.ts) reads it again when the numeric editor opens so another participant’s changes become visible. Editing, cancelling and dismissing a draft leave the pool untouched. Apply waits for native confirmation before returning to the menu. A failed read offers retry and a failed save keeps the draft.
-
-The [Windows adapter](../../src-tauri/src/desktop_terminal/unity_pool.rs) accepts requests from the main window and reuses the installation verified by [Runner resolution](../../src-tauri/src/desktop_terminal/runner.rs). It runs `unity-sandbox-count get` or `unity-sandbox-count set COUNT` in a bounded, non-interactive process. No Runner tab, external worker or active Project is required. Runner alone determines the effective value, validates changes and owns storage. Hub keeps no persistent copy.
-
-The menu and editor share an outstanding read. A successful response requires exit zero and a positive decimal string in Runner’s JSON. A save also requires an exact match with the submission. A conflict or uncertain save offers Refresh to replace the draft with the current value. Hub never repeats a write automatically. When the parser rejects the command without a machine response, the editor suggests updating Runner or selecting a compatible installation.
-
-Runner checks this host-wide limit across installations and Projects at managed validation admission. An increase allows eligible waiters to claim slots on demand. A decrease lets current allocations drain. Retained Libraries and independently launched Editors consume no allocation. Installation, identity, exclusive and ownership checks still apply. Neither Hub nor Runner needs a restart.
-
-See the [renderer scenarios](../../tests/e2e/unity-sandbox-count.spec.mjs) for simulated desktop interactions and the native module’s disposable configuration tests for file handling.
-
 ## Notification sounds
 
 The first item in Work → Notification Sounds is the global sound toggle (알림음). HubPreferences stores `notificationSoundsEnabled` independently of category selections. New and older records without this flag enable automatic playback. Switching it off skips new automatic playback while current sounds finish. Editing, saving and previewing a category remain available. Switching it on uses the current selections for future events.

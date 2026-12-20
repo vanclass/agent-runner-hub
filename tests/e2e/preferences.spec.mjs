@@ -4,6 +4,9 @@ import { installRunnerTransport } from '../fixtures/runner-transport.mjs';
 
 test.use({ locale: 'ko-KR', navigationTimeout: 60_000 });
 test.setTimeout(90_000);
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => { window.hubFixtureEvents = true; });
+});
 const key = 'agent-runner-hub.preferences.v1';
 const defaults = { version: 1, language: 'en', theme: 'light', singleEntry: {}, confirmRunnerRemoval: true };
 const defaultSounds = { projectCompleted: null, projectFailed: null, projectRequest: null, workloadCompleted: null, workloadFailed: null };
@@ -20,9 +23,20 @@ test('external Runner count starts after verification, resizes live, and restore
   await location.fill('/fixture/install');
   await page.getByRole('button', { name: 'Verify and Start', exact: true }).click();
   await expect.poll(counts).toEqual([2]);
-  await openAppEntry(page, 'settings', 'external-runners');
+  await openAppMenu(page, 'settings');
+  const external = appItem(page, 'external-runners');
+  await external.click();
   const field = page.getByRole('spinbutton', { name: 'External Runner Count' });
   const apply = page.getByRole('button', { name: 'Apply', exact: true });
+  await expect(field).toHaveValue('2');
+  await field.fill('3');
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(external).toBeFocused();
+  await external.press('ArrowDown');
+  await expect(appItem(page, 'shortcuts')).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(external).toBeFocused();
+  await external.press('Enter');
   await expect(field).toHaveValue('2');
   await field.fill('0');
   await apply.click();
@@ -31,6 +45,8 @@ test('external Runner count starts after verification, resizes live, and restore
   await field.fill('1');
   await apply.click();
   await expect.poll(counts).toEqual([2, 1]);
+  await expect(external).toBeFocused();
+  await expect(external.locator('.menu-value')).toHaveText('1');
   expect(await page.evaluate(key => JSON.parse(localStorage.getItem(key)).externalRunnerCount, key)).toBe(1);
   await page.reload();
   await expect.poll(counts).toEqual([1]);
@@ -474,6 +490,7 @@ test('application menu fits an open flyout after resize', async ({ page }) => {
 
 test('application menu retains compact pointer and keyboard navigation', async ({ page }) => {
   await page.setViewportSize({ width: 400, height: 550 });
+  await page.addInitScript(() => Object.defineProperty(navigator, 'userAgent', { value: 'Macintosh' }));
   await page.goto('/tests/fixtures/hub.html');
   const compact = appTrigger(page, 'compact');
   const parent = page.locator('#application-menu-panel');

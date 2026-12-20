@@ -208,10 +208,6 @@ impl ExternalWorkManager {
         });
     }
 
-    pub(crate) fn verified_installation(&self) -> Option<Arc<Installation>> {
-        self.schedule.lock().unwrap().verified.clone()
-    }
-
     pub(crate) fn remember_installation(&self, value: Installation) {
         self.schedule.lock().unwrap().verified = Some(Arc::new(value));
     }
