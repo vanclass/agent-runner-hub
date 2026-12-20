@@ -135,8 +135,8 @@ test('restored tabs and rapid sidebar additions connect independently after a sl
   await expect.poll(() => page.evaluate(() => [...window.__nativeFixture.sessions.keys()])).toHaveLength(5);
   await page.locator('.runner-row .nav-row').first().click();
   await page.clock.fastForward(45000);
-  await expect(page.getByText('Waiting for Runner to connect…')).toBeVisible();
-  await expect(page.locator('.runner-output-status').getByRole('button')).toHaveCount(0);
+  await expect(page.locator('.hub-activity')).toContainText('Waiting for Runner to connect…');
+  await expect(page.locator('.runner-output-status')).toHaveCount(0);
   await page.evaluate(async () => {
     const fixture = window.__nativeFixture;
     const control = fixture.sessions.get('pty-1').control;

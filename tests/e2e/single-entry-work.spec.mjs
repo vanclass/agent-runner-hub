@@ -495,7 +495,12 @@ test('work Single Entry settles matching Discussion before the Work start marker
   await origin.fill('Discuss this exact image');
   await origin.press('Enter');
   await expect.poll(() => page.evaluate(() => window.__nativeFixture.deliveredSets.length)).toBe(1);
+  const footer = page.locator('.hub-activity');
+  await expect(page.locator('.runner-composer')).toBeVisible();
+  await expect(footer).toContainText('Waiting for Runner to confirm delivery');
+  await expect(page.locator('.runner-output-status')).toHaveCount(0);
   await home(page);
+  await expect(footer).toContainText('Waiting for Runner to confirm delivery');
   const detail = () => origin.evaluate(element => {
     let fiber = element[Object.keys(element).find(key => key.startsWith('__reactFiber$'))];
     while (fiber && !fiber.memoizedProps?.entry) fiber = fiber.return;
@@ -513,6 +518,7 @@ test('work Single Entry settles matching Discussion before the Work start marker
     await fixture.publish('pty-1');
   });
   await expect.poll(detail).toBe('work.retained');
+  await expect(footer).toBeEmpty();
   await expect(origin).toBeEditable();
   const publish = (state_revision) => page.evaluate(async state_revision => {
     const fixture = window.__nativeFixture;
@@ -523,6 +529,7 @@ test('work Single Entry settles matching Discussion before the Work start marker
   await expect.poll(detail).toBe('work.retained');
   await publish(5);
   await expect.poll(detail).toBe('work.liveStarted');
+  await expect(footer).toBeEmpty();
   await expect(origin).toHaveValue('');
   await expect(page.locator('.attachment-chip')).toHaveCount(0);
   const evidence = await page.evaluate(() => {

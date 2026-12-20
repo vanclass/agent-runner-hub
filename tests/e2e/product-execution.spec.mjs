@@ -268,6 +268,8 @@ for (const mode of ['design-run', 'art-run']) {
       await input(page).fill(padded);
       await input(page).press('Control+Enter');
       await expect.poll(() => page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.work?.terminal, id)).toBe(true);
+      await expect(page.locator('.hub-activity')).toBeEmpty();
+      await expect(page.locator('.runner-output-status')).toHaveCount(0);
       expect(await deliveries(page, id)).toEqual({ work: [[padded, 0]], runs: [], brief: [] });
       await input(page).fill('next draft');
       await settleDiscussion(page, id, result);

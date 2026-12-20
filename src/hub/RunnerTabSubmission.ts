@@ -4,7 +4,7 @@ import type { RunnerControl } from './runnerControl';
 import { controlTiming } from './runnerControlTransport';
 import { exactRunArgument, isRunnerCommand, isWorkDeliveryCommand, runnerCommandName } from './RunnerCommands';
 import { instructionRoute, RouteError, submissionDestination, verifyRoute, type InstructionRoute } from './instructionRoute';
-import { isInputDelivery, isWork, type WorkAttempt } from './runnerWork';
+import { isWork, type WorkAttempt } from './runnerWork';
 import { RunnerReferenceSelection } from './referenceSelection';
 import { copy, record, same } from './runnerConfigContract';
 import { foregroundInteraction, type RunnerInput } from './runnerInput';
@@ -13,7 +13,7 @@ import type { RunnerProcess } from './RunnerProcess';
 import type { RunnerConfigRestoration } from './RunnerConfigRestoration';
 import type { RunnerTerminalPresentation } from './RunnerTerminalPresentation';
 import type { RunnerView } from './model';
-import { presentSubmission, rejectedInstruction, SubmissionQueue, submitInstruction, submissionOutcome,
+import { awaitingAdmission, presentSubmission, rejectedInstruction, SubmissionQueue, submitInstruction, submissionOutcome,
   type SubmissionReceipt } from './runnerSubmission';
 
 import { isDesignMode, productCheckpoint, selectedArt } from './runnerRunContract';
@@ -37,7 +37,7 @@ export class RunnerTabSubmission {
   composerCompact = false;
   private readonly submissions = new SubmissionQueue();
   private workSubmissionsPending = 0;
-  private executingProduct = false;
+  private executingProduct: boolean | WorkAttempt = false;
   private readonly receipts = new Map<SubmissionReceipt, { input: ReturnType<PendingInputs['begin']>; selection?: RunnerReferenceSelection;
     inline?: boolean; revision?: number; detail: RunnerView['detail'] }>();
   private draftRevision = 0;
@@ -53,11 +53,11 @@ export class RunnerTabSubmission {
 
   get hasPendingWork() { return this.workSubmissionsPending > 0; }
   get progress() {
-    if (this.hasPendingWork) return msg('runtime.session.deliveryPending');
+    const discussion = typeof this.executingProduct === 'object' && this.executingProduct;
+    if (this.hasPendingWork && (!discussion || awaitingAdmission(discussion)))
+      return msg('runtime.session.deliveryPending');
     for (const receipt of this.receipts.keys()) {
-      if (!('notSent' in receipt) || receipt.uncertain) continue;
-      return msg(receipt.work?.admission === 'admitted' && !isInputDelivery(receipt.work)
-        ? 'runtime.session.preparingWork' : 'runtime.session.deliveryPending');
+      if (awaitingAdmission(receipt)) return msg('runtime.session.deliveryPending');
     }
   }
   get canCompose() {
@@ -339,10 +339,13 @@ export class RunnerTabSubmission {
           const attempt = await control.work.submit(text, selection.deliveryLease, input.ticket);
           receipt = attempt;
           if (!selection.ownsPendingReferences) selection.finishSubmission(false);
+          this.executingProduct = attempt;
+          this.host.changed();
           if (await this.discussionSucceeded(attempt, context, input)) {
             selection.finishSubmission(true);
             selection.dispose();
             this.inputs.finish(input);
+            this.executingProduct = true;
             return this.runAfterDiscussion(context, input, attempt);
           }
         } else {
@@ -403,7 +406,6 @@ export class RunnerTabSubmission {
   private async runAfterDiscussion(context: InstructionRoute, delivered: ReturnType<PendingInputs['begin']>,
     attempt: WorkAttempt) {
     const { control } = this;
-    this.presentation.notifications.publish(delivered, { text: msg('runtime.session.discussionDelivered') });
     const input = this.inputs.begin('');
     input.connection = delivered.connection;
     input.designBinding = control.typedRun.currentDesignBinding;

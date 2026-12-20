@@ -280,8 +280,8 @@ export function taskActivity(source, id = 'task-activity') {
           const held = await mountedRunner(browser, 'state');
           console.log('Before retries', held.work?.state, held.work?.owner, held.work?.submission_request_id,
             held.observation?.execution.work_blocker, held.sidebar);
-          await hub.wait(() => browser.execute(() => [...document.querySelectorAll('.runner-output-status')]
-            .some(node => node.checkVisibility() && node.innerText.includes('Preparing work'))), 'Missing preparation status');
+          assert.equal(await browser.execute(() => document.querySelector('.runner-output-status') === null
+            && !document.querySelector('.hub-activity')?.innerText.includes('Preparing work')), true);
           await browser.saveScreenshot(path.join(directory, 'preparing.png'));
           for (const count of [1, 2]) {
             await submit(goal);

@@ -6,7 +6,7 @@ import type { RunnerSession } from './RunnerSession';
 import type { RunnerObservation } from './runnerControl';
 import { commandNamed, isRunnerCommand, isWorkDeliveryCommand, runnerCommandName } from './RunnerCommands';
 import { instructionRoute, verifyRoute } from './instructionRoute';
-import { rejectedInstruction, SubmissionQueue, submitInstruction,
+import { awaitingAdmission, rejectedInstruction, SubmissionQueue, submitInstruction,
   submissionOutcome, type SubmissionReceipt } from './runnerSubmission';
 import { copy, isDirectRunMode, isSessionProvider, same, sameInstallation, type ConfigAccount, type ConfigDesired, type SessionProvider } from './runnerConfigContract';
 import { modelCapabilities, type EntryCatalog } from './RunnerOptionCatalogs';
@@ -95,6 +95,26 @@ export class SingleEntry {
     this.changed();
   }
   private readonly receipts = new Map<SubmissionReceipt, EntryReceipt>();
+
+  activity(session?: RunnerSession): HubText | undefined {
+    for (const [receipt, item] of this.receipts) {
+      if (session ? item.session !== session : item.submission.token !== this.reported) continue;
+      if (awaitingAdmission(receipt)) return msg('runtime.session.deliveryPending');
+    }
+    const { detail } = this;
+    if (session) {
+      if (session.view.id === this.runnerId && session.assignmentReserved && typeof detail === 'object'
+        && (detail.key === 'runtime.entry.checking' || detail.key === 'runtime.session.deliveryPending')) return detail;
+      return;
+    }
+    if (typeof detail === 'object' && (detail.key === 'brief.pending' || detail.key === 'brief.requested'
+      || detail.key === 'brief.runConfirmed' || detail.key === 'interaction.runDelivered'
+      || detail.key === 'work.started' || detail.key === 'work.liveStarted'
+      || detail.key === 'work.accepted' || detail.key === 'work.inputDelivered'
+      || detail.key === 'work.retained' && detail.values?.state !== 'unknown')) return;
+    return detail;
+  }
+
   constructor(private readonly list: () => readonly RunnerSession[],
     private readonly create: (location: string, token: symbol, provider?: string, mode?: RunMode, executionMode?: string, command?: boolean,
       compatible?: (session: RunnerSession) => boolean) => {
@@ -340,6 +360,10 @@ export class SingleEntry {
       if (submission.command && runnerCommandName(submission.text) === '/run')
         submission.input!.designBinding = control.typedRun.currentDesignBinding;
       const destination = submission.command ? undefined : verifyRoute(instructionRoute(control));
+      if (!submission.command || isWorkDeliveryCommand(submission.text)) {
+        this.detail = msg('runtime.session.deliveryPending');
+        this.changed();
+      }
       await this.checkpoint();
       const receipt = await this.dispatch(submission, session, assigned.reused, connection, destination);
       this.receipts.set(receipt, { submission, session });

@@ -75,12 +75,7 @@ export class RunnerSession {
   private presentationTransferred = false;
   private readonly geometry: RunnerGeometry;
   private disposed = false;
-  private crashRecoveryActive = false;
-  get recoveringCrash() { return this.crashRecoveryActive; }
-  set recoveringCrash(active: boolean) {
-    this.crashRecoveryActive = active;
-    this.refreshProgress();
-  }
+  recoveringCrash = false;
   private reservation?: symbol;
   get terminationIssue() { return this.process.terminationIssue; }
   get restartCleanupProblem() { return this.process.restartCleanupProblem; }
@@ -166,15 +161,17 @@ export class RunnerSession {
       this.control.work.hasExecution('pure-direct-run'));
     this.process.presentTerminationIssue(notifications);
     this.geometry.presentSuspension(notifications, this.view.status === 'running');
-    this.refreshProgress();
   }
 
-  private refreshProgress() {
-    if (!this.view.id || this.presentationTransferred) return;
-    const { recovery, snapshot } = this.control;
-    this.presentation.notifications.setProgress(this.recoveringCrash || recovery.busy && snapshot.state === 'ready'
-      ? msg('lifecycle.recovering') : startupProgress(this.startupCacheWait, this.view.status, snapshot.state === 'connecting')
-        || this.submission?.progress);
+  get hubProgress() {
+    if (this.disposed || this.presentationTransferred || this.view.closing) return;
+    const { recovery, snapshot, settlementActivity } = this.control;
+    if (settlementActivity === 'preparing') return msg('activity.preparingSettlement');
+    if (settlementActivity === 'sending') return msg('activity.sendingSettlement');
+    if (recovery.pendingInteraction === undefined && (this.recoveringCrash || recovery.busy && snapshot.state === 'ready'))
+      return msg('lifecycle.recovering');
+    return startupProgress(this.startupCacheWait, this.view.status, snapshot.state === 'connecting')
+      ?? this.submission.progress;
   }
 
   private changed() {
@@ -326,10 +323,7 @@ export class RunnerSession {
     retainedPresentation?: RunnerTerminalPresentation, startupWaitChanged?: () => void) {
     this.presentation = retainedPresentation ?? new RunnerTerminalPresentation();
     this.output = new RunnerProcessOutput(this.presentation, !!retainedPresentation,
-      () => this.disposed || this.presentationTransferred, () => this.geometry?.parsedBatch(), () => {
-        this.refreshProgress();
-        startupWaitChanged?.();
-      });
+      () => this.disposed || this.presentationTransferred, () => this.geometry?.parsedBatch(), () => startupWaitChanged?.());
     const record = 'id' in tab ? tab : undefined;
     if (record) {
       const { recovery, detachedRecovery, failure, incidents, retiredRecoveryTargets, ...metadata } = record;
@@ -532,7 +526,7 @@ export class RunnerSession {
     else if (this.control.recovery.pendingInteraction !== undefined) activity = 'attention';
     else if (this.view.status === 'starting' || state === 'connecting' && !deliveryIncomplete
       || this.control.recovery.busy) activity = 'starting';
-    else if (settlementActivity === 'activity.settlementResponse') activity = 'attention';
+    else if (settlementActivity === 'attention') activity = 'attention';
     else if (observedActivity === 'idle' && settlementActivity) activity = 'starting';
     else if (stoppedTaskRecovery(this.control.snapshot)) activity = 'recovery';
     else activity = observedActivity ?? 'unknown';
@@ -555,7 +549,6 @@ export class RunnerSession {
     return { ...this.view, ...this.tabIdentity.display, activity, synchronizing, freshWorkBlock,
       productLabel: this.pendingProduct?.product ?? this.tabIdentity.display.productLabel,
       issueRunActivityGroups, requestKinds, removalRisk: this.removalRisk,
-      settlementActivity: activity === 'starting' ? settlementActivity : undefined,
       unreadCompletion: this.control.work.unread };
   }
   reserve(token: symbol) {

@@ -1,4 +1,4 @@
-import type { HubText, MessageKey } from './i18n';
+import type { HubText } from './i18n';
 import type { AccountAvatarIdentity } from './accountAvatars';
 import type { SessionProvider } from './runnerConfigContract';
 import type { IssueRunActivityGroups, RunnerActivity } from './runnerControl';
@@ -21,7 +21,6 @@ export type RunnerView = {
   readonly draft?: string;
   readonly submitting?: boolean;
   readonly activity?: SidebarActivity;
-  readonly settlementActivity?: MessageKey;
   readonly freshWorkBlock?: string;
   readonly synchronizing?: boolean;
   readonly issueRunActivityGroups?: IssueRunActivityGroups;

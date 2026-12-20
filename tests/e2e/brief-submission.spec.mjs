@@ -86,6 +86,8 @@ test('Runner keyboard submission follows a confirmed same-session IssueRun chang
   await expect(mode).toHaveText('Issue Run');
   await input(page).press('Control+Enter');
   await feedback(page, true, 'brief.pending');
+  await expect(page.locator('.runner-output-diagnostic').filter({ hasText: 'waiting for committed' })).toHaveCount(0);
+  await expect(page.locator('.hub-activity')).toBeEmpty();
   await expect(input(page)).toHaveAccessibleName('Brief');
   expect(await page.evaluate(() => window.__nativeFixture.observationReads.length)).toBe(refreshCount);
   await expect(input(page)).toHaveValue('');
@@ -163,8 +165,11 @@ test('Brief Run Single Entry retires only its original attachments on late initi
   const body = 'Late start 한글 🌍\n  original Brief  ';
   await input(page).fill(body); await input(page).press('Control+Enter');
   await feedback(page, false, 'brief.pending');
+  const activity = page.locator('.hub-activity');
+  await expect(activity).toBeEmpty();
   await page.clock.fastForward(66000);
   await feedback(page, false, 'brief.runUnknown');
+  await expect(activity).toContainText('Run initiation unconfirmed');
   await expect(input(page)).toBeEditable();
   await input(page).fill('Independent draft'); await drop(page, ['/fixture/new.png']);
   const readDelivery = () => page.evaluate(() => {
@@ -178,6 +183,7 @@ test('Brief Run Single Entry retires only its original attachments on late initi
   await feedback(page, false, 'brief.runUnknown');
   await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-1').run.mode = 'started'; });
   await feedback(page, false, 'brief.requested');
+  await expect(activity).toBeEmpty();
   expect(await readDelivery()).toEqual(original);
   expect(original.staged).toEqual([{ operation: 'brief.stage', api_version: 1, body }]);
   expect(original.requests).toEqual([{ operation: 'run.invoke', api_version: 1 }]);

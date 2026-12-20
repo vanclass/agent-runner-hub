@@ -327,12 +327,10 @@ test('Stopped supervised Task uses recovery marker while Runner processing and s
   await expect(marker).toHaveAccessibleName('Suspended');
 });
 
-test('Authenticated unavailable detach decisions present their own code and remedy', async ({ page }) => {
+test('Authenticated unavailable detach decisions hide the action and diagnostic payload', async ({ page }) => {
   const id = await setup(page);
   await installDetach(page, 'task-run');
-  for (const reason of ['NOT_SETTLED', 'EXECUTION_UNPROVEN', 'OPERATION_ACTIVE', 'AUTO_RESUME_ENABLED',
-    'TERMINAL_RELEASE', 'CLAIM_UNPROVEN', 'BINDING_CHANGED', 'RECONCILIATION_REQUIRED']) {
-    const code = 'DETACH_' + reason;
+  for (const [index, code] of ['TASK_STARTING', 'DETACH_OPERATION_ACTIVE'].entries()) {
     await page.evaluate(async ({ id, code }) => {
       const f = window.__nativeFixture;
       window.__detach.inspection = { code, reply: { available: false, outcome_unknown: false,
@@ -341,24 +339,22 @@ test('Authenticated unavailable detach decisions present their own code and reme
       await f.publish(id);
     }, { id, code });
     const menu = await openTabMenu(row(page));
-    const button = menu.locator('[data-context-item="detach"]');
-    await expect(button).toBeDisabled();
-    await expect(button).toContainText('blocked by ' + code);
-    await expect(button).toContainText('action for ' + code);
+    await expect.poll(() => page.evaluate(() => window.__detach.calls.length)).toBe(index + 1);
+    await expect(menu.locator('[data-context-item="detach"]')).toHaveCount(0);
+    await expect(menu).not.toContainText(code);
     await expect(menu.locator('[data-context-item="retryDetach"]')).toHaveCount(0);
     await menu.press('Escape');
   }
 });
 
-test('Pending inspection remains visible and dismissal cannot reopen a menu', async ({ page }) => {
+test('Pending inspection hides detach and dismissal cannot reopen a menu', async ({ page }) => {
   const id = await setup(page);
   await installDetach(page, 'task-run');
   await page.evaluate(() => { window.__detach.inspection = { state: 'queued', phase: 'queued' }; });
   const menu = await openTabMenu(row(page));
   const action = menu.locator('[data-context-item="detach"]');
-  await expect(action).toContainText('Checking detach availability');
-  await expect(action).toBeDisabled();
   await expect.poll(() => page.evaluate(() => window.__detach.calls.length)).toBe(1);
+  await expect(action).toHaveCount(0);
   await menu.press('Escape');
   await page.evaluate(async id => {
     const f = window.__nativeFixture, c = f.sessions.get(id).control;
@@ -367,7 +363,14 @@ test('Pending inspection remains visible and dismissal cannot reopen a menu', as
     await f.publish(id);
   }, id);
   await expect(menu).toHaveCount(0);
-  await expect((await openTabMenu(row(page))).locator('[data-context-item="detach"]')).toBeEnabled();
+  await openTabMenu(row(page));
+  await expect(action).toHaveText('Detach Workload');
+  await expect(action.locator('.hub-context-menu-detail')).toHaveCount(0);
+  await expect(action).toHaveCSS('white-space', 'nowrap');
+  await action.click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('button', { name: 'Detach Workload' })).toBeVisible();
+  await dialog.getByRole('button', { name: 'No', exact: true }).click();
   expect(await page.evaluate(() => window.__detach.calls.length)).toBe(1);
 });
 
@@ -378,13 +381,13 @@ test('Failed inspection retries explicitly and uncertain Task requires confirmat
     reply: { actual_result: 'store offline', recommended_next_action: 'restore access' } }; });
   const menu = await openTabMenu(row(page));
   const action = menu.locator('[data-context-item="detach"]');
-  await expect(action).toContainText('store offline');
-  await expect(action).toContainText('restore access');
-  await expect(action).toBeDisabled();
+  await expect(menu.getByText('Retry detach inspection')).toBeVisible();
+  await expect(action).toHaveCount(0);
+  await expect(menu).not.toContainText(/store offline|restore access|DETACH_INSPECTION_FAILED/);
   await page.evaluate(() => { window.__detach.inspection = { reply: {
     available: true, outcome_unknown: true, selection: window.__detach.selection } }; });
   await menu.getByText('Retry detach inspection').click();
-  await expect(action).toContainText('Reconcile previous detach');
+  await expect(action).toHaveText('Reconcile previous detach');
   await action.click();
   const calls = () => page.evaluate(() => window.__detach.calls.map(x => x.request));
   expect((await calls()).every(x => x.operation === 'workload.detach.inspect')).toBe(true);
@@ -398,23 +401,24 @@ test('Connection replacement during inspection discards the late decision', asyn
   await page.evaluate(() => { window.__detach.inspection = { state: 'queued', phase: 'queued' }; });
   const menu = await openTabMenu(row(page));
   const item = menu.locator('[data-context-item="detach"]');
-  await expect(item).toContainText('Checking detach availability');
   await expect.poll(() => page.evaluate(() => window.__detach.calls.length)).toBe(1);
+  await expect(item).toHaveCount(0);
   await page.evaluate(async id => {
     const f = window.__nativeFixture, c = f.sessions.get(id).control;
     window.__detach.inspection = { code: 'DETACH_OPERATION_ACTIVE', reply: { available: false, outcome_unknown: false } };
     c.presentationGeneration++;
     await f.publish(id);
   }, id);
-  await expect(item).toContainText('DETACH_OPERATION_ACTIVE');
+  await expect.poll(() => page.evaluate(() => window.__detach.calls.length)).toBe(2);
+  await expect(item).toHaveCount(0);
   await page.evaluate(async id => {
     const f = window.__nativeFixture, c = f.sessions.get(id).control;
     Object.assign(c.features.results.find(r => r.operation === 'workload.detach.inspect'),
       { state: 'accepted', phase: 'completed' });
     await f.publish(id);
   }, id);
-  await expect(item).toBeDisabled();
-  await expect(item).toContainText('DETACH_OPERATION_ACTIVE');
+  await expect(item).toHaveCount(0);
+  await expect(menu).not.toContainText('DETACH_OPERATION_ACTIVE');
   expect(await page.evaluate(() => window.__detach.calls.length)).toBe(2);
 });
 
@@ -637,8 +641,9 @@ async function installSettlement(page, holdDiscovery = false) {
       if (command !== 'runner_feature' || args.request.feature !== 'workload_actions') return invoke(command, args);
       const requestId = 6000 + window.__settle.requests.push(args);
       const target = f.sessions.get(args.id).control;
-      target.features.results.push({ id: requestId, feature: 'workload_actions', operation: 'workload.settle',
-        state: 'queued', phase: 'queued', admission: 'queued' });
+      const transmission = window.__settle.sending ? { state: 'sending', phase: null, admission: 'unconfirmed' }
+        : { state: 'queued', phase: 'queued', admission: 'queued' };
+      target.features.results.push({ id: requestId, feature: 'workload_actions', operation: 'workload.settle', ...transmission });
       await f.publish(args.id);
       return { state: 'submitted', id: requestId, generation: target.features.generation };
     };
@@ -732,14 +737,22 @@ test('Settle shares detach resolution, blocks repeated clicks and follows the or
   await page.getByRole('menu').press('Escape');
   await row(page, 1).locator('.nav-row').click();
   await expect(activity).not.toContainText('Preparing settlement');
-  await page.evaluate(() => window.__settle.release());
+  await page.evaluate(() => { window.__settle.sending = true; window.__settle.release(); });
   await row(page).locator('.nav-row').click();
-  await expect(activity).toContainText('Settlement submitted');
+  await expect(activity).toContainText('Sending settlement request');
   expect(await page.evaluate(() => window.__settle.reads)).toEqual([await exactResolution(page)]);
   expect(await page.evaluate(() => window.__settle.requests.length)).toBe(1);
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture, id = window.__tabMenuTarget;
+    const request = f.sessions.get(id).control.features.results.find(r => r.operation === 'workload.settle');
+    Object.assign(request, { state: 'queued', phase: 'queued', admission: 'queued' });
+    await f.publish(id);
+  });
+  await expect(activity).toBeEmpty();
   await state(page, { active: true });
-  await expect(activity).toContainText('Settling task');
   await expect(row(page).locator('.status-dot.running')).toBeVisible();
+  await expect(activity).toBeEmpty();
+  await expect(page.locator('.runner-output-status')).toHaveCount(0);
 });
 
 test('Settle separates concurrent Tasks, Target folders and authenticated generations', async ({ page }) => {
@@ -769,7 +782,8 @@ test('Settle discards unavailable evidence and waits for a fresh explicit click'
   await expect.poll(() => page.evaluate(() => window.__settle.reads.length)).toBe(1);
   await page.evaluate(() => window.__settle.release());
   await tabAction(row(page), 'settle');
-  await expect(page.locator('.hub-activity')).toContainText('Settlement submitted');
+  await expect.poll(() => page.evaluate(() => window.__settle.requests.length)).toBe(1);
+  await expect(page.locator('.hub-activity')).toBeEmpty();
   await page.evaluate(async () => {
     const id = window.__tabMenuTarget, f = window.__nativeFixture, c = f.sessions.get(id).control;
     Object.assign(c.features.results.at(-1), { state: 'rejected', phase: 'completed',
@@ -852,7 +866,7 @@ test('Runner tab menu Settle retries the exact restored detached Task and retire
       });
       await expect(timeoutNotice).toBeVisible();
       await expect(timeoutNotice).toContainText('Delivery outcome unknown: CONTROL_COMPLETION_TIMEOUT');
-      await expect(page.locator('.hub-activity')).not.toContainText('Settlement submitted');
+      await expect(page.locator('.hub-activity')).not.toContainText('Sending settlement request');
       await expect((await openTabMenu(row(page))).locator('[data-context-item="settle"]')).toHaveCount(0);
       await page.getByRole('menu').press('Escape');
     }
@@ -865,7 +879,7 @@ test('Runner tab menu Settle retries the exact restored detached Task and retire
       await f.publish(id);
     }, success);
     if (!success) await expect(page.locator('.runner-output-diagnostic')).toContainText('TASK_REJECTED');
-    await expect(page.locator('.hub-activity')).not.toContainText('Settlement submitted');
+    await expect(page.locator('.hub-activity')).not.toContainText('Sending settlement request');
     await expect(draft(page)).toHaveValue('Keep the restored tab draft');
     await expect(page.locator('.pending-attachments')).toContainText('keep.txt');
   }
@@ -906,8 +920,8 @@ scrollbarTest('Runner tab menu Settle uses Workload Management selection and ter
     await f.publish(id);
   }, id);
   const reply = page.getByRole('textbox', { name: 'Send response', exact: true });
-  await expect(page.locator('.hub-activity')).toContainText('Settlement needs your response');
   await expect(row(page).locator('.status-dot.attention')).toBeVisible();
+  await expect(page.locator('.hub-activity')).toBeEmpty();
   await reply.fill('reply\n'.repeat(100));
   await expect.poll(() => reply.evaluate(input => {
     const send = document.querySelector('.instruction-send').getBoundingClientRect();
@@ -922,7 +936,6 @@ scrollbarTest('Runner tab menu Settle uses Workload Management selection and ter
     await f.publish(id);
   }, id);
   await expect(draft(page)).toHaveValue('Work after cancelling settlement');
-  await expect(page.locator('.hub-activity')).not.toContainText('Settlement needs your response');
   await expect((await openTabMenu(row(page))).locator('[data-context-item="settle"]')).toBeVisible();
   await page.getByRole('menu').press('Escape');
   expect(await commandLog(page)).toEqual([]);
@@ -1003,7 +1016,7 @@ test('late detach receipt cannot restore a Task already settled in Workload Mana
   });
   await expect.poll(async () => (await tab()).detachedRecovery).toBeUndefined();
   expect((await tab()).recovery?.reference).toBeUndefined();
-  const progress = page.locator('.runner-output-status');
+  const progress = page.locator('.hub-activity-message');
   await expect(progress).toBeVisible();
   await completeTaskDetach(page);
   await expect(progress).toHaveCount(0);
@@ -1083,7 +1096,7 @@ for (const [mode, outcome] of [['task-run', 'detached'], ['issue-run', 'detached
       await state(page, { active: true });
       const menu = await openTabMenu(target);
       await expect.poll(calls).toHaveLength(4);
-      await expect(menu.getByRole('menuitem', { name: 'Detach Workload' })).toBeDisabled();
+      await expect(menu.getByRole('menuitem', { name: 'Detach Workload' })).toHaveCount(0);
       await page.keyboard.press('Escape');
 
       await setAvailability(true);
@@ -1149,7 +1162,7 @@ test('Runner tab menu detach preserves existing actions when unavailable or the 
   await state(page, { auto: { enabled: true } });
   const menu = await openTabMenu(target);
   await expect.poll(calls).toHaveLength(1);
-  await expect(menu.getByRole('menuitem', { name: 'Detach Workload' })).toBeDisabled();
+  await expect(menu.getByRole('menuitem', { name: 'Detach Workload' })).toHaveCount(0);
   await expect(menu.getByRole('menuitem', { name: 'Cancel Auto Resume' })).toBeVisible();
   await page.keyboard.press('Escape');
   await page.evaluate(async () => {
@@ -1164,19 +1177,19 @@ test('Runner tab menu detach preserves existing actions when unavailable or the 
   await page.evaluate(async () => {
     const id = window.__tabMenuTarget, f = window.__nativeFixture;
     f.sessions.get(id).feature.config.current.run_mode = 'task-run';
+    window.__detach.available = true;
     await f.publish(id);
   });
   await state(page, { auto: { enabled: false }, active: true, interrupt: true });
   await openTabMenu(target);
   await expect.poll(calls).toHaveLength(2);
-  await expect(menu.getByRole('menuitem', { name: 'Detach Workload' })).toBeDisabled();
+  await expect(menu.getByRole('menuitem', { name: 'Detach Workload' })).toHaveCount(0);
   await expect(menu.getByRole('menuitem', { name: 'Interrupt' })).toBeVisible();
   await page.keyboard.press('Escape');
   await state(page, { active: false });
   await page.evaluate(async () => {
     const id = window.__tabMenuTarget, f = window.__nativeFixture, c = f.sessions.get(id).control;
     f.sessions.get(id).feature.config.current.run_mode = 'task-run';
-    window.__detach.available = true;
     c.presentationGeneration++;
     await f.publish(id);
   });

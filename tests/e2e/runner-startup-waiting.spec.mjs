@@ -107,7 +107,7 @@ test('startup cache waiting replaces connection progress and retires at readines
   await configure(page);
   await create(page);
   const id = 'pty-2';
-  const progress = page.locator('.runner-output-status');
+  const progress = page.locator('.hub-activity');
   await expect(progress).toContainText('Waiting for Runner to connect');
   await page.evaluate(({ id, text }) => {
     const n = window.__nativeFixture;
@@ -119,11 +119,11 @@ test('startup cache waiting replaces connection progress and retires at readines
     window.__nativeFixture.emit(id, text.slice(17) + id + ': after wait\r\n');
   }, { id, text: line(1250) });
   expect(await activePty(page)).toBe(id);
-  await expect(progress.getByRole('status')).toContainText('Runner startup waiting');
+  await expect(progress).toContainText('Runner startup waiting');
   await expect(progress).toContainText('Runner will continue automatically when the lock becomes available.');
   await expect(progress).toContainText('Elapsed wait 1.25 s');
   await expect(progress).toHaveCount(1);
-  await expect(progress).toHaveCSS('background-color', 'rgb(250, 250, 250)');
+  await expect(page.locator('.runner-output-status')).toHaveCount(0);
   await expect(progress.getByRole('button')).toHaveCount(0);
   await info.attach('startup-wait-english-light', { body: await progress.screenshot(), contentType: 'image/png' });
 
@@ -136,7 +136,7 @@ test('startup cache waiting replaces connection progress and retires at readines
   await page.keyboard.press('Escape');
   await expect(progress).toContainText('Runner 시작 대기 중');
   await expect(progress).toContainText('대기 시간 3.5초');
-  await expect(progress).toHaveCSS('background-color', 'rgb(21, 22, 25)');
+  await expect(progress).toHaveCSS('height', '22px');
   await info.attach('startup-wait-korean-black', { body: await progress.screenshot(), contentType: 'image/png' });
   await page.evaluate(({ id, text }) => window.__nativeFixture.emit(id, text), { id, text: line(-1000) });
   await expect(progress).not.toContainText('대기 시간');
@@ -152,7 +152,7 @@ test('startup cache waiting replaces connection progress and retires at readines
     await n.publish(id);
     n.emit(id, text.slice(16) + 'late boundary\r\n');
   }, { id, text: line(6000) });
-  await expect(progress).toHaveCount(0);
+  await expect(progress).toBeEmpty();
   await expect(rows).toContainText('late boundary');
   await expect(rows).not.toContainText('runner_generation_cache_waiting');
   const effects = await page.evaluate(id => {
@@ -171,7 +171,7 @@ for (const exitCode of [0, 23]) {
     await configure(page);
     await create(page);
     const id = await activePty(page);
-    const progress = page.locator('.runner-output-status').filter({ hasText: 'Runner startup waiting' });
+    const progress = page.locator('.hub-activity').filter({ hasText: 'Runner startup waiting' });
     await page.evaluate(({ id, text }) => window.__nativeFixture.emit(id, text), { id, text: line(2000) });
     await expect(progress).toBeVisible();
     await page.evaluate(({ id, exitCode }) => {

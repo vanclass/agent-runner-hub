@@ -36,6 +36,11 @@ export function runnerOwnsPresentation(disposition: unknown) {
   return disposition === 'runner_published' || disposition === 'silent';
 }
 
+export function awaitingAdmission(receipt: SubmissionReceipt) {
+  return 'notSent' in receipt && !receipt.notSent && !receipt.uncertain
+    && (!receipt.work || receipt.work.admission === 'pending');
+}
+
 export function rejectedInstruction(receipt: SubmissionReceipt) {
   if (!('notSent' in receipt) || receipt.notSent || receipt.uncertain) return false;
   const { submission, work } = receipt;
@@ -180,7 +185,9 @@ function workOutcome(work: WorkAttempt['work']) {
 export function presentSubmission(notifications: RunnerStatusNotifications, control: RunnerControl,
   receipt: SubmissionReceipt, name: string) {
   const { state, detail } = submissionOutcome(control, receipt, name);
-  if (state === 'rejected') {
+  if ('brief' in receipt && typeof detail === 'object' && detail.key === 'brief.pending') {
+    notifications.remove(receipt);
+  } else if (state === 'rejected') {
     const original = 'notSent' in receipt ? workOutcome(receipt.work) : undefined;
     const redundant = () => (!('notSent' in receipt) || same(original, workOutcome(receipt.work)))
       && runnerOwnsPresentation(submissionDisposition(control, receipt));

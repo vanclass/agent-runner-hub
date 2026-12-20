@@ -87,8 +87,8 @@ export function Workspace({ returnToProduct, runner, session, installation, entr
       location={installation?.root} onSelectRunner={onSelectRunner} /> : <section className="composer-area" aria-label={t('composer.label')}>
         <div className="composer"><textarea aria-label={t('composer.runnerInstructions')} disabled rows={3} />
         </div><p className="composer-note">{t('workspace.attachmentsUnavailable')}</p></section>}
-    <HubActivity config={session?.control.config} settlement={session?.control.settlementActivity}
-      entryStatus={singleEntry ? entry.detail : undefined}
+    <HubActivity config={session?.control.config} progress={session?.hubProgress}
+      entryStatus={singleEntry || session ? entry.activity(session) : undefined}
       changeActive={!!(session?.quick.changeActive || session?.quick.confirmation.interactionBusy || session?.quick.restoration.active)} />
   </main>;
 }

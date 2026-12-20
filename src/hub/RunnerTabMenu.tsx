@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useState } from 'react';
 import { ConfirmationDialog } from './ConfirmationDialog';
 import { HubContextMenu, type ContextMenuAnchor, type ContextMenuItem } from './HubContextMenu';
-import { t, tr, type MessageKey } from './i18n';
+import { t, type MessageKey } from './i18n';
 import type { RunnerSession } from './RunnerSession';
 import type { RunnerSessions } from './RunnerSessions';
 import { detachTabWork, interruptContext, runTabFinalize, runTabWork } from './runnerTabWork';
@@ -155,15 +155,16 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
     const decision = detach?.anchor === anchor && detach.key === connection && detach.session === session
       ? detach.decision : undefined;
     const inspection = decision?.kind === 'eligible' ? decision.inspection : undefined;
-    const enabled = inspection && session.actions.canDetach(inspection);
-    const detail = !connection ? t('tabMenu.detachUnavailable') : !decision ? t('tabMenu.detachPending')
-      : decision.kind === 'failed' ? t('tabMenu.detachInspectionFailed', { detail: tr(decision.detail) })
-      : decision.kind === 'unavailable' ? tr(decision.detail)
-      : !enabled ? t('tabMenu.detachBusy') : inspection?.reconcile ? t('tabMenu.reconcile') : undefined;
-    workItems.push({ ...item('detach', 'tabMenu.detach', () => {
-      if (inspection && current() && session.actions.canDetach(inspection))
-        setConfirmation({ kind: 'detach', session, inspection, invoker: anchor.invoker });
-    }, !enabled), secondaryText: detail, disabledReason: !enabled ? detail : undefined });
+    const { activity, observation } = session.control.snapshot;
+    const execution = observation?.execution;
+    const active = activity === 'running' || activity === 'mixed' || execution?.owned_execution_alive
+      || execution?.task_phase_active || execution?.lifecycle_state === 'TASK_STARTING';
+    if (inspection && (inspection.reconcile || !active) && session.actions.canDetach(inspection)) {
+      workItems.push(item('detach', inspection.reconcile ? 'tabMenu.reconcile' : 'tabMenu.detach', () => {
+        if (current() && session.actions.canDetach(inspection))
+          setConfirmation({ kind: 'detach', session, inspection, invoker: anchor.invoker });
+      }));
+    }
     if (decision?.kind === 'failed') workItems.push({
       ...item('retryDetach', 'tabMenu.retryDetach', () => {
         owner.invalidate();

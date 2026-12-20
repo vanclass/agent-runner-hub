@@ -46,17 +46,13 @@ export function statusIncidents(value: unknown): StatusIncident[] | undefined {
 export class RunnerStatusNotifications {
   private readonly incidents = new Map<string, Entry>();
   private readonly sources = new WeakMap<object, string>();
-  private currentProgress?: HubText;
   private dismissing?: string;
   private saveDismissal?: (incident: StatusIncident) => boolean;
 
   get entries() { return [...this.incidents.values()].filter(entry => entry.id !== this.dismissing); }
-  get progress() { return this.currentProgress; }
   get retained(): StatusIncident[] {
     return this.entries.filter(entry => !entry.transient).map(({ expanded, transient, redundant, ...incident }) => incident);
   }
-
-  setProgress(text: HubText | undefined) { this.currentProgress = text; }
 
   restore(incidents: readonly StatusIncident[]) {
     for (const incident of incidents) this.incidents.set(incident.id, { ...incident, expanded: false });

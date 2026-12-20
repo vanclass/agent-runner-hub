@@ -148,14 +148,14 @@ export class RunnerControl {
   get settlementActivity() {
     const action = this.taskTabAction;
     if (!action?.settlement || !same(action.settlement, this.authenticatedConnection)) return;
-    if (action.requestId === undefined) return 'activity.preparingSettlement';
+    if (action.requestId === undefined) return 'preparing';
     const { activity, features } = this.snapshot;
     const receipt = features?.results.find(r => r.id === action.requestId
       && r.feature === 'workload_actions' && r.operation === 'workload.settle');
     if (receipt && !['sending', 'queued', 'pending-interaction'].includes(receipt.state)) return;
-    if (activity === 'attention' || receipt?.state === 'pending-interaction') return 'activity.settlementResponse';
-    if (activity === 'running') return 'activity.settling';
-    return 'activity.submittedSettlement';
+    if (activity === 'attention' || receipt?.state === 'pending-interaction') return 'attention';
+    if (activity === 'running' || receipt?.state === 'queued') return 'submitted';
+    return 'sending';
   }
   beginTaskTabAction(settlement?: AuthenticatedRunnerConnection) {
     if (this.taskTabAction) return;

@@ -831,9 +831,7 @@
   },
   "activity": {
     "preparingSettlement": "Preparing settlement…",
-    "submittedSettlement": "Settlement submitted. Waiting for Runner…",
-    "settling": "Settling task…",
-    "settlementResponse": "Settlement needs your response",
+    "sendingSettlement": "Sending settlement request…",
     "label": "Hub",
     "options": "Loading execution options…",
     "changing": "Processing the settings change…"
@@ -1064,10 +1062,7 @@
     "yes": "Yes",
     "autoResumeUnconfirmed": "Runner has not confirmed that Auto Resume is off.",
     "detach": "Detach Workload",
-    "detachPending": "Checking detach availability…",
     "detachUnavailable": "Runner cannot verify detach availability for this workload.",
-    "detachBusy": "Wait for the current operation or confirmation to finish.",
-    "detachInspectionFailed": "Detach inspection failed · {{detail}}",
     "retryDetach": "Retry detach inspection",
     "reconcile": "Reconcile previous detach",
     "reconcileDetail": "The previous detach of {{workload}} from {{name}} is unconfirmed. Finish detaching the same workload?",
@@ -1234,7 +1229,6 @@
       "runStartUnconfirmed": "Runner accepted the Run request. Check the terminal to confirm whether execution started.",
       "runNotStarted": "Runner confirmed that Run did not start. Check the terminal before sending again.",
       "discussionUnconfirmed": "Discussion was not confirmed. Hub skipped Run.",
-      "discussionDelivered": "Discussion delivered. Run is a separate request.",
       "reservationFailed": "New Runner reservation failed.",
       "deliveryFailure": "Delivery outcome unknown: {{diagnostic}}. Not retried."
     },

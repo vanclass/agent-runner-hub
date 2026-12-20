@@ -198,11 +198,20 @@ test('Admitted Task recovery records one failure without rejection during ' + se
     f.notify(session, 'work.changed', { change: 'updated', work });
     return work;
   }, { session, changes });
+  const footer = page.locator('.composer-area + .hub-activity');
+  await expect(footer).toContainText('Waiting for Runner to confirm delivery');
+  await expect(footer).toHaveCSS('height', '22px');
+  await expect(page.locator('.runner-output-diagnostics')).toHaveCount(0);
   const code = 'BROWSER_CLEANUP_UNCONFIRMED';
   await publish({ admission: 'admitted', run_mode: 'task-run', state: 'instruction_admitted', owner: 'input_admission',
     result: null, presentation_disposition: null, interruption_event_id: 0, termination_action: '', operation_id: '' });
+  await expect(footer).toBeEmpty();
   await publish({ work_id: { kind: 'task', id: 'cleanup-workload' }, owner: 'task' });
   const bound = await publish({ owner: 'task_lifecycle' });
+  await expect.poll(async () => (await mountedRunner(browser, 'state')).work?.owner).toBe('task_lifecycle');
+  await expect(footer).toBeEmpty();
+  await expect(footer).toHaveCSS('height', '22px');
+  await expect(page.locator('.runner-output-diagnostics')).toHaveCount(0);
   await publish({ state: 'execution_started', started_event_id: bound.event_id + 1,
     execution_id: 'exec', owner: 'execution_turn' });
   await publish({ state: 'active' });
@@ -688,12 +697,15 @@ for (const single of [false, true]) for (const outcome of ['started', 'rejected'
   await page.evaluate(() => window.__releaseSubmit());
   if (single) await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
   const feedback = {
-    started: /Runner verified start/,
     rejected: /FIXTURE_REJECTED/,
     unknown: /Runner work: unknown/,
     'not-sent': single ? /fixture unsent\. Instruction unsent\./ : /Instruction not sent.*fixture unsent/,
   };
-  if (single || outcome === 'rejected' || outcome === 'not-sent') {
+  if (single && outcome === 'started') {
+    await expect.poll(() => page.evaluate(() => [...window.__nativeFixture.sessions.values()]
+      .some(session => session.feature.work?.started_event_id > 0))).toBe(true);
+    await expect(page.locator('.hub-activity')).toBeEmpty();
+  } else if (single || outcome === 'rejected' || outcome === 'not-sent') {
     await expect(page.getByText(feedback[outcome]).first()).toBeVisible();
   } else {
     const browser = testBrowser(page, expect);
