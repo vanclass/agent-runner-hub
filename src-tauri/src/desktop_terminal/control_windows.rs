@@ -83,7 +83,7 @@ impl Launch {
                 notify(Update::Snapshot { snapshot });
             };
             let result = serve(&self.read, &self.write, &mut protocol, &self.key, receive, &worker_stop, &snapshot, &notify);
-            protocol.disconnect(result.err().unwrap_or("Runner control closed"));
+            protocol.disconnect(result.err().as_deref().unwrap_or("Runner control closed"));
             snapshot(&protocol);
             // The key is retained only by this native worker for authenticated requests.
             unsafe { self.key.as_bytes_mut().fill(0); }
@@ -206,7 +206,7 @@ fn publish(state: &Mutex<Published>, protocol: &Protocol) -> Snapshot {
 
 fn serve(read: &OwnedHandle, write: &OwnedHandle, protocol: &mut Protocol, key: &str,
     receive: mpsc::Receiver<QueuedRequest>, stopped: &AtomicBool,
-    snapshot: &impl Fn(&Protocol), notify: &impl Fn(Update)) -> Result<(), &'static str> {
+    snapshot: &impl Fn(&Protocol), notify: &impl Fn(Update)) -> Result<(), String> {
     let mut incoming = Vec::<u8>::new();
     let mut outgoing = Vec::<u8>::new();
     let mut deferred = std::collections::VecDeque::new();
@@ -214,17 +214,19 @@ fn serve(read: &OwnedHandle, write: &OwnedHandle, protocol: &mut Protocol, key: 
         let mut available = 0;
         if unsafe { PeekNamedPipe(read.as_raw_handle(), std::ptr::null_mut(), 0,
             std::ptr::null_mut(), &mut available, std::ptr::null_mut()) } == 0 {
-            return Err("Runner control pipe disconnected");
+            return Err("Runner control pipe disconnected".into());
         }
         if available > 0 {
             let mut bytes = [0u8; 8192];
             let mut count = 0;
             if unsafe { ReadFile(read.as_raw_handle(), bytes.as_mut_ptr(), available.min(bytes.len() as u32),
-                &mut count, std::ptr::null_mut()) } == 0 || count == 0 { return Err("Runner control read failed"); }
+                &mut count, std::ptr::null_mut()) } == 0 || count == 0 { return Err("Runner control read failed".into()); }
             incoming.extend_from_slice(&bytes[..count as usize]);
             while let Some(end) = incoming.iter().position(|b| *b == b'\n') {
-                if end >= super::FRAME_BYTES { return Err("Runner control frame exceeded v1 limit"); }
-                let packet: serde_json::Value = serde_json::from_slice(&incoming[..end]).map_err(|_| "Malformed Runner control response")?;
+                if end >= super::FRAME_BYTES { return Err("Runner control frame exceeded v1 limit".into()); }
+                let packet: serde_json::Value = serde_json::from_slice(&incoming[..end]).map_err(|error|
+                    format!("Malformed Runner control response: expected JSON at line {}, column {} ({:?})",
+                        error.line(), error.column(), error.classify()))?;
                 incoming.drain(..=end);
                 if protocol.connection.is_none() {
                     protocol.hello(&packet)?;
@@ -247,7 +249,7 @@ fn serve(read: &OwnedHandle, write: &OwnedHandle, protocol: &mut Protocol, key: 
                     if !quiet { snapshot(protocol); }
                 }
             }
-            if incoming.len() > super::FRAME_BYTES { return Err("Runner control frame exceeded v1 limit"); }
+            if incoming.len() > super::FRAME_BYTES { return Err("Runner control frame exceeded v1 limit".into()); }
         }
         if protocol.snapshot.state == "ready" && (!protocol.recovering_direct() || protocol.adopting_direct()) {
             deferred.extend(receive.try_iter());
@@ -302,7 +304,7 @@ fn serve(read: &OwnedHandle, write: &OwnedHandle, protocol: &mut Protocol, key: 
             let mut count = 0;
             let result = unsafe { WriteFile(write.as_raw_handle(), outgoing.as_ptr(), outgoing.len().min(4096) as u32,
                 &mut count, std::ptr::null_mut()) };
-            if result == 0 && unsafe { GetLastError() } != ERROR_NO_DATA { return Err("Runner control write failed"); }
+            if result == 0 && unsafe { GetLastError() } != ERROR_NO_DATA { return Err("Runner control write failed".into()); }
             outgoing.drain(..count as usize);
             protocol.written_bytes += count as u64;
         }

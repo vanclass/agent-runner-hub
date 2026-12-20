@@ -24,18 +24,18 @@ impl Request {
         };
         if valid { Ok(()) } else { Err("INVALID_RUN_REQUEST") }
     }
-    pub fn response(&self, packet: &Value, id: u64) -> Result<Response, &'static str> {
-        let reply: Response = serde_json::from_value(packet.clone()).map_err(|_| "Malformed Run response")?;
+    pub fn response(&self, packet: &Value, id: u64) -> Result<Response, String> {
+        let reply: Response = super::features::decode(packet)?;
         if packet["status"] == "accepted" {
             let run = reply.run.as_ref().ok_or("Missing Run observation")?;
             let original = match self { Self::Invoke { .. } => id, Self::Status { invocation_request_id, .. } => *invocation_request_id };
             if packet["phase"] != "completed" || run.invocation_request_id != original || !run.valid()
                 || matches!(self, Self::Invoke { .. }) && reply.receipt.as_deref() != Some("request_accepted") {
-                return Err("Unconfirmed Run receipt or initiation authority");
+                return Err("Unconfirmed Run receipt or initiation authority".into());
             }
         } else if !matches!(packet["status"].as_str(), Some("rejected" | "failure"))
             || reply.outcome_unknown.is_none() || reply.run.is_some() {
-            return Err("Malformed Run rejection");
+            return Err("Malformed Run rejection".into());
         }
         Ok(reply)
     }

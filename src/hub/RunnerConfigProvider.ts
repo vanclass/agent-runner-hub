@@ -33,11 +33,10 @@ export class RunnerConfigProvider {
       const result = await config.selectProvider(agentId, action);
       if (!result) { this.feedback.detail = config.error || msg('config.notSent'); return; }
       if (!result.confirmed) {
-        this.feedback.detail = result.reason || (result.confirmations?.length ? msg('quick.openCommand', { command: '/provider' })
-          : msg('config.requestFailed', { code: result.code ?? 'CONFIG_PROVIDER_REJECTED' }));
-        if (assignment && result.code && (result.reason || result.confirmations?.length))
-          this.feedback.detail = [tr(this.feedback.detail), result.code].join(' · ');
-        redundant = () => runnerOwnsPresentation(result.receipt?.presentation_disposition);
+        const parts = [result.code, result.reason, ...result.confirmations ?? []].filter(Boolean);
+        if (result.confirmations?.length) parts.push(tr(msg('quick.openCommand', { command: '/provider' })));
+        this.feedback.detail = parts.join('\n') || msg('config.requestFailed', { code: 'CONFIG_PROVIDER_REJECTED' });
+        redundant = () => !result.receipt?.decodeError && runnerOwnsPresentation(result.receipt?.presentation_disposition);
         return;
       }
       if (result.reservation) {

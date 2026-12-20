@@ -1,4 +1,4 @@
-import { type FeatureResult, sameInstallation } from './runnerConfigContract';
+import { transportDetail, featureDetail, type FeatureResult, sameInstallation } from './runnerConfigContract';
 import { refreshUsage, type AccountIdentity, type UsageOperation, type UsageReply, type UsageRequest } from './accountUsageContract';
 import { controlTiming, submitRunnerFeature, type RunnerControlConnection } from './runnerControlTransport';
 
@@ -37,15 +37,16 @@ export class RunnerAccountUsage {
     const unsubscribe = this.connection.subscribe(capture);
     try {
       const admission = await submitRunnerFeature(id, 'account_usage', { ...request, api_version: 1 });
-      if (admission.state !== 'submitted') return { state: admission.state };
+      if (admission.state !== 'submitted') return { state: admission.state, code: admission.detail };
       if (admission.generation !== generation || !current()) return unknown;
       const result = await this.connection.when(() => {
         capture();
         return settled.get(admission.id) ?? (!current() || this.connection.snapshot.state === 'disconnected' ? false : undefined);
       }, controlTiming.completionMs);
-      return result ? { state: result.state, code: result.code, reply: result.reply as UsageReply | undefined } : unknown;
-    } catch {
-      return unknown;
+      return result ? { state: result.state, code: featureDetail(result) || result.code,
+        reply: result.reply as UsageReply | undefined } : unknown;
+    } catch (error) {
+      return { ...unknown, code: transportDetail(request.operation, error) };
     } finally {
       unsubscribe();
     }

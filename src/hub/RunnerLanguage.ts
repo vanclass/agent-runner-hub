@@ -1,4 +1,4 @@
-import { record, same, type InteractionAction, type StructuredInteraction } from './runnerConfigContract';
+import { featureDetail, record, same, type InteractionAction, type StructuredInteraction } from './runnerConfigContract';
 import { submitRunnerFeature, controlTiming, type RunnerControlConnection } from './runnerControlTransport';
 import type { RunnerInteraction } from './RunnerInteraction';
 import type { WorkAttempt } from './runnerWork';
@@ -157,7 +157,7 @@ export class RunnerLanguage {
     if (!result || !same(origin, this.connection.authenticated)) throw Error(refresh);
     if (result.phase !== 'completed' || result.state !== 'accepted' || !record(result.reply)) {
       const reply = record(result.reply) ? result.reply : {};
-      throw Error([result.code, reply.owner_status, reply.reason].filter(Boolean).join(' · ') || result.state);
+      throw Error([featureDetail(result), reply.owner_status, reply.reason].filter(Boolean).join(' · ') || result.state);
     }
     return result.reply;
   }
@@ -167,7 +167,7 @@ export class RunnerLanguage {
     const menu = response.state === 'accepted' && decisionMenu(response.reply, view, decision);
     if (!this.waiting || this.decision?.view !== view || this.prompt) return;
     if (menu && this.matchesPrompt(view)) this.prompt = { view, decision, menu, sending: false };
-    else this.error = refresh;
+    else this.error = featureDetail(response) || refresh;
     this.changed();
   }
 
@@ -191,7 +191,7 @@ export class RunnerLanguage {
         || this.prompt !== prompt || !this.waiting || !this.matchesPrompt(prompt.view)) throw Error(refresh);
       const result = await this.interactions.request({ operation: 'interaction.respond',
         interaction_id: menu.interaction_id, ...action });
-      if (result.state !== 'accepted') throw Error(result.code || refresh);
+      if (result.state !== 'accepted') throw Error(featureDetail(result) || refresh);
     } catch (error) {
       if (this.prompt === prompt) this.error = String(error);
     } finally {

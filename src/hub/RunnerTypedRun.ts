@@ -2,7 +2,7 @@ import { msg, type HubText } from './i18n';
 import type { RunnerStatusNotifications } from './RunnerStatusNotifications';
 import { runnerOwnsPresentation } from './runnerSubmission';
 import type { ControlSnapshot } from './runnerControl';
-import { record, type ConfigIdentity, type FeatureAdmission } from './runnerConfigContract';
+import { transportDetail, featureDetail, record, type ConfigIdentity, type FeatureAdmission } from './runnerConfigContract';
 import { isDesignMode, selectedArt, isRunObservation, isRunReceipt, supportsRun, type RunObservation, type RunRequest } from './runnerRunContract';
 
 type Settlement =
@@ -211,7 +211,7 @@ export class RunnerTypedRun {
         this.observe();
       }
     } catch (error) {
-      this.unknown(attempt, String(error));
+      this.unknown(attempt, transportDetail('run.invoke', error));
     }
   }
 
@@ -292,7 +292,7 @@ export class RunnerTypedRun {
       this.receive(reply.run, false);
       check.finish();
     } else {
-      const code = result.code || reply?.code || (result.state === 'accepted' ? 'INVALID_RUN_STATUS' : result.state);
+      const code = featureDetail(result) || reply?.code || (result.state === 'accepted' ? 'INVALID_RUN_STATUS' : result.state);
       check.finish(['run.status', code, reply?.reason].filter(Boolean).join(' · '));
     }
   }
@@ -420,21 +420,23 @@ export class RunnerTypedRun {
       this.finish(attempt, { state: 'not-sent', detail: msg('runtime.entry.unsent', { reason: result.code || '' }) });
     } else if (result?.state === 'accepted' && result.phase === 'completed' && isRunReceipt(result.reply, result.id)) {
       this.finish(attempt, { state: 'accepted' });
-    } else if ((result?.state === 'rejected' || result?.state === 'failure')
-      && record(result.reply) && result.reply.outcome_unknown === false) {
+    } else if (result && (result.state === 'rejected' || result.admission === 'rejected'
+      || result.state === 'failure' && record(result.reply) && result.reply.outcome_unknown === false)) {
       attempt.presentationDisposition = result.presentation_disposition;
       this.finish(attempt, { state: 'rejected', detail: msg('config.requestFailed', {
-        code: ['/run', result.code, result.reply.reason].filter(Boolean).join(' · '),
+        code: ['/run', featureDetail(result), record(result.reply) && result.reply.reason].filter(Boolean).join(' · '),
       }) });
     } else if (snapshot.state === 'disconnected' || result?.state === 'outcome-unknown'
       || result?.phase === 'completed') {
       const reply = record(result?.reply) ? result.reply : undefined;
-      this.unknown(attempt, [result?.code || reply?.code, reply?.reason].filter(Boolean).join(' · ') || snapshot.detail);
+      const reason = runnerOwnsPresentation(result?.presentation_disposition) ? result?.decodeError
+        : [featureDetail(result) || reply?.code, reply?.reason].filter(Boolean).join(' · ');
+      this.unknown(attempt, reason || snapshot.detail);
     }
   }
 
   private unknown(attempt: Attempt, reason?: HubText) {
-    if (!attempt.settlement) this.finish(attempt, { state: 'unknown', detail: attempt.design && reason
+    if (!attempt.settlement) this.finish(attempt, { state: 'unknown', detail: reason
       ? msg('runtime.session.deliveryFailure', { diagnostic: reason }) : msg('runtime.session.deliveryUnknown') });
   }
 

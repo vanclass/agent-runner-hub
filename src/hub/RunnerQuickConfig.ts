@@ -1,7 +1,7 @@
 import type { RunnerStatusNotifications } from './RunnerStatusNotifications';
 import { runnerOwnsPresentation } from './runnerSubmission';
 import { errorText, HubError, msg, type HubText } from './i18n';
-import { copy, isDirector, isDirectRunMode, locationFields, same, type ConfigDesired, type ConfigPlan, type SettingKey } from './runnerConfigContract';
+import { copy, featureDetail, isDirector, isDirectRunMode, locationFields, same, type ConfigDesired, type ConfigPlan, type SettingKey } from './runnerConfigContract';
 import type { RunMode } from './RunnerNavigation';
 import type { HubSelections } from './HubSelections';
 import { appliedRunMode, confirmedSettings, planDiagnostic, type ConfigApplication, type RunnerConfigService } from './RunnerConfigService';
@@ -70,6 +70,9 @@ export type ModeAssignmentFailure = {
 export const modeAssignmentCode = (status: ModeAssignmentFailure['status']) => `RUNNER_ASSIGNMENT_${status.toUpperCase()}`;
 
 function confirmationDiagnostic(plan: ConfigPlan): HubText {
+  if (plan.required_confirmations.length > 1) return msg('quick.outcome', {
+    status: msg('assignment.confirmationRequired'), code: plan.required_confirmations.join('\n'),
+  });
   const requirement = plan.required_confirmations[0];
   let command;
   switch (requirement) {
@@ -268,13 +271,14 @@ export class RunnerQuickConfig {
       config.resetDraft();
       config.setDraft(desired);
       const planOutcome = await config.createPlan();
+      const plan = config.plan;
+      const planReceipt = config.progress;
+      planRedundant = () => !planReceipt?.decodeError && runnerOwnsPresentation(planReceipt?.presentation_disposition
+        ?? plan?.presentation_disposition);
       if (planOutcome !== 'accepted' && planOutcome !== 'rejected') {
         this.feedback.detail = planDiagnostic(config.plan) || config.error || msg('config.notSent');
         return { failure: { status: planOutcome === 'outcome-unknown' ? 'uncertain' : 'failed' } } as const;
       }
-      const plan = config.plan;
-      const planReceipt = config.progress;
-      planRedundant = () => runnerOwnsPresentation(plan?.presentation_disposition ?? planReceipt?.presentation_disposition);
       if (!plan || !config.canApply || assignment !== undefined && plan.plan_status !== 'ready') {
         const legacy = plan?.plan_status === 'confirmation_required'
           && (!plan.continuation || !config.supports('confirm_reservation'));
@@ -368,17 +372,26 @@ export class RunnerQuickConfig {
 
   private applicationDiagnostic(application: ConfigApplication): HubText {
     const { receipt, result, verification } = application;
-    if (receipt.state === 'not-sent') return msg('config.notSent');
-    if (verification === 'observed') return msg('config.readbackMatches');
-    if (verification === 'different') return msg('config.readbackDifferent');
+    const withEvidence = (status: HubText) => {
+      const code = runnerOwnsPresentation(receipt.presentation_disposition)
+        ? receipt.decodeError : featureDetail(receipt);
+      return code ? msg('quick.outcome', { status, code }) : status;
+    };
+    if (receipt.state === 'not-sent') return withEvidence(msg('config.notSent'));
+    if (verification === 'observed') return withEvidence(msg('config.readbackMatches'));
+    if (verification === 'different') return withEvidence(msg('config.readbackDifferent'));
     if (verification === 'unknown' || result?.apply_status === 'unknown') {
       const status = msg(!result && receipt.phase === 'completed' ? 'config.readbackUnknown' : 'config.receiptUnknown');
       const step = result?.results.find(item => item.outcome === 'unknown');
-      const code = receipt.code ?? result?.code ?? step?.code;
+      if (application.readbackError)
+        return msg('quick.outcome', { status: withEvidence(status), code: application.readbackError });
+      if (receipt.decodeError) return withEvidence(status);
+      const code = [featureDetail(receipt) || result?.code, step?.code, ...step?.codes ?? []].filter(Boolean).join('\n');
       return code && !runnerOwnsPresentation(receipt.presentation_disposition ?? result?.presentation_disposition
         ?? step?.presentation_disposition) ? msg('quick.outcome', { status, code }) : status;
     }
-    if (!result) return msg('config.requestFailed', { code: receipt.code ?? 'CONFIG_REQUEST_REJECTED' });
+    if (!result && receipt.decodeError) return featureDetail(receipt);
+    if (!result) return msg('config.requestFailed', { code: featureDetail(receipt) || 'CONFIG_REQUEST_REJECTED' });
     if (result.apply_status === 'applied') {
       const requested = application.plan.desired.run_mode;
       if (!requested || result.results.some(step => step.setting === 'run_mode' && step.reservation_outcome)) return '';
@@ -387,15 +400,16 @@ export class RunnerQuickConfig {
         : confirmed !== requested ? msg('assignment.mismatch') : '';
     }
     const step = result.results.find(item => item.outcome !== 'success' && item.outcome !== 'not_attempted');
-    if (result.plan?.recommended_next_action) return planDiagnostic(result.plan);
+    const plan = result.plan;
     const status = msg(applyOutcomes[result.apply_status]);
-    const code = result.code ?? (result.apply_status === 'partial' ? undefined : step?.code ?? step?.codes?.join(', '));
+    const code = [result.code ?? receipt.code, ...plan?.errors ?? [], plan?.recommended_next_action,
+      ...(result.apply_status === 'partial' ? [] : [step?.code, ...step?.codes ?? []])].filter(Boolean).join('\n');
     return code ? msg('quick.outcome', { status, code }) : status;
   }
 
   private presentApplication(application: ConfigApplication) {
     const { receipt, result, verification } = application;
-    const independent = receipt.state === 'not-sent' || verification === 'unknown'
+    const independent = !!receipt.decodeError || receipt.state === 'not-sent' || verification === 'unknown'
       || verification === 'observed' || verification === 'different'
       || result?.apply_status === 'partial' || result?.apply_status === 'unknown' || result?.apply_status === 'applied';
     const redundant = independent ? undefined : () => {
@@ -423,7 +437,7 @@ export class RunnerQuickConfig {
     }
     if (result?.apply_status === 'partial') {
       const step = result.results.find(item => item.outcome !== 'success' && item.outcome !== 'not_attempted');
-      const code = step?.code ?? step?.codes?.join(', ');
+      const code = [step?.code, ...step?.codes ?? []].filter(Boolean).join('\n');
       if (step && code && code !== result.code) this.feedback.report(msg('config.requestFailed', { code }), step,
         () => runnerOwnsPresentation(step.presentation_disposition));
     }

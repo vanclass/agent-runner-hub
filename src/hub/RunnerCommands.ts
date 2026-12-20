@@ -1,6 +1,6 @@
 import { sessionInvoke as invoke } from './hubAttachment';
 import { HubError, msg, type HubText } from './i18n';
-import type { FeatureAdmission } from './runnerConfigContract';
+import { transportDetail, type FeatureAdmission } from './runnerConfigContract';
 import { SubmissionQueue } from './runnerSubmission';
 import { isDesignMode, readyProduct, selectedArt, supportsRun } from './runnerRunContract';
 import type { RunnerTypedRun } from './RunnerTypedRun';
@@ -31,6 +31,9 @@ export function runnerCommandName(text: string) {
   const candidate = runnerCommandCandidate(text);
   const separator = candidate.search(runnerWhitespace);
   return separator < 0 ? candidate : candidate.slice(0, separator);
+}
+export function isLanguageLifecycleCommand(text: string) {
+  return ['/subject', '/run', '/resume'].includes(runnerCommandName(text));
 }
 export function isWorkDeliveryCommand(text: string) {
   const command = runnerCommandName(text);
@@ -188,16 +191,17 @@ export class RunnerCommands {
     const { observation } = this.connection.snapshot;
     if (observation?.run_mode !== 'art-run') return;
     const name = runnerCommandName(text);
-    if (name === '/resume' && text.trim() !== '/resume') return msg('quick.artResume');
-    if ((name === '/resume' || name === '/run') && !selectedArt(observation)?.operation)
-      return msg('quick.artDraft');
+    if (name === '/resume' && text.trim() !== '/resume'
+      && (this.typedRun.designBlocked || this.workUnresolved || this.designWorkPending)) return msg('quick.artResume');
   }
   submitCommand(text: string, ticket?: string) {
     const error = this.artCommandError(text);
     if (error) throw new HubError(error);
     const run = typedRunArguments(text);
     const mode = this.connection.snapshot.observation?.run_mode;
-    if (isDesignMode(mode) && run !== undefined) return this.runTyped(run, ticket);
+    if (isDesignMode(mode) && run !== undefined
+      && (mode !== 'art-run' || selectedArt(this.connection.snapshot.observation!)?.operation))
+      return this.runTyped(run, ticket);
     return run !== undefined && mode === 'issue-run' && this.canRunTyped
       ? this.runTyped(run, ticket) : this.command(text, undefined, ticket);
   }
@@ -215,8 +219,8 @@ export class RunnerCommands {
     const connection = this.connection.snapshot.presentationGeneration;
     const epoch = this.designEpoch;
     const design = isDesignMode(this.connection.snapshot.observation?.run_mode);
-    if (this.connection.snapshot.observation?.run_mode === 'language-run'
-      && ['/subject','/run','/resume'].includes(runnerCommandName(text))) throw new HubError(msg('language.input'));
+    if (this.connection.snapshot.observation?.run_mode === 'language-run' && isLanguageLifecycleCommand(text))
+      throw new HubError(msg('language.input'));
     return this.commandAdmissions.enqueue(async () => {
       if (this.commandSession() !== id || generation !== this.connection.snapshot.features?.generation
         || connection !== this.connection.snapshot.presentationGeneration || stillAvailable && !stillAvailable())
@@ -246,7 +250,7 @@ export class RunnerCommands {
       if (name === '/resume' && this.connection.snapshot.observation?.run_mode === 'art-run') {
         const error = this.artCommandError(text);
         if (error) throw new HubError(error);
-        if (!this.typedRun.designMatches)
+        if (this.typedRun.designRun && !this.typedRun.designMatches)
           throw new HubError(msg('quick.artDraft'));
       }
       if (this.designBusy || name === '/resume' && this.designWorkPending)
@@ -293,7 +297,7 @@ export class RunnerCommands {
       return attempt;
     }
     catch (reason) {
-      const attempt: CommandAttempt = { admission: { state: 'outcome-unknown', detail: String(reason) },
+      const attempt: CommandAttempt = { admission: { state: 'outcome-unknown', detail: transportDetail('command', reason) },
         workDelivery, state: 'unknown', designEpoch };
       this.commandAttempt = attempt;
       if (designEpoch === undefined && runnerCommandName(text) !== '/subject') {

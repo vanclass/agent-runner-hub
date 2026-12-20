@@ -1,5 +1,4 @@
-import { supportsRunMode } from './runnerWork';
-import { directors, directorValue, isDirector, type SubagentRole } from './runnerConfigContract';
+import { transportDetail, directors, featureDetail, directorValue, isDirector, type SubagentRole } from './runnerConfigContract';
 import { msg, errorText, HubError, type HubText } from './i18n';
 import type { RunnerObservation } from './runnerControl';
 import { observedSettings, settingChanges } from './runnerConfigDefaults';
@@ -20,14 +19,14 @@ export interface ConfigTransport {
 }
 export type ConfigActivity = 'idle' | 'inspecting' | 'catalog' | 'planning' | 'applying' | 'verifying' | 'closed';
 export type ConfigApplication = { receipt: FeatureResult; result?: ConfigApply;
-  plan: ConfigPlan; before?: ConfigDesired;
+  plan: ConfigPlan; before?: ConfigDesired; readbackError?: HubText;
   readbackScope?: { connection?: string; providerRevision: number };
   settingsVerifiedRevision?: number;
   verification: 'verified' | 'unavailable' | 'unknown' | 'observed' | 'different' };
 export function planDiagnostic(plan?: ConfigPlan | null): HubText {
   if (!plan?.errors.length && !plan?.recommended_next_action) return '';
   return msg('config.requestFailed', {
-    code: [plan.errors.join(', '), plan.recommended_next_action].filter(Boolean).join(' — '),
+    code: [...plan.errors, plan.recommended_next_action].filter(Boolean).join('\n'),
   });
 }
 export function confirmedSettings(application: ConfigApplication): ConfigDesired {
@@ -230,14 +229,12 @@ export class RunnerConfigService {
   get canApply() {
     const operation = this.plan?.plan_status === 'ready' ? 'apply' : this.plan?.continuation && 'confirm_reservation';
     const plan = this.plan;
-    if (operation === 'confirm_reservation' && plan && ('account' in plan.desired || plan.steps.includes('account'))) {
-      if (plan.impact.account_selection !== 'reservation' || plan.steps.length !== 1 || plan.steps[0] !== 'account'
-        || !plan.desired.account || Object.keys(plan.desired).length !== 1 || plan.errors.length
-        || !same(plan.changes.account?.to, plan.desired.account)) return false;
-    }
+    if (plan?.errors.length) return false;
+    if (plan?.continuation && plan.steps.includes('account')
+      && (plan.impact.account_selection !== 'reservation' || plan.steps.length !== 1
+        || !('account' in plan.desired) || !plan.changes.account
+        || !same(plan.changes.account.to, plan.desired.account))) return false;
     return !!operation && this.supports(operation) && !this.busy && !!this.plan
-      && [this.plan.desired.run_mode, this.plan.resolved?.run_mode, this.plan.reservations?.run_mode?.run_mode,
-        this.plan.changes.run_mode?.to].every(mode => mode == null || supportsRunMode(mode))
       && !this.blocksSettings([...this.settingKeys(this.plan.desired), ...this.plan.steps])
       && !!this.planned && this.planned.draftVersion === this.draftVersion
       && this.planned.connection === this.transport.connection?.()
@@ -333,13 +330,13 @@ export class RunnerConfigService {
           if (receipt.state === 'rejected') {
             application.verification = 'unavailable';
             delete application.readbackScope;
-            this.error = msg('config.requestFailed', { code: receipt.code ?? 'CONFIG_REQUEST_REJECTED' });
+            this.error = msg('config.requestFailed', { code: featureDetail(receipt) || 'CONFIG_REQUEST_REJECTED' });
           } else if (identity && application.readbackScope) {
             const scope = application.readbackScope;
             void this.serializeSelection(async () => {
               if (this.busy || scope.connection !== this.transport.connection?.()
                 || scope.providerRevision !== this.providerRevision || !application.readbackScope) return;
-              try { await this.readback(identity, scope.connection); }
+              try { await this.readback(identity, application, scope.connection); }
               finally { if (!this.closed) this.activity = 'idle'; this.changed(); }
             }, () => undefined);
           }
@@ -454,13 +451,18 @@ export class RunnerConfigService {
         this[slot].id = admission.id;
         this.deliver(this[slot]);
         if (!background && this[slot]?.finish === finish) this.changed();
-      }, () => finish(this.unknown(request, this[slot]?.id, background)));
+      }, reason => finish({ ...this.unknown(request, this[slot]?.id, background),
+        code: transportDetail(request.operation, reason) }));
     });
   }
   private completion(receipt: FeatureResult) {
-    if (receipt.admission === 'rejected') throw new HubError(msg('config.requestFailed', { code: receipt.code ?? 'CONFIG_REQUEST_REJECTED' }));
-    if (receipt.phase !== 'completed' || !['accepted', 'rejected', 'failure', 'outcome-unknown'].includes(receipt.state))
-      throw new HubError(msg(receipt.state === 'not-sent' ? 'config.notSent' : 'config.receiptUnknown'));
+    if (receipt.decodeError && receipt.state !== 'rejected') throw new HubError(featureDetail(receipt));
+    if (receipt.admission === 'rejected') throw new HubError(msg('config.requestFailed', {
+      code: featureDetail(receipt) || 'CONFIG_REQUEST_REJECTED' }));
+    if (receipt.phase !== 'completed' || !['accepted', 'rejected', 'failure', 'outcome-unknown'].includes(receipt.state)) {
+      const status = msg(receipt.state === 'not-sent' ? 'config.notSent' : 'runtime.references.receiptUnknown');
+      throw new HubError(msg('quick.outcome', { status, code: [receipt.operation, featureDetail(receipt)].join(' · ') }));
+    }
     return receipt.reply;
   }
   async selectProvider(agentId: string, action: 'select_provider' | 'reserve_provider' = 'select_provider') {
@@ -476,7 +478,7 @@ export class RunnerConfigService {
       const reply = receipt.reply;
       if (receipt.phase === 'completed' && record(reply) && reply.api_version === 1) {
         if (receipt.state === 'rejected' && !reply.outcome_unknown)
-          return { confirmed: false, receipt, code: receipt.code, reason: typeof reply.reason === 'string' ? reply.reason : undefined,
+          return { confirmed: false, receipt, code: featureDetail(receipt), reason: typeof reply.reason === 'string' ? reply.reason : undefined,
             confirmations: reply.interaction_owner === 'runner_terminal' && Array.isArray(reply.required_confirmations)
               ? reply.required_confirmations.filter((v): v is string => typeof v === 'string') : [] };
         if (receipt.state === 'accepted' && action === 'reserve_provider' && isProviderReservationReceipt(reply)
@@ -490,15 +492,15 @@ export class RunnerConfigService {
         }
       }
       if (receipt.admission === 'rejected' || receipt.state === 'rejected') {
-        this.error = msg('config.requestFailed', { code: receipt.code ?? 'CONFIG_PROVIDER_REJECTED' });
-        return;
+        return { confirmed: false, receipt, code: featureDetail(receipt) || 'CONFIG_PROVIDER_REJECTED' };
       }
       this.providerOutcomeUnknown = receipt.state !== 'not-sent';
       if (this.providerOutcomeUnknown) {
         this.optionsEpoch++;
         this.providerRecoveryError = '';
       }
-      this.error = msg(this.providerOutcomeUnknown ? 'config.receiptUnknown' : 'config.notSent');
+      this.error = msg('quick.outcome', { status: msg(this.providerOutcomeUnknown ? 'config.receiptUnknown' : 'config.notSent'),
+        code: featureDetail(receipt) || `Hub ${receipt.operation}: expected correlated Provider selection` });
     } catch (reason) { this.error = errorText(reason); }
     finally { if (!this.closed) this.activity = 'idle'; this.changed(); }
   }
@@ -532,8 +534,9 @@ export class RunnerConfigService {
       const receipt = await this.request({ operation: 'session_config.providers', api_version: 1 }, true);
       if (this.closed || scope !== this.scope || revision !== this.providerRevision || epoch !== this.optionsEpoch) return;
       const reply = this.completion(receipt);
-      if (receipt.state !== 'accepted' || !isProviderCatalog(reply))
-        throw new HubError(msg('config.requestFailed', { code: receipt.code ?? 'CONFIG_PROVIDER_INSPECTION_FAILED' }));
+      if (receipt.state !== 'accepted') throw new HubError(msg('config.requestFailed', {
+        code: featureDetail(receipt) || 'CONFIG_PROVIDER_INSPECTION_FAILED' }));
+      if (!isProviderCatalog(reply)) throw new HubError('Hub session_config.providers: invalid providers or current_agent_id');
       if (reply.current_agent_id !== this.observedAgentId) throw new HubError(msg('config.identityChanged'));
       this.optionCatalogs.publishProviders(scope, reply, order);
       this.providerOutcomeUnknown = false;
@@ -550,9 +553,10 @@ export class RunnerConfigService {
     if (revision !== this.providerRevision || connection !== this.transport.connection?.())
       throw new HubError(msg('config.identityChanged'));
     const reply = this.completion(receipt);
-    if (receipt.state !== 'accepted' || !isInspection(reply)
-      || this.observedAgentId !== undefined && !reply.effective.agent_id)
-      throw new HubError(msg('config.requestFailed', { code: receipt.code ?? 'CONFIG_INSPECTION_FAILED' }));
+    if (receipt.state !== 'accepted') throw new HubError(msg('config.requestFailed', {
+      code: featureDetail(receipt) || 'CONFIG_INSPECTION_FAILED' }));
+    if (!isInspection(reply) || this.observedAgentId !== undefined && !reply.effective.agent_id)
+      throw new HubError('Hub session_config.inspect: expected valid current, effective Provider and options page');
     if (this.observedAgentId !== undefined && reply.effective.agent_id !== this.observedAgentId)
       throw new HubError(msg('config.identityChanged'));
     const inspection = copy(reply);
@@ -798,9 +802,9 @@ export class RunnerConfigService {
           this.assertIdentity(identity);
           const reply = this.completion(receipt);
           if (receipt.state !== 'accepted')
-            throw new HubError(msg('config.requestFailed', { code: receipt.code ?? 'CONFIG_CATALOG_RETRIEVAL_FAILED' }));
+            throw new HubError(msg('config.requestFailed', { code: featureDetail(receipt) || 'CONFIG_CATALOG_RETRIEVAL_FAILED' }));
           const page = destinationPage(reply, selector, offset, size, first);
-          if (!page) throw new HubError(msg('config.incomplete'));
+          if (!page) throw new HubError(`Hub session_config.catalog: invalid selector, revision or options_page at offset ${offset}`);
           first ??= page;
           if (page.roles) roles.push(...page.roles);
           accounts.push(...page.accounts ?? []); models.push(...page.models ?? []);
@@ -929,9 +933,6 @@ export class RunnerConfigService {
       || this.settingApplication(key) === 'unavailable'))) {
       this.error = msg('assignment.unavailable'); this.changed(); return;
     }
-    if (desired.run_mode != null && !supportsRunMode(desired.run_mode)) {
-      this.error = msg('quick.unsupportedMode'); this.changed(); return;
-    }
     if (desired.model?.restore && (!this.capability?.latest_preference_restore || !this.capability.latest_model_selection)) {
       this.error = msg('config.restoreUnavailable'); this.changed(); return;
     }
@@ -948,8 +949,13 @@ export class RunnerConfigService {
       outcome = receipt.state;
       this.assertIdentity(identity);
       const reply = this.completion(receipt);
-      if (!isPlan(reply) || !same(reply.desired, desired) || (reply.plan_status === 'ready' && receipt.state !== 'accepted'))
-        throw new HubError(msg('config.requestFailed', { code: receipt.code ?? 'CONFIG_PLAN_MISMATCH' }));
+      if (!isPlan(reply)) {
+        if (receipt.state !== 'accepted') throw new HubError(msg('config.requestFailed', {
+          code: featureDetail(receipt) || 'session_config.plan · ' + receipt.state }));
+        throw new HubError('Hub session_config.plan: expected valid plan_status, steps, revision and plan evidence');
+      }
+      if (!same(reply.desired, desired) || (reply.plan_status === 'ready' && receipt.state !== 'accepted'))
+        throw new HubError('Hub session_config.plan: desired settings or completion status do not match');
       if (version !== this.draftVersion || providerRevision !== this.providerRevision)
         throw new HubError(msg('config.draftChanged'));
       this.plan = copy(reply);
@@ -996,13 +1002,15 @@ export class RunnerConfigService {
           : msg('config.requestFailed', { code: reply.code ?? receipt.code ?? 'CONFIG_REQUEST_REJECTED' });
       }
       if (!valid) {
-        this.error = receipt.state === 'not-sent' ? msg('config.notSent') : rejected
-          ? msg('config.requestFailed', { code: receipt.code ?? 'CONFIG_REQUEST_REJECTED' }) : msg('config.receiptUnknown');
+        const detail = featureDetail(receipt);
+        const status = msg(receipt.state === 'not-sent' ? 'config.notSent' : 'config.receiptUnknown');
+        this.error = rejected ? msg('config.requestFailed', { code: detail || 'CONFIG_REQUEST_REJECTED' })
+          : detail ? msg('quick.outcome', { status, code: detail }) : status;
         if (!noEffect && connection === this.transport.connection?.() && !this.closed) {
           application.readbackScope = { connection, providerRevision };
           if (receipt.phase === 'completed' && providerRevision === this.providerRevision
             && !directors.some(key => key in plan.desired))
-            await this.readback(identity, connection);
+            await this.readback(identity, application, connection);
         }
       }
       if (applicable && (valid || rejected || !noEffect && receipt.phase === 'completed')) await this.refreshDirectors(plan.desired, identity);
@@ -1027,10 +1035,13 @@ export class RunnerConfigService {
       this.error = errorText(reason);
     }
   }
-  private async readback(identity: ConfigIdentity, connection?: string) {
+  private async readback(identity: ConfigIdentity, application: ConfigApplication, connection?: string) {
     this.activity = 'verifying';
     const order = this.optionCatalogs.beginCollection();
-    const observed = await this.page(identity).catch(() => undefined);
+    const observed = await this.page(identity).catch(reason => {
+      application.readbackError = errorText(reason);
+      return undefined;
+    });
     if (!observed || connection !== this.transport.connection?.() || !this.capability
       || observed.current.account.agent_id !== this.observedAgentId
       || !validatePage(observed, observed, 0, this.capability.options_page_size)

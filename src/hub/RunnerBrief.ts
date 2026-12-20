@@ -1,5 +1,5 @@
 import { HubError, msg, type HubText } from './i18n';
-import { record, same, type ConfigIdentity, type FeatureAdmission } from './runnerConfigContract';
+import { transportDetail, featureDetail, record, same, type ConfigIdentity, type FeatureAdmission } from './runnerConfigContract';
 import type { ControlSnapshot } from './runnerControl';
 import { supportsRun, isRunObservation, isRunReceipt, type RunObservation, type RunRequest } from './runnerRunContract';
 
@@ -209,8 +209,17 @@ export class RunnerBrief {
           }
         }
       }
-    } catch { status = 'unknown'; }
-    finally { this.busy = false; }
+    } catch (error) {
+      status = 'unknown';
+      evidence.code = transportDetail(staged || !body.length ? 'run.invoke' : 'brief.stage', error);
+    } finally { this.busy = false; }
+    const request = runRequest ?? stagingRequest;
+    if (status !== 'completed' && request) {
+      if (request.state === 'submitted' && request.generation === this.snapshot?.features?.generation) {
+        const result = this.snapshot.features.results.find(r => r.id === request.id);
+        evidence.code = featureDetail(result) || evidence.code;
+      } else if (request.state !== 'submitted') evidence.code = request.detail;
+    }
     this.detail = msg(status === 'completed' ? 'brief.requested' : evidence.outcome === 'attention' ? 'brief.attention'
       : evidence.outcome === 'not_started' ? 'brief.notStarted' : evidence.outcome === 'owner_returned' ? 'brief.ownerReturned'
       : status === 'unknown'

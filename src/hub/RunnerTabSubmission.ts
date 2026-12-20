@@ -2,7 +2,7 @@ import { PendingInputs } from './pendingInputs';
 import { errorText, HubError, msg } from './i18n';
 import type { RunnerControl } from './runnerControl';
 import { controlTiming } from './runnerControlTransport';
-import { exactRunArgument, isRunnerCommand, isWorkDeliveryCommand, runnerCommandName } from './RunnerCommands';
+import { exactRunArgument, isLanguageLifecycleCommand, isRunnerCommand, isWorkDeliveryCommand, runnerCommandName } from './RunnerCommands';
 import { instructionRoute, RouteError, submissionDestination, verifyRoute, type InstructionRoute } from './instructionRoute';
 import { isWork, type WorkAttempt } from './runnerWork';
 import { RunnerReferenceSelection } from './referenceSelection';
@@ -174,8 +174,8 @@ export class RunnerTabSubmission {
     const text = this.host.read().view.draft ?? '';
     if (!this.canCompose) { this.submissionBlocked(new HubError(msg('runtime.session.inputUnavailable'))); return; }
     const foreground = this.foregroundInteraction;
-    if (this.control.snapshot.observation?.run_mode === 'language-run'
-      && (foreground || !this.control.language.canConsult || !text.trim() || isRunnerCommand(text) || briefRun)) {
+    if (!foreground && this.control.snapshot.observation?.run_mode === 'language-run'
+      && (briefRun || (isRunnerCommand(text) ? isLanguageLifecycleCommand(text) : !this.control.language.canConsult))) {
       this.submissionBlocked(new HubError(msg('language.input')));
       return;
     }

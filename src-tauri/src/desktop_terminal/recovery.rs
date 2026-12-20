@@ -105,20 +105,20 @@ impl Request {
         };
         if valid { Ok(()) } else { Err("INVALID_RECOVERY_REQUEST") }
     }
-    pub fn response(&self, packet: &Value) -> Result<Response, &'static str> {
-        let mut reply: Response = serde_json::from_value(packet.clone()).map_err(|_| "Malformed recovery result")?;
+    pub fn response(&self, packet: &Value) -> Result<Response, String> {
+        let mut reply: Response = super::features::decode(packet)?;
         // Output diagnostics are independent of the adoption receipt.
         reply.historical_replay = packet.get("historical_replay").and_then(|value| serde_json::from_value(value.clone()).ok());
         reply.evidence_code = packet["evidence_code"].as_str().filter(|code| !code.is_empty() && code.len() <= 100
             && code.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')).map(str::to_owned);
-        if reply.reference.as_ref().is_some_and(|r| !r.valid()) { return Err("Invalid recovery reference"); }
+        if reply.reference.as_ref().is_some_and(|r| !r.valid()) { return Err("Invalid recovery reference".into()); }
         if matches!(self, Self::Current { .. }) {
-            if packet["phase"] != "completed" { return Err("Incomplete connected recovery observation"); }
+            if packet["phase"] != "completed" { return Err("Incomplete connected recovery observation".into()); }
             reply.validate_current(packet)?;
             return Ok(reply);
         }
         if let Self::Observe { reference, .. } = self {
-            if packet["phase"] != "completed" { return Err("Incomplete lifecycle observation"); }
+            if packet["phase"] != "completed" { return Err("Incomplete lifecycle observation".into()); }
             reply.validate_lifecycle(reference, packet)?;
             return Ok(reply);
         }
@@ -129,16 +129,16 @@ impl Request {
         let outcome = reply.recovery_status.as_deref().ok_or("Unverified recovery result")?;
         if !(matches!(outcome, "recovered" | "absent" | "blocked" | "identity_conflict" | "interaction_required" | "unverified" | "partial")
             || outcome == "cancelled" && matches!(self, Self::Adopt { .. })) {
-            return Err("Unknown recovery outcome");
+            return Err("Unknown recovery outcome".into());
         }
         if let Some(reference) = self.mutation_reference() {
-            if reply.reference.as_ref() != Some(reference) { return Err("Crossed recovery result"); }
+            if reply.reference.as_ref() != Some(reference) { return Err("Crossed recovery result".into()); }
             if reply.run_mode.as_deref().is_some_and(|mode| !reference.matches_mode(mode)) {
-                return Err("Crossed recovery run mode");
+                return Err("Crossed recovery run mode".into());
             }
         }
         if outcome == "recovered" && (packet["status"] != "accepted" || packet["phase"] != "completed" || reply.outcome_unknown != Some(false)) {
-            return Err("Unconfirmed recovery success");
+            return Err("Unconfirmed recovery success".into());
         }
         Ok(reply)
     }

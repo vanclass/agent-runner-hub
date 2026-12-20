@@ -267,6 +267,8 @@ pub struct DesignSubject {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandResult {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub diagnostics: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub stage: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub availability: Option<Vec<Value>>,
     #[serde(skip_serializing_if = "Option::is_none")] pub art: Option<Value>,
@@ -287,6 +289,8 @@ pub struct CommandResult {
 #[serde(rename_all = "camelCase")]
 pub struct ObservationFailure {
     pub request_id: u64, pub status: String, pub phase: Option<String>, pub code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decode_error: Option<String>,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -478,7 +482,7 @@ impl Protocol {
         self.next = next;
         if let Some(text) = &command {
             self.snapshot.results.retain(|r| !matches!(r.state.as_str(), "accepted" | "rejected" | "failure"));
-            self.snapshot.results.push(CommandResult { task_operation: None, id: self.next, command: text.clone(), state: "sending".into(), code: None, phase: None,
+            self.snapshot.results.push(CommandResult { diagnostics: Vec::new(), task_operation: None, id: self.next, command: text.clone(), state: "sending".into(), code: None, phase: None,
                 stage: None, availability: None, art: None,
                 domains: None, subjects: None, publication_revision: None, outcome: None, user_input_required: None,
                 owner_status: None, changed: None, settings_change_count: None, presentation_disposition: None });
@@ -627,9 +631,13 @@ impl Protocol {
             && (!packet["observation"].is_null() || packet["observation_unavailable"] == true);
         let mut observed = state == "accepted";
         if (observing && finished && !superseded) || operation_observation {
+            let mut decode_error = None;
             if observed {
-                observed = Self::apply_observation(&mut self.snapshot, &mut self.observed_at,
-                    &packet["observation"], packet["observation_unavailable"] == true).is_ok();
+                if let Err(reason) = Self::apply_observation(&mut self.snapshot, &mut self.observed_at,
+                    &packet["observation"], packet["observation_unavailable"] == true) {
+                    observed = false;
+                    decode_error = Some(format!("Hub request {id} observation decoding: {reason}"));
+                }
             }
             if observed {
                 self.snapshot.observation_failure = None;
@@ -639,7 +647,7 @@ impl Protocol {
             } else {
                 let malformed = state == "accepted";
                 self.snapshot.observation_failure = Some(ObservationFailure {
-                    request_id: id, status: if malformed { "failure" } else { status }.into(),
+                    decode_error, request_id: id, status: if malformed { "failure" } else { status }.into(),
                     phase: phase.map(str::to_owned),
                     code: if malformed { Some("OBSERVATION_RECEIPT_UNVERIFIED".into()) } else { result_code(&packet) },
                 });
@@ -699,6 +707,7 @@ impl Protocol {
                 result.settings_change_count = acknowledgement("settings_change_count");
             }
             result.code = result_code(&packet);
+            if finished { result.diagnostics = diagnostics(&packet); }
         }
         if finished {
             let was_front = self.completion_head().map(|(id, _)| id) == Some(id);
@@ -732,11 +741,11 @@ impl Protocol {
         Ok(())
     }
     fn apply_observation(snapshot: &mut Snapshot, observed_at: &mut Option<Instant>, value: &Value,
-        unavailable: bool) -> Result<(), &'static str> {
+        unavailable: bool) -> Result<(), String> {
         let observation = if unavailable || value["observation_unavailable"] == true {
             None
         } else {
-            Some(serde_json::from_value(value.clone()).map_err(|_| "Malformed canonical observation")?)
+            Some(features::decode(value)?)
         };
         *observed_at = observation.as_ref().map(|_| Instant::now());
         snapshot.unavailable_operations = if observation.is_none() {
@@ -791,7 +800,7 @@ impl Protocol {
         if pending.kind == RequestKind::Observe && id > self.observation_request_cutoff {
             self.snapshot.observation_current = false;
             self.snapshot.observation_failure = Some(ObservationFailure {
-                request_id: id, status: "timeout".into(), phase: None, code: Some(CODE.into()),
+                decode_error: None, request_id: id, status: "timeout".into(), phase: None, code: Some(CODE.into()),
             });
         }
         if self.retire_timed_event_read(id) {
@@ -827,7 +836,8 @@ impl Protocol {
             "Runner control response identity mismatch" | "Recovery successor identity mismatch"
                 | "Runner control identity did not match the created process" => "CONTROL_IDENTITY_MISMATCH",
             "Unexpected control response" => "CONTROL_CORRELATION_FAILED",
-            "Runner control frame exceeded v1 limit" | "Malformed Runner control response" => "CONTROL_INVALID_FRAME",
+            "Runner control frame exceeded v1 limit" => "CONTROL_INVALID_FRAME",
+            reason if reason.starts_with("Malformed Runner control response") => "CONTROL_INVALID_FRAME",
             _ => "CONTROL_PROTOCOL_FAILED",
         }.into());
         self.close_event_delivery();
@@ -859,10 +869,37 @@ impl Protocol {
     }
 }
 
+fn diagnostics(packet: &Value) -> Vec<String> {
+    static SECRET: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(||
+        regex::Regex::new(r#"(?i)(bearer\s+|(?:password|token|api[_-]?key|secret|cookie|authorization)["']?\s*[:=]\s*["']?(?:(?:bearer|basic)\s+)?)[^"'\s,;]+|sk-[a-z0-9_-]{16,}"#).unwrap());
+    let mut lines = Vec::new();
+    let primary = result_code(packet);
+    for field in ["code", "failure_code", "error_code", "messages", "message", "failure_detail",
+                  "actual_result", "expected_result", "recommended_next_action", "diagnostics"] {
+        let value = &packet[field];
+        let items = value.as_array().map(Vec::as_slice).unwrap_or(std::slice::from_ref(value));
+        for text in items.iter().filter_map(Value::as_str).filter(|s| !s.is_empty()) {
+            if field.ends_with("code") && (!valid_code(text) || primary.as_deref() == Some(text)) { continue; }
+            lines.push(SECRET.replace_all(text, "${1}[redacted]").into_owned());
+        }
+    }
+    if let Some(items) = packet["secondary_diagnostics"].as_array() {
+        for item in items {
+            lines.extend(result_code(item));
+            lines.extend(diagnostics(item));
+        }
+    }
+    lines
+}
+
+fn valid_code(code: &str) -> bool {
+    !code.is_empty() && code.len() <= 100 && code.bytes().all(|b|
+        b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+}
+
 fn result_code(packet: &Value) -> Option<String> {
-    ["code", "failure_code", "error_code"].iter().find_map(|key| packet[*key].as_str())
-        .filter(|code| code.len() <= 100 && code.bytes().all(|b|
-            b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')).map(str::to_owned)
+    ["code", "failure_code", "error_code"].iter().filter_map(|key| packet[*key].as_str())
+        .find(|code| valid_code(code)).map(str::to_owned)
 }
 
 #[cfg(test)]

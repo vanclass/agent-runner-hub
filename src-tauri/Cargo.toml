@@ -14,7 +14,7 @@ tauri = { version = "=2.12.2", features = [] }
 
 [features]
 default = []
-desktop-terminal = ["dep:portable-pty", "dep:serde", "dep:serde_json", "dep:windows-sys", "dep:windows", "dep:webview2-com", "dep:png", "dep:gif", "dep:base64", "dep:sha2", "dep:image", "dep:resvg", "dep:roxmltree", "dep:zip", "dep:tempfile"]
+desktop-terminal = ["dep:portable-pty", "dep:serde", "dep:regex", "dep:serde_path_to_error", "dep:serde_json", "dep:windows-sys", "dep:windows", "dep:webview2-com", "dep:png", "dep:gif", "dep:base64", "dep:sha2", "dep:image", "dep:resvg", "dep:roxmltree", "dep:zip", "dep:tempfile"]
 native-io = ["dep:tauri-plugin-clipboard-manager", "dep:tauri-plugin-dialog", "dep:http-range"]
 native-webdriver = ["dep:tauri-plugin-wdio-webdriver"]
 
@@ -22,6 +22,8 @@ native-webdriver = ["dep:tauri-plugin-wdio-webdriver"]
 tauri-plugin-wdio-webdriver = { version = "=1.5.1", optional = true }
 portable-pty = { version = "0.9", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
+serde_path_to_error = { version = "0.1", optional = true }
+regex = { version = "1", optional = true }
 serde_json = { version = "1", optional = true }
 base64 = { version = "0.22", optional = true }
 png = { version = "0.18", optional = true }

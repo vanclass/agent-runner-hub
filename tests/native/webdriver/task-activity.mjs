@@ -232,8 +232,7 @@ export function taskActivity(source, id = 'task-activity') {
           const rejected = (await mountedRunner(browser, 'state')).work;
           assert.equal(rejected.started_event_id, 0);
           assert.equal(rejected.admission, 'rejected');
-          await hub.wait(() => browser.execute(() => document.querySelector('.runner-output-status[role=status]')
-            ?.innerText === 'TARGET_REQUIRED'), 'Missing rejection code');
+          assert.equal(rejected.presentation_disposition, 'runner_published');
           const atGate = name => fs.access(path.join(root, 'signals', name)).then(() => true, () => false);
           await hub.wait(() => atGate('writer-entered'), 'No delayed output');
           const delayed = await cursor();
@@ -241,9 +240,7 @@ export function taskActivity(source, id = 'task-activity') {
           assert.equal(delayed.high, before.high);
           assert.equal(delayed.selectedKey, before.liveKey);
           assert.ok(await browser.execute(() => {
-            const label = document.querySelector('.runner-output-status[role=status]');
-            return label?.checkVisibility() && label.innerText === 'TARGET_REQUIRED'
-              && !document.querySelector('.runner-output-diagnostic');
+            return !document.querySelector('.runner-output-status, .runner-output-diagnostic');
           }));
           await browser.saveScreenshot(path.join(directory, 'rejected.png'));
           assert.ok(!await browser.execute(() => document.querySelector('.runner-composer').innerText.includes('Restore failed draft')));

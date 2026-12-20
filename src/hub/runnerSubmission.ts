@@ -6,7 +6,7 @@ import type { CommandAttempt } from './RunnerCommands';
 import type { BriefResult } from './RunnerBrief';
 import type { RunnerTypedRun } from './RunnerTypedRun';
 import type { RunnerReferenceSelection } from './referenceSelection';
-import { record, same, workloadDetail } from './runnerConfigContract';
+import { featureDetail, record, same, workloadDetail } from './runnerConfigContract';
 
 
 export type SubmissionReceipt = WorkAttempt | BriefResult | CommandAttempt
@@ -51,12 +51,6 @@ export function rejectedInstruction(receipt: SubmissionReceipt) {
     && !isInputDelivery(work) && work.started_event_id === 0;
 }
 
-// Runner publication can precede visible terminal output. Show just the correlated code.
-export function publishedRejection(attempt?: WorkAttempt) {
-  if (!attempt || !rejectedInstruction(attempt)) return;
-  const result = attempt.work ?? attempt.submission;
-  if (result?.presentation_disposition === 'runner_published') return result.code || undefined;
-}
 
 function submissionDisposition(control: RunnerControl, receipt: SubmissionReceipt) {
   if ('brief' in receipt) {
@@ -98,7 +92,9 @@ export function submissionOutcome(control: RunnerControl, receipt: SubmissionRec
       state: 'not-sent' as const, detail: msg('runtime.entry.unsent', { reason: admission.detail }),
     };
     return { state: receipt.status === 'completed' ? 'delivered' as const : receipt.status,
-      detail: control.brief.detail };
+      detail: receipt.code && receipt.status !== 'completed'
+        && !(typeof control.brief.detail === 'object' && control.brief.detail.key === 'brief.pending')
+        ? msg('quick.outcome', { status: control.brief.detail, code: receipt.code }) : control.brief.detail };
   }
   if ('notSent' in receipt) {
     if (receipt.notSent) return { state: 'not-sent' as const,
@@ -116,7 +112,7 @@ export function submissionOutcome(control: RunnerControl, receipt: SubmissionRec
       return { state, detail: state === 'delivered' ? msg('work.inputDelivered') : msg('work.inputRejected', { code }) };
     }
     return { state, detail: state === 'rejected'
-      ? msg('work.rejected', { code: receipt.work?.code || receipt.submission?.code || '' })
+      ? msg('work.rejected', { code: featureDetail(receipt.submission) || receipt.work?.code || '' })
       : state === 'delivered' ? receipt.work?.started_event_id
         ? msg('work.started', { name, event: receipt.work.started_event_id })
         : observation && control.work.hasLiveIssueStart(receipt, observation) ? msg('work.liveStarted', { name })
@@ -130,9 +126,10 @@ export function submissionOutcome(control: RunnerControl, receipt: SubmissionRec
     const task = receipt.result?.task_operation?.task_number ?? receipt.taskNumber;
     return { state: rejected ? 'rejected' as const
       : receipt.state === 'completed' ? 'delivered' as const : receipt.state,
-    detail: rejected ? msg('config.requestFailed', { code: [receipt.result?.command.split(/\s+/)[0],
-      task && 'Task ' + task, receipt.result?.code || receipt.result?.task_operation?.failure_code
-        || receipt.result?.ownerStatus,
+    detail: rejected ? msg('config.requestFailed', { code: [receipt.result?.command.trimStart().split(/\s+/)[0],
+      task && 'Task ' + task, receipt.result?.code, ...receipt.result?.diagnostics ?? [],
+      receipt.result?.task_operation?.failure_code !== receipt.result?.code && receipt.result?.task_operation?.failure_code,
+      !receipt.result?.code && !receipt.result?.task_operation?.failure_code && receipt.result?.ownerStatus,
       receipt.result?.task_operation?.first_unproven_effect].filter(Boolean).join(' · ') })
       : receipt.admission.state === 'not-sent' ? receipt.admission.detail
         : receipt.state === 'not-sent' ? msg('runtime.entry.unsent', { reason: receipt.result?.code || '' })
@@ -202,7 +199,7 @@ export function presentSubmission(notifications: RunnerStatusNotifications, cont
       ? msg('lifecycle.submissionBlocked', { reason }) : msg('lifecycle.submissionResult', { detail }) });
   } else if (state === 'unknown') {
     const code = 'notSent' in receipt && !runnerOwnsPresentation(submissionDisposition(control, receipt))
-      ? receipt.work?.code || receipt.status?.code || receipt.submission?.code : undefined;
+      ? receipt.work?.code || featureDetail(receipt.status) || featureDetail(receipt.submission) : 'notSent' in receipt ? receipt.submission?.decodeError : undefined;
     notifications.publish(receipt, {
       text: 'notSent' in receipt ? msg('lifecycle.submissionUnverified') : msg('lifecycle.submissionResult', { detail }),
       status: code || undefined,

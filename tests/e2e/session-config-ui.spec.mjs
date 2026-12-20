@@ -37,6 +37,11 @@ test('unreadable configuration receipts leave running tab and independent contro
         result.reply = null;
         result.state = result.operation.endsWith('.plan') ? 'failure' : 'outcome-unknown';
         result.code = 'CONFIG_RECEIPT_UNVERIFIED';
+        if (result.operation.endsWith('.plan')) {
+          result.decodeError = 'Hub session_config.plan response decoding: resolved.model.id: expected string, received map';
+          result.diagnostics = ['first detail', 'second detail'];
+          result.presentation_disposition = 'runner_published';
+        }
       }
       notify();
     };
@@ -59,7 +64,11 @@ test('unreadable configuration receipts leave running tab and independent contro
   };
   await retained();
   await chooseQuick(page, 'Model', 'm2');
-  await expect(page.locator('.runner-output-diagnostic')).toContainText('CONFIG_RECEIPT_UNVERIFIED');
+  const failure = page.locator('.runner-output-diagnostic');
+  await expect(failure).toContainText('CONFIG_RECEIPT_UNVERIFIED');
+  await expect(failure).toContainText('Hub session_config.plan response decoding: resolved.model.id');
+  await expect(failure).not.toContainText('Runner rejected');
+  await expect(failure.locator('.runner-status-detail')).toContainText(/first detail\s+second detail/);
   await expect(quickField(page, 'Model')).toHaveText('m0');
   await retained();
   await chooseQuick(page, 'Model', 'm2');

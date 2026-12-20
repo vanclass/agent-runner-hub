@@ -1233,7 +1233,9 @@ fn malformed_or_cross_session_responses_do_not_change_canonical_state() {
     let mut protocol = ready(); protocol.request(None, "private").unwrap();
     let mut malformed = packet(2, "accepted", "completed"); malformed["observation"] = json!({"model":"invented"});
     protocol.response(malformed).unwrap();
-    assert_eq!(protocol.snapshot.observation_failure.unwrap().code.as_deref(), Some("OBSERVATION_RECEIPT_UNVERIFIED"));
+    let failure = protocol.snapshot.observation_failure.unwrap();
+    assert_eq!(failure.code.as_deref(), Some("OBSERVATION_RECEIPT_UNVERIFIED"));
+    assert!(failure.decode_error.unwrap().contains("missing field"));
     assert_eq!(protocol.snapshot.observation.unwrap().selection.model, "m");
     assert!(protocol.pending.is_empty());
 }

@@ -4,7 +4,6 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-#[serde(deny_unknown_fields)]
 pub struct Account { pub agent_id: String, pub profile_name: String }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ObservedConfig {
@@ -41,10 +40,8 @@ pub struct PostRunAction {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Settlement { pub outcome: String, pub evidence: String }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-#[serde(deny_unknown_fields)]
 pub struct Model { pub id: String, pub reasoning_effort: String }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-#[serde(deny_unknown_fields)]
 pub struct ModelEdit {
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
@@ -56,7 +53,6 @@ pub struct ModelEdit {
     pub restore: Option<bool>,
 }
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
-#[serde(deny_unknown_fields)]
 pub struct Desired {
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub target: Option<Option<String>>,
@@ -113,16 +109,12 @@ fn account(value: &Account) -> bool { text(&value.agent_id) && text(&value.profi
 pub fn digest(value: &str) -> bool { value.len() == 64 && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) }
 impl Desired {
     fn valid(&self) -> bool {
-        let valid_text = |field: &Option<Option<String>>| field.as_ref().and_then(Option::as_deref).is_none_or(text);
-        valid_text(&self.target) && valid_text(&self.service_tier) && valid_text(&self.run_mode)
-            && self.account.as_ref().and_then(Option::as_ref).is_none_or(account)
-            && self.model.as_ref().and_then(Option::as_ref).is_none_or(|m|
-                m.agent_id.as_deref().is_none_or(|agent| text(agent) && m.id.as_ref().and_then(Option::as_deref) == Some("Latest"))
-                && m.restore.is_none_or(|restore| restore
-                    && matches!(m.agent_id.as_deref(), Some("codex" | "claude"))
-                    && m.reasoning_effort.as_ref().is_some_and(Option::is_some))
-                && (m.id.is_some() || m.reasoning_effort.is_some()) && valid_text(&m.id) && valid_text(&m.reasoning_effort))
-            && self.root.as_ref().and_then(Option::as_ref).is_none_or(|root| !root.contains('\0'))
+        // A restore must identify the saved Provider, alias and effort. Runner plans all edits.
+        self.model.as_ref().and_then(Option::as_ref).is_none_or(|model|
+            model.restore.is_none_or(|restore| restore
+                && model.id.as_ref().and_then(Option::as_deref) == Some("Latest")
+                && model.agent_id.as_deref().is_some_and(text)
+                && model.reasoning_effort.as_ref().and_then(Option::as_deref).is_some_and(text)))
     }
 }
 impl Request {
@@ -178,29 +170,29 @@ impl Request {
         matches!(self, Self::Apply { .. } | Self::ConfirmReservation { .. }
             | Self::SelectProvider { .. } | Self::ReserveProvider { .. })
     }
-    pub fn response(&self, packet: &Value) -> Result<Response, &'static str> {
+    pub fn response(&self, packet: &Value) -> Result<Response, String> {
         if packet["status"] == "accepted" && packet["api_version"] != 1 {
-            return Err("Incompatible session configuration completion");
+            return Err("api_version: expected 1 on accepted completion".into());
         }
-        let parse = || match self {
+        match self {
             Self::Inspect { execution_context: Some(_), agent_id, .. } if packet["status"] == "accepted" => {
-                let selection: TestSelection = serde_json::from_value(packet.clone())?;
+                let selection: TestSelection = super::features::decode(packet)?;
                 if agent_id.as_deref() != Some(selection.account.agent_id.as_str()) || !selection.valid() {
-                    return Err(serde::de::Error::custom("Invalid test account evidence"));
+                    return Err("Invalid test account evidence".into());
                 }
                 Ok(Response::TestSelection(selection))
             },
             Self::Inspect { .. } if packet["status"] == "accepted" || packet.get("options").is_some() => {
-                let inspection: Inspection = serde_json::from_value(packet.clone())?;
+                let inspection: Inspection = super::features::decode(packet)?;
                 if !digest(&inspection.options_revision) {
-                    return Err(serde::de::Error::custom("Invalid options revision evidence"));
+                    return Err("Invalid options revision evidence".into());
                 }
                 Ok(Response::Inspect(inspection))
             },
             Self::Plan { .. } if packet.get("plan_status").is_some() =>
-                serde_json::from_value(packet.clone()).map(Response::Plan),
+                super::features::decode(packet).map(Response::Plan),
             Self::Catalog { agent_id, account, offset, options_revision, locale, .. } if packet["status"] == "accepted" => {
-                let page: Catalog = serde_json::from_value(packet.clone())?;
+                let page: Catalog = super::features::decode(packet)?;
                 let provider = agent_id.as_deref().or_else(|| account.as_ref().map(|a| a.agent_id.as_str()));
                 if page.api_version != 1 || !text(&page.session_id) || page.agent_id.as_deref() != provider
                     || page.locale != *locale || packet.get("agent_id").is_none()
@@ -208,21 +200,20 @@ impl Request {
                     || !digest(&page.options_revision)
                     || options_revision.as_ref().is_some_and(|revision| revision != &page.options_revision)
                     || !page.options.valid(provider, account.is_some(), locale.is_some()) {
-                    return Err(serde::de::Error::custom("Invalid destination catalog evidence"));
+                    return Err("Invalid destination catalog evidence".into());
                 }
                 Ok(Response::Catalog(page))
             },
             Self::Apply { .. } | Self::ConfirmReservation { .. } if packet.get("apply_status").is_some() =>
-                serde_json::from_value(packet.clone()).map(Response::Apply),
+                super::features::decode(packet).map(Response::Apply),
             Self::Providers { .. } if packet["status"] == "accepted" =>
-                serde_json::from_value(packet.clone()).map(Response::Providers),
+                super::features::decode(packet).map(Response::Providers),
             Self::SelectProvider { .. } | Self::ReserveProvider { .. } if packet.get("current_agent_id").is_some() =>
-                serde_json::from_value(packet.clone()).map(Response::ProviderSelection),
+                super::features::decode(packet).map(Response::ProviderSelection),
             _ if packet["status"] == "accepted" =>
-                Err(serde::de::Error::custom("Missing session configuration result")),
-            _ => serde_json::from_value(packet.clone()).map(Response::Error),
-        };
-        parse().map_err(|_| "Malformed session configuration completion")
+                Err("Missing session configuration result".into()),
+            _ => super::features::decode(packet).map(Response::Error),
+        }
     }
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -256,7 +247,7 @@ pub struct Catalog { pub api_version: u32, #[serde(skip_serializing)] pub sessio
     #[serde(skip_serializing_if = "Option::is_none")] pub locale: Option<String>,
     pub options_revision: String, pub options: CatalogOptions, pub options_page: Page }
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(untagged, deny_unknown_fields)]
+#[serde(untagged)]
 pub enum CatalogOptions { Accounts { accounts: Vec<Account> }, Models { models: Vec<ModelOption> },
     Roles { subagent_roles: Vec<RoleOption> } }
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -381,8 +372,12 @@ fn canonical_path(value: &str) -> bool {
     text(value) && !value.contains('\\') && std::path::Path::new(value).is_absolute()
         && value.split('/').all(|part| part != "." && part != "..")
 }
-pub fn verify_test_installation(packet: &Value, opened_root: &str) -> Result<(), &'static str> {
-    let selection: TestSelection = serde_json::from_value(packet.clone()).map_err(|_| "Malformed test selection")?;
+#[cfg(test)]
+pub fn verify_test_installation(packet: &Value, opened_root: &str) -> Result<(), String> {
+    verify_selection(&super::features::decode(packet)?, opened_root).map_err(String::from)
+}
+
+pub fn verify_selection(selection: &TestSelection, opened_root: &str) -> Result<(), &'static str> {
     if !selection.valid() { return Err("Unverified test account evidence"); }
     let canonical = |value: &str| std::path::Path::new(value).canonicalize().map_err(|_| "Test account path unavailable");
     let root = canonical(&selection.runner_root)?;

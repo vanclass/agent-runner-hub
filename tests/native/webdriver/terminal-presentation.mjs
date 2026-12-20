@@ -651,7 +651,7 @@ async function composerCommandRejection(hub, browser, runnerRoot, surface, origi
 
 async function expectComposerFeedback(hub, code, visible) {
   await hub.wait(async () => visible === await hub.browser.execute(code =>
-    Array.from(document.querySelectorAll('.runner-output-diagnostic, .hub-activity'))
+    Array.from(document.querySelectorAll('.runner-output-diagnostic, .runner-output-status, .hub-activity'))
       .some(node => node.textContent.includes(code)), code), 'Unexpected Hub feedback for Runner diagnostic: ' + code)
     .catch(async error => {
       const { full } = await hub.terminal.buffer();

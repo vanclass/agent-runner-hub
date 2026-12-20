@@ -65,8 +65,8 @@ impl Request {
         Ok(())
     }
 
-    pub fn response(&self, packet: &Value) -> Result<Response, &'static str> {
-        let reply: Response = serde_json::from_value(packet.clone()).map_err(|_| "Invalid startup reply")?;
+    pub fn response(&self, packet: &Value) -> Result<Response, String> {
+        let reply: Response = super::features::decode(packet)?;
         let saved = &reply.saved;
         let valid = match self.setting.as_str() {
             "model" | "reasoning_effort" => saved["model"].is_string() && saved["reasoning_effort"].is_string(),
@@ -79,7 +79,7 @@ impl Request {
             || (reply.status == "accepted" && (!valid || packet.get("saved").is_none()
                 || reply.revision.as_deref().unwrap_or("").is_empty()
                 || self.value.is_some() != reply.changed.is_some())) {
-            return Err("Unverified startup reply");
+            return Err("Unverified startup reply".into());
         }
         Ok(reply)
     }

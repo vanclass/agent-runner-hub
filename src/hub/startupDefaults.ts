@@ -1,5 +1,5 @@
 import { selectableMode } from './runnerWork';
-import { same } from './runnerConfigContract';
+import { featureDetail, same } from './runnerConfigContract';
 import type { ControlSnapshot, RunnerControl } from './runnerControl';
 import { RunnerOptionCatalogs } from './RunnerOptionCatalogs';
 import { controlTiming, submitRunnerFeature } from './runnerControlTransport';
@@ -35,7 +35,7 @@ async function dispatch(control: DefaultControl, request: DefaultRequest) {
   if (result?.phase !== 'completed' || !reply || reply.session_id !== connection.runnerSessionId
       || !same(connection, control.authenticatedConnection)
       || reply.api_version !== 1 || reply.setting !== request.setting || reply.agent_id !== (request.agent_id ?? null)
-      || (reply.status !== result.state && result.state !== 'outcome-unknown')) throw Error(result?.code || 'STARTUP_DEFAULT_UNCONFIRMED');
+      || (reply.status !== result.state && result.state !== 'outcome-unknown')) throw Error(featureDetail(result ?? undefined) || 'STARTUP_DEFAULT_UNCONFIRMED');
   if (result.state === 'outcome-unknown') throw Error(diagnostic(reply));
   return reply;
 }

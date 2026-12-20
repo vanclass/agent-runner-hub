@@ -150,6 +150,7 @@ export async function runProbe(args, { smoke = false } = {}) {
   if (process.platform === 'win32') cases.push(videoEditorDuringCommand(runnerRoot));
   if (process.platform === 'win32' && process.arch === 'x64') cases.push(videoEditorDuringProviderWork(runnerRoot));
   cases.push(quickSettings(runnerRoot), quickSettings(runnerRoot, true), quickSettings(runnerRoot, false, true));
+  cases.push(quickSettings(runnerRoot, false, false, true));
   cases.push(taskInterruptCase(runnerRoot, values.get('--task-target')));
   cases.push(taskTargetRelease(runnerRoot, values.get('--task-target'), values.get('--task-next-target')));
   if (process.platform === 'win32') cases.push(taskDeferredRestart(runnerRoot),

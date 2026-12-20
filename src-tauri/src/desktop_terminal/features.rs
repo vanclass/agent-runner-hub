@@ -5,6 +5,23 @@ use super::{account_usage, session_config, work, brief, run, interaction, recove
 use super::{language, workload_detach};
 use super::startup_defaults;
 
+// Serde can quote the rejected payload. Keep the field, type and expectation only.
+pub(super) fn decode<T: serde::de::DeserializeOwned>(packet: &Value) -> Result<T, String> {
+    serde_path_to_error::deserialize(packet).map_err(|error| {
+        let reason = error.inner().to_string();
+        let detail = if let Some((actual, expected)) = reason.rsplit_once(", expected ") {
+            let kind = actual.strip_prefix("invalid type: ").or_else(|| actual.strip_prefix("invalid value: "))
+                .unwrap_or("invalid").split_whitespace().next().unwrap_or("invalid");
+            format!("expected {expected}, received {kind}")
+        } else if reason.starts_with("missing field") || reason.starts_with("data did not match") {
+            reason
+        } else {
+            "unexpected field or variant".into()
+        };
+        format!("{}: {detail}", error.path())
+    })
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "feature", content = "request", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request { Language(language::Request), StartupDefaults(startup_defaults::Request), AccountUsage(account_usage::Request), Recovery(recovery::Request), SessionConfig(session_config::Request), Work(work::Request), Brief(brief::Request), Run(run::Request), Interaction(interaction::Request), WorkloadActions(workload_actions::Request), WorkloadDetach(workload_detach::Request) }
@@ -45,16 +62,16 @@ impl Request {
             std::time::Duration::from_secs(240),
         Self::Language(_) | Self::WorkloadDetach(_) => super::COMPLETION_TIMEOUT,
         Self::Interaction(_) => super::COMPLETION_TIMEOUT, Self::SessionConfig(r) => r.wait_limit(), Self::Work(r) => r.wait_limit(), Self::Brief(_) | Self::Run(_) => super::COMPLETION_TIMEOUT } }
-    pub fn response(&self, packet: &Value, id: u64) -> Result<Response, &'static str> {
+    pub fn response(&self, packet: &Value, id: u64) -> Result<Response, String> {
         if let Self::Recovery(r) = self { return r.response(packet).map(Response::Recovery); }
-        if let Self::WorkloadActions(r) = self { return r.response(packet).map(Response::WorkloadAction); }
-        match self { Self::Interaction(r) => r.response(packet).map(Response::Interaction), Self::SessionConfig(r) => r.response(packet).map(Response::SessionConfig),
+        if let Self::WorkloadActions(r) = self { return r.response(packet).map(Response::WorkloadAction).map_err(String::from); }
+        match self { Self::Interaction(r) => r.response(packet).map(Response::Interaction).map_err(String::from), Self::SessionConfig(r) => r.response(packet).map(Response::SessionConfig),
             Self::Work(r) => r.response(packet, id).map(Response::Work), Self::Brief(r) => r.response(packet).map(Response::Brief),
-            Self::Language(r) => r.response(packet).map(Response::Language),
+            Self::Language(r) => r.response(packet).map(Response::Language).map_err(String::from),
             Self::Run(r) => r.response(packet, id).map(Response::Run),
-            Self::AccountUsage(r) => r.response(packet).map(Response::AccountUsage),
+            Self::AccountUsage(r) => r.response(packet).map(Response::AccountUsage).map_err(String::from),
             Self::StartupDefaults(r) => r.response(packet).map(Response::StartupDefaults),
-            Self::WorkloadDetach(r) => r.response(packet).map(Response::WorkloadDetach),
+            Self::WorkloadDetach(r) => r.response(packet).map(Response::WorkloadDetach).map_err(String::from),
             Self::Recovery(_) | Self::WorkloadActions(_) => unreachable!() }
     }
 }
@@ -114,6 +131,10 @@ pub enum Response { Language(Value), StartupDefaults(startup_defaults::Response)
 pub struct ResultView {
     pub id: u64, pub feature: String, pub operation: String, pub state: String,
     pub admission: String, pub phase: Option<String>, pub code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decode_error: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub diagnostics: Vec<String>,
     pub reply: Option<Response>,
     #[serde(rename = "presentation_disposition", skip_serializing_if = "Option::is_none")]
     pub presentation_disposition: Option<Value>,
@@ -191,7 +212,7 @@ impl Features {
             || !matches!(r.state.as_str(), "accepted" | "rejected" | "failure"));
         self.results.push(ResultView { id, feature: request.name().into(), operation: request.operation().into(),
             state: "sending".into(), admission: "unconfirmed".into(), phase: None, code: None, reply: None,
-            presentation_disposition: None });
+            presentation_disposition: None, diagnostics: Vec::new(), decode_error: None });
     }
     pub fn response(&mut self, id: u64, request: &Request, state: &str, finished: bool, packet: &Value) -> Result<(), &'static str> {
         let result = self.results.iter_mut().find(|r| r.id == id).ok_or("Missing feature request")?;
@@ -203,10 +224,13 @@ impl Features {
         result.code = super::result_code(packet);
         if finished {
             result.presentation_disposition = packet.get("presentation_disposition").cloned();
+            result.diagnostics = super::diagnostics(packet);
+            // Admission rejection has no feature completion contract.
+            if result.admission == "rejected" { return Ok(()); }
             let reply = request.response(packet, id).and_then(|reply| {
-                if matches!(&reply, Response::SessionConfig(session_config::Response::TestSelection(_))) {
+                if let Response::SessionConfig(session_config::Response::TestSelection(selection)) = &reply {
                     let root = self.runner_root.as_deref().ok_or("Unbound Runner installation")?;
-                    session_config::verify_test_installation(packet, root)?;
+                    session_config::verify_selection(selection, root)?;
                 }
                 Ok(reply)
             });
@@ -222,7 +246,7 @@ impl Features {
                     }
                     result.reply = Some(reply);
                 }
-                Err(_) => {
+                Err(reason) => {
                     let (mutation, code) = match request {
                         Request::SessionConfig(r) => (r.mutates(), "CONFIG_RECEIPT_UNVERIFIED"),
                         Request::Recovery(_) => (request.recovery_mutation().is_some(), "RECOVERY_RECEIPT_UNVERIFIED"),
@@ -236,11 +260,13 @@ impl Features {
                         Request::Run(r) => (matches!(r, run::Request::Invoke { .. }), "RUN_RECEIPT_UNVERIFIED"),
                         Request::Interaction(r) => (matches!(r, interaction::Request::Respond { .. }), "INTERACTION_RECEIPT_UNVERIFIED"),
                     };
-                    result.presentation_disposition = None;
+                    result.decode_error = Some(format!("Hub {} response decoding: {reason}", request.operation()));
                     result.state = if state == "rejected" { "rejected" }
                         else if mutation && result.admission != "rejected" { "outcome-unknown" }
                         else { "failure" }.into();
-                    result.code.get_or_insert_with(|| code.into());
+                    if state != "rejected" {
+                        result.code.get_or_insert_with(|| code.into());
+                    }
                 }
             }
         }

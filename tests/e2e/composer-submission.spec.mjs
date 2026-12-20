@@ -72,13 +72,13 @@ for (const single of [false, true]) test('Late published rejection releases only
   await input.fill('Keep this edit');
   await attachments.dropPaths(surface, ['/fixture/new.txt']);
   await publishSubmissionOutcome(page, session, undefined, 'TARGET_REQUIRED', 'runner_published');
-  await expect(page.locator(single ? '.hub-activity' : '.runner-output-status')).toContainText('TARGET_REQUIRED');
+  if (single) await expect(page.locator('.hub-activity')).toContainText('TARGET_REQUIRED');
   await expect(input).toHaveValue('Keep this edit');
   await expect(page.locator('.attachment-open[title="/fixture/new.txt"]')).toBeVisible();
   await expect(page.getByRole('button', { name: /Restore failed draft|실패한 초안 복원/ })).toHaveCount(0);
   if (single) await page.locator('.runner-row .nav-row').last().click();
   await expect.poll(state).toMatchObject({ attachmentLocked: false });
-  await expect(page.locator('.runner-output-status')).toHaveText('TARGET_REQUIRED');
+  await expect(page.locator('.runner-output-status')).toHaveCount(0);
   await expect(page.locator('.runner-output-diagnostic')).toHaveCount(0);
   await expect(page.locator('.attachment-chip').filter({ hasText: 'first.txt' })).toContainText('Registered');
   expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toHaveLength(1);
@@ -288,8 +288,7 @@ for (const disposition of ['runner_published', 'silent', 'client_required', 'una
       .toMatchObject({ code, presentation_disposition: disposition });
     if (disposition === 'runner_published') {
       const status = page.locator('.runner-output-status[role=status]');
-      await expect(status).toHaveText(code);
-      await expect(status).toBeVisible();
+      await expect(status).toHaveCount(0);
       await page.evaluate(({ session, code }) => window.__nativeFixture.emit(session, '\r\n' + code + '\r\n'), { session, code });
       await expect(page.locator('.terminal-host .xterm-rows')).toContainText(code);
       await expect(input).toHaveValue('');

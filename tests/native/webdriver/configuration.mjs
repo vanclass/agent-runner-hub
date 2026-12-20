@@ -8,7 +8,7 @@ import { mountedRunner } from './mounted-runner.mjs';
 import { directPreference } from './provider-switch.mjs';
 import { workloadFixture } from './workload-management.mjs';
 import { readyInstalledHub, ownedConnection, inspection,
-  inspectRequest, planRequest, readConfigRequest, receiptEvidence, stopWatching, visibleConnection } from './runner-flow.mjs';
+  inspectRequest, readConfigRequest, receiptEvidence, stopWatching, visibleConnection } from './runner-flow.mjs';
 
 const progress = 'Hub Processing the settings change\u2026';
 const observedTier = selection => selection?.next_service_tier ?? selection?.service_tier;
@@ -225,7 +225,8 @@ export function accountReservationPresentation(runnerRoot, root) {
 
 async function configureReservationRoot(browser, connection, runnerRoot, root) {
   const preference = await directPreference(runnerRoot);
-  const { result } = await planRequest(browser, connection, { run_mode: 'direct-run', root });
+  const result = await mountedRunner(browser, 'reservation-root-plan',
+    { session: connection.session, generation: connection.generation, root });
   const plan = result.reply;
   const impact = plan?.impact?.direct_root_preference;
   if (result.state !== 'accepted' || plan?.plan_status !== 'ready' || impact !== 'unchanged') {

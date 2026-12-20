@@ -490,11 +490,11 @@ test('Restored Design input guards only its owner and never dispatches', async (
     const inputs = new PendingInputs();
     inputs.hydrate([{ text: '/run', ticket: 'retained', connection: { ...authenticatedConnection },
       designBinding: typedRun.currentDesignBinding }]);
-    inputs.reconcile(null, null, () => control);
+    inputs.reconcile(() => control);
     const guard = typedRun.designBlocked && !typedRun.designPending;
     snapshot.runnerSessionId = authenticatedConnection.runnerSessionId = 'new';
     typedRun.observe();
-    inputs.reconcile(null, null, () => control);
+    inputs.reconcile(() => control);
     return [guard, typedRun.designBlocked, inputs.uncertain, run.requests];
   }, id);
   expect(evidence).toEqual([true, false, false, []]);

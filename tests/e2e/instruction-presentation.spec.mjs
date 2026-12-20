@@ -74,30 +74,32 @@ for (const outcome of ['accepted', 'rejected', 'outcome-unknown']) {
     expect(before.writes.length).toBeGreaterThan(0);
     expect(before.writes.every(s => /^\x1b\[(?:\?9001;[12]\$y|0n)$/.test(s))).toBe(true);
     expect(before.commands).toEqual([]); expect(before.references).toEqual([]); expect(before.work).toEqual([]);
-    await page.evaluate(id => { window.__nativeFixture.sessions.get(id).control.state = 'ready'; }, sessionId);
-    await page.waitForFunction(id => JSON.parse(window.__nativeFixture.observed.get(id) || '{}').state === 'ready', sessionId);
+    await page.evaluate(id => {
+      window.__nativeFixture.sessions.get(id).control.state = 'ready';
+      return window.__nativeFixture.publish(id);
+    }, sessionId);
     await expectQuickChoice(page, 'Model', 'm0');
     await expect(composer(page)).toBeEnabled(); await composer(page).fill('/files'); await send(page);
     await expect.poll(() => page.evaluate(() => window.__nativeFixture.commands))
       .toEqual([{ id: sessionId, command: '/files' }]);
-    await expect(composer(page)).toHaveValue('/files'); await expect(composer(page)).toBeDisabled();
+    await expect(composer(page)).toHaveValue('');
+    await expect(composer(page)).toBeEditable();
+    await composer(page).fill('next draft');
     if (outcome === 'accepted') {
-      await page.evaluate(id => { window.__nativeFixture.sessions.get(id).control.results[0].state = 'accepted'; }, sessionId);
-      await page.waitForTimeout(650);
-      await expect(composer(page)).toHaveValue('/files');
+      await page.evaluate(id => {
+        window.__nativeFixture.sessions.get(id).control.results[0].state = 'accepted';
+        return window.__nativeFixture.publish(id);
+      }, sessionId);
+      await expect(composer(page)).toHaveValue('next draft');
     }
     await page.evaluate(({ sessionId, outcome }) => {
       const result = window.__nativeFixture.sessions.get(sessionId).control.results[0];
       Object.assign(result, { state: outcome, phase: 'completed' });
+      return window.__nativeFixture.publish(sessionId);
     }, { sessionId, outcome });
-    await expect(composer(page)).toHaveValue(outcome === 'accepted' ? '' : '/files');
-    if (outcome === 'outcome-unknown') {
-      await expect(composer(page)).toBeDisabled();
-      await composer(page).dispatchEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true });
-      await composer(page).dispatchEvent('keydown', { key: 'Enter', code: 'Enter', repeat: true, bubbles: true });
-    } else await expect(composer(page)).toBeEnabled();
+    await expect(composer(page)).toBeEditable();
     await page.waitForTimeout(650);
-    await expect(composer(page)).toHaveValue(outcome === 'accepted' ? '' : '/files');
+    await expect(composer(page)).toHaveValue('next draft');
     expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([{ id: sessionId, command: '/files' }]);
     const afterWrites = await page.evaluate(() => window.__nativeFixture.writes
       .map(w => new TextDecoder().decode(new Uint8Array(w.bytes))));

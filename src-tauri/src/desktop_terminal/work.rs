@@ -47,8 +47,8 @@ impl Request {
         if valid { Ok(()) } else { Err("INVALID_WORK_REQUEST") }
     }
     pub fn wait_limit(&self) -> Duration { super::COMPLETION_TIMEOUT }
-    pub fn response(&self, packet: &Value, id: u64) -> Result<Response, &'static str> {
-        let reply: Response = serde_json::from_value(packet.clone()).map_err(|_| "Malformed work completion")?;
+    pub fn response(&self, packet: &Value, id: u64) -> Result<Response, String> {
+        let reply: Response = super::features::decode(packet)?;
         if let Some(work) = &reply.work {
             let correlated = match self {
                 Self::Submit { .. } => work.submission_request_id == Some(id) && work.origin == "api",
@@ -56,17 +56,17 @@ impl Request {
                 Self::Observe { observation_id, .. } => &work.observation_id == observation_id,
                 Self::List { .. } | Self::History { .. } => false,
             };
-            if !correlated || !work.valid() { return Err("Work observation correlation mismatch"); }
+            if !correlated || !work.valid() { return Err("Work observation correlation mismatch".into()); }
         } else if packet["status"] == "accepted" && !matches!(self, Self::List { .. } | Self::History { .. }) {
-            return Err("Missing work observation");
+            return Err("Missing work observation".into());
         }
         if packet["status"] == "accepted" {
-            if packet["phase"] != "completed" { return Err("Incomplete work response"); }
+            if packet["phase"] != "completed" { return Err("Incomplete work response".into()); }
             if let Self::History { cursor, .. } = self {
                 if !matches!(reply.coverage.as_deref(), Some("observed" | "incomplete"))
                     || !reply.next_cursor.as_ref().is_some_and(|c| identifier(c) && (c.is_empty() || c != cursor))
                     || reply.items.is_none() {
-                    return Err("Malformed work history");
+                    return Err("Malformed work history".into());
                 }
             }
             if let Self::List { after_event_id, limit, .. } = self {
@@ -74,9 +74,9 @@ impl Request {
             }
         }
         if matches!(self, Self::Submit { .. }) && packet["status"] == "accepted"
-            && reply.receipt.as_deref() != Some("dispatch_received") { return Err("Missing work dispatch receipt"); }
+            && reply.receipt.as_deref() != Some("dispatch_received") { return Err("Missing work dispatch receipt".into()); }
         if reply.code.as_ref().is_some_and(|code| !code.is_empty() && !valid_code(code)) {
-            return Err("Malformed work code");
+            return Err("Malformed work code".into());
         }
         Ok(reply)
     }

@@ -1,5 +1,6 @@
 
 import type { CommandAttempt } from './RunnerCommands';
+import { featureDetail } from './runnerConfigContract';
 import type { QuickConfigFeedback, QuickConfigSession, QuickConfigSelections } from './RunnerQuickConfig';
 import { runnerOwnsPresentation } from './runnerSubmission';
 import { errorText, HubError, msg, type HubText } from './i18n';
@@ -60,7 +61,8 @@ export class RunnerConfigConfirmation {
     try {
       const attempt = await this.control.commands.command(command, stillAvailable);
       if (attempt.admission.state !== 'submitted') throw new HubError(attempt.admission.state === 'not-sent'
-        ? msg('runtime.entry.unsent', { reason: attempt.admission.detail }) : msg('config.receiptUnknown'));
+        ? msg('runtime.entry.unsent', { reason: attempt.admission.detail })
+        : msg('quick.outcome', { status: msg('config.receiptUnknown'), code: attempt.admission.detail }));
       this.continuation = { command, attempt, provider };
       this.observeConfigInteraction();
       return attempt.state === 'pending' || attempt.result?.state === 'accepted';
@@ -72,14 +74,17 @@ export class RunnerConfigConfirmation {
     const continuation = this.continuation;
     if (!continuation || continuation.attempt.state === 'pending') return;
     this.continuation = undefined;
+    const result = continuation.attempt.result;
+    const detail = featureDetail(result);
     if (continuation.attempt.state === 'unknown') {
-      this.feedback.report(msg('config.receiptUnknown'));
+      this.feedback.report(detail && !runnerOwnsPresentation(result?.presentation_disposition)
+        ? msg('quick.outcome', { status: msg('config.receiptUnknown'), code: detail }) : msg('config.receiptUnknown'));
       return;
     }
-    const result = continuation.attempt.result;
     if (result?.state !== 'accepted' || result.ownerStatus === 'CANCELLED') {
-      this.feedback.report(continuation.attempt.state === 'not-sent' ? msg('config.notSent')
-        : msg('config.requestFailed', { code: result?.code ?? result?.ownerStatus ?? 'INTERACTION_CANCELLED' }),
+      this.feedback.report(continuation.attempt.state === 'not-sent'
+        ? detail ? msg('runtime.entry.unsent', { reason: detail }) : msg('config.notSent')
+        : msg('config.requestFailed', { code: detail || result?.ownerStatus || 'INTERACTION_CANCELLED' }),
       continuation.attempt, () => continuation.attempt.state !== 'not-sent'
         && runnerOwnsPresentation(continuation.attempt.result?.presentation_disposition));
       return;

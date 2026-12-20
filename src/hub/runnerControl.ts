@@ -79,6 +79,7 @@ export type ControlResult = {
   art?: import('./runnerRunContract').ArtObservation;
   publicationRevision?: string; outcome?: string; userInputRequired?: boolean;
   task_operation?: TaskOperation; id: number; command: string; presentation_disposition?: unknown;
+  diagnostics?: string[];
   phase?: string | null;
   state: 'sending' | 'queued' | 'pending-interaction' | 'accepted' | 'rejected' | 'failure' | 'not-sent' | 'outcome-unknown'; code?: string;
   ownerStatus?: string | null; changed?: boolean | number | null; settingsChangeCount?: boolean | number | null };
@@ -89,7 +90,7 @@ export type ControlSnapshot = { task_operations?: TaskOperation[]; state: 'conne
   activity?: RunnerActivity;
   observation?: RunnerObservation; results: ControlResult[]; detail?: HubText;
   runnerSessionId?: string | null;
-  observationFailure?: { requestId: number; status: string; phase: string | null; code: string | null } | null;
+  observationFailure?: { decodeError?: string; requestId: number; status: string; phase: string | null; code: string | null } | null;
   observationSerial?: number; observationAgeMs?: number | null; references?: ReferenceSnapshot; clipboardStaging?: boolean;
   observationCurrent?: boolean; coverage?: string[]; subscription?: number | null;
   deliveryIncomplete?: boolean; controlFailure?: string | null;
@@ -121,6 +122,7 @@ export class RunnerControl {
   private refreshDiagnostic: HubText = '';
   get observationDiagnostic(): HubText {
     const failure = this.snapshot.observationFailure;
+    if (failure?.decodeError) return failure.decodeError;
     return failure ? msg('runtime.entry.observeFailed', {
       request: failure.requestId, code: failure.code ?? failure.status,
     }) : this.refreshDiagnostic;

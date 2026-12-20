@@ -37,10 +37,6 @@
   display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; flex: 0 1 auto; max-height: 40%; overflow: auto;
   scrollbar-gutter: stable; padding-bottom: 6px;
 }
-.runner-output-status {
-  color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere;
-  border: 1px solid var(--border); border-radius: 8px; background: var(--inset); padding: 6px 10px;
-}
 .runner-status-incident {
   border: 1px solid var(--border); border-radius: 8px; background: var(--inset);
 }

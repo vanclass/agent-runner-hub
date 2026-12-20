@@ -13,8 +13,8 @@ impl Request {
         let Self::Stage { api_version, .. } = self;
         if *api_version == 1 { Ok(()) } else { Err("INVALID_BRIEF_REQUEST") }
     }
-    pub fn response(&self, packet: &Value) -> Result<Response, &'static str> {
-        let reply: Response = serde_json::from_value(packet.clone()).map_err(|_| "Malformed Brief receipt")?;
+    pub fn response(&self, packet: &Value) -> Result<Response, String> {
+        let reply: Response = super::features::decode(packet)?;
         let valid = match packet["status"].as_str() {
             Some("accepted") => packet["phase"] == "completed" && reply.staging_status == "staged"
                 && reply.owner.as_deref() == Some("brief_staging") && reply.count.is_some_and(|n| n > 0)
@@ -23,7 +23,7 @@ impl Request {
             Some("failure") => reply.staging_status == "unknown" && reply.outcome_unknown,
             _ => false,
         };
-        if valid { Ok(reply) } else { Err("Unconfirmed Brief receipt") }
+        if valid { Ok(reply) } else { Err("Unconfirmed Brief receipt".into()) }
     }
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]

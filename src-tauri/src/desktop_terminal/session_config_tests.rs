@@ -385,9 +385,14 @@ fn inspection_requires_a_valid_options_revision_even_on_a_single_page() {
     let mut malformed = packet(2, "accepted", "completed");
     malformed.as_object_mut().unwrap().extend(reply.as_object().unwrap().clone());
     malformed["current"]["model"]["id"] = json!({});
-    assert_eq!(inspect().response(&malformed, 2).unwrap_err(), "Malformed session configuration completion");
+    malformed["presentation_disposition"] = json!("runner_published");
+    let error = inspect().response(&malformed, 2).unwrap_err();
+    assert!(error.contains("current.model.id") && error.contains("string"), "{error}");
     protocol.response(malformed).unwrap();
-    assert_eq!(protocol.snapshot.features.results[0].state, "failure");
+    let failed = &protocol.snapshot.features.results[0];
+    assert_eq!(failed.state, "failure");
+    assert_eq!(failed.presentation_disposition, Some(json!("runner_published")));
+    assert!(failed.decode_error.as_ref().unwrap().contains("session_config.inspect"));
     assert!(protocol.pending.is_empty());
     protocol.feature_request(plan(), "private").unwrap();
     protocol.response(planned(3)).unwrap();
@@ -399,6 +404,23 @@ fn inspection_requires_a_valid_options_revision_even_on_a_single_page() {
     reply.as_object_mut().unwrap().remove("options_revision");
     assert!(inspect().response(&reply, 2).is_err());
 }
+#[test]
+fn additive_session_projection_does_not_change_apply_intent() {
+    let mut response = planned(2);
+    response["resolved"] = json!({"automatic_art_director":false, "automatic_language_director":true,
+        "future_setting":{"enabled":true}, "account":{"agent_id":"codex","profile_name":"next","extra":42},
+        "model":{"id":"Latest","reasoning_effort":"high","extra":true}});
+    response["effective_model"] = Value::Null;
+    let decoded = serde_json::to_value(plan().response(&response, 2).unwrap()).unwrap();
+    assert_eq!(decoded["desired"], response["desired"]);
+    assert_eq!(decoded["resolved"]["automatic_language_director"], true);
+    assert_eq!(decoded["resolved"]["account"]["profile_name"], "next");
+    assert!(decoded.get("effective_model").unwrap().is_null());
+    response["resolved"]["automatic_language_director"] = json!("private-payload");
+    let error = plan().response(&response, 2).unwrap_err();
+    assert!(error.contains("automatic_language_director") && !error.contains("private-payload"), "{error}");
+}
+
 fn planned(id: u64) -> Value {
     let mut response = packet(id, "accepted", "completed");
     response.as_object_mut().unwrap().extend(json!({"api_version":1,"revision":"a".repeat(64),
@@ -586,8 +608,14 @@ fn rejected_feature_request_does_not_close_a_healthy_control_channel() {
     let mut protocol = configured(); protocol.feature_request(inspect(), "private").unwrap();
     let mut rejected = packet(2, "rejected", "completed");
     rejected.as_object_mut().unwrap().remove("phase"); rejected["code"] = json!("INVALID_SESSION_CONFIG_REQUEST");
+    rejected["messages"] = json!(["first","token access_token=private","last"]);
+    rejected["error_code"] = json!("SECONDARY");
     protocol.response(rejected).unwrap();
-    assert_eq!(protocol.snapshot.features.results[0].admission, "rejected");
+    let result = &protocol.snapshot.features.results[0];
+    assert_eq!(result.admission, "rejected");
+    assert_eq!(result.code.as_deref(), Some("INVALID_SESSION_CONFIG_REQUEST"));
+    assert_eq!(result.diagnostics, ["SECONDARY", "first", "token access_token=[redacted]", "last"]);
+    assert!(result.decode_error.is_none());
     assert_eq!(protocol.snapshot.state, "ready");
     protocol.request(None, "private").unwrap();
     let mut observed = packet(3, "accepted", "completed"); observed["observation"] = observation();

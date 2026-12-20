@@ -101,7 +101,8 @@ export class RunnerConfigRestoration {
       const plan = config.plan;
       if (!ready() || !config.canApply || plan?.plan_status !== 'ready'
         || Object.keys(plan.reservations ?? {}).length || plan.impact.account_selection === 'reservation') {
-        if (plan?.recommended_next_action || !runnerOwnsPresentation(plan?.presentation_disposition))
+        if (config.progress?.decodeError || !runnerOwnsPresentation(plan?.presentation_disposition
+          ?? config.progress?.presentation_disposition))
           failure = planDiagnostic(plan) || config.error || msg('config.notSent');
         return;
       }

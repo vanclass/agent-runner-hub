@@ -17,6 +17,35 @@ export function mountedRunner(browser, operation, argument) {
       const identity = { tab, session: session.control.sessionId };
       switch (operation) {
         case 'identity': return identity;
+        case 'reservation-root-plan': {
+          const { config, snapshot } = session.control;
+          if (identity.session !== argument.session || snapshot.features?.generation !== argument.generation
+            || config.busy) throw Error('Reservation setup requires the original idle configuration owner');
+          config.resetDraft();
+          config.setDraft({ run_mode: 'direct-run', root: argument.root });
+          return config.createPlan().then(() => {
+            if (identity.session !== session.control.sessionId
+              || session.control.snapshot.features?.generation !== argument.generation)
+              throw Error('Reservation setup lost the original session');
+            const result = config.progress;
+            if (result?.operation !== 'session_config.plan' || !config.plan)
+              throw Error('Reservation root plan unavailable: ' + (result?.decodeError ?? result?.code ?? result?.state));
+            return result;
+          });
+        }
+        case 'config-trace': {
+          if (argument !== identity.session) return [];
+          const { config } = session.control;
+          const trace = [];
+          for (let id = config.progress?.id; id > 0; id--) {
+            const r = config.getReceipt(id);
+            if (r) trace.unshift({ id, operation: r.operation, phase: r.phase, state: r.state,
+              admission: r.admission, code: r.code, decode: r.decodeError,
+              plan: r.reply?.plan_status, apply: r.reply?.apply_status,
+              directorType: typeof r.reply?.resolved?.automatic_language_director });
+          }
+          return trace;
+        }
         case 'refresh-control':
           if (argument !== identity.session) return false;
           void session.control.fresh().catch(() => {});

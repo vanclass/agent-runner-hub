@@ -46,9 +46,9 @@ export function reasoningFit(runnerRoot) {
   });
 }
 
-export function quickSettings(runnerRoot, entryOnly = false, latestOnly = false) {
+export function quickSettings(runnerRoot, entryOnly = false, latestOnly = false, accountOnly = false) {
   return defineNativeCase({
-    id: latestOnly ? 'latest-settings' : entryOnly ? 'single-entry-catalog' : 'quick-settings', presentation: 'background',
+    id: accountOnly ? 'idle-account' : latestOnly ? 'latest-settings' : entryOnly ? 'single-entry-catalog' : 'quick-settings', presentation: 'background',
     ready: browser => readyInstalledHub(browser, runnerRoot),
     async run(browser) {
       const hub = new HubActions(browser);
@@ -131,6 +131,43 @@ export function quickSettings(runnerRoot, entryOnly = false, latestOnly = false)
         }
         await hub.addRunner();
         connection = await visibleConnection(browser, runnerRoot);
+        if (accountOnly) {
+          const trace = new Map();
+          for (let pass = 0; pass < 2; pass++) {
+            await click(2);
+            const options = await choices();
+            const next = options.find(o => o.enabled && !o.selected && !o.isAction);
+            if (!next) throw new BlockedPrerequisite('Need two available accounts');
+            const before = (await hub.observations.snapshot(connection)).observation;
+            assert.equal(before.selection.agent_id, 'codex');
+            assert.equal(before.execution.owned_execution_alive, false);
+            assert.notEqual(before.selection.account, next.value);
+            await choose(options, next);
+            await hub.wait(async () => {
+              const { observation } = await hub.observations.snapshot(connection);
+              const results = await mountedRunner(browser, 'config-trace', connection.session);
+              for (const result of results) trace.set(result.id, result);
+              if (results.some(r => r.code === 'CONFIG_RECEIPT_UNVERIFIED'))
+                throw new Error('Unreadable account receipt');
+              return results.filter(r => r.apply === 'applied').length === pass + 1
+                && observation?.selection.account === next.value
+                && observation.session_config.current_account.profile_name === next.value
+                && (await hub.dom.state(button(2))).text === next.value;
+            }, 'Idle account switch').catch(error => {
+              throw new Error(error.message + JSON.stringify([...trace.values()]));
+            });
+            await waitForCatalogs();
+            await click(3);
+            assert.ok((await choices()).length);
+            await close();
+          }
+          assert.deepEqual([...trace.values()].filter(r => r.plan || r.apply).map(r => r.plan ?? r.apply),
+            ['ready', 'applied', 'ready', 'applied']);
+          assert.ok([...trace.values()].filter(r => r.plan).every(r => r.directorType === 'boolean'));
+          assert.equal(await browser.execute(() => document.querySelector('.runner-output-diagnostics')
+            ?.textContent.includes('CONFIG_RECEIPT_UNVERIFIED') ?? false), false);
+          return { receipts: [...trace.values()] };
+        }
         const inventorySource = await readCurrent();
         await hub.selectSingleEntry();
         const entryMode = '.quick-grid > button[name="mode"]';

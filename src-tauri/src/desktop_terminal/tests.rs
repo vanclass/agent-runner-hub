@@ -189,6 +189,7 @@ fn late_admission_reaches_only_the_replacement_attachment() {
     let mut snapshot = control::Snapshot { presentation_generation: 3, ..Default::default() };
     snapshot.features.generation = 4;
     snapshot.results.push(control::CommandResult {
+        diagnostics: Vec::new(),
         task_operation: None,
         stage: None, availability: None, art: None,
         domains: None, subjects: None, publication_revision: None, outcome: None, user_input_required: None,

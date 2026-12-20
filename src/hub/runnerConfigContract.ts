@@ -188,10 +188,21 @@ export type DetachSelection = Readonly<{ run_mode: 'task-run' | 'issue-run'; wor
 export type DetachRequest = { operation: 'workload.detach.inspect' }
   | { operation: 'workload.detach'; selection: DetachSelection };
 export type FeatureResult = { id: number; feature: 'language' | 'startup_defaults' | 'account_usage' | 'recovery' | 'session_config' | 'work' | 'brief' | 'run' | 'interaction' | 'workload_actions' | 'workload_detach'; operation: `language.${string}` | import('./startupDefaults').DefaultRequest['operation'] | import('./accountUsageContract').UsageOperation | RecoveryRequest['operation'] | ConfigRequest['operation'] | WorkRequest['operation'] | RunRequest['operation'] | InteractionRequest['operation'] | WorkloadOperation | DetachRequest['operation'] | 'brief.stage';
+  decodeError?: string; diagnostics?: string[];
   presentation_disposition?: unknown;
   state: 'sending' | 'queued' | 'pending-interaction' | 'accepted' | 'rejected' | 'failure' | 'outcome-unknown' | 'not-sent';
   admission: 'unconfirmed' | 'queued' | 'rejected' | 'not-sent'; phase?: string | null; code?: string | null;
   reply?: unknown };
+export function transportDetail(operation: string, reason: unknown) {
+  const detail = String(reason).replace(
+    /(bearer\s+|(?:password|token|api[_-]?key|secret|cookie|authorization)["']?\s*[:=]\s*["']?(?:(?:bearer|basic)\s+)?)[^"'\s,;]+|sk-[a-z0-9_-]{16,}/gi,
+    '$1[redacted]');
+  return 'Hub ' + operation + ' transport: ' + detail;
+}
+export function featureDetail(result?: Pick<FeatureResult, 'code' | 'decodeError' | 'diagnostics'>) {
+  return [result?.decodeError, result?.code, ...result?.diagnostics ?? []].filter(Boolean).join('\n');
+}
+
 export type FeatureSnapshot = { generation: number; runnerRoot?: string | null; sessionConfig?: ConfigCapability | null; work?: WorkCapability | null;
   startupDefaults?: import('./startupDefaults').DefaultCapability | null;
   accountUsage?: import('./accountUsageContract').UsageCapability | null;
@@ -358,8 +369,7 @@ export function destinationPage(reply: unknown, selector: DestinationSelector, o
     || !same(reply.account, selector.account ?? null) || !isDigest(reply.options_revision)
     || !record(reply.options_page) || !record(reply.options)) return;
   const { options, options_page: page, options_revision: revision } = reply;
-  if (Object.keys(options).length !== 1 || !record(page.totals) || Object.keys(page.totals).length !== 1
-    || page.offset !== offset || !Array.isArray(options[kind])) return;
+  if (!record(page.totals) || page.offset !== offset || !Array.isArray(options[kind])) return;
   const total = Number(page.totals[kind]), rows: unknown[] = options[kind];
   if (!Number.isSafeInteger(page.totals[kind]) || total < offset || first && (first.revision !== revision || first.total !== total)
     || rows.length !== Math.min(size, total - offset)) return;

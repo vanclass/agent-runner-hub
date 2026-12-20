@@ -58,7 +58,7 @@ function resultOf(receipt: FeatureResult, action: WorkloadActionStart['action'])
   const diagnostic = {
     failure_code: code,
     operation: typeof reply.operation === 'string' ? reply.operation : receipt.operation,
-    actual_result: typeof reply.actual_result === 'string' ? reply.actual_result : undefined,
+    actual_result: receipt.decodeError ?? (typeof reply.actual_result === 'string' ? reply.actual_result : undefined),
     recommended_next_action: typeof reply.recommended_next_action === 'string' ? reply.recommended_next_action : undefined,
   };
   const { selection, reference, ...details } = reply;

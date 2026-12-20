@@ -5,7 +5,7 @@ import { readHistory } from './runnerPageHistory';
 import { checkpoint, retained } from './hubAttachment';
 import type { ControlSnapshot, RunnerObservation } from './runnerControl';
 import type { ConnectedRunMode, RecoveryReference } from './RunnerRecovery';
-import { copy, record, same, type ConfigIdentity, type FeatureAdmission, type FeatureResult, type FeatureSnapshot } from './runnerConfigContract';
+import { transportDetail, copy, record, same, type ConfigIdentity, type FeatureAdmission, type FeatureResult, type FeatureSnapshot } from './runnerConfigContract';
 
 export const selectableModes = ['pure-direct-run', 'direct-run', 'task-run', 'issue-run', 'subagent-run'] as const;
 export const runModes = [...selectableModes, 'design-run', 'art-run', 'language-run'] as const;
@@ -884,7 +884,7 @@ export class RunnerWork {
         if (slot === 'delivery') this.flushDeferred();
         // A snapshot can arrive before the native admission promise resolves.
         this.observe(identity.session, 'ready', this.snapshot);
-      }, () => finish(unknown()));
+      }, reason => finish({ ...unknown(), code: transportDetail(request.operation, reason) }));
     });
   }
   async submit(instruction: string, attachmentLease?: symbol, ticket?: string, checkpoint?: string) {

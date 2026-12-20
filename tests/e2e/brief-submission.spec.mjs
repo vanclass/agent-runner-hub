@@ -22,7 +22,7 @@ async function feedback(page, tab, key) {
     for (; fiber; fiber = fiber.return) {
       const props = fiber.memoizedProps;
       if (tab && props?.session) return [props.session.control.brief.detail?.key, props.session.view.detail?.key];
-      if (!tab && props?.entry) return [props.entry.detail?.key];
+      if (!tab && props?.entry) return [props.entry.detail?.key, props.entry.detail?.values?.status?.key];
     }
     return [];
   }, tab), { timeout: 35000 }).toContain(key);
@@ -420,6 +420,8 @@ for (const tab of [false, true]) {
       }
       await feedback(page, tab, label);
       await expect(input(page)).toHaveValue('');
+      if (runResult === 'lost-admission' && !tab)
+        await expect(page.locator('.hub-activity')).toContainText('Run admission receipt lost');
       if (runResult !== 'unsupported') await page.keyboard.press('Control+Enter');
       const requests = await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').run.requests);
       expect(requests.filter(r => r.operation === 'run.invoke').length).toBe(runResult === 'unsupported' ? 0 : 1);
@@ -461,7 +463,7 @@ for (const tab of [false, true]) {
       await expect(input(page)).toHaveValue('');
       await page.clock.fastForward(66000);
       await expect(diagnostics.filter({ hasText: 'Runner confirms Run did not start' })).toHaveCount(1);
-      await expect(diagnostics.filter({ hasText: 'Run delivery is unconfirmed' })).toHaveCount(1);
+      await expect(diagnostics.filter({ hasText: 'Delivery outcome unknown: RUN_UNAVAILABLE' })).toHaveCount(1);
       expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').run.requests
         .filter(r => r.operation === 'run.invoke').length)).toBe(2);
       expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').briefRequests.length)).toBe(1);

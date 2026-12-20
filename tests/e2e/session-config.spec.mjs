@@ -1,5 +1,27 @@
 import { test, expect } from '../../.project-config/managed/web-app-testing/fixture.mjs';
 
+test('Catalog extensions preserve page identity and transport reasons survive planning', async ({ page }) => {
+  await page.goto('/');
+  const evidence = await page.evaluate(async () => {
+    const { destinationPage } = await import('/src/hub/runnerConfigContract.ts');
+    const { createConfigHarness } = await import('/tests/fixtures/sessionConfig.ts');
+    const { tr } = await import('/src/hub/i18n.ts');
+    const page = { api_version: 1, agent_id: 'codex', account: null, options_revision: 'a'.repeat(64),
+      options: { accounts: [], metadata: true }, options_page: { offset: 0, next_offset: null,
+        totals: { accounts: 0, additional_count: 4 } } };
+    const { service, fixture } = createConfigHarness();
+    fixture.submit = async () => { throw Error('native channel closed · access_token=private · peer lost'); };
+    service.setDraft({ target: 'workspace' });
+    await service.createPlan();
+    return { valid: !!destinationPage(page, { agent_id: 'codex' }, 0, 32),
+      crossed: !!destinationPage(page, { agent_id: 'claude' }, 0, 32),
+      error: tr(service.error), canApply: service.canApply };
+  });
+  expect(evidence).toEqual({ valid: true, crossed: false, canApply: false,
+    error: expect.stringContaining('Hub session_config.plan transport: Error: native channel closed · access_token=[redacted] · peer lost') });
+  expect(evidence.error).not.toContain('private');
+});
+
 test('Director joint plans reconcile success, partial and failed readback without replay', async ({ page }) => {
   await page.goto('/');
   const results = await page.evaluate(async () => {

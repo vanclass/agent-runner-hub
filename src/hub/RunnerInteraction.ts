@@ -1,4 +1,4 @@
-import type { InteractionRequest } from './runnerConfigContract';
+import { transportDetail, type InteractionRequest } from './runnerConfigContract';
 import { controlTiming, submitRunnerFeature, type RunnerControlConnection } from './runnerControlTransport';
 
 export class RunnerInteraction {
@@ -9,7 +9,8 @@ export class RunnerInteraction {
     if (this.connection.stopped || this.connection.tabClosing || !id || !generation || !this.connection.snapshot.features?.interaction)
       return { state: 'not-sent', code: 'INTERACTION_UNAVAILABLE', reply: undefined };
     const unavailable = { state: 'outcome-unknown' as const, detail: 'INTERACTION_RECEIPT_UNAVAILABLE' };
-    const admission = await submitRunnerFeature(id, 'interaction', { ...request, api_version: 1 }).catch(() => unavailable);
+    const admission = await submitRunnerFeature(id, 'interaction', { ...request, api_version: 1 })
+      .catch(reason => ({ ...unavailable, detail: transportDetail(request.operation, reason) }));
     if (admission.state !== 'submitted') return { state: admission.state, code: admission.detail, reply: undefined };
     if (admission.generation !== generation) return { state: unavailable.state, code: unavailable.detail, reply: undefined };
     const result = await this.connection.when(() => {
