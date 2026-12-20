@@ -1,5 +1,5 @@
 export type WorkCompletionTrigger = 'none' | 'send-revision';
-export type BrowserActionOutcome = { outcome: 'completed' }
+export type BrowserActionOutcome = { outcome: 'completed'; diagnostic?: unknown }
   | { outcome: 'interrupted'; reason: 'departed' | 'check_conversation'; diagnostic?: unknown };
 
 const stages = ['request', 'worker', 'automation', 'direct_launch',
@@ -15,8 +15,38 @@ function known(value: unknown, allowed: string[]) {
   return typeof value === 'string' && allowed.includes(value) ? value : 'unknown';
 }
 
+const checks = ['foreground', 'selection', 'window', 'traversal', 'unique_tab', 'tab', 'address_bar',
+  'documents', 'empty_host', 'empty_set', 'ancillary_only', 'editing', 'conversation', 'address', 'page',
+  'unique_page', 'document', 'composer', 'editor', 'ready', 'focus', 'set_focus', 'draft', 'buttons',
+  'entry', 'content', 'invoke', 'enabled', 'pattern'];
+
+function observation(input: unknown) {
+  if (!input || typeof input !== 'object') return 'unknown';
+  const data = input as Record<string, unknown>;
+  const count = (n: unknown) => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 && n <= 99999 ? n : 'u';
+  const flags = ['document', 'editor', 'foreground', 'window', 'selected', 'tab', 'address', 'page', 'retained', 'focus']
+    .map(key => data[key] === true ? '1' : data[key] === false ? '0' : 'u').join('');
+  return `${count(data.raw)}:${count(data.eligible)}:${flags}`;
+}
+
+function revisionEvidence(detail?: Record<string, unknown>) {
+  const data = detail?.evidence as Record<string, unknown> | undefined;
+  const terminal = data?.terminal as Record<string, unknown> | undefined;
+  const follow = data?.follow as Record<string, unknown> | undefined;
+  let recovery = known(data?.recovery, ['absent', 'departed', 'same', 'replaced']);
+  if ((recovery === 'same' || recovery === 'replaced') && (terminal?.document !== true
+    || follow?.document !== true || follow.page !== true || follow.retained !== (recovery === 'same'))) {
+    recovery = 'unknown';
+  }
+  const build = typeof detail?.build === 'number' && Number.isInteger(detail.build)
+    && detail.build >= 0 && detail.build <= 0xffffffff ? detail.build.toString(16) : 'unknown';
+  return `build/${build} phase/${known(data?.phase, ['pre', 'post'])} check/${known(terminal?.check, checks)}`
+    + ` last/${observation(data?.last)} end/${observation(terminal)}`
+    + (follow ? ` follow/${recovery}/${observation(follow)}/${known(follow.check, checks)}` : '');
+}
+
 // Only closed vocabulary reaches Hub Log, including when the bridge rejects with arbitrary data.
-export function browserDiagnostic(action: 'settings' | 'url' | 'revision', value: unknown, interrupted: boolean) {
+export function browserDiagnostic(action: 'settings' | 'url' | 'revision', value: unknown, interrupted: boolean, invoked = false) {
   const result = value as { code?: unknown; diagnostic?: Record<string, unknown>;
     reason?: unknown; submission_uncertain?: unknown } | null;
   const detail = result?.diagnostic;
@@ -24,12 +54,12 @@ export function browserDiagnostic(action: 'settings' | 'url' | 'revision', value
   const condition = known(detail?.condition, conditions);
   const route = known(detail?.route, ['none', 'dispatched', 'reused']);
   const review = result?.reason === 'check_conversation' || result?.submission_uncertain === true;
-  const code = interrupted ? 'WORK_POPUP_BROWSER_INTERRUPTED'
+  const code = invoked ? 'WORK_POPUP_BROWSER_INVOKED' : interrupted ? 'WORK_POPUP_BROWSER_INTERRUPTED'
     : typeof result?.code === 'string' && browserCodes.includes(result.code) ? result.code : 'WORK_POPUP_BROWSER_FAILED';
   return {
     operation: action === 'settings' ? 'open-page' : 'completion-url',
-    code, review,
-    cause: `${action} ${stage}/${condition} route/${route}`
+    code, review, evidence: action === 'revision' ? revisionEvidence(detail) : undefined,
+    cause: invoked ? `revision send/invoked route/${route} delivery/unknown` : `${action} ${stage}/${condition} route/${route}`
       + (detail?.timeout === true ? ' timeout' : '') + (review ? ' check_conversation' : ''),
   };
 }

@@ -14,7 +14,7 @@ export const desktopDisplaysChanged = 'desktop-notification-displays-changed';
 const toastFailure = 'desktop-notifications-failure';
 const readyDeadlineMs = 15_000;
 export type DesktopDisplay = { number: number; primary: boolean; name: string };
-type PopupFailure = { review?: boolean; operation: string; code: string; cause: string; display?: number; monitor?: string };
+type PopupFailure = { evidence?: string; review?: boolean; operation: string; code: string; cause: string; display?: number; monitor?: string };
 
 type NotificationContent = {
   marker: SidebarActivity;
@@ -55,7 +55,15 @@ export type DesktopNotificationQueue = {
 
 export type ToastClickIntent = 'execute' | 'dismiss';
 type ToastClick = { id: string; generation: number; intent: ToastClickIntent };
-type QueuedNotification = { notice: DesktopNotification; result?: RetainedOutcome; promotedSlot?: string };
+let eventSequence = 0;
+function popupEvent() {
+  let id: string;
+  try { id = crypto.randomUUID(); }
+  catch { id = Date.now().toString(36) + '-' + (++eventSequence).toString(36); }
+  return { id, attempt: 0 };
+}
+
+type QueuedNotification = { event: ReturnType<typeof popupEvent>; notice: DesktopNotification; result?: RetainedOutcome; promotedSlot?: string };
 type PopupRequest = {
   card: QueuedNotification;
   execute: ReturnType<DesktopNotification['capture']>;
@@ -109,8 +117,9 @@ export function useDesktopNotifications(theme: DesktopToastState['theme'], langu
     if (!native && (operation === 'open-page' || operation === 'completion-url')) {
       void log.record({ component: 'system', operation: operation === 'open-page'
         ? 'work-completion-url/open-page' : 'desktop-work-popup/completion-url',
-        runner: clicked?.runner ?? '', target: 'Chrome', expected: 'confirmed-outcome', actual: cause, code,
-        nextAction: failure.review ? 'check-conversation' : 'inspect-browser' });
+        runner: clicked?.runner ?? '', target: failure.evidence ?? 'Chrome',
+        expected: 'confirmed-outcome', actual: cause, code,
+        nextAction: code === 'WORK_POPUP_BROWSER_INVOKED' ? 'none' : failure.review ? 'check-conversation' : 'inspect-browser' });
       return;
     }
     const { cards } = currentQueue.current;
@@ -128,7 +137,13 @@ export function useDesktopNotifications(theme: DesktopToastState['theme'], langu
 
   const runPopup = useCallback(async ({ card, execute, isCurrent }: PopupRequest): Promise<PopupActionOutcome> => {
     if (!isCurrent()) return { outcome: 'completed' };
-    const reportClick = (failure: PopupFailure) => report(failure, false, card.notice);
+    const identity = `event/${card.event.id} attempt/${++card.event.attempt}`;
+    const reportClick = (failure: PopupFailure) => {
+      if (failure.operation !== 'completion-url') return report(failure, false, card.notice);
+      try {
+        report({ ...failure, evidence: [`Chrome ${identity}`, failure.evidence].filter(Boolean).join(' ') }, false, card.notice);
+      } catch { /* Diagnostic failures cannot change the popup result. */ }
+    };
     try {
       return await execute({ report: reportClick, isCurrent });
     } catch {
@@ -287,12 +302,12 @@ export function useDesktopNotifications(theme: DesktopToastState['theme'], langu
       if (prior) {
         const promotedSlot = prior.promotedSlot ?? prior.notice.id;
         // Keep the running head. Its settlement only targets the retired object.
-        updateQueue({ cards: [...cards.filter(card => card !== prior), { notice, promotedSlot }],
+        updateQueue({ cards: [...cards.filter(card => card !== prior), { notice, promotedSlot, event: popupEvent() }],
           actions: actions.filter((action, index) => index === 0 || action.card !== prior) });
         return;
       }
     }
-    updateQueue({ cards: [...cards, { notice }], actions });
+    updateQueue({ cards: [...cards, { notice, event: popupEvent() }], actions });
   }, [preferences, updateQueue]);
   return {
     show, dismiss, settings, enabled,

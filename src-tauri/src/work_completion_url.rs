@@ -16,6 +16,8 @@ static BROWSER_ACTION: Mutex<()> = Mutex::const_new(());
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum BrowserActionOutcome {
     Completed,
+    #[serde(rename = "completed")]
+    Invoked { diagnostic: Diagnostic },
     Interrupted { reason: Interruption, diagnostic: Diagnostic },
 }
 
@@ -26,12 +28,28 @@ pub enum Interruption {
     CheckConversation,
 }
 
+// A source fingerprint distinguishes adapter builds even when the package version is unchanged.
+const BUILD: u32 = {
+    let bytes = concat!(env!("CARGO_PKG_VERSION"), include_str!("work_completion_url.rs"),
+        include_str!("work_completion_url/chrome.rs")).as_bytes();
+    let mut hash = 2166136261u32;
+    let mut index = 0;
+    while index < bytes.len() {
+        hash = (hash ^ bytes[index] as u32).wrapping_mul(16777619);
+        index += 1;
+    }
+    hash
+};
+
 #[derive(Debug, serde::Serialize)]
 pub struct Diagnostic {
+    build: u32,
     stage: &'static str,
     condition: &'static str,
     route: &'static str,
     timeout: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    evidence: Option<Box<chrome::Evidence>>,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -47,7 +65,8 @@ pub struct BrowserFailure {
 impl BrowserFailure {
     const fn new(code: &'static str, cause: &'static str) -> Self {
         Self { code, cause, submission_uncertain: false, interrupted: false,
-            diagnostic: Diagnostic { stage: "request", condition: "rejected", route: "none", timeout: false } }
+            diagnostic: Diagnostic { build: BUILD, stage: "request", condition: "rejected", route: "none",
+                timeout: false, evidence: None } }
     }
 
     const fn at(mut self, stage: &'static str, condition: &'static str) -> Self {
@@ -197,17 +216,24 @@ mod tests {
         use serde_json::{json, to_value};
 
         assert_eq!(to_value(BrowserActionOutcome::Completed).unwrap(), json!({ "outcome": "completed" }));
+        let receipt = to_value(BrowserActionOutcome::Invoked { diagnostic: super::Diagnostic {
+            build: super::BUILD, stage: "send", condition: "invoked", route: "reused",
+            timeout: false, evidence: Some(Box::default()),
+        }}).unwrap();
+        assert_eq!(receipt["outcome"], "completed");
+        assert_eq!(receipt["diagnostic"]["condition"], "invoked");
+        assert!(receipt.get("delivered").is_none());
         let interrupted = BrowserFailure::interrupt("focus", "lost").after_entry().finish("reused").unwrap();
         assert_eq!(to_value(interrupted).unwrap(),
             json!({ "outcome": "interrupted", "reason": "check_conversation",
-                "diagnostic": { "stage": "focus", "condition": "lost", "route": "reused", "timeout": false } }));
+                "diagnostic": { "build": super::BUILD, "stage": "focus", "condition": "lost", "route": "reused", "timeout": false } }));
         let failure = BrowserFailure::new("WORK_POPUP_BROWSER_SEND_READY", "Send did not become ready")
             .at("send", "not_ready").after_entry();
         assert_eq!(to_value(failure).unwrap(), json!({
             "code": "WORK_POPUP_BROWSER_SEND_READY",
             "cause": "Send did not become ready",
             "submission_uncertain": true,
-            "diagnostic": { "stage": "send", "condition": "not_ready", "route": "none", "timeout": false },
+            "diagnostic": { "build": super::BUILD, "stage": "send", "condition": "not_ready", "route": "none", "timeout": false },
         }));
     }
 

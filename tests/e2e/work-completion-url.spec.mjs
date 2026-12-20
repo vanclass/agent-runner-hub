@@ -450,6 +450,9 @@ test('Send Revision uses each replaced publication and ignores the interrupted e
   await expect.poll(cards).toHaveLength(0);
   expect((await actions()).filter(([name]) => name === 'work_completion_url').map(([, args]) => args))
     .toEqual(['second', 'first'].map(revision => ({ url: conversation, revision })));
+  await expect.poll(() => browserLogs(page)).toHaveLength(2);
+  const events = (await browserLogs(page)).map(log => log.target.match(/^Chrome event\/([a-z0-9-]+) attempt\/1 /i)[1]);
+  expect(events[0]).not.toBe(events[1]);
 });
 
 test('Send Revision delivers each published attempt independently of the product result', async ({ page }) => {
@@ -765,10 +768,23 @@ test('completion URL popup uses click-time originating tab and captured publicat
   await expect.poll(cards).toMatchObject([{ id: failedCard.id, result: { outcome: 'interrupted', reason: 'browserDeparted' } }]);
   await expect.poll(() => page.evaluate(() => window.exportFixture.action)).toBeNull();
   expect(await actions()).toEqual(Array(5).fill(failed).flat());
-  await page.evaluate(() => { window.exportFixture.browserOutcome = { outcome: 'completed' }; });
+  await page.evaluate(() => {
+    const last = { raw: 1, eligible: 1, document: true, editor: true, window: true, tab: true, page: true };
+    window.exportFixture.browserOutcome = { outcome: 'interrupted', reason: 'departed',
+      diagnostic: { build: 255, stage: 'renderer', condition: 'missing', route: 'reused',
+        evidence: { phase: 'pre', last, terminal: { check: 'empty_host', document: true, editor: true,
+          raw: 1, eligible: 0, address: 'private-address', focus: false, text: 'private-message' },
+          recovery: 'same', follow: { ...last, check: 'document', retained: true } } } };
+  });
+  await click();
+  await expect.poll(cards).toMatchObject([{ result: { outcome: 'interrupted', reason: 'browserDeparted' } }]);
+  await expect.poll(() => page.evaluate(() => window.exportFixture.action)).toBeNull();
+  expect(await actions()).toEqual(Array(6).fill(failed).flat());
+  await page.evaluate(() => { window.exportFixture.browserOutcome = { outcome: 'completed',
+    diagnostic: { route: 'reused', evidence: { phase: 'post', terminal: { check: 'private-check' } } } }; });
   await click();
   await expect.poll(cards).toEqual([]);
-  expect(await actions()).toEqual(Array(6).fill(failed).flat());
+  expect(await actions()).toEqual(Array(7).fill(failed).flat());
   await page.evaluate(() => {
     window.exportFixture.actions = [];
     window.exportFixture.activationRejected = true;
@@ -800,11 +816,27 @@ test('completion URL popup uses click-time originating tab and captured publicat
   await click();
   await expect.poll(cards).toMatchObject([{ result: { outcome: 'interrupted', reason: 'browserDeparted' } }]);
   await expect.poll(actions).toEqual([activate, browser(ordinary)]);
-  await expect.poll(() => browserLogs(page)).toHaveLength(8);
+  await expect.poll(() => browserLogs(page)).toHaveLength(11);
   const logs = await browserLogs(page);
-  expect(logs.slice(-3).map(record => record.actual)).toEqual([
+  const attempts = logs.map(record => record.target.match(/^Chrome event\/([a-z0-9-]+) attempt\/(\d+)/i));
+  expect(attempts.map(match => Number(match[2]))).toEqual([1, 2, 3, 1, 2, 3, 4, 5, 6, 7, 1]);
+  expect(new Set(attempts.map(match => match[1])).size).toBe(3);
+  expect(attempts.slice(3, 10).every(match => match[1] === attempts[3][1])).toBe(true);
+  expect(logs[8].target).toContain('build/ff phase/pre check/empty_host');
+  expect(logs[8].target).toContain('end/1:0:11uuuuuuu0 follow/same/1:1:11u1u1u11u');
+  expect(logs[9]).toMatchObject({ code: 'WORK_POPUP_BROWSER_INVOKED', nextAction: 'none' });
+  expect(logs[9].target).toContain('check/unknown');
+  expect(await page.evaluate(async () => {
+    const { browserDiagnostic } = await import('/src/hub/workCompletionUrl.ts');
+    return browserDiagnostic('revision', { diagnostic: { evidence: { terminal: { document: true },
+      recovery: 'same', follow: { document: true, page: true, retained: null } } } }, true).evidence;
+  })).toContain('follow/unknown/');
+  expect(logs.every(record => record.target.length <= 256 && /^[a-z0-9._:/ -]+$/i.test(record.target))).toBe(true);
+  expect(logs.slice(-5).map(record => record.actual)).toEqual([
     'revision send/not_ready route/dispatched timeout check_conversation',
     'revision renderer/ambiguous route/dispatched',
+    'revision renderer/missing route/reused',
+    'revision send/invoked route/reused delivery/unknown',
     'url navigation/identity_mismatch route/reused',
   ]);
   for (const secret of [conversation, projectConversation, ordinary, revision, 'target-unavailable', 'private-']) {
@@ -823,4 +855,6 @@ test('completion URL popup uses click-time originating tab and captured publicat
   await home(page);
   await expect(page.locator('.hub-log-message.warning').filter({ hasText: 'revision focus/lost' }))
     .toContainText('check_conversation');
+  await expect(page.locator('.hub-log-message.normal').filter({ hasText: 'revision send/invoked' }).first())
+    .toContainText('delivery/unknown');
 });

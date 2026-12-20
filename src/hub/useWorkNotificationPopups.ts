@@ -86,7 +86,10 @@ export function useWorkNotificationPopups(dismiss: DesktopNotificationQueue['dis
               const result = await invoke<BrowserActionOutcome>('work_completion_url', {
                 url, revision: sendRevision,
               });
-              if (result.outcome === 'completed') return sendRevision ? result : localResult;
+              if (result.outcome === 'completed') {
+                if (sendRevision) report(browserDiagnostic(action, result, false, true));
+                return sendRevision ? result : localResult;
+              }
               report(browserDiagnostic(action, result, true));
               return { outcome: 'interrupted',
                 reason: result.reason === 'check_conversation' ? 'checkConversation' : 'browserDeparted' };
