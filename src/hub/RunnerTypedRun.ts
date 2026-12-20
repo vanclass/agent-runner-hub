@@ -273,7 +273,7 @@ export class RunnerTypedRun {
       check.id = admission.id;
       this.readStatus(attempt, this.current().snapshot);
     } catch (error) {
-      check.finish(String(error));
+      check.finish(transportDetail('run.status', error));
     }
   }
 
@@ -352,7 +352,7 @@ export class RunnerTypedRun {
         const connection = this.connection;
         void this.reconcile(run.invocation_request_id).catch(error => {
           if (this.connection !== connection || this.observation(run.invocation_request_id)?.lifecycle_terminal) return;
-          this.statusError = msg('runtime.session.deliveryFailure', { diagnostic: 'run.status · ' + String(error) });
+          this.statusError = msg('runtime.session.deliveryFailure', { diagnostic: transportDetail('run.status', error) });
           this.changed();
         });
       }

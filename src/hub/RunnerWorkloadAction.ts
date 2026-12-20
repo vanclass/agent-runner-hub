@@ -5,7 +5,7 @@ import type { RunnerControl } from './runnerControl';
 import { isRecoveryReference } from './RunnerRecovery';
 import { controlTiming } from './runnerControlTransport';
 import {
-  record, same, type FeatureAdmission, type FeatureResult, type StructuredInteraction,
+  record, same, transportDetail, type FeatureAdmission, type FeatureResult, type StructuredInteraction,
 } from './runnerConfigContract';
 import { actionDelivery, type WorkloadActionInput, type WorkloadActionStart, type WorkloadActionUpdate,
   type WorkloadDelivery } from './workloadManagement';
@@ -58,7 +58,9 @@ function resultOf(receipt: FeatureResult, action: WorkloadActionStart['action'])
   const diagnostic = {
     failure_code: code,
     operation: typeof reply.operation === 'string' ? reply.operation : receipt.operation,
-    actual_result: receipt.decodeError ?? (typeof reply.actual_result === 'string' ? reply.actual_result : undefined),
+    actual_result: [receipt.decodeError, ...receipt.diagnostics?.filter(line => line !== reply.recommended_next_action) ?? [],
+      typeof reply.actual_result === 'string' && !receipt.diagnostics?.includes(reply.actual_result) && reply.actual_result]
+      .filter(Boolean).join('\n') || undefined,
     recommended_next_action: typeof reply.recommended_next_action === 'string' ? reply.recommended_next_action : undefined,
   };
   const { selection, reference, ...details } = reply;
@@ -139,7 +141,8 @@ export class RunnerWorkloadAction {
     // Keep the discovered API version and all nested identity/evidence values intact.
     const admission = await invoke<FeatureAdmission>('runner_feature', {
       id, request: { feature, request: { ...delivery.fields, ...options, operation: delivery.operation } },
-    }).catch(() => ({ state: 'outcome-unknown' as const, detail: 'WORKLOAD_ADMISSION_UNVERIFIED' }));
+    }).catch(reason => ({ state: 'outcome-unknown' as const,
+      detail: 'WORKLOAD_ADMISSION_UNVERIFIED · ' + transportDetail(delivery.operation, reason) }));
     if (admission.state !== 'submitted') return { outcome: admission.state.replace('-', '_'),
       diagnostic: { actual_result: admission.detail } };
     if (admission.generation !== generation) return unknown;

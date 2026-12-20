@@ -1,4 +1,4 @@
-import { featureDetail, record, same, type InteractionAction, type StructuredInteraction } from './runnerConfigContract';
+import { featureDetail, transportDetail, record, same, type InteractionAction, type StructuredInteraction } from './runnerConfigContract';
 import { submitRunnerFeature, controlTiming, type RunnerControlConnection } from './runnerControlTransport';
 import type { RunnerInteraction } from './RunnerInteraction';
 import type { WorkAttempt } from './runnerWork';
@@ -130,7 +130,8 @@ export class RunnerLanguage {
   private async send(request: LanguageRequest, decision?: Decision, view?: LanguageView) {
     const origin = this.connection.authenticated;
     if (!origin || !this.available) throw Error(refresh);
-    const admission = await submitRunnerFeature(origin.id, 'language', { ...request, api_version: 1 });
+    const admission = await submitRunnerFeature(origin.id, 'language', { ...request, api_version: 1 })
+      .catch(reason => { throw Error(transportDetail(request.operation, reason)); });
     if (admission.state !== 'submitted') throw Error(admission.detail);
     if (admission.generation !== origin.generation) throw Error(refresh);
     const receipt = (allowPrompt: boolean) => this.connection.when(() => {

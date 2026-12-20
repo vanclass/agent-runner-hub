@@ -251,6 +251,8 @@ async function configureReservationRoot(browser, connection, runnerRoot, root) {
   }
 }
 
+export const accountScheduled = /(?:Account change scheduled|계정 변경 예약)(?=[:\s]|$)/u;
+
 async function observeAccountReservation(hub, connection, current, destination) {
   const snapshot = () => hub.observations.snapshot(connection);
   await hub.draft('runner', 'For this read-only acceptance Turn, run Start-Sleep -Seconds 75 once, then reply VERIFIED_RESERVATION. Do not inspect or modify files.');
@@ -262,7 +264,7 @@ async function observeAccountReservation(hub, connection, current, destination) 
   await hub.browser.execute(watchActivity);
   try {
     const registered = await observeAccountChange(hub, snapshot, current, destination,
-      () => hub.edit('account', destination), /Account change scheduled:|계정 변경 예약:/u);
+      () => hub.edit('account', destination), accountScheduled);
     if (registered.declined) return { confirmation: registered };
     const cancelled = await observeAccountChange(hub, snapshot, current, null, async () => {
       await hub.dom.click('.quick-grid > button:nth-child(2)');

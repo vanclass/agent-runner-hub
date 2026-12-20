@@ -5,7 +5,7 @@ import type { RunCapability, RunRequest } from './runnerRunContract';
 import type { WorkloadOperation as InventoryOperation } from './workloadManagement';
 
 // Keep selections, approval evidence, command arguments and private owner payloads out of details.
-export function workloadDetail(result: Pick<FeatureResult, 'code' | 'reply'>) {
+export function workloadDetail(result: Pick<FeatureResult, 'code' | 'reply' | 'diagnostics' | 'decodeError'>) {
   const fields = ['failure_code', 'failed_step', 'failed_check', 'step', 'stage', 'operation', 'expected_result',
     'actual_result', 'expected_condition', 'failure_detail', 'first_unproven_effect', 'child_code',
     'child_operation', 'child_reason', 'recommended_next_action', 'path', 'relevant_path', 'identity',
@@ -15,11 +15,12 @@ export function workloadDetail(result: Pick<FeatureResult, 'code' | 'reply'>) {
   const operation = record(reply.task_operation) ? reply.task_operation : {};
   const describe = (source: Record<string, unknown>) => fields.flatMap(key => {
     const value = source[key];
-    return typeof value === 'string' && value && value !== result.code ? [key + ' = ' + value] : [];
+    return typeof value === 'string' && value && value !== result.code && !result.diagnostics?.includes(value)
+      ? [key + ' = ' + diagnosticText(value)] : [];
   });
   const nested = Array.isArray(reply.secondary_diagnostics)
     ? reply.secondary_diagnostics.filter(record).map(item => describe(item).join(' · ')) : [];
-  return [result.code, ...new Set([...describe(operation), ...describe(reply)]), ...nested].filter(Boolean).join(' · ');
+  return [featureDetail(result), ...new Set([...describe(operation), ...describe(reply)]), ...nested].filter(Boolean).join(' · ');
 }
 
 export type FinalizeRequest = { api_version: 1; connection_generation: number } & (
@@ -193,10 +194,27 @@ export type FeatureResult = { id: number; feature: 'language' | 'startup_default
   state: 'sending' | 'queued' | 'pending-interaction' | 'accepted' | 'rejected' | 'failure' | 'outcome-unknown' | 'not-sent';
   admission: 'unconfirmed' | 'queued' | 'rejected' | 'not-sent'; phase?: string | null; code?: string | null;
   reply?: unknown };
+const quoted = String.raw`"(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)`;
+const value = '(?:' + quoted + String.raw`|[^\s,;"']+)`;
+const assignment = String.raw`["']?[ \t]*[:=][ \t]*`;
+const cookiePair = String.raw`[^\s=;,"']+[ \t]*=[ \t]*` + value + '?';
+const credential = new RegExp([
+  '(cookie' + assignment + ')(?:' + cookiePair + '(?:[ \t]*;[ \t]*' + cookiePair + ')*|' + value + ')',
+  '((?:password|token|api[_-]?key|secret|authorization)' + assignment
+    + String.raw`(?:(?:bearer|basic)[ \t]+)?|bearer[ \t]+)` + value,
+  'sk-[a-z0-9_-]{16,}',
+].join('|'), 'gi');
+
+function diagnosticText(text: string) {
+  return text.replace(credential, '$1$2[redacted]');
+}
+
 export function transportDetail(operation: string, reason: unknown) {
-  const detail = String(reason).replace(
-    /(bearer\s+|(?:password|token|api[_-]?key|secret|cookie|authorization)["']?\s*[:=]\s*["']?(?:(?:bearer|basic)\s+)?)[^"'\s,;]+|sk-[a-z0-9_-]{16,}/gi,
-    '$1[redacted]');
+  const parts = record(reason) && !(reason instanceof Error)
+    ? [reason.code, reason.messages, reason.message, reason.diagnostics].flat()
+      .filter((part): part is string => typeof part === 'string' && !!part)
+    : [];
+  const detail = (parts.length ? parts : [String(reason)]).map(diagnosticText).join('\n');
   return 'Hub ' + operation + ' transport: ' + detail;
 }
 export function featureDetail(result?: Pick<FeatureResult, 'code' | 'decodeError' | 'diagnostics'>) {

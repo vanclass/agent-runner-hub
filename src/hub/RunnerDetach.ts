@@ -1,6 +1,6 @@
 import { msg, type HubText } from './i18n';
 import { recoveryDetail, type RunnerRecovery } from './RunnerRecovery';
-import { same, record, workloadDetail, type DetachRequest, type DetachSelection, type FeatureResult } from './runnerConfigContract';
+import { same, record, transportDetail, workloadDetail, type DetachRequest, type DetachSelection, type FeatureResult } from './runnerConfigContract';
 import { controlTiming, submitRunnerFeature, type AuthenticatedRunnerConnection, type RunnerControlConnection } from './runnerControlTransport';
 import type { ExportSelection } from './workloadManagement';
 
@@ -152,6 +152,6 @@ export class RunnerDetach {
           && r.operation === request.operation && ['accepted', 'rejected', 'failure', 'outcome-unknown', 'not-sent'].includes(r.state));
       }, controlTiming.completionMs);
       return result ? { result } : { state: 'unknown' };
-    } catch { return { state: 'unknown' }; }
+    } catch (reason) { return { state: 'unknown', detail: transportDetail(request.operation, reason) }; }
   }
 }

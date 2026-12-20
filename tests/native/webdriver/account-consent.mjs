@@ -3,6 +3,7 @@ import { readFile, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { defineNativeCase } from '../../../tools/native-probe/case.mjs';
 import { HubActions } from './hub-actions.mjs';
+import { accountScheduled } from './configuration.mjs';
 import { stageProducer } from './issue-sidebar-lifecycle.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
 import { workSubmissions } from './runner-observations.mjs';
@@ -103,6 +104,14 @@ async function exercise(hub, connection, signals) {
   assert.deepEqual(approved.reply.current.account, current);
   await hub.wait(async () => (await config()).reserved_account?.profile_name === destination.profile_name
     && (await hub.dom.state(marker))?.rect.width > 0, 'Visible Account reservation', 10000);
+  await hub.wait(async () => accountScheduled.test((await hub.terminal.buffer()).full)
+    && !(await hub.dom.state('.hub-activity')).text.trim(), 'Runner reservation output and Activity clearance');
+  const notices = await browser.execute(() => [...document.querySelectorAll('.runner-status-incident')]
+    .map(row => row.querySelector('.runner-status-detail').textContent));
+  // The scripted Direct peer cannot always establish a recoverable conversation.
+  for (const notice of notices) {
+    assert.match(notice, /^Workload recovery\n[^\n]+\nDIRECT_CONTINUATION_UNVERIFIED$/);
+  }
   const description = await browser.execute(selector => document.querySelector(selector)
     .closest('button').getAttribute('aria-description'), marker);
   assert.match(description, /bailesx2/);
@@ -145,7 +154,7 @@ async function exercise(hub, connection, signals) {
   assert.equal(trace.filter(e => e.transition).length, 1);
   const selection = (await snapshot()).observation.selection;
   assert.equal(selection.account, destination.profile_name);
-  return { cancelled, approved, reserved, description, action, settled, releaseOutput, selection, events: trace };
+  return { cancelled, approved, reserved, description, notices, action, settled, releaseOutput, selection, events: trace };
 }
 
 export function accountConsent(source) {

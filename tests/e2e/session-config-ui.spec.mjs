@@ -19,6 +19,22 @@ async function open(page, options = {}) {
   await expect(quickField(page, 'Run Mode')).toBeEnabled();
 }
 
+test('Quick Settings renders ordered transport causes without credential fragments', async ({ page }) => {
+  await open(page, { quick: true });
+  await page.evaluate(() => {
+    const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+    native.invoke = async (command, args) => {
+      if (command === 'runner_feature' && args.request.request.operation === 'session_config.plan')
+        throw Error('FIRST "password": "one hidden" denied\nCookie: a=hidden; b=private\nLAST check channel');
+      return invoke(command, args);
+    };
+  });
+  await chooseQuick(page, 'Model', 'm2');
+  const failure = page.locator('.runner-output-diagnostic');
+  await expect(failure).toContainText(/FIRST "password": \[redacted\] denied\s+Cookie: \[redacted\]\s+LAST check channel/);
+  await expect(failure).not.toContainText(/hidden|private/);
+});
+
 test('unreadable configuration receipts leave running tab and independent controls intact', async ({ page }) => {
   await open(page, { quick: true, ...generatedFixture() });
   await composer(page).fill('retain draft');

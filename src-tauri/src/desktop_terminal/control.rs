@@ -569,11 +569,12 @@ impl Protocol {
         pending.geometry = Some(completion);
         Ok(bytes)
     }
-    fn response(&mut self, packet: Value) -> Result<(), &'static str> {
+    fn response(&mut self, mut packet: Value) -> Result<(), &'static str> {
         if !self.identity_matches(&packet) || packet["connection_id"].as_str() != self.connection.as_deref() {
             return Err("Runner control response identity mismatch");
         }
         let id = packet["request_id"].as_u64().ok_or("Malformed control response")?;
+        mask_diagnostic_fields(&mut packet);
         let phase = packet["phase"].as_str();
         let finished = phase == Some("completed") || (phase.is_none()
             && matches!(packet["status"].as_str(), Some("failure" | "rejected")));
@@ -869,18 +870,53 @@ impl Protocol {
     }
 }
 
+fn mask_diagnostic(text: &mut String) {
+    static SECRET: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        let quoted = r#""(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)"#;
+        let value = format!(r#"(?:{quoted}|[^\s,;"']+)"#);
+        let assignment = r#"["']?[ \t]*[:=][ \t]*"#;
+        let pair = format!(r#"[^\s=;,"']+[ \t]*=[ \t]*{value}?"#);
+        regex::Regex::new(&format!(
+            r"(?i)(cookie{assignment})(?:{pair}(?:[ \t]*;[ \t]*{pair})*|{value})|((?:password|token|api[_-]?key|secret|authorization){assignment}(?:(?:bearer|basic)[ \t]+)?|bearer[ \t]+){value}|sk-[a-z0-9_-]{{16,}}"
+        )).unwrap()
+    });
+    if let std::borrow::Cow::Owned(masked) = SECRET.replace_all(text, "$1$2[redacted]") {
+        *text = masked;
+    }
+}
+
+const DIAGNOSTIC_FIELDS: &[&str] = &["messages", "message", "failure_detail", "actual_result",
+    "expected_result", "recommended_next_action", "diagnostics"];
+
+// Mask before the same fields reach both the ordered causes and typed feature replies.
+fn mask_diagnostic_fields(packet: &mut Value) {
+    match packet {
+        Value::String(text) => mask_diagnostic(text),
+        Value::Array(items) => items.iter_mut().for_each(mask_diagnostic_fields),
+        Value::Object(fields) => {
+            for key in DIAGNOSTIC_FIELDS.iter().copied().chain([
+                "secondary_diagnostics", "task_operation", "warning", "plan", "errors", "reason",
+                "child_reason", "retained_reason", "first_unproven_effect", "expected_condition",
+                "reissue_diagnostics",
+            ]) {
+                if let Some(value) = fields.get_mut(key) {
+                    mask_diagnostic_fields(value);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 fn diagnostics(packet: &Value) -> Vec<String> {
-    static SECRET: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(||
-        regex::Regex::new(r#"(?i)(bearer\s+|(?:password|token|api[_-]?key|secret|cookie|authorization)["']?\s*[:=]\s*["']?(?:(?:bearer|basic)\s+)?)[^"'\s,;]+|sk-[a-z0-9_-]{16,}"#).unwrap());
     let mut lines = Vec::new();
     let primary = result_code(packet);
-    for field in ["code", "failure_code", "error_code", "messages", "message", "failure_detail",
-                  "actual_result", "expected_result", "recommended_next_action", "diagnostics"] {
+    for field in ["code", "failure_code", "error_code"].into_iter().chain(DIAGNOSTIC_FIELDS.iter().copied()) {
         let value = &packet[field];
         let items = value.as_array().map(Vec::as_slice).unwrap_or(std::slice::from_ref(value));
         for text in items.iter().filter_map(Value::as_str).filter(|s| !s.is_empty()) {
             if field.ends_with("code") && (!valid_code(text) || primary.as_deref() == Some(text)) { continue; }
-            lines.push(SECRET.replace_all(text, "${1}[redacted]").into_owned());
+            lines.push(text.to_owned());
         }
     }
     if let Some(items) = packet["secondary_diagnostics"].as_array() {

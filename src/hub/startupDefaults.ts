@@ -1,5 +1,5 @@
 import { selectableMode } from './runnerWork';
-import { featureDetail, same } from './runnerConfigContract';
+import { featureDetail, transportDetail, same } from './runnerConfigContract';
 import type { ControlSnapshot, RunnerControl } from './runnerControl';
 import { RunnerOptionCatalogs } from './RunnerOptionCatalogs';
 import { controlTiming, submitRunnerFeature } from './runnerControlTransport';
@@ -23,7 +23,8 @@ type Reply = {
 async function dispatch(control: DefaultControl, request: DefaultRequest) {
   const connection = control.authenticatedConnection;
   if (!connection) throw Error('CONTROL_UNAVAILABLE');
-  const admission = await submitRunnerFeature(connection.id, 'startup_defaults', request);
+  const admission = await submitRunnerFeature(connection.id, 'startup_defaults', request)
+    .catch(reason => { throw Error(transportDetail(request.operation, reason)); });
   if (admission.state !== 'submitted') throw Error(admission.detail);
   const result = await control.when(() => {
     if (!same(connection, control.authenticatedConnection) || admission.generation !== connection.generation) return null;
@@ -36,8 +37,9 @@ async function dispatch(control: DefaultControl, request: DefaultRequest) {
       || !same(connection, control.authenticatedConnection)
       || reply.api_version !== 1 || reply.setting !== request.setting || reply.agent_id !== (request.agent_id ?? null)
       || (reply.status !== result.state && result.state !== 'outcome-unknown')) throw Error(featureDetail(result ?? undefined) || 'STARTUP_DEFAULT_UNCONFIRMED');
-  if (result.state === 'outcome-unknown') throw Error(diagnostic(reply));
-  return reply;
+  const evidence = { ...reply, diagnostics: result.diagnostics };
+  if (result.state === 'outcome-unknown') throw Error(diagnostic(evidence));
+  return evidence;
 }
 
 const key = ({ setting, agent_id }: Scope) => JSON.stringify([setting, agent_id]);
@@ -177,8 +179,9 @@ export class StartupDefaults {
   }
 }
 
-function diagnostic(reply: Reply) {
+function diagnostic(reply: Reply & { diagnostics?: string[] }) {
+  const details = reply.diagnostics?.length ? reply.diagnostics : [reply.actual_result, reply.recommended_next_action];
   return [reply.code, reply.warning?.warning_code, reply.warning?.actual_result, reply.warning?.recommended_next_action,
-    reply.actual_result, reply.recommended_next_action].filter(Boolean).join(' · ')
+    ...details].filter(Boolean).join(' · ')
     || 'STARTUP_DEFAULT_UNCONFIRMED';
 }

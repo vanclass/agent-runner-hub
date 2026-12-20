@@ -1,5 +1,23 @@
 import { test, expect } from '../../.project-config/managed/web-app-testing/fixture.mjs';
 
+test('structured transport and workload diagnostics retain separate causes', async ({ page }) => {
+  await page.goto('/');
+  const details = await page.evaluate(async () => {
+    const { transportDetail, workloadDetail } = await import('/src/hub/runnerConfigContract.ts');
+    return [
+      transportDetail('run.status', { code: 'CHANNEL_CLOSED', messages: [
+        'secret="first \\"hidden\\" part" intact', 'Authorization: Bearer hidden',
+        'Cookie: a=hidden; b=hidden', 'reconnect'], password: 'hidden' }),
+      workloadDetail({ code: 'REJECTED', diagnostics: ['first', 'second'],
+        reply: { secondary_diagnostics: [{ failure_detail: "password='private tail' failed" }] } }),
+    ];
+  });
+  expect(details).toEqual([
+    'Hub run.status transport: CHANNEL_CLOSED\nsecret=[redacted] intact\nAuthorization: Bearer [redacted]\nCookie: [redacted]\nreconnect',
+    'REJECTED\nfirst\nsecond · failure_detail = password=[redacted] failed',
+  ]);
+});
+
 test('Catalog extensions preserve page identity and transport reasons survive planning', async ({ page }) => {
   await page.goto('/');
   const evidence = await page.evaluate(async () => {
@@ -10,7 +28,11 @@ test('Catalog extensions preserve page identity and transport reasons survive pl
       options: { accounts: [], metadata: true }, options_page: { offset: 0, next_offset: null,
         totals: { accounts: 0, additional_count: 4 } } };
     const { service, fixture } = createConfigHarness();
-    fixture.submit = async () => { throw Error('native channel closed · access_token=private · peer lost'); };
+    fixture.submit = async () => {
+      throw Error('native channel closed · access_token=private · peer lost\n'
+        + 'password="private tail" after\nCookie: a=private; b="second part"; retry later\n'
+        + "api_key='private tail' Authorization: Basic private== Bearer private sk-1234567890123456 end");
+    };
     service.setDraft({ target: 'workspace' });
     await service.createPlan();
     return { valid: !!destinationPage(page, { agent_id: 'codex' }, 0, 32),
@@ -19,7 +41,9 @@ test('Catalog extensions preserve page identity and transport reasons survive pl
   });
   expect(evidence).toEqual({ valid: true, crossed: false, canApply: false,
     error: expect.stringContaining('Hub session_config.plan transport: Error: native channel closed · access_token=[redacted] · peer lost') });
-  expect(evidence.error).not.toContain('private');
+  expect(evidence.error).not.toMatch(/private|tail|second part|123456789/);
+  expect(evidence.error).toContain('password=[redacted] after\nCookie: [redacted]; retry later\n'
+    + 'api_key=[redacted] Authorization: Basic [redacted] Bearer [redacted] [redacted] end');
 });
 
 test('Director joint plans reconcile success, partial and failed readback without replay', async ({ page }) => {

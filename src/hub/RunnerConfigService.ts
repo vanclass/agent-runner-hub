@@ -577,9 +577,9 @@ export class RunnerConfigService {
       this.assertIdentity(identity);
       const reply = this.completion(receipt);
       if (receipt.state !== 'accepted' || !isTestSelection(reply)) {
-        const details = record(reply) ? [reply.actual_result, reply.recommended_next_action]
+        const details = !receipt.diagnostics?.length && record(reply) ? [reply.actual_result, reply.recommended_next_action]
           .filter((s): s is string => typeof s === 'string' && !!s) : [];
-        throw new Error([receipt.code ?? 'TEST_ACCOUNT_EVIDENCE_UNVERIFIED', ...details].join('. '));
+        throw new Error([featureDetail(receipt) || 'TEST_ACCOUNT_EVIDENCE_UNVERIFIED', ...details].join('. '));
       }
       if (reply.account.agent_id !== provider) throw new Error('TEST_ACCOUNT_PROVIDER_MISMATCH');
       if (this.snapshot?.runnerRoot !== root || !sameInstallation(reply.runner_root, root))
@@ -999,7 +999,7 @@ export class RunnerConfigService {
       this.plan = undefined; this.planned = undefined; this.catalog = undefined;
       if (ownerRejected) {
         this.error = reply.code === 'CONFIG_REVISION_STALE' ? msg('config.stalePlan')
-          : msg('config.requestFailed', { code: reply.code ?? receipt.code ?? 'CONFIG_REQUEST_REJECTED' });
+          : msg('config.requestFailed', { code: featureDetail(receipt) || reply.code || 'CONFIG_REQUEST_REJECTED' });
       }
       if (!valid) {
         const detail = featureDetail(receipt);

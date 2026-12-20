@@ -402,7 +402,7 @@ export class RunnerQuickConfig {
     const step = result.results.find(item => item.outcome !== 'success' && item.outcome !== 'not_attempted');
     const plan = result.plan;
     const status = msg(applyOutcomes[result.apply_status]);
-    const code = [result.code ?? receipt.code, ...plan?.errors ?? [], plan?.recommended_next_action,
+    const code = [featureDetail(receipt) || result.code, ...plan?.errors ?? [], plan?.recommended_next_action,
       ...(result.apply_status === 'partial' ? [] : [step?.code, ...step?.codes ?? []])].filter(Boolean).join('\n');
     return code ? msg('quick.outcome', { status, code }) : status;
   }

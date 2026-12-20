@@ -604,6 +604,30 @@ fn malformed_config_results_settle_only_the_correlated_operation() {
     }
 }
 #[test]
+fn diagnostic_credentials_preserve_individual_causes() {
+    let mut protocol = configured();
+    protocol.feature_request(inspect(), "private").unwrap();
+    let mut response = packet(2, "rejected", "completed");
+    response.as_object_mut().unwrap().extend(json!({
+        "api_version": 1, "code": "PRIMARY", "error_code": "ORIGINAL",
+        "actual_result": "refresh_token='hidden part' denied",
+        "recommended_next_action": "check channel",
+        "messages": ["before password=\"one two\" after", "Cookie: a=one; b=\"two three\"; retry later"],
+        "secondary_diagnostics": [{"code": "SECONDARY", "message": "Authorization: Basic abc== denied"},
+            {"messages": ["api-key='one two' token=three", "Bearer abc sk-1234567890123456", "last"]}]
+    }).as_object().unwrap().clone());
+    protocol.response(response).unwrap();
+    let result = &protocol.snapshot.features.results[0];
+    assert_eq!(result.code.as_deref(), Some("PRIMARY"));
+    let reply = serde_json::to_value(&result.reply).unwrap();
+    assert_eq!(reply["actual_result"], "refresh_token=[redacted] denied");
+    assert_eq!(result.diagnostics, ["ORIGINAL", "before password=[redacted] after",
+        "Cookie: [redacted]; retry later", "refresh_token=[redacted] denied", "check channel",
+        "SECONDARY", "Authorization: Basic [redacted] denied",
+        "api-key=[redacted] token=[redacted]", "Bearer [redacted] [redacted]", "last"]);
+}
+
+#[test]
 fn rejected_feature_request_does_not_close_a_healthy_control_channel() {
     let mut protocol = configured(); protocol.feature_request(inspect(), "private").unwrap();
     let mut rejected = packet(2, "rejected", "completed");
