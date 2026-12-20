@@ -7,7 +7,7 @@ import { EditedVideo, type SelectedVideo } from './EditedVideo';
 import { ExportStatus } from './ExportStatus';
 import { mediaIssue, nativeIssue, type Issue } from './mediaIssue';
 import { PreviewLoading } from './PreviewLoading';
-import { ShortcutList, type HistoryCommand } from './shortcuts';
+import { ShortcutList, editorCommand, nativeInput, type EditKey } from './shortcuts';
 import { VideoMedia, videoEditorAvailable, type ExportSelection, type MediaOpen, type MediaStatus, type MediaReply } from './mediaService';
 import { duration, timeLabel } from './timeline';
 import './videoEditor.css';
@@ -34,7 +34,7 @@ export const VideoEditor = memo(function VideoEditor({ visible, installation, vi
   const available = videoEditorAvailable() && !!installation;
   const [help, setHelp] = useState(false);
   const dismissEdit = useRef<(() => void) | null>(null);
-  const historyKey = useRef<HistoryCommand>(null);
+  const editKey = useRef<EditKey>(null);
   const [boundRoot, setBoundRoot] = useState<string>();
   const root = installation?.root;
   const pending = useRef<Promise<void>>();
@@ -53,6 +53,11 @@ export const VideoEditor = memo(function VideoEditor({ visible, installation, vi
 
   function perform(next: Operation, action: () => Promise<void>) {
     if (!visible || pending.current || closing.current || transitioning.current) return;
+    // Disabled controls lose focus to the document during native dialogs.
+    const focused = document.activeElement;
+    if (focused?.matches('button:not(.settings-close), select, input')) {
+      focused.closest<HTMLDialogElement>('dialog.video-editor[open]')?.focus({ preventScroll: true });
+    }
     setOperation(next);
     if (next.stage !== 'resuming') setIssue(undefined);
     setDropIssue(undefined);
@@ -202,17 +207,10 @@ export const VideoEditor = memo(function VideoEditor({ visible, installation, vi
     };
   });
   useLayoutEffect(() => () => { videoDrop.current = undefined; }, [videoDrop]);
-  const tools = <div className="video-editor-tools">
-    <button type="button" aria-label={t('videoEditor.open')} title={t('videoEditor.open')}
-      disabled={!canOpen} onClick={() => acquire(() => media.open(t('videoEditor.openTitle'), t('videoEditor.videos')))}>
-      <span aria-hidden="true">📂</span><span className="video-editor-open-label">{t('videoEditor.open')}</span>
-    </button>
-    <button type="button" aria-label={t('videoEditor.closeVideo')} title={t('videoEditor.closeVideo')}
-      disabled={!source || busy} onClick={release}>
-      <span aria-hidden="true">×</span><span className="video-editor-open-label">{t('videoEditor.closeVideo')}</span>
-    </button>
-    <ShortcutList open={help} toggle={() => setHelp(value => !value)} />
-  </div>;
+  function chooseVideo() {
+    if (canOpen) acquire(() => media.open(t('videoEditor.openTitle'), t('videoEditor.videos')));
+  }
+
   const feedback = <>
     {changed && <div role="alert">{t('videoEditor.installationChanged')}</div>}
     {source && !changed && readiness === 'installation_required' &&
@@ -235,22 +233,37 @@ export const VideoEditor = memo(function VideoEditor({ visible, installation, vi
     + (dropHighlighted ? ' video-editor-drop-active' : '')}
     title={t('videoEditor.title')} onClose={() => void (fullscreen ? toggleFullscreen() : close())}
     onKeyDown={event => {
-      if (event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
-      if (visible && event.ctrlKey) historyKey.current?.(event);
-      if (event.defaultPrevented) return;
+      if (!visible || event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
       if (event.key === 'Escape') {
         if (event.repeat || help || dismissEdit.current) {
           event.preventDefault();
           event.stopPropagation();
           if (event.repeat) return;
-          if (help) setHelp(false);
-          else if (!event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
-            && !(event.target as HTMLElement).closest('textarea, [contenteditable], input:not([type="range"])')) {
+          if (help) {
+            setHelp(false);
+            event.currentTarget.querySelector<HTMLButtonElement>('.video-editor-shortcuts button')?.focus();
+          } else if (!event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
+            && !nativeInput(event)) {
             dismissEdit.current?.();
           }
           return;
         }
       }
+      if (nativeInput(event)) return;
+      const command = editorCommand(event);
+      if (help) {
+        if (command) event.preventDefault();
+        return;
+      }
+      editKey.current?.(event, command);
+      if (event.defaultPrevented) return;
+      if (command) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat && command === 'open') chooseVideo();
+        return;
+      }
+      if ((event.target as HTMLElement).closest('select') && event.key !== 'Escape') return;
       const escape = fullscreen && event.key === 'Escape';
       const shortcut = event.key.toLowerCase() === 'f' && !event.ctrlKey && !event.metaKey && !event.altKey;
       if (escape || shortcut && source) {
@@ -259,25 +272,35 @@ export const VideoEditor = memo(function VideoEditor({ visible, installation, vi
         if (!event.repeat) void toggleFullscreen();
       }
     }}>
-    <ExportStatus />
+    <div className="video-editor-tools">
+      <ExportStatus />
+      <ShortcutList open={help} toggle={() => setHelp(value => !value)} />
+      <button type="button" className="video-editor-eject" aria-label={t('videoEditor.closeVideo')}
+        title={t('videoEditor.closeVideo')} disabled={!source || busy} onClick={release}>
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 20 20" fill="currentColor">
+          <path d="M10 2 1 13h18ZM1 15h18v3H1z" />
+        </svg>
+      </button>
+    </div>
     {source && <div className="video-editor-header">
       <span className="video-editor-source" title={source.name}>{source.name}</span>
       <span className="video-editor-length">{t('videoEditor.sourceDuration', { duration: timeLabel(duration(source.probe.source_range)) })}</span>
     </div>}
     {source ? <EditedVideo key={source.assetKey} source={source} visible={visible} busy={busy || !canOpen} save={save} activity={activity}
-      dismissEdit={dismissEdit} historyKey={historyKey}
-      tools={tools} feedback={feedback} fullscreen={fullscreen} toggleFullscreen={() => void toggleFullscreen()} />
+      dismissEdit={dismissEdit} editKey={editKey}
+      feedback={feedback} fullscreen={fullscreen} toggleFullscreen={() => void toggleFullscreen()} />
       : <div className="video-editor-stage video-editor-empty">
         <PreviewLoading activity={activity ?? undefined} />
         {!activity && (!available ? <p>{t(videoEditorAvailable() ? 'videoEditor.unavailable' : 'videoEditor.unsupported')}</p>
           : readiness === 'installation_required' ? <div>
             <p>{t('videoEditor.installRequired')}</p>
             <button type="button" onClick={install} disabled={busy}>{t('videoEditor.install')}</button>
-          </div> : readiness === 'ready' && <div>
-            <p>{t('videoEditor.empty')}</p>
-            <p className="video-editor-drop-formats">{extensionList}</p>
-          </div>)}
+          </div> : readiness === 'ready' && <button type="button" className="video-editor-open"
+            aria-label={t('videoEditor.open')} disabled={!canOpen} onClick={chooseVideo}>
+            <strong>{t('videoEditor.empty')}</strong>
+            <span className="video-editor-drop-formats">{extensionList}</span>
+          </button>)}
       </div>}
-    {!source && <>{feedback}{tools}</>}
+    {!source && feedback}
   </HubDialog>;
 }, (previous, next) => !previous.visible && !next.visible);

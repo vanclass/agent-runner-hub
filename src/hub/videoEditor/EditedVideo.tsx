@@ -6,7 +6,7 @@ import { prepareExport, type ExportPlan } from './exportPlan';
 import { type ExportSelection, type MediaProbe, type MediaRange } from './mediaService';
 import { Transport, useEditedPlayer } from './player';
 import { PreviewLoading, type PreviewActivity } from './PreviewLoading';
-import { editorShortcut, historyKeys, historyShortcut, type HistoryCommand } from './shortcuts';
+import { editorCommand, nativeInput, playbackShortcut, selectionKeys, type EditKey } from './shortcuts';
 import { useEditHistory, type Edit, type Selection } from './editHistory';
 import { TimelineView, type TimelineTarget } from './TimelineView';
 import { contiguousSelection, duration, fastProjection, formatsFor, joinedRanges,
@@ -40,9 +40,9 @@ function TimelineMenu({ menu, plan, actions, dismiss }: {
 export type SelectedVideo = { assetKey: string; name: string; probe: MediaProbe };
 type EditIssue = 'fastBoundary' | 'fastJoin' | 'fastUnavailable';
 
-export function EditedVideo({ source, visible, busy, activity, fullscreen, toggleFullscreen, tools, feedback, save,
-  dismissEdit, historyKey }: {
-  historyKey: Ref<HistoryCommand>;
+export function EditedVideo({ source, visible, busy, activity, fullscreen, toggleFullscreen, feedback, save,
+  dismissEdit, editKey }: {
+  editKey: Ref<EditKey>;
   dismissEdit: Ref<(() => void) | null>;
   source: SelectedVideo;
   visible: boolean;
@@ -50,7 +50,6 @@ export function EditedVideo({ source, visible, busy, activity, fullscreen, toggl
   activity?: PreviewActivity | null;
   fullscreen: boolean;
   toggleFullscreen: () => void;
-  tools: ReactNode;
   feedback: ReactNode;
   save: (assetKey: string, selection: ExportSelection) => void;
 }) {
@@ -126,12 +125,31 @@ export function EditedVideo({ source, visible, busy, activity, fullscreen, toggl
     workspace.current?.focus({ preventScroll: true });
   }
 
-  useImperativeHandle(historyKey, () => event => {
-    const direction = historyShortcut(event);
-    if (!direction || !historyEnabled || !history[direction]) return;
-    event.preventDefault();
-    event.stopPropagation();
-    restore(direction);
+  useImperativeHandle(editKey, () => (event, command) => {
+    const key = event.key.toLowerCase();
+    if (menu || proposal) {
+      if (command || key === 'f') event.preventDefault();
+      return;
+    }
+    if (command === 'open') return;
+    if (!command && (event.target as HTMLElement).closest('select')) return;
+    if (command) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.repeat) return;
+      if (command === 'undo' || command === 'redo') restore(command);
+      else if (command === 'merge') { if (playable) mergeSegments(); }
+      else requestExport(command === 'save' ? whole : selected);
+    } else if (!event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey
+      && ['s', 'delete', 'i', 'o'].includes(key)) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.repeat || !playable) return;
+      if (key === 's') splitSegment();
+      else if (key === 'delete' && marked) deleteRange();
+      else if (key === 'delete') remove();
+      else mark(key === 'i' ? 'start' : 'end');
+    } else if (playable) playbackShortcut(event, player, segments);
   });
 
   function mark(edge: keyof RangeMarks) {
@@ -187,7 +205,7 @@ export function EditedVideo({ source, visible, busy, activity, fullscreen, toggl
   }
 
   function apply(next: Edit, selected?: Selection, splitPosition?: number) {
-    if (document.activeElement?.closest('.video-editor-actions')) workspace.current?.focus();
+    if (document.activeElement?.closest('.video-editor-proposal')) workspace.current?.focus();
     const restoreSegmentFocus = document.activeElement?.closest('.video-editor-track');
     player.pause();
     const nextSegments = next.segments;
@@ -305,7 +323,10 @@ export function EditedVideo({ source, visible, busy, activity, fullscreen, toggl
   const diagnostic = issue ?? whole.error;
   const adjustedMarks = (marks.start !== rawMarks.start || marks.end !== rawMarks.end);
   return <div className="video-editor-workspace" ref={workspace} tabIndex={-1}
-    onKeyDown={event => { if (playable) editorShortcut(event, player, segments, remove, mark); }}>
+    onKeyDownCapture={event => {
+      if (menu && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229
+        && !nativeInput(event) && editorCommand(event)) event.preventDefault();
+    }}>
     <div className="video-editor-stage">
       <video key={player.resource} {...player.elementProps} preload="auto" playsInline crossOrigin="anonymous" aria-label={source.name}
         hidden={!segments.length} />
@@ -339,27 +360,18 @@ export function EditedVideo({ source, visible, busy, activity, fullscreen, toggl
       }}
       disabled={!playable} mediaOffset={player.mediaOffset} thumbnailsSuspended={!player.ready || player.playing || busy}
       select={select} selectSpan={selectSpan} seek={player.seek} />
-    <div className="video-editor-actions video-editor-range">
-      <button type="button" disabled={!canMark} onClick={() => mark('start')}>{t('videoEditor.markIn')}</button>
-      <button type="button" disabled={!canMark} onClick={() => mark('end')}>{t('videoEditor.markOut')}</button>
-      <button type="button" disabled={!playable || !marked} onClick={clearMarks}>
-        {t('videoEditor.clearRange')}
-      </button>
-      <button type="button" disabled={!playable || !resolved}
-        onClick={deleteRange}>
-        {t('videoEditor.deleteRange')}
-      </button>
+    {marked && <div className="video-editor-range">
       <span role="status">
-        {marked && t('videoEditor.rangeTimes', {
+        {t('videoEditor.rangeTimes', {
           start: start === undefined ? '—' : timeLabel(start, true),
           end: end === undefined ? '—' : timeLabel(end, true),
         })}
-        {marked && (start === undefined || end === undefined ? t('videoEditor.incompleteRange')
+        {start === undefined || end === undefined ? t('videoEditor.incompleteRange')
           : !resolved ? t('videoEditor.invalidRange') : t('videoEditor.rangeDuration', {
             duration: timeLabel(end - start, true),
-          }))}
+          })}
       </span>
-    </div>
+    </div>}
     {adjustedMarks && <p className="video-editor-note">{t('videoEditor.frameAdjustment', {
       start: rawMarks.start === undefined ? '—' : timeLabel(sequenceTime(joined, rawMarks.start), true),
       end: rawMarks.end === undefined ? '—' : timeLabel(sequenceTime(joined, rawMarks.end), true),
@@ -398,36 +410,21 @@ export function EditedVideo({ source, visible, busy, activity, fullscreen, toggl
       <p className="video-editor-note">{t('videoEditor.fastNoCuts')}</p>}
     {!probe.video_frame_pts.length &&
       <p className="video-editor-note">{t('videoEditor.framesUnavailable')}</p>}
-    {mode === 'fast' && probe.fast.audio && <p className="video-editor-note">
-      {t('videoEditor.fastAudio', { rate: probe.fast.audio.sample_rate,
-        milliseconds: Math.ceil(probe.fast.audio.max_packet_duration_seconds * 1000) })}
-    </p>}
     {feedback}
     <div className="video-editor-toolbar">
-      {tools}
-      <div className="video-editor-actions">
-        <button type="button" className="video-editor-split" disabled={!playable || split === undefined}
-          title={split === undefined ? undefined : t('videoEditor.splitAt', { time: timeLabel(sequenceTime(joined, split), true) })}
-          onClick={splitSegment}>{t('videoEditor.split')}</button>
-        <button type="button" className="video-editor-remove" disabled={!playable || marked || !selection.starts.size}
-          onClick={remove}>{t('videoEditor.remove')}</button>
-        <button type="button" disabled={!playable || !merge} onClick={mergeSegments}>{t('videoEditor.merge')}</button>
-        {(['undo', 'redo'] as const).map(direction => {
-          const label = `${t(`videoEditor.${direction}`)} (${historyKeys[direction]})`;
-          return <button key={direction} type="button" className="video-editor-history"
-            aria-label={label} title={label} disabled={!historyEnabled || !history[direction]}
-            onClick={() => restore(direction)}>
-            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none"
-              stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <path transform={direction === 'redo' ? 'translate(24 0) scale(-1 1)' : undefined}
-                d="M9 4 3 10l6 6M3 10h11a7 7 0 0 1 7 7v2" />
-            </svg>
-          </button>;
-        })}
+      <div className="video-editor-guidance">
+        {mode === 'fast' && probe.fast.audio && <span className="video-editor-note">
+          {t('videoEditor.fastAudio', { rate: probe.fast.audio.sample_rate,
+            milliseconds: Math.ceil(probe.fast.audio.max_packet_duration_seconds * 1000) })}
+        </span>}
+        <span className="video-editor-selection" aria-disabled={busy || !!proposal || !selected.output}>
+          {t(selected.target === 'marked' ? 'videoEditor.exportMarked' : 'videoEditor.exportSelection')}
+          {' · '}{selected.output ? '.' + selected.output.outputFormat : '—'} · {selectionKeys}
+        </span>
       </div>
-      <ExportControls mode={mode} whole={whole} selected={selected} disabled={busy || !!proposal}
+      <ExportControls mode={mode} whole={whole} disabled={busy || !!proposal}
         changeMode={next => { if (mode !== next) propose({ mode: next, segments }); }}
-        changeFormat={setFormat} save={() => requestExport(whole)} exportSelection={() => requestExport(selected)} />
+        changeFormat={setFormat} save={() => requestExport(whole)} />
     </div>
   </div>;
 }

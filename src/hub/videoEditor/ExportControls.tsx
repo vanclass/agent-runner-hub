@@ -3,10 +3,10 @@ import type { ExportMode, MediaExport } from './mediaService';
 import type { ExportPlan } from './exportPlan';
 import { timeLabel } from './timeline';
 
-export function ExportControls({ mode, whole, selected, disabled, changeMode, changeFormat, save, exportSelection }: {
-  mode: ExportMode; whole: ExportPlan; selected: ExportPlan;
+export function ExportControls({ mode, whole, disabled, changeMode, changeFormat, save }: {
+  mode: ExportMode; whole: ExportPlan;
   disabled: boolean; changeMode: (mode: ExportMode) => void;
-  changeFormat: (format: string) => void; save: () => void; exportSelection: () => void;
+  changeFormat: (format: string) => void; save: () => void;
 }) {
   const { t } = useHubTranslation();
   const { formats } = whole;
@@ -28,11 +28,6 @@ export function ExportControls({ mode, whole, selected, disabled, changeMode, ch
     </select>
     <button type="button" className="video-editor-save" disabled={disabled || !whole.output} onClick={save}>
       {t('videoEditor.save')}
-    </button>
-    <button type="button" className="video-editor-export-selection" disabled={disabled || !selected.output}
-      onClick={exportSelection}>
-      {t(selected.target === 'marked' ? 'videoEditor.exportMarked' : 'videoEditor.exportSelection')}
-      {selected.output && ' · .' + selected.output.outputFormat}
     </button>
   </div>;
 }

@@ -6,22 +6,32 @@ import type { MediaRange } from './mediaService';
 
 const mac = () => /Mac/.test(navigator.platform);
 
-export const historyKeys = { undo: 'Ctrl+Z', redo: 'Ctrl+Y / Ctrl+Shift+Z' };
-export type HistoryCommand = (event: KeyboardEvent) => void;
+export const selectionKeys = 'Ctrl+Shift+S';
+export type EditKey = (event: KeyboardEvent, command: ReturnType<typeof editorCommand>) => void;
 
-export function historyShortcut(event: KeyboardEvent) {
-  if (!event.ctrlKey || event.altKey || event.metaKey || event.defaultPrevented
-    || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229
-    || (event.target as HTMLElement).closest('select, textarea, [contenteditable], input:not([type="range"]), [role="textbox"]')) return;
+export function nativeInput(event: KeyboardEvent) {
+  return (event.target as HTMLElement).closest(
+    'textarea, [contenteditable], input:not([type="range"]), [role="textbox"]');
+}
+
+export function editorCommand(event: KeyboardEvent) {
+  if (event.altKey || event.metaKey || !event.ctrlKey) return;
   const key = event.key.toLowerCase();
+  if (key === 's') return event.shiftKey ? 'selection' : 'save';
   if (key === 'z') return event.shiftKey ? 'redo' : 'undo';
-  if (key === 'y' && !event.shiftKey) return 'redo';
+  if (event.shiftKey) return;
+  if (key === 'y') return 'redo';
+  if (key === 'o') return 'open';
+  if (key === 'm') return 'merge';
 }
 
 export function ShortcutList({ open, toggle }: { open: boolean; toggle: () => void }) {
   const { t } = useHubTranslation();
   const shortcuts = [
-    [historyKeys.undo, t('videoEditor.undo')], [historyKeys.redo, t('videoEditor.redo')],
+    ['Ctrl+O', t('videoEditor.open')], ['S', t('videoEditor.shortcutSplit')],
+    ['Ctrl+M', t('videoEditor.shortcutMerge')], ['Delete', t('videoEditor.shortcutDelete')],
+    ['Ctrl+Z', t('videoEditor.undo')], ['Ctrl+Y / Ctrl+Shift+Z', t('videoEditor.redo')],
+    ['Ctrl+S', t('videoEditor.save')], [selectionKeys, t('videoEditor.shortcutExport')],
     ['I', t('videoEditor.markIn')], ['O', t('videoEditor.markOut')], ['Esc', t('videoEditor.clearRange')],
     ['K / Space', t('videoEditor.shortcutPlay')], ['← / →', t('videoEditor.shortcutSeek5')],
     ['J / L', t('videoEditor.shortcutSeek10')], ['0–9', t('videoEditor.shortcutPercent')],
@@ -29,31 +39,44 @@ export function ShortcutList({ open, toggle }: { open: boolean; toggle: () => vo
     [mac() ? '⌥ + ← / →' : 'Ctrl + ← / →', t('videoEditor.shortcutBoundary')],
     [', / .', t('videoEditor.shortcutFrame')], ['< / >', t('videoEditor.shortcutSpeed')],
     ['↑ / ↓', t('videoEditor.shortcutVolume')], ['M', t('videoEditor.shortcutMute')],
-    ['F / Esc', t('videoEditor.shortcutFullscreen')], ['Delete', t('videoEditor.shortcutDelete')],
+    ['F / Esc', t('videoEditor.shortcutFullscreen')],
   ] as const;
   return <div className="video-editor-shortcuts">
     <button type="button" aria-expanded={open} aria-controls="video-editor-shortcut-list"
       aria-label={t('videoEditor.shortcuts')} title={t('videoEditor.shortcuts')}
-      onClick={toggle}>⌨</button>
-    {open && <section className="video-editor-shortcut-list" id="video-editor-shortcut-list"
+      onClick={toggle}>
+      <svg aria-hidden="true" width="18" height="16" viewBox="0 0 20 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+        <rect x="1" y="2" width="18" height="12" rx="2" />
+        <path d="M4 5h1m2 0h1m2 0h1m2 0h1m2 0h1M4 8h1m2 0h1m2 0h1m2 0h1m2 0h1M6 11h8" />
+      </svg>
+    </button>
+    {open && <section tabIndex={0} className="video-editor-shortcut-list" id="video-editor-shortcut-list"
       aria-label={t('videoEditor.shortcuts')}>
+      <strong>{t('videoEditor.keyboard')}</strong>
       <dl>{shortcuts.map(([keys, label]) => <div key={keys}>
         <dt><kbd>{keys}</kbd></dt><dd>{label}</dd>
       </div>)}</dl>
+      <strong>{t('videoEditor.mouse')}</strong>
+      <ul>
+        <li>{t('videoEditor.clickHelp')}</li>
+        <li>{t('videoEditor.selectHelp')}</li>
+        <li>{t('videoEditor.dragHelp')}</li>
+        <li>{t('videoEditor.splitHelp')}</li>
+        <li>{t('videoEditor.rangeHelp')}</li>
+        <li>{t('videoEditor.dropHelp')}</li>
+      </ul>
     </section>}
   </div>;
 }
 
-export function editorShortcut(event: KeyboardEvent, player: ReturnType<typeof useEditedPlayer>,
-  segments: readonly MediaRange[], remove: () => void, mark: (edge: 'start' | 'end') => void) {
-  if (event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+export function playbackShortcut(event: KeyboardEvent, player: ReturnType<typeof useEditedPlayer>,
+  segments: readonly MediaRange[]) {
   const target = event.target as HTMLElement;
   const key = event.key.toLowerCase();
   const arrow = key === 'arrowleft' || key === 'arrowright';
   const boundary = arrow && (mac() ? event.altKey && !event.ctrlKey : event.ctrlKey && !event.altKey);
   if (event.metaKey || (!boundary && (event.ctrlKey || event.altKey))) return;
-  if (target.closest('select, textarea, [contenteditable], input:not([type="range"])')
-    || target.closest('button, summary') && key === ' '
+  if (target.closest('button, summary') && key === ' '
     || target.matches('input[type="range"]') && !boundary && /^(arrow|home|end|page)/.test(key)) return;
 
   const { playhead, total } = player;
@@ -75,8 +98,6 @@ export function editorShortcut(event: KeyboardEvent, player: ReturnType<typeof u
   else if (key === ',' || key === '.') player.frame(key === ',' ? -1 : 1);
   else if (key === 'arrowup' || key === 'arrowdown') player.adjustVolume(player.volume + (key === 'arrowup' ? .05 : -.05));
   else if (key === 'm') { if (!event.repeat) player.toggleMute(); }
-  else if (key === 'i' || key === 'o') { if (!event.repeat) mark(key === 'i' ? 'start' : 'end'); }
-  else if (key === 'delete') { if (!event.repeat) remove(); }
   else return;
   event.preventDefault();
   event.stopPropagation();

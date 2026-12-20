@@ -9,10 +9,8 @@ import { providerWorkCase } from './provider-switch.mjs';
 
 const editor = '.video-editor[open]';
 const video = editor + ' video';
-const openButton = editor + ' .video-editor-tools > button';
+const openButton = editor + ' .video-editor-open';
 const transport = editor + ' .video-editor-transport button:first-child';
-const split = editor + ' .video-editor-split';
-const remove = editor + ' .video-editor-remove';
 const save = editor + ' .video-editor-save';
 const close = editor + ' .settings-close';
 const segment = editor + ' .video-editor-track button';
@@ -22,10 +20,10 @@ async function enter(hub) {
   await hub.settings.openMenu('tools');
   await hub.dom.click('[data-menu-item="video-editor"]');
   await hub.wait(async () => {
-    const state = await hub.browser.execute(selector => {
+    const state = await hub.browser.execute((selector, loaded) => {
       const button = document.querySelector(selector);
-      return button && !button.disabled;
-    }, openButton);
+      return (button && !button.disabled) || !!document.querySelector(loaded);
+    }, openButton, video);
     return !!state;
   }, 'Installed Runner editor readiness was not reached');
 }
@@ -123,7 +121,7 @@ const format = editor + ' .video-editor-export select';
 
       for (const [requested, snapped] of [[1.8, 2], [6.1, 6], [11.9, 12], [18.1, 18]]) {
         await seek(hub, requested, requested);
-        await hub.dom.click(split);
+        await hub.browser.keys('s');
         await hub.wait(async () => Math.abs((await playback(browser)).time - snapped) < .04,
           'Fast split did not commit ' + snapped);
       }
@@ -133,21 +131,16 @@ const format = editor + ' .video-editor-export select';
           bubbles: true, ctrlKey: index > 0,
         }));
       }, segment);
-      await hub.dom.click(remove);
+      await hub.browser.keys('Delete');
       await hub.wait(async () => (await text(editor + ' .video-editor-transport .video-editor-length')).endsWith('00:10.000'),
         'Batch removal did not leave 10 seconds');
-      const history = editor + ' .video-editor-history';
       const count = () => browser.execute(selector => document.querySelectorAll(selector).length, segment);
-      await hub.dom.click(history);
+      await browser.keys(['Control', 'z']);
       await hub.wait(async () => await count() === 5 && !(await playback(browser)).seeking,
         'Undo did not restore the five original segments');
       assert.equal(await browser.execute(selector => document.querySelectorAll(selector + '[aria-pressed=true]').length,
         segment), 3);
-      await browser.execute(selector => {
-        document.querySelector(selector).dispatchEvent(new KeyboardEvent('keydown', {
-          key: 'y', ctrlKey: true, bubbles: true, cancelable: true,
-        }));
-      }, editor + ' .video-editor-workspace');
+      await browser.keys(['Control', 'y']);
       await hub.wait(async () => await count() === 2 && !(await playback(browser)).seeking,
         'Redo did not reinstate the two remaining segments');
       const restored = await playback(browser);
@@ -222,7 +215,7 @@ const format = editor + ' .video-editor-export select';
       const retained = await playback(browser);
       assert.equal(retained.source, loaded.source);
       assert.ok(retained.paused);
-      await hub.dom.click(editor + ' .video-editor-tools > button:nth-child(2)');
+      await hub.dom.click(editor + ' .video-editor-eject');
       await hub.wait(async () => !await playback(browser), 'Close video did not release the player');
       await hub.dom.click(close);
       await hub.wait(async () => !await hub.dom.state(editor), 'Empty editor did not hide');
@@ -373,13 +366,13 @@ async function checkFrameSequence(hub, points, offset) {
         && Math.abs(state.frames.at(-1).mediaTime + offset - target) < .001;
     }, 'Preview did not present the proposed frame');
     steps.push({ start, proposal, presented: (await presentedFrames(hub.browser)).frames.at(-1).mediaTime });
-    await hub.dom.click(split);
+    await hub.browser.keys('s');
   }
   const clickSegment = index => hub.browser.execute((selector, index) => {
     document.querySelectorAll(selector)[index].click();
   }, segment, index);
   await clickSegment(1);
-  await hub.dom.click(remove);
+  await hub.browser.keys('Delete');
   const count = () => hub.browser.execute(selector => document.querySelectorAll(selector).length, segment);
   assert.equal(await count(), 2, 'The middle segment was not removed');
   await step(',', 2);
@@ -440,6 +433,44 @@ async function observeCommandWithEditor(hub, connection) {
   await hub.wait(async () => !await hub.dom.state(editor), 'Editor did not close during the Runner interaction');
   assert.equal((await pending())?.id, command.id, 'The pending Runner interaction changed while closing the editor');
   return { command: command.command, commandId: command.id, editorReadyWhileActive: true, editorClosed: true };
+}
+
+export function videoEditorKeyboard(runnerRoot, computerUse) {
+  let inputAttempted = false;
+  return defineNativeCase({
+    id: 'video-editor-keyboard', presentation: 'focus-required',
+    async ready(browser) {
+      if (!computerUse?.pressShortcuts || !computerUse?.settle)
+        throw new BlockedPrerequisite('An authorized Computer Use owner is required for native shortcuts');
+      await readyInstalledHub(browser, runnerRoot);
+      await enter(new HubActions(browser));
+      await browser.execute(selector => {
+        window.editorKeys = [];
+        document.querySelector(selector).addEventListener('keydown', event => {
+          if (event.ctrlKey && /^[sm]$/i.test(event.key)) window.editorKeys.push(event);
+        }, true);
+      }, editor);
+    },
+    async run(browser, target) {
+      inputAttempted = true;
+      await computerUse.pressShortcuts(target);
+      const keys = await browser.execute(() => window.editorKeys.map(event =>
+        [event.key.toLowerCase(), event.shiftKey, event.defaultPrevented, event.isTrusted]));
+      assert.deepEqual(keys, [['s', false, true, true], ['s', true, true, true], ['m', false, true, true]]);
+      return { keys };
+    },
+    async settle(browser) {
+      let status;
+      if (inputAttempted) {
+        status = await computerUse.settle();
+        assert.equal(status.desktop_owned, false);
+        for (const field of ['native_input', 'presentation', 'desktop_lease', 'worker_exit'])
+          assert.equal(status.settlement?.[field], true);
+      }
+      await stopWatching(browser);
+      return status?.settlement;
+    },
+  });
 }
 
 export function videoEditorDuringCommand(runnerRoot) {
