@@ -58,7 +58,7 @@ export function projectUpdate(attempts: Iterable<ProjectOperationAttempt>, drain
     const project = [registrationCompletion(item)?.project_id, result.project_identity, result.project_id,
       item.project, attempt.binding?.project]
       .find(safeProject) ?? '';
-    const presentation = item.presentation_diagnostic ?? asRecord(result.presentation_diagnostic);
+    const presentation = item.presentation_diagnostic ?? item.presentation_diagnostics?.[0] ?? asRecord(result.presentation_diagnostic);
     const context = { operationId: attempt.key, effect, project, code: safeCode(item.diagnostic?.failure_code),
       guidance: item.diagnostic?.guidance, cause: causeText(item.diagnostic?.actual_result), presentationCode: safeCode(
         typeof presentation.failure_code === 'string' ? presentation.failure_code : undefined) };

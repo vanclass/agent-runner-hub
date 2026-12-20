@@ -2,8 +2,8 @@ import { useEffect, useId, useRef, useState, type CSSProperties } from 'react';
 import { useHubTranslation, type MessageKey } from './i18n';
 import type { RegistrationView, SettingsEntry } from './projectManagement';
 import { ChoiceInput, hierarchyDepth, InputAction, ScalarInput, SettingDependencies } from './ProjectSettingsView';
-import { DiagnosticDetails, ResultEvidence, Review } from './ProjectDiagnostic';
-import { operationDiagnostic, operationPresentationDiagnostic, ProjectResultSummary } from './ProjectOperationDetails';
+import { DiagnosticDetails, distinctDiagnostics, PresentationDiagnostics, ResultEvidence, Review } from './ProjectDiagnostic';
+import { operationDiagnostic, operationPresentationDiagnostics, ProjectResultSummary } from './ProjectOperationDetails';
 import type { ProjectOperationAttempt } from './ProjectOperationObservation';
 import { registrationExecutionResult } from './projectManagementResults';
 import { RegistrationReview } from './RegistrationReview';
@@ -212,7 +212,7 @@ export function ProjectRegistrationView({ view: page, entryPoint, attempt, title
   const result = registrationExecutionResult(attempt);
   const diagnostic = view.diagnostic ?? (result && result.outcome !== 'success'
     ? operationDiagnostic(result, attempt?.events ?? []) : undefined);
-  const presentationDiagnostic = view.presentation_diagnostic ?? (result && operationPresentationDiagnostic(result));
+  const issues = distinctDiagnostics([view.presentation_diagnostic, ...(result ? operationPresentationDiagnostics(result) : [])]);
 
   return <section ref={section} className="management-registration" aria-busy={page.busy || information.working || !!pathPage}
     onFocusCapture={event => {
@@ -231,7 +231,7 @@ export function ProjectRegistrationView({ view: page, entryPoint, attempt, title
     {!fieldFeedback && !diagnostic && view.guidance && actionableValidation(view.validation) &&
       <p role="status">{view.guidance}</p>}
     {diagnostic && <DiagnosticDetails diagnostic={diagnostic} />}
-    {presentationDiagnostic && <DiagnosticDetails diagnostic={presentationDiagnostic} />}
+    <PresentationDiagnostics items={issues} />
     {recovery?.diagnostics.map(({ diagnostic }, index) =>
       diagnostic && <DiagnosticDetails key={index} diagnostic={diagnostic} />)}
     {recovery && [...(recovery.drafts ?? []), ...(recovery.attempts ?? [])].map(({ name, identity, diagnostic }, index) =>

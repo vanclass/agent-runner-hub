@@ -62,10 +62,19 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
       kind, field_id, continuation: field_id ? 'settings.set' : 'settings.submit', invoke_actions: [], ...extra,
     });
     let settledSettings;
+    const displayFailure = stage => ({ failure_code: 'PROJECT_MANAGEMENT_PRESENTATION_FAILED',
+      operation: 'settings.create', entry_point: 'settings_apply', failed_stage: stage,
+      actual_result: 'factory failed', path: 'fixture/display', recommended_next_action: 'Reopen the view.',
+      details: { diagnostic: { exception_type: 'OSError', token: 'secret-fixture' } } });
     const reportEdit = { setting_id: 'numbering', before: true, after: false };
     const change = { ...reportEdit, display_name: 'numbering', scope: 'Workspace', protected: false };
     const projected = () => ({ draft_id: 'settings', interaction_id: 'exact', language: settingsLocale, busy: false,
       closed: false, path: child ? ['child'] : [], screen: 'project_settings_root', user_action: pathInput,
+      ...(nested === 'degraded' && !window.managementFixture.restored && {
+        presentation_diagnostics: [displayFailure('first'), displayFailure('second'), displayFailure('first')],
+        component_currency: { state: 'unavailable', diagnostic: { failure_code: 'PROJECT_COMPONENT_DISCOVERY_FAILED',
+          actual_result: 'fixture unavailable', recommended_next_action: 'Correct the Component source.' } },
+      }),
       ...(nested === 'retained' && { recovery: { draft_revision: 'accepted-revision', request_id: 'original-apply',
         state: 'running', owner_presence: 'dead', cancellation_requested: false } }),
       breadcrumb_labels: [label('Settings', '설정'), 'Game', ...(child ? [label('Child', '하위')] : [])],
@@ -73,7 +82,6 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
         review_labels: { name: label('Name', '이름') } }),
       ...(review && nested === 'review-evidence' && {
         review: {
-          initialize: ['.project-config/project.json', '.project-config/components.json'],
           changes: [change, { setting_id: 'operation.alpha', display_name: 'alpha', before: 'Applied state', after: 'Update' },
             { setting_id: 'protected', protected: true, after: { present: true, replacement: true } }],
           setting_changes: [reportEdit, { setting_id: 'numbering', before: null, after: 'distinct' },
@@ -86,7 +94,10 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
         nested === 'workspace-report' ? [row('scm', 'SCM', { kind: 'expand', expanded: false }),
           row('child', 'Report', { kind: 'navigate', parent_id: 'scm' })] :
         review ? [row('apply', 'Apply')] : pathInput ? [] : [
-        row('project_type', 'Project Type', { kind: 'expand' }), ...['General', 'Unity', 'Chrome Extension', 'WebApp'].map(type),
+        ...(nested === 'degraded' && !window.managementFixture.restored
+          ? [row('component_currency', 'Unavailable', { kind: 'status', enabled: false,
+              description: 'fixture unavailable Correct the Component source.' })]
+          : [row('project_type', 'Project Type', { kind: 'expand' }), ...['General', 'Unity', 'Chrome Extension', 'WebApp'].map(type)]),
         row('scm', 'SCM', { kind: 'expand', field: { id: 'scm', type: 'string', value: values.scm ?? 'git' } }),
         scm('git', 'Git'), scm('svn', 'SVN'), scm('perforce', 'Perforce'),
         row('buildweave:settings', 'BuildWeave', { kind: 'expand',
@@ -301,6 +312,15 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
         }
         if (settingsFixture && method.startsWith('settings.')) {
           if (params.language) settingsLocale = params.language;
+          if (nested === 'initialization') {
+            if (method === 'settings.open' && !window.managementFixture.restored)
+              return response(undefined, 'rejected', {
+                failure_code: 'WORKSPACE_CONFIGURATION_INCOMPLETE', operation: 'workspace_configuration',
+                path: 'fixture/.project-config', actual_result: 'Missing components.json',
+                recommended_next_action: 'Restore the reviewed pair from source or backup.',
+              });
+            if (method === 'settings.review') return response(projected(), 'unchanged');
+          }
           if (nested === 'same-name' && method === 'settings.open') {
             return response({ ...projected(), draft_id: 'draft-' + params.owner,
               breadcrumb_labels: ['Settings', params.owner, 'Workspace'] });
@@ -341,7 +361,8 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
             if (!first) emit({ kind: 'event', workerId: 2, record: { ...event, interaction_id: 'interaction-op1',
               operation: { ...operation, outcome: 'failed' } } });
             emit({ kind: 'event', workerId: 2, record: event });
-            settledSettings = { ...admission, busy: false, closed: !first, ...(first && {
+            settledSettings = { ...admission, busy: false, closed: !first,
+              presentation_diagnostics: [displayFailure('one'), displayFailure('two')], ...(first && {
               review_id: 'remaining', entries: [row('apply', 'Apply')], diagnostic: { failure_code: 'COPY_FAILED' },
               review: { component_operations: [{ component: 'beta', action: 'Add' }] },
             }) };
@@ -1391,6 +1412,28 @@ test('opens the original Settings receipt and preserves success without a refres
   expect(reads).toEqual([['operations.get', { operation_id: 'original-apply' }]]);
 });
 
+test('keeps separate receipt, result and checkpoint diagnostics on readback', async ({ page }) => {
+  const issue = operation => ({ failure_code: 'PROJECT_MANAGEMENT_PRESENTATION_FAILED', operation, actual_result: operation });
+  await openManagement(page, 'settings-controls', false, undefined, [{
+    request_id: 'original-apply', sequence: 1, project: 'Game', operation: 'settings_apply',
+    state: 'failed', terminal: true, outcome: 'partial', detail: {
+      presentation_diagnostic: issue('project.view'),
+      result: { failure_code: 'PRIMARY_FAILURE', actual_result: 'second copy failed',
+        presentation_diagnostic: issue('settings.refresh') },
+      evidence: ['settings.progress', 'settings.result', 'settings.refresh'].map(operation =>
+        ({ boundary: 'presentation_diagnostic', payload: issue(operation) })),
+    },
+  }], false, 'retained');
+  await page.getByRole('button', { name: 'Game', exact: true }).click();
+  await page.locator('.management-content details.management-operations > summary').click();
+  await page.getByRole('button', { name: 'Diagnostic details', exact: true }).click();
+  const detail = page.locator('.project-operation-screen');
+  await expect(detail.locator('.management-diagnostic > p')).toHaveText([
+    'second copy failed', 'project.view', 'settings.refresh', 'settings.progress', 'settings.result',
+  ]);
+  await expect(detail.locator('.management-diagnostic strong').first()).toHaveText('PRIMARY_FAILURE');
+});
+
 test('uses only the Runner publication retry action on the originating Settings Worker', async ({ page }) => {
   await openManagement(page, 'settings-controls', false, undefined, [], false, 'publication-only');
   await page.getByRole('button', { name: 'Game', exact: true }).click();
@@ -1955,16 +1998,21 @@ test('binds Workspace retries to their remaining Review and separates owner-qual
   const apply = page.getByRole('button', { name: 'Apply', exact: true });
   await apply.click();
   await expect(page.locator('.management-settings')).toContainText('COPY_FAILED');
+  await expect(page.locator('.management-settings .management-presentation .management-diagnostic')).toHaveCount(2);
   await expect(page.locator('.management-settings .management-review')).toContainText('beta');
   await apply.click();
   await expect(page.locator('.project-result')).toHaveAttribute('data-result-outcome', 'success');
+  await expect(page.locator('.management-settings .management-presentation .management-diagnostic')).toHaveCount(2);
+  await expect(apply).toHaveCount(0);
   await expect.poll(() => projectedResults(page)).toMatchObject([
     { operationId: 'op1', outcome: 'partial' }, { operationId: 'op2', outcome: 'success' },
   ]);
   await page.locator('.project-return').click();
   const list = page.locator('.project-activity-list');
   await expect(list.locator('[data-operation-id="registered"] strong')).toHaveText('Game');
-  await expect(list.locator('[data-operation-id="op2"] strong')).toHaveText('Workspace');
+  const latest = list.locator('[data-operation-id="op2"]');
+  await expect(latest.locator('.project-activity-summary strong')).toHaveText('Workspace');
+  await expect(latest.locator('.management-presentation .management-diagnostic')).toHaveCount(2);
 });
 
 for (const target of ['Workspace', 'Game']) {
@@ -1973,19 +2021,85 @@ for (const target of ['Workspace', 'Game']) {
     await page.getByRole('button', { name: target, exact: true }).click();
     await page.getByRole('button', { name: 'Review', exact: true }).click();
     const review = page.locator('.management-settings .management-review');
-    for (const text of ['Files to initialize', 'Title numbering', 'Update', 'digest', 'distinct', 'Alpha',
-      '.project-config/project.json', '.project-config/components.json']) {
+    for (const text of ['Title numbering', 'Update', 'digest', 'distinct', 'Alpha']) {
       await expect(review.getByText(text, { exact: true })).toHaveCount(1);
     }
     await expect(review).not.toContainText('must-never-display');
     await expect(review.locator('dt').filter({ hasText: /^Before$/ })).toHaveCount(3);
     await expect(review.getByText('false', { exact: true })).toHaveCount(2);
     await page.evaluate(() => window.managementFixture.emit({ language: 'ko', theme: 'light' }, 'project-management-appearance'));
-    await expect(review).toContainText('초기화할 파일');
+    await expect(review).not.toContainText('.project-config');
     await expect(review.getByText('업데이트', { exact: true })).toHaveCount(1);
     await expect(review.getByText('적용된 상태', { exact: true })).toHaveCount(1);
     await expect(review).toContainText('제목 번호');
     await expect(page.locator('.management-path')).toHaveText('설정 · Game');
+  });
+}
+
+test('reopens Workspace after initialization failure and stays editable on unchanged Review', async ({ page }) => {
+  await openManagement(page, 'settings-controls', false, undefined, [], false, 'initialization');
+  await page.getByRole('button', { name: 'Workspace', exact: true }).click();
+  const issue = page.locator('.management-feedback .management-diagnostic');
+  await expect(issue).toContainText('WORKSPACE_CONFIGURATION_INCOMPLETE');
+  await expect(issue).toContainText('Restore the reviewed pair');
+  await issue.locator('summary').click();
+  await expect(issue).toContainText('fixture/.project-config');
+  await page.evaluate(() => { window.managementFixture.restored = true; });
+  await page.getByRole('button', { name: 'Reopen Settings' }).click();
+  await expect(issue).toHaveCount(0);
+  await page.locator('.settings-review-trigger').click();
+  await expect(page.locator('.management-settings [role="status"]')).toHaveText('No changes');
+  await expect(page.locator('.settings-review-trigger')).toBeFocused();
+  await expect(page.getByRole('textbox', { name: 'Name', exact: true })).toBeEditable();
+  await expect(page.locator('[data-entry-id="apply"]')).toHaveCount(0);
+  expect(await page.evaluate(() => window.managementFixture.requests.map(([method]) => method)
+    .filter(method => method.startsWith('settings.')))).toEqual(['settings.open', 'settings.open', 'settings.review']);
+});
+
+test('registered Settings keeps editable metadata and clears unavailable comparison after refresh', async ({ page }) => {
+  await openManagement(page, 'settings-controls', false, undefined, [], false, 'degraded');
+  await page.getByRole('button', { name: 'Game', exact: true }).click();
+  const settings = page.locator('.management-settings');
+  await expect(settings.getByText(/fixture unavailable/).filter({ visible: true })).toHaveCount(1);
+  await expect(settings.locator('[data-entry-id="component_currency"]')).toHaveCount(0);
+  const name = settings.getByRole('textbox', { name: 'Name', exact: true });
+  await name.fill('Retained');
+  await settings.locator('.management-diagnostic summary').first().click();
+  await expect(name).toHaveValue('Retained');
+  await name.press('Enter');
+  await expect(name).toBeFocused();
+  await settings.locator('.settings-review-trigger').click();
+  await expect(settings.locator('.management-review')).toContainText('Retained');
+  await expect(settings.locator('.management-currency')).toBeVisible();
+  await settings.getByRole('button', { name: 'Apply', exact: true }).click();
+  await expect(settings.getByText('Game settings saved.')).toBeVisible();
+  await page.evaluate(() => { window.managementFixture.restored = true; });
+  await settings.getByRole('button', { name: 'Reopen Settings' }).click();
+  await expect(name).toHaveValue('Retained');
+  await expect(settings.locator('.management-diagnostic')).toHaveCount(0);
+  await expect(settings.locator('[data-entry-id="project_type"] button')).toBeEnabled();
+});
+
+for (const failed of [false, true]) {
+  test('retains independent Settings diagnostics on ' + (failed ? 'failure' : 'save'), async ({ page }) => {
+    await openManagement(page, 'settings-controls', false, failed ? 'workspace-apply' : undefined, [], false, 'degraded');
+    await page.getByRole('button', { name: 'Workspace', exact: true }).click();
+    const causes = page.locator('.management-settings .management-diagnostic');
+    await expect(causes).toHaveCount(3);
+    await expect(causes.first()).toContainText('Correct the Component source.');
+    for (const [index, stage] of ['first', 'second'].entries()) {
+      const item = causes.nth(index + 1);
+      await item.locator('summary').click();
+      for (const fact of [stage, 'settings_apply', 'factory failed', 'OSError', 'fixture/display'])
+        await expect(item).toContainText(fact);
+      await expect(item).not.toContainText('secret-fixture');
+    }
+    await page.getByRole('button', { name: 'Review', exact: true }).click();
+    await expect(causes).toHaveCount(3);
+    await page.getByRole('button', { name: 'Apply', exact: true }).click();
+    await expect(page.getByText(failed ? 'REPORT_PREFERENCE_CONFLICT' : 'Workspace settings saved.', { exact: true }).first()).toBeVisible();
+    await expect(causes).toHaveCount(3);
+    if (!failed) await expect(page.getByRole('button', { name: 'Apply', exact: true })).toHaveCount(0);
   });
 }
 

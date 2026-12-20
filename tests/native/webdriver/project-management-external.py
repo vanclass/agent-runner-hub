@@ -64,6 +64,28 @@ subprocess.Popen = LocalGitPeer
 def install_workspace_tools():
     from runner.project_management.components.tools import catalog, reconcile
 
+    from runner.commands.project import baseline
+    from runner.project_management import workspace_components, management_settings
+
+    def comparison(source):
+        def compare(*args, **kwargs):
+            if (root / "temp/comparison-fault").exists():
+                raise OSError("Component source unavailable in fixture")
+            return source(*args, **kwargs)
+        return compare
+
+    baseline.load_catalog = comparison(baseline.load_catalog)
+    workspace_components.management_catalog = comparison(workspace_components.management_catalog)
+    original_view = management_settings.SettingsDraft.view
+
+    def view(self):
+        if (root / "temp/comparison-fault").exists():
+            for stage in ("first", "second"):
+                self.session.presentation_diagnostics.record(
+                    OSError("display failure " + stage), "fixture.display", stage=stage)
+        return original_view(self)
+
+    management_settings.SettingsDraft.view = view
     original_tools = catalog.tool_declarations
     tools = tuple(catalog.ToolDeclaration(key, key, "resources/" + key,
         ".project-config/tools/" + key, ("main.py",), workspace=True,

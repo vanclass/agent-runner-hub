@@ -101,7 +101,10 @@ export type SettingsView = {
   operation_id?: string; review?: Json; busy: boolean; closed: boolean; entries: SettingsEntry[];
   language?: HubLanguage; breadcrumb_labels?: string[]; review_labels?: Record<string, string>;
   guidance?: string; validation?: Validation; diagnostic?: Diagnostic;
-  presentation_diagnostic?: Diagnostic; user_action?: UserAction;
+  presentation_diagnostics?: Diagnostic[];
+  component_currency?: { state: 'unavailable'; diagnostic: Diagnostic };
+  unchanged?: boolean;
+  user_action?: UserAction;
   execution?: { continuation: string; review_id: string; account_required: boolean;
     accounts_method: string; conflict_role?: string };
   recovery?: { draft_revision?: Json; request_id?: string; state?: string; owner_presence?: string;
@@ -128,6 +131,7 @@ export type Operation = {
   owner_presence?: string; cancellation_requested?: boolean;
   terminal: boolean; cancellable?: boolean; diagnostic?: Diagnostic;
   presentation_diagnostic?: Diagnostic;
+  presentation_diagnostics?: Diagnostic[];
   operation_id?: string; draft_id?: string; action?: string; elapsed_seconds?: number;
   stage?: string; last_progress?: ManagementEvent; last_checkpoint?: ManagementEvent;
   completion?: RegistrationCompletion;

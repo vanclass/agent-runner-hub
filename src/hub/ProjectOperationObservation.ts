@@ -1,6 +1,7 @@
 import { isSettingsApply, managementRequest, projectOperationId, registrationKey, type Diagnostic, type ManagementEvent, type ManagementResponse,
   type Operation } from './projectManagement';
-import { asRecord, registrationEffect, type ProjectEffect } from './projectManagementResults';
+import { registrationEffect, type ProjectEffect } from './projectManagementResults';
+import { distinctDiagnostics } from './ProjectDiagnostic';
 
 type Binding = {
   draftId?: string; effect?: ProjectEffect; project?: string; live: boolean;
@@ -267,10 +268,9 @@ export class ProjectOperationObservation {
   presentationFailed(key: string, workerId: number, diagnostic: Diagnostic) {
     const attempt = this.attempts.get(key);
     if (attempt?.workerId !== workerId || !attempt.operation.terminal) return false;
-    if (!attempt.operation.presentation_diagnostic && !asRecord(attempt.operation.result).presentation_diagnostic) {
-      attempt.operation = { ...attempt.operation, presentation_diagnostic: diagnostic };
-      this.changed();
-    }
+    attempt.operation = { ...attempt.operation, presentation_diagnostics: distinctDiagnostics([
+      ...(attempt.operation.presentation_diagnostics ?? []), diagnostic]) };
+    this.changed();
     return true;
   }
 
@@ -289,7 +289,11 @@ export class ProjectOperationObservation {
       attempt.events = [];
     }
     attempt.detailed = true;
-    attempt.operation = { ...(reopened || newSettlement ? {} : attempt.operation), ...item,
+    const previous = reopened || newSettlement ? undefined : attempt.operation;
+    const retained = distinctDiagnostics([...(previous?.presentation_diagnostics ?? []),
+      ...(item.presentation_diagnostics ?? []), previous?.presentation_diagnostic], [item.presentation_diagnostic]);
+    attempt.operation = { ...previous, ...item,
+      ...(retained.length && { presentation_diagnostics: retained }),
       project: item.project ?? attempt.operation.project ?? attempt.binding?.project };
     this.finish(attempt);
   }

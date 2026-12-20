@@ -4,11 +4,11 @@ import { draftKey, projectKey, type ProjectIdentity } from './projectManagement'
 import { ProjectActivityOverview } from './ProjectActivityOverview';
 import { ProductRunActions } from './ProductRunActions';
 import { projectGroups } from './ProjectInventory';
-import { DiagnosticDetails } from './ProjectDiagnostic';
+import { DiagnosticDetails, distinctDiagnostics } from './ProjectDiagnostic';
 import { RepositorySettings } from './RepositorySettings';
 import type { AccountRequest } from './ProjectStructure';
-import { operationPresentationDiagnostic, outcomeLabel, ProjectOperationDetails, ProjectResultSummary } from './ProjectOperationDetails';
-import { ProjectSettingsView, type SettingsInputMemory } from './ProjectSettingsView';
+import { operationDiagnostic, operationPresentationDiagnostics, outcomeLabel, ProjectOperationDetails, ProjectResultSummary } from './ProjectOperationDetails';
+import { ProjectSettingsView, SettingsDiagnostics, type SettingsInputMemory } from './ProjectSettingsView';
 import type { useProjectManagement } from './useProjectManagement';
 
 export function ProjectSettingsScreen({ model, active, openDetails, windowGeneration }: {
@@ -49,7 +49,9 @@ export function ProjectSettingsScreen({ model, active, openDetails, windowGenera
   const canEditRepository = ['open', 'review', 'apply', 'discard'].every(action =>
     model.methods.includes('repositories.' + action));
   const project = model.selected?.owner === 'Project' ? model.selected.project : undefined;
-  const activityDiagnostic = model.releaseDiagnostic ?? (model.view?.diagnostic ? undefined : activity?.diagnostic);
+  const shown = [model.diagnostic, model.view?.diagnostic, model.view?.component_currency?.diagnostic,
+    ...(model.view?.presentation_diagnostics ?? [])];
+  const activityDiagnostics = distinctDiagnostics([model.releaseDiagnostic, activity?.diagnostic], shown);
   const status = (value: string) => outcomeLabel(value, t);
   const operationId = model.view?.operation_id ?? model.view?.recovery?.request_id;
   const attempt = operationId ? model.observer.attempts.get(operationId) : undefined;
@@ -135,6 +137,7 @@ export function ProjectSettingsScreen({ model, active, openDetails, windowGenera
           {model.view?.saved ? <section className="management-settings" aria-label={t('project.settings')}>
             <p role="status">{t('project.settingsSaved', { target: name(model.selected) })}</p>
             {reopenSettings}
+            <SettingsDiagnostics view={model.view} />
           </section> : model.reopen ? null
           : model.view ? <ProjectSettingsView key={draftKey(model.view.workerId, model.view.draft_id)}
             view={model.view} projectName={name(model.selected)} active={active} windowGeneration={windowGeneration}
@@ -147,11 +150,13 @@ export function ProjectSettingsScreen({ model, active, openDetails, windowGenera
           {attempt && (attempt.operation.terminal || attempt.operation.outcome === 'unverified') &&
             <ProjectResultSummary operation={attempt.operation} />}
           {attempt && operationId && (model.view?.recovery?.request_id === operationId ||
-            !attempt.operation.terminal || attempt.operation.diagnostic || operationPresentationDiagnostic(attempt.operation)) &&
+            !attempt.operation.terminal || operationDiagnostic(attempt.operation, attempt.events) ||
+            operationPresentationDiagnostics(attempt.operation).length > 0) &&
             <details className="management-operations">
               <summary>{t('project.progress')} · {status(attempt.operation.outcome ?? attempt.operation.state)}</summary>
               <button type="button" onClick={() => openDetails(operationId)}>{t('project.diagnostics')}</button>
               <ul><ProjectOperationDetails operation={attempt.operation} events={attempt.events}
+                shown={[...shown, ...activityDiagnostics]}
                 disabled={!connected || !model.canInspect(operationId)}
                 inspect={() => void model.inspect(operationId)} cancel={() => void model.cancel(operationId)}
                 openLog={() => openLog(operationId)} /></ul>
@@ -165,9 +170,9 @@ export function ProjectSettingsScreen({ model, active, openDetails, windowGenera
             {activity.message || activity.label || (activity.outcome && status(activity.outcome))}
             {activity.next_action && <p>{activity.next_action}</p>}
           </div>}
-          {activityDiagnostic &&
-            <DiagnosticDetails key={activity?.interaction_id} diagnostic={activityDiagnostic}
-              openLog={activity?.operation_id ? () => openLog(activity.operation_id!) : undefined} />}
+          {activityDiagnostics.map((diagnostic, index) =>
+            <DiagnosticDetails key={activity?.interaction_id + ':' + index} diagnostic={diagnostic}
+              openLog={activity?.operation_id ? () => openLog(activity.operation_id!) : undefined} />)}
         </> : active && <ProjectActivityOverview model={model} openDetails={openDetails} />}
       </div>
     </div>;

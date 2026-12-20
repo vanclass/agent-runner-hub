@@ -827,6 +827,7 @@ async function exerciseWorkspaceComponents(browser, hub, installation, workspace
   }
   await hub.dom.click(workspace);
   await toggle('alpha', true);
+  assert.equal(await browser.execute(() => document.querySelectorAll('.management-currency').length), 0);
   await toggle('beta', true);
   const add = await review();
   check(add, 'Add', 'alpha', 'beta');
@@ -901,6 +902,10 @@ async function exerciseWorkspaceApply(browser, installation, language) {
     assert.equal(current.language, language);
     return current;
   };
+  const config = ['project.json', 'components.json'].map(name => path.join(installation.root, '.project-config', name));
+  for (const file of config) await assert.rejects(fs.stat(file), { code: 'ENOENT' });
+  const fault = path.join(installation.root, 'temp', 'comparison-fault');
+  await fs.writeFile(fault, '', { flag: 'wx' });
   await hub.dom.click(workspace);
   const save = async prior => {
     await choose('apply');
@@ -909,33 +914,52 @@ async function exerciseWorkspaceApply(browser, installation, language) {
     const status = await waitForSettings(browser, () => browser.execute(({ saved, reopen }) => {
       const section = document.querySelector('.management-settings:not([data-draft-id])');
       const confirmation = section?.querySelector(':scope > [role="status"]');
-      const button = section?.querySelector('button:enabled');
+      const button = section?.querySelector(':scope > button:enabled');
       return confirmation?.innerText === saved && confirmation.checkVisibility() && button?.innerText === reopen &&
         button.checkVisibility() && confirmation.innerText;
     }, labels), 'Missing visible ' + labels.saved + ' and ' + labels.reopen);
-    await hub.dom.click(settings + ' button:enabled');
+    await hub.dom.click(settings + ' > button:enabled');
     await waitForSettings(browser, () => browser.execute(id => {
       const draft = document.querySelector('.management-settings')?.dataset.draftId;
       return draft && draft !== id;
     }, prior.draft), 'Reopen did not create a new draft');
     return { status, receipt, submittedReview: prior.review };
   };
-  const initial = await review();
-  assert.deepEqual(initial.initialize, ['.project-config/project.json', '.project-config/components.json']);
-  assert.deepEqual(initial.changes, []);
-  assert.deepEqual(initial.components, []);
-  for (const term of [labels.initialize, ...initial.initialize]) assert.ok(initial.text.includes(term), initial.text);
-  const initialized = await save(initial);
+  const unavailable = async () => waitForSettings(browser, () => browser.execute(() => {
+    const root = document.querySelector('.management-settings');
+    const cards = [...root?.querySelectorAll('.management-diagnostic') ?? []];
+    return cards.length === 3 && cards.every(card => card.checkVisibility()) &&
+      cards[0].innerText.includes('Component source unavailable in fixture') &&
+      cards[0].innerText.includes('Correct the Component source') &&
+      cards[1].innerText.includes('display failure first') && cards[2].innerText.includes('display failure second') &&
+      root.scrollWidth <= root.clientWidth + 1;
+  }), 'Missing ordered diagnostics or narrow Settings overflow');
+  await unavailable();
+  for (const file of config) assert.ok(JSON.parse(await fs.readFile(file, 'utf8')));
+  const initialized = await browser.execute(() => window.projectProbe.requests.filter(item => item.draft));
+  assert.equal(initialized.length, 1);
+  await hub.dom.click('.project-return');
+  await hub.dom.click(workspace);
+  await unavailable();
+  assert.equal(await browser.execute(() => document.querySelector('.management-settings').dataset.draftId),
+    initialized[0].draft);
+  assert.ok(!initialized[0].closed && !initialized[0].review && !initialized[0].operation);
+  await hub.dom.click('.settings-review-trigger');
+  await waitForSettings(browser, () => browser.execute(() => window.projectProbe.requests.at(-1)?.outcome === 'unchanged'
+    && !document.querySelector('[data-entry-id="apply"]') && !document.body.innerText.includes('.project-config/')),
+    'Clean Review did not stay editable');
+  await unavailable();
   await report();
   const before = await checked();
   assert.equal(typeof before, 'boolean');
   await hub.dom.click(field);
   await hub.wait(async () => await checked() === !before, 'Workspace change did not stage');
-  const back = settings + ' .management-buttons button:first-child:enabled';
+  const back = settings + ' > .management-buttons button:first-child:enabled';
   await hub.wait(() => hub.dom.state(back), 'Workspace Back did not become available');
   await hub.dom.click(back);
   const edited = await review();
   assert.ok(!edited.initialize && !edited.text.includes(labels.initialize));
+  await unavailable();
   await choose('return');
   await waitForSettings(browser, () => browser.execute(() => document.activeElement.matches('.settings-review-trigger')),
     'Return did not restore Review focus');
@@ -953,21 +977,100 @@ async function exerciseWorkspaceApply(browser, installation, language) {
     content: document.querySelector('.management-content').clientWidth }));
   assert.ok(layout.width < 600 && layout.scroll <= layout.content + 1, JSON.stringify(layout));
   const reportSave = await save(reopened);
+  await unavailable();
   await report();
   assert.equal(await checked(), !before);
   await hub.dom.click(field);
-  const discard = settings + ' .management-buttons button:last-child:enabled';
+  const discard = settings + ' > .management-buttons button:last-child:enabled';
   await hub.wait(async () => await checked() === before && await hub.dom.state(discard), 'Discard edit did not stage');
   await hub.dom.click(discard);
   await waitForSettings(browser, () => browser.execute(cancelled =>
     document.querySelector('.management-feedback [role="status"]')?.textContent === cancelled, labels.cancelled),
     'Discard did not settle as cancelled');
-  await hub.dom.click('.management-projects [data-project-key="Workspace"] button');
+  await hub.dom.click(workspace);
+  await unavailable();
+  const product = 'project.metadata.product_name';
+  const input = id => settings + ' ' + entry(id) + ' input:enabled';
+  const setText = async (id, text) => {
+    await waitForSettings(browser, () => hub.dom.state(input(id)), 'Editable ' + id);
+    await hub.dom.changeValue(input(id), text);
+    await choose(id);
+    await waitForSettings(browser, () => browser.execute(([selector, text]) =>
+      document.activeElement.matches(selector) && document.activeElement.value === text,
+    [input(id), text]), 'Focus did not return to ' + id);
+  };
+  const information = async () => {
+    if (!await hub.dom.state(input(organizationSettingId))) await choose('domain:Project Information');
+  };
+  const confirm = async (id, text) => waitForSettings(browser, async () =>
+    (await hub.dom.state(input(id)))?.value === text, 'Did not reopen ' + id);
+  await information();
+  await setText(organizationSettingId, 'Workspace Studio');
+  await choose('domain:Product Settings');
+  await setText(product, 'Workspace Product');
+  await hub.dom.click(back);
+  const metadata = await review();
+  assert.deepEqual(metadata.changes.sort(), [organizationSettingId, product]);
+  await save(metadata);
+  await unavailable();
+  await information();
+  await confirm(organizationSettingId, 'Workspace Studio');
+  await choose('domain:Product Settings');
+  await confirm(product, 'Workspace Product');
+  await hub.dom.click(back);
+  await waitForSettings(browser, () => hub.dom.state('.settings-review-trigger:enabled'), 'Workspace root unavailable');
+  await fs.unlink(fault);
   await report();
   assert.equal(await checked(), !before);
   await hub.dom.click(discard);
   await hub.wait(() => browser.execute(() => !document.querySelector('.management-settings')), 'Clean draft remained open');
   const components = await exerciseWorkspaceComponents(browser, hub, installation, workspace, choose, review, labels);
+  await fs.writeFile(fault, '', { flag: 'wx' });
+  const game = (await request(browser, 'projects.list')).result.projects.find(item => item.project === 'Game');
+  const key = JSON.stringify(['Project', 'Game', game.registration_id ?? null]);
+  const project = '[data-project-key=' + JSON.stringify(key) + '] button';
+  await hub.dom.click(project);
+  await unavailable();
+  await information();
+  await setText(organizationSettingId, 'Project Studio');
+  if (!await hub.dom.state(input(product))) await choose('composition');
+  await setText(product, 'Project Product');
+  const showReport = async () => {
+    if (!await hub.dom.state(entry('domain:Report'))) await choose('scm');
+    if (!await hub.dom.state(field)) await choose('domain:Report');
+    await waitForSettings(browser, () => hub.dom.state(field), 'Project Report unavailable');
+  };
+  await showReport();
+  const was = await checked();
+  await hub.dom.click(field);
+  await waitForSettings(browser, async () => await checked() === !was, 'Project Report did not change');
+  await waitForSettings(browser, () => hub.dom.state('.settings-review-trigger:enabled'), 'Project edit still pending');
+  await hub.dom.click('.settings-review-trigger:enabled');
+  await waitForSettings(browser, () => hub.dom.state(entry('apply') + ' button:enabled'), 'Project Review unavailable');
+  await unavailable();
+  await choose('apply');
+  await waitForSettings(browser, () => hub.dom.state('.project-result[data-result-outcome="success"]'),
+    'Project Apply did not settle', startupMs);
+  await waitForSettings(browser, () => browser.execute(() => {
+    const id = document.querySelector('.management-settings')?.dataset.draftId;
+    return id && window.projectProbe.drafts[id]?.view.closed && !document.querySelector('[data-entry-id="apply"]');
+  }), 'Project Settings did not close');
+  await unavailable();
+  await hub.dom.click(project);
+  await waitForSettings(browser, () => hub.dom.state(entry('domain:Project Information')), 'Reopen Project');
+  await information();
+  await confirm(organizationSettingId, 'Project Studio');
+  if (!await hub.dom.state(input(product))) await choose('composition');
+  await confirm(product, 'Project Product');
+  await showReport();
+  assert.equal(await checked(), !was);
+  await unavailable();
+  await fs.unlink(fault);
+  await hub.dom.click(discard);
+  await hub.wait(() => browser.execute(() => !document.querySelector('.management-settings')), 'Project draft remained open');
+  await hub.dom.click(project);
+  await waitForSettings(browser, () => hub.dom.state(entry('project_type')), 'Project controls did not recover');
+  assert.equal(await browser.execute(() => document.querySelectorAll('.management-settings .management-diagnostic').length), 0);
   return { language, runner: installation.runner, initialized, reportSave, before, persisted: !before,
     saved: reportSave.status, discarded: true, layout, components: true, operations: components };
 }

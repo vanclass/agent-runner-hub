@@ -12,7 +12,7 @@ import { ProjectRegistrationActivity } from './ProjectRegistrationActivity';
 import type { RegistrationEntryPoint } from './useProjectRegistration';
 import { ProjectSettingsScreen } from './ProjectSettingsScreen';
 import { useProjectManagement } from './useProjectManagement';
-import { DiagnosticDetails } from './ProjectDiagnostic';
+import { DiagnosticDetails, distinctDiagnostics } from './ProjectDiagnostic';
 import { ProjectManagementLog } from './ProjectManagementLog';
 import { projectFailure, projectResultText, projectUpdate, projectUpdateEvent, registrationExecutionResult } from './projectManagementResults';
 import './hub.css';
@@ -166,6 +166,8 @@ export function ProjectManagement() {
   });
 
   const feedback = model.outcome && (projectFailure(model.outcome) || model.outcome === 'cancelled');
+  const [requestDiagnostic] = distinctDiagnostics([model.diagnostic], [requestIssue?.diagnostic, model.view?.diagnostic,
+    model.view?.component_currency?.diagnostic, ...(model.view?.presentation_diagnostics ?? [])]);
   return <main className="hub project-management project-screens" data-theme={model.appearance.theme} data-project-screen={page}>
     <header className="management-header"><h1>{title}</h1></header>
     {requestIssue && <section ref={diagnostics} tabIndex={-1} className="management-feedback"
@@ -173,10 +175,10 @@ export function ProjectManagement() {
       <p>{projectResultText(requestIssue.effect, requestIssue.project ?? '', requestIssue.outcome)}</p>
       <DiagnosticDetails diagnostic={requestIssue.diagnostic} />
     </section>}
-    {(model.connectionIssue || (page === 'management' && (model.issue || model.diagnostic || feedback))) && <div className="management-feedback">
+    {(model.connectionIssue || (page === 'management' && (model.issue || requestDiagnostic || feedback))) && <div className="management-feedback">
       {model.connectionIssue && <p role="alert">{t('project.connectionProblem')} {tr(model.connectionIssue)}</p>}
       {page === 'management' && model.issue && <p role="alert">{tr(model.issue)}</p>}
-      {page === 'management' && model.diagnostic && <DiagnosticDetails diagnostic={model.diagnostic} />}
+      {page === 'management' && requestDiagnostic && <DiagnosticDetails diagnostic={requestDiagnostic} />}
       {page === 'management' && feedback && <p role="status">{outcomeLabel(model.outcome!, t)}</p>}
       {model.connectionIssue &&
         <button onClick={model.connect} disabled={model.pending}>{t('project.reconnect')}</button>}

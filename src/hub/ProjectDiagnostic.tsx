@@ -28,7 +28,8 @@ const evidenceFields = new Set([
   'input_chars', 'input_bytes', 'encoding', 'capture_limitation', 'attempts', 'max_attempts',
   'retry_count', 'retry_classification', 'failed_predicates', 'relevant_path',
   'unity_setup', 'unity_template_failure', 'deployment_verification', 'development_tool_provisioning',
-  'release_diagnostic', 'failed_operation', 'guidance', 'presentation_diagnostic',
+  'release_diagnostic', 'failed_operation', 'guidance', 'presentation_diagnostic', 'presentation_diagnostics',
+  'entry_point', 'failed_stage', 'native_detail_truncated', 'traceback_truncated',
   'request_id', 'draft_revision', 'owner_presence', 'cancellation_requested',
 ]);
 
@@ -99,7 +100,6 @@ const reviewFields: Readonly<Record<string, MessageKey>> = {
   project_identity: 'project.reviewFields.project_identity',
   project_type_read_only: 'project.reviewFields.project_type_read_only',
   changes: 'project.reviewFields.changes',
-  initialize: 'project.reviewFields.initialize',
   resource: 'project.reviewFields.resource',
   configuration: 'project.reviewFields.configuration',
   component_operations: 'project.reviewFields.component_operations',
@@ -243,6 +243,25 @@ export function diagnosticText(diagnostic: Diagnostic | undefined) {
 
 export function copyManagementText(text: string) {
   return isTauri() ? writeText(text) : navigator.clipboard.writeText(text);
+}
+
+export function distinctDiagnostics(items: (Diagnostic | undefined)[], shown: (Diagnostic | undefined)[] = []) {
+  const seen = shown.map(item => item && displayEvidence(item as Json));
+  return items.filter((item): item is Diagnostic => {
+    if (!item) return false;
+    const evidence = displayEvidence(item as Json);
+    if (!evidence || seen.some(other => other && sameValue(other, evidence))) return false;
+    seen.push(evidence);
+    return true;
+  });
+}
+
+export function PresentationDiagnostics({ items, openLog }: { items: Diagnostic[]; openLog?: () => void }) {
+  const { t } = useHubTranslation();
+  return items.length ? <div className="management-presentation">
+    <strong>{t('project.presentationIssue')}</strong>
+    {items.map((item, index) => <DiagnosticDetails key={index} diagnostic={item} openLog={openLog} />)}
+  </div> : null;
 }
 
 export function DiagnosticDetails({ diagnostic, openLog }: { diagnostic: Diagnostic; openLog?: () => void }) {

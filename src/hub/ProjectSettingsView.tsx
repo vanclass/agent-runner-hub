@@ -2,7 +2,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MutableRefObject } from 'react';
 import { useHubTranslation } from './i18n';
 import { draftKey, type Json, type PathSelection, type SettingsEntry, type SettingsView, type UserAction } from './projectManagement';
-import { DiagnosticDetails, ResultEvidence, Review, settingsReview } from './ProjectDiagnostic';
+import { DiagnosticDetails, distinctDiagnostics, PresentationDiagnostics, ResultEvidence, Review, settingsReview } from './ProjectDiagnostic';
 import { useNativePathPicker } from './useNativePathPicker';
 import { StructureReview, StructureInput, type AccountRequest } from './ProjectStructure';
 import { asRecord } from './projectManagementResults';
@@ -234,6 +234,22 @@ function Row({ entry, select, presentation, view, disabled, edit, browse, picker
   </li>;
 }
 
+export function SettingsDiagnostics({ view, openLog }: { view: SettingsView; openLog?: () => void }) {
+  const { t } = useHubTranslation();
+  const currency = view.component_currency?.state === 'unavailable' ? view.component_currency.diagnostic : undefined;
+  const status = view.entries.find(entry => entry.kind === 'status' && entry.id === 'component_currency');
+  return <>
+    {view.diagnostic && <DiagnosticDetails diagnostic={view.diagnostic} openLog={openLog} />}
+    {currency && <div className="management-currency">
+      <strong>{status ? entryLabel(status) : t('project.componentUnavailable')}</strong>
+      {distinctDiagnostics([currency], [view.diagnostic]).map(item =>
+        <DiagnosticDetails key="currency" diagnostic={item} openLog={openLog} />)}
+    </div>}
+    <PresentationDiagnostics items={distinctDiagnostics(view.presentation_diagnostics ?? [], [view.diagnostic, currency])}
+      openLog={openLog} />
+  </>;
+}
+
 export function ProjectSettingsView({ view, projectName, active, windowGeneration, disabled, edit, openLog, inputMemory,
   accounts, methods, promote }: {
   accounts: Map<string, AccountRequest>; methods: string[]; promote: boolean;
@@ -338,8 +354,8 @@ export function ProjectSettingsView({ view, projectName, active, windowGeneratio
     {picker.pending && <p role="status">{t('project.pickingPath')}</p>}
     {picker.error && <p role="alert">{t('project.pickPathFailed', { reason: tr(picker.error) })}</p>}
     {view.guidance && actionableValidation(view.validation) && <p role="status">{view.guidance}</p>}
-    {view.diagnostic && <DiagnosticDetails diagnostic={view.diagnostic} openLog={openLog} />}
-    {view.presentation_diagnostic && <DiagnosticDetails diagnostic={view.presentation_diagnostic} />}
+    {view.unchanged && <p role="status">{t('project.unchanged')}</p>}
+    <SettingsDiagnostics view={view} openLog={openLog} />
     {view.recovery && <details className="management-review">
       <summary>{t('project.recovery')}</summary>
       <ResultEvidence value={view.recovery} />
@@ -366,6 +382,8 @@ export function ProjectSettingsView({ view, projectName, active, windowGeneratio
       (!['project_settings_path_browser', 'project_settings_pr_document_browser'].includes(view.screen) ||
         entry.id === 'create_directory')).map(({ entry, select }) => {
       if (conversion && entry.id === 'apply') return null;
+      if (entry.id === 'component_currency' && entry.kind === 'status' &&
+          view.component_currency?.state === 'unavailable' && view.component_currency.diagnostic) return null;
       const buffer = staged[fieldKey(entry)];
       return <Row key={select?.group ?? entry.id}
       entry={entry} select={select} presentation={presentation} view={view} disabled={locked} edit={dispatch}

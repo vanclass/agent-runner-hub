@@ -2,7 +2,7 @@ import { i18n, useHubTranslation, type MessageKey } from './i18n';
 import type { Diagnostic, ManagementEvent, Operation } from './projectManagement';
 import { asRecord as record, registrationCompletion, registrationEffect } from './projectManagementResults';
 import type { ProjectOperationAttempt } from './ProjectOperationObservation';
-import { DiagnosticDetails, ResultEvidence } from './ProjectDiagnostic';
+import { DiagnosticDetails, distinctDiagnostics, PresentationDiagnostics, ResultEvidence } from './ProjectDiagnostic';
 
 const outcomes: Record<string, MessageKey> = {
   accepted: 'project.accepted', success: 'project.success', completed: 'project.completed',
@@ -19,10 +19,19 @@ const operations: Record<string, MessageKey> = {
 export const operationLabel = (value: string, translate: (key: MessageKey) => string) =>
   operations[value] ? translate(operations[value]) : readableLabel(value);
 
-export function operationPresentationDiagnostic(operation: Operation) {
+export function operationPresentationDiagnostics(operation: Operation) {
   const value = record(operation.result).presentation_diagnostic;
-  return operation.presentation_diagnostic ??
-    (value != null && typeof value === 'object' && !Array.isArray(value) ? value as Diagnostic : undefined);
+  return distinctDiagnostics([...(operation.presentation_diagnostics ?? []), operation.presentation_diagnostic,
+    value != null && typeof value === 'object' && !Array.isArray(value) ? value as Diagnostic : undefined,
+    ...(operation.evidence ?? []).flatMap(({ boundary, payload }) =>
+      boundary === 'presentation_diagnostic' ? [record(payload) as Diagnostic] : [])]);
+}
+
+export function operationResultEvidence(operation: Operation) {
+  const result = record(operation.result);
+  if (!result.presentation_diagnostic) return operation.result ?? null;
+  const { presentation_diagnostic, ...rest } = result;
+  return rest;
 }
 
 export function operationDiagnostic(operation: Operation, events: ManagementEvent[]) {
@@ -30,9 +39,11 @@ export function operationDiagnostic(operation: Operation, events: ManagementEven
   const completion = [...events].reverse().find(event => event.event === 'completion');
   const publication = record(result.publication);
   const diagnostic = operation.diagnostic
-    ?? (typeof result.failure_code === 'string' ? result as Diagnostic : result.diagnostic as Diagnostic | undefined)
+    ?? (typeof result.failure_code === 'string' ? operationResultEvidence(operation) as Diagnostic
+      : result.diagnostic as Diagnostic | undefined)
     ?? [...events].reverse().find(event => event.diagnostic)?.diagnostic;
-  const actual = diagnostic?.actual_result || completion?.message || result.failure_reason ||
+  if (!diagnostic && ['success', 'unchanged'].includes(operation.outcome ?? '')) return;
+  const actual = diagnostic?.actual_result || result.failure_reason || completion?.message ||
     publication.actual_result || publication.reason;
   const next = diagnostic?.recommended_next_action || completion?.next_action ||
     publication.recommended_next_action || publication.next_action;
@@ -90,10 +101,11 @@ export function ProjectResultSummary({ operation, reviewed, duration = operation
   </section>;
 }
 
-export function ProjectOperationDetails({ operation, events, disabled, inspect, cancel, openLog, summarized = false }: {
+export function ProjectOperationDetails({ operation, events, disabled, inspect, cancel, openLog, summarized = false,
+  shown = [] }: {
   operation: Operation; events: ManagementEvent[]; disabled: boolean;
   inspect: () => void; cancel: () => void; openLog: () => void;
-  summarized?: boolean;
+  summarized?: boolean; shown?: (Diagnostic | undefined)[];
 }) {
   const { t } = useHubTranslation();
   const elapsed = elapsedLabel;
@@ -104,8 +116,9 @@ export function ProjectOperationDetails({ operation, events, disabled, inspect, 
   const duration = operation.elapsed_seconds ?? progress.at(-1)?.elapsed_seconds;
   const outcome = operation.outcome ?? operation.state;
   const showState = outcome !== operation.state && (operation.terminal || outcome !== 'unverified');
-  const diagnostic = operationDiagnostic(operation, events);
-  const presentation = operationPresentationDiagnostic(operation);
+  const [diagnostic] = distinctDiagnostics([operationDiagnostic(operation, events)], shown);
+  const presentation = distinctDiagnostics(operationPresentationDiagnostics(operation), shown);
+  const evidence = operation.evidence?.filter(item => item.boundary !== 'presentation_diagnostic');
   const name = [operation.project, operationLabel(operation.operation, t)].filter(Boolean).join(' · ');
   const updateRecovery = operation.operation === 'project_update' && operation.project &&
     operation.state !== 'completed' && outcome !== 'completed' && outcome !== 'success' &&
@@ -127,7 +140,7 @@ export function ProjectOperationDetails({ operation, events, disabled, inspect, 
       }</small>}
       {!summarized && duration != null && <small>{t('project.elapsed')}: {elapsed(duration)}</small>}
       {diagnostic && <DiagnosticDetails diagnostic={diagnostic} openLog={openLog} />}
-      {presentation && <DiagnosticDetails diagnostic={presentation} />}
+      <PresentationDiagnostics items={presentation} openLog={openLog} />
       {updateRecovery && <details>
         <summary>{t('project.recovery')}</summary>
         <p>{t('project.updateRecoveryOwners')}</p>
@@ -143,17 +156,17 @@ export function ProjectOperationDetails({ operation, events, disabled, inspect, 
         </li>)}</ol>
       </details>}
       {operation.result != null && <details><summary>{t('project.result')}</summary>
-        <ResultEvidence value={operation.result} />
+        <ResultEvidence value={operationResultEvidence(operation)} />
       </details>}
       {operation.recovery != null && <details><summary>{t('project.recovery')}</summary>
         <ResultEvidence value={operation.recovery} />
       </details>}
-      {(!!operation.evidence?.length || !!operation.completed_effect_ids?.length || operation.remaining != null ||
+      {(!!evidence?.length || !!operation.completed_effect_ids?.length || operation.remaining != null ||
         !!operation.remaining_effect_ids?.length) && <details><summary>{t('project.evidence')}</summary>
         <ResultEvidence value={{ completed_effect_ids: operation.completed_effect_ids ?? [],
           remaining_effect_ids: operation.remaining_effect_ids ?? [] }} />
         {operation.remaining != null && <ResultEvidence value={operation.remaining} />}
-        {!!operation.evidence?.length && <ol>{operation.evidence.map((item, index) =>
+        {!!evidence?.length && <ol>{evidence.map((item, index) =>
           <li key={index}><span>{readableLabel(item.boundary)}</span><ResultEvidence value={item.payload} /></li>)}</ol>}
       </details>}
     </div>

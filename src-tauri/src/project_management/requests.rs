@@ -260,8 +260,8 @@ fn observe(job: &Job, worker_id: u32, connection: &Connection, reply: &Value) ->
 
         let response = match connection.request(view_method.into(), json!({ "draft_id": identity.draft })) {
             Err(_) if connection.closing() => continue,
-            Err(_) if operation.is_some() => {
-                return Ok(Observed { operation: presentation_failure(operation, "Could not read the settled draft view"),
+            Err(error) if operation.is_some() => {
+                return Ok(Observed { operation: presentation_failure(operation, error.detail(), None),
                     interaction, ..Observed::default() });
             }
             result => result?,
@@ -270,12 +270,7 @@ fn observe(job: &Job, worker_id: u32, connection: &Connection, reply: &Value) ->
         if !identity.matching_view(view) {
             if operation.is_some() {
                 let diagnostic = response.get("diagnostic").filter(|value| value.is_object());
-                let mut operation = presentation_failure(operation, "Runner did not return the matching draft view");
-                if let (Some(receipt), Some(diagnostic)) = (&mut operation, diagnostic) {
-                    if receipt["presentation_diagnostic"]["details"].is_null() {
-                        receipt["presentation_diagnostic"]["details"] = diagnostic.clone();
-                    }
-                }
+                let operation = presentation_failure(operation, "Runner did not return the matching draft view", diagnostic);
                 return Ok(Observed { operation, interaction, ..Observed::default() });
             }
             return Err(Failure::new(FailureKind::Transport, "Runner did not return the Project operation's draft view"));
@@ -315,14 +310,22 @@ fn accepted_settings_binds_distinct_interaction_and_durable_operation() {
     }
 }
 
-fn presentation_failure(mut operation: Option<Value>, reason: &str) -> Option<Value> {
+fn presentation_failure(mut operation: Option<Value>, reason: &str, details: Option<&Value>) -> Option<Value> {
     if let Some(receipt) = operation.as_mut().and_then(Value::as_object_mut) {
-        receipt.entry("presentation_diagnostic").or_insert_with(|| json!({
+        let diagnostic = json!({
             "failure_code": "PROJECT_MANAGEMENT_PRESENTATION_FAILED",
             "operation": "project.view",
             "actual_result": reason,
+            "details": details,
             "recommended_next_action": "Reopen the view to read the retained result."
-        }));
+        });
+        if receipt.get("presentation_diagnostic").is_some_and(Value::is_object) {
+            if let Some(items) = receipt.entry("presentation_diagnostics").or_insert_with(|| json!([])).as_array_mut() {
+                items.push(diagnostic);
+            }
+        } else {
+            receipt.insert("presentation_diagnostic".into(), diagnostic);
+        }
     }
     operation
 }

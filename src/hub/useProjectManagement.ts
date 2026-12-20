@@ -381,7 +381,14 @@ export function useProjectManagement() {
     if (early) progress(origin, early);
     const completion = reply.settled.then(async result => {
       if (result.workerId !== workerId) throw new Error('Project Management Worker mismatch');
-      if (result.operation && operationKey) observer.receipt(operationKey, workerId, result.operation);
+      if (result.operation && operationKey) {
+        const draft = result.draft as SettingsView | undefined;
+        const diagnostics = settings && draft?.draft_id === draftId && draft.interaction_id === interactionId &&
+          draft.operation_id === operationKey ? draft.presentation_diagnostics : undefined;
+        observer.receipt(operationKey, workerId, diagnostics?.length ? { ...result.operation,
+          presentation_diagnostics: [...diagnostics, ...(result.operation.presentation_diagnostics ?? [])],
+        } : result.operation);
+      }
       if (result.followFailure) throw result.followFailure;
       if (!result.operation) {
         updateSettingsCancellation(origin);
@@ -611,7 +618,7 @@ export function useProjectManagement() {
       if (next && reply.workerId === workerId && next.draft_id === draftId) {
         const saved = method === 'settings.apply' && reply.outcome === 'success' &&
           next.closed && !next.diagnostic && !next.operation_id && !reply.settled;
-        keepView({ ...next, workerId, saved }, selectedKey, view);
+        keepView({ ...next, workerId, saved, unchanged: method === 'settings.review' && reply.outcome === 'unchanged' }, selectedKey, view);
       }
       else if (!live.lost.has(workerId)) {
         const current = await managementRequest<SettingsView>('settings.view',
@@ -630,8 +637,7 @@ export function useProjectManagement() {
             settled.interaction_id === next.interaction_id))) {
           keepView({ ...settled, workerId }, undefined, id ? expected : undefined);
         } else if (result.operation && result.operation.request_id === id && !live.lost.has(workerId)) {
-          keepView({ ...expected, closed: true, busy: false, entries: [],
-            presentation_diagnostic: result.operation.presentation_diagnostic }, undefined, expected);
+          keepView({ ...expected, closed: true, busy: false, entries: [] }, undefined, expected);
         }
       }, next);
     });

@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { useHubTranslation } from './i18n';
-import { copyManagementText, DiagnosticDetails, evidenceText, ResultEvidence } from './ProjectDiagnostic';
-import { elapsedLabel, operationLabel, outcomeLabel, progressLabel } from './ProjectOperationDetails';
+import { copyManagementText, DiagnosticDetails, evidenceText, PresentationDiagnostics, ResultEvidence } from './ProjectDiagnostic';
+import { elapsedLabel, operationLabel, operationPresentationDiagnostics, operationResultEvidence, outcomeLabel, progressLabel } from './ProjectOperationDetails';
 import type { ManagementEvent, Operation } from './projectManagement';
 
 type Row = { key: string; operation: Operation; events: ManagementEvent[] };
@@ -47,7 +47,7 @@ export function ProjectManagementLog({ row, shown, onShow }: {
             ...lines.flatMap(({ event, time, label }, index) => [
               [time, index === lines.length - 1 ? '└─' : '├─', label].filter(Boolean).join(' '),
               event.evidence != null ? evidenceText(event.evidence) : '',
-            ]), ...[operation.diagnostic, operation.presentation_diagnostic, operation.result, operation.recovery]
+            ]), ...[operation.diagnostic, ...operationPresentationDiagnostics(operation), operationResultEvidence(operation), operation.recovery]
               .map(value => value == null ? '' : evidenceText(value))].filter(Boolean).join('\n');
           void copyManagementText(text).then(() => setCopy({ key: row.key, status: 'ok' }),
             () => setCopy({ key: row.key, status: 'failed' }));
@@ -64,7 +64,7 @@ export function ProjectManagementLog({ row, shown, onShow }: {
         {event.evidence != null && <ResultEvidence value={event.evidence} />}
       </li>)}</ol>
       {operation?.diagnostic && <DiagnosticDetails key={operation.request_id} diagnostic={operation.diagnostic} />}
-      {operation?.presentation_diagnostic && <DiagnosticDetails diagnostic={operation.presentation_diagnostic} />}
+      {operation && <PresentationDiagnostics items={operationPresentationDiagnostics(operation)} />}
       {!operation && <p>{t('project.noOperations')}</p>}
     </div>
   </section>;
