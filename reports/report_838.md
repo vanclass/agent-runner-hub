@@ -1,0 +1,46 @@
+# Session Report
+
+## 1. Task Info
+- Task Number: 838
+- Task Title: WG5 native Hub compatibility and restart verification
+- Task Title (KR): WG5 네이티브 허브 호환성 및 재시작 검증
+- Summary: Verify Settings and owned Runner restarts after command retirement and localize the Restart All timeout.
+- Summary (KR): 명령 제거 후 설정과 허브 소유 Runner의 재시작을 검증하고 전체 재시작 시간 초과 원인을 조사한다.
+
+## 2. Work Plan
+- Compare Task 836 with current installation, probe and lifecycle contracts. Identify builds and the supported isolation boundary.
+- Trace native requests and bilingual preferences. Check readiness, help, individual and global restart by process and tab, including settled cancellation where supported.
+- Isolate the first divergence, adjust only demonstrated fixture defects, verify disposal and report acceptance limits.
+
+## 3. Work Summary
+- Changed only tests/native/verified-settings.mjs and this report. Used the AgentRunnerHub PROJECT_POLICY_INDEX.md. No production retrieval path changed and no project leaf applied. Reviewed 836 and Workspace 7142/7144, the native automation and terminal specifications, and the Hub resolver, PTY, restart, pool and lifecycle event owners.
+- Corrected the disposable setup by selecting Codex and creating an empty local fixture profile as in project-management-fixture.py. Normal profile discovery, control authentication and eligibility remained intact. No credentials, provider sessions, compilation overrides beyond the existing probe, mock replies or production modifications.
+- Extended the background case with native activity inventory, command-name tracing, sequence-bounded log checks and per-target PTY, PID, Runner identity, draft, scrollback and fresh response checks. The installer still archives HEAD and borrows installed Python dependencies. Existing readiness budgets were unchanged.
+- Diagnosis is a fixture prerequisite and observation defect. A successful help response does not prove idle eligibility. RunnerSession.safeIdle and singleEntry.idleReason gate reuse/removal independently of restart. RunnerRestarts.sessionRestartTarget rechecks execution, can wait for a named confirmation before closing a visible PTY and cannot use that warning path for an ineligible spare. RunnerPool.restartTargets includes the standby. RunnerReplacement reports tab success only after the swap and fresh replacement observation.
+- The repeated account-setup condition explains the removal wait and why a success-only wait can stall after dispatch, before predecessor shutdown. Task 836 did not retain a per-target timeline proving exactly which prompt or predicate blocked its first attempt. No evidence of a lost event, launch failure, reconnect defect or production restart defect in the observed runs.
+
+## 4. Validation Evidence
+- Windows x64. Read-only installed Hub observation, PID 27136, BuildWeave 9b4c3383ab524294b53ee05409366d1f, web-app-native.exe 0.1.0 SHA256 B71ABDFCC9C18BD951F5C226B27237E2C044F329372A89409B98F540841B75FC. No interaction with the live application, its Runners or its saved configuration. Its package has no independent profile switch established here.
+- Acceptance used the Task 837 Hub tree c55bc972d346f3ae8ca8153be487592f7bf56f72, version 0.1.0, compiled through nativeSuite in this checkout with native-webdriver, background WebView2 and real Tauri IPC. Used npm ci, the Rust user toolchain and HUB_RUNNER_ACCEPTANCE_ROOT pointing at the installed Workspace for node --test tests/native/verified-settings.mjs. Ordinary native library check also ran. Browser and mocked results in 836 were historical only.
+- Installed managed Python loaded src/runner and build_parser().format_usage() omitted unity-sandbox-count on 7144 f113f8e25 and 7145 9b35333ae. Task 7142 previously recorded parser rejection for get and set. No production spelling in Hub or Runner source search. Task 7144 had only Hub disposition logs, insufficient for a request trace.
+- Baseline a86854c4-1ceb-42e6-bec5-7e784a475de0 passed Settings, installation, help and individual restart. Disposable Runner source tree 0b4f8718a57b24a0401ec592780f868c3ad9b8c7 matched installed Task 7145 at staging. The installed HEAD advanced during the build.
+- Diagnostic 4762a868-d9e4-402c-9305-8ab595ec96ff on 7145 failed the all-success assertion as expected from the captured state. Fresh INTERACTIVE_READY observations had account_setup_required=true and activity=attention. Individual A on tab ab6e3f09 switched PTY 1 PID 30644 to PTY 2 PID 27568 after warning confirmation, predecessor gone, ready, retained draft and help, new help response. Event 1797760287560.
+- Restart All dispatched. Both A and B (tab bb2e2322) required explicit warning answers. A switched 2/27568 to 4/30884 and B switched 3/20252 to 5/16708, both ready with distinct Runner IDs and runner-restarted records 1797760297366 and 1797760297476. Standby 0/3032 remained unconfirmed and unchanged. Panel reported two successes and one uncertain. This failed run stopped before checking fresh global help or OS exits.
+- A subsequent build 903e6b54-d1fb-4cbd-a253-2c7d82a2f52f stopped before application launch. Cargo reported sharing violation 32 replacing the debug executable during my hash read. Verified exclusive access after the read closed and rebuilt without reading the executable during linking.
+
+- Final native pass 7697cc93-5a60-4b1b-9faf-bc07e4436c77. Hub PID 16012, executable SHA256 96115B1516BD828A1A7F0397DE9836DF48C6AF0A350C65BB861F9AEADF133E3E. Disposable src/runner tree 615ce2b1cacd51731cf59da83f8cf71a2b801152 matched installed 1d794f8288fa948b2112aec8c19e9b20b97ac3de (7146) during execution. Its managed parser still excluded the command. Fresh app data and WebView, reused Cargo cache. Launch to verified installation and configuration UI took 18.2 s including staging. Test passed in 51.8 s.
+- English and Korean menu IDs were exactly language, close-behavior, retention, page-retention, external-runners, shortcuts. No obsolete entry or navigation target. ApplicationMenu numericEditor limits flyouts to the three surviving fields. Saved and reopened 7 log days, 5 pages and 1 External Runner. The actual installation form persisted the disposable root and the resolver verified managed Python and matching source. Ready connections advertised session_config.inspect and the selected root.
+- WebView resource timing at startup plus fetch and IPC observation through Settings captured hub_attach, runner_location_read, runner_resolve, runner_location_save, pty_open, external_work_observe and external_work_configure among others. The disposable interpreter recorded only python and run markers through startup, verification, edits and restart. Site initialization can repeat, so markers are not process counts. No retired request observed. This covers the probe's WebView and managed Runner launch paths, not a packet capture of the installed app.
+- All final targets were owned, idle, ready, current and complete. Both visible tabs passed /help before replacement. Each predecessor subsequently returned Unknown or exited PTY and OS signal 0 reported ESRCH. Each successor was live, ready and idle with a different PTY, PID, control generation and Runner session. The following rows show PTY/PID, generation, Runner ID prefix and event sequence.
+- Individual WG5 A, tab ee5cf675-f367-4b0c-a00a-6faab47b8443, 1/18448 g2 ec2c0307 to 2/5264 g3 18d2c450, success 1797760717604. Standby 0/4764 remained and subsequently became B.
+- Restart All A, same tab, 2/5264 g3 18d2c450 to 5/27676 g6 6c94220f, success 1797760730158.
+- Restart All WG5 B, tab 3f67053d-6a6e-4178-a60d-64693c81b286, 0/4764 g1 dca1283d to 4/14640 g5 0cb5a5ea, success 1797760729536.
+- Restart All standby 3/21204 g4 52dc9e52 to 6/13248 g7 f0f97609. No tab, interactive command or per-tab success log applies to the pooled member. Both batches cleared the panel with no pending work, warnings or failures. Each visible replacement preserved its tab, name, unsent draft and exact prior help count and answered another /help as measured by new /troubleshoot output.
+- The three native Hubs (12700, 23300, 16012) exited normally with code 0, no forced stop or activation and released their listeners. All four evidence records report resourcesReleased. Profiles, temporary installations and staging directories were absent, as were the captured Hub and Runner PIDs. Only normal build dependencies, cache and local probe reproduction evidence under temp/native-probe remain. git diff --check passed.
+
+## 5. User Verification Message
+- Accept the Hub portion of WG5 on the isolated Windows native path. No Hub production correction identified. This does not qualify the separately installed package or authenticated cancellation and recovery. The isolated profile has no authenticated disposable project workload to cancel. Runner integration needs an authorized disposable provider session and project, a real work cancellation with release evidence and then the same restart checks. No live user action was taken.
+
+<!-- TASK_END_RUNTIME_METADATA_BEGIN -->
+artifact_ref_json: {"repository_namespace":"project-d095b183621fc82fa74029d3","task_number":"838","task_workload_id":"42b85782bff24f8283a6156d54b5652d"}
+<!-- TASK_END_RUNTIME_METADATA_END -->
