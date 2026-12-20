@@ -45,8 +45,20 @@ export type ObservedConfig = SettingProjection & {
 };
 export type ConfigModel = { id: string; reasoning_effort: string };
 export type QualifiedModel = ConfigModel & { agent_id: string };
-export type ConfigSettings = { target: string; account: ConfigAccount; model: ConfigModel;
-  service_tier: string; run_mode: string; root: string; automatic_art_director?: boolean };
+export const directors = ['automatic_art_director', 'automatic_language_director'] as const;
+export type Director = typeof directors[number];
+export function isDirector(key: string): key is Director {
+  return directors.some(setting => setting === key);
+}
+export function directorValue(config: ConfigInspect | undefined, key: Director) {
+  const application = config?.setting_application?.[key];
+  if (typeof config?.current[key] === 'boolean' && typeof config.availability[key] === 'boolean'
+    && (application === 'next_execution' || application === 'unavailable')
+    && typeof config.next_execution?.[key] === 'boolean') return config.current[key];
+}
+export type ConfigSettings = Partial<Record<Director, boolean>> & {
+  target: string; account: ConfigAccount; model: ConfigModel;
+  service_tier: string; run_mode: string; root: string };
 export type ConfigDesired = {
   [K in keyof ConfigSettings]?: (K extends 'model'
     ? { agent_id?: string; id?: string | null; reasoning_effort?: string | null; restore?: true } : ConfigSettings[K]) | null;
@@ -55,7 +67,7 @@ export type SettingKey = keyof ConfigSettings | 'provider' | 'reasoning_effort';
 export type SettingApplication = 'immediate' | 'next_execution' | 'reservation' | 'unavailable';
 type SettingProjection = {
   setting_application?: Partial<Record<SettingKey, SettingApplication>>;
-  next_execution?: Pick<ConfigSettings, 'model' | 'service_tier'>;
+  next_execution?: Pick<ConfigSettings, 'model' | 'service_tier' | Director>;
   pending_settings?: ConfigDesired;
   post_run_actions?: PostRunAction[];
 };
@@ -123,7 +135,7 @@ export type ConfigPlan = { api_version: 1; revision: string; desired: ConfigDesi
   continuation?: { operation: 'session_config.confirm_reservation'; interaction_owner: 'runner_terminal' };
   plan_status: 'ready' | 'invalid' | 'confirmation_required'; plan_id?: string | null };
 
-export type ConfigStep = 'account' | 'model' | 'service_tier' | 'run_mode' | 'target' | 'automatic_art_director';
+export type ConfigStep = 'account' | 'model' | 'service_tier' | 'run_mode' | 'target' | Director;
 export const isDirectRunMode = (mode?: string) => mode === 'direct-run' || mode === 'pure-direct-run';
 
 export function locationFields(mode?: string | null) {
@@ -243,7 +255,7 @@ export function sameInstallation(a: string, b: string) {
 }
 function isSettings(v: unknown): v is ConfigSettings {
   return record(v) && ['target', 'service_tier', 'run_mode', 'root'].every(k => typeof v[k] === 'string')
-    && (v.automatic_art_director === undefined || typeof v.automatic_art_director === 'boolean')
+    && directors.every(key => v[key] === undefined || typeof v[key] === 'boolean')
     && isAccount(v.account) && isModel(v.model);
 }
 export function isInspection(v: unknown): v is ConfigInspect {
@@ -268,7 +280,7 @@ export function isInspection(v: unknown): v is ConfigInspect {
       && Number((p.totals as Record<string, unknown>)[k]) >= 0)
     && (p.next_offset === null || Number.isSafeInteger(p.next_offset));
 }
-const steps = ['account', 'model', 'service_tier', 'run_mode', 'target', 'automatic_art_director'];
+const steps = ['account', 'model', 'service_tier', 'run_mode', 'target', ...directors];
 export function isPlan(v: unknown): v is ConfigPlan {
   return record(v) && v.api_version === 1 && isDigest(v.revision) && record(v.desired) && record(v.changes)
     && v.atomic === false && Array.isArray(v.steps) && v.steps.every(s => steps.includes(s))

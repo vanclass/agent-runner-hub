@@ -79,7 +79,12 @@ export class ConfigFixture {
     const options = { targets: targets.slice(offset, offset + 2), accounts: accounts.slice(offset, offset + 2),
       models: models.slice(offset, offset + 2), run_modes: ['pure-direct-run', 'direct-run', 'task-run', 'issue-run', 'subagent-run'] };
     return { api_version: 1, revision: this.revision, options_revision: 'b'.repeat(64), current: copy(this.current),
-      next_execution: { model: copy(this.executionModel), service_tier: this.current.service_tier },
+      setting_application: Object.fromEntries(['automatic_art_director', 'automatic_language_director']
+        .filter(key => key in this.current)
+        .map(key => [key, this.availability[key] ? 'next_execution' : 'unavailable'])),
+      next_execution: { model: copy(this.executionModel), service_tier: this.current.service_tier,
+        automatic_art_director: this.current.automatic_art_director,
+        automatic_language_director: this.current.automatic_language_director },
       effective: { agent_id: this.current.account.agent_id, account: this.current.account.profile_name,
         model: 'running-model', reasoning_effort: 'medium', service_tier: 'default',
         ...(this.features.sessionConfig?.latest_model_selection && {
@@ -117,7 +122,7 @@ export class ConfigFixture {
         ? { target: desired.target ? { target: desired.target } : {} }
         : this.rootReservation && 'root' in desired
           ? { run_mode: desired.root == null ? {} : { root: desired.root } } : undefined;
-    const steps = ['account', 'model', 'service_tier', 'run_mode', 'target', 'automatic_art_director']
+    const steps = ['account', 'model', 'service_tier', 'run_mode', 'target', 'automatic_art_director', 'automatic_language_director']
       .filter(k => k in changes || k === 'run_mode' && 'root' in changes);
     if (reservations?.model && !steps.includes('model')) steps.push('model');
     const errors = this.planStatus === 'invalid' ? ['CONFIG_MODEL_INVALID'] : [];
@@ -249,6 +254,7 @@ export class ConfigFixture {
             ? this.applyOutcome === 'partial' ? 'failed' : this.applyOutcome : undefined;
           const stopped = this.applyOutcome && index > (this.applyOutcome === 'partial' ? 1 : 0);
           if (outcome || stopped) return { setting, outcome: stopped ? 'not_attempted' : outcome,
+            ...(setting === 'automatic_language_director' && { code: 'AUTOMATIC_LANGUAGE_DIRECTOR_WRITE_FAILED' }),
             ...(setting === 'automatic_art_director' && { code: 'AUTOMATIC_ART_DIRECTOR_WRITE_FAILED' }) };
           if (setting === 'run_mode' && plan.reservations?.run_mode) {
             const reserved = this.rootReservation = plan.reservations.run_mode;
@@ -287,7 +293,7 @@ export class ConfigFixture {
         result.state = this.applyOutcome ? this.applyOutcome === 'unknown' ? 'outcome-unknown' : 'failure' : 'accepted';
         result.reply = { api_version: 1, apply_status: this.applyOutcome || 'applied', atomic: false,
           results, outcome_unknown: this.applyOutcome === 'unknown', revision: this.revision, current: copy(this.current),
-          next_execution: { model: copy(this.executionModel), service_tier: this.current.service_tier },
+          next_execution: this.inspection().next_execution,
           reserved_account: copy(this.reservedAccount ?? null) };
       }
     }

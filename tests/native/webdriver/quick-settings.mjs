@@ -143,7 +143,7 @@ export function quickSettings(runnerRoot, entryOnly = false, latestOnly = false)
             .map(({ operation, state, code }) => ({ operation, state, code }));
           throw new Error(error.message + ': ' + JSON.stringify({ runnerRoot: snapshot.features.runnerRoot, configuration }));
         });
-        const entryModes = (await choices()).filter(option => option.id !== 'automatic_art_director');
+        const entryModes = (await choices()).filter(option => !['automatic_art_director', 'automatic_language_director'].includes(option.id));
         const labels = new Map([['pure-direct-run', 'Pure Direct Run'], ['direct-run', 'Direct Run'],
           ['task-run', 'Task Run'], ['issue-run', 'Issue Run'], ['subagent-run', 'Subagent Run'], ['design-run', 'Design Run'], ['art-run', 'Art Run']]);
         assert.equal(entryModes[0].value, '—');

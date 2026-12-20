@@ -1395,6 +1395,10 @@
   },
   "quick": {
     "artDirector": "Art Director",
+    "languageDirector": "Run Language Director automatically",
+    "directorResult": "{{setting}} · {{status}}",
+    "directorApplied": "Applied",
+    "directorSkipped": "Not attempted",
     "artDirectorHelp": "Applies to new Task Run and Issue Run workloads only.",
     "unsupportedMode": "This version of Hub does not support this run mode.",
     "designDraft": "Select a registered project and a Design domain, then send your draft.",

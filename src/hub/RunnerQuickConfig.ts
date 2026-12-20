@@ -1,7 +1,7 @@
 import type { RunnerStatusNotifications } from './RunnerStatusNotifications';
 import { runnerOwnsPresentation } from './runnerSubmission';
 import { errorText, HubError, msg, type HubText } from './i18n';
-import { copy, isDirectRunMode, locationFields, same, type ConfigDesired, type ConfigPlan, type SettingKey } from './runnerConfigContract';
+import { copy, isDirector, isDirectRunMode, locationFields, same, type ConfigDesired, type ConfigPlan, type SettingKey } from './runnerConfigContract';
 import type { RunMode } from './RunnerNavigation';
 import type { HubSelections } from './HubSelections';
 import { appliedRunMode, confirmedSettings, planDiagnostic, type ConfigApplication, type RunnerConfigService } from './RunnerConfigService';
@@ -200,7 +200,7 @@ export class RunnerQuickConfig {
       return { state: 'unverified', application, reason: msg('runtime.entry.freshUnavailable') } as const;
     if (assignment === undefined && (key === 'target' || key === 'root') && !locationFields(config.settings?.run_mode)[key])
       return { state: 'unavailable', application, reason: msg('assignment.unavailable') } as const;
-    if (key === 'automatic_art_director' && typeof config.settings?.automatic_art_director !== 'boolean'
+    if (isDirector(key) && application === 'unavailable'
       || assignment !== undefined && application === 'unavailable'
       || assignment !== undefined && key === 'provider'
         && config.capability?.independent_quick_settings && application !== 'immediate')
@@ -297,7 +297,7 @@ export class RunnerQuickConfig {
         if (initializing || owner !== this.selections() || !application.result) return;
         const committed: ConfigDesired = {};
         for (const step of application.result.results) {
-          if (step.outcome !== 'success' || !step.committed || step.setting === 'automatic_art_director') continue;
+          if (step.outcome !== 'success' || !step.committed || isDirector(step.setting)) continue;
           if (step.setting === 'run_mode' && application.result.current
             && application.result.current.run_mode !== step.committed.run_mode) continue;
           const verified = step.setting === 'run_mode'
@@ -411,6 +411,16 @@ export class RunnerQuickConfig {
       return;
     }
     this.feedback.report(this.applicationDiagnostic(application), application, redundant, independent ? 'warning' : undefined);
+    if (result && result.results.length > 1 && result.apply_status !== 'applied') {
+      for (const step of result.results) {
+        if (!isDirector(step.setting)) continue;
+        const setting = msg(step.setting === 'automatic_art_director' ? 'quick.artDirector' : 'quick.languageDirector');
+        const status = msg(step.outcome === 'success' ? 'quick.directorApplied'
+          : step.outcome === 'not_attempted' ? 'quick.directorSkipped' : applyOutcomes[step.outcome]);
+        this.feedback.report(msg('quick.directorResult', { setting, status }), step,
+          () => runnerOwnsPresentation(step.presentation_disposition));
+      }
+    }
     if (result?.apply_status === 'partial') {
       const step = result.results.find(item => item.outcome !== 'success' && item.outcome !== 'not_attempted');
       const code = step?.code ?? step?.codes?.join(', ');

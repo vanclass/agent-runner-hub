@@ -1,5 +1,5 @@
 import { supportsRunMode } from './runnerWork';
-import type { SubagentRole } from './runnerConfigContract';
+import { directors, directorValue, isDirector, type SubagentRole } from './runnerConfigContract';
 import { msg, errorText, HubError, type HubText } from './i18n';
 import type { RunnerObservation } from './runnerControl';
 import { observedSettings, settingChanges } from './runnerConfigDefaults';
@@ -56,9 +56,11 @@ export class RunnerConfigService {
   actual?: ConfigInspect;
   private observation?: RunnerObservation;
   get settings() {
-    if (!this.observation) return this.actual?.current;
-    return { ...observedSettings(this.observation, this.capability?.latest_model_selection),
-      automatic_art_director: this.actual?.current.automatic_art_director };
+    const current = this.observation ? observedSettings(this.observation, this.capability?.latest_model_selection)
+      : this.actual?.current;
+    if (!current) return;
+    return { ...current, automatic_art_director: directorValue(this.actual, 'automatic_art_director'),
+      automatic_language_director: directorValue(this.actual, 'automatic_language_director') };
   }
   get availability() { return this.observation?.session_config?.availability ?? this.actual?.availability; }
   private get projection() { return this.observation?.session_config ?? this.actual; }
@@ -84,9 +86,9 @@ export class RunnerConfigService {
     return keys;
   }
   settingApplication(key: SettingKey): SettingApplication {
-    if (key === 'automatic_art_director' && (typeof this.actual?.current.automatic_art_director !== 'boolean'
-      || !this.actual.availability[key] || this.actual.setting_application?.[key] === 'unavailable'))
-      return 'unavailable';
+    if (isDirector(key)) return directorValue(this.actual, key) !== undefined
+      && this.actual?.availability[key] && this.actual.setting_application?.[key] === 'next_execution'
+      ? 'next_execution' : 'unavailable';
     if (this.capability?.independent_quick_settings) {
       const mode = this.observation?.session_config?.setting_application?.[key];
       return mode === 'immediate' || mode === 'next_execution' || mode === 'reservation' ? mode : 'unavailable';
@@ -355,6 +357,14 @@ export class RunnerConfigService {
         }
         if (this.latestApplication === application && !receipt.reply.outcome_unknown) this.error = '';
         this.publishConfirmation(application);
+        if (identity && directors.some(key => key in application.plan.desired)) {
+          void this.serializeSelection(async () => {
+            if (this.busy || scope.connection !== this.transport.connection?.()
+              || scope.providerRevision !== this.providerRevision) return;
+            try { await this.refreshDirectors(application.plan.desired, identity); }
+            finally { if (!this.closed) this.activity = 'idle'; this.changed(); }
+          }, () => undefined);
+        }
         applicationChanged = true;
       }
     }
@@ -915,6 +925,10 @@ export class RunnerConfigService {
     this.planned = undefined;
     const identity = this.transport.identity(), version = this.draftVersion, desired = copy(this.draft);
     const providerRevision = this.providerRevision, connection = this.transport.connection?.();
+    if (directors.some(key => key in desired && (typeof desired[key] !== 'boolean'
+      || this.settingApplication(key) === 'unavailable'))) {
+      this.error = msg('assignment.unavailable'); this.changed(); return;
+    }
     if (desired.run_mode != null && !supportsRunMode(desired.run_mode)) {
       this.error = msg('quick.unsupportedMode'); this.changed(); return;
     }
@@ -940,16 +954,13 @@ export class RunnerConfigService {
         throw new HubError(msg('config.draftChanged'));
       this.plan = copy(reply);
       this.planned = { identity: copy(identity), draftVersion: version, connection };
+      if (reply.plan_status !== 'ready') await this.refreshDirectors(desired, identity);
     } catch (reason) { this.error = errorText(reason); }
     finally { if (!this.closed) this.activity = 'idle'; this.changed(); }
     return outcome;
   }
   private publishConfirmation(application: ConfigApplication) {
     if (!application.result) return;
-    const { current } = application.result;
-    if (this.actual && typeof current?.automatic_art_director === 'boolean') {
-      this.actual = { ...this.actual, current: { ...this.actual.current, automatic_art_director: current.automatic_art_director } };
-    }
     const notify = this.confirmations.get(application);
     this.confirmations.delete(application);
     notify?.(application);
@@ -989,24 +1000,32 @@ export class RunnerConfigService {
           ? msg('config.requestFailed', { code: receipt.code ?? 'CONFIG_REQUEST_REJECTED' }) : msg('config.receiptUnknown');
         if (!noEffect && connection === this.transport.connection?.() && !this.closed) {
           application.readbackScope = { connection, providerRevision };
-          if (receipt.phase === 'completed' && providerRevision === this.providerRevision)
+          if (receipt.phase === 'completed' && providerRevision === this.providerRevision
+            && !directors.some(key => key in plan.desired))
             await this.readback(identity, connection);
         }
       }
-      if (valid && plan.desired.automatic_art_director !== undefined && reply.current?.automatic_art_director === undefined) {
-        // A stale revision or unavailable readback leaves the previously inspected value unverified.
-        if (this.actual) this.actual = { ...this.actual, current: { ...this.actual.current, automatic_art_director: undefined } };
-        try {
-          const order = this.optionCatalogs.beginCollection();
-          this.observeVerifiedPage(await this.page(identity), order);
-        } catch (reason) {
-          this.error = errorText(reason);
-        }
-      }
+      if (applicable && (valid || rejected || !noEffect && receipt.phase === 'completed')) await this.refreshDirectors(plan.desired, identity);
       return application;
     } catch (reason) {
       this.plan = undefined; this.planned = undefined; this.error = errorText(reason);
     } finally { if (!this.closed) this.activity = 'idle'; this.changed(); }
+  }
+  private async refreshDirectors(desired: ConfigDesired, identity: ConfigIdentity) {
+    if (!this.actual || !directors.some(key => key in desired)) return;
+    const current = { ...this.actual.current };
+    for (const key of directors) if (key in desired) delete current[key];
+    this.actual = { ...this.actual, current };
+    this.activity = 'verifying';
+    try {
+      const order = this.optionCatalogs.beginCollection();
+      const page = await this.page(identity);
+      this.observeVerifiedPage(page, order);
+      if (directors.some(key => key in desired && directorValue(page, key) === undefined))
+        this.error = msg('runtime.entry.freshUnavailable');
+    } catch (reason) {
+      this.error = errorText(reason);
+    }
   }
   private async readback(identity: ConfigIdentity, connection?: string) {
     this.activity = 'verifying';
@@ -1021,7 +1040,7 @@ export class RunnerConfigService {
   private reconcile(application: ConfigApplication, observed: ConfigInspect) {
     const { plan } = application;
     const expected = { ...plan.desired, ...plan.resolved };
-    if (expected.automatic_art_director !== undefined && observed.current.automatic_art_director === undefined) return;
+    if (directors.some(key => key in expected && directorValue(observed, key) === undefined)) return;
     const effective: ConfigDesired = { ...observed.current };
     if (plan.impact.account_selection === 'reservation') {
       if (observed.reserved_account === undefined) return;

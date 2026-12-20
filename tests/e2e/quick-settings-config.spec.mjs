@@ -6,6 +6,35 @@ import { chooseAppPreference } from './application-menu.mjs';
 useRunnerTestSettings();
 
 const artConfig = { latest: true, startupConfig: { 'pty-1': { current: { automatic_art_director: true } } } };
+const art = 'automatic_art_director', language = 'automatic_language_director';
+const both = { [art]: true, [language]: false };
+const languageLabel = 'Run Language Director automatically';
+
+test('Director switches show all four combinations and submit only the changed key', async ({ page }) => {
+  await setup(page, false, { latest: true, startupConfig: { 'pty-1': { current: both } } });
+  const expected = { ...both };
+  const mode = quickField(page, 'Run Mode');
+  await mode.click();
+  const option = quickMenu(page).getByRole('button', { name: languageLabel, exact: true });
+  await expect(option).toHaveAttribute('aria-pressed', 'false');
+  await expect(option).toContainText('new Task Run and Issue Run');
+  await expect(quickMenu(page).locator('[value="' + art + '"] + [value="' + language + '"]')).toBeVisible();
+  for (const key of [language, art, language, art]) {
+    await quickMenu(page).locator('[value="' + key + '"]').click();
+    expected[key] = !expected[key];
+    await expect.poll(async () => (await evidence(page))[0].settings[key]).toBe(expected[key]);
+    await mode.click();
+    for (const id of [art, language])
+      await expect(quickMenu(page).locator('[value="' + id + '"]')).toHaveAttribute('aria-pressed', String(expected[id]));
+    for (const edit of effects((await evidence(page))[0]).slice(-2)) expect(edit.desired).toEqual({ [key]: expected[key] });
+  }
+  await page.keyboard.press('Escape');
+  await chooseAppPreference(page, 'settings', 'language', 'ko');
+  await page.keyboard.press('Escape');
+  await quickField(page, '실행 모드').click();
+  await expect(quickMenu(page).getByRole('button', { name: 'Language Director 자동 실행', exact: true }))
+    .toHaveAttribute('aria-pressed', 'false');
+});
 
 test('Art Director is independent of Run Mode and follows the Runner receipt', async ({ page }) => {
   await setup(page, false, artConfig);
@@ -14,6 +43,7 @@ test('Art Director is independent of Run Mode and follows the Runner receipt', a
   await mode.click();
   await expect(toggle).toHaveAttribute('aria-pressed', 'true');
   await expect(toggle).toContainText('new Task Run and Issue Run');
+  await expect(quickMenu(page).locator('[value="automatic_language_director"]')).toHaveCount(0);
   const before = await preferences(page);
   for (const enabled of [false, true]) {
     await quickMenu(page).locator('[value="issue-run"]').focus();
@@ -37,6 +67,15 @@ test('Art Director is independent of Run Mode and follows the Runner receipt', a
   const localized = quickMenu(page).getByRole('button', { name: 'Art Director', exact: true });
   await expect(localized).toHaveAttribute('aria-pressed', 'true');
   await expect(localized).toContainText('새로 시작하는 작업 실행과 이슈 실행');
+});
+
+test('Unavailable Language Director retains its value while Art stays available', async ({ page }) => {
+  await setup(page, false, { latest: true, startupConfig: { 'pty-1': { current: both, availability: { [language]: false } } } });
+  await quickField(page, 'Run Mode').click();
+  const toggle = quickMenu(page).getByRole('button', { name: languageLabel });
+  await expect(toggle).toBeDisabled();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  await expect(quickMenu(page).getByRole('button', { name: 'Art Director' })).toBeEnabled();
 });
 
 test('Art Director preserves configuration errors and the inspected state', async ({ page }) => {
@@ -90,8 +129,8 @@ test('Art Director is unavailable without an inspected Boolean', async ({ page }
   await setup(page);
   await quickField(page, 'Run Mode').click();
   const option = quickMenu(page).locator('[value="automatic_art_director"]');
-  await expect(option).toBeDisabled();
-  await expect(option).not.toHaveAttribute('aria-pressed');
+  await expect(option).toHaveCount(0);
+  await expect(quickMenu(page).locator('[value="automatic_language_director"]')).toHaveCount(0);
   await expect(quickMenu(page).locator('[value="issue-run"]')).toBeEnabled();
 });
 

@@ -1,5 +1,66 @@
 import { test, expect } from '../../.project-config/managed/web-app-testing/fixture.mjs';
 
+test('Director joint plans reconcile success, partial and failed readback without replay', async ({ page }) => {
+  await page.goto('/');
+  const results = await page.evaluate(async () => {
+    const { createConfigHarness } = await import('/tests/fixtures/sessionConfig.ts');
+    const values = (art, language) => ({ automatic_art_director: art, automatic_language_director: language });
+    const rows = [];
+    for (const outcome of ['', 'partial', 'unreadable', 'unknown']) {
+      const { service, fixture } = createConfigHarness();
+      Object.assign(fixture.current, values(true, false));
+      Object.assign(fixture.availability, values(true, true));
+      await service.inspect();
+      fixture.postApplyFailure = outcome === 'unreadable';
+      fixture.applyOutcome = fixture.postApplyFailure ? '' : outcome;
+      service.setDraft(values(false, true));
+      await service.createPlan();
+      const { desired, revision, plan_id } = service.plan;
+      const receipt = await service.apply();
+      const [apply, read] = fixture.requests.slice(-2);
+      const current = service.settings;
+      rows.push([receipt.result.results.map(step => step.outcome),
+        current.automatic_art_director, current.automatic_language_director, read.operation,
+        JSON.stringify(apply) === JSON.stringify({ operation: 'session_config.apply', api_version: 1, desired, revision, plan_id }),
+        fixture.requests.filter(request => request.operation === 'session_config.apply').length]);
+    }
+    return rows;
+  });
+  const check = (outcomes, art, language) => [outcomes, art, language, 'session_config.inspect', true, 1];
+  expect(results).toEqual([
+    check(['success', 'success'], false, true),
+    check(['success', 'failed'], false, false),
+    check(['success', 'success'], undefined, undefined),
+    check(['unknown', 'not_attempted'], true, false),
+  ]);
+});
+
+test('Director discovery after reconnect requires all projections', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { createConfigHarness } = await import('/tests/fixtures/sessionConfig.ts');
+    const key = 'automatic_language_director';
+    const { fixture, service } = createConfigHarness();
+    Object.assign(fixture.current, { [key]: false, automatic_art_director: true });
+    Object.assign(fixture.availability, { [key]: true, automatic_art_director: true });
+    const inspect = fixture.inspection.bind(fixture), values = [];
+    for (const field of ['', '', 'current', 'availability', 'setting_application', 'next_execution']) {
+      fixture.inspection = (...args) => {
+        const page = inspect(...args);
+        if (field) delete page[field][key];
+        return page;
+      };
+      fixture.changed();
+      await service.inspect();
+      values.push([service.settings[key], service.settings.automatic_art_director]);
+      service.observe('fixture-a', 'connecting');
+      fixture.current[key] = true;
+    }
+    return values;
+  });
+  expect(result).toEqual([[false, true], [true, true], ...Array(4).fill([undefined, true])]);
+});
+
 test('Latest catalog, plan preview and next execution retain separate identities', async ({ page }) => {
   await page.goto('/');
   const evidence = await page.evaluate(async () => {

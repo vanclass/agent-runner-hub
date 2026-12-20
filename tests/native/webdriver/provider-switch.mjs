@@ -439,7 +439,8 @@ export function providerNavigationCase(runnerRoot, isolated) {
         };
         if (isolated?.artDirector) {
           const trigger = '.quick-grid button[name="mode"]';
-          const toggle = '.quick-option[value="automatic_art_director"]';
+          const art = 'automatic_art_director', language = 'automatic_language_director';
+          const toggle = key => `.quick-option[value="${key}"]`;
           const settings = async () => JSON.parse(await readFile(path.join(runnerRoot, 'local/config/runner-settings.json'), 'utf8'));
           const current = async () => {
             // A subsequent catalog request retires completed native reads.
@@ -447,28 +448,53 @@ export function providerNavigationCase(runnerRoot, isolated) {
               'Catalog preparation did not settle before Art Director inspection');
             return (await inspection(browser, connection)).result.reply.current;
           };
-          const open = async enabled => {
+          const open = async expected => {
             await hub.dom.click(trigger);
-            await hub.wait(() => browser.execute((selector, value) => {
-              const item = document.querySelector(selector);
+            await hub.wait(() => browser.execute(values => {
               const rows = [...document.querySelectorAll('.quick-popover .quick-option')];
-              return item?.getAttribute('aria-pressed') === String(value) && item.getAttribute('aria-disabled') === 'false'
-                && rows[rows.indexOf(item) - 1]?.value === 'issue-run' && item.getBoundingClientRect().height > 0;
-            }, toggle, enabled), 'Expected Art Director immediately after Issue Run, enabled=' + enabled);
+              const issue = rows.findIndex(row => row.value === 'issue-run');
+              return issue >= 0 && Object.entries(values).every(([key, value], index) => {
+                const item = rows[issue + index + 1];
+                return item?.value === key && item.getAttribute('aria-pressed') === String(value)
+                  && item.getAttribute('aria-disabled') === 'false' && item.getBoundingClientRect().height > 0;
+              });
+            }, expected), 'Expected Director preferences after Issue Run ' + JSON.stringify(expected));
           };
-          await open(true);
+          const expected = { [art]: true, [language]: true };
+          const persisted = {};
+          await open(expected);
           const original = await current(), saved = await settings();
-          assert.equal(original.automatic_art_director, true);
-          for (const enabled of [false, true]) {
-            await hub.dom.click(toggle);
-            await hub.wait(async () => (await settings()).automatic_art_director === enabled, 'Preference did not persist');
+          assert.equal(original[art], true);
+          assert.equal(original[language], true);
+          const reopened = [];
+          for (const key of [language, art, language, art]) {
+            expected[key] = !expected[key];
+            await hub.dom.click(toggle(key));
+            await hub.wait(async () => (await settings())[key] === expected[key], 'Preference did not persist');
             await hub.wait(async () => (await mountedRunner(browser, 'quick-state', connection.session))
-              ?.current.automatic_art_director === enabled, 'Missing Art Director readback');
-            await open(enabled);
-            assert.deepEqual(await current(), { ...original, automatic_art_director: enabled });
-            assert.deepEqual(await settings(), { ...saved, automatic_art_director: enabled });
+              ?.current?.[key] === expected[key], 'Missing Director readback');
+            await open(expected);
+            assert.deepEqual(await current(), { ...original, ...expected });
+            persisted[key] = expected[key];
+            assert.deepEqual(await settings(), { ...saved, ...persisted });
+            reopened.push({ ...expected });
           }
-          return { defaultEnabled: true, reopened: [false, true], unrelatedSettingsPreserved: true };
+          await hub.dom.click(toggle(language));
+          await hub.wait(async () => (await settings())[language] === false, 'Language preference did not persist');
+          await hub.wait(async () => (await mountedRunner(browser, 'quick-state', connection.session))
+            ?.current?.[language] === false, 'Missing final readback');
+          await hub.addRunner();
+          const fresh = await visibleConnection(browser, runnerRoot);
+          assert.notEqual(fresh.session, connection.session);
+          await open({ [art]: true, [language]: false });
+          await hub.wait(async () => (await mountedRunner(browser, 'quick-state'))?.loading === false,
+            'New Runner catalog still loading');
+          const reconnected = (await inspection(browser, fresh)).result.reply;
+          for (const key of [art, language]) {
+            assert.equal(reconnected.current[key], key === art);
+            assert.equal(reconnected.next_execution[key], key === art);
+          }
+          return { defaultEnabled: true, reopened, freshConnection: true, unrelatedSettingsPreserved: true };
         }
         if (isolated?.startupDefaults) {
           const before = (await snapshot()).observation.run_mode;

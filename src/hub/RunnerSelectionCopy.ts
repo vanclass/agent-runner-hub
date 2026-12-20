@@ -38,6 +38,7 @@ const labels = {
   provider: 'quick.provider', account: 'fields.account', model: 'fields.model', reasoning_effort: 'config.reasoning',
   service_tier: 'quick.fastMode', run_mode: 'fields.runMode', root: 'config.root', target: 'fields.target',
   automatic_art_director: 'quick.artDirector',
+  automatic_language_director: 'quick.languageDirector',
 } satisfies Record<SettingKey, MessageKey>;
 
 export async function applySelections(session: Pick<RunnerSession, 'control' | 'quick' | 'ownsAssignment' | 'view' | 'hubSelections'>,

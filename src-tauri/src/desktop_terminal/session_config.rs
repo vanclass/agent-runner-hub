@@ -24,7 +24,13 @@ pub struct SettingApplication {
     #[serde(skip_serializing_if = "Option::is_none")] pub post_run_actions: Option<Vec<PostRunAction>>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct NextExecution { pub model: Model, pub service_tier: String }
+pub struct NextExecution {
+    pub model: Model, pub service_tier: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub automatic_art_director: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub automatic_language_director: Option<bool>,
+}
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct PostRunAction {
     #[serde(skip_serializing_if = "Option::is_none")] pub presentation_disposition: Option<Value>,
@@ -64,8 +70,10 @@ pub struct Desired {
     pub run_mode: Option<Option<String>>,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub root: Option<Option<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub automatic_art_director: Option<bool>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub automatic_language_director: Option<bool>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "operation", deny_unknown_fields)]
@@ -221,7 +229,9 @@ impl Request {
 pub struct Settings { pub target: String, pub account: Account, pub model: Model,
     pub service_tier: String, pub run_mode: String, pub root: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub automatic_art_director: Option<bool> }
+    pub automatic_art_director: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub automatic_language_director: Option<bool> }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct TargetOption { pub id: String, pub owner: String, pub project: String }
 #[derive(Clone, Debug, Deserialize, Serialize)]

@@ -8,7 +8,7 @@ import { EditAccountAvatarButton } from './AccountAvatar';
 import { accountAvatarKey, isAccountAvatarKey } from './accountAvatars';
 import type { RunnerTabAppearance } from './RunnerTabAppearance';
 import { DirectRootForm } from './DirectoryInput';
-import type { SubagentRole } from './runnerConfigContract';
+import { directors, type SubagentRole } from './runnerConfigContract';
 import { modelCapabilities, modelLabel, modelSelectionId, optionLabel, type EntryCatalog } from './RunnerOptionCatalogs';
 import { useStartupStars } from './StartupStars';
 import type { DefaultControl } from './startupDefaults';
@@ -374,11 +374,14 @@ export function QuickSettings({ catalog, startupControl = catalog.startupControl
             : row(mode, runModeLabel(mode), mode === run_mode,
                 () => apply({ run_mode: mode }), { reserved: mode === reserved.run_mode });
             if (preconfigure || mode !== 'issue-run') return [option];
-            const enabled = selection.automatic_art_director;
-            return [option, <QuickOption key="automatic_art_director" value="automatic_art_director" toggle action
-              label={t('quick.artDirector')} description={t('quick.artDirectorHelp')}
-              selected={enabled === true} unavailable={typeof enabled !== 'boolean'}
-              reason={blocked?.('automatic_art_director')} onSelect={() => apply({ automatic_art_director: !enabled })} />];
+            return [option, ...directors.map(key => {
+              const enabled = selection[key];
+              if (typeof enabled !== 'boolean') return null;
+              return <QuickOption key={key} value={key} toggle action
+                label={t(key === 'automatic_art_director' ? 'quick.artDirector' : 'quick.languageDirector')}
+                description={t('quick.artDirectorHelp')} selected={enabled}
+                reason={blocked?.(key)} onSelect={() => apply({ [key]: !enabled })} />;
+            })];
           }),
         ];
       }
