@@ -156,6 +156,14 @@ export class RunnerPages {
     this.refresh();
   }
 
+  private beginReplayPage(reference: RecoveryReference, replayMode: string, incomplete = false) {
+    this.live = { reference, replayMode, links: [], completed: false, incomplete };
+    this.records.push(this.live);
+    if (this.following) this.selected = this.live;
+    this.publish();
+    return this.live;
+  }
+
   observe(control: RunnerControl) {
     if (this.owner && control !== this.owner) return;
     const id = control.sessionId;
@@ -177,15 +185,16 @@ export class RunnerPages {
       const { history, outcome, connectedRunMode } = control.recovery;
       if (reference && connectedRunMode && outcome === 'recovered'
         && (history === 'displayed' || history === 'uncorrelated' || history === 'incomplete')) {
-        this.live = { reference, replayMode: connectedRunMode, links: [], completed: false,
-          incomplete: history === 'incomplete' };
-        this.records.push(this.live);
-        if (this.following) this.selected = this.live;
-        this.publish();
+        this.beginReplayPage(reference, connectedRunMode, history === 'incomplete');
       } else {
         this.capture.dispose();
         this.capture = undefined;
       }
+    }
+    if (this.live?.replayMode === 'task-run' && !this.live.incomplete && same(reference, this.live.reference)
+      && control.recovery.outcome === 'recovered' && control.recovery.history === 'incomplete') {
+      this.live.incomplete = true;
+      this.publish();
     }
     if (this.settle(control)) this.publish();
     const cold = this.cold;
@@ -339,19 +348,26 @@ export class RunnerPages {
     // checkpoint already identifies the admitted cuts. start also separates
     // deleted occurrences without readmitting them.
     if (batch <= (this.replay.get(writer) ?? 0)) return this.start(key, writer, batch);
-    const page = this.live;
+    let page = this.live;
     const reader = this.connection;
     const recovery = this.owner?.recovery;
+    const pendingTask = !page && this.capture && recovery?.busy && recovery.saved?.reference?.family === 'task-run'
+      ? recovery.saved.reference : undefined;
     const startup = !this.owner?.work?.latestLiveAllocation && (this.cold || recovery?.busy
       || this.continuation || page?.replayMode || !page && (recovery?.saved?.reference || this.fallback));
     if (!reader && startup) return;
-    if (!reader || !startup && (!page || !page.selector && !page.replayMode
+    if (!reader || !startup && !pendingTask && (!page || !page.selector && !page.replayMode
       || page !== this.continuation && (page.completed || !page.reference)))
       return this.start(key, writer, batch);
     return reader.opening(boundary).then(selector => {
       if (reader !== this.connection) return;
       // A Direct generation can emit startup output before any turn is bound.
       if (startup && !selector && !this.owner?.work?.latestLiveAllocation) return;
+      // The first live Task boundary can follow replay bytes before the control
+      // receipt, or the receipt can create the page during the binding read.
+      if (pendingTask && selector && coversPage(selector, pendingTask) && this.capture) {
+        page = this.live ?? this.beginReplayPage(pendingTask, pendingTask.family);
+      }
       if (!page) return this.start(key, writer, batch);
       if (this.live !== page) return;
       if (selector && page.replayMode && page.reference?.family !== 'direct-run' && coversPage(selector, page.reference)) {

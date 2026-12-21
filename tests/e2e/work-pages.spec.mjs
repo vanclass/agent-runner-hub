@@ -124,6 +124,38 @@ test('attachment restores selected cells before Local Control without reviving a
   expect(result).toEqual({ count: 3, selected: ['body 3'], earlier: ['body 1'], live: ['body 4'] });
 });
 
+for (const timing of ['early', 'late']) test('cold Task replay survives ' + timing + ' receipt', async ({ page }) => {
+  await setup(page);
+  const result = await page.evaluate(async timing => {
+    const { pages, control, bind, packet, send, lines } = window.pagesTest;
+    const reference = { family: 'task-run', repository_namespace: 'repo', task_number: '1', task_workload_id: '1' };
+    const recovery = control.recovery = { saved: { reference }, busy: true };
+    pages.bind(control, undefined, true, () => {});
+    recovery.pageReplay(reference);
+    const history = Array.from({ length: 42 }, (_, i) => 'Step ' + i);
+    await send(packet('history', history.join('\r\n'), { start: false, end: false }).replace('"live"', '"replay"'));
+    const before = await lines();
+    const receipt = () => {
+      Object.assign(recovery, { history: 'incomplete', outcome: 'recovered', busy: false,
+        connectedReference: reference, connectedRunMode: 'task-run' });
+      pages.observe(control);
+    };
+    if (timing === 'early') receipt();
+    await send(bind(1, 'resume') + packet('resume', 'Paused', { end: false }));
+    if (timing === 'late') receipt();
+    const after = await lines();
+    await send(bind(2, 'next') + packet('next', 'Other task'));
+    const next = await lines();
+    pages.select(1);
+    return { before, after, next, count: pages.count, previous: await lines() };
+  }, timing);
+  expect(result.before).toHaveLength(42);
+  expect(result.after).toEqual([...result.before, 'Paused']);
+  expect(result.next).toEqual(['Other task']);
+  expect(result.count).toBe(2);
+  expect(result.previous).toEqual([...result.after, 'Terminal history restoration could not be confirmed.']);
+});
+
 test('generation startup cuts without a turn keep cold replay on the main page', async ({ page }) => {
   await setup(page);
   const result = await page.evaluate(async () => {

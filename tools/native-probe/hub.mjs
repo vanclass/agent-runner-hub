@@ -127,6 +127,8 @@ export async function runProbe(args, { smoke = false } = {}) {
   cases.push(issueSidebarLifecycle(values.get('--producer-source')));
   if (process.platform === 'win32') cases.push(taskRecoveryToast(values.get('--producer-source')),
     taskRecoveryToast(values.get('--producer-source'), true),
+    taskRecoveryToast(values.get('--producer-source'), false, 'observed'),
+    taskRecoveryToast(values.get('--producer-source'), false, 'incomplete'),
     taskRecoveryToast(values.get('--producer-source'), false, true),
     taskPreparationToast(values.get('--producer-source')));
   if (process.platform === 'win32') cases.push(issueSidebarLifecycle(values.get('--producer-source'), 'domain-continuity'));

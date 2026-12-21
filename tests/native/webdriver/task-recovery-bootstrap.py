@@ -150,6 +150,39 @@ def supervise(case, runner, state):
     case.enterContext(patch.object(runner, "_local_task_detach", interrupt_once))
 
 
+def seed_recovery_history(runner, state, coverage):
+    from runner.presentation.event_contract import EventOutputChannel, EventPresentation
+    from runner.presentation.output_queue import OutputPublicationQueue
+    from runner.presentation.terminal_history import RecordingScope, TerminalHistory
+    from runner.recovery.replay import source_for_recovered_state
+
+    source = source_for_recovered_state(runner._state_store.storage, state)
+    queue = OutputPublicationQueue()
+    from runner.presentation.presentation_journal import JOURNAL_NAME, record_instruction
+    runner.console.terminal_history.retire()
+    seed = source.root / "fixture"
+    seed.mkdir()
+    workload = state.references.active_task_workload_id
+    binding = dict(source.owner, task_workload_id=workload)
+    history = queue.terminal_history = TerminalHistory()
+    history.bind(RecordingScope(state.identity.session_id, seed / "terminal_history.txt",
+        seed / JOURNAL_NAME, tuple(source.owner.items()), tuple(binding.items())))
+    record_instruction(seed / JOURNAL_NAME, source.owner, binding, state.task.instruction_text,
+        source="task_input", key=f"task_input:{workload}:submitted")
+    for i in range(885):
+        start, stop = i * 2396 // 885, (i + 1) * 2396 // 885
+        body = "\n".join(f"Record {n:04d}  " + "history " * 5 + ("end!" if n < 971 else "end") for n in range(start, stop))
+        queue.append_event(EventPresentation(body, EventOutputChannel.RAW,
+            styled_fragments=(("class:presentation-success", body),)))
+    queue.acknowledge_publication(queue.prepare_publication(max_records=885, max_bytes=137543))
+    if coverage == "incomplete":
+        history.note("coverage_gap", {"reason": "interrupted_capture"})
+    history.retire()
+    for name in ("terminal_history.txt", JOURNAL_NAME):
+        (seed / name).replace(source.root / name)
+    seed.rmdir()
+
+
 def run(args, installation, signals, case):
     session = args.session_id
     assert Path(args.repo_root).resolve() == installation and args.command == "run"
@@ -157,6 +190,7 @@ def run(args, installation, signals, case):
     os.environ.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_ALLOW_PROTOCOL="file",
                       GIT_TERMINAL_PROMPT="0", PATH=str(Path(toolchain["git"]).parent) + os.pathsep + os.environ["PATH"])
     restart = (signals / "restart").exists()
+    coverage = next((kind for kind in ("incomplete", "observed") if (signals / kind).exists()), None)
     cold_task = (signals / "cold-task").exists()
     retained = json.loads((signals / "waiting.json").read_bytes()) if restart else None
     root = installation / "children" / (retained["session"] if restart else session)
@@ -201,6 +235,11 @@ def run(args, installation, signals, case):
             case.enterContext(patch.object(SessionConfigAPI, "_apply", unreadable))
     elif probe and (signals / "mixed").is_file():
         runner, state, target = availability(case, root, session, mixed=args.hub_presentation)
+    elif coverage and restart:
+        inputs = runner_inputs.make_inputs
+        with patch.object(runner_inputs, "make_inputs", lambda *a, **kw:
+                          replace(inputs(*a, **kw), hub_presentation=args.hub_presentation)):
+            runner, state, target = successor(case, root, session, retained)
     else:
         runner, state, target = (successor(case, root, session, retained) if restart else create(case, root, session))
     cleanup_failure = (signals / "cleanup-failure").exists()
@@ -281,7 +320,31 @@ def run(args, installation, signals, case):
     transport = runner._task_run_task_end_owner._notification._transport
     transport.send = lambda *a, **kw: {"telegram_final_state": "SKIPPED", "attempted_send": False, "attempt_count": 0}
     started = False
+    if coverage and restart:
+        from tests.test_recovery_replay import MainBufferTerminalSurface, _control
+        from runner.platform.terminal import CURRENT_TERMINAL_PLATFORM
+        surface = MainBufferTerminalSurface(output=sys.stdout, terminal_control_owner=_control(),
+            hub_presentation=True, geometry_probe=lambda: CURRENT_TERMINAL_PLATFORM.exclusive_console_size(sys.stdout))
+        case.addCleanup(surface.close)
+        runner.console.set_output_sink(surface)
+        surface.output_queue.terminal_history = runner.console.terminal_history
+        backend.terminal_geometry_control = surface.terminal_geometry_control
+        surface.start()
+        assert surface.wait_until_first_render()
     with local_control_launch(args) as channel:
+        if coverage and restart:
+            send_reply = channel._send
+
+            def observe_reply(message):
+                if "recovery_status" in message:
+                    # Model a slower control reply while ConPTY drains independently.
+                    if coverage == "incomplete":
+                        time.sleep(5)
+                    save_json(signals / "receipt.json", {key: message.get(key) for key in
+                        ("recovery_status", "historical_replay", "automatic_work_started")})
+                return send_reply(message)
+
+            case.enterContext(patch.object(channel, "_send", observe_reply))
         if probe:
             runner._read_account_status_for_profile = lambda *a, **kw: account_fixtures.available_account_result()
             # Delay only the scripted peer's response. Runner owns Turn start, live control and release.
@@ -527,7 +590,9 @@ def run(args, installation, signals, case):
                     if not path.exists():
                         work, = runner._local_work_evidence.discover(0, 100)["works"]
                         assert work["state"] == "suspended" and work["outcome"] == "pending"
-                        if cold_task and not restart:
+                        if coverage and not restart:
+                            seed_recovery_history(runner, state, coverage)
+                        elif cold_task and not restart:
                             from runner.recovery.replay import source_for_recovered_state
                             source = source_for_recovered_state(runner._state_store.storage, state)
                             body = "Execution output\n" + LIMIT + "\nSuspended until capacity resets.\n"

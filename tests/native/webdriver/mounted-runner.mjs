@@ -313,6 +313,52 @@ export function mountedRunner(browser, operation, argument) {
           return terminal.getSelection();
         }
         case 'removal-risk': return session.removalRisk;
+        case 'trace-cold-output': {
+          if (window.coldOutput) return true;
+          const trace = window.coldOutput = { incoming: [], forwarded: [], commits: [], ranges: 0, openings: 0 };
+          const recovery = session.control.recovery, receipt = recovery.replayReceipt;
+          recovery.replayReceipt = function(reference, options, result) {
+            trace.negotiated = options.replay_history;
+            trace.receiptAt = trace.ranges;
+            return receipt.call(this, reference, options, result);
+          };
+          for (const [target, method, chunks] of [[session.output, 'receive', trace.incoming],
+            [terminal, 'write', trace.forwarded]]) {
+            const original = target[method];
+            target[method] = function(bytes, ...args) {
+              if (bytes instanceof Uint8Array) chunks.push(bytes);
+              return original.call(this, bytes, ...args);
+            };
+          }
+          terminal.parser.registerOscHandler(6975, body => {
+            const frame = JSON.parse(body);
+            if (frame.event === 'coverage') trace.coverage = frame.status;
+            if (frame.event === 'range' && frame.origin === 'replay') trace.ranges++;
+            if (frame.event === 'work_start') {
+              trace.openings++;
+              trace.opening = { ranges: trace.ranges, base: terminal.buffer.normal.baseY,
+                busy: session.control.recovery.busy, page: !!session.presentation.pages.live };
+            }
+            if (frame.event === 'commit') trace.commits.push([trace.ranges, terminal.buffer.normal.baseY]);
+            return false;
+          });
+          return true;
+        }
+        case 'cold-output': {
+          const { incoming, forwarded, commits, ...trace } = window.coldOutput;
+          const inspect = chunks => {
+            const bytes = new Uint8Array(chunks.reduce((size, chunk) => size + chunk.length, 0));
+            let offset = 0;
+            for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
+            const output = new TextDecoder().decode(bytes);
+            return { bytes, rows: [...output.matchAll(/Record (\d{4})/g)].map(match => Number(match[1])) };
+          };
+          const raw = inspect(incoming), sent = inspect(forwarded);
+          return { ...trace, received: raw.bytes.length, forwarded: sent.bytes.length,
+            equal: raw.bytes.length === sent.bytes.length && raw.bytes.every((b, i) => b === sent.bytes[i]),
+            markers: raw.rows.length, ordered: raw.rows.every((n, i) => n === i),
+            commits: commits.length, lastReplay: commits.find(([count]) => count === trace.ranges) };
+        }
         case 'trace-pty-provenance': {
           if (window.__ptyProvenanceTrace) return false;
           const trace = { frames: [], removedRows: 0 };

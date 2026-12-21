@@ -127,7 +127,46 @@ export function taskPreparationToast(source) {
   });
 }
 
+async function checkHistory(browser, hub, initial) {
+  const markers = ['Record 0000', 'Record 1198', 'Record 2395'];
+  const check = async buffer => {
+    const rows = [...buffer.full.matchAll(/Record (\d{4})/g)].map(match => Number(match[1]));
+    assert.equal(rows.length, 2396);
+    assert.ok(rows.every((n, i) => n === i));
+    for (const marker of markers) {
+      const line = buffer.full.split('\n').findIndex(row => row.includes(marker));
+      const { viewportY } = await hub.terminal.buffer();
+      await hub.terminal.scroll(line - viewportY);
+      const cell = await mountedRunner(browser, 'cell-style',
+        { ...buffer.identity, generation: buffer.generation, line, offset: 0 });
+      assert.ok(cell?.bold && cell.rgb !== null, 'Missing historical style ' + marker);
+      console.log('Sample', marker, line, cell);
+      await hub.wait(async () => (await mountedRunner(browser, 'displayed-rows',
+        { ...buffer.identity, generation: buffer.generation }))?.some(row => row.text.includes(marker)),
+      'Missing displayed ' + marker);
+    }
+  };
+  await check(initial);
+  await hub.tabs.selectSingleEntry();
+  await hub.tabs.select(initial.identity.tab);
+  const { x, y, width, height } = await browser.getWindowRect();
+  await browser.execute(() => window.__TAURI_INTERNALS__.invoke('plugin:window|show', { label: 'main' }));
+  await browser.setWindowRect(x, y, width + 120, height + 60);
+  await hub.wait(async () => {
+    const state = await mountedRunner(browser, 'geometry-state');
+    return !state.fitting && state.cols !== initial.cols && state.cols === state.fit?.cols;
+  }, 'Resize').catch(async error => {
+    console.log('Geometry', await mountedRunner(browser, 'geometry-state'));
+    throw error;
+  });
+  const resized = await hub.terminal.buffer();
+  await check(resized);
+  await hub.terminal.scroll('bottom');
+  console.log('Recovered dimensions', [initial.cols, initial.rows], [resized.cols, resized.rows]);
+}
+
 export function taskRecoveryToast(source, restartTab = false, coldTask = false) {
+  const coverage = typeof coldTask === 'string' ? coldTask : undefined;
   let installation, signals, producer;
   const signal = name => fs.writeFile(path.join(signals, name), '', { flag: 'wx' });
   const read = async name => {
@@ -153,6 +192,7 @@ export function taskRecoveryToast(source, restartTab = false, coldTask = false) 
       signals = path.join(installation, 'signals');
       producer = await stageProducer(source, installation, true, './task-recovery-bootstrap.py');
       if (restartTab) await signal('restart-pages');
+      if (coverage) await signal(coverage);
       if (coldTask) await signal('cold-task');
       await browser.waitUntil(() => browser.execute(() => !!document.querySelector('.installation-setup[open]')));
       const [sound] = await bundledSoundNames();
@@ -256,8 +296,18 @@ export function taskRecoveryToast(source, restartTab = false, coldTask = false) 
     },
   });
   if (coldTask) return defineNativeCase({
-    id: 'task-suspended-cold', presentation: 'nonactivating', ready: recovery.ready, run: recovery.run,
+    id: 'task-suspended-' + (coverage ?? 'cold'), presentation: 'nonactivating', ready: recovery.ready, run: recovery.run,
     async afterRestart(browser, { tab, original }) {
+      if (coverage) {
+        const hub = new HubActions(browser);
+        await hub.wait(async () => (await hub.tabs.inventory()).domains.some(d => d.tabs.some(t => t.id === tab)), 'Reload');
+        await hub.tabs.select(tab);
+        await browser.waitUntil(() => mountedRunner(browser, 'trace-cold-output'));
+        const receipt = await wait(browser, 'receipt');
+        console.log('Recovery receipt', receipt);
+        assert.equal(receipt.recovery_status, 'recovered');
+        assert.equal(receipt.historical_replay.provenance_coverage, coverage);
+      }
       const recovered = await wait(browser, 'recovered');
       assert.equal(recovered.workload, original.workload);
       assert.notEqual(recovered.session, original.session);
@@ -266,6 +316,33 @@ export function taskRecoveryToast(source, restartTab = false, coldTask = false) 
     },
     async observe(browser) {
       const hub = new HubActions(browser);
+      if (coverage) {
+        await hub.wait(async () => (await hub.terminal.buffer()).full.includes('User action required'),
+          'Recovery guidance', settlementMs);
+        const buffer = await hub.terminal.buffer();
+        const status = await mountedRunner(browser, 'page-status');
+        const trace = await mountedRunner(browser, 'cold-output');
+        const warning = await browser.execute(() => [...document.querySelectorAll('.runner-status-incident')]
+          .some(el => el.checkVisibility() && el.textContent.includes('Runner restored only part')));
+        console.log('Cold replay', coverage, status.viewport, trace, warning, buffer.baseY,
+          buffer.full.match(/Record \d{4}/g)?.length);
+        if (coverage === 'incomplete') assert.ok(trace.opening.busy && !trace.opening.page);
+        assert.ok(/Record 2395[\s\S]+Recovery complete[\s\S]+Paused[\s\S]+\/resume[\s\S]+User action required/.test(buffer.full),
+          'History missing before recovery guidance');
+        assert.deepEqual(status.work, ['suspended']);
+        assert.equal(trace.negotiated, true);
+        assert.equal(status.recovered, 'recovered');
+        assert.equal(status.replay, coverage === 'observed' ? 'displayed' : 'incomplete');
+        assert.equal(warning, coverage === 'incomplete');
+        assert.equal(status.selected, 0);
+        assert.equal(status.count, 1);
+        assert.equal(trace.coverage, coverage);
+        assert.equal(trace.markers, 2396);
+        assert.ok(trace.equal && trace.ordered && trace.lastReplay);
+        assert.equal(trace.ranges, 885);
+        await checkHistory(browser, hub, buffer);
+        return { status, trace };
+      }
       await hub.wait(async () => (await hub.terminal.buffer()).full.includes('Suspended until capacity resets.'),
         'Suspension guidance');
       const { full } = await hub.terminal.buffer();
