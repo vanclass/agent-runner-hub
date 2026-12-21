@@ -40,6 +40,7 @@ export function RunnerQuickSettings({ session }: { session: RunnerSession }) {
       } } : undefined}
     design={design} locationLabel={locationLabel}
     busy={pending || session.roles.pending} unavailable={!session.actions.quickSettings || session.roles.pending}
+    releaseNotice={key => config.capability?.reservation_consent === true && config.settingApplication(key) === 'reservation'}
     blocked={key => tr(session.actions.setting(key).reason) || undefined}
     onChange={change => {
       if ('provider' in change) {

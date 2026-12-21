@@ -212,6 +212,32 @@ test('session submission verifies a no-op without Apply and rejects duplicate En
   expect(result.applies).toEqual([]); expect(result.submits).toHaveLength(1);
 });
 
+test('Retained tuning follows setting_application across suspension and resume admission', async ({ page }) => {
+  await open(page, { quick: true });
+  for (const mode of ['unavailable', 'reservation']) {
+    await page.evaluate(async mode => {
+      const f = window.__nativeFixture, s = f.sessions.get('pty-1'), c = s.feature.config;
+      s.feature.features.sessionConfig.independent_quick_settings = true;
+      const observation = s.control.observation;
+      observation.execution.owned_execution_alive = false;
+      observation.execution.fresh_work_eligible = false;
+      observation.attention.suspension_status = mode === 'reservation' ? 'none' : 'active';
+      Object.assign(c.availability, { model: false, service_tier: false });
+      const previous = c.configuration.bind(c);
+      c.configuration = () => ({ ...previous(), setting_application: { model: mode, reasoning_effort: mode,
+        service_tier: mode, target: 'reservation', run_mode: 'reservation' } });
+      await f.publish('pty-1', true);
+    }, mode);
+    for (const [name, value] of [['Model', 'm2'], ['Reasoning effort', 'high'], ['Fast Mode', 'fast'],
+      ['Run Mode', 'issue-run']]) {
+      await quickField(page, name).click();
+      await expect(quickMenu(page).locator('.quick-option[value="' + value + '"]')).toHaveAttribute(
+        'aria-disabled', String(name !== 'Run Mode' && mode === 'unavailable'));
+      await page.keyboard.press('Escape');
+    }
+  }
+});
+
 test('Quick Settings show Runner availability and next-execution values during work', async ({ page }) => {
   await open(page, { quick: true });
   const terminal = page.locator('.xterm-rows');
@@ -243,6 +269,31 @@ test('Quick Settings show Runner availability and next-execution values during w
   await expect(quickField(page, 'Fast Mode')).toHaveAttribute('aria-description', 'Next execution: Fast on');
   const frozen = await page.evaluate(owner => window.__nativeFixture.sessions.get(owner).control.observation.selection, owner);
   expect(frozen).toMatchObject({ model: 'm0', reasoning_effort: 'medium', service_tier: 'default' });
+});
+
+for (const aggregate of [true, false]) test('Separate aggregate and step publication · ' + aggregate, async ({ page }) => {
+  await open(page, { quick: true });
+  await page.evaluate(aggregate => {
+    const c = window.__nativeFixture.sessions.get('pty-1').feature.config;
+    c.applyOutcome = 'failed';
+    const changed = c.changed;
+    c.changed = () => {
+      const r = c.features.results.findLast(r => r.operation === 'session_config.apply' && r.phase === 'completed');
+      if (r?.reply?.results[0]) {
+        const disposition = published => published ? 'runner_published' : 'client_required';
+        Object.assign(r, { code: 'AGGREGATE_ERROR', diagnostics: ['aggregate detail'],
+          presentation_disposition: disposition(aggregate) });
+        Object.assign(r.reply.results[0], { code: 'STEP_ERROR', diagnostics: ['step detail', 'secondary error'],
+          presentation_disposition: disposition(!aggregate) });
+      }
+      changed();
+    };
+  }, aggregate);
+  await chooseQuick(page, 'Model', 'm2');
+  const feedback = page.locator('.runner-output-diagnostic');
+  await expect(feedback).toContainText(aggregate ? 'secondary error' : 'aggregate detail');
+  await expect(feedback).toContainText(aggregate ? 'STEP_ERROR' : 'AGGREGATE_ERROR');
+  await expect(feedback).not.toContainText(aggregate ? 'AGGREGATE_ERROR' : 'STEP_ERROR');
 });
 
 for (const published of [true, false]) test(`Quick Settings ${published ? 'leaves a published setting failure in the log' : 'shows a silent setting failure'}`, async ({ page }) => {
@@ -327,10 +378,11 @@ test('Quick Settings wait for the original reservation receipt and observe settl
     const operation = 'session_config.confirm_reservation';
     const cap = s.feature.features.sessionConfig;
     cap.independent_quick_settings = true;
+    cap.reservation_consent = true;
     cap.operations.push(operation);
     s.control.observation.execution.owned_execution_alive = true;
     const configuration = c.configuration.bind(c);
-    c.configuration = () => ({ ...configuration(), setting_application: { run_mode: 'reservation' },
+    c.configuration = () => ({ ...configuration(), setting_application: { run_mode: 'reservation', target: 'reservation' },
       pending_settings: c.pendingSettings ?? {}, post_run_actions: c.actions ?? [] });
     const plan = c.plan.bind(c);
     c.plan = desired => ({ ...plan(desired), plan_status: 'confirmation_required',
@@ -361,7 +413,7 @@ test('Quick Settings wait for the original reservation receipt and observe settl
   await page.evaluate(async () => {
     const f = window.__nativeFixture, c = f.sessions.get('pty-1').feature.config;
     const pending = c.requests.find(request => request.operation === 'session_config.confirm_reservation');
-    if (pending?.plan_id !== 'c'.repeat(64) || pending.revision !== 'a'.repeat(64)
+    if (pending?.reservation_consent !== undefined || pending?.plan_id !== 'c'.repeat(64) || pending.revision !== 'a'.repeat(64)
       || JSON.stringify(pending.desired) !== '{"run_mode":"issue-run"}' || f.commands.length)
       throw new Error('The confirmation did not retain exact plan evidence');
     const receipt = c.features.results.find(result => result.operation === pending.operation);
@@ -504,6 +556,28 @@ test('Account reservation retains the current account until Runner switches it',
   await expect(page.getByRole('dialog', { name: '계정', exact: true }).locator('.quick-heading')).toHaveText('계정');
 });
 
+test('Stale Provider consent never retries or requests a terminal confirmation', async ({ page }) => {
+  await open(page, { quick: true });
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture, s = f.sessions.get('pty-1');
+    const cap = s.feature.features.sessionConfig;
+    Object.assign(cap, { provider_reservation: true, reservation_consent: true, independent_quick_settings: true });
+    cap.operations.push('session_config.reserve_provider');
+    Object.assign(s.feature.config, { providerReservationAvailable: true, providerRejection: 'CONFIG_CONFIRMATION_STALE' });
+    s.feature.config.availability.provider = false;
+    await f.publish('pty-1', true);
+  });
+  await chooseQuick(page, 'Provider', 'Claude');
+  const notice = page.locator('.runner-output-diagnostic');
+  await expect(notice).toContainText('CONFIG_CONFIRMATION_STALE');
+  await expect(notice).not.toContainText('/provider');
+  await expect(quickField(page, 'Provider')).toHaveAccessibleName('Provider · Codex');
+  const attempts = await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.config.requests
+    .filter(r => r.operation === 'session_config.reserve_provider'));
+  expect(attempts).toHaveLength(1);
+  expect(attempts[0].reservation_consent).toBe('d'.repeat(64));
+});
+
 test('Quick Settings reserve a Provider and its Account while keeping the effective session', async ({ page }) => {
   const startup = { extraAccount: { agent_id: 'claude', profile_name: 'destination' } };
   await open(page, { quick: true, destinationCatalogs: ['accounts', 'models'],
@@ -517,7 +591,7 @@ test('Quick Settings reserve a Provider and its Account while keeping the effect
     if (changes === 'start') {
       for (const [id, session] of f.sessions) {
         const capability = session.feature.features.sessionConfig;
-        Object.assign(capability, { provider_reservation: true, dependent_account_reservation: true });
+        Object.assign(capability, { provider_reservation: true, dependent_account_reservation: true, reservation_consent: true });
         capability.operations.push('session_config.reserve_provider');
         if (id !== 'pty-1') await f.publish(id, true);
       }
@@ -547,6 +621,9 @@ test('Quick Settings reserve a Provider and its Account while keeping the effect
     await expect(page.locator('.runner-quick-settings')).toHaveAttribute('aria-busy', 'false');
   };
   await pick('Provider', 'Claude');
+  expect((await state()).requests.find(r => r.operation === 'session_config.reserve_provider')).toMatchObject({
+    expected_agent_id: 'codex', agent_id: 'claude', reservation_consent: 'd'.repeat(64),
+  });
   await expect(quickField(page, 'Provider')).toHaveAccessibleName('Provider · Codex');
   await quickField(page, 'Provider').click();
   await expect(quickMenu(page).getByRole('button', { name: 'Codex', exact: true })).toHaveAttribute('aria-current', 'true');
@@ -623,6 +700,47 @@ test('terminal menus and nested Back use the same composer without structured re
   }
   expect(await page.evaluate(() => window.__nativeFixture.commands.map(c => c.command))).toEqual(commands);
   expect(await page.evaluate(() => window.__nativeFixture.writes.length)).toBe(commands.length + 2);
+});
+
+test('Retained Account consent is carried once and stale evidence needs another decision', async ({ page }) => {
+  await open(page, { quick: true });
+  await composer(page).fill('preserved');
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture, s = f.sessions.get('pty-1'), c = s.feature.config;
+    const operation = 'session_config.confirm_reservation';
+    const capability = s.feature.features.sessionConfig;
+    capability.operations.push(operation);
+    Object.assign(capability, { reservation_consent: true, independent_quick_settings: true });
+    c.reservationAvailable = true;
+    c.holdOperation = operation;
+    const previous = c.plan.bind(c);
+    c.plan = desired => ({ ...previous(desired), changes: {}, plan_status: 'confirmation_required',
+      required_confirmations: ['release_context_in_runner_terminal'],
+      continuation: { operation, interaction_owner: 'runner_terminal' } });
+    await f.publish('pty-1', true);
+  });
+  await quickField(page, 'Account').click();
+  await expect(quickMenu(page)).toContainText('releases the current conversation');
+  await quickMenu(page).getByRole('button', { name: 'second', exact: true }).click();
+  const requests = () => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.config.requests
+    .filter(r => r.operation === 'session_config.confirm_reservation'));
+  const expected = [{ operation: 'session_config.confirm_reservation', api_version: 1,
+    desired: { account: { agent_id: 'codex', profile_name: 'second' } },
+    revision: 'a'.repeat(64), plan_id: 'c'.repeat(64), reservation_consent: 'c'.repeat(64) }];
+  await expect.poll(requests).toEqual(expected);
+  await expect(quickField(page, 'Account')).not.toHaveAttribute('aria-description', /Reserved/);
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture, c = f.sessions.get('pty-1').feature.config;
+    const { result } = c.pending.shift();
+    const code = 'CONFIG_CONFIRMATION_STALE';
+    Object.assign(result, { phase: 'completed', state: 'rejected', code, reply: {
+      api_version: 1, atomic: false, apply_status: 'rejected', results: [], outcome_unknown: false, code } });
+    await f.publish('pty-1', true);
+  });
+  await expect(page.locator('.runner-output-diagnostic')).toContainText('CONFIG_CONFIRMATION_STALE');
+  await expect(composer(page)).toHaveValue('preserved');
+  expect(await requests()).toEqual(expected);
+  expect(await page.evaluate(() => window.__nativeFixture.writes)).toEqual([]);
 });
 
 test('legacy Account consent remains available via a user-entered queue command', async ({ page }) => {

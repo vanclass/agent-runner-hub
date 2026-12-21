@@ -93,13 +93,17 @@ pub enum Request {
     #[serde(rename = "session_config.apply")]
     Apply { api_version: u32, desired: Desired, revision: String, plan_id: String },
     #[serde(rename = "session_config.confirm_reservation")]
-    ConfirmReservation { api_version: u32, desired: Desired, revision: String, plan_id: String },
+    ConfirmReservation { api_version: u32, desired: Desired, revision: String, plan_id: String,
+        #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+        reservation_consent: Option<String> },
     #[serde(rename = "session_config.providers")]
     Providers { api_version: u32 },
     #[serde(rename = "session_config.select_provider")]
     SelectProvider { api_version: u32, expected_agent_id: String, agent_id: String },
     #[serde(rename = "session_config.reserve_provider")]
-    ReserveProvider { api_version: u32, expected_agent_id: String, agent_id: String },
+    ReserveProvider { api_version: u32, expected_agent_id: String, agent_id: String,
+        #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+        reservation_consent: Option<String> },
 }
 fn text(value: &str) -> bool { !value.is_empty() && value == value.trim() && !value.contains('\0') }
 fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
@@ -148,11 +152,11 @@ impl Request {
                 && options_revision.as_deref().is_none_or(digest)
                 && (offset.unwrap_or_default() == 0 || options_revision.is_some()),
             Self::Apply { api_version, desired, revision, plan_id }
-            | Self::ConfirmReservation { api_version, desired, revision, plan_id } =>
+            | Self::ConfirmReservation { api_version, desired, revision, plan_id, .. } =>
                 *api_version == 1 && desired.valid() && digest(revision) && digest(plan_id),
             Self::Providers { api_version } => *api_version == 1,
             Self::SelectProvider { api_version, expected_agent_id, agent_id }
-            | Self::ReserveProvider { api_version, expected_agent_id, agent_id } =>
+            | Self::ReserveProvider { api_version, expected_agent_id, agent_id, .. } =>
                 *api_version == 1 && text(expected_agent_id) && text(agent_id),
         };
         if valid { Ok(()) } else { Err("INVALID_SESSION_CONFIG_REQUEST") }
@@ -205,7 +209,13 @@ impl Request {
                 Ok(Response::Catalog(page))
             },
             Self::Apply { .. } | Self::ConfirmReservation { .. } if packet.get("apply_status").is_some() =>
-                super::features::decode(packet).map(Response::Apply),
+                super::features::decode::<Apply>(packet).map(|mut reply| {
+                    for (step, raw) in reply.results.iter_mut().zip(packet["results"].as_array().into_iter().flatten()) {
+                        step.diagnostics = super::diagnostics(raw);
+                        if step.code.is_none() { step.code = super::result_code(raw); }
+                    }
+                    Response::Apply(reply)
+                }),
             Self::Providers { .. } if packet["status"] == "accepted" =>
                 super::features::decode(packet).map(Response::Providers),
             Self::SelectProvider { .. } | Self::ReserveProvider { .. } if packet.get("current_agent_id").is_some() =>
@@ -295,6 +305,7 @@ pub struct Continuation { pub operation: String, pub interaction_owner: String }
 pub enum Outcome { Success, Rejected, Cancelled, Failed, Unknown, NotAttempted }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Receipt { pub setting: String, pub outcome: Outcome, pub owner_status: Option<String>,
+    #[serde(skip_deserializing, skip_serializing_if = "Vec::is_empty")] pub diagnostics: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub presentation_disposition: Option<Value>,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub reserved_account: Option<Option<Account>>,
@@ -327,7 +338,8 @@ pub enum Response { Inspect(Inspection), Catalog(Catalog), TestSelection(TestSel
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ProviderOption { pub agent_id: String, pub label: String, pub selected: bool,
-    pub available: bool, pub disabled_reason: String }
+    pub available: bool, pub disabled_reason: String,
+    #[serde(skip_serializing_if = "Option::is_none")] pub reservation_consent: Option<String> }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ProviderAvailability {
     pub provider_immediate_available: Option<bool>,
@@ -342,6 +354,8 @@ pub struct Providers { pub api_version: u32, pub current_agent_id: String, pub p
 pub struct ProviderSelection { pub api_version: u32, pub current_agent_id: String,
     #[serde(skip_serializing_if = "Option::is_none")] pub presentation_disposition: Option<Value>,
     #[serde(flatten)] pub availability: ProviderAvailability,
+    #[serde(skip_serializing_if = "Option::is_none")] pub run_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub action_id: Option<String>,
     pub selection_outcome: Option<String>, pub reservation_outcome: Option<String>, pub reservation_changed: Option<bool>,
     pub changed: Option<bool>, pub code: Option<String>, pub required_confirmations: Option<Vec<String>>,
     pub interaction_owner: Option<String>, pub outcome_unknown: Option<bool>, pub reason: Option<String> }

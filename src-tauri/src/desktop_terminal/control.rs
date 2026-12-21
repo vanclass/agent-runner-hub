@@ -886,7 +886,7 @@ fn mask_diagnostic(text: &mut String) {
 }
 
 const DIAGNOSTIC_FIELDS: &[&str] = &["messages", "message", "failure_detail", "actual_result",
-    "expected_result", "recommended_next_action", "diagnostics"];
+    "expected_result", "recommended_next_action", "diagnostics", "codes", "operation", "step", "failed_step"];
 
 // Mask before the same fields reach both the ordered causes and typed feature replies.
 fn mask_diagnostic_fields(packet: &mut Value) {
@@ -895,7 +895,7 @@ fn mask_diagnostic_fields(packet: &mut Value) {
         Value::Array(items) => items.iter_mut().for_each(mask_diagnostic_fields),
         Value::Object(fields) => {
             for key in DIAGNOSTIC_FIELDS.iter().copied().chain([
-                "secondary_diagnostics", "task_operation", "warning", "plan", "errors", "reason",
+                "results", "secondary_diagnostics", "task_operation", "warning", "plan", "errors", "reason",
                 "child_reason", "retained_reason", "first_unproven_effect", "expected_condition",
                 "reissue_diagnostics",
             ]) {

@@ -9,6 +9,7 @@ import { copy, same, record, isInspection, isTestSelection, isSessionProvider, s
   type ConfigInspect, type ConfigPlan, type ConfigApply, type ConfigRequest, type FeatureSnapshot,
   type FeatureAdmission, type FeatureResult, type BoundTestSelection, type SessionProvider,
   isProviderCatalog, isProviderReservationReceipt, type ProviderCatalog, type ConfigAction } from './runnerConfigContract';
+import { runnerOwnsPresentation } from './runnerSubmission';
 
 export interface ConfigTransport {
   identity(): ConfigIdentity | undefined;
@@ -23,11 +24,10 @@ export type ConfigApplication = { receipt: FeatureResult; result?: ConfigApply;
   readbackScope?: { connection?: string; providerRevision: number };
   settingsVerifiedRevision?: number;
   verification: 'verified' | 'unavailable' | 'unknown' | 'observed' | 'different' };
-export function planDiagnostic(plan?: ConfigPlan | null): HubText {
+export function planDiagnostic(plan?: ConfigPlan | null, receipt?: FeatureResult): HubText {
   if (!plan?.errors.length && !plan?.recommended_next_action) return '';
-  return msg('config.requestFailed', {
-    code: [...plan.errors, plan.recommended_next_action].filter(Boolean).join('\n'),
-  });
+  const details = [...featureDetail(receipt).split('\n'), ...plan.errors, plan.recommended_next_action];
+  return msg('config.requestFailed', { code: [...new Set(details.filter(Boolean))].join('\n') });
 }
 export function confirmedSettings(application: ConfigApplication): ConfigDesired {
   const result = application.result;
@@ -89,7 +89,9 @@ export class RunnerConfigService {
       && this.actual?.availability[key] && this.actual.setting_application?.[key] === 'next_execution'
       ? 'next_execution' : 'unavailable';
     if (this.capability?.independent_quick_settings) {
-      const mode = this.observation?.session_config?.setting_application?.[key];
+      const mode = this.projection?.setting_application?.[key];
+      if (key === 'account' && this.projection?.account_reservation_available
+        || key === 'provider' && this.projection?.provider_reservation_available) return 'reservation';
       return mode === 'immediate' || mode === 'next_execution' || mode === 'reservation' ? mode : 'unavailable';
     }
     if (key === 'provider') {
@@ -103,9 +105,8 @@ export class RunnerConfigService {
   get providerAction() {
     if (this.capability?.independent_quick_settings) {
       const mode = this.settingApplication('provider');
-      if (mode === 'reservation' && this.supports('reserve_provider')) return 'reserve_provider';
-      // Runner owns live eligibility, including rejection during work.
-      return this.supports('select_provider') ? 'select_provider' : undefined;
+      if (mode === 'reservation') return this.supports('reserve_provider') ? 'reserve_provider' : undefined;
+      return mode === 'immediate' && this.supports('select_provider') ? 'select_provider' : undefined;
     }
     const reserve = this.supports('reserve_provider') && this.capability?.provider_reservation === true
       && (this.observation?.session_config ?? this.actual)?.provider_reservation_available === true;
@@ -230,10 +231,10 @@ export class RunnerConfigService {
     const operation = this.plan?.plan_status === 'ready' ? 'apply' : this.plan?.continuation && 'confirm_reservation';
     const plan = this.plan;
     if (plan?.errors.length) return false;
-    if (plan?.continuation && plan.steps.includes('account')
-      && (plan.impact.account_selection !== 'reservation' || plan.steps.length !== 1
-        || !('account' in plan.desired) || !plan.changes.account
-        || !same(plan.changes.account.to, plan.desired.account))) return false;
+    if (plan?.continuation && ('account' in plan.desired || plan.steps.includes('account'))
+      && (plan.impact.account_selection !== 'reservation' || plan.steps.length !== 1 || plan.steps[0] !== 'account'
+        || !('account' in plan.desired) || Object.keys(plan.desired).length !== 1
+        || plan.changes.account && !same(plan.changes.account.to, plan.desired.account))) return false;
     return !!operation && this.supports(operation) && !this.busy && !!this.plan
       && !this.blocksSettings([...this.settingKeys(this.plan.desired), ...this.plan.steps])
       && !!this.planned && this.planned.draftVersion === this.draftVersion
@@ -473,8 +474,23 @@ export class RunnerConfigService {
     this.error = '';
     this.activity = 'applying'; this.changed();
     try {
+      let consent: string | undefined;
+      if (action === 'reserve_provider' && this.capability?.reservation_consent) {
+        const connection = this.transport.connection?.(), revision = this.providerRevision;
+        // Shared installation options cannot authorize release of this session's conversation.
+        const discovery = await this.request({ operation: 'session_config.providers', api_version: 1 });
+        if (discovery.state !== 'accepted')
+          return { confirmed: false, receipt: discovery, code: featureDetail(discovery) || 'CONFIG_PROVIDER_INSPECTION_FAILED' };
+        const catalog = this.completion(discovery);
+        if (!isProviderCatalog(catalog)) throw new HubError('Hub session_config.providers: invalid Provider catalog');
+        const candidate = catalog.providers.find(option => option.agent_id === agentId);
+        if (!candidate || current !== catalog.current_agent_id || revision !== this.providerRevision
+          || connection !== this.transport.connection?.() || this.closed) throw new HubError(msg('config.identityChanged'));
+        if (!catalog.provider_reservation_available) throw new HubError(msg('assignment.unavailable'));
+        consent = candidate.reservation_consent;
+      }
       const receipt = await this.request({ operation: `session_config.${action}`, api_version: 1,
-        expected_agent_id: current, agent_id: agentId });
+        expected_agent_id: current, agent_id: agentId, ...(consent && { reservation_consent: consent }) });
       const reply = receipt.reply;
       if (receipt.phase === 'completed' && record(reply) && reply.api_version === 1) {
         if (receipt.state === 'rejected' && !reply.outcome_unknown)
@@ -499,8 +515,10 @@ export class RunnerConfigService {
         this.optionsEpoch++;
         this.providerRecoveryError = '';
       }
-      this.error = msg('quick.outcome', { status: msg(this.providerOutcomeUnknown ? 'config.receiptUnknown' : 'config.notSent'),
-        code: featureDetail(receipt) || `Hub ${receipt.operation}: expected correlated Provider selection` });
+      const status = msg(this.providerOutcomeUnknown ? 'config.receiptUnknown' : 'config.notSent');
+      const code = runnerOwnsPresentation(receipt.presentation_disposition) ? receipt.decodeError
+        : featureDetail(receipt) || `Hub ${receipt.operation}: expected correlated Provider selection`;
+      this.error = code ? msg('quick.outcome', { status, code }) : status;
     } catch (reason) { this.error = errorText(reason); }
     finally { if (!this.closed) this.activity = 'idle'; this.changed(); }
   }
@@ -971,7 +989,8 @@ export class RunnerConfigService {
     this.confirmations.delete(application);
     notify?.(application);
   }
-  async apply(onConfirmed?: (application: ConfigApplication) => void, stillApplicable?: () => boolean) {
+  async apply(onConfirmed?: (application: ConfigApplication) => void, stillApplicable?: () => boolean,
+    explicitAccountReservation = false) {
     if (!this.canApply || !this.plan || !this.planned) return;
     const plan = copy(this.plan), before = copy(this.settings), { identity, connection } = this.planned;
     const providerRevision = this.providerRevision;
@@ -980,7 +999,10 @@ export class RunnerConfigService {
       if (stillApplicable && !stillApplicable()) return;
       this.activity = 'applying'; this.changed();
       const receipt = await this.request({ operation: plan.continuation?.operation ?? 'session_config.apply', api_version: 1,
-        desired: copy(plan.desired), revision: plan.revision, plan_id: plan.plan_id! });
+        desired: copy(plan.desired), revision: plan.revision, plan_id: plan.plan_id!,
+        ...(explicitAccountReservation && this.capability?.reservation_consent && plan.continuation
+          && plan.plan_status === 'confirmation_required' && 'account' in plan.desired
+          && { reservation_consent: plan.plan_id! }) });
       const reply = receipt.phase === 'completed' ? receipt.reply : undefined;
       const valid = isApply(reply, plan);
       const ownerRejected = receipt.state === 'rejected' && valid && reply.apply_status === 'rejected' && reply.results.length === 0;
@@ -998,8 +1020,7 @@ export class RunnerConfigService {
       this.publishConfirmation(application);
       this.plan = undefined; this.planned = undefined; this.catalog = undefined;
       if (ownerRejected) {
-        this.error = reply.code === 'CONFIG_REVISION_STALE' ? msg('config.stalePlan')
-          : msg('config.requestFailed', { code: featureDetail(receipt) || reply.code || 'CONFIG_REQUEST_REJECTED' });
+        this.error = msg('config.requestFailed', { code: featureDetail(receipt) || reply.code || 'CONFIG_REQUEST_REJECTED' });
       }
       if (!valid) {
         const detail = featureDetail(receipt);

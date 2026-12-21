@@ -82,6 +82,7 @@ pub struct Capability { pub version: u32, pub operations: Vec<String>, pub optio
     #[serde(default)] pub destination_catalogs: Vec<String>,
     #[serde(default)] pub provider_selection_scope: Option<String>,
     #[serde(default)] pub provider_reservation: bool,
+    #[serde(default)] pub reservation_consent: bool,
     #[serde(default)] pub dependent_account_reservation: bool,
     #[serde(default)] pub independent_quick_settings: bool,
     #[serde(default)] pub latest_model_selection: bool,
@@ -110,6 +111,9 @@ impl Capability {
             && match request {
                 Request::SessionConfig(session_config::Request::Inspect { execution_context: Some(_), agent_id, .. }) =>
                     self.test_account_selection && agent_id.as_ref().is_some_and(|id| self.test_account_providers.contains(id)),
+                Request::SessionConfig(session_config::Request::ConfirmReservation { reservation_consent: Some(_), .. }
+                    | session_config::Request::ReserveProvider { reservation_consent: Some(_), .. })
+                    if !self.reservation_consent => false,
                 Request::SessionConfig(session_config::Request::Plan { desired, .. }
                     | session_config::Request::Apply { desired, .. }
                     | session_config::Request::ConfirmReservation { desired, .. }) =>

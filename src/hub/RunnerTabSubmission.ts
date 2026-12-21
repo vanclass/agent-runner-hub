@@ -2,8 +2,8 @@ import { PendingInputs } from './pendingInputs';
 import { errorText, HubError, msg } from './i18n';
 import type { RunnerControl } from './runnerControl';
 import { controlTiming } from './runnerControlTransport';
-import { exactRunArgument, isLanguageLifecycleCommand, isRunnerCommand, isWorkDeliveryCommand, runnerCommandName } from './RunnerCommands';
-import { instructionRoute, RouteError, submissionDestination, verifyRoute, type InstructionRoute } from './instructionRoute';
+import { exactRunArgument, isRunnerCommand, isWorkDeliveryCommand, runnerCommandName } from './RunnerCommands';
+import { instructionRoute, RouteError, submissionDestination, verifyDestination, verifyRoute, type InstructionRoute } from './instructionRoute';
 import { isWork, type WorkAttempt } from './runnerWork';
 import { RunnerReferenceSelection } from './referenceSelection';
 import { copy, record, same } from './runnerConfigContract';
@@ -175,7 +175,7 @@ export class RunnerTabSubmission {
     if (!this.canCompose) { this.submissionBlocked(new HubError(msg('runtime.session.inputUnavailable'))); return; }
     const foreground = this.foregroundInteraction;
     if (!foreground && this.control.snapshot.observation?.run_mode === 'language-run'
-      && (briefRun || (isRunnerCommand(text) ? isLanguageLifecycleCommand(text) : !this.control.language.canConsult))) {
+      && (briefRun || (!isRunnerCommand(text) && !this.control.language.canConsult))) {
       this.submissionBlocked(new HubError(msg('language.input')));
       return;
     }
@@ -215,7 +215,7 @@ export class RunnerTabSubmission {
       this.submissionBlocked(new HubError(error));
       return;
     }
-    if (!command && (observation?.run_mode === 'design-run' && !observation.design_run?.domain
+    if (briefRun && (observation?.run_mode === 'design-run' && !observation.design_run?.domain
       || observation?.run_mode === 'art-run' && !selectedArt(observation)?.operation)) {
       this.submissionBlocked(new HubError(msg(observation.run_mode === 'art-run' ? 'quick.artDraft' : 'quick.designDraft')));
       return;
@@ -235,13 +235,13 @@ export class RunnerTabSubmission {
     const connection = this.control.authenticatedConnection;
     const startup = !this.host.read().connected;
     if (!command && (!startup || captured)) {
-      try { verifyRoute(captured); }
+      try { verifyDestination(captured); }
       catch (reason) { this.submissionBlocked(reason); return; }
     }
     this.startupSelections.finish();
     let selection: RunnerReferenceSelection | undefined;
     try {
-      if (!command) selection = !briefRun && captured?.followup
+      if (!command) selection = !briefRun && (captured?.followup || captured?.phase === 'admission')
         ? new RunnerReferenceSelection(this.control.attachments, () => {}) : this.references.takeDraft();
     } catch (reason) {
       this.submissionBlocked(reason);
@@ -280,7 +280,7 @@ export class RunnerTabSubmission {
         this.submissionBlocked(reason, input);
       }
     };
-    const submitted = command ? deliver() : this.submissions.enqueue(deliver);
+    const submitted = this.submissions.enqueue(deliver);
     this.update({ submitting: true });
     try { await submitted; }
     finally {
@@ -305,18 +305,18 @@ export class RunnerTabSubmission {
         throw new HubError(msg('runtime.control.finishPending'));
       receipt = await control.commands.submitCommand(text, input.ticket);
     } else {
-      const context = verifyRoute(instructionRoute(control), captured);
+      const context = verifyDestination(instructionRoute(control), captured);
       if (!captured && (context.followup || context.owner || context.response != null)
         || destination && !same(destination, context.destination))
         throw new HubError(msg('runtime.session.ownershipChanged'));
-      const prepare = brief || !context.followup;
+      const prepare = brief || !context.followup && context.phase !== 'admission';
       const product = brief && isDesignMode(context.destination.run_mode);
       const binding = input.designBinding;
       const verify = () => {
         if (this.host.delivery(true) !== 'available' || !input.connection
           || !same(input.connection, control.authenticatedConnection))
           throw new HubError(msg('runtime.session.ownershipChanged'));
-        verifyRoute(instructionRoute(control), context);
+        verifyDestination(instructionRoute(control), context);
         if (this.references.hasUncertainMutation)
           throw new HubError(msg('runtime.references.unresolved'));
         if (product && (!control.commands.productReady || !control.commands.canRunTyped

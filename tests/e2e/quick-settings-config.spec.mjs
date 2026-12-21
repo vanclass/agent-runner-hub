@@ -639,7 +639,7 @@ test('Active Work keeps all controls open and gates Target and Root separately',
   await expect(bar.locator('.quick-grid button[aria-disabled="false"]')).toHaveCount(7);
   await quickField(page, 'Project / Target').click();
   const option = name => quickMenu(page).locator('button.quick-option').filter({ hasText: name });
-  await expect(option('Exact')).toHaveAttribute('aria-disabled', 'false');
+  await expect(option('Exact')).toHaveAttribute('aria-disabled', 'true');
   await expect(option('Direct / Pure Direct Root')).toHaveCount(0);
   await publish(true);
   await expect(option('Exact')).toHaveAttribute('aria-disabled', 'false');

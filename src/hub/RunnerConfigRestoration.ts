@@ -65,7 +65,10 @@ export class RunnerConfigRestoration {
       if (provider && provider !== config.observedAgentId
         && (this.startupBlocked() || config.capability?.independent_quick_settings
           && config.settingApplication('provider') !== 'immediate' || !await this.provider.change(provider))) {
-        failure = this.feedback.detail || msg('config.notSent');
+        const receipt = config.progress;
+        if (receipt?.operation !== 'session_config.select_provider' || receipt.state !== 'rejected'
+          || receipt.decodeError || !runnerOwnsPresentation(receipt.presentation_disposition))
+          failure = this.feedback.detail || msg('config.notSent');
         return;
       }
       if (!applicable()) return;
@@ -103,7 +106,7 @@ export class RunnerConfigRestoration {
         || Object.keys(plan.reservations ?? {}).length || plan.impact.account_selection === 'reservation') {
         if (config.progress?.decodeError || !runnerOwnsPresentation(plan?.presentation_disposition
           ?? config.progress?.presentation_disposition))
-          failure = planDiagnostic(plan) || config.error || msg('config.notSent');
+          failure = planDiagnostic(plan, config.progress) || config.error || msg('config.notSent');
         return;
       }
       if (!plan.steps.length) return;

@@ -279,8 +279,10 @@ test('Single Entry restores specialist preselection without Run and opens formal
   expect(await page.evaluate(() => window.__nativeFixture.commands.map(c => c.command))).toEqual(['/handoff']);
   await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
   await expect(input).toHaveValue('Keep through cancellation');
+  const instructions = () => page.evaluate(() => window.__nativeFixture.deliveredSets.map(r => r.instruction));
+  expect(await instructions()).toEqual([]);
   await input.press('Enter');
-  await expect.poll(() => page.evaluate(() => window.__nativeFixture.deliveredSets.length)).toBe(2);
+  await expect.poll(instructions).toEqual(['Keep through cancellation']);
 });
 
 test('Explicitly unbound Single Entry refuses the bound fixture before selecting any role', async ({ page }) => {

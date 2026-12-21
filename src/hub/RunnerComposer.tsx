@@ -19,7 +19,7 @@ export function RunnerComposer({ session }: { session: RunnerSession }) {
   const text = session.view.draft ?? '';
   const { report, hint } = rolePresentation(session.roles.committed);
   const foreground = session.foregroundInteraction;
-  const answering = foreground && (session.control.taskTabActionPending
+  const answering = foreground && (session.control.taskTabActionPending || session.quick.confirmation.handoffPending
     || session.quick.confirmation.hasContinuation || session.quick.confirmation.pendingConfigInteraction !== undefined
     || session.roles.pending || report);
   const previous = useRef(false);
@@ -30,7 +30,7 @@ export function RunnerComposer({ session }: { session: RunnerSession }) {
     previous.current = !!answering;
   }, [answering, waitingForRole]);
   function foregroundKey(event: KeyboardEvent, input = text) {
-    if (!session.foregroundInteraction || session.roles.pending || event.altKey || event.metaKey || event.shiftKey
+    if (!session.foregroundInteraction || event.altKey || event.metaKey || event.shiftKey
       || event.getModifierState('AltGraph')) return false;
     if (event.ctrlKey) {
       if (input || event.key.toLowerCase() !== 'c') return false;
@@ -68,7 +68,7 @@ function ForegroundReply({ session, readClipboardText, foregroundKey }: { sessio
   const [text, edit] = useState('');
   const history = useMemo(() => new InstructionHistory(), []);
   return <InstructionTextarea autoFocus aria-label={t('quick.respond')} rows={3} value={text}
-    readClipboardText={readClipboardText} disabled={!session.canCompose || session.roles.pending} history={history} edit={edit}
+    readClipboardText={readClipboardText} disabled={!session.canCompose} history={history} edit={edit}
     terminalKey={event => foregroundKey(event, text)} submit={briefRun => {
       if (briefRun) return;
       if (session.respondForeground(text)) edit('');

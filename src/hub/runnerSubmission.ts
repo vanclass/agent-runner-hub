@@ -6,7 +6,7 @@ import type { CommandAttempt } from './RunnerCommands';
 import type { BriefResult } from './RunnerBrief';
 import type { RunnerTypedRun } from './RunnerTypedRun';
 import type { RunnerReferenceSelection } from './referenceSelection';
-import { featureDetail, record, same, workloadDetail } from './runnerConfigContract';
+import { featureDetail, record, same, workloadDetail, type FeatureResult } from './runnerConfigContract';
 
 
 export type SubmissionReceipt = WorkAttempt | BriefResult | CommandAttempt
@@ -34,6 +34,10 @@ export async function submitInstruction(control: RunnerControl, text: string, br
 
 export function runnerOwnsPresentation(disposition: unknown) {
   return disposition === 'runner_published' || disposition === 'silent';
+}
+
+export function deliveryDiagnostic(result?: Pick<FeatureResult, 'code' | 'diagnostics' | 'decodeError' | 'presentation_disposition'>) {
+  return runnerOwnsPresentation(result?.presentation_disposition) ? result?.decodeError : featureDetail(result);
 }
 
 export function awaitingAdmission(receipt: SubmissionReceipt) {
@@ -98,7 +102,7 @@ export function submissionOutcome(control: RunnerControl, receipt: SubmissionRec
   }
   if ('notSent' in receipt) {
     if (receipt.notSent) return { state: 'not-sent' as const,
-      detail: msg('runtime.entry.unsent', { reason: receipt.submission?.code || msg('work.unavailable') }) };
+      detail: msg('runtime.entry.unsent', { reason: featureDetail(receipt.submission) || msg('work.unavailable') }) };
     const observation = control.observationFresh ? control.snapshot.observation : undefined;
     const state = control.work.delivery(receipt, observation);
     if (state === 'delivered' && receipt.work?.outcome === 'failed')
@@ -134,7 +138,7 @@ export function submissionOutcome(control: RunnerControl, receipt: SubmissionRec
       : receipt.admission.state === 'not-sent' ? receipt.admission.detail
         : receipt.state === 'not-sent' ? msg('runtime.entry.unsent', { reason: receipt.result?.code || '' })
         : receipt.state === 'unknown' ? msg('runtime.session.deliveryFailure', {
-          diagnostic: receipt.result?.code || (receipt.admission.state === 'outcome-unknown' ? receipt.admission.detail : ''),
+          diagnostic: deliveryDiagnostic(receipt.result) || (receipt.admission.state === 'outcome-unknown' ? receipt.admission.detail : ''),
         }) : msg('interaction.commandSubmitted') };
   }
   if (receipt.design?.retired) return { state: 'delivered' as const, detail: '' };
@@ -194,12 +198,14 @@ export function presentSubmission(notifications: RunnerStatusNotifications, cont
         ? msg('lifecycle.submissionRejected', { code: detail.values?.code }) : msg('lifecycle.submissionResult', { detail }),
     }, undefined, redundant);
   } else if (state === 'not-sent') {
-    const reason = 'notSent' in receipt ? receipt.submission?.code || msg('runtime.session.inputUnavailable') : detail;
+    const reason = 'notSent' in receipt ? featureDetail(receipt.submission) || msg('runtime.session.inputUnavailable') : detail;
     notifications.publish(receipt, { text: 'notSent' in receipt
       ? msg('lifecycle.submissionBlocked', { reason }) : msg('lifecycle.submissionResult', { detail }) });
   } else if (state === 'unknown') {
-    const code = 'notSent' in receipt && !runnerOwnsPresentation(submissionDisposition(control, receipt))
-      ? receipt.work?.code || featureDetail(receipt.status) || featureDetail(receipt.submission) : 'notSent' in receipt ? receipt.submission?.decodeError : undefined;
+    const code = 'notSent' in receipt ? [...new Set([
+      !runnerOwnsPresentation(submissionDisposition(control, receipt)) && receipt.work?.code,
+      deliveryDiagnostic(receipt.status), deliveryDiagnostic(receipt.submission),
+    ].filter(Boolean))].join('\n') : undefined;
     notifications.publish(receipt, {
       text: 'notSent' in receipt ? msg('lifecycle.submissionUnverified') : msg('lifecycle.submissionResult', { detail }),
       status: code || undefined,

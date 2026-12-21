@@ -47,7 +47,7 @@ export function instructionRoute(control: Evidence) {
     || observedId && referenceId && observedId !== referenceId
     || observedId && workId && observedId !== workId;
   const admission = blocker === 'admission' || awaitingBinding && !followup && !attention.foreground_interaction_active;
-  const phase = admission ? 'admission' : conflict ? 'uncertain'
+  const phase = conflict ? 'uncertain' : admission ? 'admission'
     : auth || action || attention.foreground_interaction_active ? 'response'
     : paused ? 'suspended' : live ? 'execution' : bound ? 'preparation'
     : fresh.state === 'available' && !owner && activity === 'idle' ? 'idle' : 'unverified';
@@ -65,6 +65,10 @@ export function verifyRoute(current: InstructionRoute | undefined, captured?: In
   if (current?.phase === 'admission')
     throw new RouteError(msg('runtime.session.admissionPending', { reason: current.blocker }));
   if (current?.blocker) throw new RouteError(current.blocker);
+  return verifyDestination(current, captured);
+}
+
+export function verifyDestination(current: InstructionRoute | undefined, captured?: InstructionRoute) {
   if (!current || current.phase === 'uncertain'
     || captured && (!same(current.destination, captured.destination) || captured.followup !== current.followup
       || captured.owner !== current.owner || captured.response !== current.response))

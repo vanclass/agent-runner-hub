@@ -33,11 +33,14 @@ const result = (page, id, art, owner) => page.evaluate(({ id, art, owner }) => {
     workload_id: 'survey', pending: null, completed: ['header'], result_path: 'report.json', ...art } });
 }, { id, art, owner });
 
-test('Product entry holds the draft through selection and discusses without inspection', async ({ page }) => {
+test('Art instructions reach Runner before and after selection without starting inspection', async ({ page }) => {
   const id = await open(page, [], true);
-  await expect(input(page)).toHaveValue('Preserve controls');
+  const instructions = () => page.evaluate(() => window.__nativeFixture.deliveredSets.map(r => r.instruction));
+  await expect.poll(instructions).toEqual(['Preserve controls']);
+  await expect(input(page)).toHaveValue('');
   await select(page);
-  await input(page).press('Enter');
+  await send(page, 'Discuss the selection');
+  await expect.poll(instructions).toEqual(['Preserve controls', 'Discuss the selection']);
   await expect(page.locator('.xterm-rows')).toContainText('Advisor response');
   await send(page, '/brief');
   await expect(page.locator('.xterm-rows')).toContainText('Advisor brief');

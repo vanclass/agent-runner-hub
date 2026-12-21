@@ -246,7 +246,7 @@ export class RunnerOptionCatalogs {
 
   publishProviders(scope: string, catalog: ProviderCatalog, order: number) {
     this.replace(scope, order, { providers: {
-      choices: catalog.providers.map(({ selected, ...option }) => option),
+      choices: catalog.providers.map(({ selected, reservation_consent, ...option }) => option),
       immediateAvailable: catalog.provider_immediate_available,
     } });
   }

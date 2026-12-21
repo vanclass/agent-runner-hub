@@ -105,11 +105,11 @@ async function settings(hub, connection) {
   return { receipts, targets, selection, rootPlan: rootPlan.reply.errors };
 }
 
-async function cancelConsent(hub, connection, account = false) {
+async function cancelRootConsent(hub, connection) {
   const prior = new Set((await hub.observations.snapshot(connection)).features.results.map(r => r.id));
-  const trigger = account ? '.quick-grid button[name="account"]' : '.quick-grid button[name="location"]';
+  const trigger = '.quick-grid button[name="location"]';
   await hub.dom.click(trigger);
-  await hub.chooseQuickLabel(account ? 'next' : 'Clear Direct Root');
+  await hub.chooseQuickLabel('Clear Direct Root');
   await hub.wait(async () => (await hub.observations.snapshot(connection)).features.results.some(r =>
     !prior.has(r.id) && r.operation === 'session_config.confirm_reservation' && r.state === 'pending-interaction'), 'Consent unavailable');
   assert.equal(await hub.dom.state('.quick-interaction, .quick-feedback'), null);
@@ -123,21 +123,7 @@ async function cancelConsent(hub, connection, account = false) {
   const { interaction: view } = await interaction(hub, connection, { operation: 'interaction.observe' });
   assert.equal(view.state, 'active');
   assert.ok(view.actions.includes('cancel'));
-  if (account) {
-    const snapshot = await hub.observations.snapshot(connection);
-    // Starting confirmation retires the native plan. Only effect receipts persist.
-    const requests = snapshot.features.results.filter(r => !prior.has(r.id)
-      && ['session_config.apply', 'session_config.confirm_reservation'].includes(r.operation));
-    assert.equal(requests.length, 1);
-    assert.equal(requests[0].operation, 'session_config.confirm_reservation');
-    const plan = await hub.browser.execute(() => window.__wg3Observation.workSession.control.config.plan);
-    assert.deepEqual(plan.desired, { account: { agent_id: 'codex', profile_name: 'next' } });
-    assert.equal(plan.plan_status, 'confirmation_required');
-    assert.equal(plan.continuation.operation, requests[0].operation);
-    assert.match(JSON.stringify(view), /next/);
-    assert.ok(!snapshot.results.some(r => r.command === '/queue'));
-    assert.equal((await hub.dom.state('.runner-composer textarea[data-instruction]')).disabled, false);
-  }
+
   await interaction(hub, connection, { operation: 'interaction.respond', interaction_id: view.interaction_id, action: 'cancel' });
   let receipt;
   await hub.wait(async () => {
@@ -177,8 +163,25 @@ export function taskAvailability(source, consent = false, restartOnly = false) {
         if (consent) {
           assert.equal(await mountedRunner(browser, 'retain-work-session',
             { tab, session: original.session, generation: original.generation }), true);
-          const account = await cancelConsent(hub, original, true);
-          const result = await cancelConsent(hub, original);
+          const account = [];
+          const current = original.snapshot.observation.session_config.current_account;
+          for (const [label, operation] of [['next', 'session_config.confirm_reservation'],
+            [current.profile_name, 'session_config.apply']]) {
+            const snapshot = () => hub.observations.snapshot(original);
+            const prior = new Set((await snapshot()).features.results.map(r => r.id));
+            await hub.dom.click('.quick-grid button[name="account"]');
+            await hub.chooseQuickLabel(label);
+            let receipt;
+            await hub.wait(async () => {
+              receipt = (await snapshot()).features.results.find(r => !prior.has(r.id) && r.operation === operation);
+              return receipt?.phase === 'completed';
+            }, 'Account reservation ' + operation);
+            assert.equal(receipt.reply.apply_status, 'applied');
+            assert.deepEqual(receipt.reply.current.account, current);
+            assert.equal(receipt.reply.reserved_account?.profile_name, label === 'next' ? label : undefined);
+            account.push(receipt);
+          }
+          const result = await cancelRootConsent(hub, original);
           const log = path.join(installation, 'signals', original.snapshot.runnerSessionId + '.jsonl');
           const events = (await fs.readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
           assert.ok(events.some(event => event.activity === 'attention'));

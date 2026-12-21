@@ -162,6 +162,7 @@ export async function runProbe(args, { smoke = false } = {}) {
     taskActivity(values.get('--producer-source'), 'task-cleanup-failure'),
     taskActivity(values.get('--producer-source'), 'task-detach-recover'),
     accountConsent(values.get('--producer-source')),
+    accountConsent(values.get('--producer-source'), true),
     taskAvailability(values.get('--producer-source'), false, true),
     taskAvailability(values.get('--producer-source')), taskAvailability(values.get('--producer-source'), true));
   cases.push(taskInterruptCase(runnerRoot, values.get('--task-target'), true));

@@ -82,17 +82,18 @@ export type ConfigModelOption = { id: string; agent_id?: string; effective_id?: 
   reasoning_efforts: string[]; service_tiers: string[] };
 export type ConfigOptions = { targets: ConfigTarget[]; accounts: ConfigAccount[]; models: ConfigModelOption[]; run_modes: string[] };
 export type ConfigCapability = { version: 1; operations: string[]; options_page_size: number; options_revision: boolean;
-  provider_selection_scope?: string; provider_reservation?: boolean; dependent_account_reservation?: boolean;
+  provider_selection_scope?: string; provider_reservation?: boolean; reservation_consent?: boolean; dependent_account_reservation?: boolean;
   latest_model_selection?: boolean; latest_preference_restore?: boolean; independent_quick_settings?: boolean;
   test_account_selection?: boolean; test_account_providers?: string[]; destination_catalogs?: string[] };
 export type SessionProvider = 'codex' | 'claude';
 export const isSessionProvider = (value: unknown): value is SessionProvider => value === 'codex' || value === 'claude';
-export type ProviderOption = { agent_id: string; label: string; selected: boolean; available: boolean; disabled_reason: string };
+export type ProviderOption = { reservation_consent?: string; agent_id: string; label: string; selected: boolean; available: boolean; disabled_reason: string };
 export type ProviderCatalog = { api_version: 1; current_agent_id: string; providers: ProviderOption[];
   provider_immediate_available?: boolean | null; provider_reservation_available?: boolean | null;
   reserved_provider?: string | null; reserved_account?: ConfigAccount | null };
 export type ProviderReservationOutcome = 'registered' | 'replaced' | 'cancelled' | 'unchanged';
 export type ProviderReservationReceipt = Omit<ProviderCatalog, 'providers'> & {
+  run_id?: string; action_id?: string;
   presentation_disposition?: unknown;
   changed: false; selection_outcome: 'reservation'; reservation_outcome: ProviderReservationOutcome;
   reservation_changed: boolean; reserved_provider: string | null; reserved_account: ConfigAccount | null;
@@ -111,6 +112,7 @@ export function isProviderCatalog(value: unknown): value is ProviderCatalog {
   const { providers, current_agent_id } = value;
   return providers.every(p => record(p) && typeof p.agent_id === 'string' && !!p.agent_id
     && typeof p.label === 'string' && typeof p.available === 'boolean' && typeof p.disabled_reason === 'string'
+    && (p.reservation_consent === undefined || isDigest(p.reservation_consent))
     && p.selected === (p.agent_id === current_agent_id))
     && providers.some(p => p.selected) && new Set(providers.map(p => p.agent_id)).size === providers.length;
 }
@@ -150,6 +152,7 @@ export type ConfigReceipt = { setting: ConfigStep; outcome: 'success' | 'rejecte
   reserved_account?: ConfigAccount | null; reservation_changed?: boolean | null;
   run_id?: string; action_id?: string; reserved?: ConfigDesired; reservation_outcome?: ProviderReservationOutcome;
   status?: string;
+  diagnostics?: string[];
   committed?: ConfigDesired | null; owner_status?: string | null; code?: string | null; codes?: string[] | null };
 
 export type ConfigApply = SettingProjection & { api_version: 1; apply_status: 'applied' | 'partial' | 'rejected' | 'cancelled' | 'failed' | 'unknown';
@@ -179,11 +182,11 @@ export type ConfigRequest = { operation: 'session_config.inspect'; api_version: 
   | { operation: 'session_config.inspect'; api_version: 1; execution_context: 'test'; agent_id: SessionProvider;
       account?: never; offset?: never; options_revision?: never }
   | { operation: 'session_config.plan'; api_version: 1; desired: ConfigDesired }
-  | { operation: 'session_config.apply' | 'session_config.confirm_reservation'; api_version: 1; desired: ConfigDesired; revision: string; plan_id: string }
+  | { operation: 'session_config.apply' | 'session_config.confirm_reservation'; api_version: 1; desired: ConfigDesired; revision: string; plan_id: string; reservation_consent?: string }
   | { operation: 'session_config.providers'; api_version: 1 }
   | ({ operation: 'session_config.catalog'; api_version: 1; offset: number; options_revision?: string } & DestinationSelector)
   | { operation: 'session_config.select_provider' | 'session_config.reserve_provider'; api_version: 1;
-      agent_id: string; expected_agent_id: string };
+      agent_id: string; expected_agent_id: string; reservation_consent?: string };
 export type ConfigAction = ConfigRequest['operation'] extends `session_config.${infer Action}` ? Action : never;
 export type DetachSelection = Readonly<{ run_mode: 'task-run' | 'issue-run'; workload_id: string; claim_id: string }>;
 export type DetachRequest = { operation: 'workload.detach.inspect' }

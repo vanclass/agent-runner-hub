@@ -7,7 +7,6 @@ import { RunnerTabRestoration } from './RunnerTabRestoration';
 import { RunnerInput } from './runnerInput';
 import { RunnerGeometry } from './runnerGeometry';
 import { RunnerControl, type ControlSnapshot } from './runnerControl';
-import { isRunnerCommand } from './RunnerCommands';
 import { RunnerReferenceSelection } from './referenceSelection';
 import type { RunnerRemovalRisk, RunnerView } from './model';
 import { runnerExitRisk } from './runnerExit';
@@ -248,7 +247,7 @@ export class RunnerSession {
       },
       delivery(instruction: boolean) {
         if (session.initializingMode) return 'blocked' as const;
-        if (session.roles.pending || instruction && session.roles.inputBlocked) return 'blocked' as const;
+        if (session.roles.pending) return 'blocked' as const;
         if (!session.canCompose || control.snapshot.state === 'disconnected') return 'unavailable' as const;
         if (session.foregroundInteraction || instruction && (session.assignmentReserved
           || session.submission.inputs.blocksInstruction || control.config.uncertain))
@@ -659,8 +658,7 @@ export class RunnerSession {
       return Promise.resolve();
     }
     if (this.foregroundInteraction && briefRun) return Promise.resolve();
-    if (this.roles.pending || this.quick.confirmation.handoffPending
-      || this.roles.inputBlocked && !this.foregroundInteraction && !isRunnerCommand(this.view.draft ?? '')) {
+    if (!this.foregroundInteraction && (this.roles.pending || this.quick.confirmation.handoffPending)) {
       this.quick.feedback.showCommandDetail(msg('runtime.control.finishPending'));
       return Promise.resolve();
     }

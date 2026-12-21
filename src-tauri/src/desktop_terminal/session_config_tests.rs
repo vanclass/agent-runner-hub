@@ -129,16 +129,21 @@ fn provider_reservation_capability_and_receipt_preserve_pending_none() {
     cap["operations"].as_array_mut().unwrap().push(json!("session_config.reserve_provider"));
     cap["provider_selection_scope"] = json!("session");
     let request: features::Request = serde_json::from_value(json!({"feature":"session_config","request":{
-        "operation":"session_config.reserve_provider","api_version":1,"expected_agent_id":"codex","agent_id":"none"
+        "operation":"session_config.reserve_provider","api_version":1,"expected_agent_id":"codex","agent_id":"none",
+        "reservation_consent":"a".repeat(64)
     }})).unwrap();
     protocol.snapshot.features.discover(&json!({"session_config":cap}));
     assert!(!protocol.snapshot.features.supports(&request));
     cap["provider_reservation"] = json!(true);
+    protocol.snapshot.features.discover(&json!({"session_config":cap}));
+    assert!(!protocol.snapshot.features.supports(&request));
+    cap["reservation_consent"] = json!(true);
     cap["dependent_account_reservation"] = json!(true);
     protocol.snapshot.features.discover(&json!({"session_config":cap}));
     assert!(protocol.snapshot.features.session_config.as_ref().unwrap().dependent_account_reservation);
     let wire: Value = serde_json::from_slice(&protocol.feature_request(request.clone(), "private").unwrap()).unwrap();
     assert_eq!(wire["operation"], "session_config.reserve_provider");
+    assert_eq!(wire["reservation_consent"], "a".repeat(64));
     assert_eq!(wire["expected_agent_id"], "codex");
     assert_eq!(wire["agent_id"], "none");
     for (pending, outcome) in [(json!("none"), "registered"), (Value::Null, "cancelled")] {
@@ -508,6 +513,18 @@ fn latest_model_intent_and_concrete_preview_round_trip() {
 }
 #[test]
 fn independent_settings_preserve_partial_edits_and_confirmed_reservation_evidence() {
+    let confirm = json!({"operation":"session_config.confirm_reservation","api_version":1,
+        "revision":"a".repeat(64),"plan_id":"b".repeat(64),"reservation_consent":"b".repeat(64),
+        "desired":{"account":{"agent_id":"codex","profile_name":"next"}}});
+    let request: session_config::Request = serde_json::from_value(confirm.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&request).unwrap(), confirm);
+    let reply = json!({"api_version":1,"apply_status":"failed","atomic":false,"outcome_unknown":false,
+        "results":[{"setting":"account","outcome":"failed","failure_code":"FAIL","operation":"switch",
+            "step":"release","actual_result":"held","recommended_next_action":"check",
+            "secondary_diagnostics":[{"code":"SECOND","message":"detail"}]}]});
+    let parsed = serde_json::to_value(request.response(&reply).unwrap()).unwrap();
+    assert_eq!(parsed["results"][0]["code"], "FAIL");
+    assert_eq!(parsed["results"][0]["diagnostics"], json!(["held","check","switch","release","SECOND","detail"]));
     let desired = json!({"target":null,"model":{"reasoning_effort":null},"root":"C:/fixture"});
     let input = json!({"operation":"session_config.confirm_reservation","api_version":1,
         "revision":"a".repeat(64),"plan_id":"b".repeat(64),"desired":desired});

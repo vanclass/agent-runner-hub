@@ -154,7 +154,9 @@ export class HubActions {
     await this.chooseQuickLabel(label);
     if (label === 'Subagent Run') {
       // The mode row opens the catalog. Any enabled role requests the same mode reservation.
-      await this.dom.click(popup + '[aria-label="Subagent Run"] .quick-option[value][aria-disabled="false"]');
+      const role = popup + '[aria-label="Run Mode · Subagent"] .quick-option[value][aria-disabled="false"]';
+      await this.wait(() => this.dom.state(role), 'Missing enabled Subagent role');
+      await this.dom.click(role);
     }
     return modes[label];
   }

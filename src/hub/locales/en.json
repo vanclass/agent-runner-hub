@@ -1488,6 +1488,7 @@
     "setDefault": "Set as startup default",
     "savedDefault": "Set as startup default (current)",
     "inspectDefaults": "Inspect startup defaults again",
+    "reservationRelease": "When a reserved change takes effect, Runner releases the current conversation.",
     "nextTier": "Next execution: {{value}}",
     "cancelReservation": "Cancel reservation",
     "reservationFailed": "{{setting}} reservation failed ({{code}}).",

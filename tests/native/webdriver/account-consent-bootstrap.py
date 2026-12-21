@@ -14,8 +14,11 @@ from runner.configuration.direct_policy import DirectPolicyPreferences
 from runner.interactive.bootstrap import run_interactive
 from runner.interactive.retained_interaction import RetainedInteractionController
 from runner.lifecycle import Runner
+from runner.settings.agent import AgentSettings
+from runner.agents.codex.app_server.manager import AppServerManager
+from tests.support.app_server_fixtures import launch_scripted_instance
 from runner.session.local_control.launch import local_control_launch
-from runner.session.local_control.session_config import SessionConfigAPI
+from runner.session.local_control.session_config import SessionConfigAPI, handle_provider_request
 from tests.support import account_fixtures, model_fixtures, runner_inputs
 from tests.support.app_server_fixtures import fixture_runtime_selection
 from tests.support.direct_app_server import _Lease
@@ -23,9 +26,13 @@ from tests.support.direct_app_server import _Lease
 
 def run(args, installation):
     assert Path(args.repo_root).resolve() == installation
-    root = installation / "children" / args.session_id
-    assert root.resolve().parent == installation / "children"
-    root.mkdir(parents=True)
+    assert len(args.session_id) == 32 and all(ch in "0123456789abcdef" for ch in args.session_id)
+    children = installation / "children"
+    children.mkdir(exist_ok=True)
+    assert children.resolve(strict=True) == children
+    root = children / args.session_id
+    root.mkdir()
+    assert root.resolve(strict=True).parent == children
     inputs = replace(runner_inputs.make_inputs(root, session_id=args.session_id),
                      startup_instruction_path=None, startup_run_mode="direct-run", hub_presentation=True)
     preferences = DirectPolicyPreferences(root)
@@ -39,13 +46,25 @@ def run(args, installation):
         with trace.open("a", encoding="utf-8") as stream:
             print(json.dumps(event), file=stream)
 
+    retained = (signals / "capacity").exists()
     handle = SessionConfigAPI.handle
 
     def observe(api, request, *args, **kwargs):
         if request.action in {"plan", "confirm_reservation", "apply"}:
             record(action=request.action, desired=json.loads(request.desired_json),
-                   plan=request.plan_id, revision=request.revision, request=kwargs.get("request_id"))
+                   plan=request.plan_id, revision=request.revision, consent=request.reservation_consent,
+                   request=kwargs.get("request_id"))
         return handle(api, request, *args, **kwargs)
+
+    def observe_provider(request, state, settings, catalog):
+        response = handle_provider_request(request, state, settings, catalog)
+        if request.action == "providers":
+            record(candidates={p["agent_id"]: p.get("reservation_consent", "")
+                               for p in response["providers"]})
+        elif request.action == "reserve_provider":
+            record(destination=request.agent_id, expected=request.expected_agent_id,
+                   consent=request.reservation_consent, status=response["status"])
+        return response
 
     transition = Runner._transition_selected_account_profile
 
@@ -106,15 +125,64 @@ def run(args, installation):
         assert root_path == root and profile.agent_id == "codex"
         return catalog(profile)
 
+    def factory(binding, callback):
+        home = binding.codex_home
+        (home / "fixture-browser-frontend").touch()
+        app = launch_scripted_instance(binding, callback)
+        begin = app.transport.begin_request
+
+        def capture(method, params=None, **kwargs):
+            if method == "turn/start":
+                release = home / "fixture-turn-release"
+                failure = home / "fixture-turn-error.json"
+                if not (signals / "recover").exists():
+                    failure.write_text(json.dumps(dict(message="usage exhausted",
+                        codexErrorInfo="usageLimitExceeded")), encoding="utf-8")
+                    release.touch()
+                else:
+                    failure.unlink(missing_ok=True)
+                    release.unlink(missing_ok=True)
+                record(turn=True, thread=params["threadId"], profile=home.name, text=params["input"][0]["text"])
+            return begin(method, params, **kwargs)
+
+        request = app.transport.request
+
+        def registered(method, params=None, **kwargs):
+            response = request(method, params, **kwargs)
+            if method == "mcpServerStatus/list" and params.get("serverName") == "runner_computer_use":
+                from runner.agents.codex.computer_use.bridge import TOOLS
+                return dict(data=[dict(name="runner_computer_use", runtimeStatus="connected",
+                    tools={name: {} for name in [*(tool["name"] for tool in TOOLS), "desktop_wait"]})],
+                    nextCursor=None)
+            return response
+
+        app.transport.request = registered
+        app.transport.begin_request = capture
+        return app
+
     def construct(arguments, console, *, session_ownership=None, **kwargs):
+        execution = (dict(app_server_manager=AppServerManager(selection=fixture_runtime_selection(),
+                          instance_factory=factory)) if retained else
+                     dict(direct_execution_backend=AppServerThreadTurnBackend(Accounts)))
         runtime = Runner(inputs, console=console, session_ownership=session_ownership,
                          model_catalog_loader=catalog,
-                         account_status_reader=lambda *a, **kw: account_fixtures.available_account_result(),
-                         direct_execution_backend=AppServerThreadTurnBackend(Accounts))
+                         account_status_reader=lambda *a, **kw: account_fixtures.available_account_result(
+                             five_remaining="0" if retained and not (signals / "recover").exists() else "100"),
+                         **execution)
         runtime.attach_local_control(channel)
         return runtime
 
-    with local_control_launch(args) as channel, patch.object(SessionConfigAPI, "handle", observe), \
+    environment = AgentSettings.environment
+
+    def controlled_provider(settings, value):
+        if value == "claude":
+            from unittest.mock import Mock
+            return Mock(available_for_switch=lambda: not (signals / "install").exists())
+        return environment(settings, value)
+
+    with patch.object(AgentSettings, "environment", controlled_provider), \
+            local_control_launch(args) as channel, patch.object(SessionConfigAPI, "handle", observe), \
+            patch("runner.session.local_control.session_config.handle_provider_request", observe_provider), \
             patch.object(Runner, "_transition_selected_account_profile", observed_transition), \
             patch("runner.agents.composition.load_provider_model_catalog", discovery), \
             patch.object(controller, "_dispatch_foreground_number", observe_key(controller._dispatch_foreground_number, None)), \

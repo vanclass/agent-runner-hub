@@ -203,8 +203,8 @@ export class RunnerQuickConfig {
       return { state: 'unverified', application, reason: msg('runtime.entry.freshUnavailable') } as const;
     if (assignment === undefined && (key === 'target' || key === 'root') && !locationFields(config.settings?.run_mode)[key])
       return { state: 'unavailable', application, reason: msg('assignment.unavailable') } as const;
-    if (isDirector(key) && application === 'unavailable'
-      || assignment !== undefined && application === 'unavailable'
+    if ((config.capability?.independent_quick_settings || isDirector(key) || assignment !== undefined)
+      && application === 'unavailable'
       || assignment !== undefined && key === 'provider'
         && config.capability?.independent_quick_settings && application !== 'immediate')
       return { state: 'unavailable', application, reason: msg('assignment.unavailable') } as const;
@@ -238,14 +238,21 @@ export class RunnerQuickConfig {
       return Promise.resolve({ failure: { status: 'unavailable' } } as const);
     }
     const selection = copy(desired);
-    return this.control.config.serializeSelection(() => this.applySelection(selection, modelProvider), () => {
+    const accountMode = 'account' in selection ? this.control.config.settingApplication('account') : undefined;
+    return this.control.config.serializeSelection(async () => {
+      if (accountMode && accountMode !== this.control.config.settingApplication('account')) {
+        this.rejectBeforeDispatch(msg('config.stalePlan'));
+        return { failure: { status: 'unavailable' } } as const;
+      }
+      return this.applySelection(selection, modelProvider, undefined, undefined, accountMode === 'reservation');
+    }, () => {
       this.rejectBeforeDispatch(this.feedback.unavailableReason || msg('config.identityChanged'));
       return { failure: { status: 'unavailable' } } as const;
     });
   }
 
   private async applySelection(desired: ConfigDesired, modelProvider?: string, assignment?: symbol,
-    initializing?: () => boolean) {
+    initializing?: () => boolean, explicitAccountReservation = false) {
     this.restoration.finish();
     const { config } = this.control;
     const keys = config.settingKeys(desired);
@@ -276,13 +283,13 @@ export class RunnerQuickConfig {
       planRedundant = () => !planReceipt?.decodeError && runnerOwnsPresentation(planReceipt?.presentation_disposition
         ?? plan?.presentation_disposition);
       if (planOutcome !== 'accepted' && planOutcome !== 'rejected') {
-        this.feedback.detail = planDiagnostic(config.plan) || config.error || msg('config.notSent');
+        this.feedback.detail = planDiagnostic(config.plan, planReceipt) || config.error || msg('config.notSent');
         return { failure: { status: planOutcome === 'outcome-unknown' ? 'uncertain' : 'failed' } } as const;
       }
       if (!plan || !config.canApply || assignment !== undefined && plan.plan_status !== 'ready') {
         const legacy = plan?.plan_status === 'confirmation_required'
           && (!plan.continuation || !config.supports('confirm_reservation'));
-        this.feedback.detail = planDiagnostic(plan) || config.error
+        this.feedback.detail = planDiagnostic(plan, planReceipt) || config.error
           || (legacy ? confirmationDiagnostic(plan) : msg('config.stalePlan'));
         // A completed plan can carry validation or confirmation details in a rejected receipt.
         const planFailure = plan?.plan_status === 'confirmation_required' ? 'confirmation_required'
@@ -293,6 +300,13 @@ export class RunnerQuickConfig {
       if (assignment !== undefined && (plan.impact.account_selection === 'reservation' || Object.keys(plan.reservations ?? {}).length)) {
         this.feedback.detail = msg('runtime.entry.selectionMismatch');
         return { failure: { status: 'mismatch' } } as const;
+      }
+      if (assignment === undefined && 'account' in desired && config.capability?.reservation_consent
+        && (explicitAccountReservation !== (config.settingApplication('account') === 'reservation')
+          || !explicitAccountReservation && plan.impact.account_selection === 'reservation')) {
+        this.feedback.detail = msg('config.stalePlan');
+        planRedundant = undefined;
+        return { failure: { status: 'unavailable' } } as const;
       }
       planRedundant = undefined;
       const application = await config.apply(application => {
@@ -316,7 +330,8 @@ export class RunnerQuickConfig {
           owner?.synchronizeConfirmed(config, committed, confirmedSettings(application));
         if (config.latestApplication === application && application.verification === 'verified'
           && typeof this.feedback.detail !== 'string' && this.feedback.detail.key === 'config.receiptUnknown') this.feedback.detail = '';
-      }, () => (!initializing || initializing()) && keys.every(key => this.setting(key, assignment).state === 'available'));
+      }, () => (!initializing || initializing()) && keys.every(key => this.setting(key, assignment).state === 'available'),
+      explicitAccountReservation);
       applied = !!application;
       if (application && !application.result && assignment === undefined) this.presentApplication(application);
       if (application?.verification === 'observed' || application?.verification === 'different') {
@@ -373,8 +388,8 @@ export class RunnerQuickConfig {
   private applicationDiagnostic(application: ConfigApplication): HubText {
     const { receipt, result, verification } = application;
     const withEvidence = (status: HubText) => {
-      const code = runnerOwnsPresentation(receipt.presentation_disposition)
-        ? receipt.decodeError : featureDetail(receipt);
+      const code = runnerOwnsPresentation(receipt.presentation_disposition ?? result?.presentation_disposition)
+        ? receipt.decodeError : featureDetail(receipt) || result?.code;
       return code ? msg('quick.outcome', { status, code }) : status;
     };
     if (receipt.state === 'not-sent') return withEvidence(msg('config.notSent'));
@@ -382,13 +397,9 @@ export class RunnerQuickConfig {
     if (verification === 'different') return withEvidence(msg('config.readbackDifferent'));
     if (verification === 'unknown' || result?.apply_status === 'unknown') {
       const status = msg(!result && receipt.phase === 'completed' ? 'config.readbackUnknown' : 'config.receiptUnknown');
-      const step = result?.results.find(item => item.outcome === 'unknown');
       if (application.readbackError)
         return msg('quick.outcome', { status: withEvidence(status), code: application.readbackError });
-      if (receipt.decodeError) return withEvidence(status);
-      const code = [featureDetail(receipt) || result?.code, step?.code, ...step?.codes ?? []].filter(Boolean).join('\n');
-      return code && !runnerOwnsPresentation(receipt.presentation_disposition ?? result?.presentation_disposition
-        ?? step?.presentation_disposition) ? msg('quick.outcome', { status, code }) : status;
+      return withEvidence(status);
     }
     if (!result && receipt.decodeError) return featureDetail(receipt);
     if (!result) return msg('config.requestFailed', { code: featureDetail(receipt) || 'CONFIG_REQUEST_REJECTED' });
@@ -399,11 +410,12 @@ export class RunnerQuickConfig {
       return confirmed === undefined ? msg('config.receiptUnknown')
         : confirmed !== requested ? msg('assignment.mismatch') : '';
     }
-    const step = result.results.find(item => item.outcome !== 'success' && item.outcome !== 'not_attempted');
-    const plan = result.plan;
     const status = msg(applyOutcomes[result.apply_status]);
-    const code = [featureDetail(receipt) || result.code, ...plan?.errors ?? [], plan?.recommended_next_action,
-      ...(result.apply_status === 'partial' ? [] : [step?.code, ...step?.codes ?? []])].filter(Boolean).join('\n');
+    if (runnerOwnsPresentation(receipt.presentation_disposition ?? result.presentation_disposition))
+      return result.apply_status === 'partial' ? status : '';
+    const code = [featureDetail(receipt) || result.code, ...result.plan?.errors ?? [],
+      result.plan?.recommended_next_action].filter(Boolean).join('\n');
+    if (!code && result.results.length && result.apply_status !== 'partial') return '';
     return code ? msg('quick.outcome', { status, code }) : status;
   }
 
@@ -416,8 +428,9 @@ export class RunnerQuickConfig {
       const { result, receipt } = application;
       const step = result?.results.find(item => item.outcome !== 'success' && item.outcome !== 'not_attempted');
       const aggregate = receipt.presentation_disposition ?? result?.presentation_disposition;
-      return runnerOwnsPresentation(aggregate ?? (!result?.code || result.code === step?.code
-        ? step?.presentation_disposition : undefined));
+      return runnerOwnsPresentation(aggregate) || aggregate == null && !receipt.diagnostics?.length
+        && !result?.plan && (receipt.code || result?.code) === step?.code
+        && runnerOwnsPresentation(step?.presentation_disposition);
     };
     if (verification === 'unknown' && !result) {
       this.feedback.report(this.applicationDiagnostic(application), {}, () => application.verification !== 'unknown'
@@ -435,11 +448,16 @@ export class RunnerQuickConfig {
           () => runnerOwnsPresentation(step.presentation_disposition));
       }
     }
-    if (result?.apply_status === 'partial') {
-      const step = result.results.find(item => item.outcome !== 'success' && item.outcome !== 'not_attempted');
-      const code = [step?.code, ...step?.codes ?? []].filter(Boolean).join('\n');
-      if (step && code && code !== result.code) this.feedback.report(msg('config.requestFailed', { code }), step,
-        () => runnerOwnsPresentation(step.presentation_disposition));
+    for (const step of result?.results ?? []) {
+      if (step.outcome === 'success' || step.outcome === 'not_attempted') continue;
+      const aggregate = runnerOwnsPresentation(receipt.presentation_disposition ?? result?.presentation_disposition)
+        ? '' : featureDetail(receipt) || result?.code;
+      const causes = [...new Set([step.code, ...step.codes ?? [], ...step.diagnostics ?? []])]
+        .filter(code => code && !aggregate?.split('\n').includes(code));
+      if (causes.length || !aggregate && !step.code && !step.codes?.length && !step.diagnostics?.length)
+        this.feedback.report(msg('config.requestFailed', {
+          code: [...causes, receipt.operation, step.setting].join('\n'),
+        }), step, () => runnerOwnsPresentation(step.presentation_disposition));
     }
   }
 
@@ -449,7 +467,11 @@ export class RunnerQuickConfig {
       this.feedback.showCommandDetail(msg('quick.interactionPending'));
       return;
     }
-    await this.control.config.serializeSelection(() => this.provider.change(agentId, true),
+    const action = this.control.config.providerAction;
+    await this.control.config.serializeSelection(async () => {
+      if (action === this.control.config.providerAction) return this.provider.change(agentId, true);
+      this.rejectBeforeDispatch(msg('config.stalePlan'));
+    },
       () => { this.rejectBeforeDispatch(this.feedback.unavailableReason || msg('config.identityChanged')); return undefined; });
   }
 

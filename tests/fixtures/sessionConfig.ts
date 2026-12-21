@@ -208,7 +208,10 @@ export class ConfigFixture {
           totals: { [kind]: all.length }, next_offset: offset + size < all.length ? offset + size : null } };
     } else if (request.operation === 'session_config.providers') {
       result.reply = { api_version: 1, current_agent_id: this.current.account.agent_id,
+        provider_reservation_available: this.providerReservationAvailable,
         providers: ['codex', 'claude', 'none'].map(id => ({
+          ...(this.providerReservationAvailable && id !== this.current.account.agent_id && id !== this.reservedProvider
+            && { reservation_consent: (id === 'claude' ? 'd' : 'e').repeat(64) }),
           agent_id: id, label: id === 'codex' ? 'Codex' : id === 'claude' ? 'Claude' : 'None',
           selected: id === this.current.account.agent_id, available: this.availability.provider && id !== 'none',
           disabled_reason: id === 'none' ? 'Fixture Provider is unavailable' : '',
@@ -228,6 +231,13 @@ export class ConfigFixture {
           required_confirmations: ['release_provider_context_in_runner_terminal'] } : {}) };
     } else if (request.operation === 'session_config.reserve_provider') {
       const current = this.current.account.agent_id;
+      if (this.providerRejection) {
+        result.state = 'rejected';
+        result.code = this.providerRejection;
+        result.reply = { api_version: 1, code: result.code, current_agent_id: current };
+        this.changed();
+        return;
+      }
       const previous = this.reservedProvider;
       const next = request.agent_id === current ? null : request.agent_id;
       const changed = previous !== next;

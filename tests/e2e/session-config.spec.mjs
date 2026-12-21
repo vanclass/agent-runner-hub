@@ -439,7 +439,7 @@ test('a settings observation retains choices and leaves a reviewed plan for auth
     return { retained, inspections, error: service.error, outcome: service.latestApplication?.result?.apply_status,
       uncertain: service.uncertain, last: fixture.requests.at(-1)?.operation };
   });
-  expect(result).toEqual({ retained: true, inspections: 3, error: { key: 'config.stalePlan' },
+  expect(result).toEqual({ retained: true, inspections: 3, error: { key: 'config.requestFailed', values: { code: 'CONFIG_REVISION_STALE' } },
     outcome: 'rejected', uncertain: false, last: 'session_config.apply' });
 });
 

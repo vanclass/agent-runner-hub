@@ -30,7 +30,7 @@ const outcome = (page, id, value) => page.evaluate(({ id, value }) => {
   window.__nativeFixture.sessions.get(id).design.outcome = value;
 }, { id, value });
 
-test('Product entry keeps a Design message until subject selection', async ({ page }) => {
+test('Design messages reach Runner without a Hub subject prerequisite', async ({ page }) => {
   await transport(page, undefined, { auto: true, work: true, quick: true, brief: true,
     runResult: 'pending', workMode: 'succeeded', design: {} });
   await configure(page);
@@ -38,10 +38,12 @@ test('Product entry keeps a Design message until subject selection', async ({ pa
   await expect(quickField(page, 'Project / Target')).toContainText('Exact');
   await send(page, 'Start with typography');
   await expect(quickField(page, 'Design')).toHaveText('—');
-  await expect(input(page)).toHaveValue('Start with typography');
-  await expect(page.locator('.xterm-rows')).not.toContainText('Advisor response');
+  const instructions = () => page.evaluate(() => window.__nativeFixture.deliveredSets.map(r => r.instruction));
+  await expect.poll(instructions).toEqual(['Start with typography']);
+  await expect(input(page)).toHaveValue('');
   await chooseQuick(page, 'Design', 'web-app-ui New');
-  await input(page).press('Enter');
+  await send(page, 'Review');
+  await expect.poll(instructions).toEqual(['Start with typography', 'Review']);
   await expect(page.locator('.xterm-rows')).toContainText('Advisor response');
 });
 

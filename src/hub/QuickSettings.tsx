@@ -175,6 +175,7 @@ type QuickSettingsProps = {
   locationLabel?: string;
   unavailable?: boolean;
   busy?: boolean;
+  releaseNotice?: (field: 'account' | 'provider') => boolean;
   blocked?: (field: SettingKey) => string | undefined;
   releaseTarget?: { selected: boolean; reason: string; run: () => void };
 };
@@ -198,7 +199,7 @@ const distinct = <T,>(values: readonly T[], key: (value: T) => string) =>
   [...new Map(values.map(value => [key(value), value])).values()];
 
 export function QuickSettings({ catalog, startupControl = catalog.startupControl, selection, onChange, installationRoot, avatarPreview, preconfigure,
-  reserved = {}, effectiveTier, nextModel, locationLabel, unavailable, busy, blocked, releaseTarget, roles, design }: QuickSettingsProps) {
+  reserved = {}, effectiveTier, nextModel, locationLabel, unavailable, busy, blocked, releaseNotice, releaseTarget, roles, design }: QuickSettingsProps) {
   useHubTranslation();
   const popover = useQuickPopover();
   const { open, close } = popover;
@@ -428,7 +429,11 @@ export function QuickSettings({ catalog, startupControl = catalog.startupControl
     labelWhenUnset={preconfigure} onOpen={key => {
       if (key === 'location') setDirectory(direct ? reserved.root ?? root ?? '' : undefined);
     }}
-    panel={open ? { notice: stars.notice, contents: choices(), heading: field === 'mode' && roles && rolePage
+    panel={open ? { notice: <>
+      {(field === 'provider' || field === 'account') && releaseNotice?.(field)
+        && <div className="quick-startup-note">{t('quick.reservationRelease')}</div>}
+      {stars.notice}
+    </>, contents: choices(), heading: field === 'mode' && roles && rolePage
       ? [t('fields.runMode'), t('quick.subagent')].join(' · ') : undefined } : undefined}
     fast={{ tier: effectiveTier ?? service_tier ?? undefined, blocked: !!unavailable,
       reserved: reserved.service_tier ? quickTierLabel(reserved.service_tier) : undefined,

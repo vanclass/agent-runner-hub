@@ -623,7 +623,7 @@ async function composerWorkRejection(hub, browser, connection, surface, instruct
     terminal: { operation, action } };
 }
 
-async function composerCommandRejection(hub, browser, runnerRoot, surface, original, command) {
+export async function composerCommandRejection(hub, browser, runnerRoot, surface, original, command) {
   const snapshot = await hub.observations.snapshot(original);
   const prior = snapshot.results.at(-1)?.id ?? 0;
   const before = surface === 'runner' ? (await hub.terminal.buffer()).full : '';

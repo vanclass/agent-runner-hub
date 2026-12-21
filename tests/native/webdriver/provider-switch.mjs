@@ -666,13 +666,13 @@ export function providerSwitchCase(runnerRoot) {
   });
 }
 
-async function reservationReceipt(hub, snapshot, operation, after = 0, allowConfirmation = false) {
+async function reservationReceipt(hub, snapshot, operation, after = 0) {
   let receipt;
   await hub.wait(async () => {
     receipt = (await snapshot()).features.results.find(result => result.operation === operation && result.id > after);
     return receipt?.phase === 'completed' || receipt?.state === 'outcome-unknown';
   }, 'Reservation receipt unavailable: ' + operation);
-  if (receipt.state !== 'accepted' && !(allowConfirmation && receipt.code === 'CONFIG_CONFIRMATION_REQUIRED'))
+  if (receipt.state !== 'accepted')
     throw new UnverifiedObservation(operation + ' ' + receipt.state + ' ' + (receipt.code ?? ''));
   return receipt;
 }
@@ -733,44 +733,6 @@ async function observeDestination(hub, snapshot, active, reservation, destinatio
     modelReceipt: tuning.id, model, frozen: true, settlements, menuAfterCompletion: true };
 }
 
-async function confirmProviderReservation(hub, connection, snapshot, destination) {
-  const { command: opened } = await openProvider(hub, connection);
-  let command = opened;
-  const commandId = command.id;
-  const outstanding = async stage => {
-    const current = (await snapshot()).results.find(result => result.id === commandId);
-    assert.ok(['sending', 'queued', 'pending-interaction'].includes(current?.state) && current.phase !== 'completed',
-      'Provider command settled during ' + stage + ': ' + JSON.stringify(current));
-    return { stage, state: current.state, phase: current.phase };
-  };
-  const pending = [await outstanding('preparation')];
-  const choose = async (stage, labels) => {
-    const back = stage === 'menu closure';
-    const view = await providerPage(hub, connection, back ? selectionLabels : labels);
-    pending.push(await outstanding(stage));
-    if (back) return respond(hub, connection, view);
-    const choice = view.choices.find(c => c.enabled && labels.includes(c.label));
-    assert.ok(choice);
-    await interaction(hub, connection, { operation: 'interaction.respond', interaction_id: view.interaction_id,
-      action: view.actions.includes('confirm') ? 'confirm' : 'select', choice_id: choice.choice_id });
-  };
-  await choose('expand Provider Selection', selectionLabels);
-  await choose('menu selection', [providerLabels[destination]]);
-  await choose('confirmation', ['Yes', '예']);
-  await hub.wait(async () => (await snapshot()).observation.session_config?.reserved_provider === destination,
-    'Runner did not register the confirmed Provider reservation');
-  await choose('menu closure', ['Back']);
-  await hub.wait(async () => {
-    const state = await snapshot();
-    command = state.results.find(result => result.id === commandId);
-    return !state.observation.attention.foreground_interaction_active && command?.phase === 'completed';
-  }, 'Runner Provider confirmation did not settle');
-  assert.equal(command.state, 'accepted', JSON.stringify(command));
-  assert.equal(command.ownerStatus, 'SUCCESS', JSON.stringify(command));
-  assert.equal(command.settingsChangeCount, 1, JSON.stringify(command));
-  return { command, pending };
-}
-
 async function observeReservation(hub, connection, destination) {
   const snapshot = () => hub.observations.snapshot(connection);
   const popover = '.quick-popover';
@@ -791,14 +753,12 @@ async function observeReservation(hub, connection, destination) {
   }, 'An authenticated active Turn with Provider reservation admission was not observed')
     .catch(error => { throw new UnverifiedObservation(error.message); });
   await hub.dom.click(trigger(1));
-  await hub.dom.click(choice);
-  const reservation = await reservationReceipt(hub, snapshot, 'session_config.reserve_provider', 0, true);
-  assert.equal(reservation.code, 'CONFIG_CONFIRMATION_REQUIRED');
-  assert.ok(reservation.reply.required_confirmations.includes('release_provider_context_in_runner_terminal'));
-  const confirmation = await confirmProviderReservation(hub, connection, snapshot, destination);
-  console.log('Provider reservation confirmed ' + JSON.stringify({ provider: destination,
-    rejectedRequest: reservation.id, ...confirmation }));
-  return { ...await observeDestination(hub, snapshot, active, reservation, destination, trigger, choice), confirmation };
+  await hub.chooseQuickLabel(providerLabels[destination]);
+  const reservation = await reservationReceipt(hub, snapshot, 'session_config.reserve_provider');
+  assert.equal(reservation.reply.current_agent_id, active.observation.selection.agent_id);
+  assert.equal(reservation.reply.reserved_provider, destination);
+  assert.ok(reservation.reply.run_id && reservation.reply.action_id);
+  return observeDestination(hub, snapshot, active, reservation, destination, trigger, choice);
 }
 
 export function providerReservationCase(runnerRoot, directRoot) {

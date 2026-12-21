@@ -1,7 +1,7 @@
 import { sessionInvoke as invoke } from './hubAttachment';
 import { HubError, msg, type HubText } from './i18n';
 import { transportDetail, type FeatureAdmission } from './runnerConfigContract';
-import { SubmissionQueue } from './runnerSubmission';
+import { deliveryDiagnostic, SubmissionQueue } from './runnerSubmission';
 import { isDesignMode, readyProduct, selectedArt, supportsRun } from './runnerRunContract';
 import type { RunnerTypedRun } from './RunnerTypedRun';
 import { controlTiming } from './runnerControlTransport';
@@ -32,9 +32,7 @@ export function runnerCommandName(text: string) {
   const separator = candidate.search(runnerWhitespace);
   return separator < 0 ? candidate : candidate.slice(0, separator);
 }
-export function isLanguageLifecycleCommand(text: string) {
-  return ['/subject', '/run', '/resume'].includes(runnerCommandName(text));
-}
+
 export function isWorkDeliveryCommand(text: string) {
   const command = runnerCommandName(text);
   return command === '/run' || command === '/resume' || command === '/recover' || command === '/reissue';
@@ -119,7 +117,7 @@ export class RunnerCommands {
     const command = this.commandAttempt;
     if (command?.admission.state === 'not-sent') return command.admission.detail;
     if (command?.state === 'unknown') return msg('runtime.session.deliveryFailure', {
-      diagnostic: command.result?.code || (command.admission.state === 'outcome-unknown' ? command.admission.detail : ''),
+      diagnostic: deliveryDiagnostic(command.result) || (command.admission.state === 'outcome-unknown' ? command.admission.detail : ''),
     });
     if (command?.result?.code === 'DISPATCH_FAILED') return msg('runtime.entry.commandFailed', { code: command.result.code });
   }
@@ -219,8 +217,7 @@ export class RunnerCommands {
     const connection = this.connection.snapshot.presentationGeneration;
     const epoch = this.designEpoch;
     const design = isDesignMode(this.connection.snapshot.observation?.run_mode);
-    if (this.connection.snapshot.observation?.run_mode === 'language-run' && isLanguageLifecycleCommand(text))
-      throw new HubError(msg('language.input'));
+
     return this.commandAdmissions.enqueue(async () => {
       if (this.commandSession() !== id || generation !== this.connection.snapshot.features?.generation
         || connection !== this.connection.snapshot.presentationGeneration || stillAvailable && !stillAvailable())

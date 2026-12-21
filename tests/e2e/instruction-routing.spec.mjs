@@ -54,6 +54,22 @@ async function runner(page, hold = false) {
     cards: page.locator('.runner-output-diagnostic'), marker: page.locator('.runner-row.active .status-dot') };
 }
 
+test('an invalid command cannot overtake a held instruction', async ({ page }) => {
+  const { send, session, input } = await runner(page, true);
+  const command = '  /invalid-example  ';
+  await send('First instruction');
+  await page.waitForFunction(() => !!window.releaseSubmit);
+  await send(command);
+  await input.fill('Later draft');
+  const commands = () => page.evaluate(() => window.__nativeFixture.commands.map(c => c.command));
+  expect(await commands()).not.toContain(command);
+  await page.evaluate(() => window.releaseSubmit());
+  await expect.poll(commands).toContain(command);
+  expect(await page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.requests
+    .filter(r => r.operation === 'work.submit').map(r => r.instruction), session)).toEqual(['First instruction']);
+  await expect(input).toHaveValue('Later draft');
+});
+
 test('fresh draft cannot register or change destination during inventory', async ({ page }) => {
   const { send, input, trace, cards, attachments, publish, marker } = await runner(page);
   await attachments.dropPaths('runner', ['/fixture/unsent.txt']);
@@ -148,9 +164,8 @@ test('admitted Task precedes the next activity observation after ' + prior, asyn
   const before = await trace();
   for (const n of [1, 2]) {
     await send('Retry');
-    await expect(input).toHaveValue('Retry');
-    await expect(cards.filter({ hasText: 'awaiting admission' })).toHaveCount(n);
-    expect(await trace()).toEqual(before);
+    await expect(input).toHaveValue('');
+    await expect.poll(async () => (await trace()).work).toEqual([...before.work, ...Array(n).fill('Retry')]);
   }
 });
 
@@ -180,14 +195,13 @@ test('Target correction and two explicit attempts during admission', async ({ pa
   expect(before.work).toEqual([prefixed, goal]);
   for (const count of [1, 2]) {
     await send(goal);
-    await expect(cards.filter({ hasText: '/status' })).toHaveCount(count);
-    await expect(input).toHaveValue(goal);
+    await expect(input).toHaveValue('');
     await expect(page.locator('.attachment-chip')).toHaveCount(1);
-    expect(await trace()).toEqual(before);
+    await expect.poll(async () => (await trace()).work).toEqual([...before.work, ...Array(count).fill(goal)]);
   }
   await publish('execution');
   await expect(marker).toHaveAttribute('title', /Executing work/);
-  expect(await trace()).toEqual(before);
+  expect((await trace()).references).toEqual(before.references);
 });
 
 for (const phase of ['preparing', 'paused', 'replacement']) test('queued Task input during ' + phase, async ({ page }) => {

@@ -9,6 +9,7 @@ import { RunnerBrief } from './RunnerBrief';
 import { RunnerTypedRun } from './RunnerTypedRun';
 import type { RunRequest } from './runnerRunContract';
 import { RunnerRecovery } from './RunnerRecovery';
+import { deliveryDiagnostic } from './runnerSubmission';
 import { same, type FeatureSnapshot, type ObservedConfig, type QualifiedModel } from './runnerConfigContract';
 import { controlUpdate, type RunnerNotification } from './RunnerEvents';
 import { RunnerCommands } from './RunnerCommands';
@@ -136,8 +137,8 @@ export class RunnerControl {
     const run = this.typedRun.settlement;
     if (run?.state === 'not-sent' || run?.state === 'unknown') return run.detail;
     const work = this.work.progress;
-    if (work?.state === 'not-sent') return msg('runtime.entry.unsent', { reason: work.code ?? msg('work.unavailable') });
-    if (work?.state === 'outcome-unknown') return msg('runtime.session.deliveryFailure', { diagnostic: work.code ?? '' });
+    if (work?.state === 'not-sent') return msg('runtime.entry.unsent', { reason: deliveryDiagnostic(work) || msg('work.unavailable') });
+    if (work?.state === 'outcome-unknown') return msg('runtime.session.deliveryFailure', { diagnostic: deliveryDiagnostic(work) || '' });
     return '';
   }
   private id?: string;
