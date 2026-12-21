@@ -1165,6 +1165,7 @@
     "receiptUnknown": "Completion is unconfirmed. Do not repeat this apply, even if a later value matches. Review this Runner's final receipts and logs.",
     "readbackMatches": "Runner inspection confirms the requested settings. The original receipt was unreadable.",
     "readbackDifferent": "Runner inspection shows different settings. The original receipt was unreadable.",
+    "settingDifference": "{{setting}} expected {{expected}}, observed {{observed}}",
     "readbackUnknown": "Could not verify the change. Affected settings show the last known values. The request was not repeated.",
     "identityChanged": "Runner or account identity is invalid or changed. Discard the list and inspect again.",
     "requestFailed": "Runner rejected or failed the request: {{code}}",

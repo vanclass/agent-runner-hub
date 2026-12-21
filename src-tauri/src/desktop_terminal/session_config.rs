@@ -208,6 +208,12 @@ impl Request {
                 }
                 Ok(Response::Catalog(page))
             },
+            // A dispatch exception has no plan or per-step receipts.
+            Self::Apply { .. } | Self::ConfirmReservation { .. }
+                if packet["status"] == "failure" && packet["code"] == "DISPATCH_FAILED"
+                    && packet["apply_status"] == "unknown" && packet["outcome_unknown"] == true
+                    && packet.get("results").is_none() =>
+                super::features::decode(packet).map(Response::Error),
             Self::Apply { .. } | Self::ConfirmReservation { .. } if packet.get("apply_status").is_some() =>
                 super::features::decode::<Apply>(packet).map(|mut reply| {
                     for (step, raw) in reply.results.iter_mut().zip(packet["results"].as_array().into_iter().flatten()) {

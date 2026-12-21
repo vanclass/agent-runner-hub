@@ -193,6 +193,7 @@ export type DetachRequest = { operation: 'workload.detach.inspect' }
   | { operation: 'workload.detach'; selection: DetachSelection };
 export type FeatureResult = { id: number; feature: 'language' | 'startup_defaults' | 'account_usage' | 'recovery' | 'session_config' | 'work' | 'brief' | 'run' | 'interaction' | 'workload_actions' | 'workload_detach'; operation: `language.${string}` | import('./startupDefaults').DefaultRequest['operation'] | import('./accountUsageContract').UsageOperation | RecoveryRequest['operation'] | ConfigRequest['operation'] | WorkRequest['operation'] | RunRequest['operation'] | InteractionRequest['operation'] | WorkloadOperation | DetachRequest['operation'] | 'brief.stage';
   decodeError?: string; diagnostics?: string[];
+  stateBeforeDecode?: 'accepted' | 'rejected' | 'failure' | 'outcome-unknown';
   presentation_disposition?: unknown;
   state: 'sending' | 'queued' | 'pending-interaction' | 'accepted' | 'rejected' | 'failure' | 'outcome-unknown' | 'not-sent';
   admission: 'unconfirmed' | 'queued' | 'rejected' | 'not-sent'; phase?: string | null; code?: string | null;
@@ -329,11 +330,12 @@ export function isPlan(v: unknown): v is ConfigPlan {
       && v.continuation.interaction_owner === 'runner_terminal')
     && (v.plan_status !== 'ready' || isDigest(v.plan_id));
 }
-export function isApply(v: unknown, plan: ConfigPlan): v is ConfigApply {
+export function isApply(v: unknown, plan: ConfigPlan, state?: FeatureResult['state']): v is ConfigApply {
   if (!record(v) || v.api_version !== 1 || v.atomic !== false || !Array.isArray(v.results)
     || !validNext(v.next_execution) || (v.current != null && !isSettings(v.current))
     || (v.reserved_account != null && !isAccount(v.reserved_account))
     || typeof v.outcome_unknown !== 'boolean' || !['applied', 'partial', 'rejected', 'cancelled', 'failed', 'unknown'].includes(String(v.apply_status))) return false;
+  if (v.apply_status === 'applied' && state !== undefined && state !== 'accepted') return false;
   const results = v.results;
   const successCount = results.filter(r => record(r) && r.outcome === 'success').length;
   const unknown = results.some(r => record(r) && r.outcome === 'unknown');

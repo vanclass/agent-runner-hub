@@ -4,6 +4,7 @@ import path from 'node:path';
 import { PNG } from 'pngjs';
 import { BlockedPrerequisite, defineNativeCase, UnverifiedObservation } from '../../../tools/native-probe/case.mjs';
 import { HubActions } from './hub-actions.mjs';
+import { mountedRunner } from './mounted-runner.mjs';
 import { readyInstalledHub, visibleConnection, watchObservations } from './runner-flow.mjs';
 import { executionReleased } from './runner-observations.mjs';
 
@@ -238,11 +239,17 @@ export const runnerTabMenu = runnerRoot => defineNativeCase({
     await hub.wait(async () => JSON.stringify(settings(await observations.snapshot(created)))
       === JSON.stringify(settings(source)), 'Copy configuration differs from source');
     assert.equal((await hub.field('mode')).value, mode);
+    await hub.wait(async () => (await mountedRunner(browser, 'state')).assignmentAvailable, 'Copy did not settle');
+    const trace = await mountedRunner(browser, 'config-trace', created.session);
+    const diagnostics = await browser.execute(() => Array.from(document.querySelectorAll('.runner-output-diagnostic'),
+      node => node.innerText).filter(text => /Could not copy|CONFIG_RECEIPT_UNVERIFIED|복사 실패/.test(text)));
+    console.log('Installed copy', JSON.stringify({ trace, diagnostics }));
+    assert.deepEqual(diagnostics, []);
     const projectMatched = source.observation.target.project === project.project;
     if (projectMatched) assert.equal((await hub.field('target')).value.project, project.project);
     await tabs.select(tab);
     assert.equal((await dom.state('textarea[data-instruction]')).value, 'Unsent restart draft');
-    return { tab, duplicate: created.tab, copiedMode: mode, projectMatched,
+    return { tab, duplicate: created.tab, copiedMode: mode, projectMatched, trace, diagnostics,
       replaced: true, originalExited: true, selectionPreserved: true, draftPreserved: true,
       defaultContextEventPrevented: true, removalWarningCancelled: true, retainedHelpScrollback: retained.baseY };
   },

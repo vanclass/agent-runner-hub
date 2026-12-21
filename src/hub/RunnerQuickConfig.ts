@@ -360,14 +360,15 @@ export class RunnerQuickConfig {
           await this.control.fresh((!reserved || !!matchesReservation)
             && (!accountCommit || same(config.settings?.account, accountCommit)));
         }
-        if (application) this.feedback.detail = this.applicationDiagnostic(application);
-      } else if (!application) this.feedback.detail = config.error || msg('config.stalePlan');
+      }
+      this.feedback.detail = application ? this.applicationDiagnostic(application, assignment !== undefined)
+        : config.error || msg('config.stalePlan');
       if (config.error && !this.feedback.detail) this.feedback.detail = config.error;
       if (assignment !== undefined && desired.run_mode) {
         const failure = modeFailure(application, desired.run_mode);
         if (failure) {
           if (!this.feedback.detail) this.feedback.detail = msg(modeAssignmentMessages[failure.status]);
-          return { failure };
+          return { failure, application };
         }
       }
       return { application };
@@ -385,24 +386,34 @@ export class RunnerQuickConfig {
     }
   }
 
-  private applicationDiagnostic(application: ConfigApplication): HubText {
+  private applicationDiagnostic(application: ConfigApplication, assigned = false): HubText {
     const { receipt, result, verification } = application;
-    const withEvidence = (status: HubText) => {
-      const code = runnerOwnsPresentation(receipt.presentation_disposition ?? result?.presentation_disposition)
-        ? receipt.decodeError : featureDetail(receipt) || result?.code;
-      return code ? msg('quick.outcome', { status, code }) : status;
-    };
+    const published = runnerOwnsPresentation(receipt.presentation_disposition ?? result?.presentation_disposition);
+    const steps = assigned ? result?.results.filter(step => step.outcome !== 'success'
+      && step.outcome !== 'not_attempted' && !runnerOwnsPresentation(step.presentation_disposition)) ?? [] : [];
+    const causes = [...new Set([published ? receipt.decodeError : featureDetail(receipt) || result?.code,
+      ...steps.flatMap(step => [receipt.operation, step.setting, step.code, ...step.codes ?? [], ...step.diagnostics ?? []])])]
+      .filter(Boolean).join('\n');
+    const withEvidence = (status: HubText) => causes ? msg('quick.outcome', { status, code: causes }) : status;
     if (receipt.state === 'not-sent') return withEvidence(msg('config.notSent'));
+    if (!result && (receipt.stateBeforeDecode ?? receipt.state) === 'failure') return withEvidence(msg('quick.failed'));
+    if (!result && receipt.state === 'rejected') return withEvidence(msg('quick.rejected'));
     if (verification === 'observed') return withEvidence(msg('config.readbackMatches'));
-    if (verification === 'different') return withEvidence(msg('config.readbackDifferent'));
+    if (verification === 'different') {
+      let detail = withEvidence(msg('config.readbackDifferent'));
+      for (const { setting, expected, observed } of application.differences ?? [])
+        detail = msg('quick.outcome', { status: detail, code: msg('config.settingDifference', {
+          setting, expected: JSON.stringify(expected), observed: JSON.stringify(observed),
+        }) });
+      return detail;
+    }
     if (verification === 'unknown' || result?.apply_status === 'unknown') {
       const status = msg(!result && receipt.phase === 'completed' ? 'config.readbackUnknown' : 'config.receiptUnknown');
       if (application.readbackError)
         return msg('quick.outcome', { status: withEvidence(status), code: application.readbackError });
       return withEvidence(status);
     }
-    if (!result && receipt.decodeError) return featureDetail(receipt);
-    if (!result) return msg('config.requestFailed', { code: featureDetail(receipt) || 'CONFIG_REQUEST_REJECTED' });
+    if (!result) return withEvidence(msg('config.receiptUnknown'));
     if (result.apply_status === 'applied') {
       const requested = application.plan.desired.run_mode;
       if (!requested || result.results.some(step => step.setting === 'run_mode' && step.reservation_outcome)) return '';
@@ -411,11 +422,9 @@ export class RunnerQuickConfig {
         : confirmed !== requested ? msg('assignment.mismatch') : '';
     }
     const status = msg(applyOutcomes[result.apply_status]);
-    if (runnerOwnsPresentation(receipt.presentation_disposition ?? result.presentation_disposition))
-      return result.apply_status === 'partial' ? status : '';
-    const code = [featureDetail(receipt) || result.code, ...result.plan?.errors ?? [],
-      result.plan?.recommended_next_action].filter(Boolean).join('\n');
-    if (!code && result.results.length && result.apply_status !== 'partial') return '';
+    if (published) return assigned || result.apply_status === 'partial' ? withEvidence(status) : '';
+    const code = [causes, ...result.plan?.errors ?? [], result.plan?.recommended_next_action].filter(Boolean).join('\n');
+    if (!assigned && !code && result.results.length && result.apply_status !== 'partial') return '';
     return code ? msg('quick.outcome', { status, code }) : status;
   }
 
@@ -455,8 +464,8 @@ export class RunnerQuickConfig {
       const causes = [...new Set([step.code, ...step.codes ?? [], ...step.diagnostics ?? []])]
         .filter(code => code && !aggregate?.split('\n').includes(code));
       if (causes.length || !aggregate && !step.code && !step.codes?.length && !step.diagnostics?.length)
-        this.feedback.report(msg('config.requestFailed', {
-          code: [...causes, receipt.operation, step.setting].join('\n'),
+        this.feedback.report(msg('quick.outcome', {
+          status: msg(applyOutcomes[step.outcome]), code: [...causes, receipt.operation, step.setting].join('\n'),
         }), step, () => runnerOwnsPresentation(step.presentation_disposition));
     }
   }

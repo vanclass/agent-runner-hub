@@ -114,7 +114,8 @@ export class RunnerConfigRestoration {
       const result = application?.result;
       if (!application) failure = config.error || msg('config.notSent');
       else if (application.verification !== 'verified' || result?.apply_status !== 'applied') {
-        if (latest) this.presentApplication(application);
+        if (latest || application.receipt.decodeError || application.receipt.phase !== 'completed')
+          this.presentApplication(application);
       } else if (changes.model?.restore && settingChanges({ model: changes.model }, result.current ?? {}).model) {
         failure = msg('runtime.entry.selectionMismatch');
       }

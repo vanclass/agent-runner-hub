@@ -1,5 +1,77 @@
 import { test, expect } from '../../.project-config/managed/web-app-testing/fixture.mjs';
 
+test('an applied body cannot override a failed or rejected envelope', async ({ page }) => {
+  await page.goto('/');
+  const evidence = await page.evaluate(async () => {
+    const { createConfigHarness } = await import('/tests/fixtures/sessionConfig.ts');
+    const rows = [];
+    for (const state of ['rejected', 'failure']) {
+      const { fixture, service } = createConfigHarness();
+      await service.inspect();
+      service.setDraft({ target: 'project:Exact' });
+      await service.createPlan();
+      const notify = fixture.changed;
+      fixture.changed = () => {
+        const r = fixture.features.results.at(-1);
+        if (r?.operation === 'session_config.apply' && r.phase === 'completed') r.state = state;
+        notify();
+      };
+      let confirmed = false;
+      const application = await service.apply(() => { confirmed = true; });
+      rows.push([application.receipt.state, application.verification, confirmed, fixture.requests.at(-1).operation]);
+    }
+    return rows;
+  });
+  expect(evidence).toEqual(['rejected', 'failure'].map(state => [state, 'unavailable', false, 'session_config.apply']));
+});
+
+test('a full resolved snapshot does not make an unrelated setting a Target change', async ({ page }) => {
+  await page.goto('/');
+  const evidence = await page.evaluate(async () => {
+    const { fixture, service } = (await import('/tests/fixtures/sessionConfig.ts')).createConfigHarness();
+    await service.inspect();
+    fixture.fault = 'copy-match';
+    const plan = fixture.plan.bind(fixture);
+    fixture.plan = desired => {
+      const result = plan(desired);
+      return { ...result, resolved: { ...fixture.current, ...result.resolved, automatic_art_director: true } };
+    };
+    service.setDraft({ target: 'project:Exact' });
+    await service.createPlan();
+    const application = await service.apply();
+    return [application.verification, application.receipt.state, application.receipt.decodeError, !!application.result];
+  });
+  expect(evidence).toEqual(['observed', 'outcome-unknown', expect.stringContaining('committed.target'), false]);
+});
+
+for (const boundary of ['connection', 'destination', 'provider']) {
+  test('a matching inspection cannot cross a changed ' + boundary, async ({ page }) => {
+    await page.goto('/');
+    const actual = await page.evaluate(async boundary => {
+      const { fixture, service } = (await import('/tests/fixtures/sessionConfig.ts')).createConfigHarness();
+      let connection = 'original';
+      service.transport.connection = () => connection;
+      await service.inspect();
+      fixture.fault = 'copy-match';
+      service.setDraft({ target: 'project:Exact' });
+      await service.createPlan();
+      const notify = fixture.changed;
+      fixture.changed = () => {
+        const result = fixture.features.results.at(-1);
+        if (result?.operation === 'session_config.inspect' && result.phase === 'completed') {
+          if (boundary === 'connection') connection = 'replacement';
+          if (boundary === 'destination') service.observe('other', 'ready', fixture.features, 'codex');
+          if (boundary === 'provider') service.observe(fixture.session, 'ready', fixture.features, 'claude');
+        }
+        notify();
+      };
+      const application = await service.apply();
+      return [application.verification, application.receipt.code, fixture.requests.slice(-2).map(r => r.operation)];
+    }, boundary);
+    expect(actual).toEqual(['unknown', 'CONFIG_RECEIPT_UNVERIFIED', ['session_config.apply', 'session_config.inspect']]);
+  });
+}
+
 test('a delayed Apply receipt cannot publish a selection after a Provider round trip', async ({ page }) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {

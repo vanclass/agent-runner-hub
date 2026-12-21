@@ -1165,6 +1165,7 @@
     "receiptUnknown": "완료 결과가 미확인입니다. 이후 값이 같더라도 이 적용 요청을 반복하지 마세요. 이 Runner의 최종 응답과 로그를 확인하세요.",
     "readbackMatches": "Runner 조회 결과가 요청한 설정과 일치합니다. 원래 응답을 읽지 못했습니다.",
     "readbackDifferent": "Runner 조회 결과가 요청한 설정과 다릅니다. 원래 응답을 읽지 못했습니다.",
+    "settingDifference": "{{setting}} 요청값 {{expected}}, 확인값 {{observed}}",
     "readbackUnknown": "변경 결과를 확인하지 못했습니다. 해당 설정에는 마지막으로 확인된 값이 표시됩니다. 요청을 반복하지 않았습니다.",
     "identityChanged": "Runner 또는 계정 identity가 잘못되었거나 변경되었습니다. 후보 목록을 폐기하고 다시 조회하세요.",
     "requestFailed": "Runner가 요청을 거부했거나 처리에 실패했습니다: {{code}}",

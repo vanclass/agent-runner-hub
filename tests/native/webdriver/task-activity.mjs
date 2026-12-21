@@ -157,6 +157,61 @@ export function taskActivity(source, id = 'task-activity') {
         }
         await hub.addRunner();
         const connection = await visibleConnection(browser, root);
+        if (id === 'task-duplicate' || id === 'task-duplicate-unreadable') {
+          const unreadable = id === 'task-duplicate-unreadable';
+          if (unreadable) await signal('unreadable-target');
+          const { tabs, dom, observations } = hub;
+          const snapshot = c => observations.snapshot(c);
+          const sourceState = await snapshot(connection);
+          assert.equal(sourceState.observation.target.owner, 'Workspace');
+          const sourceLabel = (await hub.field('target')).text;
+          assert.ok(sourceLabel);
+          await signal('destination-project');
+          await tabs.openMenu(connection.tab);
+          await dom.click('.hub-context-menu [data-context-item="duplicate"]');
+          await hub.wait(async () => !!await tabs.active() && await tabs.active() !== connection.tab, 'Missing copy');
+          const created = await visibleConnection(browser, root);
+          assert.notEqual(connection.session, created.session);
+          await hub.wait(async () => (await mountedRunner(browser, 'state')).assignmentAvailable, 'Copy did not settle');
+          const destination = await snapshot(created);
+          const failures = await browser.execute(() => document.body.innerText.split('\n')
+            .filter(text => /Could not copy|CONFIG_RECEIPT_UNVERIFIED|복사 실패/.test(text)));
+          const receipts = await mountedRunner(browser, 'config-trace', created.session);
+          console.log('Duplicate', JSON.stringify({ failures, receipts }));
+          const picks = ({ observation: o }) => [o.run_mode, o.target, o.selection.agent_id,
+            o.session_config?.current_account, o.selection.model_selection, o.selection.next_service_tier];
+          assert.deepEqual(picks(destination), picks(sourceState));
+          const targetLabel = (await hub.field('target')).text;
+          console.log('Rendered targets', { sourceLabel, targetLabel });
+          assert.equal(receipts.filter(r => r.operation === 'session_config.apply').length, 1);
+          assert.ok(receipts.some(r => r.fromTarget === 'project:alpha' && r.target === 'workspace'));
+          const apply = receipts.find(r => r.operation === 'session_config.apply');
+          if (unreadable) {
+            assert.equal(apply.state, 'outcome-unknown');
+            assert.equal(apply.code, 'CONFIG_RECEIPT_UNVERIFIED');
+            assert.match(apply.decode, /results\[0\].committed.target/);
+            assert.ok(receipts.some(r => r.id > apply.id && r.operation === 'session_config.inspect'
+              && r.state === 'accepted' && r.target === 'workspace'));
+          } else assert.equal(apply.apply, 'applied');
+          assert.ok(!destination.features.results.some(r => r.operation === 'work.submit'));
+          await submit(goal);
+          try {
+            await hub.wait(async () => {
+              const state = await mountedRunner(browser, 'state');
+              return state.identity.session === created.session && state.activity === 'running'
+                && state.observation.execution.owned_execution_alive;
+            }, 'Duplicated Runner did not execute work');
+          } finally {
+            await signal('release');
+          }
+          await hub.wait(async () => (await mountedRunner(browser, 'state')).activity === 'idle',
+            'Duplicated Runner did not settle', settlementMs);
+          assert.deepEqual(picks(await snapshot(connection)), picks(sourceState));
+          console.log('Work executed and settled on copy');
+          assert.equal(targetLabel, sourceLabel);
+          assert.deepEqual(failures, []);
+          return { receipts, failures, targetLabel, settings: picks(destination), executed: true };
+        }
         const read = () => observeConnection(browser, connection);
         const watchActivity = () => browser.execute(() => {
           const row = document.querySelector('.runner-row.active');

@@ -64,7 +64,7 @@ def successor(case, root, session, retained):
     return runner, state, None
 
 
-def availability(case, root, session, *, mixed=False):
+def availability(case, root, session, *, mixed=False, project=None):
     inputs = runner_inputs.make_inputs
     from tests.support import model_fixtures, recovery_scope_fixtures
     catalog_entry = model_fixtures.catalog_entry
@@ -87,7 +87,8 @@ def availability(case, root, session, *, mixed=False):
     from tests.support.runner_state_fixtures import build_runner_state
     state = build_runner_state(session_id=session, repo_root=str(root), status="interactive_ready",
         lifecycle_state="INTERACTIVE_READY", run_mode="task-run", target_binding_state="bound",
-        target={"owner": "Workspace", "project": "agent-workspace"}, codex_profile_name="bailesx",
+        target={"owner": "Project", "project": project} if project else
+               {"owner": "Workspace", "project": "agent-workspace"}, codex_profile_name="bailesx",
         codex_home=str(root / "local/profiles/codex/accounts/bailesx"), model="gpt-5.4-mini",
         reasoning_effort="high", service_tier="default")
     runner._session_pipeline.update_configuration(state, direct_working_path=str(missing))
@@ -184,6 +185,20 @@ def run(args, installation, signals, case):
         del runner._worktree_content_snapshot
         state = case._bound_recovery_state(runner)
         target = None
+    elif probe and (signals / "destination-project").is_file():
+        runner, state, target = availability(case, root, session, project="alpha")
+        if (signals / "unreadable-target").is_file():
+            from runner.session.local_control.session_config import SessionConfigAPI
+            apply_config = SessionConfigAPI._apply
+
+            def unreadable(self, *args, **kwargs):
+                response = apply_config(self, *args, **kwargs)
+                for item in response.get("results", ()):
+                    if item.get("committed", {}).get("target") == "workspace":
+                        item["committed"]["target"] = False
+                return response
+
+            case.enterContext(patch.object(SessionConfigAPI, "_apply", unreadable))
     elif probe and (signals / "mixed").is_file():
         runner, state, target = availability(case, root, session, mixed=args.hub_presentation)
     else:

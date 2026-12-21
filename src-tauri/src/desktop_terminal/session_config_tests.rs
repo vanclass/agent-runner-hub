@@ -571,6 +571,29 @@ fn feature_completion_is_not_an_observation_and_keeps_exact_correlation() {
     assert!(!public.contains("private")); assert!(!public.contains("connection_id")); assert!(!public.contains("session_id"));
 }
 #[test]
+fn configuration_dispatch_failure_has_no_step_receipts() {
+    for operation in ["apply", "confirm_reservation"] {
+        let request: session_config::Request = serde_json::from_value(json!({
+            "operation":format!("session_config.{operation}"), "api_version":1, "desired":{"target":"workspace"},
+            "revision":"a".repeat(64), "plan_id":"b".repeat(64)})).unwrap();
+        let mut packet = json!({"status":"failure","code":"DISPATCH_FAILED",
+            "apply_status":"unknown","outcome_unknown":true});
+        assert!(matches!(request.response(&packet), Ok(session_config::Response::Error(_))));
+        packet["status"] = json!("accepted");
+        packet["api_version"] = json!(1);
+        assert!(request.response(&packet).is_err());
+        packet = json!({"status":"accepted","api_version":1,"apply_status":"applied","atomic":false,
+            "outcome_unknown":false,"inspection_unavailable":true,"results":[{"setting":"target",
+            "owner_status":"SUCCESS","outcome":"success","committed":{"target":"project:alpha","extra":1}}]});
+        let response = serde_json::to_value(request.response(&packet).unwrap()).unwrap();
+        assert_eq!(response["results"][0]["committed"], json!({"target":"project:alpha"}));
+        packet["results"][0]["committed"]["target"] = json!(false);
+        let error = request.response(&packet).unwrap_err();
+        assert!(error.contains("results[0].committed.target") && error.contains("string"), "{error}");
+    }
+}
+
+#[test]
 fn malformed_config_results_settle_only_the_correlated_operation() {
     for operation in ["apply", "confirm_reservation"] {
         let mut protocol = configured();
@@ -592,8 +615,13 @@ fn malformed_config_results_settle_only_the_correlated_operation() {
         malformed.as_object_mut().unwrap().extend(json!({"api_version":1,"apply_status":"applied",
             "atomic":false,"outcome_unknown":false,"results":[{"setting":"target","outcome":"success",
             "committed":{"target":false}}]}).as_object().unwrap().clone());
+        malformed["results"][0]["actual_result"] = json!("original result");
+        malformed["results"][0]["recommended_next_action"] = json!("inspect");
+        malformed["results"][0]["secondary_diagnostics"] = json!([{"code":"SECONDARY"}]);
         protocol.response(malformed.clone()).unwrap();
         let result = &protocol.snapshot.features.results[1];
+        assert_eq!(result.state_before_decode.as_deref(), Some("accepted"));
+        assert_eq!(result.diagnostics, ["target", "original result", "inspect", "SECONDARY"]);
         assert_eq!(result.state, "outcome-unknown");
         assert_eq!(result.code.as_deref(), Some("CONFIG_RECEIPT_UNVERIFIED"));
         assert!(result.reply.is_none());

@@ -137,6 +137,8 @@ pub struct ResultView {
     pub admission: String, pub phase: Option<String>, pub code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub decode_error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state_before_decode: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub diagnostics: Vec<String>,
     pub reply: Option<Response>,
@@ -216,7 +218,7 @@ impl Features {
             || !matches!(r.state.as_str(), "accepted" | "rejected" | "failure"));
         self.results.push(ResultView { id, feature: request.name().into(), operation: request.operation().into(),
             state: "sending".into(), admission: "unconfirmed".into(), phase: None, code: None, reply: None,
-            presentation_disposition: None, diagnostics: Vec::new(), decode_error: None });
+            presentation_disposition: None, diagnostics: Vec::new(), decode_error: None, state_before_decode: None });
     }
     pub fn response(&mut self, id: u64, request: &Request, state: &str, finished: bool, packet: &Value) -> Result<(), &'static str> {
         let result = self.results.iter_mut().find(|r| r.id == id).ok_or("Missing feature request")?;
@@ -265,6 +267,15 @@ impl Features {
                         Request::Interaction(r) => (matches!(r, interaction::Request::Respond { .. }), "INTERACTION_RECEIPT_UNVERIFIED"),
                     };
                     result.decode_error = Some(format!("Hub {} response decoding: {reason}", request.operation()));
+                    if matches!(request, Request::SessionConfig(_)) {
+                        result.state_before_decode = Some(state.into());
+                        for step in packet["results"].as_array().into_iter().flatten() {
+                            result.diagnostics.extend(step["setting"].as_str().filter(|s|
+                                s.len() <= 64 && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')).map(str::to_owned));
+                            result.diagnostics.extend(super::result_code(step));
+                            result.diagnostics.extend(super::diagnostics(step));
+                        }
+                    }
                     result.state = if state == "rejected" { "rejected" }
                         else if mutation && result.admission != "rejected" { "outcome-unknown" }
                         else { "failure" }.into();

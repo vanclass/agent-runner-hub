@@ -305,6 +305,17 @@ export class ConfigFixture {
           results, outcome_unknown: this.applyOutcome === 'unknown', revision: this.revision, current: copy(this.current),
           next_execution: this.inspection().next_execution,
           reserved_account: copy(this.reservedAccount ?? null) };
+        if (this.fault.startsWith('copy-') && request.desired.target) {
+          const variant = this.fault.slice(5);
+          if (variant === 'different') this.current.target = 'workspace';
+          if (variant === 'unavailable') this.postApplyFailure = true;
+          Object.assign(result, { reply: null,
+            state: variant === 'rejected' ? 'rejected' : variant === 'failed' ? 'failure' : 'outcome-unknown',
+            stateBeforeDecode: variant === 'rejected' ? 'rejected' : variant === 'failed' ? 'failure' : 'accepted',
+            code: variant === 'rejected' ? 'CONFIG_REJECTED' : 'CONFIG_RECEIPT_UNVERIFIED',
+            decodeError: 'Hub session_config.apply response decoding: results[0].committed.target',
+            diagnostics: ['original detail', 'next action'] });
+        }
       }
     }
     this.changed();

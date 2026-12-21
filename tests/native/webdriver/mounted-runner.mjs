@@ -42,6 +42,7 @@ export function mountedRunner(browser, operation, argument) {
             if (r) trace.unshift({ id, operation: r.operation, phase: r.phase, state: r.state,
               admission: r.admission, code: r.code, decode: r.decodeError,
               plan: r.reply?.plan_status, apply: r.reply?.apply_status,
+              fromTarget: r.reply?.changes?.target?.from, target: r.reply?.desired?.target ?? r.reply?.current?.target,
               directorType: typeof r.reply?.resolved?.automatic_language_director });
           }
           return trace;

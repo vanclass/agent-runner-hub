@@ -1,6 +1,7 @@
 import { errorText, msg, tr, type HubText, type MessageKey } from './i18n';
 import { copy, isSessionProvider, locationFields, same, type ConfigDesired, type SettingKey } from './runnerConfigContract';
 import { observedSettings, savedModelRequest, savedProvider, settingChanges } from './runnerConfigDefaults';
+import { settingDifferences } from './RunnerConfigService';
 import { supportsRunMode } from './runnerWork';
 import { waitForActionDestination } from './RunnerWorkloadAction';
 import type { RunnerSession } from './RunnerSession';
@@ -60,7 +61,9 @@ export async function applySelections(session: Pick<RunnerSession, 'control' | '
       && same(connection, control.authenticatedConnection);
     const apply = async (desired: ConfigDesired) => {
       field = config.settingKeys(desired).map(key => tr(msg(labels[key]))).join(' / ');
-      if (!owns() || config.uncertain || !control.observationFresh || control.snapshot.deliveryIncomplete
+      const revision = config.providerRevision;
+      const current = () => owns() && revision === config.providerRevision;
+      if (!current() || config.blocksSettings(config.settingKeys(desired)) || !control.observationFresh || control.snapshot.deliveryIncomplete
         || (desired.account || desired.model || desired.service_tier) && provider !== config.observedAgentId)
         return fail(msg('runtime.control.freshUnavailable'));
       const changed = () => Object.keys(settingChanges(desired, config.settings ?? {})).length > 0;
@@ -69,13 +72,26 @@ export async function applySelections(session: Pick<RunnerSession, 'control' | '
       if (desired.target === '') return fail(msg('quick.releaseContext'));
       const result = await quick.change(desired, undefined, token);
       const application = result?.application;
-      if (!application || application.verification !== 'verified' || application.result?.apply_status !== 'applied') {
-        const detail = quick.detail || msg('config.notSent');
+      if (!current()) return fail(msg('config.identityChanged'));
+      if (!application) {
         config.resetDraft();
-        return fail(detail);
+        return fail(quick.detail || msg('config.receiptUnknown'));
       }
-      if (owns() && (!control.observationFresh || changed())) await control.fresh();
-      return owns() && !changed() || fail(msg('runtime.entry.selectionMismatch'));
+      const { receipt, verification, result: reply } = application;
+      const applied = verification === 'verified' && reply?.apply_status === 'applied' && receipt.state === 'accepted';
+      const observed = verification === 'observed' && receipt.reply == null && receipt.phase === 'completed'
+        && receipt.admission === 'queued' && receipt.operation === 'session_config.apply'
+        && receipt.state === 'outcome-unknown' && receipt.stateBeforeDecode === 'accepted' && !!receipt.decodeError;
+      if (!applied) config.resetDraft();
+      if (!applied && !observed) return fail(quick.detail || msg('config.receiptUnknown'));
+      if (applied && (!control.observationFresh || changed())) await control.fresh();
+      if (!current() || !control.observationFresh || control.snapshot.deliveryIncomplete || !config.settings)
+        return fail(msg('runtime.control.freshUnavailable'));
+      const mismatch = settingDifferences(desired, config.settings)[0];
+      if (!mismatch) return true;
+      const detail = msg('config.settingDifference', { setting: mismatch.setting,
+        expected: JSON.stringify(mismatch.expected), observed: JSON.stringify(mismatch.observed) });
+      return fail(quick.detail ? msg('quick.outcome', { status: detail, code: quick.detail }) : detail);
     };
 
     field = msg(labels.provider);

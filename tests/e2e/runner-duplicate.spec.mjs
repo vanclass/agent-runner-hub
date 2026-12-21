@@ -136,6 +136,31 @@ test('suspended recovery stays on the original when copying its saved selections
   for (const request of reads) expect(request).toEqual({ api_version: 1, operation: 'recovery.current' });
 });
 
+for (const variant of ['match', 'different', 'unavailable', 'rejected', 'failed']) {
+  test('Project copy with unreadable completion - ' + variant, async ({ page }) => {
+    await restore(page, [null], { pendingStartups: ['pty-2'], startupConfig: {
+      'pty-1': { current: { target: 'project:Exact' } }, 'pty-3': { fault: 'copy-' + variant },
+    } });
+    await runner(page, 0).click();
+    await expect(quickField(page, 'Project / Target')).toHaveText(/^Exact/);
+    await duplicate(page);
+    const diagnostic = page.locator('.runner-output-diagnostic');
+    await expect(quickField(page, 'Project / Target')).toBeEnabled();
+    if (variant === 'match') {
+      await expect(quickField(page, 'Project / Target')).toHaveText(/^Exact/);
+      await expect(diagnostic.filter({ hasText: /Could not copy|CONFIG_RECEIPT_UNVERIFIED/ })).toHaveCount(0);
+    } else {
+      const failure = diagnostic.filter({ hasText: 'Could not copy Project / Target' });
+      await expect(failure).toContainText('results[0].committed.target');
+      await expect(failure).toContainText('next action');
+      if (variant === 'different') await expect(failure).toContainText(/project:Exact.*workspace/s);
+    }
+    const destination = (await evidence(page)).find(row => row.id === 'pty-3');
+    expect(effects(destination).filter(r => r.operation === 'session_config.apply')).toHaveLength(1);
+    expect(destination.work.filter(r => r.operation !== 'work.list')).toEqual([]);
+  });
+}
+
 test('an unset Project cannot replay a clear command against a bound destination', async ({ page }) => {
   await restore(page, [null], { startupConfig: { 'pty-1': { current: { target: '' } } } });
   await runner(page, 0).click();

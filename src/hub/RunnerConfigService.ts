@@ -21,6 +21,7 @@ export interface ConfigTransport {
 export type ConfigActivity = 'idle' | 'inspecting' | 'catalog' | 'planning' | 'applying' | 'verifying' | 'closed';
 export type ConfigApplication = { receipt: FeatureResult; result?: ConfigApply;
   plan: ConfigPlan; before?: ConfigDesired; readbackError?: HubText;
+  differences?: { setting: string; expected: unknown; observed: unknown }[];
   readbackScope?: { connection?: string; providerRevision: number };
   settingsVerifiedRevision?: number;
   verification: 'verified' | 'unavailable' | 'unknown' | 'observed' | 'different' };
@@ -28,6 +29,11 @@ export function planDiagnostic(plan?: ConfigPlan | null, receipt?: FeatureResult
   if (!plan?.errors.length && !plan?.recommended_next_action) return '';
   const details = [...featureDetail(receipt).split('\n'), ...plan.errors, plan.recommended_next_action];
   return msg('config.requestFailed', { code: [...new Set(details.filter(Boolean))].join('\n') });
+}
+export function settingDifferences(expected: ConfigDesired, effective: ConfigDesired) {
+  const changes = settingChanges(expected, effective);
+  return (Object.keys(changes) as (keyof ConfigDesired)[]).map(setting =>
+    ({ setting, expected: expected[setting], observed: effective[setting] }));
 }
 export function confirmedSettings(application: ConfigApplication): ConfigDesired {
   const result = application.result;
@@ -324,14 +330,14 @@ export class RunnerConfigService {
       if (terminal(receipt)) this.receipts.set(receipt.id, copy(receipt));
       const application = this.applications.find(a => a.receipt.id === receipt.id && a.receipt.phase !== 'completed');
       if (application && receipt.phase === 'completed' && receipt.operation === application.receipt.operation) {
-        if (!isApply(receipt.reply, application.plan)) {
+        if (!isApply(receipt.reply, application.plan, receipt.state)) {
           application.receipt = copy(receipt);
           this.confirmations.delete(application);
           applicationChanged = true;
-          if (receipt.state === 'rejected') {
+          if (receipt.state === 'rejected' || receipt.state === 'failure' && !receipt.decodeError) {
             application.verification = 'unavailable';
             delete application.readbackScope;
-            this.error = msg('config.requestFailed', { code: featureDetail(receipt) || 'CONFIG_REQUEST_REJECTED' });
+            this.error = msg('config.requestFailed', { code: featureDetail(receipt) || receipt.state });
           } else if (identity && application.readbackScope) {
             const scope = application.readbackScope;
             void this.serializeSelection(async () => {
@@ -1004,10 +1010,11 @@ export class RunnerConfigService {
           && plan.plan_status === 'confirmation_required' && 'account' in plan.desired
           && { reservation_consent: plan.plan_id! }) });
       const reply = receipt.phase === 'completed' ? receipt.reply : undefined;
-      const valid = isApply(reply, plan);
+      const valid = isApply(reply, plan, receipt.state);
       const ownerRejected = receipt.state === 'rejected' && valid && reply.apply_status === 'rejected' && reply.results.length === 0;
       const rejected = receipt.admission === 'rejected' || receipt.state === 'rejected' && !valid;
-      const noEffect = receipt.state === 'not-sent' || rejected || ownerRejected;
+      const noEffect = receipt.state === 'not-sent' || rejected || ownerRejected
+        || !valid && receipt.state === 'failure' && !receipt.decodeError;
       const application: ConfigApplication = { receipt: copy(receipt), result: valid ? copy(reply) : undefined,
         plan, before,
         verification: noEffect ? 'unavailable' : !valid || receipt.state === 'outcome-unknown' || reply.outcome_unknown
@@ -1071,7 +1078,11 @@ export class RunnerConfigService {
   }
   private reconcile(application: ConfigApplication, observed: ConfigInspect) {
     const { plan } = application;
-    const expected = { ...plan.desired, ...plan.resolved };
+    // resolved is a full snapshot. Unrelated settings are not part of this operation.
+    const expected = { ...plan.desired };
+    for (const key of Object.keys(expected) as (keyof ConfigDesired)[]) {
+      if (plan.resolved && key in plan.resolved) Object.assign(expected, { [key]: plan.resolved[key] });
+    }
     if (directors.some(key => key in expected && directorValue(observed, key) === undefined)) return;
     const effective: ConfigDesired = { ...observed.current };
     if (plan.impact.account_selection === 'reservation') {
@@ -1094,9 +1105,8 @@ export class RunnerConfigService {
       application.settingsVerifiedRevision = this.providerRevision;
       return;
     }
-    const mismatch = Object.keys(settingChanges(expected, effective)).length
-      || expected.model === null && effective.model !== null;
-    application.verification = mismatch ? 'different' : 'observed';
+    application.differences = settingDifferences(expected, effective);
+    application.verification = application.differences.length ? 'different' : 'observed';
     delete application.readbackScope;
     if (this.activity === 'verifying' && application === this.latestApplication)
       this.error = msg(application.verification === 'different' ? 'config.readbackDifferent' : 'config.readbackMatches');

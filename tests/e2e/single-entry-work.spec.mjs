@@ -118,10 +118,12 @@ test('work Single Entry stale cleanup cannot release a newer reservation', async
   await page.goto('/');
   const result = await page.evaluate(async () => {
     const { SingleEntry } = await import('/src/hub/singleEntry.ts');
+    const { RunnerReferenceSelection } = await import('/src/hub/referenceSelection.ts');
     let finish, successor, releases = 0, creates = 0;
     const pending = new Promise(resolve => { finish = resolve; });
     let entry;
     const session = index => ({ view: { id: `owned-${index}`, name: 'Owned', status: 'failed' },
+      references: new RunnerReferenceSelection(undefined, () => {}),
       control: { assignmentLocked: true }, showDiagnostic() {}, release() {
         releases++;
         this.control.assignmentLocked = false;

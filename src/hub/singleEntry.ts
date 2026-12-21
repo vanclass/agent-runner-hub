@@ -411,7 +411,7 @@ export class SingleEntry {
     if (needsApply) {
       if (desired.model?.id === 'Latest' && !changes.model && !changes.account) delete desired.model;
       const result = await quick.change(desired, execution?.modelProvider, token);
-      if (!result?.application || result.application.verification !== 'verified'
+      if (result?.failure || !result?.application || result.application.verification !== 'verified'
         || result.application.result?.apply_status !== 'applied') throw new HubError(quick.detail
         || (result?.failure ? msg(modeAssignmentMessages[result.failure.status]) : msg('config.receiptUnknown')));
       const committedRoot = confirmedSettings(result.application).root;
