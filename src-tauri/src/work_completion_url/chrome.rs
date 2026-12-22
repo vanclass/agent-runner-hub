@@ -232,6 +232,8 @@ const SEND_AMBIGUOUS: BrowserFailure = BrowserFailure::new(
 
 const SEND_LABELS: &[&str] = &["Send prompt", "프롬프트 보내기", "프롬프트 전송", "Send", "보내기", "전송"];
 const DISCOVERY_WAIT: Duration = Duration::from_secs(15);
+const COMPOSER_WAIT: Duration = Duration::from_secs(30);
+const SEND_WAIT: Duration = Duration::from_secs(35);
 const SELECTION_WAIT: Duration = Duration::from_millis(1200);
 
 fn composer_action_ready(name: &BSTR, is_enabled: impl FnOnce() -> bool) -> Result<bool, BrowserFailure> {
@@ -668,7 +670,8 @@ fn submission_document<T>(obs: &mut Observation, address: &str, editing: bool, t
     obs.check = "conversation";
     if conversation(target).is_none() { return Err("identity_mismatch"); }
     let collapsed = matches!(address, "chatgpt.com" | "chatgpt.com/" | "https://chatgpt.com" | "https://chatgpt.com/");
-    if !collapsed {
+    let temporary = temporary_address(address);
+    if !collapsed && !temporary {
         obs.check = "address";
         obs.address = displayed_address_matches(address, target);
         require_match(obs.address, "identity_mismatch")?;
@@ -698,6 +701,10 @@ fn submission_document<T>(obs: &mut Observation, address: &str, editing: bool, t
     obs.eligible = Some(count);
     if matching.is_some() { obs.page = Some(true); }
     else { obs.check = if ancillary { "ancillary_only" } else if empty_host { "empty_host" } else { "empty_set" }; }
+    if temporary {
+        obs.check = "address";
+        return Err("incomplete");
+    }
     matching.ok_or("missing")
 }
 
@@ -842,7 +849,6 @@ fn destination_evidence(address: &str, editing: bool, target: &Url,
     if displayed_address_matches(address, target) == Some(false) {
         return Err("navigation_mismatch");
     }
-    let empty = documents.len() == 0;
     let mut matched = false;
     let mut pages = documents.filter(|raw| !raw.as_deref().is_some_and(ancillary_document)).peekable();
     while let Some(raw) = pages.next() {
@@ -857,7 +863,9 @@ fn destination_evidence(address: &str, editing: bool, target: &Url,
         matched = true;
     }
     if matched { return Ok(false); }
-    if (empty || ordinary_open) && bar_agrees(address, target) { return Ok(true); }
+    // An exact request can pin the tab while only ancillary Chrome UI is visible.
+    // Submission still requires a unique matching renderer.
+    if bar_agrees(address, target) { return Ok(true); }
     Err("incomplete")
 }
 
@@ -967,11 +975,27 @@ struct SubmissionTarget<'a> {
     editor: Option<IUIAutomationElement>,
 }
 
-fn retain<T>(pinned: &mut Option<T>, observed: T, same: impl FnOnce(&T, &T) -> Option<bool>) -> Result<&T, &'static str> {
-    if let Some(previous) = pinned.as_ref() {
-        require_match(same(previous, &observed), "identity_mismatch")?;
+enum ComposerBinding<'a> {
+    Preparing(&'a mut bool),
+    Entered,
+}
+
+impl ComposerBinding<'_> {
+    fn bind<'a, T>(&mut self, pinned: &'a mut Option<T>, observed: T,
+        same: impl FnOnce(&T, &T) -> Option<bool>) -> Result<&'a T, &'static str> {
+        let matches = pinned.as_ref().and_then(|previous| same(previous, &observed));
+        match self {
+            Self::Preparing(focus_requested) => {
+                // Only called after proving the selected tab and loaded conversation.
+                if matches != Some(true) { **focus_requested = false; }
+                Ok(pinned.insert(observed))
+            }
+            Self::Entered => {
+                require_match(matches, "identity_mismatch")?;
+                pinned.as_ref().ok_or("incomplete")
+            }
+        }
     }
-    Ok(pinned.get_or_insert(observed))
 }
 
 type Composer = (IUIAutomationElement, IUIAutomationElement, IUIAutomationValuePattern);
@@ -995,29 +1019,30 @@ impl SubmissionTarget<'_> {
         Ok(())
     }
 
-    fn composer(&mut self, uia: &Automation, evidence: &mut Evidence) -> Result<Composer, BrowserFailure> {
+    fn composer(&mut self, uia: &Automation, evidence: &mut Evidence, mut binding: ComposerBinding<'_>)
+        -> Result<Composer, BrowserFailure> {
         evidence.terminal = self.snapshot();
         let obs = &mut evidence.terminal;
+        let preparing = matches!(binding, ComposerBinding::Preparing(_));
         let renderer = |why| match why {
+            "missing" if preparing => DOCUMENT_NOT_READY.at("renderer", why),
             "incomplete" => DOCUMENT_NOT_READY.at("renderer", why),
             _ => BrowserFailure::interrupt("renderer", why),
         };
-        let composer = |why| BrowserFailure::interrupt("composer", why);
+        let composer = |why| match why {
+            "incomplete" if preparing => NOT_READY.at("composer", why),
+            _ => BrowserFailure::interrupt("composer", why),
+        };
         let (address, editing, documents) = self.destination.submission_page(uia, obs).map_err(renderer)?;
-        if self.document.is_none() && !editing && (temporary_address(&address) || (documents.is_empty() && {
+        if !preparing && !editing && temporary_address(&address) {
+            obs.check = "address";
             obs.address = displayed_address_matches(&address, self.url);
-            obs.address != Some(false)
-        })) {
-            if documents.is_empty() {
-                obs.eligible = Some(0);
-                if obs.check != "empty_host" { obs.check = "empty_set"; }
-            } else { obs.check = "address"; }
-            return Err(DOCUMENT_NOT_READY);
+            require_match(obs.address, "identity_mismatch").map_err(renderer)?;
         }
         let document = submission_document(obs, &address, editing, self.url, documents.into_iter(), value)
             .map_err(renderer)?;
         obs.check = "document";
-        let document = retain(&mut self.document, document, |a, b| {
+        let document = binding.bind(&mut self.document, document, |a, b| {
             obs.retained = uia.compare(a, b);
             obs.retained
         }).map_err(renderer)?;
@@ -1025,10 +1050,10 @@ impl SubmissionTarget<'_> {
         evidence.last = Some(*obs);
         obs.check = "composer";
         let Some((edit, pattern)) = uia.composer(document) else {
-            return if self.editor.is_some() { Err(composer("unavailable")) } else { Err(NOT_READY) };
+            return if preparing { Err(NOT_READY.at("composer", "unavailable")) } else { Err(composer("unavailable")) };
         };
         obs.check = "editor";
-        let edit = retain(&mut self.editor, edit, |a, b| uia.compare(a, b)).map_err(composer)?;
+        let edit = binding.bind(&mut self.editor, edit, |a, b| uia.compare(a, b)).map_err(composer)?;
         obs.editor = true;
         self.destination.observe_active(obs).map_err(composer)?;
         obs.check = "ready";
@@ -1058,7 +1083,7 @@ fn focus_composer(edit: &IUIAutomationElement, requested: &mut bool, obs: &mut O
     match observe_focus(edit, obs) {
         Some(true) => Ok(()),
         Some(false) => Err(FOCUS_NOT_ACQUIRED),
-        None => Err(BrowserFailure::interrupt("focus", "incomplete")),
+        None => Err(FOCUS_NOT_ACQUIRED.at("focus", "incomplete")),
     }
 }
 
@@ -1074,7 +1099,7 @@ fn classify_follow(result: Result<(), &'static str>, obs: &Observation) -> &'sta
 
 fn attach_failure(mut failure: BrowserFailure, mut evidence: Evidence,
     follow: impl FnOnce() -> (Observation, &'static str)) -> BrowserFailure {
-    if failure.interrupted && !failure.submission_uncertain && evidence.phase == "pre"
+    if (failure.interrupted || failure.diagnostic.timeout) && !failure.submission_uncertain && evidence.phase == "pre"
         && failure.diagnostic.stage == "renderer" && failure.diagnostic.condition == "missing" {
         let (observation, recovery) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(follow))
             .unwrap_or((Observation::default(), "unknown"));
@@ -1106,34 +1131,55 @@ fn submit(uia: &Automation, mut target: SubmissionTarget<'_>, revision: &str, ro
 fn perform_submission(uia: &Automation, target: &mut SubmissionTarget<'_>, revision: &str, evidence: &mut Evidence)
     -> Result<BrowserActionOutcome, BrowserFailure> {
     let mut focus_requested = false;
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + COMPOSER_WAIT;
     let (pattern, has_draft) = wait_for_submission("composer", deadline, || {
-        let current = target.composer(uia, evidence)?;
+        let current = target.composer(uia, evidence, ComposerBinding::Preparing(&mut focus_requested))?;
         let edit = &current.1;
         uia.conversation_ready(edit)?;
-        let has_focus = observe_focus(edit, &mut evidence.terminal).ok_or_else(|| BrowserFailure::interrupt("focus", "incomplete"))?;
+        let has_focus = observe_focus(edit, &mut evidence.terminal)
+            .ok_or_else(|| FOCUS_NOT_ACQUIRED.at("focus", "incomplete"))?;
         let (document, edit, pattern) = if has_focus {
             current
         } else {
             evidence.last = Some(evidence.terminal);
             if focus_requested { return Err(FOCUS_NOT_ACQUIRED); }
-            let (_, edit, _) = target.composer(uia, evidence)?;
+            let (_, edit, _) = target.composer(uia, evidence, ComposerBinding::Preparing(&mut focus_requested))?;
+            uia.conversation_ready(&edit)?;
             evidence.terminal.check = "focus";
             if Instant::now() >= deadline { return Err(BrowserFailure::interrupt("focus", "timeout")); }
             focus_composer(&edit, &mut focus_requested, &mut evidence.terminal)?;
             evidence.last = Some(evidence.terminal);
-            let refreshed = target.composer(uia, evidence)?;
+            let refreshed = target.composer(uia, evidence, ComposerBinding::Preparing(&mut focus_requested))?;
             uia.conversation_ready(&refreshed.1)?;
+            if !focus_requested { return Err(FOCUS_NOT_ACQUIRED); }
             refreshed
         };
         evidence.terminal.check = "draft";
-        let draft = unsafe { pattern.CurrentValue() }.ok().and_then(|value| String::try_from(&value).ok())
-            .ok_or_else(|| BrowserFailure::interrupt("revision_entry", "incomplete"))?;
+        let draft = composer_has_content(&edit, &pattern)
+            .map_err(|_| NOT_READY.at("revision_entry", "incomplete"))?;
         evidence.terminal.check = "buttons";
-        let buttons = uia.enabled_send(&document).map_err(|_| BrowserFailure::interrupt("send", "incomplete"))?;
-        let has_draft = !empty_composer(&draft, || range_text(&edit)) || !buttons.is_empty();
-        check_focus(&edit, &mut evidence.terminal)?;
-        target.destination.observe_active(&mut evidence.terminal).map_err(|why| BrowserFailure::interrupt("revision_entry", why))?;
+        let has_draft = draft || !uia.enabled_send(&document)
+            .map_err(|_| NOT_READY.at("send", "incomplete"))?.is_empty();
+        match observe_focus(&edit, &mut evidence.terminal) {
+            Some(true) => {}
+            None => return Err(FOCUS_NOT_ACQUIRED.at("focus", "incomplete")),
+            Some(false) => {
+                // A removed editor may report lost focus. Never refocus the same
+                // editor after confirmed loss, but allow a new one to initialize.
+                focus_requested = true;
+                target.composer(uia, evidence, ComposerBinding::Preparing(&mut focus_requested))?;
+                if focus_requested {
+                    evidence.terminal.check = "focus";
+                    evidence.terminal.focus = Some(false);
+                    return Err(BrowserFailure::interrupt("focus", "lost"));
+                }
+                return Err(FOCUS_NOT_ACQUIRED);
+            }
+        }
+        target.destination.observe_active(&mut evidence.terminal).map_err(|why| match why {
+            "incomplete" => NOT_READY.at("revision_entry", why),
+            _ => BrowserFailure::interrupt("revision_entry", why),
+        })?;
         Ok((pattern, has_draft))
     })?;
 
@@ -1167,8 +1213,8 @@ fn composer_has_content(edit: &IUIAutomationElement, pattern: &IUIAutomationValu
 fn invoke_send(uia: &Automation, target: &mut SubmissionTarget<'_>, evidence: &mut Evidence)
     -> Result<BrowserActionOutcome, BrowserFailure> {
     let mut saw_content = false;
-    let send = wait_for_submission("send", Instant::now() + Duration::from_secs(25), || {
-        let composer = target.composer(uia, evidence)?;
+    let send = wait_for_submission("send", Instant::now() + SEND_WAIT, || {
+        let composer = target.composer(uia, evidence, ComposerBinding::Entered)?;
         let result = uia.observe_send(&target.destination, composer, &mut saw_content, &mut evidence.terminal);
         if evidence.terminal.focus == Some(true) && evidence.terminal.check != "focus" {
             if let Some(last) = &mut evidence.last { last.focus = Some(true); }
@@ -1270,7 +1316,7 @@ mod tests {
             return;
         }
         let mut requested = false;
-        let focus_deadline = Instant::now() + Duration::from_secs(30);
+        let focus_deadline = Instant::now() + COMPOSER_WAIT;
         let draft = wait_for_submission("composer", focus_deadline, || {
             verify();
             let has_focus = focused(&edit).unwrap();
@@ -1314,7 +1360,8 @@ mod tests {
                 (uia.compare(&edit, &current) == Some(false)).then_some(current)
             }).expect("replacement editor");
             let mut pinned = Some(edit.clone());
-            assert_eq!(retain(&mut pinned, replacement, |a, b| uia.compare(a, b)).err(), Some("identity_mismatch"));
+            assert_eq!(ComposerBinding::Entered.bind(&mut pinned, replacement, |a, b| uia.compare(a, b)).err(),
+                Some("identity_mismatch"));
             assert!(check_focus(&edit, &mut Observation::default()).unwrap_err().interrupted);
             return;
         }
@@ -1325,7 +1372,7 @@ mod tests {
             assert!(seen);
             return;
         }
-        let result = wait_for_submission("send", Instant::now() + Duration::from_secs(25), observe).unwrap();
+        let result = wait_for_submission("send", Instant::now() + SEND_WAIT, observe).unwrap();
         if case == "ambiguous" {
             assert_eq!(result.unwrap_err().diagnostic.condition, "ambiguous");
             return;
@@ -1405,6 +1452,28 @@ mod tests {
         let editor = uia.composer(&page);
         match std::env::var("HUB_LOOPBACK_CASE").as_deref() {
             Ok("unavailable") => assert!(editor.is_none()),
+            Ok("replacement_draft") => {
+                let mut pinned = Some(editor.expect("initial editor").0);
+                let deadline = Instant::now() + super::COMPOSER_WAIT;
+                let current = || {
+                    assert_eq!(super::selected(&tab.selection), Some(true));
+                    let docs = uia.visible_documents(&window).unwrap();
+                    let doc = super::unique(docs.iter().filter(|d|
+                        super::value(d).as_deref() == Some(url.as_str()))).unwrap();
+                    assert_eq!(uia.compare(&page, doc), Some(true));
+                    uia.composer(doc)
+                };
+                eprintln!("waiting for editor removal");
+                super::wait(deadline, || current().is_none().then_some(())).expect("editor gap");
+                let (replacement, pattern) = super::wait(deadline, current).expect("new editor");
+                assert_ne!(uia.compare(pinned.as_ref().unwrap(), &replacement), Some(true));
+                let mut requested = true;
+                let mut binding = super::ComposerBinding::Preparing(&mut requested);
+                let edit = binding.bind(&mut pinned, replacement, |a, b| uia.compare(a, b)).unwrap();
+                assert!(!requested);
+                uia.conversation_ready(edit).unwrap();
+                assert!(super::composer_has_content(edit, &pattern).unwrap());
+            }
             Ok("generating") => {
                 let (edit, _) = editor.expect("generating composer");
                 let failure = uia.conversation_ready(&edit).unwrap_err();
@@ -1478,7 +1547,10 @@ mod tests {
         for docs in [[page, panel], [panel, page]] {
             assert_eq!(check(&docs), (Ok(false), Ok(true), Some(true)));
         }
-        for docs in [vec![panel], vec![panel, page, page], vec![page, panel, "https://chatgpt.com/c/other"],
+        assert_eq!(check(&[panel]), (Ok(true), Err("missing"), None));
+        assert_eq!(super::destination_evidence("chatgpt.com", false, &target,
+            [Some(panel.to_owned())].into_iter(), false), Err("incomplete"));
+        for docs in [vec![panel, page, page], vec![page, panel, "https://chatgpt.com/c/other"],
             vec![panel, "https://chatgpt.com/g/g-p-other/c/target", page], vec![page, "chrome://reading-list/"],
             vec![page, "chrome://read-later.top-chrome/?other"], vec![page, panel, ""]] {
             let (acquisition, submission, discovery) = check(&docs);
@@ -1556,7 +1628,7 @@ mod tests {
         let mut observations = [Err(DOCUMENT_NOT_READY), Err(CONVERSATION_NOT_READY),
             Err(RESPONSE_GENERATING), Err(SEND_NOT_READY), Err::<(), _>(super::BrowserFailure::interrupt("focus", "lost"))]
             .into_iter();
-        let result = wait_for_submission("send", Instant::now() + Duration::from_secs(25), || {
+        let result = wait_for_submission("send", Instant::now() + super::SEND_WAIT, || {
             observations.next().expect("cancellation must end polling")
         });
         let stop = result.unwrap_err();
@@ -1586,6 +1658,10 @@ mod tests {
         assert_eq!((why, obs.check, obs.address), ("identity_mismatch", "address", Some(false)));
         let (why, obs) = check(target.as_str(), vec![Some(other)], false);
         assert_eq!((why, obs.check, obs.page), ("identity_mismatch", "page", Some(false)));
+        let (why, obs) = check("", vec![Some(other)], false);
+        assert_eq!((why, obs.page), ("identity_mismatch", Some(false)));
+        let (why, obs) = check("", vec![Some(target.as_str())], false);
+        assert_eq!((why, obs.check), ("incomplete", "address"));
         let (why, obs) = check(target.as_str(), vec![None], false);
         assert_eq!((why, obs.page, obs.eligible), ("incomplete", None, None));
     }
@@ -1611,6 +1687,12 @@ mod tests {
         }
         let missed = attach_failure(BrowserFailure::interrupt("renderer", "missing"), pre(), || panic!("probe"));
         assert_eq!(missed.diagnostic.evidence.unwrap().recovery, "unknown");
+        let mut missing = DOCUMENT_NOT_READY.at("renderer", "missing");
+        missing.diagnostic.timeout = true;
+        let timeout = attach_failure(missing, pre(), || (Observation::default(), "absent"));
+        let failure = timeout.finish("reused").unwrap_err();
+        assert!(failure.diagnostic.timeout && !failure.submission_uncertain);
+        assert_eq!(failure.diagnostic.evidence.unwrap().recovery, "absent");
         for failure in [BrowserFailure::interrupt("renderer", "missing").after_entry(),
             BrowserFailure::interrupt("renderer", "identity_mismatch"), DOCUMENT_NOT_READY] {
             let result = attach_failure(failure, pre(), || (Observation::default(), "same"));
@@ -1634,6 +1716,35 @@ mod tests {
             || panic!("expired")).unwrap_err();
         assert!(timeout.diagnostic.timeout);
         assert_eq!(timeout.diagnostic.condition, "timeout");
+    }
+
+    #[test]
+    fn send_budget_allows_late_readiness_and_returns_immediately_when_ready() {
+        assert_eq!(super::SEND_WAIT, Duration::from_secs(35));
+        for delay in [0, 26] {
+            let start = Instant::now();
+            let mut observations = 0;
+            wait_for_submission("send", start + super::SEND_WAIT, || {
+                observations += 1;
+                match start.elapsed().as_secs() {
+                    elapsed if elapsed >= delay => Ok(()),
+                    0..=1 => Err(super::INPUT_NOT_OBSERVED),
+                    _ => Err(SEND_NOT_READY),
+                }
+            }).unwrap();
+            if delay == 0 { assert_eq!(observations, 1); }
+        }
+    }
+
+    #[test]
+    fn input_and_send_share_one_timeout_after_entry() {
+        let start = Instant::now();
+        let failure = wait_for_submission::<()>("send", start + super::SEND_WAIT, || {
+            if start.elapsed().as_secs() < 2 { Err(super::INPUT_NOT_OBSERVED) } else { Err(SEND_NOT_READY) }
+        }).unwrap_err().after_entry();
+        assert!(start.elapsed() >= super::SEND_WAIT);
+        assert!(failure.diagnostic.timeout && failure.submission_uncertain);
+        assert_eq!(failure.diagnostic.stage, "send");
     }
 
     #[test]
@@ -1751,10 +1862,34 @@ mod tests {
     }
 
     #[test]
-    fn pinned_elements_never_follow_replacement_or_unknown_identity() {
-        let mut pinned = None;
+    fn preparing_rebinds_only_after_current_project_and_conversation_match() {
+        let target = web_url("https://chatgpt.com/g/g-p-example/c/target").unwrap();
+        let page = target.as_str();
+        let mut requested = true;
+        let mut document = Some(1);
+        let mut editor = Some(2);
+        let mut prepare = |pages: Vec<&str>, next_doc, next_edit| {
+            submission_document(&mut super::Observation::default(), page, false, &target,
+                pages.into_iter(), |raw| Some(raw.to_string()))?;
+            let mut binding = super::ComposerBinding::Preparing(&mut requested);
+            binding.bind(&mut document, next_doc, |a, b| Some(a == b))?;
+            binding.bind(&mut editor, next_edit, |a, b| Some(a == b))?;
+            Ok(requested)
+        };
+        assert_eq!(prepare(vec![], 3, 4), Err("missing"));
+        assert_eq!(prepare(vec![page, page], 3, 4), Err("ambiguous"));
+        assert_eq!(prepare(vec!["https://chatgpt.com/g/g-p-other/c/target"], 3, 4), Err("identity_mismatch"));
+        assert_eq!(prepare(vec![page], 1, 2), Ok(true));
+        assert_eq!(prepare(vec![page], 1, 4), Ok(false));
+        assert_eq!(prepare(vec![page], 3, 5), Ok(false));
+        assert_eq!((document, editor), (Some(3), Some(5)));
+    }
+
+    #[test]
+    fn entered_elements_never_follow_replacement_or_unknown_identity() {
+        let mut pinned = Some(1);
         for next in [1, 1, 2, 0] {
-            let held = super::retain(&mut pinned, next, |a, b| (*b != 0).then_some(a == b));
+            let held = super::ComposerBinding::Entered.bind(&mut pinned, next, |a, b| (*b != 0).then_some(a == b));
             assert_eq!(held.copied(), match next {
                 1 => Ok(1),
                 2 => Err("identity_mismatch"),
