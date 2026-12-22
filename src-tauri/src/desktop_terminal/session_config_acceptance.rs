@@ -242,6 +242,16 @@ fn installed_destination_catalog_discovery() {
 #[test]
 #[ignore = "Authenticated Art selection in a dedicated Runner session"]
 fn installed_art_selection() {
+    installed_product_selection("art-run");
+}
+
+#[test]
+#[ignore = "Authenticated Design catalog in a dedicated Runner session"]
+fn installed_design_catalog() {
+    installed_product_selection("design-run");
+}
+
+fn installed_product_selection(mode: &str) {
     let root = std::env::var("HUB_RUNNER_ACCEPTANCE_ROOT").unwrap();
     let project = std::env::var("HUB_ART_PROJECT").unwrap();
     let mut harness = Harness::new();
@@ -253,14 +263,14 @@ fn installed_art_selection() {
         harness.pump_for(Duration::from_millis(50));
     }
     let before = inspect(&mut harness, &session);
-    assert!(before.options.run_modes.iter().any(|mode| mode == "art-run"));
+    assert!(before.options.run_modes.iter().any(|candidate| candidate == mode));
     let target = before.options.targets.iter().find(|t| t.owner == "Project" && t.project == project).unwrap();
     let planned = plan(&mut harness, &session, config::Desired {
-        run_mode: Some(Some("art-run".into())), target: Some(Some(target.id.clone())), ..Default::default()
+        run_mode: Some(Some(mode.into())), target: Some(Some(target.id.clone())), ..Default::default()
     });
     assert_eq!(call(&mut harness, &session, apply_request(&planned)).state, "accepted");
     let after = inspect(&mut harness, &session);
-    assert_eq!(after.current.run_mode, "art-run");
+    assert_eq!(after.current.run_mode, mode);
     assert_eq!(after.current.target, target.id);
     let product = std::env::var("HUB_ART_PRODUCT").unwrap_or_else(|_| project.clone());
     let selected = art_command(&mut harness, &session, &format!("/subject product {product}"));
@@ -271,8 +281,11 @@ fn installed_art_selection() {
     loop {
         let snapshot = session.control_snapshot().unwrap();
         if let Some(view) = snapshot.observation {
-            if let Some(art) = view.art_run.filter(|art| art["target"].is_object()) {
-                assert_eq!(view.run_mode, "art-run");
+            let subject = if mode == "design-run" {
+                view.design_run.map(|value| serde_json::to_value(value).unwrap())
+            } else { view.art_run };
+            if let Some(art) = subject.filter(|art| art["target"].is_object()) {
+                assert_eq!(view.run_mode, mode);
                 assert_eq!(view.target.binding_state, "bound");
                 assert_eq!(view.target.project, project);
                 assert_eq!(art["target"]["project"], project);
@@ -281,8 +294,40 @@ fn installed_art_selection() {
                 break;
             }
         }
-        assert!(snapshot.state == "ready" && Instant::now() < deadline, "Missing Art Product binding");
+        assert!(snapshot.state == "ready" && Instant::now() < deadline, "Missing Product binding");
         harness.pump_for(Duration::from_millis(50));
+    }
+    if mode == "design-run" {
+        let list = art_command(&mut harness, &session, "/subject --list");
+        println!("Design catalog {:?} {:?} {:?}", list.code, list.subjects,
+            list.concepts.as_ref().and_then(|v| v.as_object()).map(|domains| domains.iter()
+                .map(|(domain, entries)| (domain, entries.as_object().map(|m| m.keys().collect::<Vec<_>>())))
+                .collect::<Vec<_>>()));
+        assert_eq!(list.state, "accepted");
+        assert!(list.concepts.is_some() && list.subjects.is_some());
+        if let Some(row) = list.subjects.unwrap().iter().find(|row| !row.registered) {
+            let choice = art_command(&mut harness, &session, &format!("/subject {}", row.id));
+            assert_eq!(choice.owner_status.as_deref(), Some("SUCCESS"), "{:?}", choice.code);
+            session.refresh_observation().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(15);
+            loop {
+                let snapshot = session.control_snapshot().unwrap();
+                let design = serde_json::to_value(snapshot.observation.and_then(|view| view.design_run)).unwrap();
+                if design["domain"] == row.id {
+                    assert_eq!(design["target"]["product"], product);
+                    assert_eq!(design["concept_id"], "main");
+                    assert_eq!(design["operation"], "new");
+                    assert_eq!(design["registered"], false);
+                    println!("Selected {} main (new)", row.id);
+                    break;
+                }
+                assert!(snapshot.state == "ready" && Instant::now() < deadline, "Missing Design selection");
+                harness.pump_for(Duration::from_millis(50));
+            }
+        }
+        session.close().unwrap();
+        harness.exited(&id);
+        return;
     }
     check_art_selection(&mut harness, &session);
     if std::env::var_os("HUB_ART_EMPTY").is_some() {

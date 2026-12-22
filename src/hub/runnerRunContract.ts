@@ -3,12 +3,22 @@ import { isDigest, record } from './runnerConfigContract';
 export type RunCapability = { version: 1; operations: string[]; run_modes?: string[] };
 export type RunRequest = { operation: 'run.invoke'; api_version: 1; text?: string }
   | { operation: 'run.status'; api_version: 1; invocation_request_id: number };
+export type Applicability = {
+  purposes: string[];
+  shared: Record<string, string>;
+  exceptions: Record<string, string>[];
+  document: string;
+};
 export type DesignObservation = {
+  concept_id?: string;
+  applicability?: Applicability | null;
+  inheritance_source?: string | null;
+  proposal?: { scope_only: boolean; changes: Record<string, Applicability> } | null;
   discussion_run_id?: string | null;
   target: { project: string; generation: string | null; product?: string; product_id?: string } | null;
   operation?: string | null;
   domain: string; registered: boolean; concept: string | null; revision: string | null;
-  reference_integrity: { path: string; purpose: string; expected: string; observed: string | null; status: string }[];
+  reference_integrity: { concept_id?: string; path: string; purpose: string; expected: string; observed: string | null; status: string }[];
 };
 export function checkpointId(value: unknown): value is string {
   return typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
@@ -21,7 +31,7 @@ export function readyProduct(view?: import('./runnerControl').RunnerObservation)
   const binding = subject?.target;
   if (view.target.owner === 'Project' && view.target.binding_state === 'bound'
     && binding?.project === view.target.project && binding?.product?.trim() && binding.product_id?.trim()
-    && subject?.domain?.trim() && (art ? ['inspect', 'inspect-with-correction'] : ['new', 'fresh', 'modify'])
+    && conceptIdentity(subject) !== null && subject?.domain?.trim() && (art ? ['inspect', 'inspect-with-correction'] : ['new', 'fresh', 'modify'])
       .includes(subject.operation ?? '')) return subject;
 }
 
@@ -33,6 +43,8 @@ export function productCheckpoint(view: import('./runnerControl').RunnerObservat
 }
 
 export type ArtObservation = DesignObservation & {
+  concepts?: string[];
+  related_concepts?: string[];
   stage: 'domain' | 'operation';
   operation: string | null;
   workload_id?: string;
@@ -44,6 +56,30 @@ export type ArtObservation = DesignObservation & {
   result_path?: string;
   outcome?: string | null;
 };
+
+export function conceptId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-z][a-z0-9_-]*$/.test(value);
+}
+
+export function validConcepts(ids: unknown): ids is string[] {
+  return Array.isArray(ids) && ids.length > 0 && ids.every(conceptId) && new Set(ids).size === ids.length;
+}
+
+export function conceptIdentity(subject?: DesignObservation | ArtObservation | null) {
+  if (!subject) return;
+  if ('concepts' in subject && subject.concepts !== undefined)
+    return validConcepts(subject.concepts) ? [...subject.concepts].sort().join(' + ') : null;
+  if (subject.concept_id !== undefined)
+    return conceptId(subject.concept_id) ? subject.concept_id : null;
+}
+
+export function matchesArt(result: ArtObservation, selected?: ArtObservation) {
+  return !!selected && result.domain === selected.domain && result.operation === selected.operation
+    && conceptIdentity(result) !== null && conceptIdentity(result) === conceptIdentity(selected)
+    && result.target?.project === selected.target?.project && result.target?.generation === selected.target?.generation
+    && result.target?.product === selected.target?.product && result.target?.product_id === selected.target?.product_id
+    && (!selected.workload_id || result.workload_id === selected.workload_id);
+}
 
 export function isDesignMode(mode?: string | null): mode is 'design-run' | 'art-run' {
   return mode === 'design-run' || mode === 'art-run';
@@ -85,8 +121,10 @@ export function isRunObservation(v: unknown, original: number): v is RunObservat
     || v.code !== undefined && typeof v.code !== 'string'
     || v.revision !== undefined && (!Number.isSafeInteger(v.revision) || Number(v.revision) < 1)) return false;
   if (v.design != null && (!record(v.design) || typeof v.design.domain !== 'string'
+    || v.design.concept_id !== undefined && !conceptId(v.design.concept_id)
     || typeof v.design.registered !== 'boolean' || !Array.isArray(v.design.reference_integrity))) return false;
   if (v.art != null && (!record(v.art) || typeof v.art.domain !== 'string'
+    || v.art.concepts !== undefined && !validConcepts(v.art.concepts)
     || v.art.operation !== null && typeof v.art.operation !== 'string' || v.design != null)) return false;
   if (v.initiation_status === 'started' && record(v.art)) {
     return v.dispatch_status === 'returned' && !v.outcome_unknown && record(v.art.target)

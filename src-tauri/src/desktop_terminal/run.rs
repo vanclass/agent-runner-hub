@@ -67,6 +67,14 @@ pub struct ReferenceIntegrity {
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Design {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    concept_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    applicability: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    inheritance_source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    proposal: Option<Value>,
     #[serde(default, deserialize_with = "checkpoint")]
     discussion_run_id: Option<String>,
     target: Option<DesignTarget>, domain: String, registered: bool, concept: Option<String>,

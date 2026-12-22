@@ -33,7 +33,7 @@ fn product_work_preserves_final_discussion_and_independent_capabilities() {
     item["run_mode"] = json!("design-run");
     item["discussion"] = json!({"state":"incorporated","code":"","discussion_run_id":"a".repeat(32),
         "target":{"project":"P","product":"A","product_id":"1","generation":"g","root":"sub"},
-        "domain":"shop","operation":"new"});
+        "domain":"shop","concept_id":"main","operation":"new"});
     let read = |item: &Value| serde_json::from_value::<work::Observation>(item.clone()).unwrap();
     assert!(read(&item).valid_envelope());
     assert_eq!(json!(read(&item))["discussion"], item["discussion"]);

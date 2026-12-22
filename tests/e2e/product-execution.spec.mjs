@@ -37,6 +37,10 @@ async function settleDiscussion(page, id, result) {
       control.runnerSessionId = 'replacement';
     }
     const view = control.observation;
+    if (result === 'changed concept') {
+      if (view.run_mode === 'art-run') view.art_run.concepts = ['minigame'];
+      else view.design_run.concept_id = 'minigame';
+    }
     if (result === 'changed') (view.art_run ?? view.design_run).target.product_id = 'other';
     await f.publish(id);
     const incorporated = !['failed', 'interrupted', 'unknown'].includes(result);
@@ -188,12 +192,19 @@ for (const mode of ['design-run', 'art-run']) {
         recent.reconcile('tab', control, 'root');
         return recent.eligible('tab')?.selection;
       };
+      if (mode === 'art-run') subject.concepts = ['main'];
+      else subject.concept_id = 'main';
       const before = read();
       control.typedRun = { designRun: { invocation_request_id: 5, initiation_status: 'started',
         [mode.split('-')[0]]: subject, repository_execution: { requested: true, execution_id: 'e'.repeat(32) } } };
-      return [before, read(), read()];
+      const evidence = [before, read(), read()];
+      delete subject.discussion_run_id;
+      if (mode === 'art-run') subject.concepts = ['minigame'];
+      else subject.concept_id = 'minigame';
+      control.typedRun.designRun = undefined;
+      return [...evidence, read()];
     }, mode);
-    expect(result).toMatchObject([{ discussionId: 'd'.repeat(32) }, { executionId: 'e'.repeat(32) }, { executionId: 'e'.repeat(32) }]);
+    expect(result).toMatchObject([{ discussionId: 'd'.repeat(32) }, { executionId: 'e'.repeat(32) }, { executionId: 'e'.repeat(32) }, undefined]);
   });
 
   test(mode + ' recent export resolves the exact inventory selector', async ({ page }) => {
@@ -260,7 +271,7 @@ for (const mode of ['design-run', 'art-run']) {
     expect(await deliveries(page, id)).toEqual({ work: [], runs: [{ ...bare, text: note }], brief: [] });
   });
 
-  for (const result of ['incorporated', 'failed', 'interrupted', 'unknown', 'mismatch', 'replaced', 'changed']) {
+  for (const result of ['incorporated', 'failed', 'interrupted', 'unknown', 'mismatch', 'replaced', 'changed', 'changed concept']) {
     test(mode + ' Advisor settles before ' + result, async ({ page }) => {
       await setup(page);
       const id = await open(page, mode);

@@ -7,6 +7,7 @@ import { locationFields, isSessionProvider, same, type ConfigAccount, type Confi
 import { EditAccountAvatarButton } from './AccountAvatar';
 import { accountAvatarKey, isAccountAvatarKey } from './accountAvatars';
 import type { RunnerTabAppearance } from './RunnerTabAppearance';
+import { ConceptOptions } from './DesignSelection';
 import { DirectRootForm } from './DirectoryInput';
 import { directors, type SubagentRole } from './runnerConfigContract';
 import { modelCapabilities, modelLabel, modelSelectionId, optionLabel, type EntryCatalog } from './RunnerOptionCatalogs';
@@ -287,10 +288,12 @@ export function QuickSettings({ catalog, startupControl = catalog.startupControl
         return design && <>
           {design.details}
           {subjectOptions(design.subjects, design.current, row => ({
-            label: design.artMode ? row.label || row.id : row.id,
-            description: design.artMode ? undefined : t(row.registered ? 'quick.existingDesign' : 'quick.newDesign'),
+            label: row.label || row.id,
+            description: design.artMode ? undefined : [t(row.registered ? 'quick.existingDesign' : 'quick.newDesign'),
+              'description' in row && row.description].filter(Boolean).join(' · '),
             unavailable: design.busy || !!design.reason,
           }), row => design.send(row.id), design.nextStage)}
+          <ConceptOptions key={design.key} selection={design} close={() => close(true)} />
           {!design.busy && !design.reason && <QuickOption action label={t(design.artMode ? 'quick.artRefresh' : 'quick.refreshDesign')}
             selected={false} onSelect={() => design.send()} />}
         </>;

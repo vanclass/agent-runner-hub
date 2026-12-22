@@ -13,7 +13,11 @@ def emit(**value):
 
 
 def serve(case, mode, scenario):
-    if mode == "art-run":
+    if scenario == "concepts":
+        case.prepare()
+        case.enter(mode)
+        case.agent.select = Mock(return_value="modify")
+    elif mode == "art-run":
         case.art_run(False)
     else:
         case.prepare()
@@ -24,6 +28,9 @@ def serve(case, mode, scenario):
         case.send("/subject " + case.domain)
     request = case.control()
     key = mode.replace("-", "_")
+    if scenario == "concepts":
+        listing = request("command", command="/subject --list")
+        assert listing["owner_status"] == "SUCCESS", (listing.get("failure_code"), case.output.getvalue()[-600:])
     initial = request("observe")
     emit(subject=initial["observation"][key], session=case.state.identity.session_id,
          capability=initial["capabilities"]["work"])
@@ -37,6 +44,14 @@ def serve(case, mode, scenario):
     for line in sys.stdin:
         packet = json.loads(line)
         operation = packet.pop("operation")
+        if scenario == "concepts":
+            assert operation == "command" and packet["command"].startswith("/subject ")
+            reply = request(operation, **packet)
+            current = request("observe")["observation"][key]
+            emit(subject=current, result={k: reply[k] for k in (
+                "request_id", "status", "phase", "owner_status", "subjects", "stage", "art",
+                "availability", "concepts", "failure_code") if k in reply})
+            continue
         if operation in ("run.invoke", "run.status"):
             # Stop before any external creative execution.
             with patch.object(case.agent, "submit", side_effect=OSError("controlled offline executor")):
@@ -76,7 +91,11 @@ if __name__ == "__main__":
     with contextlib.redirect_stdout(sys.stderr):
         fixture = ProductRunTests()
         try:
-            fixture.setUp()
+            if sys.argv[2] == "concepts":
+                from tests.test_art_concepts import ConceptTests
+                ConceptTests.setUp(fixture)
+            else:
+                fixture.setUp()
             serve(fixture, *sys.argv[1:])
         finally:
             fixture.doCleanups()

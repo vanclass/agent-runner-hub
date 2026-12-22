@@ -4,6 +4,8 @@ import { once } from 'node:events';
 import path from 'node:path';
 import { test, expect, useRunnerTestSettings, transport, configure, launchProduct, activePty } from './runner-test-setup.mjs';
 
+import { quickField, quickMenu } from './quick-settings-actions.mjs';
+
 useRunnerTestSettings();
 const source = process.env.HUB_PRODUCT_RUNNER_SOURCE;
 
@@ -22,13 +24,66 @@ async function connect(page, mode, scenario, exercise) {
     await page.exposeFunction('productRequest', async request => {
       if (request.operation !== 'run.status') requests.push(request);
       child.stdin.write(JSON.stringify(request) + '\n');
-      return read();
+      const reply = await read();
+      if (request.operation === 'command') console.log(request.command, reply.result.owner_status,
+        reply.result.stage, reply.result.failure_code, reply.subject?.domain, reply.subject?.concepts);
+      return reply;
     });
     await exercise(initial, requests);
   } finally {
     child.stdin.end();
     expect((await closed)[0]).toBe(0);
   }
+}
+
+async function selectSubject(page, choice, requests) {
+  const field = quickField(page, 'Design'), menu = quickMenu(page);
+  await field.click();
+  const domain = 'web-app-ui', selected = choice === 'design' ? 'minigame' : choice;
+  if (selected.includes(' ')) {
+    for (const name of selected.split(' ')) await menu.getByRole('checkbox', { name, exact: true }).check({ timeout: 65000 });
+    await menu.getByRole('button', { name: 'Select concepts' }).click();
+  } else await menu.locator('button[value="' + [domain, selected].filter(Boolean).join(' ') + '"]').click({ timeout: 65000 });
+  if (choice !== 'design') await menu.locator('button[value="inspect"]').click({ timeout: 65000 });
+  await expect(field).toContainText((selected || 'main minigame').replace(' ', ' + '), { timeout: 65000 });
+  await expect(page.locator('.runner-row.active')).toContainText(choice === 'design' ? 'modify' : 'inspect', { timeout: 65000 });
+  if (choice === 'design') {
+    await field.click();
+    const add = menu.locator('details').filter({ hasText: domain });
+    await add.locator('summary').click({ timeout: 65000 });
+    await add.getByRole('textbox').fill('shop');
+    await add.getByRole('combobox').selectOption('main');
+    await add.getByRole('button').click();
+    await expect(field).toContainText('shop · New', { timeout: 65000 });
+    await field.click();
+    await expect(menu).toContainText('Inherit from · main');
+    await expect(menu.locator('button[value="web-app-ui main"]')).toBeVisible({ timeout: 65000 });
+    await page.keyboard.press('Escape');
+  }
+  expect(requests.map(r => r.command)).toEqual(['/subject --list', ['/subject', domain, selected].filter(Boolean).join(' '),
+    ...(choice === 'design' ? ['/subject --list', '/subject web-app-ui +shop from main', '/subject --list']
+      : ['/subject --list', '/subject inspect'])]);
+}
+
+async function bindSubjects({ id, initial, key }) {
+  const fixture = window.__nativeFixture, session = fixture.sessions.get(id);
+  const control = session.control;
+  control.presentationGeneration++;
+  control.runnerSessionId = initial.session;
+  control.observation[key] = initial.subject;
+  const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+  native.invoke = async (method, args, ...rest) => {
+    if (method !== 'runner_command' || args.id !== id) return invoke(method, args, ...rest);
+    const row = { command: args.command };
+    const { result, subject } = await window.productRequest({ operation: 'command', command: row.command });
+    control.observation[key] = subject;
+    Object.assign(row, result, { id: result.request_id, state: result.status,
+      ownerStatus: result.owner_status, code: result.failure_code });
+    control.results = [row];
+    await fixture.publish(id);
+    return { state: 'submitted', id: row.id, generation: control.features.generation };
+  };
+  await fixture.publish(id);
 }
 
 async function bind({ id, initial, key }) {
@@ -54,6 +109,26 @@ async function bind({ id, initial, key }) {
   feature.submit = request => request.operation === 'work.submit' ? send('work', request) : submit(request);
   run.submit = request => send('run', request);
   await fixture.publish(id);
+}
+
+for (const choice of ['main', 'minigame', 'main minigame', '', 'design']) {
+  test('authenticated concept selection · ' + (choice || 'domain'), async ({ page }) => {
+    test.skip(!source, 'Set HUB_PRODUCT_RUNNER_SOURCE to the local Runner test checkout');
+    test.setTimeout(300000);
+    const mode = choice === 'design' ? 'design-run' : 'art-run';
+    await connect(page, mode, 'concepts', async (initial, requests) => {
+      const key = mode.replace('-', '_'), product = initial.subject.target.project;
+      await transport(page, undefined, { auto: true, work: true, quick: true, brief: true, design: {},
+        runResult: 'pending', extraTargetProjects: [product] });
+      await configure(page);
+      await launchProduct(page, mode, product);
+      const id = await activePty(page);
+      await expect.poll(() => page.evaluate(id => window.__nativeFixture.sessions.get(id).design?.binding?.project, id))
+        .toBe(product);
+      await page.evaluate(bindSubjects, { id, initial, key });
+      await selectSubject(page, choice, requests);
+    });
+  });
 }
 
 for (const mode of ['design-run', 'art-run']) {

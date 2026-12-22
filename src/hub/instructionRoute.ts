@@ -1,14 +1,16 @@
 import type { RunnerControl, RunnerObservation } from './runnerControl';
 import { browserAuthentication, issueUserAction, matchesWorkReference } from './runnerWork';
 import { HubError, msg } from './i18n';
+import { conceptIdentity } from './runnerRunContract';
 import { copy, same } from './runnerConfigContract';
 
 export function submissionDestination({ language_run, art_run, design_run, run_mode, target, context_location, subagent_run }: RunnerObservation) {
   return { run_mode, target, root: context_location?.kind === 'direct_root' ? context_location.path : undefined,
-    ...(run_mode === 'design-run' && { domain: design_run?.domain, binding: design_run?.target, operation: design_run?.operation }),
+    ...(run_mode === 'design-run' && { domain: design_run?.domain, concept_id: design_run?.concept_id,
+      inheritance_source: design_run?.inheritance_source, binding: design_run?.target, operation: design_run?.operation }),
     ...(run_mode === 'language-run' && { checkpoint: language_run?.checkpoint, binding: language_run?.target,
       operation: language_run?.operation, discussion: language_run?.discussion_run_id }),
-    ...(run_mode === 'art-run' && { domain: art_run?.domain, binding: art_run?.target, operation: art_run?.operation }),
+    ...(run_mode === 'art-run' && { domain: art_run?.domain, concepts: conceptIdentity(art_run), binding: art_run?.target, operation: art_run?.operation }),
     ...(run_mode === 'subagent-run' && { role: subagent_run?.role_id, session: subagent_run?.subagent_run_id }) };
 }
 

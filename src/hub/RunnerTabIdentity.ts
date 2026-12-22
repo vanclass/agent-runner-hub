@@ -1,6 +1,7 @@
 import { accountAvatarKey, isAccountAvatarKey } from './accountAvatars';
 import type { RunnerView } from './model';
 import { isSessionProvider } from './runnerConfigContract';
+import { conceptIdentity } from './runnerRunContract';
 import { observedSettings } from './runnerConfigDefaults';
 import type { ControlSnapshot } from './runnerControl';
 
@@ -38,7 +39,9 @@ export class RunnerTabIdentity {
     const binding = subject?.target;
     const productLabel = binding?.product && binding.product_id && observation.target.binding_state === 'bound'
       && observation.target.owner === 'Project' && binding.project === observation.target.project
-      ? [binding.product, subject?.domain, subject?.operation].filter(Boolean).join(' · ') : undefined;
+      ? [binding.product, subject?.domain,
+        conceptIdentity(observation.run_mode === 'design-run' ? observation.design_run
+          : observation.run_mode === 'art-run' ? observation.art_run : undefined), subject?.operation].filter(Boolean).join(' · ') : undefined;
     this.display = {
       provider, productLabel,
       accountIdentity: identity && isAccountAvatarKey(accountAvatarKey(identity)) ? identity : undefined,

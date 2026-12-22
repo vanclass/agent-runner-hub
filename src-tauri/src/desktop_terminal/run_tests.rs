@@ -41,6 +41,8 @@ fn art_status_retains_interrupted_and_no_change_results() {
         run["owner_status"] = json!(owner);
         run["outcome"] = json!(outcome);
         run["art"] = json!({"target":{"project":"App","generation":"g"},"domain":"web-app-ui",
+            "concepts":["main","minigame"],"related_concepts":["shop"],
+            "reference_integrity":[{"concept_id":"main","path":"a.png","status":"missing"}],
             "operation":"inspect-with-correction","workload_id":"w","pending":null,"completed":["body"],
             "inspection":"inspected","correction":outcome,"publication_revision":null,"result_path":"result"});
         let public = serde_json::to_value(request.response(&reply, 7).unwrap()).unwrap();
@@ -60,6 +62,8 @@ fn design_registration_has_publication_without_issue_authority() {
     run["outcome"] = json!("published");
     run["design"] = json!({"target":{"project":"App","generation":"g","product":"Client","product_id":"g"},
         "operation":"modify","domain":"web-app-ui","discussion_run_id":null,
+        "concept_id":"minigame","inheritance_source":"main","applicability":{"purposes":["play"]},
+        "proposal":{"scope_only":true,"changes":{"main":{"purposes":["shop"]}}},
         "registered":true,"concept":"design-concepts/web-app-ui.json","revision":"project-rev",
         "reference_integrity":[]});
     let request = run::Request::Status { api_version: 1, invocation_request_id: 2 };

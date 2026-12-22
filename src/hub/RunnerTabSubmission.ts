@@ -390,7 +390,7 @@ export class RunnerTabSubmission {
       || !isWork(submission.reply.work, submissionId) || submission.reply.work.run_mode !== subject.run_mode
       || work?.origin !== 'api' || work.submission_request_id !== submissionId || work.observation_id !== `api:${submissionId}`
       || work.run_mode !== subject.run_mode || !discussion || !same(subject.binding, discussion.target)
-      || subject.domain !== discussion.domain || subject.operation !== discussion.operation
+      || subject.concept_id !== discussion.concept_id || subject.domain !== discussion.domain || subject.operation !== discussion.operation
       || work.admission === 'rejected' || !['pending', 'succeeded'].includes(work.outcome)) return false;
     if (control.observationFresh && !same(subject, instructionRoute(control)?.destination)) return false;
     if (discussion.state === 'pending') return undefined;

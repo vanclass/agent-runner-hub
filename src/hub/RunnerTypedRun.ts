@@ -3,7 +3,7 @@ import type { RunnerStatusNotifications } from './RunnerStatusNotifications';
 import { runnerOwnsPresentation } from './runnerSubmission';
 import type { ControlSnapshot } from './runnerControl';
 import { transportDetail, featureDetail, record, type ConfigIdentity, type FeatureAdmission } from './runnerConfigContract';
-import { isDesignMode, selectedArt, isRunObservation, isRunReceipt, supportsRun, type RunObservation, type RunRequest } from './runnerRunContract';
+import { conceptIdentity, matchesArt, isDesignMode, selectedArt, isRunObservation, isRunReceipt, supportsRun, type RunObservation, type RunRequest } from './runnerRunContract';
 
 type Settlement =
   | { state: 'accepted' }
@@ -16,6 +16,7 @@ type Attempt = {
     runner?: string | null;
     connection?: number;
     binding: string;
+    operation?: string | null;
     ticket?: string;
     check?: StatusCheck;
     checkDue: boolean;
@@ -30,15 +31,17 @@ type Attempt = {
   release?: () => void;
 };
 
-function designBinding(snapshot: ControlSnapshot) {
+function designBinding(snapshot: ControlSnapshot, registeredOperation?: string | null) {
   const { target, design_run, run_mode } = snapshot.observation ?? {};
   if (run_mode === 'art-run') {
     const art = selectedArt(snapshot.observation);
-    return JSON.stringify([run_mode, target, art?.target, art?.domain, art?.operation]);
+    return JSON.stringify([run_mode, target, art?.target, art?.domain, art?.operation,
+      ...(art?.concepts !== undefined ? [conceptIdentity(art)] : [])]);
   }
   return JSON.stringify([run_mode, target?.owner, target?.project, target?.binding_state,
     design_run?.target?.project, design_run?.target?.generation, design_run?.target?.product,
-    design_run?.target?.product_id, design_run?.domain || '', design_run?.operation]);
+    design_run?.target?.product_id, design_run?.domain || '', registeredOperation ?? design_run?.operation,
+    ...(design_run?.concept_id !== undefined ? [conceptIdentity(design_run), design_run.inheritance_source] : [])]);
 }
 
 export class RunnerTypedRun {
@@ -87,21 +90,22 @@ export class RunnerTypedRun {
   private matchesRegistration(run: RunObservation) {
     const observation = this.current().snapshot.observation;
     if (observation?.run_mode === 'art-run') {
-      if (!run.art) return !run.design && run.initiation_status !== 'started';
+      if (!run.art) return this.designMatches && !run.design && run.initiation_status !== 'started';
       const selected = selectedArt(observation);
-      return this.designMatches && !!selected && run.art.domain === selected.domain
-        && run.art.operation === selected.operation && run.art.target?.project === selected.target?.project
-        && run.art.target?.product === selected.target?.product
-        && run.art.target?.product_id === selected.target?.product_id
-        && run.art.target?.generation === selected.target?.generation;
+      return this.designMatches && matchesArt(run.art, selected);
     }
     if (run.art || run.initiation_status === 'started' && !run.design) return false;
-    if (!run.design) return true;
+    if (!run.design) return this.designMatches;
     const snapshot = this.current().snapshot;
     const selected = snapshot.observation?.design_run;
     // Successful registration clears the operation in the subsequent observation.
     const completed = !!run.publication_revision && ['published', 'unchanged'].includes(run.outcome);
-    return (this.designMatches || completed && !selected?.operation) && run.design.domain === selected?.domain
+    const original = this.latest?.design;
+    const cleared = completed && !selected?.operation && original?.binding === designBinding(snapshot, original?.operation);
+    return (this.designMatches || cleared) && run.design.domain === selected?.domain
+      && conceptIdentity(run.design) === conceptIdentity(selected)
+      && (run.design.inheritance_source ?? null) === (selected.inheritance_source ?? null)
+      && (!run.design.operation || !original?.operation || run.design.operation === original.operation)
       && run.design.target?.project === selected.target?.project
       && run.design.target?.product === selected.target?.product
       && run.design.target?.product_id === selected.target?.product_id
@@ -133,7 +137,7 @@ export class RunnerTypedRun {
       identity: { session, generation },
       admission: id ? { state: 'submitted', id, generation } : undefined,
       settlement: { state: 'unknown', detail: msg('runtime.session.deliveryUnknown') },
-      design: { binding, ticket, runner: snapshot.runnerSessionId,
+      design: { binding, ticket, operation: snapshot.observation?.design_run?.operation, runner: snapshot.runnerSessionId,
         connection: snapshot.presentationGeneration, checkDue: true },
     };
     this.latest = attempt;
@@ -179,7 +183,7 @@ export class RunnerTypedRun {
     const attempt: Attempt = { identity };
     if (isDesignMode(snapshot.observation?.run_mode)) {
       attempt.design = { runner: snapshot.runnerSessionId, connection: snapshot.presentationGeneration,
-        binding: designBinding(snapshot), ticket, checkDue: true };
+        binding: designBinding(snapshot), operation: snapshot.observation?.design_run?.operation, ticket, checkDue: true };
     }
     this.latest = attempt;
     this.attempts.add(attempt);
@@ -313,10 +317,11 @@ export class RunnerTypedRun {
       this.runSubscription = undefined;
       this.needsReconciliation = false;
     }
+    if (ready && this.latest?.design && snapshot.observation && !this.attempts.has(this.latest)
+      && !this.designMatches && !this.designRun) this.retireDesign();
     if (ready && this.latest?.design && snapshot.observation?.run_mode === 'art-run') {
       const attempt = this.latest;
-      if (!this.designMatches && !this.attempts.has(attempt)) this.retireDesign();
-      else if (this.designMatches && attempt.admission && attempt.design && this.attempts.has(attempt)
+      if (this.designMatches && attempt.admission && attempt.design && this.attempts.has(attempt)
         && snapshot.features && !this.ownsDesign(attempt) && snapshot.runnerSessionId
         && attempt.design.runner === snapshot.runnerSessionId && attempt.identity.session === session) {
         // Receipts belong to the original Runner process. Only rebind the status request.

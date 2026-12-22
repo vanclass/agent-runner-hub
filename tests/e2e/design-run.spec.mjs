@@ -19,12 +19,92 @@ async function open(page, design = {}, projects = []) {
   await expect(quickField(page, 'Design')).toHaveText('—');
   return activePty(page);
 }
+async function installCatalog(page, id) {
+  await page.evaluate(id => {
+    const { design, control } = window.__nativeFixture.sessions.get(id);
+    const command = design.command.bind(design);
+    const scope = purpose => ({ purposes: [purpose], shared: {}, exceptions: [], document: 'concept.json' });
+    const catalog = { main: scope('Store'), minigame: scope('Play') };
+    design.command = result => {
+      if (result.command === '/subject web-app-ui +cancel') {
+        Object.assign(result, { state: 'rejected', phase: 'completed', ownerStatus: 'CANCELLED' });
+        return;
+      }
+      command(result);
+      if (result.command === '/subject --list') {
+        result.concepts = { 'web-app-ui': catalog, 'editor-layout': { main: scope('Tools') } };
+        result.subjects.forEach(row => row.registered = true);
+      } else if (result.command.startsWith('/subject web-app-ui ')) {
+        const [, , name, , source] = result.command.split(' ');
+        const concept_id = name.replace(/^\+/, '');
+        Object.assign(control.observation.design_run, { concept_id, inheritance_source: source ?? null,
+          applicability: catalog[concept_id], registered: !!catalog[concept_id],
+          operation: !catalog[concept_id] ? 'new' : design.operation ?? 'modify' });
+      }
+    };
+  }, id);
+}
+
 async function bind(page, project = 'Exact', service = 'web-app-ui') {
   await chooseQuick(page, 'Project / Target', project);
   await expect(quickField(page, 'Project / Target')).toContainText(project);
   await chooseQuick(page, 'Design', service + (project === 'Second' ? ' Existing' : ' New'));
   await expect(quickField(page, 'Design')).toContainText(service);
 }
+test('Design catalog, modification, scope review, registration and inherited creation', async ({ page }) => {
+  const id = await open(page);
+  await installCatalog(page, id);
+  const field = quickField(page, 'Design'), menu = quickMenu(page);
+  await field.click();
+  await expect(menu).toContainText('Tools');
+  await expect(menu).toContainText('Store');
+  await menu.locator('button[value="web-app-ui minigame"]').click();
+  await expect(field).toContainText('minigame · modify');
+  await page.evaluate(id => {
+    const s = window.__nativeFixture.sessions.get(id);
+    const design = s.control.observation.design_run;
+    design.proposal = { scope_only: true, changes: { minigame: { ...design.applicability, purposes: ['Play and score'] } } };
+    const project = s.run.project.bind(s.run);
+    s.run.project = () => {
+      if (design.proposal) Object.assign(design, { applicability: design.proposal.changes.minigame,
+        proposal: null, operation: null, revision: 'project-rev' });
+      return project();
+    };
+  }, id);
+  await send(page, '/brief');
+  await field.click();
+  await expect(menu).toContainText('Scope changes only');
+  await expect(menu).toContainText('Play and score');
+  await verifyDesignChanges(page, id, field, menu);
+});
+
+async function verifyDesignChanges(page, id, field, menu) {
+  await page.keyboard.press('Escape');
+  await send(page, '/run');
+  await field.click();
+  await expect(menu).toContainText('project-rev');
+  await expect(menu).not.toContainText('Scope changes only');
+  await expect(menu).toContainText('Play and score');
+  await page.evaluate(id => window.__nativeFixture.sessions.get(id).design.operation = 'fresh', id);
+  await menu.locator('button[value="web-app-ui main"]').click();
+  await expect(field).toContainText('main · fresh');
+  await field.click();
+  await expect(menu).not.toContainText('project-rev');
+  const add = menu.locator('details').filter({ hasText: 'web-app-ui' });
+  await add.locator('summary').click();
+  await add.getByRole('textbox').fill('cancel');
+  await add.getByRole('button').click();
+  await expect(field).toContainText('main · fresh');
+  await field.click();
+  await add.locator('summary').click();
+  await add.getByRole('textbox').fill('shop');
+  await add.getByRole('combobox').selectOption('main');
+  await add.getByRole('button').click();
+  await expect(field).toContainText('shop · New');
+  await field.click();
+  await expect(menu).toContainText('Inherit from · main');
+}
+
 const requests = (page, id) => page.evaluate(id => window.__nativeFixture.sessions.get(id).run.requests, id);
 const outcome = (page, id, value) => page.evaluate(({ id, value }) => {
   window.__nativeFixture.sessions.get(id).design.outcome = value;
@@ -476,6 +556,31 @@ test('A lost resume acknowledgement still permits explicit command recovery', as
   await quickField(page, 'Design').click();
   await expect(quickMenu(page)).toContainText('resumed-rev');
   expect(await requests(page, id)).toEqual([]);
+});
+
+test('Design binding rejects another concept on restore and after operation clearance', async ({ page }) => {
+  const id = await open(page);
+  await bind(page);
+  const evidence = await page.evaluate(async id => {
+    const { RunnerTypedRun } = await import('/src/hub/RunnerTypedRun.ts');
+    const { control: snapshot, run } = window.__nativeFixture.sessions.get(id);
+    const typed = new RunnerTypedRun(() => ({ session: id, snapshot }), (_, request) => run.submit(request), 25, () => {});
+    const subject = snapshot.observation.design_run;
+    subject.concept_id = 'main';
+    const binding = typed.currentDesignBinding;
+    subject.concept_id = 'minigame';
+    typed.restoreDesign(binding, 'original');
+    const blocked = typed.designBlocked;
+    subject.concept_id = 'main';
+    await typed.submit({ session: id, generation: snapshot.features.generation }, '');
+    await typed.checkDesign();
+    const revision = typed.designRun?.publication_revision;
+    subject.operation = null;
+    const cleared = typed.designRun?.publication_revision;
+    subject.concept_id = 'minigame';
+    return [blocked, revision, cleared, typed.designRun?.publication_revision, typed.designMatches];
+  }, id);
+  expect(evidence).toEqual([false, 'project-rev', 'project-rev', undefined, false]);
 });
 
 test('Restored Design input guards only its owner and never dispatches', async ({ page }) => {

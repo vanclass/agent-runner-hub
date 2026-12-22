@@ -2,7 +2,7 @@ import { sessionInvoke as invoke } from './hubAttachment';
 import { HubError, msg, type HubText } from './i18n';
 import { transportDetail, type FeatureAdmission } from './runnerConfigContract';
 import { deliveryDiagnostic, SubmissionQueue } from './runnerSubmission';
-import { isDesignMode, readyProduct, selectedArt, supportsRun } from './runnerRunContract';
+import { conceptId, conceptIdentity, matchesArt, isDesignMode, readyProduct, selectedArt, supportsRun } from './runnerRunContract';
 import type { RunnerTypedRun } from './RunnerTypedRun';
 import { controlTiming } from './runnerControlTransport';
 import type { RunnerControl, ControlResult, ControlSnapshot, RunnerCommand } from './runnerControl';
@@ -75,20 +75,32 @@ export class RunnerCommands {
   private dispatching = false;
   private designKey?: string;
   private designEpoch = 0;
-  private designRequest?: { attempt?: CommandAttempt };
+  private designOperation?: string | null;
+  private designRequest?: { attempt?: CommandAttempt; resume?: boolean };
   private resumeAttempt?: CommandAttempt;
-  get resumeResult() { return this.resumeAttempt?.result; }
+  get resumeResult() {
+    const result = this.resumeAttempt?.result;
+    if (result && runnerCommandName(result.command) !== '/resume') return;
+    if (result?.art && !matchesArt(result.art, selectedArt(this.connection.snapshot.observation))) return;
+    return result;
+  }
   get subjects() {
     const result = this.designResult;
     if (result?.command === '/subject --list' && result.state === 'accepted'
       && result.phase === 'completed' && result.ownerStatus === 'SUCCESS'
-      && result.subjects?.every(row => row.id && !runnerWhitespace.test(row.id)
-        && typeof row.registered === 'boolean')) {
-      if (this.connection.snapshot.observation?.run_mode !== 'art-run') return result.subjects;
-      if (result.stage !== 'domain' && result.stage !== 'operation') return [];
-      return result.subjects.filter(row => row.registered && (result.stage === 'domain'
-        ? !result.availability?.some(item => item.id === row.id)
-        : row.id === 'inspect' || row.id === 'inspect-with-correction'));
+      && Array.isArray(result.subjects)) {
+      const art = this.connection.snapshot.observation?.run_mode === 'art-run';
+      return result.subjects.filter(row => {
+        if (typeof row?.id !== 'string' || typeof row.registered !== 'boolean'
+          || row.label != null && typeof row.label !== 'string') return false;
+        if (!art) return !!row.id && !runnerWhitespace.test(row.id);
+        if (!row.registered) return false;
+        if (result.stage === 'operation') return row.id === 'inspect' || row.id === 'inspect-with-correction';
+        const [domain, ...ids] = row.id.split(' ');
+        return result.stage === 'domain' && conceptId(domain) && ids.every(conceptId)
+          && new Set(ids).size === ids.length
+          && !result.availability?.some(item => item?.id === domain || item?.id === row.id);
+      });
     }
   }
   get designResult() { return this.designRequest?.attempt?.result; }
@@ -253,7 +265,7 @@ export class RunnerCommands {
       if (this.designBusy || name === '/resume' && this.designWorkPending)
         throw new HubError(this.typedRun.designPending ? msg(this.connection.snapshot.observation?.run_mode === 'art-run' ? 'quick.artPending' : 'quick.registering')
           : this.diagnostic || msg('runtime.control.unavailable'));
-      const request: { attempt?: CommandAttempt } = {};
+      const request: { attempt?: CommandAttempt; resume?: boolean } = { resume: name === '/resume' };
       this.designRequest = request;
       request.attempt = await this.admitCommand(id, generation, text, ticket, epoch);
       if (epoch === this.designEpoch && name === '/resume') {
@@ -323,10 +335,17 @@ export class RunnerCommands {
 
   observe() {
     const { runnerSessionId, features, observation, presentationGeneration, state } = this.connection.snapshot;
+    const design = observation?.run_mode === 'design-run' ? observation.design_run : undefined;
     const key = state === 'ready' && isDesignMode(observation?.run_mode)
       ? JSON.stringify([runnerSessionId, features?.generation, presentationGeneration, observation.selection.agent_id,
-        this.typedRun.currentDesignBinding, observation.target, selectedArt(observation)?.revision]) : undefined;
-    if (this.designKey !== key) {
+        observation.target, observation.run_mode, design
+          ? [design.target, design.domain, conceptIdentity(design), design.inheritance_source]
+          : this.typedRun.currentDesignBinding, selectedArt(observation)?.revision]) : undefined;
+    // Publication can clear the operation before the correlated /resume reply arrives.
+    const clearing = this.designRequest?.resume && this.designOperation && !design?.operation;
+    const changedOperation = this.designOperation !== design?.operation;
+    this.designOperation = design?.operation;
+    if (this.designKey !== key || changedOperation && !clearing) {
       this.designKey = key;
       this.designEpoch++;
       if (this.resumeAttempt?.state === 'unknown') this.resumeAttempt.retired = true;

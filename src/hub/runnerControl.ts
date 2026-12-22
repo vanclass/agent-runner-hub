@@ -75,6 +75,7 @@ export type RunnerObservation = {
   commands: RunnerCommand[];
 };
 export type ControlResult = {
+  concepts?: Record<string, Record<string, import('./runnerRunContract').Applicability>>;
   domains?: string[]; subjects?: { id: string; label?: string; registered: boolean }[];
   stage?: string; availability?: { id: string; code: string; reason: string }[];
   art?: import('./runnerRunContract').ArtObservation;

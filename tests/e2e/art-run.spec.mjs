@@ -17,6 +17,26 @@ async function open(page, projects = [], single = false) {
   await expect(quickField(page, 'Design')).toHaveText('—');
   return activePty(page);
 }
+async function concepts(page, id) {
+  await page.evaluate(id => {
+    const { design, control } = window.__nativeFixture.sessions.get(id);
+    const command = design.command.bind(design);
+    design.command = result => {
+      command(result);
+      const art = control.observation.art_run;
+      if (result.stage === 'domain') {
+        result.subjects.push(...['web-app-ui', 'web-app-ui main', 'web-app-ui minigame',
+          'web-app-ui  bad', 'web-app-ui invalid\n/run'].map(id => ({ id, registered: true })));
+      } else if (result.command.startsWith('/subject web-app-ui')) {
+        const ids = result.command.split(' ').slice(2);
+        art.concepts = ids.length ? ids.sort() : ['main', 'minigame'];
+        art.reference_integrity = art.concepts.map(concept_id => ({ concept_id, path: 'ref.png',
+          purpose: 'mood', expected: 'original', observed: 'changed', status: 'changed' }));
+      }
+    };
+  }, id);
+}
+
 async function select(page, correction = false) {
   await quickField(page, 'Design').click();
   await expect(quickMenu(page)).toContainText('Restore service');
@@ -27,11 +47,77 @@ async function select(page, correction = false) {
   await chooseQuick(page, 'Design', label);
   await expect(quickField(page, 'Design')).toContainText(label);
 }
+for (const selection of ['', ' main', ' minigame', ' main minigame']) {
+  test('Art concept choice · web-app-ui' + selection, async ({ page }) => {
+    const id = await open(page);
+    await concepts(page, id);
+    await quickField(page, 'Design').click();
+    const menu = quickMenu(page);
+    await expect(menu.locator('button[value="web-app-ui minigame"]')).toBeVisible();
+    await expect(menu.locator('button[value="shop"]')).toBeVisible();
+    await expect(menu.locator('button[value*="invalid"]')).toHaveCount(0);
+    if (selection === ' main minigame') {
+      for (const name of ['main', 'minigame']) await menu.getByRole('checkbox', { name, exact: true }).check();
+      await menu.getByRole('button', { name: 'Select concepts' }).click();
+    } else await menu.locator('button[value="web-app-ui' + selection + '"]').click();
+    await expect(menu).toContainText('Full inspection');
+    await expect(menu).toContainText('ref.png');
+    await chooseQuick(page, 'Design', 'Full inspection');
+    const expected = selection.trim().split(' ').join(' + ') || 'main + minigame';
+    await expect(quickField(page, 'Design')).toContainText(expected);
+    expect(await page.evaluate(() => window.__nativeFixture.commands.map(c => c.command)))
+      .toContain('/subject web-app-ui' + selection);
+  });
+}
+
 const requests = (page, id) => page.evaluate(id => window.__nativeFixture.sessions.get(id).run.requests, id);
 const result = (page, id, art, owner) => page.evaluate(({ id, art, owner }) => {
   Object.assign(window.__nativeFixture.sessions.get(id).design, { owner, art: {
     workload_id: 'survey', pending: null, completed: ['header'], result_path: 'report.json', ...art } });
 }, { id, art, owner });
+
+test('Art recovery and result association stay with the selected concept', async ({ page }) => {
+  const id = await open(page);
+  await concepts(page, id);
+  await quickField(page, 'Design').click();
+  await quickMenu(page).locator('button[value="web-app-ui main"]').click();
+  await chooseQuick(page, 'Design', 'Full inspection and correction');
+  const select = name => page.evaluate(async ({ id, name }) => {
+    const f = window.__nativeFixture;
+    f.sessions.get(id).control.observation.art_run.concepts = [name];
+    await f.publish(id);
+  }, { id, name });
+  await page.evaluate(id => window.__nativeFixture.sessions.get(id).run.mode = 'lost-admission', id);
+  await send(page, '/run');
+  await expect.poll(() => requests(page, id)).toHaveLength(1);
+  await select('minigame');
+  await send(page, '/resume');
+  await expect(page.getByRole('button', { name: /Runner input ownership changed/ })).toBeVisible();
+  expect(await page.evaluate(() => window.__nativeFixture.commands.some(c => c.command === '/resume'))).toBe(false);
+  await expect(quickField(page, 'Design')).toContainText('minigame');
+  await select('main');
+  await result(page, id, { concepts: ['minigame'], outcome: 'corrected', correction: 'corrected',
+    publication_revision: 'wrong-revision' });
+  await send(page, '/resume');
+  await quickField(page, 'Design').click();
+  await expect(quickMenu(page)).not.toContainText('wrong-revision');
+  await assertRecovery(page, id, select);
+});
+
+async function assertRecovery(page, id, select) {
+  await page.keyboard.press('Escape');
+  await result(page, id, { concepts: ['main'], related_concepts: ['minigame'],
+    outcome: 'corrected', correction: 'corrected', publication_revision: 'right-revision' });
+  await send(page, '/resume');
+  await quickField(page, 'Design').click();
+  await expect(quickMenu(page)).toContainText('Published · right-revision');
+  await expect(quickMenu(page)).toContainText('Related concepts · minigame');
+  await select('minigame');
+  await expect(quickField(page, 'Design')).toContainText('minigame');
+  await expect(quickMenu(page)).not.toContainText('right-revision');
+  expect((await requests(page, id)).map(r => r.operation)).toEqual(['run.invoke']);
+  expect(await page.evaluate(() => window.__nativeFixture.commands.filter(c => c.command === '/resume'))).toHaveLength(2);
+}
 
 test('Art instructions reach Runner before and after selection without starting inspection', async ({ page }) => {
   const id = await open(page, [], true);

@@ -126,7 +126,7 @@ export type WorkCapability = { version: 1; operations: string[]; run_modes: stri
   max_page_size: number; pending_publication_revision?: boolean;
   product_discussion?: boolean; discussion_run_id?: boolean };
 
-type Discussion = Partial<Pick<DesignObservation, 'target' | 'domain' | 'operation'>> & {
+type Discussion = Partial<Pick<DesignObservation, 'target' | 'domain' | 'operation' | 'concept_id'>> & {
   state: 'pending' | 'incorporated' | 'rejected' | 'interrupted' | 'failed' | 'unknown';
   code: string;
   discussion_run_id: string | null;
@@ -742,7 +742,7 @@ export class RunnerWork {
     if (previous && (previous.run_mode !== work.run_mode || previous.observation_id !== key)) return;
     if (previous?.discussion) {
       const next = work.discussion, prior = previous.discussion;
-      if (!next || !same(prior.target, next.target) || prior.domain !== next.domain
+      if (!next || !same(prior.target, next.target) || prior.domain !== next.domain || prior.concept_id !== next.concept_id
         || prior.operation !== next.operation || prior.state !== 'pending' && !same(prior, next)) return;
       if (previous.terminal && (previous.state !== work.state || !work.terminal
         || previous.outcome !== work.outcome || previous.execution_id !== work.execution_id

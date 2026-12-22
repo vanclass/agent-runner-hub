@@ -1,7 +1,7 @@
 import type { RunnerControl, RunnerObservation } from './runnerControl';
 import type { RecoveryReference } from './RunnerRecovery';
 import { record, same } from './runnerConfigContract';
-import { isDesignMode, productCheckpoint } from './runnerRunContract';
+import { conceptIdentity, isDesignMode, productCheckpoint } from './runnerRunContract';
 import { allocatedWork, isInputAttempt, workKey, workStartOrder, type WorkAttempt, type WorkObservation } from './runnerWork';
 import { projectNamespace, type ExportSelection, type Target } from './workloadManagement';
 
@@ -13,6 +13,7 @@ type Recent = {
   observation?: string;
   runInvocation?: number;
   supersededDiscussion?: string;
+  productScope?: string;
   session: string;
   generation: number;
   start: number;
@@ -184,6 +185,14 @@ export class RecentRunnerWork {
       const mode = observation.run_mode;
       const run = control.typedRun?.designRun;
       const session = control.sessionId, generation = control.snapshot.features?.generation;
+      const subject = mode === 'art-run' ? observation.art_run : observation.design_run;
+      const productScope = JSON.stringify([root, session, generation, control.snapshot.runnerSessionId,
+        control.snapshot.presentationGeneration, mode, observation.target, subject?.target, subject?.domain,
+        conceptIdentity(subject), subject?.inheritance_source, mode === 'art-run' && subject?.operation]);
+      if (retained?.productScope && retained.productScope !== productScope) {
+        retained.selection = undefined;
+        retained.supersededDiscussion = undefined;
+      }
       const execution = run?.repository_execution;
       const liveArt = mode === 'art-run' ? observation.art_run?.workload_id : undefined;
       const artId = liveArt ?? (mode === 'art-run' && !discussion ? run?.art?.workload_id : undefined);
@@ -210,13 +219,13 @@ export class RecentRunnerWork {
         && current?.root === root && current.mode === mode && current.supersededDiscussion === discussion;
       if (current && !discussion) current.supersededDiscussion = undefined;
       if (session && generation !== undefined && discussion && !takeover && !superseded) {
-        this.tabs.set(tab, { root, session, generation, mode, key: discussion, identified: true, conflicted: false,
+        this.tabs.set(tab, { root, session, generation, mode, productScope, key: discussion, identified: true, conflicted: false,
           start: latestStart, event: latestStart, runInvocation: Math.max(invocation, prior),
           selection: { scope: { kind: mode }, discussionId: discussion } });
       } else if (session && generation !== undefined && executionId && /^[a-f0-9]{32}$/.test(executionId)
         && (invocation > prior || mode === 'art-run' && artId === executionId && (!prior
           || liveArt && current?.selection && 'discussionId' in current.selection)))
-        this.tabs.set(tab, { root, session, generation, mode, key: executionId, identified: true, conflicted: false,
+        this.tabs.set(tab, { root, session, generation, mode, productScope, key: executionId, identified: true, conflicted: false,
           start: latestStart, event: latestStart, runInvocation: Math.max(invocation, prior),
           supersededDiscussion: discussion, selection: { scope: { kind: mode }, executionId } });
     } else if (observation?.run_mode === 'subagent-run') this.observeSubagent(tab, control, observation.subagent_run, root, latestStart);

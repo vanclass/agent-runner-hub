@@ -273,6 +273,7 @@ pub struct CommandResult {
     #[serde(skip_serializing_if = "Option::is_none")] pub availability: Option<Vec<Value>>,
     #[serde(skip_serializing_if = "Option::is_none")] pub art: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")] pub domains: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub concepts: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")] pub subjects: Option<Vec<DesignSubject>>,
     #[serde(skip_serializing_if = "Option::is_none")] pub publication_revision: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub outcome: Option<String>,
@@ -484,7 +485,7 @@ impl Protocol {
             self.snapshot.results.retain(|r| !matches!(r.state.as_str(), "accepted" | "rejected" | "failure"));
             self.snapshot.results.push(CommandResult { diagnostics: Vec::new(), task_operation: None, id: self.next, command: text.clone(), state: "sending".into(), code: None, phase: None,
                 stage: None, availability: None, art: None,
-                domains: None, subjects: None, publication_revision: None, outcome: None, user_input_required: None,
+                domains: None, concepts: None, subjects: None, publication_revision: None, outcome: None, user_input_required: None,
                 owner_status: None, changed: None, settings_change_count: None, presentation_disposition: None });
         }
         if let Some(request) = &reference { self.snapshot.references.begin(self.next, request); }
@@ -699,7 +700,9 @@ impl Protocol {
                 result.art = packet.get("art").filter(|art| art.is_object()).cloned();
                 if state == "accepted" && result.owner_status.as_deref() == Some("SUCCESS") {
                     result.domains = serde_json::from_value(packet["domains"].clone()).ok();
-                    result.subjects = serde_json::from_value(packet["subjects"].clone()).ok();
+                    result.concepts = packet.get("concepts").filter(|value| value.is_object()).cloned();
+                    result.subjects = packet["subjects"].as_array().map(|rows| rows.iter()
+                        .filter_map(|row| serde_json::from_value(row.clone()).ok()).collect());
                     result.publication_revision = packet["publication_revision"].as_str().map(str::to_owned);
                     result.outcome = packet["outcome"].as_str().map(str::to_owned);
                     result.user_input_required = packet["user_input_required"].as_bool();
@@ -708,7 +711,14 @@ impl Protocol {
                 result.settings_change_count = acknowledgement("settings_change_count");
             }
             result.code = result_code(&packet);
-            if finished { result.diagnostics = diagnostics(&packet); }
+            if finished {
+                result.diagnostics = diagnostics(&packet);
+                if let (Some(rows), Some(valid)) = (packet["subjects"].as_array(), &result.subjects) {
+                    if rows.len() != valid.len() {
+                        result.diagnostics.push("Invalid /subject row (id, label or registered)".into());
+                    }
+                }
+            }
         }
         if finished {
             let was_front = self.completion_head().map(|(id, _)| id) == Some(id);

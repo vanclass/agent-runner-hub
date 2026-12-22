@@ -1007,10 +1007,30 @@ fn subject_discovery_projects_registration_from_completed_command() {
     reply["observation"] = observation();
     reply["owner_status"] = json!("SUCCESS");
     reply["subjects"] = json!([{"id":"one","registered":true},{"id":"two","registered":false}]);
+    reply["concepts"] = json!({"one":{"main":{"purposes":["shop"]}},"two":{}});
     p.response(reply.clone()).unwrap();
     let public = serde_json::to_value(p.snapshot).unwrap();
     assert_eq!(public["results"][0]["subjects"], reply["subjects"]);
+    assert_eq!(public["results"][0]["concepts"], reply["concepts"]);
 }
+#[test]
+fn subject_discovery_keeps_compound_choices_and_identifies_malformed_rows() {
+    let mut p = ready();
+    p.request(Some("/subject --list".into()), "private").unwrap();
+    let mut reply = packet(2, "accepted", "completed");
+    reply["observation"] = observation();
+    reply["owner_status"] = json!("SUCCESS");
+    reply["stage"] = json!("domain");
+    reply["subjects"] = json!([{"id":"web-app-ui","registered":true}, {"id":3},
+        {"id":"web-app-ui minigame","registered":true,"label":"Play"}]);
+    p.response(reply).unwrap();
+    let public = serde_json::to_value(p.snapshot).unwrap();
+    let result = &public["results"][0];
+    assert_eq!(result["subjects"].as_array().unwrap().len(), 2);
+    assert_eq!(result["subjects"][1]["id"], "web-app-ui minigame");
+    assert!(result["diagnostics"][0].as_str().unwrap().contains("/subject"));
+}
+
 #[test]
 fn unavailable_command_observation_preserves_acknowledgement_and_retires_freshness() {
     let mut p = ready();
