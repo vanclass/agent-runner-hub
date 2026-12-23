@@ -54,7 +54,7 @@ export class RunnerPages {
   private needsRead = false;
   private ready?: { stream: string; through: number };
   private live?: Page;
-  private capture?: PageCells;
+  private capture?: PageCells & { assignedTask?: Extract<RecoveryReference, { family: 'task-run' }> };
   private readonly seen = new Set<string>();
   private openings = new Map<string, number>();
   private replay = new Map<string, number>();
@@ -181,9 +181,10 @@ export class RunnerPages {
       this.connection = new RunnerPageStream(id, generation, () => this.reconcile(), control.snapshot.presentationContent);
       if (this.slot) this.connection.wake();
     }
-    if (this.capture && !this.live && !control.recovery.busy) {
+    if (this.capture && !this.live && !control.recovery.busy
+      && !(this.capture.assignedTask && control.assignmentLocked)) {
       const { history, outcome, connectedRunMode } = control.recovery;
-      if (reference && connectedRunMode && outcome === 'recovered'
+      if (reference && connectedRunMode && (outcome === 'recovered' || same(reference, this.capture.assignedTask))
         && (history === 'displayed' || history === 'uncorrelated' || history === 'incomplete')) {
         this.beginReplayPage(reference, connectedRunMode, history === 'incomplete');
       } else {
@@ -305,7 +306,11 @@ export class RunnerPages {
 
   private preference(reference: RecoveryReference) {
     const page = this.live;
-    if (!page) this.capture ??= new PageCells(this.source, this.source.buffer.normal.cursorX);
+    if (!page) {
+      this.capture ??= new PageCells(this.source, this.source.buffer.normal.cursorX);
+      // Workload Manager owns the assignment while adoption runs outside automatic recovery.
+      if (reference.family === 'task-run' && this.owner?.assignmentLocked) this.capture.assignedTask = reference;
+    }
     if (page?.replayMode && same(page.reference, reference) && !page.incomplete && this.capture?.intact)
       return { intact: true };
     if (page?.selector && same(page.reference, reference)) {
@@ -351,8 +356,8 @@ export class RunnerPages {
     let page = this.live;
     const reader = this.connection;
     const recovery = this.owner?.recovery;
-    const pendingTask = !page && this.capture && recovery?.busy && recovery.saved?.reference?.family === 'task-run'
-      ? recovery.saved.reference : undefined;
+    const pendingTask = !page && this.capture && (this.capture.assignedTask
+      ?? (recovery?.busy && recovery.saved?.reference?.family === 'task-run' ? recovery.saved.reference : undefined));
     const startup = !this.owner?.work?.latestLiveAllocation && (this.cold || recovery?.busy
       || this.continuation || page?.replayMode || !page && (recovery?.saved?.reference || this.fallback));
     if (!reader && startup) return;
