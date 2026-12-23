@@ -265,6 +265,7 @@ async function verifyTabTaskActions(hub, root, [record, other, manual]) {
   await tabs.openMenu(tab);
   await dom.click(menu + ' [data-context-item="finalize"]');
   assert.equal(await tabs.active(), tab);
+  await dom.click('.tab-close-dialog[open] .tab-close-confirm');
   const errors = [];
   const recordError = async error => {
     errors.push(error);

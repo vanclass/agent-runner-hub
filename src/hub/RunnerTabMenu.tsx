@@ -7,7 +7,8 @@ import type { RunnerSessions } from './RunnerSessions';
 import { detachTabWork, interruptContext, runTabFinalize, runTabWork } from './runnerTabWork';
 import type { DetachDecision, DetachInspection } from './RunnerDetach';
 import { same } from './runnerConfigContract';
-import type { DetachedRecovery } from './RunnerRecovery';
+import type { DetachedRecovery, RecoveryReference } from './RunnerRecovery';
+import type { AuthenticatedRunnerConnection } from './runnerControlTransport';
 import { projectManagementAvailable } from './projectManagement';
 import { exportSelectionLabel, type ExportRequest, type SettlementSource } from './workloadManagement';
 
@@ -36,6 +37,8 @@ const icons = {
 export type RunnerTabControls = Pick<RunnerSessions, 'get' | 'restarts' | 'recentWork' | 'duplicate'>;
 type Confirmation = { session: RunnerSession; invoker: HTMLElement }
   & ({ kind: 'interrupt'; context: string; name: string }
+    | { kind: 'finalize'; name: string; task: string; connection: AuthenticatedRunnerConnection;
+        reference: Extract<RecoveryReference, { family: 'task-run' }> }
     | { kind: 'detach'; inspection: DetachInspection });
 
 function item(id: keyof typeof icons, key: MessageKey, select: () => void, disabled?: boolean): ContextMenuItem {
@@ -87,6 +90,22 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
   if (confirmation) {
     const { session, invoker } = confirmation;
     const current = () => controls.get(id) === session;
+    if (confirmation.kind === 'finalize') return <ConfirmationDialog
+      title={t('tabMenu.finalizeTitle')} describedBy={descriptionId} invoker={invoker}
+      description={<div id={descriptionId}>
+        <dl className="tab-close-target">
+          <dt>{t('tabMenu.targetRunner')}</dt><dd>{confirmation.name}</dd>
+          <dt>{t('tabMenu.targetTask')}</dt><dd>{confirmation.task}</dd>
+        </dl>
+        <p>{t('tabMenu.finalizeWarning')}</p>
+        <p>{t('tabMenu.finalizePermanent')}</p>
+      </div>}
+      cancelLabel={t('hubExit.cancel')} confirmLabel={t('tabMenu.finalize')} onCancel={closeConfirmation}
+      onConfirm={() => {
+        closeConfirmation();
+        if (same(confirmation.reference, session.control.recovery.connectedReference))
+          void runTabFinalize(session, confirmation.connection, current);
+      }} />;
     if (confirmation.kind === 'detach') return <ConfirmationDialog
       title={t(confirmation.inspection.reconcile ? 'tabMenu.reconcile' : 'tabMenu.detach')} describedBy={descriptionId} invoker={invoker}
       description={<p id={descriptionId}>{t(confirmation.inspection.reconcile ? 'tabMenu.reconcileDetail' : 'tabMenu.detachDetail',
@@ -135,8 +154,18 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
         action();
       };
       if (work.finalize) workItems.push({
-        ...item('finalize', 'tabMenu.finalize', () => selectTaskAction(() =>
-          void runTabFinalize(session, authenticated, ownsTab))),
+        ...item('finalize', 'tabMenu.finalize', () => selectTaskAction(() => {
+          const reference = session.control.recovery.connectedReference;
+          if (reference?.family !== 'task-run') return;
+          const recent = controls.recentWork.eligible(id)?.selection;
+          const task = reference.repository_namespace === 'workspace-agent-workspace'
+            ? `agent-workspace #${reference.task_number}`
+            : recent && 'taskNumber' in recent && recent.repositoryNamespace === reference.repository_namespace
+              && recent.taskNumber === reference.task_number && recent.workloadId === reference.task_workload_id
+              ? exportSelectionLabel(recent) : `#${reference.task_number}`;
+          setConfirmation({ kind: 'finalize', session, name, task, reference: { ...reference },
+            connection: authenticated, invoker: anchor.invoker });
+        })),
         secondaryText: t('tabMenu.finalizeConsequence'),
       });
       const detached = work.settle;

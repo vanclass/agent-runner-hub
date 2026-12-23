@@ -241,8 +241,8 @@ for (const status of ['disconnected', 'exited']) test(`Restart replaces a ${stat
   await expect(row(page)).toHaveCount(1);
 });
 
-async function installDetach(page, mode, available = true, connected = true) {
-  return page.evaluate(async ({ mode, available, connected }) => {
+async function installDetach(page, mode, available = true, connected = true, namespace = 'project-exact') {
+  return page.evaluate(async ({ mode, available, connected, namespace }) => {
     const id = window.__tabMenuTarget, f = window.__nativeFixture, c = f.sessions.get(id).control;
     f.sessions.get(id).feature.config.current.run_mode = mode;
     c.observation.run_mode = mode;
@@ -252,7 +252,7 @@ async function installDetach(page, mode, available = true, connected = true) {
       run_modes: ['task-run', 'issue-run'] };
     const selection = { run_mode: mode, workload_id: mode === 'task-run' ? 'workload-1' : 'ir-7', claim_id: 'opaque/+ claim' };
     const reference = mode === 'task-run'
-      ? { version: 1, family: mode, repository_namespace: 'project-exact', task_number: '7', task_workload_id: selection.workload_id }
+      ? { version: 1, family: mode, repository_namespace: namespace, task_number: '7', task_workload_id: selection.workload_id }
       : { version: 1, family: mode, issue_run_id: selection.workload_id, created_by_runner_session_id: 'origin',
         creation_provenance_digest: 'a'.repeat(64) };
     c.features.recovery = { version: 1, operations: ['recovery.current', 'recovery.observe', 'recovery.recover'],
@@ -300,7 +300,7 @@ async function installDetach(page, mode, available = true, connected = true) {
     };
     await f.publish(id);
     return selection;
-  }, { mode, available, connected });
+  }, { mode, available, connected, namespace });
 }
 
 test('Stopped supervised Task uses recovery marker while Runner processing and suspension stay distinct', async ({ page }) => {
@@ -471,6 +471,92 @@ async function approveFixture(page, override = {}) {
   }, override);
 }
 
+async function confirmFinalize(page) {
+  await page.getByRole('dialog', { name: 'End and publish this Task?' })
+    .getByRole('button', { name: 'Finalize', exact: true }).click();
+}
+
+test('Korean Finalize shows the connected Task and cancels without inspection', async ({ page }) => {
+  const id = await setup(page, 2);
+  await page.evaluate(id => {
+    const config = window.__nativeFixture.sessions.get(id).feature.config;
+    config.targets.push({ id: 'project:MultiTest', owner: 'Project', project: 'MultiTest' });
+    config.current.target = 'project:MultiTest';
+  }, id);
+  await installDetach(page, 'task-run', true, true, 'project-4ecd3c743d358a86e6a380e6');
+  await advertiseTaskActions(page, true);
+  await approveFixture(page);
+  await draft(page).fill('Keep this');
+  await drop(page, ['/fixture/keep.txt']);
+  await row(page, 1).locator('.nav-row').click();
+  await page.evaluate(async () => {
+    const { i18n } = await import('/src/hub/i18n.ts');
+    await i18n.changeLanguage('ko');
+  });
+  const menu = await openTabMenu(row(page));
+  const item = menu.locator('[data-context-item="finalize"]');
+  await expect(item).toHaveAccessibleName(/^게시(?:\s|$)/);
+  await item.click();
+  const dialog = page.getByRole('dialog', { name: '작업을 종결하고 게시하시겠습니까?', exact: true });
+  await expect(dialog.locator('dt')).toHaveText(['대상 러너', '대상 작업']);
+  await expect(dialog.locator('dd')).toHaveText(['Runner 1', 'MultiTest #7']);
+  await expect(dialog.locator('p')).toHaveText([
+    '미완료 작업과 검증되지 않은 변경 사항이 그대로 커밋·게시될 수 있습니다.',
+    '작업을 종결하면 다시 재개할 수 없습니다.',
+  ]);
+  await expect(dialog.getByRole('button')).toHaveText(['취소', '게시']);
+  const cancel = dialog.getByRole('button', { name: '취소' });
+  await expect(cancel).toBeFocused();
+  expect(await dialog.evaluate(el => {
+    const [first, second] = [...el.querySelectorAll('p')].map(p => p.getBoundingClientRect());
+    return first.height > 0 && first.bottom < second.top && second.height > 0
+      && second.bottom < el.querySelector('button').getBoundingClientRect().top
+      && el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight;
+  })).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await tabAction(row(page), 'finalize');
+  await cancel.click();
+  await expect(dialog).toHaveCount(0);
+  expect(await page.evaluate(() => window.finalizeCalls)).toEqual([]);
+  await expect(draft(page)).toHaveValue('Keep this');
+  await expect(page.locator('.pending-attachments')).toContainText('keep.txt');
+});
+
+for (const [namespace, label] of [
+  ['workspace-agent-workspace', 'agent-workspace #7'],
+  ['project-000000000000000000000000', '#7'],
+]) test(`Finalize resolves ${namespace} independently of the configured project`, async ({ page }) => {
+  const id = await setup(page);
+  await page.evaluate(id => {
+    const config = window.__nativeFixture.sessions.get(id).feature.config;
+    config.current.target = config.targets.find(target => target.owner === 'Project').id;
+  }, id);
+  await installDetach(page, 'task-run', true, true, namespace);
+  await advertiseTaskActions(page, true);
+  await approveFixture(page);
+  await tabAction(row(page), 'finalize');
+  await expect(page.getByRole('dialog').locator('dd').last()).toHaveText(label);
+  await confirmFinalize(page);
+  await expect.poll(() => page.evaluate(() => window.finalizeCalls.map(call => call.operation)))
+    .toEqual(['workload.finalize.inspect', 'workload.finalize']);
+});
+
+test('Finalize discards confirmation when the connected workload changes at the same Task number', async ({ page }) => {
+  const id = await setup(page);
+  await installDetach(page, 'task-run');
+  await advertiseTaskActions(page, true);
+  await approveFixture(page);
+  await tabAction(row(page), 'finalize');
+  await page.evaluate(id => {
+    window.__detach.reference.task_workload_id = 'replacement';
+    window.__nativeFixture.notify(id, 'recovery.changed', window.__detach.connectedResult());
+  }, id);
+  await confirmFinalize(page);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  expect(await page.evaluate(() => window.finalizeCalls)).toEqual([]);
+});
+
 test('Runner tab menu Finalize approves once and preserves the suspended Runner draft', async ({ page }) => {
   const id = await setup(page, 2), target = row(page);
   await installDetach(page, 'task-run');
@@ -481,6 +567,8 @@ test('Runner tab menu Finalize approves once and preserves the suspended Runner 
   await row(page, 1).locator('.nav-row').click();
   await tabAction(target, 'finalize');
   await expect(target.locator('.nav-row')).toHaveAttribute('aria-current', 'page');
+  expect(await page.evaluate(() => window.finalizeCalls)).toEqual([]);
+  await confirmFinalize(page);
   const fields = { api_version: 1, connection_generation: 123 };
   await expect.poll(() => page.evaluate(() => window.finalizeCalls)).toEqual([
     { ...fields, operation: 'workload.finalize.inspect' },
@@ -505,6 +593,7 @@ test('Separate Finalize failures retain each release diagnostic once', async ({ 
   const cards = page.locator('.runner-output-diagnostic').filter({ hasText: code });
   for (const n of [1, 2]) {
     await tabAction(row(page), 'finalize');
+    await confirmFinalize(page);
     await expect.poll(() => page.evaluate(() => window.finalizeCalls.length)).toBe(n * 2);
     await page.evaluate(async ({ id, code, n }) => {
       const f = window.__nativeFixture, c = f.sessions.get(id).control;
@@ -538,6 +627,7 @@ test('Finalize stale approval requires a new action and uncertain delivery only 
   }, { id, changes });
   const calls = () => page.evaluate(() => window.finalizeCalls.map(r => r.operation));
   await tabAction(row(page), 'finalize');
+  await confirmFinalize(page);
   const pair = ['workload.finalize.inspect', 'workload.finalize'];
   await expect.poll(calls).toEqual(pair);
   await settle({ phase: 'completed', state: 'rejected', code: 'TASK_TERMINATION_APPROVAL_STALE' });
@@ -545,6 +635,7 @@ test('Finalize stale approval requires a new action and uncertain delivery only 
   await expect(menu.locator('[data-context-item="finalize"]')).toBeVisible();
   expect(await calls()).toEqual(pair);
   await menu.locator('[data-context-item="finalize"]').click();
+  await confirmFinalize(page);
   await expect.poll(calls).toEqual([...pair, ...pair]);
   const reads = () => page.evaluate(() => window.__nativeFixture.observationReads.length);
   const before = await reads();
@@ -567,6 +658,7 @@ test('Finalize never executes an inspection from a replaced connection', async (
   await approveFixture(page);
   await page.evaluate(() => { window.replaceDuringInspection = true; });
   await tabAction(row(page), 'finalize');
+  await confirmFinalize(page);
   await expect.poll(() => page.evaluate(() => window.finalizeCalls.length)).toBe(1);
   await expect(await openTabMenu(row(page))).toBeVisible();
   expect(await page.evaluate(() => window.finalizeCalls.length)).toBe(1);
@@ -583,6 +675,7 @@ test('Finalize requires both capabilities and rejects mismatched inspection', as
   const item = menu.locator('[data-context-item="finalize"]');
   await expect(item).toContainText('cannot be undone');
   await item.click();
+  await confirmFinalize(page);
   await expect.poll(() => page.evaluate(() => window.finalizeCalls.length)).toBe(1);
   await expect((await openTabMenu(row(page))).locator('[data-context-item="finalize"]')).toBeVisible();
   expect(await page.evaluate(() => window.finalizeCalls.length)).toBe(1);
