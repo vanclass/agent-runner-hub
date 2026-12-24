@@ -6,7 +6,7 @@ import { RunnerTerminal, type FailureActions } from './RunnerTerminal';
 import { HubLogView } from './HubLogView';
 import type { HubLog } from './HubLog';
 import { RunnerComposer } from './RunnerComposer';
-import { OutputImages, RunnerImagePreviews } from './RunnerImagePreviews';
+import { RunnerImagePreviews } from './RunnerImagePreviews';
 import { LanguagePanel } from './LanguagePanel';
 import { RunnerQuickSettings } from './RunnerQuickSettings';
 import { SingleEntryQuickSettings } from './SingleEntryQuickSettings';
@@ -17,10 +17,10 @@ import { HubActivity } from './HubActivity';
 import { WorkCompletionUrlSettings } from './WorkCompletionUrlSettings';
 import type { WorkCompletionTrigger } from './workCompletionUrl';
 
-export function Workspace({ returnToProduct, runner, session, installation, entry, onSelectRunner, hubLog,
+export function Workspace({ returnToProduct, runner, session, ownsLog, installation, entry, onSelectRunner, hubLog,
   fileDropActive = false, fileDropUnavailable = false, failureActions, recover, completionUrl }: {
   returnToProduct: () => void;
-  runner?: RunnerView; session?: RunnerSession;
+  runner?: RunnerView; session?: RunnerSession; ownsLog: (session: RunnerSession) => boolean;
   installation: RunnerInstallation | null;
   entry: SingleEntry; onSelectRunner: (id: string) => void;
   hubLog: HubLog;
@@ -35,6 +35,7 @@ export function Workspace({ returnToProduct, runner, session, installation, entr
 }) {
   useHubTranslation();
   const singleEntry = !runner;
+  const workspaceKey = runner?.id ?? 'single-entry';
   const urlOwner = singleEntry ? entry : session;
   const bookmark = completionUrl && urlOwner
     ? <WorkCompletionUrlSettings owner={urlOwner} {...completionUrl} /> : undefined;
@@ -45,17 +46,15 @@ export function Workspace({ returnToProduct, runner, session, installation, entr
     {fileDropUnavailable && <p className="attachment-drop-hint" role="alert">{t('attachments.fallback')}</p>}
     <section className="output" aria-label={t('workspace.outputLabel')}>
       {singleEntry && <HubLogView log={hubLog} bookmark={bookmark} />}
-      {session ? <OutputImages.Provider value={{ images: session.control.images }}>
-        <RunnerTerminal session={session} failureActions={failureActions} recover={recover}
-          bookmark={bookmark} />
-      </OutputImages.Provider> : !singleEntry && <div className="empty-workspace">
+      {session ? <RunnerTerminal session={session} ownsLog={ownsLog} failureActions={failureActions}
+        recover={recover} bookmark={bookmark} /> : !singleEntry && <div className="empty-workspace">
         <div className="workspace-symbol" aria-hidden="true">›_</div>
         <h2>{t('workspace.connection')}</h2>
         <p>{t('workspace.noStream')}</p>
         <span className="empty-note">{t('workspace.previewDisconnected')}</span>
       </div>}
     </section>
-    {session && <div className="workspace-context">
+    {session && <div className="workspace-context" key={'images-' + workspaceKey}>
       <RunnerImagePreviews images={session.control.images}
         inline={session.control.snapshot.presentationContent === true} />
     </div>}
@@ -83,11 +82,11 @@ export function Workspace({ returnToProduct, runner, session, installation, entr
         ? <LanguagePanel key={JSON.stringify([session.view.id, session.control.authenticatedConnection])}
           language={session.control.language} leave={returnToProduct} />
         : session && <RunnerQuickSettings key={session.control.sessionId ?? session.view.id} session={session} />}
-    {session ? <RunnerComposer session={session} /> : singleEntry ? <SingleEntryComposer entry={entry}
+    {session ? <RunnerComposer key={'composer-' + workspaceKey} session={session} /> : singleEntry ? <SingleEntryComposer entry={entry}
       location={installation?.root} onSelectRunner={onSelectRunner} /> : <section className="composer-area" aria-label={t('composer.label')}>
         <div className="composer"><textarea aria-label={t('composer.runnerInstructions')} disabled rows={3} />
         </div><p className="composer-note">{t('workspace.attachmentsUnavailable')}</p></section>}
-    <HubActivity config={session?.control.config} progress={session?.hubProgress}
+    <HubActivity key={'activity-' + workspaceKey} config={session?.control.config} progress={session?.hubProgress}
       entryStatus={singleEntry || session ? entry.activity(session) : undefined}
       changeActive={!!(session?.quick.changeActive || session?.quick.confirmation.interactionBusy || session?.quick.restoration.active)} />
   </main>;

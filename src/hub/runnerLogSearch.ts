@@ -12,15 +12,48 @@ const emptyResults = { resultIndex: -1, resultCount: 0 };
 export class RunnerLogSearch {
   private addon?: SearchAddon;
   private mixed?: MixedSearch;
+  private changes?: MutationObserver;
 
   attach(root: HTMLElement, moved: (root: HTMLElement) => void) {
     const mixed = this.mixed = new MixedSearch(root, moved);
+    this.observeMixed();
     this.refresh();
     return () => {
       mixed.clear();
-      this.mixed = undefined;
-      if (this.state.open) this.find(false, true);
+      if (this.mixed === mixed) {
+        this.mixed = undefined;
+        this.observeMixed();
+      }
     };
+  }
+
+  showTerminal(restoreScroll: (line: number) => void) {
+    if (this.state.open && this.state.query) {
+      const { viewportY } = this.terminal.buffer.active;
+      const selection = this.terminal.getSelectionPosition();
+      this.find(false, true);
+      if (this.terminal.buffer.active.viewportY !== viewportY) restoreScroll(viewportY);
+      if (selection) {
+        const { start, end } = selection;
+        this.terminal.select(start.x, start.y, (end.y - start.y) * this.terminal.cols + end.x - start.x);
+      } else this.terminal.clearSelection();
+    }
+    return () => {
+      const addon = this.addon;
+      this.addon = undefined;
+      addon?.dispose();
+    };
+  }
+
+  private observeMixed() {
+    if (!this.mixed || !this.state.open || !this.state.query) {
+      this.changes?.disconnect();
+      this.changes = undefined;
+    } else if (!this.changes) {
+      // CSS highlights track layout. Only an active query needs DOM edits.
+      this.changes = new MutationObserver(() => this.refresh());
+      this.changes.observe(this.mixed.root, { subtree: true, childList: true, characterData: true });
+    }
   }
 
   refresh() {
@@ -40,6 +73,7 @@ export class RunnerLogSearch {
 
   private update(change: Partial<typeof this.state>) {
     this.state = { ...this.state, ...change };
+    this.observeMixed();
     for (const listener of this.listeners) listener();
   }
 
@@ -83,10 +117,10 @@ export class RunnerLogSearch {
       return;
     }
     if (!this.addon) {
-      this.addon = new SearchAddon({ highlightLimit: searchHighlightLimit });
-      this.terminal.loadAddon(this.addon);
-      this.addon.onDidChangeResults(result => {
-        if (!this.mixed && this.state.open) this.update(result);
+      const addon = this.addon = new SearchAddon({ highlightLimit: searchHighlightLimit });
+      this.terminal.loadAddon(addon);
+      addon.onDidChangeResults(result => {
+        if (this.addon === addon && !this.mixed && this.state.open) this.update(result);
       });
     }
     const options = { decorations, incremental };

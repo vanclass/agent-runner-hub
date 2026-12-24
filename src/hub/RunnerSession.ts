@@ -33,7 +33,11 @@ import type { TerminalTheme } from './terminalTheme';
 
 import { checkpoint, retained, sessionInvoke, type Member } from './hubAttachment';
 
+let nextPresentationKey = 0;
+
 export class RunnerSession {
+  // Replacement keeps the logical tab ID, and can inherit its xterm.
+  readonly presentationKey = ++nextPresentationKey;
   readonly presentation: RunnerTerminalPresentation;
   get terminal() { return this.presentation.terminal; }
   get logViewport() { return this.presentation.pages.viewer?.logViewport ?? this.presentation.logViewport; }

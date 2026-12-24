@@ -145,8 +145,10 @@ export class RunnerTerminalPresentation {
 
   attach(container: HTMLElement, measure: () => void) {
     if (this.terminal.element) container.appendChild(this.terminal.element);
-    else this.terminal.open(container);
-    this.syncBackground();
+    else {
+      this.terminal.open(container);
+      this.syncBackground();
+    }
     this.host = container;
     const observer = new ResizeObserver(measure);
     observer.observe(container);

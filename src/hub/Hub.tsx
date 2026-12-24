@@ -176,6 +176,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
   const [terminalTheme, setTerminalTheme] = useState(preferences.terminalTheme);
   const [confirmRemoval, setConfirmRemoval] = useState(preferences.value.confirmRunnerRemoval);
   const selected = allRunners.find(runner => runner.id === selectedId) ?? sessions.failures.find(runner => runner.id === selectedId);
+  const session = sessions.get(selectedId ?? undefined) ?? sessions.getFailure(selectedId ?? undefined);
   const dropHost = useRef<HTMLDivElement>(null);
   const workspace = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -322,14 +323,14 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
       <Workspace returnToProduct={() => {
         if (installation) void showProjectManagement(installation, { language, theme }, undefined, true)
           .catch(() => sessions.get(selectedId ?? undefined)?.showDiagnostic(t('project.connectionProblem')));
-      }} key={selectedId ?? 'single-entry'} runner={selected}
+      }} runner={selected} ownsLog={owner => sessions.get(owner.view.id) === owner}
         completionUrl={preferences.workCompletionUrlEnabled ? {
           scheduleOpenPage: desktopNotifications.scheduleOpenPage,
           lastTrigger: preferences.workCompletionLastTrigger,
           saveTrigger: workCompletionLastTrigger => { preferences.update({ workCompletionLastTrigger }); },
         } : undefined}
         fileDropActive={fileDrop.active} fileDropUnavailable={fileDrop.unavailable}
-        session={sessions.get(selectedId ?? undefined) ?? sessions.getFailure(selectedId ?? undefined)}
+        session={session}
         recover={selectedId ? () => sessions.restarts.recover(selectedId) : undefined}
         failureActions={selectedId && sessions.getFailure(selectedId) ? {
           retry: () => sessions.retryFailure(selectedId),

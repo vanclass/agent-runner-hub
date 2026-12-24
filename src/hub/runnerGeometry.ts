@@ -244,6 +244,7 @@ type FitSession = { disposed: boolean; closing?: boolean; running: boolean; pty?
 export class RunnerGeometry {
   private openingGeometry = false;
   private fitting = false;
+  private attached = false;
   private fitTimer?: ReturnType<typeof setTimeout>;
   private fitPending = false;
   private readonly transition?: RunnerGeometryTransition;
@@ -279,7 +280,11 @@ export class RunnerGeometry {
 
   parsedBatch() { this.transition?.parsedBatch(); }
 
-  cancelScheduledFit() { clearTimeout(this.fitTimer); }
+  cancelScheduledFit() {
+    clearTimeout(this.fitTimer);
+    this.fitTimer = undefined;
+    this.fitPending = false;
+  }
 
   dispose() { this.transition?.dispose(); }
 
@@ -296,7 +301,7 @@ export class RunnerGeometry {
 
   private scheduleFit() {
     const { disposed, closing } = this.session();
-    if (disposed || closing || this.openingGeometry) return;
+    if (!this.attached || disposed || closing || this.openingGeometry) return;
     clearTimeout(this.fitTimer);
     this.fitTimer = setTimeout(() => {
       this.fitTimer = undefined;
@@ -381,8 +386,13 @@ export class RunnerGeometry {
   }
   attach(container: HTMLElement) {
     const detach = this.presentation.attach(container, () => this.scheduleFit());
+    this.attached = true;
     if (this.session().pty) this.scheduleFit();
     else this.fitAttached();
-    return detach;
+    return () => {
+      this.attached = false;
+      this.cancelScheduledFit();
+      detach();
+    };
   }
 }

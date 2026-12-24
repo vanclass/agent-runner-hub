@@ -123,7 +123,12 @@ export function MixedOutput({ page, historical, options, viewport, host, onAway,
   }
   useLayoutEffect(() => {
     const node = host.current!;
-    if (inactive) return;
+    if (inactive) {
+      const selection = window.getSelection();
+      if (selection && (node.contains(selection.anchorNode) || node.contains(selection.focusNode)))
+        selection.removeAllRanges();
+      return;
+    }
     const follow = () => {
       if (owner.scrollTop !== undefined) return;
       latest.current = node.scrollHeight - node.clientHeight;
@@ -132,7 +137,7 @@ export function MixedOutput({ page, historical, options, viewport, host, onAway,
     if (owner.scrollTop === undefined) follow();
     else {
       latest.current = undefined;
-      node.scrollTop = owner.scrollTop;
+      if (node.scrollTop !== owner.scrollTop) node.scrollTop = owner.scrollTop;
     }
     onAway(owner.scrollTop !== undefined);
     const detach = search.attach(node, remember);
@@ -145,13 +150,9 @@ export function MixedOutput({ page, historical, options, viewport, host, onAway,
         event.clientY >= rect.top && event.clientY < rect.bottom)) return { text: selection.toString() };
     });
     const resize = new ResizeObserver(follow);
-    // Highlights track layout automatically. Rebuild only on DOM edits,
-    // including late image statuses and renderer-owned interactions.
-    const changes = new MutationObserver(() => search.refresh());
-    changes.observe(node, { subtree: true, childList: true, characterData: true });
     resize.observe(node);
     resize.observe(node.firstElementChild!);
-    return () => { clearWheel(); changes.disconnect(); resize.disconnect(); detach(); drag(); };
+    return () => { clearWheel(); resize.disconnect(); detach(); drag(); };
   }, [owner, search, host, onAway, inactive]);
   // A submission can resume following before a single new cell arrives.
   useLayoutEffect(() => {
@@ -161,10 +162,11 @@ export function MixedOutput({ page, historical, options, viewport, host, onAway,
     node.scrollTop = latest.current;
     onAway(false);
   });
-  return <div ref={host} className="mixed-output" tabIndex={0} aria-hidden={inactive}
+  return <div ref={host} className="mixed-output" tabIndex={inactive ? -1 : 0} aria-hidden={inactive}
     style={{ backgroundColor: options.theme?.background, color: options.theme?.foreground,
       fontFamily: options.fontFamily, fontSize: options.fontSize }}
     onWheel={event => {
+      if (inactive) return;
       clearWheel();
       // A wheel gesture at a boundary may never produce a scroll event.
       if (event.deltaY < 0 && !event.ctrlKey)
@@ -183,6 +185,7 @@ export function MixedOutput({ page, historical, options, viewport, host, onAway,
       remember(node);
     }}
     onKeyDown={event => {
+      if (inactive) return;
       const node = event.currentTarget;
       if (event.target instanceof Element && event.target.closest('dialog')) return;
       if (event.target instanceof HTMLButtonElement && event.key === 'Enter') return;

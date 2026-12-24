@@ -1,5 +1,5 @@
 import { useHubTranslation } from './i18n';
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import type { RunnerSession } from './RunnerSession';
 import { RunnerLogViewport } from './RunnerLogViewport';
 import { RunnerRecoveryAction } from './RunnerRecoveryAction';
@@ -7,9 +7,17 @@ import { RunnerStatusStack } from './RunnerStatusStack';
 
 export type FailureActions = { retry: () => void; dismiss?: () => void };
 
-export function RunnerTerminal({ session, failureActions, recover, bookmark }: {
-  session: RunnerSession; failureActions?: FailureActions; recover?: () => void; bookmark?: ReactNode;
+export function RunnerTerminal({ session, ownsLog, failureActions, recover, bookmark }: {
+  session: RunnerSession; ownsLog: (session: RunnerSession) => boolean;
+  failureActions?: FailureActions; recover?: () => void; bookmark?: ReactNode;
 }) {
+  const [visited, setVisited] = useState<{ current: RunnerSession; previous?: RunnerSession }>({ current: session });
+  const previous = visited.current === session ? visited.previous : visited.current;
+  const recentLog = previous && ownsLog(previous) ? previous : undefined;
+  if (visited.current !== session || visited.previous !== recentLog)
+    setVisited({ current: session, previous: recentLog });
+  // Stable order keeps a retained tree in place when the two tabs trade roles.
+  const logs = recentLog ? [recentLog, session].sort((a, b) => a.presentationKey - b.presentationKey) : [session];
   const { t } = useHubTranslation();
   return <section className="runner-terminal" aria-label={t('terminal.label')}>
     <RunnerStatusStack key={'status-' + session.view.id} notifications={session.presentation.notifications} />
@@ -22,6 +30,8 @@ export function RunnerTerminal({ session, failureActions, recover, bookmark }: {
         {t('lifecycle.dismissLog')}
       </button>}
     </div>}
-    <RunnerLogViewport key={session.view.id} session={session} bookmark={bookmark} />
+    {logs.map(owner =>
+      <RunnerLogViewport key={owner.presentationKey} session={owner} foreground={owner === session}
+        bookmark={owner === session ? bookmark : undefined} />)}
   </section>;
 }

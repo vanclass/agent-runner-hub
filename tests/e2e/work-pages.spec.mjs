@@ -94,7 +94,7 @@ async function setup(page, mounted = false, quick = false, viewportFixture = fal
       first = true;
       stream.streamId = String(control.snapshot.presentationGeneration).repeat(32);
     };
-    window.pagesTest = { events, frame, stream, pages, terminal, requests, presentation, packet, send, bind, settle, lines, control, restart };
+    window.pagesTest = { pty, events, frame, stream, pages, terminal, requests, presentation, packet, send, bind, settle, lines, control, restart };
   }, [mounted ? await activePty(page) : undefined, content]);
 }
 
@@ -1536,6 +1536,137 @@ async function message(page, delayed = false, physical = 'single', mounted = tru
     await send(start + (delayed ? range : publish()));
   }, { delayed, physical });
 }
+
+async function sampleRunnerSwitches(page, tabs) {
+  const samples = [];
+  for (const index of [1, 0, 1, 0, 1, 0, 1]) {
+    await tabs.nth(index).evaluate((tab, index) => {
+      tab.addEventListener('click', event => {
+        window.switchSample = new Promise(resolve => {
+          let selection;
+          const read = () => {
+            if (tab.getAttribute('aria-current') === 'page') selection ??= performance.now() - event.timeStamp;
+            const node = [...document.querySelectorAll(index ? '.xterm-rows' : '.mixed-output')]
+              .find(node => node.checkVisibility({ visibilityProperty: true }));
+            if (selection === undefined || !node?.textContent.includes(index ? 'ordinary tail' : 'mixed tail')) return;
+            observer.disconnect();
+            const dom = performance.now() - event.timeStamp;
+            requestAnimationFrame(() => resolve({ selection, dom, frame: performance.now() - event.timeStamp,
+              reused: !index && node.querySelector('h1') === window.firstMixedRow }));
+          };
+          const observer = new MutationObserver(read);
+          observer.observe(document.querySelector('.shell-body'), { subtree: true, attributes: true, childList: true });
+          read();
+        });
+      }, { capture: true, once: true });
+    }, index);
+    await tabs.nth(index).click();
+    samples.push(await page.evaluate(() => window.switchSample));
+  }
+  return samples;
+}
+
+test('repeated Runner switches expose the selected populated log', async ({ page }) => {
+  await message(page);
+  await page.evaluate(async () => {
+    const { send, range } = window.pagesTest;
+    await send(range + '\x1b[36mmixed row\x1b[0m\r\n'.repeat(1200) + 'mixed tail');
+  });
+  const mixed = page.locator('.mixed-output:visible');
+  await expect(mixed.locator('h1')).toHaveText('Hello 😀');
+  await expect(mixed).toContainText('mixed tail');
+  await create(page);
+  const ordinary = await activePty(page);
+  await page.evaluate(id => {
+    window.__nativeFixture.emit(id, '\x1b[33mordinary row\x1b[0m\r\n'.repeat(1200) + 'ordinary tail');
+  }, ordinary);
+  await expect(page.locator('.xterm-rows:visible')).toContainText('ordinary tail');
+  const tabs = page.locator('.runner-row .nav-row');
+  await tabs.first().click();
+  await expect(mixed).toContainText('mixed tail');
+  await page.evaluate(() => {
+    window.firstMixedRow = document.querySelector('.mixed-output h1');
+    const host = document.querySelector('.terminal-host');
+    let fiber = host[Object.keys(host).find(key => key.startsWith('__reactFiber$'))];
+    while (fiber && !fiber.memoizedProps?.session) fiber = fiber.return;
+    window.mixedOwner = fiber.memoizedProps.session;
+  });
+  const active = await sampleRunnerSwitches(page, tabs);
+  await page.evaluate(id => window.__nativeFixture.exit(id, 23, undefined, { error: 'Fixture crash' }), ordinary);
+  await expect(page.locator('.xterm-rows:visible')).toContainText('ordinary tail');
+  const exited = await sampleRunnerSwitches(page, tabs);
+  console.log(JSON.stringify({ active, exited }));
+  for (const series of [active, exited])
+    expect(series.filter((_, index) => index % 2 === 1).every(sample => sample.reused)).toBe(true);
+
+  await tabs.first().click();
+  await mixed.press('Home');
+  const composer = page.locator('textarea[data-instruction]');
+  await composer.fill('Mixed Runner draft');
+  await mixed.press('Control+f');
+  await page.locator('.runner-log-search input').fill('Hello');
+  await tabs.last().click();
+  await expect(page.locator('.runner-log-search')).toHaveCount(0);
+  await expect(composer).not.toHaveValue('Mixed Runner draft');
+  await expect(mixed).toHaveCount(0);
+  await expect(page.locator('.mixed-output')).toHaveCount(1);
+  await expect(page.locator('.terminal-host')).toHaveCount(1);
+  expect(await page.evaluate(() => {
+    const { pages, logViewport } = window.mixedOwner.presentation;
+    return [pages.listeners.size, pages.frame, !!logViewport.search.changes, !!window.mixedOwner.geometry.fitTimer];
+  })).toEqual([0, undefined, false, false]);
+  const acks = () => page.evaluate(() => window.__nativeFixture.acknowledgements.length);
+  const before = await acks();
+  await page.evaluate(() => window.pagesTest.send('\r\nbackground mixed output'));
+  await expect.poll(acks).toBeGreaterThan(before);
+  await expect(page.locator('.mixed-output')).not.toContainText('background mixed output');
+  await tabs.first().click();
+  await expect(mixed).toContainText('background mixed output');
+  await expect(composer).toHaveValue('Mixed Runner draft');
+  await expect(page.locator('.runner-log-search input')).toHaveValue('Hello');
+  await expect(page.locator('.runner-log-search input')).not.toBeFocused();
+  expect(await mixed.evaluate(node => node.scrollTop)).toBe(0);
+  await mixed.press('Escape');
+  await mixed.press('End');
+  await expect(page.locator('.runner-log-latest')).toHaveCount(0);
+  await tabs.last().click();
+  await page.evaluate(() => window.pagesTest.send('\r\nlatest while away'));
+  await tabs.first().click();
+  await expect(mixed).toContainText('latest while away');
+  await expect.poll(() => mixed.evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop)).toBeLessThan(2);
+
+  await tabs.last().click();
+  await create(page);
+  expect(await page.evaluate(() => window.firstMixedRow.isConnected)).toBe(false);
+  await expect(page.locator('.mixed-output')).toHaveCount(0);
+  await tabs.first().click();
+  await expect(mixed).toContainText('latest while away');
+  await tabs.last().click();
+  await expect(page.locator('.mixed-output')).toHaveCount(1);
+  await tabAction(page.locator('.runner-row').first(), 'close');
+  const dialog = page.locator('.tab-close-dialog');
+  if (await dialog.isVisible()) await dialog.locator('.tab-close-actions button').last().click();
+  await expect(page.locator('.runner-row')).toHaveCount(2);
+  await expect(page.locator('.mixed-output')).toHaveCount(0);
+});
+
+test('replacing an inactive Runner releases its parked text log', async ({ page }) => {
+  await message(page);
+  await page.evaluate(() => window.pagesTest.send(window.pagesTest.range));
+  const mixed = page.locator('.mixed-output');
+  await expect(mixed.locator('h1')).toHaveText('Hello 😀');
+  await create(page);
+  const other = await activePty(page);
+  await expect(mixed).toHaveCount(1);
+  await expect(mixed).toBeHidden();
+  await page.evaluate(() => {
+    window.__nativeFixture.exit(window.pagesTest.pty, 23, undefined, { error: 'Fixture crash' });
+  });
+  await tabAction(page.locator('.runner-row').first(), 'recover');
+  await expect(mixed).toHaveCount(0);
+  await expect(page.locator('.terminal-host .xterm-rows')).toContainText(other + ':');
+  await expect(page.locator('.runner-row')).toHaveCount(2);
+});
 
 test('WG4 committed message replaces only its exact body and survives rotation', async ({ page, context }) => {
   await message(page);
