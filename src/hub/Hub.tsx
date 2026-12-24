@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { discardLegacyAccountUsage, transientHub } from './hubStorage';
 import { checkpoint, retained, inventory, reportRendering } from './hubAttachment';
@@ -71,7 +71,10 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     owner.setPageCapacity(preferences.runnerPageRetentionCount);
     return owner;
   });
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const liveRunners = useSyncExternalStore(sessions.subscribe, sessions.getSnapshot);
+  // The Hub also reads shared and selected session state that the rows do not present.
+  const revision = useSyncExternalStore(sessions.subscribe, () => sessions.revision(selectedId));
   const warning = sessions.restarts.warning;
   const [usageOperations] = useState(() => new AccountUsageOperations(accountUsage, sessions.accountUsageConnections));
   useEffect(() => usageOperations.start(sessions.subscribe), [usageOperations, sessions]);
@@ -86,8 +89,10 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
   const [captureLog] = useState(() => createHubLogCapture(hubLog));
   useEffect(() => captureLog(sessions), [captureLog, sessions]);
   const [domainDisplay, setDomainDisplay] = useState<DomainDisplay>(preferences.value.domainDisplay ?? 'unified');
-  const allRunners = [...fixtures, ...liveRunners];
-  const domains = sessions.navigation.project(allRunners, domainDisplay);
+  const allRunners = useMemo(() => [...fixtures, ...liveRunners], [fixtures, liveRunners]);
+  const navigation = sessions.navigation.snapshot;
+  const domains = useMemo(() => sessions.navigation.project(allRunners, domainDisplay),
+    [sessions, allRunners, domainDisplay, navigation]);
   const runners = domains.flatMap(domain => domain.runners);
   const installation = sessions.poolSnapshot.installation;
   useLayoutEffect(() => {
@@ -101,7 +106,6 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
   const [shortcuts, setShortcuts] = useState(preferences.value.shortcuts ?? defaultShortcuts);
   const [soundSelections, setSoundSelections] = useState(preferences.notificationSounds);
   const [soundPlayer] = useState(() => new NotificationSoundPlayer());
-  const [selectedId, setSelectedId] = useState<string | null>(null);
   const admitInstallation = useCallback((value: RunnerInstallation) => {
     const selected = retained<string>('selected');
     void checkpoint('installation', value);
@@ -225,6 +229,30 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
       return next?.id ?? null;
     });
   }
+  const completionUrlEnabled = preferences.workCompletionUrlEnabled;
+  const completionUrlTrigger = preferences.workCompletionLastTrigger;
+  // The view reads live session state, so its revision stands for that state. The other
+  // dependencies are the values that its properties present or capture.
+  const selectedWorkspace = useMemo(() => <Workspace returnToProduct={() => {
+    if (installation) void showProjectManagement(installation, { language, theme }, undefined, true)
+      .catch(() => sessions.get(selectedId ?? undefined)?.showDiagnostic(t('project.connectionProblem')));
+  }} runner={selected} ownsLog={owner => sessions.get(owner.view.id) === owner}
+    completionUrl={completionUrlEnabled ? {
+      scheduleOpenPage: desktopNotifications.scheduleOpenPage,
+      lastTrigger: completionUrlTrigger,
+      saveTrigger: workCompletionLastTrigger => { preferences.update({ workCompletionLastTrigger }); },
+    } : undefined}
+    fileDropActive={fileDrop.active} fileDropUnavailable={fileDrop.unavailable}
+    session={session}
+    recover={selectedId ? () => sessions.restarts.recover(selectedId) : undefined}
+    failureActions={selectedId && sessions.getFailure(selectedId) ? {
+      retry: () => sessions.retryFailure(selectedId),
+      dismiss: sessions.canDismissFailure(selectedId) ? () => sessions.dismissFailure(selectedId) : undefined,
+    } : undefined}
+    installation={installation} hubLog={hubLog}
+    entry={sessions.entry} onSelectRunner={setSelectedId} />,
+  [revision, sessions, selectedId, selected, session, installation, language, theme, hubLog, preferences,
+    completionUrlEnabled, completionUrlTrigger, fileDrop.active, fileDrop.unavailable]);
   const appPreferences: ApplicationPreferences = {
     installation, theme, terminalTheme, confirmRemoval, domainDisplay, retentionDays, shortcuts,
     runnerPageRetentionCount: preferences.runnerPageRetentionCount,
@@ -320,24 +348,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
         preferences.update({ sidebarWidth });
         refreshPreferences(revision => revision + 1);
       }} />
-      <Workspace returnToProduct={() => {
-        if (installation) void showProjectManagement(installation, { language, theme }, undefined, true)
-          .catch(() => sessions.get(selectedId ?? undefined)?.showDiagnostic(t('project.connectionProblem')));
-      }} runner={selected} ownsLog={owner => sessions.get(owner.view.id) === owner}
-        completionUrl={preferences.workCompletionUrlEnabled ? {
-          scheduleOpenPage: desktopNotifications.scheduleOpenPage,
-          lastTrigger: preferences.workCompletionLastTrigger,
-          saveTrigger: workCompletionLastTrigger => { preferences.update({ workCompletionLastTrigger }); },
-        } : undefined}
-        fileDropActive={fileDrop.active} fileDropUnavailable={fileDrop.unavailable}
-        session={session}
-        recover={selectedId ? () => sessions.restarts.recover(selectedId) : undefined}
-        failureActions={selectedId && sessions.getFailure(selectedId) ? {
-          retry: () => sessions.retryFailure(selectedId),
-          dismiss: sessions.canDismissFailure(selectedId) ? () => sessions.dismissFailure(selectedId) : undefined,
-        } : undefined}
-        installation={installation} hubLog={hubLog}
-        entry={sessions.entry} onSelectRunner={setSelectedId} />
+      {selectedWorkspace}
       <HubOperationPanel rows={operations.rows} dismiss={operations.dismiss} externalUsage={operations.externalUsage}
         focusWorkspace={focusOperationWorkspace} />
     </div>}

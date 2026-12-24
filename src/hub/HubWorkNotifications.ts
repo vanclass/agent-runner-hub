@@ -2,7 +2,7 @@ import { checkpoint, retained } from './hubAttachment';
 import { requestLabel, type RequestKind } from './runModeLabel';
 import type { RunnerObservation } from './runnerControl';
 import type { RunnerSession } from './RunnerSession';
-import type { RunnerSessions } from './RunnerSessions';
+import type { ChangedTabs, RunnerSessions } from './RunnerSessions';
 import {
   bindsSubagent, browserAuthentication, issueUserAction, provisionalSubagentInvocation, taskPreparationFailed, workKey,
   type TaskOperation, type WorkAttempt, type WorkSuccess,
@@ -113,6 +113,8 @@ function progressFor(state: TabState, attempt: WorkAttempt) {
 
 export class HubWorkNotifications {
   private readonly tabs = new Map<string, TabState>();
+  // A later publication for any tab retries these checkpoints.
+  private readonly unsaved = new Set<string>();
 
   constructor(private readonly dispatch: DispatchNotification,
     private readonly card: (notice: RunnerNotice) => DesktopNotification,
@@ -120,9 +122,10 @@ export class HubWorkNotifications {
 
   subscribe(sessions: Pick<RunnerSessions, 'subscribe' | 'subscribeWork' | 'getSnapshot' | 'get'>) {
     const unsubscribeWork = sessions.subscribeWork((session, attempt, success) => this.observeWork(session, attempt, success));
-    const observe = () => {
+    const observe = (changed?: ChangedTabs) => {
       const visible = new Set<string>();
       for (const view of sessions.getSnapshot()) {
+        if (changed && !changed.has(view.id)) continue;
         const session = sessions.get(view.id);
         if (!session) continue;
         visible.add(view.id);
@@ -171,10 +174,18 @@ export class HubWorkNotifications {
           if (transition) this.interrupt(session, evidence.run_mode, workKey(current, evidence), { transition });
         }
       }
+      if (changed) {
+        for (const id of new Set([...changed, ...this.unsaved])) {
+          const state = this.tabs.get(id);
+          if (state) void this.save(id, state);
+        }
+        return;
+      }
       for (const [id, state] of this.tabs) {
-        if (visible.has(id)) this.save(id, state);
+        if (visible.has(id)) void this.save(id, state);
         else {
           this.tabs.delete(id);
+          this.unsaved.delete(id);
           void checkpoint('notices:' + id, undefined);
         }
       }
@@ -232,8 +243,10 @@ export class HubWorkNotifications {
   }
 
   private save(id: string, state: TabState) {
-    return checkpoint('notices:' + id, { ...state, completed: [...state.completed],
+    const saving = checkpoint('notices:' + id, { ...state, completed: [...state.completed],
       interruptions: [...state.interruptions] });
+    void saving.then(() => this.unsaved.delete(id), () => { if (this.tabs.has(id)) this.unsaved.add(id); });
+    return saving;
   }
 
   private tabState(id: string) {

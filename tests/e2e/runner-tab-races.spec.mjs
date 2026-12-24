@@ -396,3 +396,82 @@ test('tab updates reconcile only the originating Runner and Single Entry drafts 
   expect(result.entry).toEqual({ recent: 0, navigation: 0, saves: 0, updates: 1 });
   expect(result.tab).toEqual({ recent: [result.id], navigation: [result.id], saves: 1, updates: 2, names: ['Renamed', 'Runner 2'] });
 });
+
+test('a Runner change leaves the projections of other tabs and unchanged rows in place', async ({ page }) => {
+  await transport(page);
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { RunnerSessions } = await import('/src/hub/RunnerSessions.ts');
+    const owner = new RunnerSessions();
+    const runners = ['one', 'two', 'three'].map(() => owner.create('/fixture/install'));
+    await Promise.all(runners.map(runner => runner.launched));
+    const ids = runners.map(({ session }) => session.view.id);
+    const reads = [], published = [];
+    for (const { session } of runners) {
+      const { get } = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(session), 'tabView');
+      Object.defineProperty(session, 'tabView', { get() { reads.push(ids.indexOf(this.view.id)); return get.call(this); } });
+    }
+    owner.subscribe(changed => published.push(changed && [...changed].map(id => ids.indexOf(id))));
+    const observe = action => {
+      const rows = owner.getSnapshot(), revisions = ids.map(owner.revision);
+      reads.length = published.length = 0;
+      action();
+      const current = owner.getSnapshot();
+      return { reads: [...reads], published: [...published], list: current === rows,
+        rows: current.map((row, index) => row === rows[index]),
+        revisions: ids.map((id, index) => owner.revision(id) === revisions[index]) };
+    };
+    const url = 'https://chatgpt.com/c/00000000-0000-4000-8000-000000000001';
+    const hidden = observe(() => runners[0].session.setWorkCompletionUrl({ url, trigger: 'none' }));
+    const saved = JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).tabs.map(tab => tab.workCompletionUrl?.url);
+    const visible = observe(() => runners[1].session.rename('Renamed'));
+    const entry = observe(() => owner.entry.setDraft('unsent'));
+    const navigation = observe(() => owner.navigation.initializeCustom('Domain', owner.getSnapshot()));
+    await owner.dispose();
+    return { hidden, saved, visible, entry, navigation, url };
+  });
+  // State outside the row still reaches storage and the subscribers of its own tab.
+  expect(result.hidden).toEqual({ reads: [0], published: [[0]], list: true, rows: [true, true, true],
+    revisions: [false, true, true] });
+  expect(result.saved).toEqual([result.url, undefined, undefined]);
+  expect(result.visible).toEqual({ reads: [1], published: [[1]], list: false, rows: [true, false, true],
+    revisions: [true, false, true] });
+  expect(result.entry).toEqual({ reads: [], published: [[]], list: true, rows: [true, true, true],
+    revisions: [false, false, false] });
+  expect(result.navigation).toEqual({ reads: [0, 1, 2], published: [undefined], list: true, rows: [true, true, true],
+    revisions: [false, false, false] });
+});
+
+test('a rejected workspace save keeps the last commit and another tab retries every pending change', async ({ page }) => {
+  await transport(page);
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { RunnerSessions } = await import('/src/hub/RunnerSessions.ts');
+    const owner = new RunnerSessions();
+    const runners = ['one', 'two', 'three'].map(() => owner.create('/fixture/install'));
+    await Promise.all(runners.map(runner => runner.launched));
+    const [first, second, third] = runners.map(({ session }) => session);
+    first.showDiagnostic('Retained notice');
+    const incident = first.presentation.notifications.retained.at(-1).id;
+    const stored = () => localStorage.getItem('agent-runner-hub.workspace.v1');
+    const committed = stored(), set = Storage.prototype.setItem;
+    let writes = 0;
+    Storage.prototype.setItem = function(key, value) {
+      if (key === 'agent-runner-hub.workspace.v1') { writes++; throw new Error('Quota exceeded'); }
+      return set.call(this, key, value);
+    };
+    second.rename('Pending');
+    // The owner rolls this change back without another event.
+    first.presentation.notifications.dismiss(incident);
+    const rejected = { writes, kept: stored() === committed, failed: owner.workspace.hasFailedSave };
+    Storage.prototype.setItem = set;
+    third.rename('Retry');
+    const { tabs } = JSON.parse(stored());
+    const retried = { names: tabs.map(tab => tab.name), failed: owner.workspace.hasFailedSave,
+      notice: tabs[0].incidents.some(item => item.id === incident) };
+    await owner.dispose();
+    return { rejected, retried };
+  });
+  expect(result.rejected).toEqual({ writes: 2, kept: true, failed: true });
+  expect(result.retried).toEqual({ names: ['Runner 1', 'Pending', 'Retry'], failed: false, notice: true });
+});

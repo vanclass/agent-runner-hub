@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState, useSyncExternalStore } from 'react';
 import { ConfirmationDialog } from './ConfirmationDialog';
 import { HubContextMenu, type ContextMenuAnchor, type ContextMenuItem } from './HubContextMenu';
 import { t, type MessageKey } from './i18n';
@@ -34,7 +34,8 @@ const icons = {
   close: 'M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7',
 };
 
-export type RunnerTabControls = Pick<RunnerSessions, 'get' | 'restarts' | 'recentWork' | 'duplicate'>;
+export type RunnerTabControls = Pick<RunnerSessions, 'get' | 'restarts' | 'recentWork' | 'duplicate' | 'subscribe' | 'revision'>;
+const closed = () => () => {};
 type Confirmation = { session: RunnerSession; invoker: HTMLElement }
   & ({ kind: 'interrupt'; context: string; name: string }
     | { kind: 'finalize'; name: string; task: string; connection: AuthenticatedRunnerConnection;
@@ -62,6 +63,8 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
     anchor: ContextMenuAnchor; candidate: DetachedRecovery; connection: string;
   }>();
   const descriptionId = useId();
+  // The items depend on session state that the row does not present.
+  useSyncExternalStore(anchor ? controls.subscribe : closed, () => anchor ? controls.revision(id) : 0);
   const session = controls.get(id);
   const candidate = session?.actions.recoveryIdle
     ? session.control.recovery.recoverableLast : undefined;

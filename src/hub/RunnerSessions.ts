@@ -1,4 +1,4 @@
-import { msg, HubError, type HubText } from './i18n';
+import { i18n, msg, HubError, type HubText } from './i18n';
 import { RunnerTerminalPresentation } from './RunnerTerminalPresentation';
 import type { RunnerRemovalTarget, RunnerView } from './model';
 import { SingleEntry, type EntryCompletionUrlSettings, type EntryDefaults, type SingleEntryDefaults } from './singleEntry';
@@ -12,7 +12,7 @@ import { RunnerAllocation, type AllocationRequest } from './RunnerAllocation';
 import { RunnerDomainDeletion } from './RunnerDomainDeletion';
 import { RunnerSelectionBindings } from './RunnerSelectionBindings';
 import type { RunnerInstallation } from './runnerInstallation';
-import { sameInstallation } from './runnerConfigContract';
+import { same, sameInstallation } from './runnerConfigContract';
 import type { RunnerAccountUsage } from './RunnerAccountUsage';
 import type { AccountIdentity, UsageOperation } from './accountUsageContract';
 import { SingleEntryCatalogs } from './RunnerOptionCatalogs';
@@ -28,6 +28,11 @@ export type RunnerLifecycleEvent = {
   runner?: string;
   detail?: HubText;
 };
+/** The tabs a publication can affect. Without a set, any tab or shared state may have changed. */
+export type ChangedTabs = ReadonlySet<string>;
+type TabProjection = Readonly<{ view: RunnerView; active: boolean; revision: number }>;
+const noTabs: ChangedTabs = new Set();
+
 export class RunnerSessions {
   private readonly lifecycleListeners = new Set<(event: RunnerLifecycleEvent) => void>();
   readonly subscribeLifecycle = (listener: (event: RunnerLifecycleEvent) => void) => {
@@ -38,13 +43,19 @@ export class RunnerSessions {
   readonly navigation = new RunnerNavigation(() => this.saveAndPublish());
   readonly recentWork = new RecentRunnerWork(tabs => this.workloadIdentityResolved(tabs));
   private readonly sessions = new Map<string, RunnerSession>();
-  private readonly listeners = new Set<() => void>();
+  private readonly listeners = new Set<(changed?: ChangedTabs) => void>();
   private readonly workListeners = new Set<(session: RunnerSession, attempt: WorkAttempt, success?: WorkSuccess) => void>();
   readonly subscribeWork = (listener: (session: RunnerSession, attempt: WorkAttempt, success?: WorkSuccess) => void) => {
     this.workListeners.add(listener);
     return () => { this.workListeners.delete(listener); };
   };
   private snapshot: readonly RunnerView[] = [];
+  // Every state change of a session reports that session. Other sessions keep these projections.
+  private records = new WeakMap<RunnerSession, RunnerTabRecord>();
+  private readonly projections = new WeakMap<RunnerSession, TabProjection>();
+  private publication = 0;
+  private sharedRevision = 0;
+  private published?: { language: string; navigation: object; issue: HubText };
   private order = 0;
   private nextAutomaticNameNumber = 1;
   private restored = false;
@@ -64,7 +75,7 @@ export class RunnerSessions {
         if (!this.disposed && this.sessions.get(session.view.id) === session)
           this.workListeners.forEach(listener => listener(session, attempt, success));
       }, retainedPresentation, () => {
-        if (!this.disposed && this.sessions.get(session.view.id) === session) this.publish();
+        if (!this.disposed && this.sessions.get(session.view.id) === session) this.publish(new Set([session.view.id]));
       });
     session.setTheme(this.terminalTheme);
     session.presentation.pages.setCapacity(this.pageCapacity);
@@ -112,7 +123,7 @@ export class RunnerSessions {
       this.sessions, () => this.disposed, this.navigation);
     this.entry = new SingleEntry(() => [...this.sessions.values()],
       this.allocation.allocateEntry.bind(this.allocation),
-      durable => durable ? this.saveAndPublish() : this.publishPresentation(), defaults, saveDefaults,
+      durable => durable ? this.saveAndPublish() : this.publishPresentation(noTabs), defaults, saveDefaults,
       (provider, prepare) => {
         const root = this.pool.installation?.root;
         const catalog = this.entryCatalogs.quickSettings(root, provider);
@@ -139,7 +150,13 @@ export class RunnerSessions {
     }
     return targets;
   };
-  readonly subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
+  /** Changes when state behind the given tab, or state shared by all tabs, may have changed. */
+  readonly revision = (id: string | null) => {
+    const session = this.get(id ?? undefined), projection = session && this.projections.get(session);
+    // Single Entry and cleanup failures can present state from any session.
+    return projection ? Math.max(this.sharedRevision, projection.revision) : this.publication;
+  };
+  readonly subscribe = (listener: (changed?: ChangedTabs) => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   readonly restarts = new RunnerSessionRestarts(() => this.publishPresentation(), this.sessions, () => this.disposed, this.pool,
     new RunnerReplacement(id => this.sessions.get(id), () => this.disposed,
       (session, tab, defaults, manual) => this.swapSession(session, tab, defaults, manual),
@@ -149,13 +166,14 @@ export class RunnerSessions {
     this.entry.observe(candidate => candidate === session || candidate === retired);
     const id = session.view.id;
     this.restarts.observe(id);
-    if (this.sessions.get(id) === session) {
+    const owned = this.sessions.get(id) === session;
+    if (owned) {
       if (!this.adopting) session.checkpoint();
       this.recentWork.reconcile(id, session.control, session.installationRoot);
       this.navigation.observe(id, session.control.work, session.tab.lastVerified?.runMode);
       if (!this.adopting) this.selectionBindings.scheduleRestoration(session);
     }
-    return this.saveAndPublish();
+    return this.saveAndPublish(owned ? new Set([id]) : undefined);
   }
   private poolChanged() {
     if (this.disposed) return;
@@ -163,7 +181,7 @@ export class RunnerSessions {
     this.entry.observe(session => this.sessions.get(session.view.id) !== session);
     this.restarts.observe();
     this.pool.forEachSession(session => this.navigation.observe(undefined, session.control.work));
-    this.saveAndPublish();
+    this.saveAndPublish(noTabs);
   }
   private workloadIdentityResolved(tabs: ReadonlySet<string>) {
     if (this.disposed) return;
@@ -174,23 +192,52 @@ export class RunnerSessions {
     }
     this.publishPresentation();
   }
-  private saveAndPublish() {
+  private saveAndPublish(changed?: ChangedTabs) {
     if (this.disposed) return;
     if (this.adopting) return true;
-    const saved = !this.restored || this.workspace.save([...this.sessions.values()].map(session => session.tab), this.navigation.snapshot);
-    this.publish();
+    const saved = !this.restored || this.save(changed);
+    this.publish(changed);
     return saved;
   }
-  private publishPresentation() {
+  private save(changed?: ChangedTabs) {
+    const tabs = Array.from(this.sessions, ([id, session]) => {
+      let tab = changed && !changed.has(id) ? this.records.get(session) : undefined;
+      if (!tab) this.records.set(session, tab = session.tab);
+      return tab;
+    });
+    const saved = this.workspace.save(tabs, this.navigation.snapshot);
+    // Owners can roll back a refused change without another event. Read every tab again on retry.
+    if (!saved) this.records = new WeakMap();
+    return saved;
+  }
+  private publishPresentation(changed?: ChangedTabs) {
     if (this.disposed) return;
     if (this.workspace.hasFailedSave) this.saveAndPublish();
-    else this.publish();
+    else this.publish(changed);
   }
-  private publish() {
+  private publish(changed?: ChangedTabs) {
     if (this.adopting) return;
     if (this.restored) this.entry.checkpoint();
-    this.snapshot = [...this.sessions.values()].map(session => session.tabView);
-    this.listeners.forEach(listener => listener());
+    const revision = ++this.publication, prior = this.published;
+    const { language } = i18n, { issue } = this.workspace, navigation = this.navigation.snapshot;
+    this.published = { language, navigation, issue };
+    const scope = changed && new Set(changed);
+    // Pool, Single Entry and navigation state is not part of any row.
+    let shared = !changed?.size || navigation !== prior?.navigation || issue !== prior.issue;
+    const views = Array.from(this.sessions, ([id, session]) => {
+      const previous = this.projections.get(session);
+      if (previous && scope && !scope.has(id) && language === prior?.language) return previous.view;
+      scope?.add(id);
+      const active = session.hasActiveWork, current = session.tabView;
+      const view = previous && same(previous.view, current) ? previous.view : current;
+      // Domain deletion depends on every member's active work.
+      shared ||= active !== previous?.active;
+      this.projections.set(session, { view, active, revision });
+      return view;
+    });
+    if (shared) this.sharedRevision = revision;
+    if (views.length !== this.snapshot.length || views.some((view, index) => view !== this.snapshot[index])) this.snapshot = views;
+    this.listeners.forEach(listener => listener(scope));
   }
   get(id?: string) { return id ? this.sessions.get(id) : undefined; }
   readonly accountUsageConnections = (root: string, account: AccountIdentity, ...operations: UsageOperation[]) => {

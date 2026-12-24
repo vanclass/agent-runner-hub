@@ -137,7 +137,18 @@ export class RunnerWorkspace {
   get hasFailedSave() { return this.saveFailed; }
   get durable() { return !transientHub && this.writable && !this.saveFailed && !!this.committed; }
   private writable = true;
-  private committed?: string;
+  private committed?: { raw: string; tabs: readonly string[]; navigation: NavigationPresentation };
+  // A record passed to save() is immutable. Its owner supplies a new object for every change.
+  private readonly prepared = new WeakMap<RunnerTabRecord, string>();
+  private prepare(tab: RunnerTabRecord) {
+    let text = this.prepared.get(tab);
+    if (text !== undefined) return text;
+    const projected = record(tab);
+    if (!projected) return;
+    text = JSON.stringify(projected);
+    this.prepared.set(tab, text);
+    return text;
+  }
   load(): RunnerTabRecord[] {
     try {
       const raw = hubStorage.getItem(runnerWorkspaceKey);
@@ -171,25 +182,36 @@ export class RunnerWorkspace {
   }
   save(tabs: readonly RunnerTabRecord[], navigation = this.presentation) {
     if (!this.writable) return false;
-    const projected = tabs.map(tab => record(tab));
-    if (projected.some(tab => !tab)) {
+    const projected: string[] = [];
+    for (const tab of tabs) {
+      const text = this.prepare(tab);
+      if (text !== undefined) projected.push(text);
+    }
+    if (projected.length !== tabs.length) {
       this.saveFailed = true;
       this.issue = msg('runtime.workspace.invalidTabSave');
       return false;
     }
+    const { committed } = this;
+    if (committed && navigation === committed.navigation && projected.length === committed.tabs.length
+      && projected.every((text, index) => text === committed.tabs[index])) return true;
     const metadata = presentation(navigation, tabs);
     if (!metadata) {
       this.saveFailed = true;
       this.issue = msg('lifecycle.navigationSaveFailed');
       return false;
     }
-    const raw = JSON.stringify({ version: 1, tabs: projected, presentation: metadata });
-    if (raw === this.committed) return true;
+    const raw = `{"version":1,"tabs":[${projected.join(',')}],"presentation":${JSON.stringify(metadata)}}`;
+    const next = { raw, tabs: projected, navigation };
+    if (raw === committed?.raw) {
+      this.committed = next;
+      return true;
+    }
     try {
       // One atomic storage replacement leaves the previous committed layout intact on failure.
       hubStorage.setItem(runnerWorkspaceKey, raw);
       this.presentation = metadata;
-      this.committed = raw;
+      this.committed = next;
       if (this.saveFailed) { this.issue = ''; this.saveFailed = false; }
       return true;
     } catch (reason) {

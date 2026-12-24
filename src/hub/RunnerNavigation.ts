@@ -46,9 +46,17 @@ export class RunnerNavigation {
   private value = emptyPresentation();
   private readonly provisionalModes = new Map<string, RunMode>();
   private readonly latest = new WeakMap<RunnerWork, Map<string, number>>();
-  constructor(private readonly changed: () => void) {}
-  get snapshot(): NavigationPresentation { return structuredClone(this.value); }
+  private copy?: NavigationPresentation;
+  constructor(private readonly notify: () => void) {}
+  /** The same object until an order, domain or placement changes. Callers must not modify it. */
+  get snapshot(): NavigationPresentation { return this.copy ??= structuredClone(this.value); }
+  private revise() { this.copy = undefined; }
+  private changed() {
+    this.revise();
+    this.notify();
+  }
   restore(value: NavigationPresentation, retained: readonly { id: string }[] = []) {
+    this.revise();
     this.value = structuredClone(value);
     const domains = this.value.customDomains;
     if (!domains) return;
@@ -58,6 +66,7 @@ export class RunnerNavigation {
     }
   }
   forget(id: string, work: RunnerWork) {
+    this.revise();
     this.provisionalModes.delete(id);
     delete this.value.requestedPlacements?.[id];
     delete this.value.affinities[id];
@@ -69,6 +78,7 @@ export class RunnerNavigation {
     this.latest.get(work)?.delete(id);
   }
   placeNewTab(id: string, placement?: RunnerPlacement, existing: readonly RunnerView[] = []) {
+    this.revise();
     if (placement?.kind === 'duplicate') {
       const { source } = placement;
       const insert = (order: string[]) => {
@@ -95,6 +105,7 @@ export class RunnerNavigation {
   }
   settlePlacement(id: string, work: RunnerWork, verifiedMode?: string) {
     if (!this.provisionalModes.delete(id)) return;
+    this.revise();
     const mode = runModes.find(candidate => candidate === verifiedMode);
     if (mode) this.confirmMode(id, work, mode);
   }
@@ -102,7 +113,9 @@ export class RunnerNavigation {
     for (const attempt of work.attempts) {
       if (!work.hasConfirmedStart(attempt)) continue;
       const mode = attempt.work!.run_mode as RunMode;
-      if (!this.value.executedModes.includes(mode)) this.value.executedModes.push(mode);
+      if (this.value.executedModes.includes(mode)) continue;
+      this.value.executedModes.push(mode);
+      this.revise();
     }
     if (!id) return;
     const started = work.presentedAttempts.filter(a => work.hasConfirmedStart(a));
@@ -112,15 +125,18 @@ export class RunnerNavigation {
     this.latest.set(work, seen);
     if (newest && newest.work!.started_event_id > (seen.get(id) ?? 0)) {
       seen.set(id, newest.work!.started_event_id);
+      this.revise();
       this.value.affinities[id] = newest.work!.run_mode as RunMode;
       delete this.value.requestedPlacements?.[id];
       return newest.work!.run_mode as RunMode;
     } else if (!newest && !this.value.affinities[id] && runModes.includes(context as RunMode)) {
       this.value.affinities[id] = context as RunMode;
+      this.revise();
     }
   }
   confirmMode(id: string, work: RunnerWork, mode: RunMode) {
     this.observe(id, work);
+    this.revise();
     this.value.affinities[id] = mode;
     delete this.value.requestedPlacements?.[id];
   }

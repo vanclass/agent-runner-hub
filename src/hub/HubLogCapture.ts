@@ -2,7 +2,7 @@ import { listen } from '@tauri-apps/api/event';
 import type { HubText } from './i18n';
 import { isInputAttempt, operationFailed } from './runnerWork';
 import { record } from './runnerConfigContract';
-import type { RunnerSessions } from './RunnerSessions';
+import type { ChangedTabs, RunnerSessions } from './RunnerSessions';
 import type { HubEvent, HubLog } from './HubLog';
 import { projectLogEvent, projectResultKey } from './projectManagementResults';
 
@@ -31,8 +31,9 @@ export function createHubLogCapture(log: HubLog) {
   type Capture = { connection?: string; gap?: boolean; observing?: boolean; events: WeakMap<object, Set<string>> };
   const captures = new WeakMap<object, Capture>();
   return (source: Source) => {
-  const refresh = () => {
-    for (const view of [...source.getSnapshot(), ...source.failures]) {
+  const refresh = (changed?: ChangedTabs) => {
+    const tabs = source.getSnapshot();
+    for (const view of [...changed ? tabs.filter(tab => changed.has(tab.id)) : tabs, ...source.failures]) {
       const id = view.id, session = source.get(id) ?? source.getFailure(id);
       if (!session) continue;
       const runner = token(view.name);

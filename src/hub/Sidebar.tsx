@@ -1,5 +1,5 @@
 import { useHubTranslation, t, type MessageKey } from './i18n';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type PointerEvent } from 'react';
 import { useHubDragCursor } from './useHubDragCursor';
 import { dropSettlement, navigationDragThreshold, settleNavigationDrop } from './sidebarDrag';
 import { SidebarGroupContainer, type SidebarGroupRegistration } from './SidebarGroup';
@@ -39,13 +39,19 @@ type SidebarProps = {
   addDisabled: boolean;
 };
 
-function RunnerRow({ runner, active, tabControls, onSelect, onRename, onRemove, onExport, onSettle, origin, offset }: {
-  runner: RunnerView; active: boolean; onSelect: (id?: string) => void; onRename: (name: string) => void;
-  onRemove: (invoker: HTMLElement) => void; tabControls: RunnerTabControls;
-  onExport: SidebarProps['onExport'];
-  onSettle: SidebarProps['onSettle'];
+type RowActions = Pick<SidebarProps, 'onSelect' | 'onRename' | 'onExport' | 'onSettle'> & {
+  onRemove: (runner: RunnerView, invoker: HTMLElement) => void;
+};
+
+const RunnerRow = memo(function RunnerRow({ runner, active, tabControls, actions, origin, offset }: {
+  runner: RunnerView; active: boolean; tabControls: RunnerTabControls;
+  actions: MutableRefObject<RowActions | undefined>;
   origin: boolean; offset: number;
 }) {
+  useHubTranslation();
+  const onSelect = (id = runner.id) => actions.current!.onSelect(id);
+  const onRename = (name: string) => actions.current!.onRename(runner.id, name);
+  const onRemove = (invoker: HTMLElement) => actions.current!.onRemove(runner, invoker);
   const [editing, setEditing] = useState(false);
   const [menu, setMenu] = useState<ContextMenuAnchor>();
   const rowButton = useRef<HTMLButtonElement>(null);
@@ -96,9 +102,10 @@ function RunnerRow({ runner, active, tabControls, onSelect, onRename, onRemove, 
       <InlineNavigationName name={runner.name} label={t('sidebar.runnerName')} finish={finish} />
     </div>}
     <RunnerTabMenu id={runner.id} name={runner.name} anchor={menu} controls={tabControls}
-      onDismiss={() => setMenu(undefined)} onRename={startRename} onSelect={onSelect} onRemove={onRemove} onExport={onExport} onSettle={onSettle} />
+      onDismiss={() => setMenu(undefined)} onRename={startRename} onSelect={onSelect} onRemove={onRemove}
+      onExport={(root, request) => actions.current!.onExport(root, request)} onSettle={source => actions.current!.onSettle(source)} />
   </li>;
-}
+});
 
 type DragList = {
   capture: DomainCapture;
@@ -336,6 +343,9 @@ export function Sidebar({ managementGroups, domains, domainManagement, runners, 
     if (confirmRemoval || runner.removalRisk !== 'settled') setRemoving({ runner, invoker });
     else onRemove(runner.id);
   }
+  // Rows keep one stable reference, so a new handler does not render every row.
+  const rowActions = useRef<RowActions>();
+  useLayoutEffect(() => { rowActions.current = { onSelect, onRename, onRemove: remove, onExport, onSettle }; });
   const cursor = drag ? (placement ? 'move' : 'not-allowed')
     : domainDrag ? (domainIntent ? 'move' : 'not-allowed') : undefined;
   const sidebar = useHubDragCursor<HTMLElement>('data-navigation-cursor', cursor);
@@ -396,8 +406,7 @@ export function Sidebar({ managementGroups, domains, domainManagement, runners, 
             <ul className="runner-list" style={slot?.extraSpace ? { paddingBottom: `calc(var(--runner-list-padding) + ${slot.extraSpace}px)` } : undefined}>
               {domain.runners.map((runner, index) => <RunnerRow key={runner.id} runner={runner} tabControls={tabControls}
                 origin={drag?.id === runner.id} offset={slot?.offset(index) ?? 0}
-                active={selectedId === runner.id} onSelect={(id = runner.id) => onSelect(id)} onRename={name => onRename(runner.id, name)}
-                onRemove={invoker => remove(runner, invoker)} onExport={onExport} onSettle={onSettle} />)}
+                active={selectedId === runner.id} actions={rowActions} />)}
               {slot && <li className="runner-drop-space" aria-hidden="true" data-before={placement?.before ?? ''}
                 data-same-list={sameList || undefined} style={{ top: slot.top, height: slot.height }} />}
             </ul>

@@ -329,6 +329,7 @@ export class RunnerPages {
   }
 
   private seal() {
+    let discarded = false;
     this.continuation = undefined;
     if (this.live && this.capture) {
       this.live.content?.seal();
@@ -337,6 +338,7 @@ export class RunnerPages {
         const empty = this.live;
         this.remove(this.records.indexOf(empty));
         this.notifications.publish(empty, { tone: 'warning', text: msg('lifecycle.historyUnverified') });
+        discarded = true;
       } else if (this.following && (this.live.content?.scrollTop !== undefined || this.liveViewport.awayFromLatest())) {
         this.live.top = this.source.buffer.normal.viewportY;
         this.following = false;
@@ -345,6 +347,7 @@ export class RunnerPages {
     this.capture = undefined;
     this.live = undefined;
     if (this.following) this.selected = undefined;
+    if (discarded) this.save?.();
   }
 
   opening(key: string, writer: string, batch: number, boundary: string) {

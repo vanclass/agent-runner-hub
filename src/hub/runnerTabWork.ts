@@ -39,6 +39,7 @@ export async function detachTabWork(session: RunnerSession, inspection: DetachIn
   const outcome = detachOutcome(delivery, selection);
   if (outcome === 'detached') {
     session.presentation.notifications.remove(control.detachments);
+    quick.feedback.showCommandDetail('');
     if (sameConnection() && !control.recovery.contextReconciled) await control.recovery.refreshConnected();
     const detached = control.recovery.lastDetachedTask;
     if (detached?.project && same(detached.reference, reference) && same(connection, control.authenticatedConnection)
@@ -185,6 +186,7 @@ export async function runTabFinalize(session: RunnerSession, connection: Authent
         }).then(late => {
           if (!late || !current() || late.state === 'outcome-unknown') return;
           session.presentation.notifications.remove(notice);
+          feedback.showCommandDetail('');
           if (failed(late)) fail(workloadDetail(late) || 'FINALIZE_REJECTED');
         });
       }

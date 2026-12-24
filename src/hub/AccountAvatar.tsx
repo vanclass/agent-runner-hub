@@ -1,4 +1,4 @@
-import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   accountAvatarIconIds, accountAvatarKey, accountAvatarPalette, projectAccountAvatar, resolveAccountAvatar,
   type AccountAvatarAppearance, type AccountAvatarIconId, type AccountAvatarIdentity,
@@ -138,7 +138,8 @@ export function AccountAvatarProvider({ overrides, commit, children }: {
       else document.querySelector<HTMLElement>('.sidebar .nav-row[aria-current="page"]')?.focus({ preventScroll: true });
     });
   }
-  return <AvatarContext.Provider value={{ overrides, open: setRequest }}>
+  const context = useMemo(() => ({ overrides, open: setRequest }), [overrides]);
+  return <AvatarContext.Provider value={context}>
     {children}
     {request && <AccountAvatarEditor request={request} overrides={overrides} commit={commit} onClose={close} />}
   </AvatarContext.Provider>;

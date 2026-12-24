@@ -37,6 +37,7 @@ export class AccountUsageOperations {
   private timer?: ReturnType<typeof setTimeout>;
   private scheduled = false;
   private running = false;
+  private presented?: string;
 
   constructor(private readonly store: HubAccountUsage, private readonly connections: Connections) {}
 
@@ -74,9 +75,21 @@ export class AccountUsageOperations {
     this.scheduled = true;
     queueMicrotask(() => {
       this.scheduled = false;
-      if (this.running) this.scheduleDeadlines();
+      if (!this.running) return;
+      this.scheduleDeadlines();
+      this.presentAvailability();
     });
   };
+
+  // Connections belong to Runner sessions, so their changes do not reach the usage store.
+  private presentAvailability() {
+    const now = Date.now();
+    const current = JSON.stringify(this.store.getSnapshot().map(account =>
+      [usageKey(account), this.canRefresh(account), this.canUseCredit(account), this.refreshStatus(account, now)]));
+    if (current === this.presented) return;
+    this.presented = current;
+    this.changed();
+  }
 
   private scheduleDeadlines() {
     clearTimeout(this.timer);
