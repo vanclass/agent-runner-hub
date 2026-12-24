@@ -511,7 +511,7 @@ export class RunnerPages {
       if (page.incomplete) page.content?.clear(reader, true);
       else page.content?.resolve(reader, page.links, content =>
         this.owner?.images.place(content, () => {
-          page.content?.imagesChanged();
+          page.content?.imagesChanged(content);
           if (this.selected === page) {
             this.refresh();
             this.notify();

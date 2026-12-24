@@ -1,17 +1,19 @@
 import { Fragment, memo, useMemo, type ComponentType } from 'react';
 import { GeneratedImageOutput } from './GeneratedImageOutput';
 import { richRenderers } from './RichOutput';
-import { renderDocument } from './markdownDocument';
+import { parseDocument, renderParsedDocument } from './markdownDocument';
 import { t } from './i18n';
 import type { Content } from './runnerContent';
 import type { HistoryMessage, HistoryPage } from './runnerPageHistory';
 import { TerminalLine } from './TerminalLine';
-import { sgr } from './pageContent';
+import { sgr, type Block } from './pageContent';
 
-type Props = { content: Content; copy: (text: string) => void; fallback: React.ReactNode };
+type Props = { content: Content; copy: (text: string) => void; fallback: React.ReactNode;
+  readMarkdown?: Block['readMarkdown'] };
 
-function agentDocument(source: string, copy: Props['copy'], images?: Content['images']) {
-  const document = renderDocument(source, text =>
+function agentDocument(source: string, copy: Props['copy'], images?: Content['images'],
+  tokens = parseDocument(source)) {
+  const document = renderParsedDocument(tokens, text =>
     <button type="button" className="code-copy" aria-label={t('preview.copy')} title={t('preview.copy')}
       onClick={() => copy(text)}>⧉</button>, images,
     image => <GeneratedImageOutput content={image} inline />);
@@ -22,8 +24,9 @@ function agentDocument(source: string, copy: Props['copy'], images?: Content['im
   </article>;
 }
 
-const AgentMessage = memo(function AgentMessage({ content, copy, fallback }: Props) {
-  return useMemo(() => agentDocument(content.text, copy, content.images), [content, copy]) ?? fallback;
+const AgentMessage = memo(function AgentMessage({ content, copy, fallback, readMarkdown }: Props) {
+  return useMemo(() => agentDocument(content.text, copy, content.images, readMarkdown?.()),
+    [content, copy, readMarkdown]) ?? fallback;
 });
 
 // Only offsets recorded for the presenter's inline style can supply

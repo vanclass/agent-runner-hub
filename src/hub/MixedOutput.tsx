@@ -47,7 +47,7 @@ const Chunk = memo(function Chunk({ start, lines, blocks, theme, copy, first }:
     if (!Renderer) continue;
     if (position >= first) {
       append(block.start);
-      result.push(<Renderer key={block.content.id} content={block.content} copy={copy}
+      result.push(<Renderer key={block.content.id} content={block.content} copy={copy} readMarkdown={block.readMarkdown}
         fallback={<Fallback block={block} theme={theme} />} />);
     }
     cursor = Math.max(cursor, block.end);
@@ -68,8 +68,8 @@ type Props = { page: Projection | { owner: { scrollTop?: number }; output: React
   historical: boolean; options: ITerminalOptions; viewport: RunnerLogViewportState;
   host: RefObject<HTMLDivElement>; onAway: (away: boolean) => void };
 
-function renderLines({ blocks, lines, first }: Projection, { theme }: ITerminalOptions,
-  copy: RunnerLogViewportState['copy'], historical: boolean) {
+const ProjectedLines = memo(function ProjectedLines({ blocks, lines, first, theme, copy, historical }:
+  RangeProps & { lines: Projection['lines']; historical: boolean }) {
   if (!Array.isArray(lines)) {
     return lines.groups.map(group => <Group key={Math.floor(group.start / groupSize)} group={group}
       first={Math.max(first, group.start)} blocks={blocks} theme={theme!} copy={copy} />);
@@ -97,11 +97,12 @@ function renderLines({ blocks, lines, first }: Projection, { theme }: ITerminalO
     append(result, block.start - first);
     const fallback: ReactNode[] = [];
     append(fallback, block.end - first);
-    result.push(<Renderer key={block.content.id} content={block.content} copy={copy} fallback={fallback} />);
+    result.push(<Renderer key={block.content.id} content={block.content} copy={copy}
+      readMarkdown={block.readMarkdown} fallback={fallback} />);
   }
   append(result, lines.length);
   return result;
-}
+});
 
 export function MixedOutput({ page, historical, options, viewport, host, onAway, inactive }: Props) {
   const { owner } = page;
@@ -211,5 +212,6 @@ export function MixedOutput({ page, historical, options, viewport, host, onAway,
       if (node.scrollTop !== before) remember(node);
       event.preventDefault();
       event.stopPropagation();
-    }}><div>{'output' in page ? page.output : renderLines(page, options, copy, historical)}</div></div>;
+    }}><div>{'output' in page ? page.output : <ProjectedLines lines={page.lines} blocks={page.blocks} first={page.first}
+      theme={options.theme!} copy={copy} historical={historical} />}</div></div>;
 }

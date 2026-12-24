@@ -792,10 +792,24 @@ test('Agent images follow exact fragmented Unicode spans and share completion pr
   });
   await page.locator('.work-pages').getByText('2').click();
   await expect.poll(inspect).toEqual([urls[1], urls[2], urls[0], urls[1]]);
+  await page.evaluate(async source => {
+    const { markdown } = await import('/src/hub/agentImageReferences.ts');
+    const lexer = markdown.lexer;
+    window.remountLexes = 0;
+    markdown.lexer = function (text, ...args) {
+      if (text === source) window.remountLexes++;
+      return lexer.call(this, text, ...args);
+    };
+  }, markdown);
   await create(page);
-  await expect(article).toHaveCount(0);
-  await page.locator('.runner-row').first().locator('.nav-row').click();
-  await expect.poll(inspect).toEqual([urls[1], urls[2], urls[0], urls[1]]);
+  const tabs = page.locator('.runner-row .nav-row');
+  for (let i = 0; i < 3; i++) {
+    await expect(article).toHaveCount(0);
+    await tabs.first().click();
+    await expect.poll(inspect).toEqual([urls[1], urls[2], urls[0], urls[1]]);
+    if (i < 2) await tabs.last().click();
+  }
+  expect(await page.evaluate(() => window.remountLexes)).toBe(0);
   expect(await page.evaluate(() => window.pagesTest.reads.length)).toBe(2);
 });
 
@@ -1278,6 +1292,62 @@ for (const variant of ['valid', 'wrong workload', 'missing body line', 'changed 
     expect(result).toEqual([false, variant === 'valid']);
   });
 }
+
+test('page Markdown rebuilds after eviction or receipt replacement', async ({ page }) => {
+  await setup(page);
+  const result = await page.evaluate(async () => {
+    const { PageContent } = await import('/src/hub/pageContent.ts');
+    const { markdown } = await import('/src/hub/agentImageReferences.ts');
+    const owner = new PageContent();
+    const source = { key: 'body', acceptance: 1, start: 0, final: true, page: {} };
+    const validity = { valid: true };
+    const lines = Array.from({ length: 33 }, (_, i) => '# Message ' + i);
+    let reads = 0;
+    lines.at = function (i) { reads++; return Array.prototype.at.call(this, i); };
+    function bind(index, text, guard = validity) {
+      owner.witness({ stream_id: 'stream', writer_id: 'writer', batch: 1, index },
+        index + 1, 1, guard, source)('work');
+      owner.resolve({ stream: 'stream', bindings: new Map([['work', { after: 0, page: {} }]]),
+        content: { epoch: 1, take: () => ({ id: 'item' + index, kind: 'agent_message', sequence: 1, text }) } },
+      [{ stream: 'stream', boundary: 'work' }]);
+    }
+    lines.forEach((line, i) => bind(i, line));
+    const snapshot = { first: 0, lines };
+    const blocks = owner.project(snapshot).blocks;
+    reads = 0;
+    owner.project(snapshot);
+    const repeatedReads = reads;
+    owner.project({ ...snapshot });
+    const freshSnapshotReads = reads - repeatedReads;
+    let lexes = 0;
+    const lexer = markdown.lexer;
+    markdown.lexer = function (...args) { lexes++; return lexer.apply(this, args); };
+    try {
+      const original = blocks[0].readMarkdown();
+      const reused = original === blocks[0].readMarkdown();
+      for (const block of blocks.slice(1)) block.readMarkdown();
+      const reconstructed = blocks[0].readMarkdown();
+      const afterEviction = lexes;
+      const last = lines.length - 1;
+      const replacement = { first: 0, lines: [...lines.slice(0, last), '# Replacement'] };
+      const newGuard = { valid: true };
+      bind(last, replacement.lines[last], newGuard);
+      const changed = owner.project(replacement).blocks.at(-1);
+      const replacementText = changed.readMarkdown()[0].text;
+      newGuard.valid = false;
+      const retired = !owner.project(replacement)?.blocks.some(block => block.start === last);
+      const surviving = blocks[1].readMarkdown();
+      owner.clear();
+      const released = surviving !== blocks[1].readMarkdown() && !owner.project(replacement);
+      return { freshSnapshotReads, repeatedReads, reused, afterEviction, replacementText, retired, released,
+        reconstructed: original !== reconstructed && reconstructed[0].text === 'Message 0' };
+    } finally {
+      markdown.lexer = lexer;
+    }
+  });
+  expect(result).toEqual({ freshSnapshotReads: 99, repeatedReads: 0, reused: true, afterEviction: 34,
+    replacementText: 'Replacement', retired: true, released: true, reconstructed: true });
+});
 
 test('WG4 incomplete, wrong and unavailable anchors keep ordinary text', async ({ page }) => {
   await setup(page, false, false, false, true);

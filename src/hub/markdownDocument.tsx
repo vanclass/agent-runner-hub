@@ -17,8 +17,22 @@ const MAX_DEPTH = 64;
 
 export function renderDocument(source: string, codeAction?: (text: string) => ReactNode,
   images?: AgentImages, renderImage?: (image: InlineImage) => ReactNode): ReactNode {
-  const placements = new Map<Token, InlineImage>();
+  return renderParsedDocument(parseDocument(source), codeAction, images, renderImage);
+}
+
+export function parseDocument(source: string): Token[] | null {
   if (source.length > MAX_SOURCE_CHARS) return null;
+  try {
+    return markdown.lexer(source.replace(/^\uFEFF/, ''));
+  } catch {
+    return null;
+  }
+}
+
+export function renderParsedDocument(tokens: Token[] | null, codeAction?: (text: string) => ReactNode,
+  images?: AgentImages, renderImage?: (image: InlineImage) => ReactNode): ReactNode {
+  if (!tokens) return null;
+  const placements = new Map<Token, InlineImage>();
 
   let remaining = MAX_RENDER_ITEMS;
   const spend = (count = 1) => {
@@ -113,8 +127,7 @@ export function renderDocument(source: string, codeAction?: (text: string) => Re
   }
 
   try {
-    // Work on a presentation copy. All token values reach the DOM as text or fixed element props.
-    const tokens = markdown.lexer(source.replace(/^\uFEFF/, ''));
+    // Keep the shared tokens inert. Placement belongs to this presentation.
     if (images) imageNodes(tokens).forEach((node, index) => {
       const image = images.get(index);
       if (image?.raw === node.raw) placements.set(node, image);

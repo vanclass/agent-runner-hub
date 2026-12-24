@@ -2,11 +2,13 @@ import type { RunnerPageStream } from './runnerPageStream';
 import type { LiveLines } from './liveLines';
 import { address, type Anchor, type Content } from './runnerContent';
 import type { RangeValidity, SourceRange } from './runnerReplayRows';
+import { parseDocument } from './markdownDocument';
 
 type Guard = { validity: RangeValidity; end: number };
 type Receipt = {
   anchor: Anchor; source: SourceRange; key: string; start: number; end: number;
   guards: Guard[]; boundary?: string; content?: Content; epoch?: number; frozen?: Block; release?: () => void;
+  readMarkdown?: Block['readMarkdown'];
 };
 
 function invalid(item: Receipt) {
@@ -14,8 +16,15 @@ function invalid(item: Receipt) {
 }
 type Link = { boundary: string; stream: string };
 export type PageSnapshot = { first: number; lines: string[] };
-export type Block = { start: number; end: number; content: Content; fallback?: string[] };
+type Snapshot = { first: number; lines: string[] | LiveLines };
+type ParsedMarkdown = ReturnType<typeof parseDocument>;
+export type Block = { start: number; end: number; content: Content; fallback?: string[];
+  readMarkdown?: () => ParsedMarkdown };
 export const sgr = /\x1b\[[\d;]*m/g;
+
+// Cap retained trees and use source length as a cheap bound on retained input.
+const parsedMessageLimit = 32;
+const parsedSourceLimit = 256 * 1024;
 
 // Body geometry is verified only inside the complete committed publication. Runner's
 // completed presenter removes inline delimiters but keeps fenced code literal.
@@ -55,14 +64,40 @@ export class PageContent {
   private readonly guarded = new Set<Receipt>();
   private resolved = 0;
   private confirmed?: Block[];
+  private checkedSnapshot?: WeakRef<Snapshot>;
   private checking = new Map<Receipt, Block>();
+  private readonly markdown = new Map<Content, ParsedMarkdown>();
+  private markdownChars = 0;
   private earliest = Infinity;
   scrollTop?: number;
+
+  private forgetMarkdown(content: Content) {
+    if (this.markdown.delete(content)) this.markdownChars -= content.text.length;
+  }
+
+  private readMarkdown(item: Receipt, content: Content) {
+    // A presentation still holding an old block cannot add it back after retirement.
+    if (this.receipts.get(item.key) !== item || item.content !== content) return parseDocument(content.text);
+    const hit = this.markdown.get(content);
+    if (hit !== undefined) {
+      this.markdown.delete(content);
+      this.markdown.set(content, hit);
+      return hit;
+    }
+    const parsed = parseDocument(content.text);
+    if (content.text.length > parsedSourceLimit) return parsed;
+    this.markdown.set(content, parsed);
+    this.markdownChars += content.text.length;
+    while (this.markdown.size > parsedMessageLimit || this.markdownChars > parsedSourceLimit)
+      this.forgetMarkdown(this.markdown.keys().next().value!);
+    return parsed;
+  }
 
   private drop(key: string) {
     const item = this.receipts.get(key);
     if (!item) return;
     if (item.content) {
+      this.forgetMarkdown(item.content);
       this.resolved--;
       this.confirmed = undefined;
     }
@@ -130,7 +165,8 @@ export class PageContent {
     }
   }
 
-  imagesChanged() {
+  imagesChanged(content: Content) {
+    this.forgetMarkdown(content);
     this.confirmed = undefined;
   }
 
@@ -141,9 +177,11 @@ export class PageContent {
       else {
         item.epoch = undefined;
         if (item.content.images) {
+          this.forgetMarkdown(item.content);
           item.release?.();
           item.release = undefined;
           item.content = { ...item.content, images: undefined };
+          item.readMarkdown = undefined;
           item.frozen = undefined;
           this.checking.delete(item);
           this.confirmed = undefined;
@@ -187,10 +225,15 @@ export class PageContent {
     return this.resolved > 0;
   }
 
-  project({ first, lines }: { first: number; lines: string[] | LiveLines }) {
+  project(snapshot: Snapshot) {
+    const { first, lines } = snapshot;
     this.seal(0, first);
     if (!this.active) return;
     if (this.confirmed) {
+      // A published snapshot is immutable. Guard/receipt invalidation above
+      // still runs before reusing its checked geometry and fallback strings.
+      if (this.checkedSnapshot?.deref() === snapshot)
+        return { lines, blocks: this.confirmed, first, owner: this };
       // Recheck just the placements still crossing the screen boundary.
       // An unchanged publication keeps the entire placement index stable.
       for (const [item, block] of this.checking) {
@@ -205,7 +248,10 @@ export class PageContent {
           this.checking.delete(item);
         }
       }
-      if (this.confirmed) return { lines, blocks: this.confirmed, first, owner: this };
+      if (this.confirmed) {
+        this.checkedSnapshot = this.checking.size ? new WeakRef(snapshot) : undefined;
+        return { lines, blocks: this.confirmed, first, owner: this };
+      }
     }
     const blocks: Block[] = [];
     this.checking.clear();
@@ -228,6 +274,9 @@ export class PageContent {
           }
           block.start += first;
           block.end += first;
+          const { content } = block;
+          if (content.kind === 'agent_message')
+            block.readMarkdown = item.readMarkdown ??= () => this.readMarkdown(item, content);
         }
       }
       if (!block || block.start < (blocks.at(-1)?.end ?? 0)) {
@@ -240,6 +289,7 @@ export class PageContent {
     }
     if (blocks.length) {
       this.confirmed = blocks;
+      this.checkedSnapshot = this.checking.size ? new WeakRef(snapshot) : undefined;
       return { lines, blocks, first, owner: this };
     }
   }
