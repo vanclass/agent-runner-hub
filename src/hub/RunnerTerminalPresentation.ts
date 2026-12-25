@@ -6,6 +6,7 @@ import { RunnerPtyProvenance } from './runnerPtyProvenance';
 import { RunnerPages } from './RunnerPages';
 import { logicalWidth, logScrollback } from './runnerPageCells';
 import { terminalPalettes, type TerminalTheme } from './terminalTheme';
+import { TerminalRendering } from './terminalRendering';
 import '@xterm/xterm/css/xterm.css';
 import { RunnerStatusNotifications } from './RunnerStatusNotifications';
 
@@ -28,6 +29,7 @@ export class RunnerTerminalPresentation {
   private readonly provenance = new RunnerPtyProvenance(this.terminal, this.pages);
   private readonly fit = new FitAddon();
   private host?: HTMLElement;
+  private rendering?: TerminalRendering;
   private replacing = false;
   private currentStream?: string;
   private readonly retiredStreams = new Set<string>();
@@ -147,6 +149,7 @@ export class RunnerTerminalPresentation {
     if (this.terminal.element) container.appendChild(this.terminal.element);
     else {
       this.terminal.open(container);
+      this.rendering = new TerminalRendering(this.terminal);
       this.syncBackground();
     }
     this.host = container;
@@ -158,6 +161,11 @@ export class RunnerTerminalPresentation {
       if (this.host === container) this.host = undefined;
       if (this.terminal.element?.parentElement === container) this.terminal.element.remove();
     };
+  }
+
+  // Parsing continues without a visible terminal. Only its row DOM waits.
+  showRows(visible: boolean) {
+    this.rendering?.setVisible(visible);
   }
 
   setTheme(theme: TerminalTheme) {

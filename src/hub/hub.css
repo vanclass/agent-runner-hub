@@ -82,6 +82,8 @@
 .runner-log-viewport { position: relative; display: flex; flex: 1; min-width: 0; min-height: 0; isolation: isolate; }
 .terminal-host { flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
 .terminal-host .xterm { height: 100%; }
+/* xterm gives every row a fixed size. A changed row needs no layout outside itself. */
+.terminal-host .xterm-rows > div { contain: layout size; }
 /* The backing viewport shows through wherever the fitted xterm rows end. */
 .terminal-host .xterm .xterm-viewport { background-color: inherit; overflow: hidden; }
 .runner-log-latest, .runner-log-search, .runner-log-copy-error {

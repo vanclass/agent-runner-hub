@@ -1650,6 +1650,100 @@ test('repeated Runner switches expose the selected populated log', async ({ page
   await expect(page.locator('.mixed-output')).toHaveCount(0);
 });
 
+// Reads the rows once the first frame after the click has been painted.
+async function firstFrameRows(page, target) {
+  await target.evaluate(node => node.addEventListener('click', () => {
+    window.firstFrame = new Promise(resolve => requestAnimationFrame(() => {
+      const { port1, port2 } = new MessageChannel();
+      port1.onmessage = () => resolve([...document.querySelectorAll('.terminal-host .xterm-rows')]
+        .filter(rows => rows.checkVisibility({ visibilityProperty: true })).map(rows => rows.textContent).join('\n'));
+      port2.postMessage(0);
+    }));
+  }, { capture: true, once: true }));
+  await target.click();
+  return page.evaluate(() => window.firstFrame);
+}
+
+test('a covered or inactive terminal builds no rows and returns with current output', async ({ page }) => {
+  await setup(page, true);
+  const host = page.locator('.terminal-host'), nav = page.locator('.work-pages');
+  await page.evaluate(async () => {
+    const { send, bind, packet } = window.pagesTest;
+    await send(bind(1, 'a') + packet('a', 'archived') + bind(2, 'b') + packet('b', 'before'));
+  });
+  await nav.getByText('2').click();
+  await expect(host.locator('.work-page-output')).toContainText('archived');
+  await page.evaluate(() => {
+    const rows = document.querySelector('.terminal-host .xterm:not(.work-page-output) .xterm-rows');
+    window.rowChanges = 0;
+    new MutationObserver(records => { window.rowChanges += records.length; })
+      .observe(rows, { subtree: true, childList: true, characterData: true });
+  });
+  // The intersection report for the cover may still be pending.
+  const frames = () => page.evaluate(async () => {
+    for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame);
+  });
+  const emit = async text => {
+    const acks = () => page.evaluate(() => window.__nativeFixture.acknowledgements.length);
+    const before = await acks();
+    await page.evaluate(text => window.pagesTest.send('streamed row\r\n'.repeat(80) + text), text);
+    await expect.poll(acks).toBeGreaterThan(before);
+    await frames();
+  };
+  await frames();
+  await page.evaluate(() => { window.rowChanges = 0; });
+  await emit('covered tail');
+  await page.setViewportSize({ width: 1100, height: 720 });
+  await emit('\r\nresized tail');
+  expect(await page.evaluate(() => window.rowChanges)).toBe(0);
+  expect(await firstFrameRows(page, nav.getByText('1'))).toContain('resized tail');
+  await expect(page.locator('.runner-log-latest')).toHaveCount(0);
+  await emit('\r\nvisible tail');
+  await expect(host.locator('.xterm-rows')).toContainText('visible tail');
+
+  await create(page);
+  await frames();
+  await page.evaluate(() => { window.rowChanges = 0; });
+  await emit('\r\ninactive tail');
+  expect(await page.evaluate(() => window.rowChanges)).toBe(0);
+  expect(await firstFrameRows(page, page.locator('.runner-row .nav-row').first())).toContain('inactive tail');
+});
+
+test('terminal selection follows output while visible and after a return', async ({ page }) => {
+  await setup(page, true);
+  const id = await activePty(page);
+  const emit = text => page.evaluate(([id, text]) => window.__nativeFixture.emit(id, text), [id, text]);
+  await emit('\r\n'.repeat(40) + 'selected words\r\n' + 'row\r\n'.repeat(4));
+  const rows = page.locator('.terminal-host .xterm-rows'), selection = page.locator('.terminal-host .xterm-selection > div');
+  await expect(rows).toContainText('selected words');
+  await page.evaluate(() => {
+    const host = document.querySelector('.terminal-host');
+    let fiber = host[Object.keys(host).find(key => key.startsWith('__reactFiber$'))];
+    while (fiber && !fiber.memoizedProps?.session) fiber = fiber.return;
+    const terminal = window.selectedTerminal = fiber.memoizedProps.session.terminal;
+    const buffer = terminal.buffer.active;
+    for (let y = 0; y < buffer.length; y++)
+      if (buffer.getLine(y).translateToString(true) === 'selected words') terminal.select(0, y, 8);
+  });
+  const offset = () => page.evaluate(() => {
+    const box = document.querySelector('.terminal-host .xterm-selection > div')?.getBoundingClientRect();
+    const row = [...document.querySelectorAll('.terminal-host .xterm-rows > div')]
+      .find(node => node.textContent.includes('selected words'))?.getBoundingClientRect();
+    return box && row ? Math.round(box.top - row.top) : undefined;
+  });
+  await expect.poll(offset).toBe(0);
+  await emit('row\r\n'.repeat(3));
+  await expect.poll(offset).toBe(0);
+  await create(page);
+  await emit('row\r\n'.repeat(3) + 'after switch');
+  await page.locator('.runner-row .nav-row').first().click();
+  await expect(rows).toContainText('after switch');
+  await expect.poll(offset).toBe(0);
+  expect(await page.evaluate(() => window.selectedTerminal.getSelection())).toBe('selected');
+  await page.evaluate(() => window.selectedTerminal.clearSelection());
+  await expect(selection).toHaveCount(0);
+});
+
 test('replacing an inactive Runner releases its parked text log', async ({ page }) => {
   await message(page);
   await page.evaluate(() => window.pagesTest.send(window.pagesTest.range));

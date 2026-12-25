@@ -38,7 +38,7 @@ function Reader({ pages, terminal, anchor }) {
           <MarkdownPreview text={anchor.markdown} />}
       </React.Fragment>)}
     </div>
-    <PageNavigation pages={pages} />
+    <PageNavigation pages={pages} revision={revision} />
   </>;
 }
 

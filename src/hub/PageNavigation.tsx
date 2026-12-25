@@ -1,10 +1,12 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { HubContextMenu, type ContextMenuAnchor } from './HubContextMenu';
 import type { RunnerPages } from './RunnerPages';
-import { t } from './i18n';
+import { useHubTranslation } from './i18n';
 import './pageNavigation.css';
 
-export function PageNavigation({ pages }: { pages: RunnerPages }) {
+// The revision renders the controls again after the mutable page list changes.
+export const PageNavigation = memo(function PageNavigation({ pages }: { pages: RunnerPages; revision: number }) {
+  const { t } = useHubTranslation();
   const [menu, setMenu] = useState<{ anchor: ContextMenuAnchor; index: number; page: object }>();
   const { index, count } = pages;
   const start = Math.floor(Math.max(0, index) / 5) * 5;
@@ -39,4 +41,4 @@ export function PageNavigation({ pages }: { pages: RunnerPages }) {
           select: () => pages.delete(menu.index, true) },
       ]]} />}
   </nav>;
-}
+});

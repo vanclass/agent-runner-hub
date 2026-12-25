@@ -1,4 +1,4 @@
-import { memo, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { memo, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { MixedOutput } from './MixedOutput';
 import type { RunnerSession } from './RunnerSession';
 import { PageNavigation } from './PageNavigation';
@@ -29,13 +29,15 @@ export const RunnerLogViewport = memo(function RunnerLogViewport({ session, book
   const parked = useRef<{ projection: NonNullable<ReturnType<typeof pages.mixed>>; language: string }>();
   const projection = foreground ? pages.mixed() : parked.current?.projection;
   const language = foreground ? i18n.language : parked.current?.language;
+  const blocks = projection?.blocks;
+  const textOnly = useMemo(() => !!blocks?.every(({ content }) =>
+    content.kind === 'agent_message' && !content.images), [blocks]);
   useLayoutEffect(() => {
     if (!foreground) return;
     // Keep text DOM only. Images and interactive rich blocks have their own
     // leases, dialogs and presentation lifetimes.
-    parked.current = language && !pages.viewer && projection?.blocks.every(({ content }) =>
-      content.kind === 'agent_message' && !content.images) ? { projection, language } : undefined;
-  }, [foreground, language, pages, projection]);
+    parked.current = language && !pages.viewer && projection && textOnly ? { projection, language } : undefined;
+  }, [foreground, language, pages, projection, textOnly]);
   const restored = foreground ? pages.restoredViewer : undefined;
   const active = !!restored && pages.viewer === restored;
   const mixed = active || !!projection;
@@ -55,6 +57,13 @@ export const RunnerLogViewport = memo(function RunnerLogViewport({ session, book
     terminal.refresh(0, terminal.rows - 1);
     return () => { live.style.visibility = ''; terminal.element?.remove(); };
   }, [session, terminal, foreground]);
+  // The live terminal keeps parsing behind a mixed or historical page.
+  const liveRows = !mixed && terminal === session.terminal;
+  useLayoutEffect(() => {
+    if (!foreground) return;
+    session.presentation.showRows(liveRows);
+    return () => session.presentation.showRows(false);
+  }, [session, foreground, liveRows]);
   useLayoutEffect(() => {
     if (foreground && !mixed)
       return logViewport.search.showTerminal(line => RunnerLogViewportState.scrollTo(terminal, line));
@@ -87,7 +96,8 @@ export const RunnerLogViewport = memo(function RunnerLogViewport({ session, book
       event.stopPropagation();
       logViewport.scrollPage(event.clientY < thumb.top ? -1 : 1);
     }} />}
-    <OutputImages.Provider value={foreground ? { images: session.control.images } : undefined}>
+    {/* A new value visits every mounted row to find image consumers. */}
+    <OutputImages.Provider value={foreground && !textOnly ? { images: session.control.images } : undefined}>
       {projection && <MixedOutput key={language} page={projection} historical={foreground && !!pages.viewer}
         options={terminal.options} viewport={logViewport} host={ordinaryReader} onAway={setScrolled} inactive={!foreground} />}
       {restored?.restored && <RestoredOutput page={restored.restored} historical inactive={!active}
@@ -96,7 +106,7 @@ export const RunnerLogViewport = memo(function RunnerLogViewport({ session, book
     {foreground && <>
       {bookmark}
       <div className="runner-log-actions">
-        <PageNavigation pages={pages} />
+        <PageNavigation pages={pages} revision={pages.controlsRevision} />
         {(mixed ? scrolled : away) && <button type="button" className="runner-log-latest" title={t('terminal.jumpToLatest')}
           aria-label={t('terminal.jumpToLatest')} onClick={() => {
             if (reader.current) {

@@ -71,6 +71,7 @@ export class RunnerPages {
   private capacity = Infinity;
   private listeners = new Set<() => void>();
   private revision = 0;
+  private controls = 0;
   private readonly history = new RunnerHistoryViewer();
   private pendingSelection = false;
   private frame?: number;
@@ -99,6 +100,8 @@ export class RunnerPages {
     };
   };
   snapshot = () => this.revision;
+  // Live output frames leave the page controls as they are.
+  get controlsRevision() { return this.controls; }
   // The idle xterm occupies page one without becoming a retained occurrence.
   get count() { return this.records.length + (this.live ? 0 : 1); }
   // Checkpoints and eviction retain admission order. Navigation counts from newest.
@@ -617,11 +620,16 @@ export class RunnerPages {
     const page = this.live;
     this.frame = requestAnimationFrame(() => {
       this.frame = undefined;
-      if (page === this.live && page === this.selected) this.notify();
+      if (page === this.live && page === this.selected) this.present();
     });
   }
 
   private notify() {
+    this.controls++;
+    this.present();
+  }
+
+  private present() {
     this.cancelFrame();
     this.revision++;
     this.listeners.forEach(listener => listener());
