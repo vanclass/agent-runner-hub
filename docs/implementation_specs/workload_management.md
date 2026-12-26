@@ -29,7 +29,9 @@ The receipt contains `requestId` and `targets`. An overlapping call joins pendin
 - `restarting` covers retirement and subsequent startup. The original holds capacity through contained process settlement. Current capacity determines whether to start a replacement. Its `replacementId` appears at allocation. Only verified management readiness for both domains produces `restarted`. Project Update observation follows the existing watcher reassignment path.
 - `failed` carries `stage` (original loss, termination, startup or readiness), the management `failure` and any additional cleanup error. Ordinary capacity recovery leaves that result intact. `unconfirmed` carries the stage and detail when resizing, installation change or shutdown supersedes completion.
 
-[Restart tests](../../src-tauri/src/external_work/restart_tests.rs) exercise scheduling and injected failures, plus disposable Windows process, draft and export cases through the management adapters.
+[Worker restart presentation](../../src/hub/ExternalWorkerRestarts.ts) consumes the [shared subscription](../../src/hub/ExternalWorkPresentation.ts) directly. While commands await acceptance, the renderer buffers observations for unknown targets and updates existing rows. Each receipt claims only its own newly captured targets for its [menu group](runner_terminals.md#hub-operation-panel). Unclaimed observations, including those recovered on subscription, use the original native request as their group. A command error has its own diagnostic outside target counts and never triggers replay. Observation failure leaves outstanding results unconfirmed.
+
+[Restart tests](../../src-tauri/src/external_work/restart_tests.rs) exercise scheduling and injected failures, plus disposable Windows process, draft and export cases through the management adapters. See [renderer ordering and diagnostics](../../tests/e2e/worker-restarts.spec.mjs) and the [isolated Windows menu probe](../../tests/native/worker-restarts.mjs).
 
 ## Inventory and artifact decisions
 

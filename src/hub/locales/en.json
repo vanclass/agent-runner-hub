@@ -967,6 +967,21 @@
       "restoration-uncertain": "Restoration unconfirmed"
     },
     "action": "Restart all Runners",
+    "standbyAction": "Restart standby and external Runners",
+    "standby": "Standby Runner",
+    "worker": "External Worker",
+    "workerCommand": "External Worker restart",
+    "workerDiagnostic": "External Worker {{ids}}\n{{detail}}",
+    "observationFailed": "Restart observation failed\n{{detail}}",
+    "requestFailed": "External Worker restart request unconfirmed\n{{detail}}",
+    "workerStatus": {
+      "waiting_for_work": "Waiting for work to finish",
+      "waiting_for_handles": "Waiting for handle release",
+      "restarting": "Restarting",
+      "restarted": "Restart complete",
+      "failed": "Restart failed",
+      "unconfirmed": "Restart outcome unconfirmed"
+    },
     "unavailable": "Restart could not verify a running process. Review the retained Runner logs.",
     "cleanupFailed": "Restart stopped because the previous Runner did not confirm cleanup. Open its terminal or retained log for details.",
     "launchFailed": "The replacement Runner did not become ready. Open the retained log for the previous Runner's output.",

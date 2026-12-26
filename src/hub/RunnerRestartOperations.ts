@@ -1,7 +1,8 @@
 import { useLayoutEffect } from 'react';
 import type { HubOperation, HubOperationGroup, UpdateHubOperations } from './HubOperations';
 import { msg } from './i18n';
-import type { RunnerRestarts } from './RunnerRestarts';
+import type { RunnerRestarts, RestartScope, RunnerSessionRestarts } from './RunnerRestarts';
+import { restartName, type ExternalWorkerRestarts } from './ExternalWorkerRestarts';
 
 type RestartSnapshot = RunnerRestarts['snapshot'];
 type RestartItem = RestartSnapshot['items'][number];
@@ -16,8 +17,10 @@ const labels = {
   'restoration-uncertain': msg('restart.status.restoration-uncertain'),
 };
 
-function projectRestart(id: string, { name, status, detail }: RestartItem): HubOperation {
-  const operation = { id, name: msg('restart.title'), target: name };
+function projectRestart(id: string, { name, status, detail, standby }: RestartItem): HubOperation {
+  const operation = { id, name: msg(standby ? 'restart.standby' : 'restart.title'),
+    target: standby && name === 'Runner' ? standby : name,
+    ...(standby && { fullTarget: name + ' · ' + standby }) };
   switch (status) {
     case 'pending':
     case 'running':
@@ -40,8 +43,8 @@ function projectRestart(id: string, { name, status, detail }: RestartItem): HubO
 }
 
 export function useRunnerRestartOperations(
-  restarts: Pick<RunnerRestarts, 'snapshot'>, subscribe: Subscribe,
-  update: UpdateHubOperations,
+  restarts: RunnerSessionRestarts, subscribe: Subscribe,
+  update: UpdateHubOperations, workers: ExternalWorkerRestarts,
 ) {
   useLayoutEffect(() => {
     let previous: RestartSnapshot | undefined;
@@ -49,19 +52,19 @@ export function useRunnerRestartOperations(
       const current = restarts.snapshot;
       const last = previous?.batch === current.batch ? previous.items : [];
       // The owner appends items within a batch. The slot remains stable even when targets repeat.
-      const submissions = new Map<number, HubOperation[]>();
+      const submissions = new Map<number, HubOperationGroup>();
       const changes = current.items.flatMap((item, index) => {
         if (last[index]?.status === item.status) return [];
         const row = projectRestart(`restart:${current.batch}:${index}`, item);
         if (last[index] || item.globalRequest === undefined) return [row];
-        const children = submissions.get(item.globalRequest) ?? [];
-        children.push(row);
-        submissions.set(item.globalRequest, children);
+        const group = submissions.get(item.globalRequest);
+        submissions.set(item.globalRequest, {
+          id: 'restart:global:' + item.globalRequest, name: restartName(item.standbyOnly ? 'standby' : 'all'),
+          children: [...(group?.children ?? []), row],
+        });
         return [];
       });
-      const groups: HubOperationGroup[] = Array.from(submissions, ([request, children]) => ({
-        id: `restart:global:${request}`, name: msg('restart.action'), children,
-      }));
+      const groups = Array.from(submissions.values());
       previous = current;
       if (changes.length || groups.length) update(changes, groups);
     };
@@ -69,4 +72,11 @@ export function useRunnerRestartOperations(
     receive();
     return unsubscribe;
   }, [restarts, subscribe, update]);
+
+  return (scope: RestartScope) => {
+    const before = restarts.lastRequest;
+    restarts.restartAll(scope);
+    const after = restarts.lastRequest;
+    void workers.request(scope, after === before ? undefined : after);
+  };
 }

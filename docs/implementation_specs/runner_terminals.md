@@ -518,7 +518,7 @@ Export Recent Workload shows the target on a smaller second line, including Proj
 
 ## Global Runner restart
 
-`ApplicationMenu.tsx` exposes Restart all Runners in the Runner menu after installation is verified, including when no Runner tabs are visible. Selecting the command invokes `RunnerSessionRestarts.restartAll()` immediately.
+After installation verification, the [Runner menu](../../src/hub/ApplicationMenu.tsx) offers Restart all Runners and Restart standby and external Runners even without visible tabs. Both close the menu and capture [standby targets](../../src/hub/RunnerPool.ts). Only the global scope captures visible sessions, rechecks their pending reservations or raises execution warnings. The [menu binding](../../src/hub/RunnerRestartOperations.ts) starts [external Worker restart](workload_management.md#explicit-worker-restart) independently on supported Windows hosts. Other hosts keep the local restart paths.
 
 [`RunnerRestarts.ts`](../../src/hub/RunnerRestarts.ts) owns the process-local batch and binds global and tab requests to their captured targets. Restart and Schedule Restart use the same reservation and release checks. The active batch accepts additional targets and deduplicates outstanding reservations by stable identity. Cancel Scheduled Restart retires only the invoking tab's pending reservation, including one captured by Restart all Runners. A running replacement is displayed as disabled Restarting. Recover Runner uses failed-process eligibility.
 
@@ -540,7 +540,7 @@ Individual restart, global restart and crash recovery share the tab's process re
 
 ### Hub operation panel
 
-[Runner restart presentation](../../src/hub/RunnerRestartOperations.ts) consumes existing session updates. An individual restart has its own row. Each Restart all Runners invocation groups exactly the visible and standby members newly admitted by that invocation. Repeated commands that only reevaluate existing reservations add no group. Within an active batch, a new attempt for the same tab gets a new slot and counts toward its own request's progress. The earlier group's results and failure details remain intact. Hub Log retains historical evidence.
+[Runner restart presentation](../../src/hub/RunnerRestartOperations.ts) consumes existing session updates. An individual restart has its own row. Each menu invocation groups its newly admitted local targets and newly reserved Workers under the selected command. The group retains local results while Worker membership is pending. Empty captures and joined reservations add no targets. A new attempt for the same tab gets a new slot within an active batch. The earlier group's results and failure details remain intact. Hub Log retains historical evidence.
 
 The [operation panel](../../src/hub/HubOperationPanel.tsx) opens collapsed when it has rows or relevant Worker state. Its right-edge absolute overlay is 32 px collapsed and 240 px expanded. The header counts each independent operation or group once. Each group with a problem contributes one problem to the header. Panel interactions leave workspace and terminal geometry intact and generate no PTY resize requests.
 

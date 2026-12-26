@@ -78,7 +78,7 @@ export function ApplicationMenu({ workspace, projectStatus, videoDrop, onRestart
   openProcesses: () => Promise<void>;
   videoDrop: MutableRefObject<VideoDropDestination | undefined>;
   projectStatus: { active: number; attention: ProjectAttention[]; select: (identity: string) => Promise<void> };
-  onRestart: () => void;
+  onRestart: (scope: import('./RunnerRestarts').RestartScope) => void;
 }) {
   const { t, tr } = useHubTranslation();
   const [projectIssue, setProjectIssue] = useState<HubText>();
@@ -278,8 +278,10 @@ export function ApplicationMenu({ workspace, projectStatus, videoDrop, onRestart
         false, t('work.allocationHelp'))}
       <MenuItem id="removal" label={t('tabs.confirmPreference')} checked={props.confirmRemoval}
         value={t(props.confirmRemoval ? 'menu.on' : 'menu.off')} onSelect={() => props.onConfirmRemoval(!props.confirmRemoval)} />
+      <MenuItem id="restart-standby" label={t('restart.standbyAction')} icon="↻" disabled={!props.installation}
+        onSelect={() => { close(); onRestart('standby'); }} />
       <MenuItem id="restart-all" label={t('restart.action')} icon="↻" disabled={!props.installation}
-        onSelect={() => { close(); onRestart(); }} />
+        onSelect={() => { close(); onRestart('all'); }} />
     </>,
     project: () => <>
       {([

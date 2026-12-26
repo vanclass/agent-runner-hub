@@ -84,7 +84,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     refreshPreferences(revision => revision + 1);
   });
   const operations = useHubOperations();
-  useRunnerRestartOperations(sessions.restarts, sessions.subscribe, operations.update);
+  const restart = useRunnerRestartOperations(sessions.restarts, sessions.subscribe, operations.update, operations.workerRestarts);
   const [hubLog] = useState(() => new HubLog(preferences.logRetentionDays));
   const [retentionDays, setRetentionDays] = useState(preferences.logRetentionDays);
   const [captureLog] = useState(() => createHubLogCapture(hubLog));
@@ -320,7 +320,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
       {!setupRequired &&
         <ApplicationMenu {...appPreferences} workspace={workspace} projectStatus={projectStatus} videoDrop={fileDrop.videoDrop}
           openProcesses={openProcesses}
-          onRestart={() => sessions.restarts.restartAll()} />}
+          onRestart={restart} />}
     </header>
     {preferences.issue && <p role="alert" className="runner-error preferences-error">{tr(preferences.issue)}</p>}
     {sessions.workspace.issue && <p role="alert" className="runner-error">{tr(sessions.workspace.issue)}</p>}

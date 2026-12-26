@@ -129,7 +129,8 @@ async function measureNestedRestart(browser, hub) {
     await hub.dom.click(group);
     const state = await hub.tabs.inspectRestartProgress();
     assert.equal(state.count, 1);
-    assert.equal(state.members.length, 4);
+    assert.equal(state.members.length, 6);
+    assert.equal(state.memberTargets.filter(name => /^#\d+ → #\d+$/.test(name)).length, 2);
     assert.equal(state.membersFit, true);
     assert.equal(state.fits, true);
     assert.deepEqual(await geometry(), before);

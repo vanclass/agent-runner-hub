@@ -109,11 +109,11 @@ export class RunnerTabs {
     return this.dom.key(id === null ? '.sidebar .single-entry' : await this.rowSelector(id) + ' .nav-row', key);
   }
 
-  async restartAll() {
+  async restartAll(item = 'restart-all') {
     const compact = await this.browser.execute(() => !!document.querySelector('[data-menu-trigger="compact"]')?.offsetWidth);
     await this.dom.click(`[data-menu-trigger="${compact ? 'compact' : 'runner'}"]`);
     if (compact) await this.dom.click('[data-menu-item="runner"]');
-    await this.dom.click('[data-menu-item="restart-all"]');
+    await this.dom.click(`[data-menu-item="${item}"]`);
   }
 
   restartStatus() {

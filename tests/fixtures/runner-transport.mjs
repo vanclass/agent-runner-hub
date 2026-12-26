@@ -109,6 +109,12 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
       if (command === 'shutdown_hub') command = 'plugin:window|destroy';
       if (command === 'hub_instance_language') return;
       if (command === 'hub_process_update') return;
+      if (command === 'external_work_observe') {
+        if (referenceOptions?.observationFailure) throw new Error(referenceOptions.observationFailure);
+        window.externalWorkUpdates = args.updates;
+        return;
+      }
+      if (command === 'external_work_restart') return { requestId: 1, targets: [] };
       if (command === 'external_work_configure') {
         (window.externalWorkConfigurations ??= []).push(args);
         return;

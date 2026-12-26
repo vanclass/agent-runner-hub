@@ -1,0 +1,240 @@
+import { test, expect, configure, createPrepared, transport, useRunnerTestSettings } from './runner-test-setup.mjs';
+import { appItem, chooseAppPreference, openAppEntry, openAppMenu } from './application-menu.mjs';
+
+import { tabAction } from './runner-tab-actions.mjs';
+
+useRunnerTestSettings();
+
+const worker = (workerId, revision, state, extra = {}) =>
+  ({ workerId, requestId: 1, revision, state, replacementId: null, ...extra });
+const publish = (page, ...restarts) => page.evaluate(restarts => window.externalWorkUpdates.onmessage({
+  capacity: 2, assigned: 0, idle: 2, waiting: 0, jobs: [], terminal: [], restarts,
+}), restarts);
+const resolve = (page, index, targets) => page.evaluate(({ index, targets }) =>
+  window.requests[index].resolve({ requestId: index + 1, targets }), { index, targets });
+const command = (page, id = 'restart-standby') => openAppEntry(page, 'runner', id);
+const groups = page => page.locator('.operation-list > [data-operation-id^="restart:"]');
+async function setup(page, spare = true, options = {}) {
+  await transport(page, undefined, { tray: true, auto: true, work: true, ...options });
+  await configure(page);
+  await page.evaluate(async spare => {
+    if (!spare) {
+      const { RunnerPool } = await import('/src/hub/RunnerPool.ts');
+      RunnerPool.prototype.restartTargets = () => [];
+    }
+    const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+    window.requests = [];
+    native.invoke = (cmd, args) => {
+      if (cmd === 'external_work_restart') return new Promise((resolve, reject) =>
+        window.requests.push({ resolve, reject, args: Object.keys(args ?? {}) }));
+      if (cmd === 'plugin:clipboard-manager|write_text') { window.copied = args.text; return Promise.resolve(); }
+      return invoke(cmd, args);
+    };
+  }, spare);
+}
+
+for (const [language, theme] of [['ko', 'black'], ['en', 'light']]) {
+  test('standby restart preserves visible work and projects original Worker identities in ' + language, async ({ page }, info) => {
+    await setup(page);
+    await createPrepared(page);
+    const ko = language === 'ko';
+    const draft = page.locator('textarea[data-instruction]:visible').first();
+    await draft.fill('unsent draft');
+    const before = await page.evaluate(async () => {
+      const f = window.__nativeFixture;
+      f.sessions.get('pty-1').control.observation.execution.owned_execution_alive = true;
+      await f.publish('pty-1');
+      return document.querySelector('.runner-row.active').dataset.runnerId;
+    });
+    await chooseAppPreference(page, 'view', 'theme', theme);
+    await chooseAppPreference(page, 'settings', 'language', language);
+    await page.keyboard.press('Escape');
+    await page.setViewportSize({ width: 448, height: 400 });
+    await openAppMenu(page, 'runner');
+    const action = ko ? '예비·외부 러너 재시작' : 'Restart standby and external Runners';
+    const item = appItem(page, 'restart-standby');
+    await expect(item).toHaveAccessibleName(action);
+    await expect(item).toBeInViewport();
+    await info.attach('menu', { body: await page.screenshot(), contentType: 'image/png' });
+    await item.press('Enter');
+    await expect(item).toBeHidden();
+    await expect.poll(() => page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-2']);
+    await expect(draft).toHaveValue('unsent draft');
+    await expect(page.locator('.runner-row.active')).toHaveAttribute('data-runner-id', before);
+    await expect(page.locator('#restart-warning')).toHaveCount(0);
+    const first = worker(7, 2, 'waiting_for_work');
+    const second = worker(8, 2, 'waiting_for_handles');
+    await publish(page, first, second);
+    await resolve(page, 0, [worker(7, 1, 'restarting'), second]);
+    const group = groups(page);
+    await page.locator('.operation-toggle').click();
+    await expect(group.locator('.operation-group-name')).toHaveText(action);
+    await expect(group.locator('.operation-group-row .operation-target')).toHaveText('1 / 3');
+    await group.locator('.operation-group-row').click();
+    const workers = group.locator('[data-operation-id^="restart:worker:"]');
+    const outcomes = workers.locator('.operation-outcome');
+    await expect(outcomes).toHaveText(ko ? ['작업 완료 대기', '핸들 해제 대기'] :
+      ['Waiting for work to finish', 'Waiting for handle release']);
+    await workers.last().scrollIntoViewIfNeeded();
+    await info.attach('waiting', { body: await page.screenshot(), contentType: 'image/png' });
+    await publish(page, worker(7, 3, 'restarting', { replacementId: 9 }), second);
+    await expect(workers.first().locator('.operation-target')).toHaveText('#7 → #9');
+    await expect(group.locator('progress')).toHaveAttribute('value', '1');
+    const failure = worker(8, 4, 'failed', { stage: 'termination', failure: { kind: 'shutdown',
+      detail: 'Broken pipe\n' + 'x'.repeat(180) }, cleanup: 'Cleanup incomplete' });
+    await publish(page, worker(7, 4, 'restarted', { replacementId: 9 }), failure);
+    await publish(page, first, second);
+    await publish(page, failure);
+    await expect(group.locator('.operation-group-row .operation-target')).toHaveText('3 / 3');
+    await expect(outcomes).toHaveText(ko ? ['재시작 완료', '재시작 실패'] : ['Restart complete', 'Restart failed']);
+    await workers.last().locator('.operation-row').click();
+    const log = workers.locator('pre');
+    await expect(log).toContainText('termination\nshutdown\nBroken pipe');
+    await expect(log).toContainText('cleanup: Cleanup incomplete');
+    await log.scrollIntoViewIfNeeded();
+    expect(await page.locator('.operation-list').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await info.attach('failure', { body: await page.screenshot(), contentType: 'image/png' });
+    await workers.locator('.operation-detail-actions button').last().click();
+    expect(await page.evaluate(() => window.copied)).toBe(await log.textContent());
+    await group.locator(':scope > .operation-detail button').click();
+    await publish(page, failure);
+    await expect(group).toHaveCount(0);
+  });
+}
+
+test('empty and overlapping menu commands join outstanding work and capture ready replacements once', async ({ page }) => {
+  await setup(page, false);
+  for (const id of ['restart-all', 'restart-standby']) {
+    await command(page, id);
+    await resolve(page, id === 'restart-all' ? 0 : 1, []);
+    await expect(groups(page)).toHaveCount(0);
+  }
+  const target = worker(1, 1, 'waiting_for_work', { requestId: 3 });
+  await command(page);
+  await command(page);
+  await command(page, 'restart-all');
+  await command(page, 'restart-all');
+  await resolve(page, 4, [target]);
+  await resolve(page, 2, [target]);
+  await resolve(page, 3, [target]);
+  await expect(groups(page)).toHaveCount(1);
+  await publish(page, { ...target, revision: 2, state: 'restarted', replacementId: 2 });
+  await resolve(page, 5, [target]);
+  await expect(groups(page)).toHaveCount(0);
+  await command(page, 'restart-all');
+  await resolve(page, 6, [worker(2, 1, 'restarting', { requestId: 7 })]);
+  await publish(page, target);
+  await expect(groups(page).locator('.operation-group-row .operation-target')).toHaveText('0 / 1');
+  await publish(page, worker(2, 3, 'unconfirmed', { requestId: 7, stage: 'capacity', detail: 'Superseded' }));
+  await expect(groups(page)).toHaveAttribute('data-status', 'problem');
+  expect(await page.evaluate(() => window.requests.map(r => r.args))).toEqual(Array(7).fill([]));
+});
+
+test('dedicated restart preserves tab order, selection, connections, drafts and settings', async ({ page }) => {
+  await setup(page);
+  await createPrepared(page);
+  const draft = page.locator('textarea[data-instruction]:visible').first();
+  await draft.fill('first draft');
+  await createPrepared(page);
+  await draft.fill('second draft');
+  const inventory = () => page.evaluate(() => ({
+    tabs: [...document.querySelectorAll('.runner-row')].map(row => row.dataset.runnerId),
+    selected: document.querySelector('.runner-row.active').dataset.runnerId,
+    settings: ['pty-1', 'pty-2'].map(id => window.__nativeFixture.sessions.get(id).feature.config.current),
+    closed: window.__nativeFixture.closed,
+  }));
+  const before = await inventory();
+  expect(before.tabs).toHaveLength(2);
+  await command(page);
+  await resolve(page, 0, []);
+  await expect.poll(inventory).toEqual({ ...before, closed: ['pty-3'] });
+  await expect(groups(page)).toHaveCount(0);
+  await expect(draft).toHaveValue('second draft');
+  await page.locator('.runner-row .nav-row').first().click();
+  await expect(draft).toHaveValue('first draft');
+  await expect(page.locator('#restart-warning')).toHaveCount(0);
+});
+
+test('hosts without native management still replace standby with no tabs', async ({ page }) => {
+  await page.addInitScript(() => Object.defineProperty(navigator, 'userAgent', { value: 'Macintosh' }));
+  await setup(page, true, { tray: false });
+  for (const [index, id] of ['restart-standby', 'restart-all'].entries()) {
+    await command(page, id);
+    await expect.poll(() => page.evaluate(() => window.__nativeFixture.closed.length)).toBe(index + 1);
+    await expect(groups(page)).toHaveCount(0);
+  }
+  expect(await page.evaluate(() => window.requests.length)).toBe(0);
+  await expect(page.locator('.runner-row')).toHaveCount(0);
+});
+
+test('global capture schedules visible work alongside independent ready and busy Workers', async ({ page }) => {
+  await setup(page);
+  await createPrepared(page);
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture;
+    f.sessions.get('pty-1').control.observation.execution.owned_execution_alive = true;
+    await f.publish('pty-1');
+  });
+  await command(page, 'restart-all');
+  const busy = worker(5, 1, 'waiting_for_work');
+  await publish(page, busy, worker(6, 3, 'restarted', { replacementId: 7 }));
+  await resolve(page, 0, [busy, worker(6, 0, 'restarting')]);
+  await expect(groups(page).locator('.operation-group-row .operation-target')).toHaveText('2 / 4');
+  await expect(groups(page).locator('.operation-children [data-status="pending"]')).toHaveCount(2);
+  await tabAction(page.locator('.runner-row'), 'pending');
+  await expect(groups(page).locator('.operation-group-row .operation-target')).toHaveText('3 / 4');
+  await publish(page, worker(5, 2, 'restarted', { replacementId: 8 }));
+  await expect(groups(page)).toHaveCount(0);
+  expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-2']);
+});
+
+test('unavailable channel leaves no stranded targets and preserves the native error', async ({ page }) => {
+  await setup(page, true, { observationFailure: 'Channel closed' });
+  await command(page);
+  await resolve(page, 0, [worker(9, 0, 'restarting')]);
+  await page.locator('.operation-toggle').click();
+  await groups(page).locator('.operation-group-row').click();
+  await expect(groups(page).locator('.operation-group-row .operation-target')).toHaveText('2 / 2');
+  const row = groups(page).locator('[data-operation-id="restart:worker:1:9"]');
+  await row.locator('button').click();
+  await expect(row.locator('pre')).toContainText('Channel closed');
+  await expect(row.locator('.operation-outcome')).toHaveText('Restart outcome unconfirmed');
+  expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-1']);
+});
+
+test('the diagnostic log preserves native stages and supersession for each original Worker', async ({ page }) => {
+  await setup(page, false);
+  await command(page, 'restart-all');
+  const targets = ['original', 'termination', 'startup', 'readiness'].map((stage, index) =>
+    worker(index + 1, 4, 'failed', { stage, failure: { kind: 'transport', detail: 'failure at ' + stage },
+      replacementId: index > 1 ? index + 10 : null }));
+  targets.push(worker(5, 4, 'unconfirmed', { stage: 'installation', detail: 'Installation changed' }));
+  await resolve(page, 0, targets);
+  await page.locator('.operation-toggle').click();
+  await groups(page).locator('.operation-group-row').click();
+  await expect(groups(page).locator('.operation-group-row .operation-target')).toHaveText('5 / 5');
+  for (const target of targets) {
+    const row = page.locator(`[data-operation-id="restart:worker:1:${target.workerId}"]`);
+    await row.locator('.operation-row').click();
+    await expect(row.locator('pre')).toContainText(target.stage);
+    await expect(row.locator('pre')).toContainText(target.detail ?? target.failure.detail);
+    await expect(row.locator('pre')).toContainText('External Worker #' + target.workerId);
+  }
+});
+
+test('subscription terminal and invocation uncertainty stay independent of local replacement', async ({ page }) => {
+  await setup(page);
+  const terminal = worker(5, 2, 'failed', { stage: 'readiness', failure: { kind: 'transport', detail: 'Process lost' } });
+  await publish(page, terminal);
+  await publish(page, terminal);
+  await publish(page, worker(5, 1, 'waiting_for_handles'));
+  await expect(groups(page)).toHaveCount(1);
+  await command(page, 'restart-all');
+  await page.evaluate(() => window.requests[0].reject({ detail: 'IPC disconnected' }));
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-1']);
+  await expect(groups(page)).toHaveCount(2);
+  await page.locator('.operation-toggle').click();
+  await groups(page).last().locator('.operation-row').click();
+  await expect(groups(page).last().locator('pre')).toContainText('IPC disconnected');
+  expect(await page.evaluate(() => window.requests.length)).toBe(1);
+});

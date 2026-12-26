@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Channel, invoke } from '@tauri-apps/api/core';
+import type { ExternalWorkerRestarts, WorkerRestart } from './ExternalWorkerRestarts';
 import type { HubOperation, ReviseHubOperation } from './HubOperations';
 import { msg, type MessageKey } from './i18n';
 import { projectManagementAvailable } from './projectManagement';
@@ -23,7 +24,7 @@ type Terminal = Job & {
   failure?: { kind: string; detail: string } | null;
   diagnostic?: { code?: string; reason?: string; nextAction?: string } | null;
 };
-type Observation = ExternalUsage & { jobs: ActiveExternalJob[]; terminal: Terminal[] };
+type Observation = ExternalUsage & { jobs: ActiveExternalJob[]; terminal: Terminal[]; restarts: WorkerRestart[] };
 
 const projectLabels: Record<string, MessageKey> = {
   'projects.list': 'operations.projectList',
@@ -64,12 +65,13 @@ export function withExternalState(job: ActiveExternalJob, row = rowFor(job)): Hu
     cancel: row.cancelWhileQueued && job.state !== 'queued' ? undefined : row.cancel };
 }
 
-export function useExternalWorkObservation(revise: ReviseHubOperation) {
+export function useExternalWorkObservation(revise: ReviseHubOperation, restarts: ExternalWorkerRestarts) {
   const [observation, setObservation] = useState<Observation>();
   useEffect(() => {
     if (!projectManagementAvailable()) return;
     const channel = new Channel<Observation>(payload => {
       if (!Array.isArray(payload?.jobs) || !Array.isArray(payload.terminal)) return;
+      if (payload.restarts) restarts.observe(payload.restarts);
       for (const job of payload.terminal) {
         // Bound workload rows have their own receipt, including preparation and late results.
         if (job.presentation && !projectJob(job)) continue;
@@ -91,8 +93,11 @@ export function useExternalWorkObservation(revise: ReviseHubOperation) {
       }
       setObservation(payload);
     });
-    void invoke('external_work_observe', { updates: channel }).catch(() => {});
-    return () => { channel.onmessage = () => {}; };
-  }, [revise]);
+    let live = true;
+    void invoke('external_work_observe', { updates: channel }).catch(error => {
+      if (live) restarts.disconnected(error);
+    });
+    return () => { live = false; channel.onmessage = () => {}; };
+  }, [revise, restarts]);
   return observation;
 }

@@ -40,10 +40,11 @@ export type RestartTarget = Readonly<{
   revalidation?: () => string;
   restart: (blocked: () => void) => Promise<RestartOutcome>;
 }>;
+export type RestartScope = 'all' | 'standby';
 type RestartObservation = { ready: boolean; key?: string };
 type RestartItem = { id: string; name: string; target?: RestartTarget;
   state: Exclude<RestartOutcome, object> | RestartProblem['state'] | 'running' | 'cancelled'; detail?: HubText;
-  waiting?: { key?: string }; wasReady?: boolean; globalRequest?: number };
+  waiting?: { key?: string }; wasReady?: boolean; globalRequest?: number; standbyOnly?: boolean };
 
 function immutableDetail(detail: HubText): HubText {
   if (typeof detail === 'string') return detail;
@@ -60,6 +61,7 @@ export class RunnerRestarts {
   private requested = false;
   private batch = 0;
   private globalRequest = 0;
+  get lastRequest() { return this.globalRequest; }
   constructor(private readonly changed: () => void) {}
   get pending() { return this.items.some(item => item.state === 'pending' || item.state === 'running'); }
   private outstanding(id: string) { return this.items.find(item => item.id === id && item.target); }
@@ -72,11 +74,12 @@ export class RunnerRestarts {
       contextRestored: count('context-restored'),
       restorationFailed: count('restoration-failed'), restorationUncertain: count('restoration-uncertain'),
       failures: this.items.filter(item => item.detail !== undefined).map(item => ({ name: item.name, detail: item.detail! })),
-      items: Object.freeze(this.items.map(({ name, state, detail, globalRequest }) => Object.freeze({
+      items: Object.freeze(this.items.map(({ id, name, state, detail, globalRequest, standbyOnly }) => Object.freeze({
+        ...(standbyOnly && { standbyOnly }), ...(id.startsWith('pool:') && { standby: id.slice(5) }),
         name, status: state, ...(detail !== undefined && { detail }), ...(globalRequest !== undefined && { globalRequest }),
       }))) };
   }
-  request(targets: readonly RestartTarget[], global = false) {
+  request(targets: readonly RestartTarget[], scope?: RestartScope) {
     if (this.disposed || !targets.length) return false;
     const active = this.pending;
     const seen = new Set(this.items.filter(item => item.target).map(item => item.id));
@@ -93,9 +96,12 @@ export class RunnerRestarts {
       }
     }
     if (!additions.length) return false;
-    if (global) {
+    if (scope) {
       const request = ++this.globalRequest;
-      for (const item of additions) item.globalRequest = request;
+      for (const item of additions) {
+        item.globalRequest = request;
+        item.standbyOnly = scope === 'standby';
+      }
     }
     this.requested = true;
     if (!active) { this.batch += 1; this.items = []; }
@@ -244,6 +250,7 @@ export class RunnerSessionRestarts {
   }
 
   get snapshot() { return this.queue.snapshot; }
+  get lastRequest() { return this.queue.lastRequest; }
   observe(id?: string) {
     for (const [tab, warning] of this.warnings) {
       if (!this.sessions.has(tab)) warning.answer(false);
@@ -259,12 +266,13 @@ export class RunnerSessionRestarts {
     this.replacement.recover(id, () => this.state(id) === 'running');
   }
 
-  restartAll() {
+  restartAll(scope: RestartScope = 'all') {
     if (this.disposed()) return false;
-    const wasPending = this.queue.pending;
-    const targets = [...this.sessions].map(([id, session]) => this.restartTarget(id, session));
+    const wasPending = scope === 'all' && this.queue.pending;
+    const targets = scope === 'all'
+      ? [...this.sessions].map(([id, session]) => this.restartTarget(id, session)) : [];
     targets.push(...this.spares.restartTargets());
-    const added = this.queue.request(targets, true);
+    const added = this.queue.request(targets, scope);
     return wasPending ? this.queue.retryPending() || added : added;
   }
   state(id: string) {

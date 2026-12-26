@@ -51,6 +51,8 @@ test('Per-setting decisions retain each independent mode and protect uncertain c
     const result = await page.evaluate(async ({ keys, mode }) => {
       const [session] = window.__originals, f = window.__nativeFixture, s = f.sessions.get('pty-1');
       const cap = s.feature.features.sessionConfig, config = s.feature.config;
+      // This matrix needs both target and root available before testing application modes.
+      config.current.run_mode = 'design-run';
       cap.independent_quick_settings = true;
       if (!cap.operations.includes('session_config.reserve_provider')) cap.operations.push('session_config.reserve_provider');
       const configuration = config.configuration.bind(config);
@@ -61,11 +63,15 @@ test('Per-setting decisions retain each independent mode and protect uncertain c
         return [application, state];
       });
     }, { keys, mode });
-    expect(result).toEqual(keys.map(() => [mode, mode === 'unavailable' ? mode : 'available']));
+    // Provider has only immediate selection and reservation commands.
+    expect(result).toEqual(keys.map(key => [mode,
+      mode === 'unavailable' || key === 'provider' && mode === 'next_execution' ? 'unavailable' : 'available']));
   }
   expect(await page.evaluate(() => {
     const [session] = window.__originals;
-    session.control.config.applications.push({ verification: 'unknown' });
+    session.control.config.applications.push({ verification: 'unknown',
+      receipt: { id: 1, feature: 'session_config', operation: 'session_config.apply',
+        state: 'outcome-unknown', admission: 'unconfirmed' } });
     return [session.actions.quickSettings, session.actions.setting('account').state, session.actions.restart];
   })).toEqual([true, 'unverified', 'available']);
   await cleanup(page);

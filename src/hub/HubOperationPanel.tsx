@@ -98,7 +98,7 @@ function OperationRow({ row, dismiss }: { row: HubOperation; dismiss?: () => voi
   const opener = useRef<HTMLButtonElement>(null);
   const close = () => { setOpen(false); opener.current?.focus({ preventScroll: true }); };
   const label = tr(row.label);
-  const inlineOutcome = row.cleanupOutcome === 'deletion_incomplete' || row.cleanupOutcome === 'partial';
+  const inlineOutcome = row.inlineOutcome || row.cleanupOutcome === 'deletion_incomplete' || row.cleanupOutcome === 'partial';
   const diagnostic = [row.residuals && residualText({ unresolved: row.residuals }), tr(row.detail)]
     .filter(Boolean).join('\n\n');
   const target = tr(row.target);
@@ -118,7 +118,7 @@ function OperationRow({ row, dismiss }: { row: HubOperation; dismiss?: () => voi
       </span>
       <span className="operation-name">{tr(row.name)}</span>
       <span className="operation-target">{target}</span>
-      {(!dismiss || inlineOutcome) && <span className="operation-outcome">{label}</span>}
+      {(!dismiss || inlineOutcome) && <span className="operation-outcome" aria-hidden={row.inlineOutcome}>{label}</span>}
     </button>
     {open && <div className="operation-detail">
       <div className="operation-full-target">{row.fullTarget ?? target}</div>

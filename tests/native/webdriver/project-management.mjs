@@ -113,7 +113,7 @@ async function watchProjectRequests(browser) {
   });
 }
 
-function request(browser, method, params = {}) {
+export function request(browser, method, params = {}) {
   return browser.execute(async ({ method, params }) => {
     const native = window.__TAURI_INTERNALS__;
     const workerId = params.draft_id ? window.projectProbe.drafts[params.draft_id]?.worker : undefined;
@@ -174,7 +174,7 @@ async function projectLog(browser, count) {
   return rows();
 }
 
-async function openRenameManagement(browser) {
+export async function openRenameManagement(browser) {
   const hub = new HubActions(browser);
   await hub.settings.openMenu('project');
   await hub.dom.click('[data-menu-item="project-management"]');
@@ -376,7 +376,7 @@ async function exerciseRename(browser, cancellationInstallation) {
   return { from, to, operation: summary.request_id, sequence: summary.sequence, checkpoint: checkpoint.boundary };
 }
 
-async function submitHeldQuery(browser, command, jobId, method, params) {
+export async function submitHeldQuery(browser, command, jobId, method, params) {
   await browser.execute(args => {
     const native = window.__TAURI_INTERNALS__;
     const callback = native.transformCallback(({ end }) => { if (end) native.unregisterCallback(callback); });

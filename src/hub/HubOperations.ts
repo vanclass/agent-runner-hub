@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useState } from 'react';
 import type { HubText } from './i18n';
+import { ExternalWorkerRestarts } from './ExternalWorkerRestarts';
 import { externalOperationId, useExternalWorkObservation, withExternalState,
   type ActiveExternalJob } from './ExternalWorkPresentation';
 
@@ -7,6 +8,7 @@ export type HubOperation = {
   id: string; name: HubText; target: HubText; label: HubText;
   status: 'pending' | 'running' | 'decision' | 'problem' | 'success' | 'cancelled';
   fullTarget?: string;
+  inlineOutcome?: boolean;
   progress?: { completed?: number; total?: number };
   facts?: readonly HubText[];
   cancel?: { label: HubText; run: () => void };
@@ -22,6 +24,7 @@ export type HubOperation = {
 };
 export type HubOperationGroup = {
   id: string; name: HubText; children: readonly HubOperation[]; dismissed?: boolean;
+  collecting?: boolean;
 };
 export type HubOperationEntry = HubOperation | HubOperationGroup;
 export type UpdateHubOperations = (changes: readonly HubOperation[], groups?: readonly HubOperationGroup[]) => void;
@@ -31,17 +34,17 @@ const normal = (row: HubOperation) => row.status === 'success' || row.status ===
 const active = (row: HubOperation) => row.status === 'pending' || row.status === 'running' || row.status === 'decision';
 export const operationHasProblem = (row: HubOperation) => row.status === 'problem' || !!row.detail && !normal(row);
 
-export function summarizeOperationGroup({ children }: HubOperationGroup) {
+export function summarizeOperationGroup({ children, collecting }: HubOperationGroup) {
   const completed = children.filter(child => !active(child) && !child.awaitingReceipt).length;
   const problem = children.some(operationHasProblem);
   const status = children.some(child => child.status === 'decision') ? 'decision'
     : children.some(child => child.status === 'running') ? 'running'
-    : children.some(child => child.status === 'pending') ? 'pending'
+    : collecting || children.some(child => child.status === 'pending') ? 'pending'
     : problem ? 'problem' : children.every(child => child.status === 'cancelled') ? 'cancelled' : 'success';
   const counts = { running: 0, pending: 0, decision: 0, success: 0, cancelled: 0, problem: 0, deletionIncomplete: 0, uncertain: 0 };
   for (const child of children) counts[child.uncertain || child.awaitingReceipt ? 'uncertain' : child.cleanupOutcome === 'deletion_incomplete' ? 'deletionIncomplete' : child.status]++;
   return { completed, total: children.length, problem, status, counts,
-    dismissible: problem && !children.some(active) };
+    dismissible: problem && !collecting && !children.some(active) };
 }
 
 function reviseEntry(entries: Map<string, HubOperationEntry>, id: string, project: Parameters<ReviseHubOperation>[1]) {
@@ -53,7 +56,7 @@ function reviseEntry(entries: Map<string, HubOperationEntry>, id: string, projec
     const row = project(child);
     if (!row || row === child) return;
     const children = entry.children.map((member, i) => i === index ? row : member);
-    if (children.every(normal) || entry.dismissed && children.every(member => !active(member) && !member.awaitingReceipt))
+    if (!entry.collecting && children.every(normal) || entry.dismissed && children.every(member => !active(member) && !member.awaitingReceipt))
       entries.delete(entry.id);
     else entries.set(entry.id, { ...entry, children });
     return;
@@ -103,7 +106,12 @@ export function useHubOperations() {
           next.delete(child.id);
           return earlier && !('children' in earlier) ? earlier : child;
         });
-        if (!children.every(normal)) next.set(group.id, { ...group, children });
+        if (group.collecting !== undefined) {
+          const existing = next.get(group.id);
+          if (existing && 'children' in existing) children.unshift(...existing.children);
+          if (!group.collecting && children.every(normal)) next.delete(group.id);
+        }
+        if (children.length && (group.collecting || !children.every(normal))) next.set(group.id, { ...group, children });
       }
       for (const change of changes) reviseEntry(next, change.id, () => change);
       return next;
@@ -125,7 +133,8 @@ export function useHubOperations() {
     else next.delete(id);
     return next;
   }), []);
-  const externalUsage = useExternalWorkObservation(revise);
+  const [workerRestarts] = useState(() => new ExternalWorkerRestarts(update));
+  const externalUsage = useExternalWorkObservation(revise, workerRestarts);
   const rows = useMemo(() => mergeExternalWork(entries, externalUsage?.jobs ?? []), [entries, externalUsage]);
-  return { rows, update, revise, dismiss, externalUsage };
+  return { rows, update, revise, dismiss, externalUsage, workerRestarts };
 }
