@@ -108,6 +108,10 @@ See [page checks](../../tests/e2e/work-pages.spec.mjs), [history checks](../../t
 
 ### Structured Activity
 
+[Execution Activity](../../src/hub/ExecutionActivity.tsx) reads the selected Runner's Activity store directly. Its [tree projection](../../src/hub/executionTree.ts) keeps independent roots separate from unresolved links and counts active descendants within each branch. Unavailable or empty snapshots occupy no space. Partial coverage is labeled. Disclosures belong to the session store and stream, never the saved workspace. Only visible running durations subscribe to a shared clock. This display makes no readiness acknowledgement.
+
+The [workspace](../../src/hub/Workspace.tsx) places Activity between the log context and Quick Settings. [Panel sizing](../../src/hub/executionActivity.css) bounds the tree within the remaining log area so terminal geometry still follows its existing observer. See the [workspace fixtures](../../tests/e2e/execution-activity.spec.mjs).
+
 The [native presentation bridge](../../src-tauri/src/desktop_terminal/presentation.rs) opts into schema 1 only when the session advertises it. [Activity validation](../../src-tauri/src/desktop_terminal/structured_activity.rs) isolates optional fields and authenticated wakeups. A pending wakeup occupies one coalesced slot beside the control queue. It bypasses observation publication, command results and the tray.
 
 [RunnerPages](../../src/hub/RunnerPages.ts) exposes `activity.getSnapshot()` and `activity.subscribe(listener)` for the session, including while its terminal is hidden. [RunnerPageStream](../../src/hub/runnerPageStream.ts) serializes paging, reads, synchronization and acknowledgements on the existing subscription. It advances one cursor over filtered events. A structured snapshot never advances ordinary replay. A log gap affects ordinary placement independently. Activity-only reads skip page reconciliation.

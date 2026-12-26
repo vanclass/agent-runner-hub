@@ -14,6 +14,7 @@ import type { RunnerInstallation } from './runnerInstallation';
 import type { SingleEntry } from './singleEntry';
 import { SingleEntryComposer } from './SingleEntryComposer';
 import { HubActivity } from './HubActivity';
+import { ExecutionActivity } from './ExecutionActivity';
 import { WorkCompletionUrlSettings } from './WorkCompletionUrlSettings';
 import type { WorkCompletionTrigger } from './workCompletionUrl';
 
@@ -44,6 +45,7 @@ export function Workspace({ returnToProduct, runner, session, ownsLog, installat
       {t(singleEntry ? 'attachments.dropEntry' : 'attachments.dropRunner')}
     </div>}
     {fileDropUnavailable && <p className="attachment-drop-hint" role="alert">{t('attachments.fallback')}</p>}
+    <div className="workspace-log-area">
     <section className="output" aria-label={t('workspace.outputLabel')}>
       {singleEntry && <HubLogView log={hubLog} bookmark={bookmark} />}
       {session ? <RunnerTerminal session={session} ownsLog={ownsLog} failureActions={failureActions}
@@ -58,6 +60,10 @@ export function Workspace({ returnToProduct, runner, session, ownsLog, installat
       <RunnerImagePreviews images={session.control.images}
         inline={session.control.snapshot.presentationContent === true} />
     </div>}
+    {!singleEntry && session && !session.pendingProduct && !session.control.language.confirming &&
+      session.control.snapshot.observation?.run_mode !== 'language-run' &&
+      <ExecutionActivity key={workspaceKey} activity={session.presentation.pages.activity} />}
+    </div>
     {singleEntry ? <SingleEntryQuickSettings entry={entry} onSelectRunner={onSelectRunner} installationRoot={installation?.root} />
       : session?.pendingProduct ? <div className="composer-note" role="status">
         {session.pendingProduct.product} · {t(session.quick.initializationFailed || session.view.status === 'failed'

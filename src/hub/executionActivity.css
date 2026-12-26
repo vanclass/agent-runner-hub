@@ -1,0 +1,108 @@
+.workspace-log-area { display: contents; }
+.workspace-log-area:has(> .execution-activity) {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-height: 0;
+}
+.workspace-log-area:has(> .execution-activity) + .runner-quick-settings .quick-scroll {
+  padding-block: 0;
+}
+.execution-activity {
+  /* 높이 비율을 키우면 활동 목록이 길어지고 줄이면 로그 영역이 넓어진다. */
+  max-height: max(80px, 30%);
+  box-sizing: border-box;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  margin: 0 var(--composer-inline-inset) var(--quick-settings-gap);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  overflow: hidden;
+  background: var(--inset);
+  color: var(--text);
+  container-type: inline-size;
+}
+.execution-activity ul { margin: 0; padding: 0; list-style: none; }
+.execution-tree { overflow: hidden auto; overscroll-behavior: contain; border-top: 1px solid var(--border); }
+.execution-activity .execution-row {
+  /* 들여쓰기를 늘리면 단계 간 거리가 넓어지고 줄이면 이름 공간이 늘어난다. */
+  --indent: min(calc(var(--depth) * 26px), 22cqw);
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  /* 행 높이를 키우면 여백이 늘어나고 줄이면 더 많은 활동이 보인다. */
+  min-height: 36px;
+  padding: 3px 12px 3px calc(9px + var(--indent));
+  position: relative;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  white-space: nowrap;
+}
+.execution-activity > .execution-row { min-height: 38px; flex: none; }
+.execution-activity button.execution-row:hover { background: var(--hover); }
+.execution-activity button.execution-row:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.execution-row[data-child="true"]::before {
+  content: '';
+  position: absolute;
+  left: calc(var(--indent) - 6px);
+  top: 0;
+  height: 50%;
+  width: 10px;
+  border: solid var(--border);
+  border-width: 0 0 1px 1px;
+  border-bottom-left-radius: 4px;
+}
+.execution-chevron { display: flex; flex: 0 0 12px; }
+.execution-icon {
+  box-sizing: border-box;
+  flex: 0 0 24px;
+  height: 24px;
+  padding: 3px;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  fill: none;
+  color: var(--accent);
+}
+.execution-icon[data-kind="work_group"] { color: var(--attention); }
+.execution-icon[data-kind="specialist"] { color: var(--running); }
+.execution-row strong, .execution-id, .execution-detail, .execution-peer {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.execution-row strong { font-size: 13px; font-weight: 600; color: var(--text); max-width: 38%; }
+.execution-id { flex-shrink: 0; max-width: 22%; }
+.execution-detail { flex: 0 2 auto; max-width: 45%; }
+.execution-peer { color: var(--running); }
+.execution-warning, .execution-state { white-space: normal; overflow-wrap: anywhere; }
+.execution-warning, .execution-state[data-status="waiting_for_input"] { color: var(--attention); font-weight: 600; }
+.execution-state { flex: none; max-width: 24%; margin-left: auto; text-align: right; }
+.execution-count, .execution-time { flex: none; }
+.execution-peer { flex-shrink: 0; max-width: 22%; margin-left: 6px; }
+.execution-row strong { flex-shrink: 1; min-width: 5ch; }
+.execution-row .execution-detail { min-width: 0; flex-shrink: 6; }
+.execution-state[data-status="running"] { color: var(--running); }
+.execution-state[data-status="failed"] { color: var(--termination); }
+.execution-time { min-width: 6ch; text-align: right; color: var(--text); font-variant-numeric: tabular-nums; }
+@container (max-width: 580px) {
+  .execution-activity .execution-row {
+    --indent: min(calc(var(--depth) * 14px), 12cqw);
+    gap: 4px;
+    padding-inline: calc(5px + var(--indent)) 6px;
+    flex-wrap: wrap;
+  }
+  .execution-row strong { max-width: 30%; }
+  .execution-detail { display: none; }
+  .execution-peer { order: 1; width: 100%; max-width: 100%; margin-left: 0; }
+  .execution-state { max-width: 36%; }
+  .execution-row[data-child="true"]::before { width: 7px; }
+}
