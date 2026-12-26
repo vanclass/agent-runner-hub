@@ -167,6 +167,16 @@ test('counts six deletions and retries only the exact residual task from the nar
   await page.evaluate(() => window.fixture.updates('workload-management-appearance', { language: 'ko', theme: 'black' }));
   await expect(workloadRow(page, '100')).toContainText('삭제 미완료 · 2개');
   await expect(workloadRow(page, '100')).toContainText('검증된 제목');
+  await expect(page.locator('.workload-latest')).toContainText('6개 처리 · 성공 3 · 삭제 미완료 3');
+  await expect(page.locator('.workload-log-bar button')).toHaveAttribute('aria-expanded', 'true');
+  await openGroupHistory(page);
+  const member = page.locator('.workload-log-row:has(button[title="100"])');
+  await expect(member).toContainText('삭제 미완료 · 2개');
+  await member.click();
+  await expect(page.locator('.workload-residuals')).toContainText('observe_failed');
+  await page.locator('.workload-effect > details > summary').click();
+  await expect(page.locator('.workload-effect > details')).toContainText('partial');
+  await member.click();
   await page.screenshot({ path: info.outputPath('history.png') });
   await panel.locator('.operation-toggle').click();
   const group = panel.locator('.operation-group-row');
@@ -372,8 +382,15 @@ test('queued cancellation and lost retry receipts never claim deletion or replay
   expect(await page.evaluate(() => window.fixture.requests.filter(r => r.method === 'cleanup.start'))).toHaveLength(2);
 });
 
+async function openLog(page) {
+  const button = page.locator('.workload-log-bar button');
+  if (await button.getAttribute('aria-expanded') === 'false') await button.click();
+  await expect(page.locator('.workload-log-list')).toBeVisible();
+}
+
 async function openGroupHistory(page) {
-  const closed = page.locator('.workload-history-group:not([open]) > summary');
+  await openLog(page);
+  const closed = page.locator('.workload-history-group button[aria-expanded="false"]');
   while (await closed.count()) await closed.first().click();
 }
 
@@ -590,8 +607,10 @@ test('confirms exact ordered ZIP targets and applies per-archive collision choic
     'C:/exports/alpha.zip', 'C:/exports/bravo.zip', 'C:/exports/charlie-2.zip',
   ]);
   await expect(batch).toHaveCount(0);
+  await expect(page.locator('.workload-log-bar button')).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.locator('.workload-latest')).toContainText('3 succeeded');
   await openGroupHistory(page);
-  await expect(page.locator('.workload-log-list button[title="charlie"]').first()).toContainText('Succeeded');
+  await expect(page.locator('.workload-log-row:has(button[title="charlie"])').first()).toContainText('Succeeded');
 
   await workloadRow(page, 'bravo').click();
   await workloadRow(page, 'delta').click({ modifiers: ['Control'] });
@@ -603,8 +622,9 @@ test('confirms exact ordered ZIP targets and applies per-archive collision choic
   await expect(batch.locator(':scope > .operation-row .operation-target')).toHaveText('1 / 2');
   await page.keyboard.press('Escape');
   await expect(batch).toHaveCount(0);
-  await expect(page.locator('.workload-log-list button[title="bravo"]').first()).toContainText('Cancelled');
-  await expect(page.locator('.workload-log-list button[title="delta"]').first()).toContainText('Succeeded');
+  await openGroupHistory(page);
+  await expect(page.locator('.workload-log-row:has(button[title="bravo"])').first()).toContainText('Cancelled');
+  await expect(page.locator('.workload-log-row:has(button[title="delta"])').first()).toContainText('Succeeded');
 });
 
 test('deletes the confirmed selection with independent queued, partial, failed and removed outcomes', async ({ page }) => {
@@ -648,13 +668,73 @@ test('deletes the confirmed selection with independent queued, partial, failed a
   await waiting.getByRole('button', { name: 'Cancel Waiting Cleanup' }).click();
   const log = page.locator('.workload-log-list');
   await openGroupHistory(page);
-  await expect(log.getByRole('button', { name: /charlie Delete Workload/ })).toContainText('Cancelled');
-  await expect(log.getByRole('button', { name: /bravo Delete Workload/ })).toContainText('Partial');
-  await expect(log.getByRole('button', { name: /alpha Delete Workload/ })).toContainText('Rejected');
-  await expect(log.getByRole('button', { name: /delta Delete Workload/ })).toContainText('Removed');
+  await expect(log.getByRole('row', { name: /charlie Delete Workload/ })).toContainText('Cancelled');
+  await expect(log.getByRole('row', { name: /bravo Delete Workload/ })).toContainText('Partial');
+  await expect(log.getByRole('row', { name: /alpha Delete Workload/ })).toContainText('Rejected');
+  await expect(log.getByRole('row', { name: /delta Delete Workload/ })).toContainText('Removed');
   await expect(group.locator('.operation-outcome')).toHaveText(['Rejected', 'Partial', 'Cancelled', 'Removed']);
   expect(await page.evaluate(() => window.fixture.requests.filter(item => item.method === 'cleanup.start')
     .map(item => item.params.workload.identity))).toEqual(['alpha', 'bravo', 'delta']);
+});
+
+test('resizes mixed history and retains details alongside inventory', async ({ page }, info) => {
+  await page.setViewportSize({ width: 1240, height: 760 });
+  await boot(page);
+  await seedWorkloads(page);
+  const toggle = page.locator('.workload-log-bar button');
+  const log = page.locator('.workload-log');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  expect((await log.boundingBox()).height).toBeLessThanOrEqual(36);
+  await page.screenshot({ path: info.outputPath('collapsed.png') });
+  await page.evaluate(() => {
+    const f = window.fixture;
+    f.reply = (method, params) => {
+      if (method === 'cleanup.start') return { outcome: 'accepted', result: { operation_id: params.workload.identity } };
+      if (method === 'operations.get') {
+        const workload = f.rows.find(row => row.workload.identity === params.operation_id).workload;
+        const failed = ['alpha', 'charlie'].includes(workload.identity);
+        return { outcome: 'success', result: { operation_id: params.operation_id, state: 'settled',
+          result: { workload, status: failed ? 'failure' : 'removed', primary_removed: !failed,
+            failure_code: failed ? 'FILE_LOCKED' : undefined } } };
+      }
+    };
+  });
+  await workloadRow(page, 'alpha').focus();
+  await page.keyboard.press('Control+a');
+  await additional(page, 'Delete Workload');
+  await page.locator('dialog .workload-danger').click();
+  await expect(page.locator('.workload-latest')).toContainText('4 processed · Succeeded 2 · Failed 2');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  expect((await log.boundingBox()).height).toBeCloseTo(190, -1);
+  const grip = await log.getByRole('separator').boundingBox();
+  await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(grip.x + grip.width / 2, grip.y - 200);
+  await page.mouse.up();
+  const chosen = (await log.boundingBox()).height;
+  expect(chosen).toBeGreaterThan(360);
+  await toggle.click();
+  await page.getByRole('button', { name: 'Refresh' }).click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await toggle.click();
+  expect((await log.boundingBox()).height).toBe(chosen);
+  await expect(log.locator('tbody tr')).toHaveCount(1);
+  await openGroupHistory(page);
+  await log.locator('button[title="alpha"]').click();
+  await expect(log.locator('.workload-log-detail')).toContainText('FILE_LOCKED');
+  await page.screenshot({ path: info.outputPath('wide.png') });
+  await page.setViewportSize({ width: 610, height: 410 });
+  await page.evaluate(() => window.fixture.updates('workload-management-appearance', { language: 'ko', theme: 'black' }));
+  await expect(log.getByRole('columnheader')).toHaveText(['처리 시각', '작업', '대상', '결과', '처리 내역']);
+  await expect(log.locator('.workload-latest')).toContainText('4개 처리 · 성공 2 · 실패 2');
+  expect((await log.boundingBox()).height).toBeLessThanOrEqual(288);
+  await expect(page.locator('.workload-toolbar')).toBeInViewport();
+  await expect(log.locator('.workload-log-detail')).toBeInViewport();
+  await page.screenshot({ path: info.outputPath('narrow.png') });
+  await log.locator('.workload-log-body').evaluate(node => { node.scrollTop = node.scrollHeight; });
+  await expect(log.getByRole('columnheader').first()).toBeInViewport();
+  await page.setViewportSize({ width: 1240, height: 760 });
+  await expect.poll(async () => (await log.boundingBox()).height).toBe(chosen);
 });
 
 test('keeps separate delete submissions independent from a two-target deletion', async ({ page }) => {
@@ -960,13 +1040,29 @@ test('manual export publishes the same exact archive result', async ({ page }) =
   await expect(operation).toHaveAttribute('data-operation-id', id);
   await panel.locator('.operation-toggle').click();
   await operation.locator('.operation-row').click();
-  const archive = 'C:\\exports\\manual.zip';
+  const toggle = page.locator('.workload-log-bar button');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  const archive = 'C:\\published\\manual.zip';
   await page.evaluate(archive => window.fixture.settleExport({ status: 'success', archive }), archive);
   await expect.poll(() => page.evaluate(() => window.fixture.results)).toEqual([
     { method: 'export.start', outcome: 'success', archive, operationId: 'export-in-original-process',
       deliveryId: expect.any(String), code: undefined, requestId: undefined, sourceTabName: undefined },
   ]);
   await expect(panel).toHaveCount(0);
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await openLog(page);
+  const entry = page.locator('.workload-log-row').filter({ hasText: 'manual.zip' });
+  await entry.click({ button: 'right' });
+  const folder = page.getByRole('menuitem', { name: 'Open Export Folder' });
+  await expect(folder).toBeVisible();
+  await page.keyboard.press('Escape');
+  await entry.locator('button').press('Shift+F10');
+  await folder.click();
+  await expect.poll(() => page.evaluate(() => window.fixture.folders)).toEqual(['C:\\published\\']);
+  await entry.click();
+  await expect(page.locator('.workload-log-detail')).toContainText(archive);
+  await page.getByText('Operation details', { exact: true }).click();
+  await expect(page.locator('.workload-log-detail')).toContainText('export-in-original-process');
   expect(await page.evaluate(() => window.fixture.requests.filter(({ method }) => method === 'operations.get'))).toHaveLength(2);
   expect(await page.evaluate(() => window.fixture.requests.filter(({ method }) => method === 'inventory'))).toHaveLength(1);
 });
@@ -1164,7 +1260,7 @@ for (const [action, kind, operation, label, outcome] of [
   await expect(panel).toHaveCount(0);
   await page.getByRole('button', { name: 'Management Log' }).click();
   await openGroupHistory(page);
-  await expect(page.locator('.workload-log-list button [data-status="cancelled"]')).toBeVisible();
+  await expect(page.locator('.workload-log-row [data-status="cancelled"]')).toBeVisible();
   expect(await page.evaluate(() => window.fixture.requests.length)).toBe(requestCount);
 });
 
@@ -1207,8 +1303,15 @@ test('retains exact members and outcomes in simultaneous batches while managemen
   await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
   await update(charlie, { stage: 'running' });
   await update(alpha, { stage: 'finished', outcome: 'settled' });
+  const toggle = page.locator('.workload-log-bar button');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await update(otherAlpha, { stage: 'finished', outcome: 'partial' });
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await toggle.click();
+  await update(charlie, { stage: 'running' });
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await update(otherBravo, { stage: 'finished', outcome: 'outcome_unknown' });
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
   await update(unrelated, { stage: 'finished', outcome: 'rejected' });
   await update(bravo, { stage: 'finished', outcome: 'failure', diagnostic: { failure_code: 'BRAVO_FAILED' } });
   await expect(count).toHaveText('2 / 3');
@@ -1227,9 +1330,15 @@ test('retains exact members and outcomes in simultaneous batches while managemen
   await failure.locator('.operation-row').click();
   await expect(failure.locator('pre')).toContainText('BRAVO_FAILED');
   await management.evaluate(node => { node.style.display = ''; });
-  await page.getByRole('button', { name: 'Management Log', exact: true }).click();
-  await openGroupHistory(page);
-  await page.locator('.workload-log-list button[title="bravo"]').last().click();
+  await expect(page.locator('.workload-log-bar button')).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.locator('.workload-latest')).toContainText('3 processed · Succeeded 1 · Failed 1 · Cancelled 1');
+  await page.locator('.workload-log-bar button').click();
+  await page.locator('.workload-action-results').getByRole('button', { name: 'Result details' }).click();
+  const target = page.locator('.workload-log-row[data-open=true] button[title="charlie"]');
+  await expect(target).toBeFocused();
+  await expect(target).toBeInViewport();
+  await target.click();
+  await page.locator('.workload-log-row:has([data-status="failure"]) button[title="bravo"]').click();
   await expect(page.locator('.workload-log-detail')).toContainText('BRAVO_FAILED');
 });
 
@@ -1371,7 +1480,7 @@ test('applies a late Runner receipt only to its original Force Publish request a
   await expect(count).toHaveText('1 / 3');
   await expect(batch).toHaveAttribute('data-status', 'problem');
   await expect(workloadRow(page, 'bravo')).toHaveCount(0);
-  await page.getByRole('button', { name: 'Management Log', exact: true }).click();
+  await expect(page.locator('.workload-latest')).toContainText('1 / 3 processed · Succeeded 1 · Unresolved 2');
   await openGroupHistory(page);
   await page.locator('.workload-log-list button[title="alpha"]').click();
   await expect(page.locator('.workload-log-detail')).toContainText('The original request remains open');
@@ -1386,13 +1495,14 @@ test('applies a late Runner receipt only to its original Force Publish request a
   await expect(batch.locator('.operation-outcome')).toHaveText(['Settled', 'Settled', 'Outcome unknown']);
   await expect(count).toHaveText('2 / 3');
   await expect(batch).toHaveAttribute('data-status', 'problem');
-  await expect(page.locator('.workload-log-detail h3')).toContainText('Settled');
+  await expect(page.locator('.workload-log-row[data-open=true]:has(button[title="alpha"])')).toContainText('Settled');
   await panel.locator('.operation-toggle').click();
   await batch.locator('.operation-group-row').click();
   await batch.getByRole('button', { name: 'Remove from list' }).click();
   await expect(panel).toHaveCount(0);
   // Charlie's connection ended without a receipt after dismissal.
   await update(charlie, { stage: 'finished', outcome: 'outcome_unknown', diagnostic });
+  await page.locator('.workload-log-list button[title="alpha"]').click();
   await page.locator('.workload-log-list button[title="charlie"]').click();
   await expect(page.locator('.workload-log-detail')).toContainText('stopped reporting this result');
   await expect(panel).toHaveCount(0);
@@ -1409,7 +1519,8 @@ test('cancels a waiting cleanup on the originating Worker using the exact worklo
   await page.getByRole('dialog').getByRole('button', { name: 'Delete Workload' }).click();
   await expect(page.locator('.workload-row [data-status="queued"]')).toBeVisible();
   await additional(page, 'Cancel Waiting Cleanup');
-  await expect(page.locator('.workload-log-list button').filter({ hasText: 'Delete Workload' })).toContainText('Cancelled');
+  await openLog(page);
+  await expect(page.locator('.workload-log-row').filter({ hasText: 'Delete Workload' })).toContainText('Cancelled');
   const cancel = await page.evaluate(() => window.fixture.requests.find(request => request.method === 'cleanup.cancel'));
   expect(cancel).toMatchObject({ workerId: 1, params: { scope: { kind: 'direct-run' },
     workload: { kind: 'direct-run', identity: 'saved-direct-workload', target_folder: '', role_id: '', run_id: '' } } });
@@ -1454,12 +1565,16 @@ test('preserves unknown export outcome across explicit refresh on a replacement 
   await expect(page.locator('.workload-active-controls').getByRole('button', { name: 'Cancel Export' })).toBeVisible();
   await page.evaluate(() => window.fixture.disconnect());
   await expect(page.locator('.workload-log-bar')).toContainText('Outcome unknown');
+  const toggle = page.locator('.workload-log-bar button');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await toggle.click();
   const operation = panel.locator('[data-operation-id]');
   await expect(operation).toHaveAttribute('data-status', 'problem');
   await page.getByRole('button', { name: 'Refresh' }).click();
   await expect(operation).toHaveAttribute('data-status', 'problem');
   await expect(page.getByRole('button', { name: 'Saved Direct workload', exact: false })).toBeVisible();
   const requests = await page.evaluate(() => window.fixture.requests);
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   expect(requests.filter(request => request.method === 'export.start')).toHaveLength(1);
   expect(requests.filter(request => request.method === 'operations.get').every(request => request.workerId === 1
     && request.params.operation_id === 'export-in-original-process')).toBe(true);
@@ -1504,6 +1619,7 @@ test('submits independent cleanups and tags while the first cleanup is still act
   await submit('saved-direct-workload');
   await expect(page.locator('[data-workload-id="saved-direct-workload"] [data-status="running"]')).toBeVisible();
   await submit('saved-direct-workload');
+  await page.locator('.workload-log-row:has([data-status="rejected"]) button').click();
   await expect(page.locator('.workload-log-detail')).toContainText('WORKLOAD_CLEANUP_RESERVED');
   await submit('second');
   await submit('third');
@@ -1543,7 +1659,7 @@ test('submits independent cleanups and tags while the first cleanup is still act
   });
   await expect(operations).toHaveCount(3);
   await panel.locator('.operation-toggle').click();
-  await expect(page.locator('.workload-log-list button[title="second"] [data-status="cancelled"]')).toBeVisible();
+  await expect(page.locator('.workload-log-row:has(button[title="second"]) [data-status="cancelled"]')).toBeVisible();
   await page.locator('[data-workload-id="second"]').click();
   await additional(page, 'Edit Tag');
   await expect(operations.last()).toHaveAttribute('data-status', 'decision');
@@ -1586,7 +1702,8 @@ test('cancels an undispatched export from the Hub operation panel', async ({ pag
   await expect(row.locator('.operation-state')).toHaveText('Waiting');
   await row.getByRole('button', { name: 'Cancel Export' }).click();
   await expect(panel).toHaveCount(0);
-  await expect(page.locator('.workload-log-list button').filter({ hasText: 'Export Artifacts' })
+  await openLog(page);
+  await expect(page.locator('.workload-log-row').filter({ hasText: 'Export Artifacts' })
     .locator('[data-status="cancelled"]')).toBeVisible();
   const requests = await page.evaluate(() => window.fixture.requests.map(request => request.method));
   expect(requests).not.toContain('export.start');
@@ -1673,9 +1790,14 @@ test('projects bulk results into each cached view by exact workload identity', a
   await operation.locator('.operation-row').click();
   await expect(operation.locator('progress')).toHaveAttribute('value', '2');
   await expect(operation.locator('progress')).toHaveAttribute('max', '5');
+  await expect(page.locator('.workload-latest')).toContainText('2 / 5 processed');
+  await expect(page.locator('.workload-log-bar button')).toHaveAttribute('aria-expanded', 'false');
   await expect(operation.getByRole('button', { name: 'Cancel Waiting Cleanup' })).toHaveCount(0);
   await page.evaluate(() => { window.fixture.finishBulk = true; });
   await expect(operation).toHaveAttribute('data-status', 'problem');
+  await expect(page.locator('.workload-log-row')).toHaveCount(1);
+  await expect(page.locator('.workload-log-row')).toContainText('5 / 5 processed');
+  await expect(page.locator('.workload-log-row')).toContainText('Partial');
   await expect(operation.locator('.operation-detail')).toContainText('Primary workload · Removed');
   await expect(operation.locator('.operation-detail')).toContainText('Git source · Failed');
   await expect(operation.locator('pre')).toContainText('source_locked');
@@ -1736,7 +1858,9 @@ for (const [status, primary, secondary] of [
   }, { status, primary, secondary });
   await additional(page, 'Delete Workload');
   await page.getByRole('dialog').getByRole('button', { name: 'Delete Workload' }).click();
-  await expect(page.locator(`.workload-log-list [data-status="${status}"]`)).toBeVisible();
+  await openLog(page);
+  await expect(page.locator(`.workload-log-row [data-status="${status}"]`)).toBeVisible();
+  await page.locator('.workload-log-row button').click();
   await expect(page.locator('[data-workload-id="saved-direct-workload"]'))
     .toHaveCount(primary === 'Removed' || primary === 'Already absent' ? 0 : 1);
   expect(await page.evaluate(() => window.fixture.requests.filter(({ method }) => method === 'inventory'))).toHaveLength(1);

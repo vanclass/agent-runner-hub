@@ -90,9 +90,11 @@ export function workloadSettlementBatchCase(installed, { single = false } = {}) 
         'Successful batch did not retire from the main Hub');
       await openManager(hub);
       if (!await hub.dom.state('.workload-log-list')) await hub.dom.click('.workload-log-bar button');
+      const closed = '.workload-history-group button[aria-expanded="false"]';
+      if (await hub.dom.state(closed)) await hub.dom.click(closed);
       for (const { task: identity } of selected) {
-        assert.ok(await hub.dom.state('.workload-log-list > button[title=' + JSON.stringify(identity)
-          + '] [data-status="settled"]'));
+        assert.ok(await hub.dom.state('.workload-log-row:has(button[title=' + JSON.stringify(identity)
+          + ']) [data-status="settled"]'));
         assert.equal(await hub.dom.state('[data-workload-id=' + JSON.stringify(identity) + ']'), null);
       }
       return { project: record.project, batch, compact, remainingCandidates: identities.length - selected.length };

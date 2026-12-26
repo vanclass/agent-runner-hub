@@ -330,6 +330,8 @@ async function verifyManagementCleanup(hub, { row, record, openSelection, settle
   const id = await managementDecision(hub, 'Delete Workload');
   await press(browser, dialog, 'Delete Workload');
   await settle('removed');
+  if (!await hub.dom.state('.workload-log-list')) await hub.dom.click('.workload-log-bar button');
+  await hub.dom.click('.workload-log-row[data-method="cleanup.start"] button');
   await hub.wait(() => hub.dom.state('.workload-effect-status [data-status="removed"]'),
     'Runner did not report primary workload removal');
   await assert.rejects(fs.stat(record.workload), { code: 'ENOENT' });
@@ -338,11 +340,13 @@ async function verifyManagementCleanup(hub, { row, record, openSelection, settle
   await hub.dom.changeValue(discovery, 'history');
   assert.ok(await hub.dom.state('.workload-list'), 'Cached export inventory was not available on return');
   assert.equal(await hub.dom.state(row), null, 'Removed workload remained in cached export inventory');
-  const history = await browser.execute(() => Array.from(document.querySelectorAll('.workload-log-list button'),
-    entry => [entry.querySelector('.workload-log-identity + span').textContent, entry.querySelector('[data-status]').dataset.status]));
+  const history = await browser.execute(() => Array.from(document.querySelectorAll('.workload-log-row[data-method]'),
+    entry => [entry.dataset.method, entry.querySelector('[data-status]').dataset.status]));
   const exportReceipts = exports.reduce((count, item) => count + 2 + item.dismissed.length, 0);
-  assert.deepEqual(history, [['Delete Workload', 'removed'],
-    ...Array.from({ length: exportReceipts }, () => ['Export Artifacts', 'success'])]);
+  assert.deepEqual(history, [['cleanup.start', 'removed'], ...exports.toReversed().flatMap(item => [
+    ['export.start', 'success'], ...Array.from({ length: 1 + item.dismissed.length }, () => ['export.prepare', 'success']),
+  ])]);
+  assert.equal(history.length, exportReceipts + 1);
   for (const { archive } of exports) assert.ok((await fs.stat(archive)).size > 0);
   await browser.closeWindow();
   await browser.switchToWindow('main');
@@ -380,8 +384,11 @@ async function verifyManagementSettlement(hub, { row, record, numbered, openSele
     await press(browser, dialog, 'Export ZIP');
     await settle('success');
     if (!await hub.dom.state('.workload-log-list')) await hub.dom.click('.workload-log-bar button');
+    const receipt = '.workload-log-row[data-method="export.start"] button';
+    await hub.dom.click(receipt);
     await hub.wait(async () => (await hub.dom.state('.workload-effect .workload-path'))?.text === archive,
       'Runner did not report the expected published archive: ' + archive);
+    await hub.dom.click(receipt);
     const zip = await fs.open(archive);
     try {
       const header = Buffer.alloc(4);
@@ -663,6 +670,7 @@ export const workloadManagementCase = (root, id = 'workload-management') => defi
       await hub.wait(async () => !await hub.dom.state(running), 'Management export did not leave running state after cancellation');
       await hub.wait(async () => !await hub.dom.state('[data-operation-id="' + request + '"]'), 'Cancelled export remained in the panel');
       await openManager(hub);
+      if (!await hub.dom.state('.workload-log-list')) await hub.dom.click('.workload-log-bar button');
       await hub.wait(() => hub.dom.state('.workload-log-list [data-status="cancelled"]'),
         'Runner did not settle export cancellation').catch(reportManagementLog);
       await assert.rejects(fs.stat(record.archive), { code: 'ENOENT' });
@@ -697,7 +705,8 @@ export const workloadManagementCase = (root, id = 'workload-management') => defi
       await hub.wait(() => hub.dom.state('.workload-dialog[open]'), 'Cleanup confirmation missing');
       await press(browser, '.workload-dialog', 'Delete Workload');
       await settle('removed');
-      assert.deepEqual(await browser.execute(() => [...document.querySelectorAll('.workload-log-list button')]
+      await hub.dom.click('.workload-log-row[data-method="cleanup.start"] button');
+      assert.deepEqual(await browser.execute(() => [...document.querySelectorAll('.workload-log-row')]
         .filter(button => button.textContent.includes('Open Workload Folder'))
         .map(button => button.querySelector('[data-status]').dataset.status)), ['failure']);
       await hub.wait(() => hub.dom.state('.workload-effect-status [data-status="removed"]'), 'Primary removal result missing');
@@ -793,8 +802,10 @@ export async function runCandidateBatch(hub, root, open, action, identities) {
       await hub.dom.click(choice);
       prompts.push(prompt);
     }
-    const statuses = await browser.execute(ids => ids.map(id => Array.from(document.querySelectorAll('.workload-log-list button'))
-      .find(button => button.title === id)?.querySelector('[data-status]')?.dataset.status), identities);
+    const collapsed = '.workload-history-group button[aria-expanded="false"]';
+    if (await hub.dom.state(collapsed)) await hub.dom.click(collapsed);
+    const statuses = await browser.execute(ids => ids.map(id => Array.from(document.querySelectorAll('.workload-log-row button'))
+      .find(button => button.title === id)?.closest('tr').querySelector('[data-status]')?.dataset.status), identities);
     for (const [index, status] of statuses.entries())
       if (status) timeline[identities[index]][status] ??= Date.now() - started;
     return statuses.every(status => settlement
@@ -809,12 +820,11 @@ export async function runCandidateBatch(hub, root, open, action, identities) {
   });
   let rendering;
   if (settlement) {
-    const collapsed = '.workload-history-group:not([open]) summary';
-    if (await hub.dom.state(collapsed)) await hub.dom.click(collapsed);
     rendering = [];
     for (const identity of identities) {
       await hub.dom.click('.workload-log-list button[title=' + JSON.stringify(identity) + ']');
       rendering.push({ identity, detail: (await hub.dom.state('.workload-log-detail'))?.text });
+      await hub.dom.click('.workload-log-row button[title=' + JSON.stringify(identity) + ']');
     }
   }
   await browser.switchToWindow('main');

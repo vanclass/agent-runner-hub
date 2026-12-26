@@ -550,15 +550,16 @@ async function verifyDeletionGroup(hub, readPanel, release, projectQuery, record
   }, 'The next independent deletion did not acquire the released Worker ahead of the batch');
   await release('cleanup');
   await hub.browser.switchToWindow('workload-management');
+  if (!await hub.dom.state('.workload-log-list')) await hub.dom.click('.workload-log-bar button');
+  await hub.dom.click('.workload-history-group button[aria-expanded="false"]');
   await hub.wait(async () => (await hub.browser.execute(() => document.querySelectorAll(
-    '.workload-log-list button [data-status="removed"]').length)) === 4, 'Four authoritative deletion receipts were not retained');
+    '.workload-log-row [data-status="removed"]').length)) === 4, 'Four authoritative deletion receipts were not retained');
   for (const { workload } of records) await assert.rejects(fs.stat(workload), { code: 'ENOENT' });
-  await hub.dom.click('.workload-history-group summary');
   const history = [];
   for (const { workload } of records.slice(2)) {
-    const row = '.workload-history-group button[title=' + JSON.stringify(path.basename(workload)) + ']';
-    await hub.dom.click(row);
-    history.push((await hub.dom.state('.workload-log-detail h3')).text);
+    const row = '.workload-log-row[data-child="true"]:has(button[title=' + JSON.stringify(path.basename(workload)) + '])';
+    await hub.dom.click(row + ' button');
+    history.push((await hub.dom.state(row + ' + tr .workload-effect-status')).text);
   }
   assert.ok(history.every(text => text.includes('Removed')));
   return { ...grouped, history, layouts };
@@ -682,14 +683,14 @@ async function exerciseMixedFifo(hub, installation, context, clickApply, project
   assert.equal(operation.outcome, 'success');
   assert.equal(JSON.parse(await fs.readFile(projectConfig, 'utf8')).organization_name, 'Hub Protocol Co');
   await browser.switchToWindow('workload-management');
+  if (!await hub.dom.state('.workload-log-list')) await hub.dom.click('.workload-log-bar button');
+  await hub.dom.click('.workload-history-group button[aria-expanded="false"]');
   let jobs;
   await hub.wait(async () => {
     jobs = await browser.execute(() => window.mixedExports);
-    return browser.execute(() => [...document.querySelectorAll('.workload-log-list button')]
-      .filter(button => button.textContent.includes('Export Artifacts') && button.querySelector('[data-status="success"]')).length === 6);
+    return browser.execute(() => ['export.prepare', 'export.start'].every(method =>
+      document.querySelectorAll('.workload-log-row[data-method="' + method + '"] [data-status="success"]').length === 3));
   }, 'Workload exports did not settle');
-  const exportHistory = '.workload-history-group:first-child summary';
-  await hub.dom.click(exportHistory);
   const applyQueued = apply.stages.find(stage => stage.kind === 'queued');
   const applyAssigned = apply.stages.find(stage => stage.kind === 'assigned');
   assert.ok(applyQueued.time <= jobs[2].assignedAt, 'Apply must register while the third workload is still waiting');
@@ -701,10 +702,11 @@ async function exerciseMixedFifo(hub, installation, context, clickApply, project
   assert.deepEqual((await managementChildren(pid)).toSorted(), workers.toSorted());
   for (const [i, job] of jobs.entries()) {
     assert.equal(job.assigned.length, 1);
-    const log = '.workload-log-list button[title=' + JSON.stringify(records[i].identity) + ']';
+    const log = '.workload-log-row[data-method="export.start"] button[title=' + JSON.stringify(records[i].identity) + ']';
     await hub.dom.click(log);
     await hub.wait(async () => (await hub.dom.state('.workload-effect .workload-path'))?.text === records[i].archive,
       'Missing exact archive destination for ' + records[i].identity);
+    await hub.dom.click(log);
     const script = 'import json, sys, zipfile\nwith zipfile.ZipFile(sys.argv[1]) as z:\n'
       + '    print(json.dumps(json.loads(z.read("export_manifest.json"))["logical_identity"]))';
     const { stdout } = await exec(installation.python, ['-I', '-B', '-c', script, records[i].archive], options);

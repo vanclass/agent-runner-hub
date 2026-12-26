@@ -41,8 +41,7 @@ export function WorkloadManagement() {
   const discovery = useWorkloadDiscovery(connection);
   const { kind, filter, roleIndex, projectIndex } = discovery;
   const [details, setDetails] = useState<Extract<RowCommand, { kind: 'details' }>['row']>();
-  const [logShown, setLogShown] = useState(false);
-  const [activity, setActivity] = useState<number>();
+  const [detailRequest, showDetails] = useState<{ id: number }>();
   const [decisions, setDecisions] = useState<Decision[]>([]);
   const decision = decisions[0];
   const offerDecision = (item: Decision) => {
@@ -126,7 +125,6 @@ export function WorkloadManagement() {
     } catch (error) {
       setFolderIssue({ key, path, detail: workloadDiagnostic(error) });
       local('folder', path, error);
-      setLogShown(true);
     }
   }
 
@@ -151,7 +149,7 @@ export function WorkloadManagement() {
 
   async function perform(work: () => Promise<unknown>) {
     try { await work(); }
-    catch { setActivity(undefined); setLogShown(true); }
+    catch { /* The operation records its own failure in the log. */ }
   }
 
   async function refresh() {
@@ -268,11 +266,10 @@ export function WorkloadManagement() {
     </div>
     {!!actions.length && <div className="workload-action-results">
       {actions.map(item => <WorkloadActionStatus key={item.update.id} item={item.item} update={item.update}
-        showDetails={() => { setActivity(item.item.id); setLogShown(true); }} />)}
+        showDetails={() => showDetails({ id: item.item.id })} />)}
     </div>}
-    <WorkloadManagementLog log={log} groups={presentation.groups} shown={logShown} selected={activity}
-      toggle={() => setLogShown(!logShown)}
-      select={setActivity} cancel={cancelActivity} openArchiveFolder={archive => {
+    <WorkloadManagementLog log={log} groups={presentation.groups} detailRequest={detailRequest}
+      cancel={cancelActivity} openArchiveFolder={archive => {
         const separator = Math.max(archive.lastIndexOf('/'), archive.lastIndexOf('\\'));
         if (separator >= 0) void folder(archive.slice(0, separator + 1));
       }} />
@@ -295,7 +292,6 @@ export function WorkloadManagement() {
       }}
       choose={strategy => {
         const item = exports.decision!;
-        setActivity(undefined); setLogShown(true);
         void perform(() => exports.choose(item, strategy));
       }} />}
     {exports.batch && !exports.decision && !decision && !details &&
@@ -303,7 +299,6 @@ export function WorkloadManagement() {
         const batch = exports.batch!;
         if (exports.dismissBatch(batch)) for (const item of batch) if (item.requestId) presentation.abandon(item.requestId);
       }} submit={strategies => {
-        setActivity(undefined); setLogShown(true);
         void perform(() => exports.submitBatch(exports.batch!, strategies));
       }} />}
     {decision && !details && <DecisionDialog key={decision.requestId} title={decision.kind === 'resolve' ? t(actionLabels[decision.action])
@@ -326,7 +321,6 @@ export function WorkloadManagement() {
           <button className="workload-danger" onClick={event => {
             event.currentTarget.disabled = true;
             takeDecision();
-            setActivity(undefined); setLogShown(true);
             void submitWorkloadBatch(decision.items, ({ requestId, target, label, retry }, registered) =>
               run({ method: 'cleanup.start', retry, requestId, target, params: target,
                 identity: target.workload.identity, displayTarget: label }, true, registered));
@@ -338,7 +332,6 @@ export function WorkloadManagement() {
         <div className="workload-dialog-buttons"><button onClick={closeDecision}>{t('workloads.cancel')}</button>
           <button className="workload-danger" onClick={() => {
             takeDecision();
-            setActivity(undefined); setLogShown(true);
             void perform(() => run({ method: 'cleanup.bulk',
                 identity: decision.label, target: decision.target,
                 requestId: decision.requestId, displayTarget: decision.label,
