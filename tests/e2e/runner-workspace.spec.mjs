@@ -1,8 +1,109 @@
 import { test, expect, useRunnerTestSettings, transport, configure, create, activePty } from './runner-test-setup.mjs';
 import { assignedEntry, entry } from './single-entry-fixture.mjs';
 import { tabAction } from './runner-tab-actions.mjs';
+import { display, domain, ids, presentation } from './runner-navigation-fixture.mjs';
 
 useRunnerTestSettings();
+
+async function openLayout(page, names, groups, mode, custom) {
+  await transport(page, undefined, { auto: true, work: true });
+  await page.addInitScript(({ names, groups, mode, custom }) => {
+    const key = 'agent-runner-hub.workspace.v1';
+    if (localStorage.getItem(key)) return;
+    const tabs = names.map((name, i) => ({ id: crypto.randomUUID(), name, createdOrder: i + 1,
+      installationRoot: '/fixture/install', launchOnOpen: true }));
+    const order = tabs.map(tab => tab.id);
+    const affinities = Object.fromEntries(order.map((id, i) => [id, groups[i] + '-run']));
+    const customDomains = custom?.map((indices, i) => ({ id: crypto.randomUUID(),
+      name: 'Group ' + i, tabs: indices.map(index => order[index]) }));
+    localStorage.setItem('agent-runner-hub.installation', tabs[0].installationRoot);
+    localStorage.setItem(key, JSON.stringify({ version: 1, tabs,
+      presentation: { order, affinities, executedModes: [], customDomains } }));
+    localStorage.setItem('agent-runner-hub.preferences.v1', JSON.stringify({ version: 1, language: 'en',
+      theme: 'light', singleEntry: {}, confirmRunnerRemoval: true, domainDisplay: mode }));
+  }, { names, groups, mode, custom });
+  await page.goto('/');
+  await expect(page.locator('.runner-row')).toHaveCount(names.length);
+}
+
+const rendered = page => page.locator('.runner-domain').evaluateAll(domains =>
+  domains.map(group => Array.from(group.querySelectorAll('.runner-row .nav-row'), row => row.title)));
+
+test('execution groups preserve Unified order within each group and flatten in display order', async ({ page }) => {
+  await openLayout(page, [...'12345'], ['task', 'task', 'issue', 'direct', 'task'], 'unified');
+  expect(await rendered(page)).toEqual([[...'12345']]);
+  await display(page, 'run-mode');
+  expect(await rendered(page)).toEqual([['4'], [...'125'], ['3']]);
+  await display(page, 'unified');
+  expect(await rendered(page)).toEqual([[...'41253']]);
+});
+
+test('two execution groups flatten into one existing Custom domain', async ({ page }) => {
+  await openLayout(page, [...'12345'], ['task', 'task', 'task', 'issue', 'issue'], 'run-mode', [[4, 3, 2, 1, 0]]);
+  expect(await rendered(page)).toEqual([[...'123'], [...'45']]);
+  await display(page, 'custom');
+  expect(await rendered(page)).toEqual([[...'12345']]);
+});
+
+async function commitName(page, row, name) {
+  await tabAction(row, 'rename');
+  const editor = page.getByRole('textbox', { name: 'Runner name', exact: true });
+  await editor.fill(name);
+  await editor.press('Enter');
+  await expect(row.locator('.nav-row')).toHaveAttribute('title', name);
+}
+
+test('Custom remembers only latest display names through an execution-mode restart', async ({ page }) => {
+  await openLayout(page, [...'ABCDE'], ['task', 'task', 'issue', 'direct', 'task'], 'custom', [[0, 2, 4], [3], [1]]);
+  const memory = async () => (await presentation(page)).customDomains.map(group => group.names);
+  const original = [[...'ACE'], ['D'], ['B']];
+  expect(await rendered(page)).toEqual(original);
+  const [a, c, e, d, b] = await ids(page);
+  const row = id => page.locator(`.runner-row[data-runner-id="${id}"]`);
+  await display(page, 'unified');
+  expect(await rendered(page)).toEqual([[...'ACEDB']]);
+  await display(page, 'run-mode');
+  expect(await rendered(page)).toEqual([['D'], [...'AEB'], ['C']]);
+  await row(b).locator('.nav-row').click({ button: 'middle' });
+  await page.getByRole('dialog', { name: 'Close Runner tab' }).locator('.tab-close-confirm').click();
+  await expect(row(b)).toHaveCount(0);
+  await commitName(page, row(e), 'F');
+  await domain(page, 'task-run').locator('.add-runner').click();
+  const replacement = await page.locator('.runner-row.active').getAttribute('data-runner-id');
+  expect(replacement).not.toBe(b);
+  await commitName(page, row(replacement), 'B');
+  expect(await memory()).toEqual(original);
+  await page.reload();
+  await expect.poll(() => rendered(page)).toEqual([['D'], [...'AFB'], ['C']]);
+  expect(await memory()).toEqual(original);
+  await display(page, 'custom');
+  const latest = [[...'ACF'], ['D'], ['B']];
+  expect(await rendered(page)).toEqual(latest);
+  expect(await ids(page)).toEqual([a, c, e, d, replacement]);
+  expect(await memory()).toEqual(latest);
+  await commitName(page, row(d), 'Direct');
+  expect(await memory()).toEqual([[...'ACF'], ['Direct'], ['B']]);
+  await display(page, 'unified');
+  await commitName(page, row(a), 'a');
+  await commitName(page, row(replacement), 'E');
+  await display(page, 'custom');
+  expect(await rendered(page)).toEqual([[...'CFaE'], ['Direct'], []]);
+  expect(await memory()).toEqual([[...'CFaE'], ['Direct'], []]);
+});
+
+for (const [names, placements, expected] of [
+  ['BGBB', [[3, 1], []], [[0, 2, 3, 1], []]],
+  ['ABCDBEB', [[0, 6, 2], [3, 4, 5]], [[0, 1, 2], [3, 4, 6, 5]]],
+]) test('Custom consumes equal names in visible order and groups excess copies for ' + names, async ({ page }) => {
+  await openLayout(page, [...names], Array(names.length).fill('task'), 'unified', placements);
+  const incoming = await ids(page);
+  await display(page, 'custom');
+  const domains = (await presentation(page)).customDomains;
+  for (const [index, group] of domains.entries()) {
+    expect(await ids(domain(page, group.id))).toEqual(expected[index].map(i => incoming[i]));
+    expect(group.names).toEqual(expected[index].map(i => names[i]));
+  }
+});
 
 // Older workspace records derive the recovery hint from lastVerified on the first reopen.
 async function seedLegacyWorkspace(page) {

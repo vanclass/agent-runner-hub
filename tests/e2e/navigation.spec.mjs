@@ -170,7 +170,7 @@ test('navigation storage restores valid tabs when optional metadata is malformed
   expect(result.custom).toBe('custom');
 });
 
-test('navigation seeds both legacy orders and restores Custom membership independently', async ({ page }) => {
+test('navigation migrates the active legacy order and carries each visible sequence forward', async ({ page }) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {
     const { RunnerWorkspace, runnerWorkspaceKey } = await import('/src/hub/RunnerWorkspace.ts');
@@ -181,26 +181,34 @@ test('navigation seeds both legacy orders and restores Custom membership indepen
     }));
     const [, second, third] = tabs.map(tab => tab.id);
     localStorage.setItem(runnerWorkspaceKey, JSON.stringify({ version: 1, tabs,
-      presentation: { order: [third, second], executedModes: [], affinities: {} } }));
+      presentation: { order: [third, second], runModeOrder: [second, third], executedModes: [], affinities: {} } }));
+    const byMode = new RunnerWorkspace();
+    byMode.load('run-mode');
+    const migrated = byMode.presentation.order;
     const workspace = new RunnerWorkspace(), retained = workspace.load(), nav = new RunnerNavigation(() => {});
     nav.restore(workspace.presentation, retained);
     const names = display => nav.project(retained, display).flatMap(domain => domain.runners.map(runner => runner.name));
     const legacy = ['unified', 'run-mode'].map(names);
-    nav.initializeCustom('Default Domain', nav.project(retained, 'unified')[0].runners);
+    const change = display => nav.transition(display, nav.project(retained, nav.display).flatMap(d => d.runners), 'Default Domain');
     const move = (display, id, before) => {
       const [{ id: domain, runners }] = nav.project(retained, display);
       const capture = { domain, ids: runners.map(runner => runner.id) };
       nav.drop(retained, display, { id, before, source: capture, destination: capture }, true);
     };
     move('unified', third, null);
-    move('run-mode', second, third);
+    change('run-mode');
+    const grouped = names('run-mode');
+    move('run-mode', third, second);
+    change('custom');
+    change('unified');
     const saved = workspace.save(retained, nav.snapshot), reopened = new RunnerWorkspace();
     const reloaded = reopened.load();
     nav.restore(reopened.presentation, reloaded);
-    return { legacy, saved, orders: ['unified', 'run-mode', 'custom'].map(names) };
+    return { legacy, saved, grouped, migrated: migrated.map(id => id.at(-1)),
+      names: names('unified'), memory: nav.snapshot.customDomains[0].names };
   });
   expect(result).toEqual({ legacy: [['3', '2', '1'], ['3', '2', '1']], saved: true,
-    orders: [['2', '1', '3'], ['2', '3', '1'], ['3', '2', '1']] });
+    grouped: ['2', '1', '3'], migrated: ['2', '3'], names: ['3', '2', '1'], memory: ['3', '2', '1'] });
 });
 
 test('navigation stale drag snapshot rejects removal, membership change and cancellation', async ({ page }) => {

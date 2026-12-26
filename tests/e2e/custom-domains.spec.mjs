@@ -69,7 +69,7 @@ test('navigation Custom domain deletion preserves the last domain and removes em
   await expect(last).toBeDisabled();
   await expect(last).toHaveAccessibleDescription('At least one custom domain must remain.');
   await expect(page.getByRole('menuitem').last()).toHaveText('Delete');
-  await expect(page.getByRole('separator')).toHaveCount(1);
+  await expect(page.getByRole('menu', { name: 'Default Domain' }).getByRole('separator')).toHaveCount(1);
   await page.keyboard.press('Escape');
   await addDomain(page, first, 'Next');
   await (await deleteItem(page, 'Default Domain')).click();
@@ -253,7 +253,7 @@ for (const interaction of ['menu', 'drag']) test('navigation Custom domain move 
 
   // Ordinary allocation in another projection still uses the reordered custom top.
   await display(page, 'unified');
-  expect(await tabIds(page)).toEqual([...original[0].tabs, ...original[1].tabs]);
+  expect(await tabIds(page)).toEqual([...original[1].tabs, ...original[0].tabs]);
   await create(page);
   const allocated = await active(page).getAttribute('data-runner-id');
   await display(page, 'custom');
@@ -299,10 +299,11 @@ for (const interaction of ['menu', 'drag']) test('navigation Custom domain move 
   await destination.click({ button: 'right' });
   await expect(page.getByRole('menuitem', { name: 'Merge', exact: true })).toBeDisabled();
   await page.keyboard.press('Escape');
-  const result = [{ ...original[1], tabs: merged }];
+  const result = [{ ...original[1], tabs: merged,
+    names: [...original[1].names, 'Runner 4', ...original[0].names] }];
   expect(await layout(page)).toEqual(result);
   await display(page, 'run-mode');
-  expect(await tabIds(page)).toEqual([...original[0].tabs, ...original[1].tabs, allocated]);
+  expect(await tabIds(page)).toEqual(merged);
   await display(page, 'custom');
   await page.reload();
   await expect(titles(page)).toHaveText(['Destination']);
@@ -334,7 +335,7 @@ test('navigation Custom domain boundary drop and merge into an empty domain', as
   await expect(page.locator('[data-domain-merge-target]').getByRole('status')).toHaveText('Empty에 병합');
   await page.mouse.up();
   await expect(titles(page)).toHaveText(['Spare', 'Empty']);
-  expect(await layout(page)).toEqual([initial[2], { ...initial[1], tabs: initial[0].tabs }]);
+  expect(await layout(page)).toEqual([initial[2], { ...initial[1], tabs: initial[0].tabs, names: initial[0].names }]);
   await chooseAppPreference(page, 'settings', 'language', 'en');
   await page.keyboard.press('Escape');
   await display(page, 'unified');

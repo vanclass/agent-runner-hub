@@ -8,6 +8,25 @@ useRunnerTestSettings();
 
 const modes = ['pure-direct-run', 'direct-run', 'task-run', 'issue-run'];
 
+test('Task Run alone transfers its reordered tabs into an existing single Custom domain', async ({ page }) => {
+  await transport(page, undefined, { auto: true, work: true });
+  await configure(page);
+  await create(page);
+  await create(page);
+  await display(page, 'custom');
+  const [first, second] = await ids(page);
+  const [{ id }] = (await presentation(page)).customDomains;
+  await display(page, 'run-mode');
+  const task = domain(page, 'task-run');
+  expect(await ids(task)).toEqual([first, second]);
+  const rows = task.locator('.runner-row');
+  await hoverDrop(page, rows.last(), rows.first(), false);
+  await page.mouse.up();
+  await expect.poll(() => ids(task)).toEqual([second, first]);
+  await display(page, 'custom');
+  expect(await ids(domain(page, id))).toEqual([second, first]);
+});
+
 function expectPeerSettlement({ before, frames }, initial, expected, dragged) {
   for (const [index, id] of expected.entries()) {
     if (id === dragged) continue;
@@ -137,7 +156,7 @@ test('navigation same-list peers settle through pointer release', async ({ page 
   expectPeerSettlement(reduced.observed, reduced.initial, reduced.expected, reduced.dragged);
   expect(reduced.observed.frames.every(frame => frame.rows.every(row => row.transform === 'none'))).toBe(true);
   const settled = await presentation(page);
-  expect(settled.runModeOrder).toEqual(reduced.expected);
+  expect(settled.order).toEqual(reduced.expected);
   expect(settled.executedModes).toEqual(initial.executedModes);
   expect(settled.affinities).toEqual(initial.affinities);
 });
@@ -259,7 +278,7 @@ test('navigation production domains observe starts, persist, add and reorder wit
   await info.attach('navigation-by-mode-layout', { body: await page.screenshot(), contentType: 'image/png' });
   await display(page, 'unified');
   await expect(headings).toHaveText(['Runner']);
-  expect((await ids(page.locator('.runner-domains'))).sort()).toEqual(byModeIds.sort());
+  expect((await ids(page.locator('.runner-domains')))).toEqual(byModeIds);
   const unified = await measure();
   expect(unified[0]).toEqual(byMode[0]);
   for (const layout of [...unified, ...byMode]) {
@@ -355,7 +374,7 @@ test('navigation production domains observe starts, persist, add and reorder wit
   await expect(cursorTarget).toHaveCSS('cursor', normalCursor);
   await page.mouse.up();
   await expectDragCleared(page);
-  const savedOrder = (await presentation(page)).runModeOrder;
+  const savedOrder = (await presentation(page)).order;
   const settledRows = await rows.evaluateAll(items => items.map(row => row.getBoundingClientRect().y));
   await startHover();
   await expect.poll(async () => (await rows.first().boundingBox()).y).toBe(settledRows[1]);
@@ -392,5 +411,5 @@ test('navigation production domains observe starts, persist, add and reorder wit
   await expect(domain(page, 'issue-run').locator('.runner-row')).toHaveCount(2);
   await expect(domain(page, 'issue-run').locator(`[data-runner-id="${addedTaskId}"]`)).toBeVisible();
   await expectDragCleared(page); await page.mouse.up();
-  expect((await presentation(page)).runModeOrder).toEqual(savedOrder);
+  expect((await presentation(page)).order).toEqual(savedOrder);
 });

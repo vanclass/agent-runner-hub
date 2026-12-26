@@ -205,6 +205,7 @@ export class RunnerSessions {
       if (!tab) this.records.set(session, tab = session.tab);
       return tab;
     });
+    this.navigation.rememberCustom(tabs);
     const saved = this.workspace.save(tabs, this.navigation.snapshot);
     // Owners can roll back a refused change without another event. Read every tab again on retry.
     if (!saved) this.records = new WeakMap();
@@ -328,7 +329,7 @@ export class RunnerSessions {
     if (this.restored) return;
     this.restored = true;
     this.entry.restoreEdits();
-    const tabs = this.workspace.load();
+    const tabs = this.workspace.load(this.navigation.display);
     for (const [id, member] of live ?? []) {
       const { binding, state } = member;
       if (tabs.some(tab => tab.id === id)) continue;
@@ -437,7 +438,7 @@ export class RunnerSessions {
       session.control.tabClosing = true;
       session.control.recovery.close();
     }
-    if (this.restored) this.workspace.save([...this.sessions.values()].map(session => session.tab), this.navigation.snapshot);
+    if (this.restored) this.save();
     return this.pool.suspendPreparation();
   }
   dispose() {

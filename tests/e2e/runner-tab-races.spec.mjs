@@ -426,7 +426,7 @@ test('a Runner change leaves the projections of other tabs and unchanged rows in
     const saved = JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).tabs.map(tab => tab.workCompletionUrl?.url);
     const visible = observe(() => runners[1].session.rename('Renamed'));
     const entry = observe(() => owner.entry.setDraft('unsent'));
-    const navigation = observe(() => owner.navigation.initializeCustom('Domain', owner.getSnapshot()));
+    const navigation = observe(() => owner.navigation.transition('custom', owner.getSnapshot(), 'Domain'));
     await owner.dispose();
     return { hidden, saved, visible, entry, navigation, url };
   });

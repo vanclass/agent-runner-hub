@@ -40,7 +40,7 @@ import { InstallationDialog } from './InstallationDialog';
 import { loadRunnerInstallation, type InstallationDraft, type RunnerInstallation } from './runnerInstallation';
 import { defaultShortcuts, useHubShortcuts } from './shortcuts';
 import type { RunnerView } from './model';
-import type { DomainDisplay, RunnerPlacement } from './RunnerNavigation';
+import { visibleRunners, type RunnerPlacement } from './RunnerNavigation';
 import './hub.css';
 
 export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerView[] }) {
@@ -67,6 +67,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
         enabled: () => preferences.workCompletionUrlEnabled,
         save: singleEntryCompletionUrl => { preferences.update({ singleEntryCompletionUrl }); },
       });
+    owner.navigation.restoreDisplay(preferences.value.domainDisplay ?? 'unified');
     owner.setTerminalTheme(resolveTerminalTheme(preferences.terminalTheme, preferences.value.theme));
     owner.setPageCapacity(preferences.runnerPageRetentionCount);
     return owner;
@@ -88,17 +89,18 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
   const [retentionDays, setRetentionDays] = useState(preferences.logRetentionDays);
   const [captureLog] = useState(() => createHubLogCapture(hubLog));
   useEffect(() => captureLog(sessions), [captureLog, sessions]);
-  const [domainDisplay, setDomainDisplay] = useState<DomainDisplay>(preferences.value.domainDisplay ?? 'unified');
+  const domainDisplay = sessions.navigation.display;
   const allRunners = useMemo(() => [...fixtures, ...liveRunners], [fixtures, liveRunners]);
   const navigation = sessions.navigation.snapshot;
   const domains = useMemo(() => sessions.navigation.project(allRunners, domainDisplay),
     [sessions, allRunners, domainDisplay, navigation]);
-  const runners = domains.flatMap(domain => domain.runners);
+  const runners = visibleRunners(domains);
   const installation = sessions.poolSnapshot.installation;
   useLayoutEffect(() => {
-    if (domainDisplay !== 'custom' || !installation) return;
+    if (domainDisplay !== 'custom' || !installation || sessions.navigation.snapshot.customDomains) return;
     const restored = [...fixtures, ...sessions.getSnapshot()];
-    sessions.navigation.initializeCustom(t('sidebar.defaultDomain'), sessions.navigation.project(restored, 'unified')[0].runners);
+    const initial = sessions.navigation.project(restored, 'unified');
+    sessions.navigation.transition('custom', visibleRunners(initial), t('sidebar.defaultDomain'));
   }, [domainDisplay, installation, fixtures, sessions, t]);
   const [setup, setSetup] = useState<InstallationDraft | null>();
   const [attachmentError, setAttachmentError] = useState<string>();
@@ -290,9 +292,8 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
       if (!preferences.issue) void hubLog.retention(preferences.logRetentionDays);
     },
     onDomainDisplay: value => {
-      if (value === 'custom' && installation) sessions.navigation.initializeCustom(t('sidebar.defaultDomain'), runners);
+      sessions.navigation.transition(value, runners, t('sidebar.defaultDomain'));
       preferences.update({ domainDisplay: value });
-      setDomainDisplay(value);
     },
     onConfirmRemoval: value => { preferences.update({ confirmRunnerRemoval: value }); setConfirmRemoval(value); },
     onLanguage: language => { preferences.update({ language }); initializeHubLanguage(language); },

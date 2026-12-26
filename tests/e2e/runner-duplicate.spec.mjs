@@ -107,8 +107,16 @@ test('custom membership and an empty URL with a trigger survive reload independe
   await expect(rows(page)).toHaveCount(3);
   const stored = await workspace(page);
   expect(stored.presentation.customDomains.map(group => group.tabs)).toEqual([[], [tabId(0), id, tabId(1)]]);
+  const names = [[], ['Saved 0', 'Saved 0', 'Saved 1']];
+  expect(stored.presentation.customDomains.map(group => group.names)).toEqual(names);
   expect(stored.tabs.find(row => row.id === id).workCompletionUrl).toEqual({ url: '', trigger: 'send-revision' });
   expect(await ids(page)).toEqual([tabId(0), id, tabId(1)]);
+  await display(page, 'unified');
+  const extra = await duplicate(page);
+  expect((await workspace(page)).presentation.customDomains.map(group => group.names)).toEqual(names);
+  await display(page, 'custom');
+  expect(await ids(page)).toEqual([tabId(0), extra, id, tabId(1)]);
+  expect((await workspace(page)).presentation.customDomains[1].names).toEqual(['Saved 0', 'Saved 0', 'Saved 0', 'Saved 1']);
 });
 
 test('suspended recovery stays on the original when copying its saved selections', async ({ page }) => {

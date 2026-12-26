@@ -1,7 +1,7 @@
 import { msg, errorText, HubError, type HubText } from './i18n';
 import { productRun, type ProductRun } from './productRun';
 import { hubStorage, transientHub } from './hubStorage';
-import { emptyPresentation, type CustomDomain, type NavigationPresentation } from './RunnerNavigation';
+import { emptyPresentation, type CustomDomain, type DomainDisplay, type NavigationPresentation } from './RunnerNavigation';
 import { selector, type PageSelector } from './runnerPageStream';
 import { detachedRecovery, recoveryRecord, type DetachedRecovery, type RecoveryRecord } from './RunnerRecovery';
 import { statusIncidents, type StatusIncident } from './RunnerStatusNotifications';
@@ -83,7 +83,7 @@ function record(value: unknown): RunnerTabRecord | undefined {
 const uuidList = (value: unknown): value is string[] => Array.isArray(value)
   && value.every(id => typeof id === 'string' && uuid.test(id)) && new Set(value).size === value.length;
 
-function customDomains(value: unknown, retained: ReadonlySet<string>): CustomDomain[] | undefined {
+function customDomains(value: unknown, retained: ReadonlyMap<string, string>): CustomDomain[] | undefined {
   if (!Array.isArray(value) || !value.length) return;
   const ids = new Set<string>(), assigned = new Set<string>();
   const domains: CustomDomain[] = [];
@@ -96,19 +96,22 @@ function customDomains(value: unknown, retained: ReadonlySet<string>): CustomDom
       if (assigned.has(id)) return;
       assigned.add(id);
     }
-    domains.push({ id: domain.id, name: domain.name, tabs });
+    // Older v1 records only retained membership. Capture those names before new allocations.
+    const names = Array.isArray(domain.names) && domain.names.every(name => typeof name === 'string')
+      ? [...domain.names] : tabs.map(id => retained.get(id)!);
+    domains.push({ id: domain.id, name: domain.name, tabs, names });
   }
   return domains;
 }
 
-function presentation(value: unknown, tabs: readonly RunnerTabRecord[]): NavigationPresentation | undefined {
+function presentation(value: unknown, tabs: readonly RunnerTabRecord[], display?: DomainDisplay): NavigationPresentation | undefined {
   if (!object(value) || Object.keys(value).some(k =>
     !['executedModes', 'order', 'runModeOrder', 'affinities', 'requestedPlacements', 'customDomains'].includes(k))
     || !Array.isArray(value.executedModes) || !uuidList(value.order) || !object(value.affinities)
     || value.executedModes.some(m => !text(m) || !m)
     || new Set(value.executedModes).size !== value.executedModes.length
     || (value.runModeOrder !== undefined && !uuidList(value.runModeOrder))) return;
-  const ids = new Set(tabs.map(tab => tab.id));
+  const ids = new Map(tabs.map(tab => [tab.id, tab.name]));
   const domains = customDomains(value.customDomains, ids);
   if (value.customDomains !== undefined && !domains) return;
   const affinities: NavigationPresentation['affinities'] = {};
@@ -124,8 +127,8 @@ function presentation(value: unknown, tabs: readonly RunnerTabRecord[]): Navigat
       if (ids.has(id)) requestedPlacements[id] = mode;
     }
   }
-  return { executedModes: [...value.executedModes], order: value.order.filter(id => ids.has(id)), affinities,
-    ...(value.runModeOrder ? { runModeOrder: value.runModeOrder.filter(id => ids.has(id)) } : {}),
+  const order = display === 'run-mode' && value.runModeOrder ? value.runModeOrder : value.order;
+  return { executedModes: [...value.executedModes], order: order.filter(id => ids.has(id)), affinities,
     ...(domains ? { customDomains: domains } : {}),
     ...(Object.keys(requestedPlacements).length ? { requestedPlacements } : {}) };
 }
@@ -149,7 +152,7 @@ export class RunnerWorkspace {
     this.prepared.set(tab, text);
     return text;
   }
-  load(): RunnerTabRecord[] {
+  load(display?: DomainDisplay): RunnerTabRecord[] {
     try {
       const raw = hubStorage.getItem(runnerWorkspaceKey);
       if (raw === null) return [];
@@ -169,7 +172,7 @@ export class RunnerWorkspace {
         tabs.push({ ...tab, ...(recoveryHint ? { recoveryHint } : {}) });
       });
       if (value.presentation !== undefined) {
-        const projected = presentation(value.presentation, tabs);
+        const projected = presentation(value.presentation, tabs, display);
         if (projected) this.presentation = projected;
         else this.issue = msg('lifecycle.navigationInvalid', { previous: this.issue });
       }

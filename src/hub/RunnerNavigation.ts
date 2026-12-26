@@ -8,12 +8,11 @@ export type RunnerPlacement =
   | { kind: 'provisional'; mode: RunMode }
   | { kind: 'custom'; domainId: string }
   | { kind: 'duplicate'; source: string };
-export type CustomDomain = { id: string; name: string; tabs: string[] };
+export type CustomDomain = { id: string; name: string; tabs: string[]; names: string[] };
 export type DomainMove = { edge: 'top' | 'bottom' } | { below: string };
 export type NavigationPresentation = {
   executedModes: string[];
   order: string[];
-  runModeOrder?: string[];
   customDomains?: CustomDomain[];
   affinities: Record<string, string>;
   requestedPlacements?: Record<string, string>;
@@ -39,6 +38,32 @@ function insertTab(order: string[], id: string, peers: readonly string[], before
     : tail === undefined ? remaining.length : remaining.indexOf(tail) + 1;
   remaining.splice(index, 0, id);
   return remaining;
+}
+
+export function visibleRunners(domains: readonly RunnerDomain[]) {
+  return domains.flatMap(domain => domain.runners);
+}
+
+function restoreByName(domains: CustomDomain[], incoming: readonly RunnerView[]) {
+  const slots = new Map<string, string[][]>();
+  const layout = domains.map(domain => domain.names.map(name => {
+    const slot: string[] = [];
+    const matches = slots.get(name) ?? [];
+    matches.push(slot);
+    slots.set(name, matches);
+    return slot;
+  }));
+  // Fill remembered occurrences in order, keeping the last slot open for excess copies.
+  for (const matches of slots.values()) matches.reverse();
+  const unknown: string[] = [];
+  for (const { name, id } of incoming) {
+    const matches = slots.get(name);
+    if (!matches) unknown.push(id);
+    else if (matches.length === 1) matches[0].push(id);
+    else matches.pop()!.push(id);
+  }
+  domains.forEach((domain, index) => { domain.tabs = layout[index].flat(); });
+  domains[0].tabs.push(...unknown);
 }
 
 /** Presentation only: work/process identities and settings remain with their existing owners. */
@@ -71,7 +96,6 @@ export class RunnerNavigation {
     delete this.value.requestedPlacements?.[id];
     delete this.value.affinities[id];
     this.value.order = this.value.order.filter(candidate => candidate !== id);
-    if (this.value.runModeOrder) this.value.runModeOrder = this.value.runModeOrder.filter(candidate => candidate !== id);
     for (const domain of this.value.customDomains ?? []) {
       domain.tabs = domain.tabs.filter(candidate => candidate !== id);
     }
@@ -87,8 +111,6 @@ export class RunnerNavigation {
       };
       this.requestPlacement(id, this.groupFor(source));
       this.value.order = insert(this.ordered(existing, this.value.order).map(row => row.id));
-      if (this.value.runModeOrder)
-        this.value.runModeOrder = insert(this.ordered(existing, this.value.runModeOrder).map(row => row.id));
       const domain = this.value.customDomains?.find(domain => domain.tabs.includes(source));
       if (domain) insert(domain.tabs);
       return;
@@ -140,17 +162,41 @@ export class RunnerNavigation {
     this.value.affinities[id] = mode;
     delete this.value.requestedPlacements?.[id];
   }
-  initializeCustom(name: string, previousOrder: readonly RunnerView[]) {
-    if (this.value.customDomains) return;
-    this.value.customDomains = [{ id: crypto.randomUUID(), name, tabs: previousOrder.map(runner => runner.id) }];
+  private active: DomainDisplay = 'unified';
+  get display() { return this.active; }
+  restoreDisplay(display: DomainDisplay) { this.active = display; }
+
+  transition(display: DomainDisplay, incoming: readonly RunnerView[], defaultName: string) {
+    if (display === this.active && (display !== 'custom' || this.value.customDomains)) return;
+    if (this.active === 'custom') this.rememberCustom(incoming);
+    this.active = display;
+    const order = incoming.map(row => row.id);
+    if (display === 'custom') {
+      const domains = this.value.customDomains ??= [
+        { id: crypto.randomUUID(), name: defaultName, tabs: [], names: [] },
+      ];
+      if (domains.length === 1) domains[0].tabs = order;
+      else restoreByName(domains, incoming);
+      this.rememberCustom(incoming);
+    } else this.value.order = order;
     this.changed();
+  }
+  rememberCustom(tabs: readonly Pick<RunnerView, 'id' | 'name'>[]) {
+    if (this.active !== 'custom' || !this.value.customDomains) return;
+    const names = new Map(tabs.map(tab => [tab.id, tab.name]));
+    for (const domain of this.value.customDomains) {
+      const next = domain.tabs.flatMap(id => names.get(id) ?? []);
+      if (next.length === domain.names.length && next.every((name, i) => name === domain.names[i])) continue;
+      domain.names = next;
+      this.revise();
+    }
   }
   addDomain(after: string, name: string) {
     const domains = this.value.customDomains;
     const index = domains?.findIndex(domain => domain.id === after) ?? -1;
     if (!domains || index < 0) return;
     const id = crypto.randomUUID();
-    domains.splice(index + 1, 0, { id, name, tabs: [] });
+    domains.splice(index + 1, 0, { id, name, tabs: [], names: [] });
     this.changed();
     return id;
   }
@@ -209,8 +255,7 @@ export class RunnerNavigation {
         kind: 'custom', id, name, runners: tabs.flatMap(tab => byId.get(tab) ?? []),
       }));
     }
-    const order = display === 'run-mode' ? this.value.runModeOrder ?? this.value.order : this.value.order;
-    const ordered = this.ordered(runners, order);
+    const ordered = this.ordered(runners, this.value.order);
     if (display === 'unified') return [{ kind: 'unified', id: 'runner', runners: ordered }];
     return runModes.map(mode => ({ kind: 'run-mode' as const, id: mode, runners: ordered.filter(runner => this.groupFor(runner.id) === mode) }))
       .filter(domain => domain.runners.length > 0);
@@ -237,15 +282,10 @@ export class RunnerNavigation {
       const target = domains.find(domain => domain.id === destination.domain);
       if (target?.kind === 'run-mode' && source.domain !== destination.domain) this.requestPlacement(id, target.id);
       const projected = this.project(runners, display);
-      const order = projected.flatMap(domain => domain.runners.map(row => row.id));
+      const order = visibleRunners(projected).map(row => row.id);
       const peers = projected.find(domain => domain.id === destination.domain)?.runners
         .filter(row => row.id !== id).map(row => row.id) ?? [];
-      const updated = insertTab(order, id, peers, before);
-      if (display === 'run-mode') this.value.runModeOrder = updated;
-      else {
-        this.value.runModeOrder ??= this.value.order;
-        this.value.order = updated;
-      }
+      this.value.order = insertTab(order, id, peers, before);
     }
     this.changed();
   }
