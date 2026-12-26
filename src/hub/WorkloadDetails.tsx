@@ -1,4 +1,5 @@
 import { useHubTranslation } from './i18n';
+import { residualText } from './WorkloadDeletion';
 import { Review } from './ProjectDiagnostic';
 import { WorkloadDecisionDialog } from './WorkloadExportDialog';
 import type { PresentedWorkload } from './WorkloadInventoryList';
@@ -11,6 +12,12 @@ export function CandidateEvidence({ candidate }: { candidate: Candidate }) {
 }
 
 function InventoryEvidence({ row }: { row: InventoryRow }) {
+  const { t } = useHubTranslation();
+  if (row.unresolved?.length) return <>
+    <div className="workload-residuals">{residualText(row)}</div>
+    <details><summary>{t('workloads.resultDetails')}</summary><Review value={{ workload: row.workload,
+      last_deletion_attempt: row.last_deletion_attempt ?? null, unresolved: row.unresolved }} /></details>
+  </>;
   return <Review value={{ workload: row.workload, folder: row.folder, ...(row.origin ? { origin: row.origin } : {}),
     ...(row.classification ? { classification: row.classification } : {}),
     ...(row.classification_evidence ? { classification_evidence: row.classification_evidence } : {}),

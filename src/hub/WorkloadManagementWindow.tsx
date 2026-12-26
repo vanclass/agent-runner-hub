@@ -60,11 +60,20 @@ export function WorkloadManagement() {
     takeDecision();
   };
   const [folderIssue, setFolderIssue] = useState<{ key?: string; path: string; detail: Diagnostic }>();
-  const inventoryState = useWorkloadInventory(connection, filter, kind, projectIndex, roleIndex);
+  const [opening, setOpening] = useState(0);
+  const inventoryState = useWorkloadInventory(connection, filter, kind, projectIndex, roleIndex, opening,
+    (scope, value) => presentation.reconcile(scope, value));
   const { action, scope, key, projects, issue, observation, inventory, candidates, records } = inventoryState;
 
   const presentation = useWorkloadManagementPresentation((requestId, token) =>
     operations.cancelFromPanel(requestId, token, cancelActivity),
+  ({ target, label }) => {
+    const workload = target.workload;
+    if (!workload || reservations.has(identityKey(workload)) || !allows('cleanup.start') ||
+        decisions.some(item => item.kind === 'delete' && item.items.some(other =>
+          identityKey(other.target.workload) === identityKey(workload)))) return;
+    dispatch({ kind: 'delete', targets: [{ target: { ...target, workload }, label, retry: true }] });
+  },
   (member, outcome, detail) => operations.recordResolution(member, outcome, detail));
   const operations = useWorkloadOperations(inventoryState.apply, presentation.observe, presentation.bind);
   const { log, reservations, run, local, actions, actionReady, startAction, respondAction } = operations;
@@ -96,6 +105,7 @@ export function WorkloadManagement() {
       if (!live || !destination) return;
       setSettlementSource(destination.settlementSource);
       discovery.navigate(destination);
+      setOpening(value => value + 1);
     }
     const appearance = listenWorkload<Appearance>('appearance', appearanceChanged);
     const dest = listenWorkload('destination', () => { void destinationChanged().catch(() => {}); });
@@ -120,7 +130,13 @@ export function WorkloadManagement() {
     }
   }
 
-  const rows = (observation?.rows ?? []).map(row => presentWorkload(row, records, reservations));
+  const rows = (observation?.rows ?? []).map(row => {
+    const presented = presentWorkload(row, records, reservations);
+    if (appearance.language === 'ko' && presented.inventory?.title_kr) presented.title = presented.inventory.title_kr;
+    return presented;
+  });
+  const deletionLabel = decision?.kind === 'delete' && decision.items.every(item => item.retry)
+    ? 'workloads.retryDeletion' : 'workloads.cleanSelected';
   const origin = action === 'settle' ? settlementSource : undefined;
   const selectable = origin ? rows.filter(row => row.candidate && matchesDetachedSettlement(row.candidate, origin.detached)) : rows;
   const { statuses, activeStatus, visible } = filterWorkloadRows(selectable, discovery, appearance.language);
@@ -291,7 +307,7 @@ export function WorkloadManagement() {
         void perform(() => exports.submitBatch(exports.batch!, strategies));
       }} />}
     {decision && !details && <DecisionDialog key={decision.requestId} title={decision.kind === 'resolve' ? t(actionLabels[decision.action])
-      : t(decision.kind === 'cleanup' ? 'workloads.cleanup' : decision.kind === 'delete' ? 'workloads.cleanSelected' : 'workloads.editTag')}
+      : t(decision.kind === 'cleanup' ? 'workloads.cleanup' : decision.kind === 'delete' ? deletionLabel : 'workloads.editTag')}
       close={closeDecision}>
       {'label' in decision && <p className="workload-decision-label">{decision.label}</p>}
       {decision.kind === 'delete' && <>
@@ -307,10 +323,10 @@ export function WorkloadManagement() {
             event.currentTarget.disabled = true;
             takeDecision();
             setActivity(undefined); setLogShown(true);
-            void submitWorkloadBatch(decision.items, ({ requestId, target, label }, registered) =>
-              run({ method: 'cleanup.start', requestId, target, params: target,
+            void submitWorkloadBatch(decision.items, ({ requestId, target, label, retry }, registered) =>
+              run({ method: 'cleanup.start', retry, requestId, target, params: target,
                 identity: target.workload.identity, displayTarget: label }, true, registered));
-          }}>{t('workloads.cleanSelected')}</button></div>
+          }}>{t(deletionLabel)}</button></div>
       </>}
       {decision.kind === 'cleanup' && <>
         <p>{t(decision.policy === 'extended' ? 'workloads.extendedConsequence' : 'workloads.bulkConsequence')}</p>

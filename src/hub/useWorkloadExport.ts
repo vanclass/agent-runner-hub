@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import { submitWorkloadBatch, type useWorkloadOperations } from './useWorkloadOperations';
 import { same } from './runnerConfigContract';
 import {
-  workloadResult, WorkloadRequestError, type ExportPlan, type ExportSelection, type ExternalWorkBinding, type Inventory,
+  discarded, workloadResult, WorkloadRequestError, type ExportPlan, type ExportSelection, type ExternalWorkBinding, type Inventory,
   type Selector, type Identity,
 } from './workloadManagement';
 
@@ -17,8 +17,9 @@ export type ExportStrategy = 'numbered' | 'overwrite';
 type Operations = Pick<ReturnType<typeof useWorkloadOperations>, 'run' | 'local'>;
 
 function resolveTask(inventory: Inventory, { scope, taskNumber }: Extract<ExportSelection, { taskNumber: string }>): ExactSelector {
-  const matches = inventory.rows.filter(({ workload, origin: target }) => same(target, scope.project) && workload.kind === 'task-run'
-    && workload.identity === taskNumber && typeof workload.target_folder === 'string' && workload.target_folder.trim());
+  const matches = inventory.rows.filter(row => !discarded(row) && same(row.origin, scope.project)
+    && row.workload.kind === 'task-run' && row.workload.identity === taskNumber
+    && typeof row.workload.target_folder === 'string' && row.workload.target_folder.trim());
   if (matches.length !== 1) throw unavailable('WORKLOAD_SELECTION_UNAVAILABLE');
   return { scope, workload: matches[0].workload };
 }

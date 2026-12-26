@@ -2,6 +2,7 @@ import { useHubTranslation } from './i18n';
 import { DiagnosticDetails, Review } from './ProjectDiagnostic';
 import { formatHubTimestamp } from './HubLog';
 import { activeActivity, effectDetails, workloadCancelToken, type Activity } from './useWorkloadOperations';
+import { residualText } from './WorkloadDeletion';
 import { methodLabels, statusLabels, type Effect } from './workloadManagement';
 import type { Json } from './projectManagement';
 import { OperationGroupSummary } from './HubOperationPanel';
@@ -9,13 +10,19 @@ import { summarizeOperationGroup } from './HubOperations';
 import { workloadRow, type WorkloadGroup } from './WorkloadManagementPresentation';
 import { projectWorkloadActivity } from './WorkloadOperationPresentation';
 
-export function WorkloadStatus({ status }: { status: string }) {
+export function WorkloadStatus({ status, remaining }: { status: string; remaining?: number }) {
   const { t } = useHubTranslation();
-  return <span className="workload-status" data-status={status}>{statusLabels[status] ? t(statusLabels[status]) : status}</span>;
+  return <span className="workload-status" data-status={status}>{status === 'deletion_incomplete' && remaining != null
+    ? t('workloads.remainingDeletion', { count: remaining }) : statusLabels[status] ? t(statusLabels[status]) : status}</span>;
 }
 
 function EffectResult({ effect }: { effect: Effect }) {
   const { t } = useHubTranslation();
+  if (effect.outcome === 'deletion_incomplete') return <div className="workload-effect">
+    <strong>{effect.workload?.identity}</strong>
+    <div className="workload-residuals">{residualText(effect)}</div>
+    <details><summary>{t('workloads.resultDetails')}</summary><Review value={effect as Json} /></details>
+  </div>;
   const cleanup = effect.primary_removed !== undefined || effect.secondary_outcomes !== undefined;
   const primary = effect.primary_removed || (cleanup && (effect.category == null || effect.category === 'workload'));
   const details = cleanup ? effect as Json : effectDetails(effect);
@@ -116,7 +123,7 @@ export function WorkloadManagementLog({ log, groups = [], shown, selected, toggl
           {log.filter(entry => !entry.requestId || !grouped.has(entry.requestId)).map(entryButton)}
         </nav>
         {item && <div className="workload-log-detail">
-          <h3>{action(item)} <WorkloadStatus status={item.outcome} /></h3>
+          <h3>{action(item)} <WorkloadStatus status={item.outcome} remaining={item.operation?.result?.remaining_count} /></h3>
           <div className="workload-meta"><time>{formatHubTimestamp(item.time)}</time> · {item.identity}</div>
           {item.outcome === 'outcome_unknown' &&
             <p>{t(item.awaitingReceipt ? 'workloads.awaitingFinalReceipt' : 'workloads.uncertain')}</p>}

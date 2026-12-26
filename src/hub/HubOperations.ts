@@ -11,6 +11,9 @@ export type HubOperation = {
   facts?: readonly HubText[];
   cancel?: { label: HubText; run: () => void };
   detail?: HubText;
+  cleanupOutcome?: string;
+  residuals?: import('./workloadManagement').Residual[];
+  retryDeletion?: () => void;
   awaitingReceipt?: boolean;
   uncertain?: boolean;
   domainProgress?: boolean;
@@ -35,8 +38,8 @@ export function summarizeOperationGroup({ children }: HubOperationGroup) {
     : children.some(child => child.status === 'running') ? 'running'
     : children.some(child => child.status === 'pending') ? 'pending'
     : problem ? 'problem' : children.every(child => child.status === 'cancelled') ? 'cancelled' : 'success';
-  const counts = { running: 0, pending: 0, decision: 0, success: 0, cancelled: 0, problem: 0, uncertain: 0 };
-  for (const child of children) counts[child.uncertain || child.awaitingReceipt ? 'uncertain' : child.status]++;
+  const counts = { running: 0, pending: 0, decision: 0, success: 0, cancelled: 0, problem: 0, deletionIncomplete: 0, uncertain: 0 };
+  for (const child of children) counts[child.uncertain || child.awaitingReceipt ? 'uncertain' : child.cleanupOutcome === 'deletion_incomplete' ? 'deletionIncomplete' : child.status]++;
   return { completed, total: children.length, problem, status, counts,
     dismissible: problem && !children.some(active) };
 }

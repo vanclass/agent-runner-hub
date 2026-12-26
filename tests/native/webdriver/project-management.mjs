@@ -23,7 +23,7 @@ const organizationSettingId = 'project.metadata.organization_name';
 const entry = id => '[data-entry-id=' + JSON.stringify(id) + ']';
 const options = { timeout: startupMs, windowsHide: true };
 
-export async function disposableInstallation(installed, profile, { configureProject = true, managed = false } = {}) {
+export async function disposableInstallation(installed, profile, { configureProject = true, managed = false, deletion = false } = {}) {
   if (!installed) throw new BlockedPrerequisite('Pass --runner-root for the verified installed Runner.');
   const root = path.join(profile, 'project-fixture');
   await fs.mkdir(root);
@@ -37,6 +37,7 @@ export async function disposableInstallation(installed, profile, { configureProj
   const runGit = args => exec(git, ['-C', root, ...args], { ...options, env });
   try {
     await exec(git, ['-C', installed, 'archive', '-o', archive, 'HEAD', '--', 'src', 'tests/support',
+      ...(deletion ? ['tests/test_task_workload_presentation.py'] : []),
       ...(managed ? ['tests/test_issue_run_role_app_server.py'] : []),
       'resources', 'tools', 'docs', '.agent', '.codex', '.gitignore', 'AGENTS.md',
       'config.json', 'source_topology_contract.json', '.gpt/instruction/fixed_format_rules.md'], { ...options, env });

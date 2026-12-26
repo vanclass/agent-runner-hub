@@ -3,11 +3,11 @@ import { t, type MessageKey } from './i18n';
 import { WorkloadIcon } from './WorkloadIcons';
 import type { PresentedWorkload } from './WorkloadInventoryList';
 import {
-  actionDelivery, actionLabels, identityKey, supportsScope,
+  actionDelivery, actionLabels, discarded, retryable, identityKey, supportsScope,
   type Action, type Candidate, type Identity, type Scope, type Selector, type WorkloadCatalog,
 } from './workloadManagement';
 
-export type WorkloadTarget = { target: Selector & { workload: Identity }; label: string; folder?: string };
+export type WorkloadTarget = { target: Selector & { workload: Identity }; label: string; folder?: string; retry?: boolean };
 export type RowCommand =
   | { kind: 'details'; row: PresentedWorkload }
   | { kind: 'folder' | 'export' | 'delete' | 'cancel'; targets: WorkloadTarget[] }
@@ -22,7 +22,7 @@ function exactTargets(rows: PresentedWorkload[], scope: Scope, source: (row: Pre
     if (!record) continue;
     const key = identityKey(record.workload);
     if (!targets.has(key)) targets.set(key, { target: { scope, workload: record.workload },
-      label: row.title ?? record.workload.identity, folder: record.folder });
+      label: row.title ?? record.workload.identity, retry: discarded(record), folder: discarded(record) ? undefined : record.folder });
   }
   return [...targets.values()];
 }
@@ -51,7 +51,7 @@ export function rowActionGroups(rows: PresentedWorkload[], context: {
     information.push(item('tag', 'workloads.editTag', { kind: 'tag', item: targets[0], tag: row.tag ?? '' }));
   for (const next of ['recover', 'reissue', 'settle'] as const) {
     if (next === action) {
-      const candidates = rows.flatMap(row => row.candidate && actionDelivery(next, row.candidate)
+      const candidates = rows.flatMap(row => !discarded(row.inventory) && row.candidate && actionDelivery(next, row.candidate)
         ? [{ candidate: row.candidate, label: row.title || row.identity || t('workloads.unavailable') }] : []);
       if (candidates.length)
         runner.push(item(next, actionLabels[next], { kind: 'deliver', action: next, scope, candidates }, !actionReady));
@@ -61,8 +61,11 @@ export function rowActionGroups(rows: PresentedWorkload[], context: {
     }
   }
   const capability = connection.catalog.kinds.find(entry => entry.kind === scope.kind);
-  if (targets.length && capability?.cleanup && allows('cleanup.start'))
-    cleanup.push(item('delete', 'workloads.cleanSelected', { kind: 'delete', targets }));
+  const deletable = exactTargets(rows, scope, row =>
+    discarded(row.inventory) && (row.reservation || !retryable(row.inventory)) ? undefined : row.inventory);
+  if (deletable.length && capability?.cleanup && allows('cleanup.start'))
+    cleanup.push(item('delete', deletable.every(item => item.retry) ? 'workloads.retryDeletion' : 'workloads.cleanSelected',
+      { kind: 'delete', targets: deletable }));
   const waiting = exactTargets(rows, scope, row => row.reservation?.can_cancel ? row.inventory : undefined);
   if (waiting.length && allows('cleanup.cancel'))
     cleanup.push(item('cancel', 'workloads.cancelWaiting', { kind: 'cancel', targets: waiting }));

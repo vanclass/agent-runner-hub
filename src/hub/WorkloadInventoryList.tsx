@@ -3,7 +3,7 @@ import { HubContextMenu, type ContextMenuAnchor, type ContextMenuItem } from './
 import { WorkloadIcon } from './WorkloadIcons';
 import { useHubTranslation } from './i18n';
 import { WorkloadStatus } from './WorkloadManagementLog';
-import { candidateKey, candidateStatus, identityKey,
+import { candidateKey, candidateStatus, discarded, identityKey,
   type Candidate, type InventoryRow, type Reservation } from './workloadManagement';
 
 export type WorkloadRow = InventoryRow | Candidate;
@@ -15,7 +15,8 @@ export function presentWorkload(row: WorkloadRow, records: Records, reservations
   const id = row.workload && identityKey(row.workload);
   const history = id ? records.history.get(id) : undefined;
   const recorded = 'eligible' in row ? undefined : row;
-  const inventory = history ?? (id ? records.cleanup.get(id) : undefined) ?? recorded;
+  const cleanup = id ? records.cleanup.get(id) : undefined;
+  const inventory = discarded(recorded) ? recorded : history ?? cleanup ?? recorded;
   const observed = recorded ?? inventory;
   const display = candidate?.display;
   const candidateMetadata = display && typeof display === 'object' && !Array.isArray(display) ? display : undefined;
@@ -27,11 +28,13 @@ export function presentWorkload(row: WorkloadRow, records: Records, reservations
     title: inventory?.title || row.title || identity,
     origin: inventory?.origin ?? row.origin,
     identity,
-    history,
+    history: discarded(observed) ? undefined : history,
     inventory: observed,
-    classification: observed?.classification,
+    classification: discarded(observed) ? 'deletion_incomplete' : observed?.classification,
     eligibility: candidate && candidateStatus(candidate),
-    reservation: (id && reservations.get(id)) || undefined,
+    reservation: (id && reservations.get(id)) || (observed?.reservation ? {
+      workload: observed.workload, state: observed.reservation, can_cancel: observed.actions.includes('cleanup.cancel'),
+    } : undefined),
     lastUsed: inventory?.last_used ?? (typeof candidateMetadata?.last_used === 'string' ? candidateMetadata.last_used : undefined),
     tag: inventory?.tag,
     candidate,
@@ -42,7 +45,7 @@ export type PresentedWorkload = ReturnType<typeof presentWorkload>;
 
 export function WorkloadBadges({ row }: { row: PresentedWorkload }) {
   return <span className="workload-badges">
-    {row.classification && <WorkloadStatus status={row.classification} />}
+    {row.classification && <WorkloadStatus status={row.classification} remaining={row.inventory?.remaining_count} />}
     {row.eligibility && <WorkloadStatus status={row.eligibility} />}
     {row.reservation && <WorkloadStatus status={row.reservation.state} />}
   </span>;

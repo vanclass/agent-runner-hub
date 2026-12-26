@@ -3,6 +3,7 @@ import { isTauri } from '@tauri-apps/api/core';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { operationHasProblem, summarizeOperationGroup, type HubOperation,
   type HubOperationEntry, type HubOperationGroup } from './HubOperations';
+import { residualText } from './WorkloadDeletion';
 import { useHubTranslation } from './i18n';
 import type { ExternalUsage } from './ExternalWorkPresentation';
 import './hubOperationPanel.css';
@@ -92,11 +93,14 @@ function ExternalWorkUsage({ usage }: { usage: ExternalUsage }) {
 }
 
 function OperationRow({ row, dismiss }: { row: HubOperation; dismiss?: () => void }) {
-  const { tr } = useHubTranslation();
+  const { t, tr } = useHubTranslation();
   const [open, setOpen] = useState(false);
   const opener = useRef<HTMLButtonElement>(null);
   const close = () => { setOpen(false); opener.current?.focus({ preventScroll: true }); };
   const label = tr(row.label);
+  const inlineOutcome = row.cleanupOutcome === 'deletion_incomplete' || row.cleanupOutcome === 'partial';
+  const diagnostic = [row.residuals && residualText({ unresolved: row.residuals }), tr(row.detail)]
+    .filter(Boolean).join('\n\n');
   const target = tr(row.target);
   return <li data-operation-id={row.id} data-status={row.status} onKeyDown={event => {
     if (open && event.key === 'Escape') {
@@ -114,18 +118,21 @@ function OperationRow({ row, dismiss }: { row: HubOperation; dismiss?: () => voi
       </span>
       <span className="operation-name">{tr(row.name)}</span>
       <span className="operation-target">{target}</span>
-      {!dismiss && <span className="operation-outcome">{label}</span>}
+      {(!dismiss || inlineOutcome) && <span className="operation-outcome">{label}</span>}
     </button>
     {open && <div className="operation-detail">
       <div className="operation-full-target">{row.fullTarget ?? target}</div>
-      <div className="operation-state">{label}</div>
+      {!inlineOutcome && <div className="operation-state">{label}</div>}
+      {row.retryDeletion && <div className="operation-detail-actions">
+        <button type="button" onClick={row.retryDeletion}>{t('workloads.retryDeletion')}</button>
+      </div>}
       {row.progress && <OperationProgress {...row.progress} />}
       {row.facts?.map((fact, index) => <div key={index}>{tr(fact)}</div>)}
       {row.cancel && <div className="operation-detail-actions">
         <button type="button" onClick={row.cancel.run}>{tr(row.cancel.label)}</button>
       </div>}
       {(row.detail || row.status === 'problem') &&
-        <OperationDiagnostic detail={tr(row.detail)} onClose={close}
+        <OperationDiagnostic detail={diagnostic} onClose={close}
           onDismiss={row.status === 'problem' ? dismiss : undefined} />}
     </div>}
   </li>;
@@ -169,8 +176,9 @@ export function OperationGroupSummary({ group }: { group: HubOperationGroup }) {
   const states = [
     t('operations.groupCounts.running', { count: counts.running }),
     t('operations.groupCounts.pending', { count: counts.pending }),
-    counts.success > 0 && t('operations.groupCounts.success', { count: counts.success }),
-    counts.problem > 0 && t('operations.groupCounts.problem', { count: counts.problem }),
+    (counts.success > 0 || counts.deletionIncomplete > 0) && t('operations.groupCounts.success', { count: counts.success }),
+    counts.deletionIncomplete > 0 && t('workloads.incompleteCount', { count: counts.deletionIncomplete }),
+    (counts.problem > 0 || counts.deletionIncomplete > 0) && t('operations.groupCounts.problem', { count: counts.problem }),
     counts.cancelled > 0 && t('operations.groupCounts.cancelled', { count: counts.cancelled }),
     counts.uncertain > 0 && t('operations.groupCounts.uncertain', { count: counts.uncertain }),
     counts.decision > 0 && t('operations.groupCounts.decision', { count: counts.decision }),

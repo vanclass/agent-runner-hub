@@ -76,11 +76,12 @@ async function boot(page) {
           case 'plugin:event|emit_to':
             if (args.event.startsWith('workload-action-')) fixture.actions.push(args);
             if (args.event === 'workload-management-result') (fixture.results ??= []).push(args.payload);
-            if (args.event === 'workload-management-operation' || args.event === 'workload-management-operation-cancel') {
+            if (args.event === 'workload-management-operation' || args.event === 'workload-management-operation-cancel' || args.event === 'workload-management-operation-retry') {
               (fixture.panelEvents ??= []).push(args);
               emit(args.event, args.payload);
             }
             return;
+          case 'plugin:clipboard-manager|write_text': fixture.copied = args.text; return;
           case 'workload_management_appearance': return { language: 'en', theme: 'light' };
           case 'workload_management_destination': {
             const destination = fixture.destination ?? null;
@@ -117,6 +118,256 @@ async function mountPanel(page) {
   await expect.poll(() => page.evaluate(() => window.fixture.panelListening() && !!window.fixture.externalObservation)).toBe(true);
   return page.locator('.hub-operation-panel');
 }
+
+async function residualBatch(page, size) {
+  await boot(page);
+  const panel = await mountPanel(page);
+  await page.evaluate(size => {
+    const f = window.fixture;
+    const all = Array.from({ length: size }, (_, i) => ({
+      ...f.rows[0], title: 'Example ' + (100 + i), title_kr: '검증된 제목 ' + (100 + i),
+      workload: { ...f.rows[0].workload, kind: 'task-run', target_folder: 'Original', identity: String(100 + i) },
+    }));
+    f.live = structuredClone(all);
+    f.reply = (method, params) => {
+      if (method === 'inventory') return { outcome: 'success', result: { rows: structuredClone(f.live),
+        complete: true, failures: [], omitted_failures: 0, bulk_cleanup: [], cancel_project_waiting: false } };
+      if (method === 'cleanup.start') return { outcome: 'accepted', result: { operation_id: params.workload.identity } };
+      if (method !== 'operations.get') return;
+      const id = params.operation_id;
+      const { workload } = all.find(row => row.workload.identity === id);
+      const current = f.live.find(row => row.workload.identity === id);
+      const unresolved = current?.unresolved?.slice(1) ?? (Number(id) < 103 ? [
+        { resource_kind: 'file', operation: 'unlink', failure_code: 'sharing', winerror: 32,
+          path: 'C:\\runs\\' + 'deep-folder\\'.repeat(15) + 'occupied.txt', native_detail: 'sharing violation' },
+        { resource_kind: 'directory', operation: 'enumerate', failure_code: 'permission', winerror: 5,
+          path: '/private/blocked', observation_failure: { failure_code: 'observe_failed', stderr: 'line one\nline two' } },
+      ] : []);
+      const state = { deletion_state: 'deletion_incomplete', unresolved, remaining_count: unresolved.length,
+        retry_available: true, actions: ['cleanup.start'] };
+      if (unresolved.length) Object.assign(current, state);
+      else f.live = f.live.filter(row => row !== current);
+      return { outcome: 'success', result: { state: 'settled', operation_id: id, kind: 'cleanup', result:
+        unresolved.length ? { ...state, workload, status: 'partial', outcome: 'deletion_incomplete' }
+          : { workload, status: 'removed', outcome: 'removed' } } };
+    };
+  }, size);
+  await page.locator('.workload-scopes').getByRole('button', { name: 'Task Run' }).click();
+  await expect(workloadRow(page, '100')).toBeVisible();
+  await workloadRow(page, '100').focus();
+  await page.keyboard.press('Control+a');
+  await additional(page, 'Delete Workload');
+  await page.getByRole('dialog').getByRole('button', { name: 'Delete Workload' }).click();
+  await expect(workloadRow(page, '100')).toContainText('Deletion incomplete · 2 remaining');
+  return panel;
+}
+
+test('counts six deletions and retries only the exact residual task from the narrow panel', async ({ page }, info) => {
+  const panel = await residualBatch(page, 6);
+  await page.evaluate(() => window.fixture.updates('workload-management-appearance', { language: 'ko', theme: 'black' }));
+  await expect(workloadRow(page, '100')).toContainText('삭제 미완료 · 2개');
+  await expect(workloadRow(page, '100')).toContainText('검증된 제목');
+  await page.screenshot({ path: info.outputPath('history.png') });
+  await panel.locator('.operation-toggle').click();
+  const group = panel.locator('.operation-group-row');
+  await group.click();
+  const counts = panel.locator('.operation-counts');
+  for (const label of ['성공 3개', '삭제 미완료 3개', '실패 0개']) await expect(counts).toContainText(label);
+  await expect(panel.locator('.operation-children > li')).toHaveCount(6);
+  await expect(panel.locator('progress')).toHaveAttribute('value', '6');
+  const child = panel.locator('.operation-children > li').filter({ hasText: 'Example 100' });
+  await child.locator('.operation-row').click();
+  await expect(child.getByText('삭제 미완료 · 2개', { exact: true })).toHaveCount(1);
+  await expect(child.locator('pre')).toContainText('occupied.txt');
+  await expect(child.locator('pre')).toContainText('/private/blocked');
+  expect(await panel.evaluate(node => [node.offsetWidth, node.scrollWidth <= node.clientWidth])).toEqual([240, true]);
+  await panel.screenshot({ path: info.outputPath('batch.png') });
+  await child.locator('.operation-detail-actions button').first().click();
+  await expect(page.getByRole('dialog')).toContainText('Example 100');
+  await expect(page.locator('dialog .workload-danger')).toHaveText('삭제 재시도');
+  await page.screenshot({ path: info.outputPath('retry.png') });
+  await page.locator('dialog .workload-danger').click();
+  await expect(workloadRow(page, '100')).toContainText('삭제 미완료 · 1개');
+  expect(await page.evaluate(() => window.fixture.requests.filter(r => r.method === 'cleanup.start')
+    .map(r => r.params.workload.identity))).toEqual(['100', '101', '102', '103', '104', '105', '100']);
+});
+
+test('manual reconciliation and dismissal preserve original removal and observation failures', async ({ page }, info) => {
+  await page.setViewportSize({ width: 680, height: 495 });
+  const panel = await residualBatch(page, 1);
+  await discovery(page).selectOption('cleanup');
+  await page.getByRole('combobox', { name: 'Status' }).selectOption('classification:deletion_incomplete');
+  const row = workloadRow(page, '100');
+  await row.click({ button: 'right' });
+  await expect(page.getByRole('menuitem', { name: 'Retry deletion' })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: /Recover|Reissue|Publish|Export/ })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await panel.locator('.operation-toggle').click();
+  await panel.locator('.operation-row').click();
+  const text = await panel.locator('pre').innerText();
+  for (const fact of ['File in use', 'Access denied', 'observe_failed', 'line one\nline two']) expect(text).toContain(fact);
+  await panel.screenshot({ path: info.outputPath('single.png') });
+  await panel.getByRole('button', { name: /Copy/ }).first().click();
+  expect(await page.evaluate(() => window.fixture.copied)).toBe(text);
+  await panel.getByRole('button', { name: 'Remove from list' }).click();
+  await expect(panel).toHaveCount(0);
+  await expect(row).toContainText('2 remaining');
+  await page.evaluate(() => {
+    const [record] = window.fixture.live;
+    record.unresolved.shift();
+    record.remaining_count = 1;
+  });
+  await page.getByRole('button', { name: 'Refresh' }).click();
+  await expect(row).toContainText('1 remaining');
+  await additional(page, 'Details');
+  await expect(page.getByRole('dialog')).toContainText('Additional observation failure');
+  await page.screenshot({ path: info.outputPath('details.png') });
+  await page.keyboard.press('Escape');
+  await page.evaluate(() => { window.fixture.live = []; window.fixture.navigate('manage'); });
+  await expect(row).toHaveCount(0);
+  await discovery(page).selectOption('cleanup');
+  await expect(row).toHaveCount(0);
+  await expect(panel).toHaveCount(0);
+});
+
+test('preserves ordered mixed selection and ignores delayed residual observations', async ({ page }) => {
+  const panel = await residualBatch(page, 2);
+  await page.evaluate(() => {
+    const f = window.fixture;
+    f.live.push({ ...f.rows[0], workload: { ...f.live[0].workload, identity: '104' }, title: 'Ordinary' });
+    const reply = f.reply;
+    f.reply = (method, params) => {
+      if (method === 'operations.get' && params.operation_id === '104') {
+        const [row] = f.live.splice(f.live.findIndex(item => item.workload.identity === '104'), 1);
+        return { outcome: 'success', result: { state: 'settled', operation_id: '104',
+          result: { status: 'already_absent', outcome: 'already_absent', workload: row.workload } } };
+      }
+      return reply(method, params);
+    };
+  });
+  const refresh = page.getByRole('button', { name: 'Refresh' });
+  await refresh.click();
+  await expect(workloadRow(page, '104')).toBeVisible();
+  const selectAll = async label => {
+    await workloadRow(page, '100').focus();
+    await page.keyboard.press('Control+a');
+    await additional(page, label);
+    await page.getByRole('dialog').getByRole('button', { name: label }).click();
+  };
+  await selectAll('Delete Workload');
+  await expect(workloadRow(page, '104')).toHaveCount(0);
+  await expect(page.locator('.workload-row')).toHaveText([/1 remaining/, /1 remaining/]);
+  await page.evaluate(() => {
+    const f = window.fixture;
+    const reply = f.reply;
+    f.reply = (method, params) => {
+      if (method !== 'inventory' || f.resume) return reply(method, params);
+      const old = reply(method, params);
+      return new Promise(resolve => { f.resume = () => resolve(old); });
+    };
+  });
+  await refresh.click();
+  await expect.poll(() => page.evaluate(() => !!window.fixture.resume)).toBe(true);
+  await selectAll('Retry deletion');
+  await expect(page.locator('.workload-row')).toHaveCount(0);
+  await page.evaluate(() => window.fixture.resume());
+  await expect(panel).toHaveCount(0);
+  await expect(page.locator('.workload-row')).toHaveCount(0);
+  expect(await page.evaluate(() => window.fixture.requests.filter(r => r.method === 'cleanup.start')
+    .map(r => r.params.workload.identity))).toEqual(['100', '101', '100', '101', '104', '100', '101']);
+});
+
+test('reentry tracks reservations, SCM observations and absence without restoring stale retry', async ({ page }, info) => {
+  const panel = await residualBatch(page, 1);
+  await panel.locator('.operation-toggle').click();
+  await panel.locator('.operation-row').click();
+  const retry = panel.getByRole('button', { name: 'Retry deletion' });
+  await expect(retry).toBeVisible();
+  await page.evaluate(() => {
+    const f = window.fixture;
+    const record = f.live[0];
+    record.reservation = 'running';
+    record.actions = [];
+    record.retry_available = false;
+    record.remaining_count = 1;
+    record.unresolved = [{ resource_kind: 'git_branch', branch: 'scm/100',
+      path: '/home/worktrees/task-100', repository: '/home/repos/' + 'project/'.repeat(16),
+      operation: 'delete_branch', failure_code: 'git_ref_locked',
+      diagnostics: { command: ['git', 'branch', '-d', 'scm/100'], returncode: 1,
+        stderr: 'cannot lock ref\npermission denied' },
+      observation_failure: { failure_code: 'scm_observe_failed', diagnostics: { stderr: 'missing HEAD' } } }];
+    f.navigate('manage');
+  });
+  await expect(retry).toHaveCount(0);
+  await expect(workloadRow(page, '100')).toContainText('Running');
+  const log = panel.locator('pre');
+  await expect(log).toContainText('git_ref_locked');
+  await expect(log).toContainText('scm_observe_failed');
+  await expect(log).toContainText('missing HEAD');
+  await expect(log).toContainText('scm/100');
+  expect(await log.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await panel.screenshot({ path: info.outputPath('scm.png') });
+  await page.evaluate(() => {
+    const f = window.fixture;
+    const reply = f.reply;
+    f.reply = (method, params) => {
+      f.reply = reply;
+      const response = reply(method, params);
+      response.result.rows = [];
+      response.result.complete = false;
+      return response;
+    };
+  });
+  await page.getByRole('button', { name: 'Refresh' }).click();
+  await expect(page.locator('.workload-incomplete')).toBeVisible();
+  await expect(workloadRow(page, '100')).toContainText('1 remaining');
+  await expect(retry).toHaveCount(0);
+  await page.evaluate(() => {
+    const f = window.fixture;
+    f.live = [];
+    f.navigate('manage');
+  });
+  await expect(workloadRow(page, '100')).toHaveCount(0);
+  await expect(panel).toHaveCount(0);
+  await expect(page.locator('.workload-log-list')).toContainText('Deletion incomplete');
+});
+
+test('queued cancellation and lost retry receipts never claim deletion or replay', async ({ page }) => {
+  const panel = await residualBatch(page, 1);
+  const row = workloadRow(page, '100');
+  const retry = async () => {
+    await additional(page, 'Retry deletion');
+    await page.locator('dialog .workload-danger').click();
+  };
+  await page.evaluate(() => {
+    window.fixture.beforeAssignment = method => method === 'cleanup.start' ? new Promise(() => {}) : undefined;
+  });
+  await retry();
+  await expect(row.locator('[data-status="queued"]')).toBeVisible();
+  await panel.locator('.operation-toggle').click();
+  const pending = panel.locator('li[data-status="pending"]');
+  await pending.locator('.operation-row').click();
+  await pending.getByRole('button', { name: 'Cancel Waiting Cleanup' }).click();
+  await expect(pending).toHaveCount(0);
+  await expect(row).toContainText('2 remaining');
+  await panel.locator('.operation-toggle').click();
+  await page.evaluate(() => {
+    const f = window.fixture;
+    f.beforeAssignment = undefined;
+    const reply = f.reply;
+    f.reply = (method, params) => {
+      if (method !== 'operations.get') return reply(method, params);
+      f.disconnect();
+      return { outcome: 'success', result: { operation_id: params.operation_id, state: 'running' } };
+    };
+  });
+  await retry();
+  await expect(page.locator('.workload-log-list [data-status="outcome_unknown"]')).toBeVisible();
+  await expect(row).toContainText('2 remaining');
+  await expect.poll(() => page.evaluate(() => window.fixture.requests.filter(r => r.method === 'inventory').at(-1).workerId))
+    .toBe(2);
+  expect(await page.evaluate(() => window.fixture.requests.filter(r => r.method === 'cleanup.start'))).toHaveLength(2);
+});
 
 async function openGroupHistory(page) {
   const closed = page.locator('.workload-history-group:not([open]) > summary');
@@ -433,10 +684,10 @@ test('applies a new menu destination to the existing management window', async (
   await expect(page.getByRole('button', { name: 'Saved Direct workload', exact: false })).toBeVisible();
   const requests = await page.evaluate(() => window.fixture.requests);
   expect(requests.filter(request => request.method === 'inventory').map(request => request.params.view))
-    .toEqual(['export', 'cleanup']);
+    .toEqual(['export', 'export', 'cleanup']);
 });
 
-test('reuses inventory and discovery across view changes and filters until Refresh', async ({ page }) => {
+test('reconciles inventory on reentry and reuses discovery and local filters', async ({ page }) => {
   await boot(page);
   const row = page.locator('[data-workload-id="saved-direct-workload"]');
   const count = () => page.evaluate(() => window.fixture.requests
@@ -459,9 +710,9 @@ test('reuses inventory and discovery across view changes and filters until Refre
   await expect(row).toBeVisible();
   await navigate('recover');
   await expect(page.getByText('No workloads in this scope.', { exact: true })).toBeVisible();
-  expect(await count()).toEqual(['inventory', 'inventory', 'actions.discover']);
+  expect(await count()).toEqual(['inventory', 'inventory', 'actions.discover', 'inventory']);
   await page.getByRole('button', { name: 'Refresh' }).click();
-  await expect.poll(count).toEqual(['inventory', 'inventory', 'actions.discover', 'actions.discover']);
+  await expect.poll(count).toEqual(['inventory', 'inventory', 'actions.discover', 'inventory', 'actions.discover']);
 });
 
 test('keeps recovery warning and expansion out of Reissue', async ({ page }) => {
@@ -514,9 +765,9 @@ test('offers discovery for the selected kind and keeps each role scope in memory
     }
   }
   expect(await page.evaluate(() => window.fixture.requests.filter(item => item.params?.scope?.kind === 'subagent-run')
-    .map(item => item.params.scope.role_id))).toEqual(['worker', 'reviewer']);
+    .map(item => item.params.scope.role_id))).toEqual(['worker', 'reviewer', 'worker']);
   expect(await page.evaluate(() => window.fixture.requests.filter(item => item.params?.scope?.kind === 'task-run')
-    .map(item => item.params.scope.project.project))).toEqual(['Original', 'Other']);
+    .map(item => item.params.scope.project.project))).toEqual(['Original', 'Other', 'Original']);
   await expect(page.getByRole('button', { name: 'Additional Actions' })).toHaveCount(0);
 });
 
@@ -1326,7 +1577,8 @@ test('projects bulk results into each cached view by exact workload identity', a
     f.actionRows = rows.map(row => ({ workload: row.workload, title: row.title, eligible: false }));
     f.reply = (method, params) => {
       if (method === 'inventory' && params.scope.kind === 'task-run') return { outcome: 'success',
-        result: { rows, complete: true, failures: [], omitted_failures: 0, bulk_cleanup: [], cancel_project_waiting: false } };
+        result: { rows: f.finishBulk ? rows.slice(2) : rows, complete: true, failures: [], omitted_failures: 0,
+          bulk_cleanup: [], cancel_project_waiting: false } };
       if (method === 'cleanup.bulk') return { outcome: 'accepted', result: { operation_id: 'bulk-original' } };
       if (method === 'operations.get' && !f.finishBulk) return { outcome: 'success', result: {
         operation_id: params.operation_id, kind: 'cleanup.bulk', state: 'running', completed: 2, total: 5,
@@ -1379,7 +1631,7 @@ test('projects bulk results into each cached view by exact workload identity', a
     await expect(rows.last()).toHaveAttribute('data-workload-id', '4');
   }
   expect(await page.evaluate(() => window.fixture.requests.filter(({ method }) =>
-    method === 'inventory' || method === 'actions.discover'))).toHaveLength(4);
+    method === 'inventory' || method === 'actions.discover'))).toHaveLength(6);
 });
 
 test('keeps discovery diagnostics tied to their original scope', async ({ page }) => {

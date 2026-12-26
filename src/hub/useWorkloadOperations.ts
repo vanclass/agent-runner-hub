@@ -3,13 +3,13 @@ import { emitTo, listen } from '@tauri-apps/api/event';
 import type { Diagnostic, Json } from './projectManagement';
 import type { InteractionAction } from './runnerConfigContract';
 import {
-  actionDelivery, announceWorkloadResult, cancelWorkload, candidateKey, identityKey, mainWindow, workloadActionInput, workloadActionStart,
+  actionDelivery, discarded, announceWorkloadResult, cancelWorkload, candidateKey, identityKey, mainWindow, workloadActionInput, workloadActionStart,
   workloadActionUpdate, workloadActionWindow, workloadDiagnostic, workloadRequest, WorkloadRequestError,
   type Action, type Candidate, type WorkloadActionStart, type WorkloadActionUpdate,
   type Effect, type ExternalWorkBinding, type Operation, type Reservation, type Selector, type WorkloadChange, type WorkloadUpdate,
 } from './workloadManagement';
 
-type Request = { method: string; params: object; target?: Selector; identity: string;
+type Request = { retry?: boolean; method: string; params: object; target?: Selector; identity: string;
   requestId?: string; sourceTabName?: string; displayTarget?: string; presentationMethod?: string; root?: string };
 export type Activity = Request & { id: number; time: number; outcome: string; diagnostic?: Diagnostic;
   data?: Json; jobId?: string; workerId?: number; operation?: Operation;
@@ -30,9 +30,10 @@ export function workloadCancelToken(item: Activity) {
 const uncertain = (error: unknown) => !(error instanceof WorkloadRequestError) &&
   !(error && typeof error === 'object' && 'unsent' in error && error.unsent === true);
 function settledOutcome(operation: Operation) {
-  if (operation.result) return operation.result.failure_code === 'reservation_cancelled'
-    ? 'cancelled' : operation.result.status;
-  const statuses = new Set(operation.results?.map(result => result.status));
+  const outcome = (result: Effect) => result.outcome ?? (result.failure_code === 'reservation_cancelled'
+    ? 'cancelled' : result.status);
+  if (operation.result) return outcome(operation.result);
+  const statuses = new Set(operation.results?.map(outcome));
   if (operation.discovery_complete === false) return 'partial';
   if (!statuses.size) return 'settled';
   if ([...statuses].every(status => status === 'removed' || status === 'already_absent')) return 'success';
@@ -120,6 +121,7 @@ export function useWorkloadOperations(onChange?: (change: WorkloadChange) => voi
   async function run<T extends object>(request: Request, mutating = false, registered?: () => void) {
     const jobId = crypto.randomUUID();
     const item: Activity = { ...request, jobId, id: ++sequence.current, time: Date.now(), outcome: 'queued' };
+    let reconcile = request.retry || request.method === 'cleanup.bulk';
     function update(next: Activity) {
       active.current.set(item.id, next);
       record(next);
@@ -153,10 +155,17 @@ export function useWorkloadOperations(onChange?: (change: WorkloadChange) => voi
           const settled = { ...retained, outcome: settledOutcome(operation), operation };
           record(settled, true);
           if (item.method.startsWith('cleanup.')) {
+            for (const result of operation.result ? [operation.result] : operation.results ?? []) {
+              const workload = result.workload ?? item.target?.workload;
+              if (!workload || !discarded(result) && result.outcome !== 'deletion_incomplete') continue;
+              reconcile = true;
+              change.current?.({ kind: 'discarded', identities: new Set([identityKey(workload)]), result });
+            }
             const identities = removedIdentities(settled);
             if (identities.size) change.current?.({ kind: 'removed', identities });
           }
         } else {
+          reconcile = true;
           const id = response.result?.operation_id;
           record({ ...retained, outcome: 'outcome_unknown', operation: retained.operation ?? (id
             ? { operation_id: id, state: 'pending', kind: request.method } : undefined),
@@ -183,10 +192,13 @@ export function useWorkloadOperations(onChange?: (change: WorkloadChange) => voi
       record({ ...active.current.get(item.id) ?? item, outcome,
         diagnostic: cancelled ? undefined : workloadDiagnostic(error) },
         mutating || (!management && request.method === 'export.prepare'));
+      reconcile ||= outcome === 'outcome_unknown';
       if (!cancelled) throw error;
     } finally {
       registered?.();
       active.current.delete(item.id);
+      if (reconcile && request.target && (request.method === 'cleanup.start' || request.method === 'cleanup.bulk'))
+        change.current?.({ kind: 'reconcile', scope: request.target.scope });
     }
   }
 
@@ -293,7 +305,7 @@ export function useWorkloadOperations(onChange?: (change: WorkloadChange) => voi
     for (const row of item.reservations ?? []) reservations.set(identityKey(row.workload), row);
     const { operation } = item;
     const workload = item.target?.workload;
-    if (item.method === 'cleanup.start' && workload && (item.outcome === 'queued' || item.outcome === 'running')) {
+    if (item.method === 'cleanup.start' && workload) {
       reservations.set(identityKey(workload), { workload, state: item.outcome, position: operation?.position,
         can_cancel: workloadCancelToken(item) !== undefined });
     }
@@ -324,6 +336,7 @@ function removedIdentities(item: Activity) {
   const identities = new Set<string>();
   const { result, results } = item.operation!;
   for (const effect of result ? [result] : results ?? []) {
+    if (discarded(effect) || effect.outcome === 'deletion_incomplete') continue;
     if (!effect.primary_removed && (effect.category != null && effect.category !== 'workload' ||
         (effect.status !== 'removed' && effect.status !== 'already_absent'))) continue;
     const workload = effect.workload === undefined && item.method === 'cleanup.start' ? item.target?.workload : effect.workload;

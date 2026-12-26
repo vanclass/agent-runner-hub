@@ -8,9 +8,10 @@ import { activeActivity, type Activity } from './useWorkloadOperations';
 import {
   projectWorkloadActivity, workloadDiagnosticText, workloadStatus, workloadTarget, type WorkloadRow,
 } from './WorkloadOperationPresentation';
-import { mainWindow, workloadActionWindow, type Candidates, type Selector } from './workloadManagement';
+import { discarded, identityKey, retryable, type Inventory, type Scope, mainWindow, workloadActionWindow, type Candidates, type Selector } from './workloadManagement';
 
 const updateEvent = 'workload-management-operation';
+const retryEvent = 'workload-management-operation-retry';
 const cancelEvent = 'workload-management-operation-cancel';
 
 const categories = new Map<string, MessageKey>([
@@ -21,7 +22,7 @@ const categories = new Map<string, MessageKey>([
 ]);
 
 type Cancel = { requestId: string; token: string };
-type Update = { requestId: string } & ({ row: WorkloadRow } | { cancelProblem: HubText }
+type Update = { requestId: string } & ({ row: WorkloadRow } | { current: 'resolved' | 'busy' | Inventory['rows'][number] } | { cancelProblem: HubText }
   | { resolution: 'cancelled' | 'unavailable'; detail?: HubText })
   | { group: Omit<HubOperationGroup, 'children'>; children: WorkloadRow[] };
 type Decision = { requestId: string; label: string; target: Selector };
@@ -38,23 +39,59 @@ export function workloadRow(requestId: string, method: string, target: string, s
 }
 
 export function useWorkloadManagementPresentation(cancel: (requestId: string, token: string) => void,
+  retry: (item: Decision) => void,
   recordResolution?: (item: Decision & { method: string }, outcome: string, detail?: string) => void) {
   const sendTail = useRef(Promise.resolve());
   const membership = useRef(new Map<string, WorkloadGroup>());
   const [groups, setGroups] = useState<WorkloadGroup[]>([]);
+  const attention = useRef(new Map<string, Activity>());
+  const busy = useRef(new Set<string>());
+  const available = useRef(new Map<string, Decision>());
+  const retryLatest = useRef(retry);
+  retryLatest.current = retry;
   const cancelLatest = useRef(cancel);
   cancelLatest.current = cancel;
   useEffect(() => {
     let live = true;
+    const retries = listen<string>(retryEvent, ({ payload }) => {
+      const decision = available.current.get(payload);
+      if (live && decision) retryLatest.current(decision);
+    }, { target: workloadActionWindow });
     const subscription = listen<Cancel>(cancelEvent, ({ payload }) => {
       if (live) cancelLatest.current(payload.requestId, payload.token);
     }, { target: workloadActionWindow });
-    return () => { live = false; void subscription.then(stop => stop()).catch(() => {}); };
+    return () => {
+      live = false;
+      for (const sub of [subscription, retries]) void sub.then(stop => stop()).catch(() => {});
+    };
   }, []);
 
   const send = useCallback((update: Update) => {
     sendTail.current = sendTail.current.then(() => emitTo(mainWindow, updateEvent, update)).catch(() => {});
   }, []);
+  function reconcile(scope: Scope, inventory: Inventory) {
+    if (!attention.current.size) return;
+    const rows = new Map(inventory.rows.map(row => [identityKey(row.workload), row]));
+    for (const [requestId, item] of attention.current) {
+      const target = item.target!;
+      if (JSON.stringify(target.scope) !== JSON.stringify(scope)) continue;
+      const id = identityKey(target.workload!);
+      const record = rows.get(id);
+      available.current.delete(requestId);
+      if (busy.current.has(id) || !record && !inventory.complete) {
+        send({ requestId, current: 'busy' });
+      } else if (!record || !discarded(record)) {
+        attention.current.delete(requestId);
+        send({ requestId, current: 'resolved' });
+      } else {
+        if (retryable(record)) available.current.set(requestId, {
+          requestId, label: item.displayTarget ?? item.identity, target,
+        });
+        send({ requestId, current: record });
+      }
+    }
+  }
+
   function observe(item: Activity) {
     const { requestId } = item;
     if (!requestId) return;
@@ -68,6 +105,19 @@ export function useWorkloadManagementPresentation(cancel: (requestId: string, to
     }
     const row = workloadRow(requestId, item.presentationMethod ?? item.method, item.displayTarget ?? item.identity, item.target);
     if (!row) return;
+    if (item.method === 'cleanup.start' && item.target?.workload) {
+      const key = identityKey(item.target.workload);
+      if (activeActivity(item)) {
+        busy.current.add(key);
+        for (const [id, prior] of attention.current) {
+          if (identityKey(prior.target!.workload!) !== key || !available.current.delete(id)) continue;
+          send({ requestId: id, current: 'busy' });
+        }
+      } else {
+        busy.current.delete(key);
+        if (item.outcome === 'deletion_incomplete') attention.current.set(requestId, item);
+      }
+    }
     const decision = (item.method === 'export.prepare' || item.method === 'actions.resolve') && item.outcome === 'success';
     send({ requestId, row: projectWorkloadActivity(row, decision ? { ...item, outcome: 'decision_required' } : item) });
   }
@@ -104,12 +154,14 @@ export function useWorkloadManagementPresentation(cancel: (requestId: string, to
     send({ requestId, resolution, detail });
   }
 
-  return { observe, submit, resolveUnavailable, groups,
+  return { observe, reconcile, submit, resolveUnavailable, groups,
     bind: (requestId: string) => ({ operationId: operationId(requestId), groupId: membership.current.get(requestId)?.id }),
     abandon: (requestId: string) => resolve(requestId, 'cancelled') };
 }
 
-export function useWorkloadManagementFeed(revise: ReviseHubOperation, update: UpdateHubOperations) {
+export function useWorkloadManagementFeed(revise: ReviseHubOperation, update: UpdateHubOperations, open?: () => Promise<void>) {
+  const openLatest = useRef(open);
+  openLatest.current = open;
   useEffect(() => {
     if (!projectManagementAvailable()) return;
     let live = true;
@@ -128,6 +180,21 @@ export function useWorkloadManagementFeed(revise: ReviseHubOperation, update: Up
           label: workloadStatus(payload.resolution), cancel: undefined, detail: payload.detail,
           awaitingReceipt: undefined,
         };
+        if ('current' in payload) {
+          if (previous?.cleanupOutcome !== 'deletion_incomplete') return previous;
+          const record = payload.current;
+          if (record === 'busy') return { ...previous, retryDeletion: undefined };
+          if (record === 'resolved') return {
+            ...previous, status: 'success', label: workloadStatus('removed'), cleanupOutcome: 'removed',
+            retryDeletion: undefined, residuals: undefined, detail: undefined,
+          };
+          const retryDeletion = retryable(record) ? () => {
+            void (openLatest.current?.() ?? Promise.resolve()).then(() =>
+              emitTo(workloadActionWindow, retryEvent, requestId)).catch(() => {});
+          } : undefined;
+          return { ...previous, retryDeletion, residuals: record.unresolved,
+            label: msg('workloads.remainingDeletion', { count: record.remaining_count }) };
+        }
         const row = payload.row;
         const action = row.cancel;
         const cancel = action && {

@@ -11,14 +11,15 @@ import type { DispatchNotification } from './notificationDispatch';
 import { projectManagementAvailable, type Appearance } from './projectManagement';
 import { actionError, RunnerWorkloadAction } from './RunnerWorkloadAction';
 import type { RunnerWorkloadDelivery } from './RunnerWorkloadDelivery';
-import { methodLabels, mainWindow, syncWorkloadAppearance, workloadActionInput, workloadActionStart,
+import { methodLabels, mainWindow, showWorkloadManagement, syncWorkloadAppearance, workloadActionInput, workloadActionStart,
   workloadActionUpdate, workloadActionWindow, workloadResultEvent, type WorkloadActionInput,
   type WorkloadActionStart, type WorkloadActionUpdate, type WorkloadResultNotice } from './workloadManagement';
 
 export function useHubWorkloadManagement(log: HubLog, dispatch: DispatchNotification, { language, theme }: Appearance,
   delivery: Pick<RunnerWorkloadDelivery, 'deliverWorkloadAction'>, select: (tab: string) => void, revise: ReviseHubOperation,
   update: UpdateHubOperations, root: string | undefined, externalRunnerCount: number) {
-  useWorkloadManagementFeed(revise, update);
+  useWorkloadManagementFeed(revise, update, root
+    ? () => showWorkloadManagement({ root }, { language, theme }, {}) : undefined);
   const delivered = useRef(new Set<string>());
   const configuration = useRef(Promise.resolve());
   useEffect(() => {

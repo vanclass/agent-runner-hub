@@ -80,6 +80,11 @@
   [data-status='removed'], [data-status='already_absent']) {
   background: var(--workload-good-bg); color: var(--running);
 }
+.workload-status[data-status='deletion_incomplete'] {
+  background: var(--workload-warning-bg); color: var(--attention); white-space: normal; overflow-wrap: anywhere;
+}
+.workload-status[data-status='deletion_incomplete']::before { content: '⚠ '; color: #e78219; }
+.workload-residuals { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .workload-status:is([data-status='Recoverable'], [data-status='Unknown'], [data-status='partial'], [data-status='queued'],
   [data-status='outcome_unknown'], [data-status='blocked'], [data-status='incomplete'], [data-status='unverified'],
   [data-status='retained'], [data-status='not_evaluated']) {

@@ -1,5 +1,6 @@
 import type { HubOperation } from './HubOperations';
 import { msg, type HubText } from './i18n';
+import { diagnosticLines, residualText } from './WorkloadDeletion';
 import { evidenceText } from './ProjectDiagnostic';
 import type { Json } from './projectManagement';
 import { activeActivity, workloadCancelToken, type Activity } from './useWorkloadOperations';
@@ -22,6 +23,13 @@ export function workloadDiagnosticText(item: Activity) {
   const details = [item.diagnostic && evidenceText(item.diagnostic as Json)];
   const { result, results } = item.operation ?? {};
   for (const effect of result ? [result] : results ?? []) {
+    if (effect.unresolved?.length) {
+      const { unresolved, ...receipt } = effect;
+      if (results) details.push(residualText(effect));
+      if (effect.details || effect.secondary_outcomes?.length || effect.recommended_action)
+        details.push(diagnosticLines(receipt));
+      continue;
+    }
     if (!effect.failure_code && !effect.recommended_action && !effect.secondary_outcomes?.length) continue;
     details.push(evidenceText({
       identity: effect.workload?.identity,
@@ -37,9 +45,15 @@ export function workloadDiagnosticText(item: Activity) {
   return details.filter(Boolean).join('\n') || undefined;
 }
 
-function cleanupFacts(effects: readonly Effect[]) {
+function cleanupFacts(effects: readonly Effect[], outcome: string) {
   const facts: HubText[] = [];
   for (const effect of effects) {
+    if (effect.outcome === 'deletion_incomplete') {
+      if (effects.length > 1) facts.push(effect.workload?.identity ?? '',
+        msg('workloads.remainingDeletion', { count: effect.remaining_count }));
+      continue;
+    }
+    if (effect.status === outcome && !effect.secondary_outcomes?.length && !effect.primary_removed && effects.length === 1) continue;
     if (normal.has(effect.status) && !effect.secondary_outcomes?.length) continue;
     if (effect.workload) facts.push(effect.workload.identity);
     if (effect.primary_removed || effect.category == null || effect.category === 'workload') {
@@ -60,8 +74,8 @@ function cleanupFacts(effects: readonly Effect[]) {
 const normal = new Set(['success', 'cancelled', 'removed', 'already_absent', 'recovered', 'settled', 'allocated']);
 export function projectWorkloadActivity(row: WorkloadRow, item: Activity): WorkloadRow {
   const { operation } = item;
-  const outcome = item.method === 'cleanup.start' && operation?.result?.failure_code === 'reservation_cancelled'
-    ? 'cancelled' : item.outcome;
+  const outcome = item.outcome;
+  const deletionIncomplete = outcome === 'deletion_incomplete';
   const active = activeActivity(item);
   const status = outcome === 'cancelled' ? 'cancelled'
     : normal.has(outcome) || item.method === 'cleanup.cancel' && outcome === 'skipped' ? 'success'
@@ -77,12 +91,16 @@ export function projectWorkloadActivity(row: WorkloadRow, item: Activity): Workl
     facts.push(msg('workloads.position', { position: operation.position }));
   if (status === 'problem' && item.method.startsWith('cleanup.') && operation) {
     if (operation.discovery_complete === false) facts.push(msg('workloads.incomplete'));
-    facts.push(...cleanupFacts(operation.result ? [operation.result] : operation.results ?? []));
+    facts.push(...cleanupFacts(operation.result ? [operation.result] : operation.results ?? [], outcome));
   }
   return {
     ...row,
     fullTarget: (item.target && workloadTarget(item.target)) || row.fullTarget,
-    label: item.method === 'actions.resolve' && active ? msg('workloads.resolving')
+    cleanupOutcome: item.method.startsWith('cleanup.') ? outcome : undefined,
+    residuals: operation?.result?.unresolved,
+    label: deletionIncomplete && operation?.result
+      ? msg('workloads.remainingDeletion', { count: operation.result.remaining_count })
+      : item.method === 'actions.resolve' && active ? msg('workloads.resolving')
       : outcome === 'pending' && !operation ? msg('operations.preparing') : workloadStatus(outcome),
     status,
     awaitingReceipt: item.awaitingReceipt,

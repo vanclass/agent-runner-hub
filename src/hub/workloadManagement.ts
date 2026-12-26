@@ -48,7 +48,20 @@ export type Identity = { kind: Kind; identity: string; [field: string]: Json };
 export type Selector = { scope: Scope; workload?: Identity };
 export type Catalog = { kinds: { kind: Kind; cleanup: boolean; bulk_cleanup?: boolean }[]; roles: { role_id: string; name: string }[];
   export_folder: string };
-export type InventoryRow = { workload: Identity; title: string; origin?: Target | null; folder: string;
+export type Residual = {
+  resource_kind: string; path: string; operation: string; failure_code: string;
+  observation_failure?: Json; diagnostics?: Json; errno?: number; winerror?: number;
+  repository?: string; branch?: string; workspace?: string; native_detail?: string;
+};
+export type DeletionState = {
+  deletion_state?: string | null; remaining_count?: number; retry_available?: boolean;
+  last_deletion_attempt?: string; unresolved?: Residual[];
+};
+export const discarded = (row?: DeletionState) => row?.deletion_state === 'deletion_incomplete';
+export const retryable = (row?: InventoryRow) => discarded(row) && row?.retry_available === true
+  && !row.reservation && row.actions.includes('cleanup.start');
+
+export type InventoryRow = DeletionState & { title_kr?: string; workload: Identity; title: string; origin?: Target | null; folder: string;
   last_used?: string | null; classification: string | null; classification_evidence?: Json;
   reservation?: string | null; actions: string[]; tag?: string | null };
 export type Candidate = { workload: Identity | null; title: string; origin?: Target | null; eligible: boolean;
@@ -66,7 +79,7 @@ export type SourceCleanupOutcome = {
   details: [string, string][];
   recommended_action?: string;
 };
-export type Effect = { status: string; workload?: Identity | null; archive?: string; failure_code?: string; recommended_action?: string;
+export type Effect = DeletionState & { outcome?: string; status: string; workload?: Identity | null; archive?: string; failure_code?: string; recommended_action?: string;
   primary_removed?: boolean; secondary_outcomes?: SourceCleanupOutcome[];
   included_count?: number; skipped_count?: number; [field: string]: Json | undefined };
 export type Operation = { operation_id: string; kind: string; state: string; can_cancel?: boolean; position?: number;
@@ -89,6 +102,8 @@ type Completion<T> = { workerId: number; response: WorkloadResponse<T>; operatio
 export type Cancellation = { queued: number; failures: WorkerFailure[];
   replies: { workerId: number; response: WorkloadResponse<{ cancelled?: boolean; cancellation_requested?: boolean }> }[] };
 export type WorkloadChange =
+  | { kind: 'reconcile'; scope: Scope }
+  | { kind: 'discarded'; identities: ReadonlySet<string>; result: Effect }
   | { kind: 'removed'; identities: ReadonlySet<string> }
   | { kind: 'tag'; identity: string; tag: string }
   | { kind: 'candidate'; action: Action; key: string };
@@ -107,6 +122,7 @@ export const statusLabels: Record<string, MessageKey> = {
   eligible: 'workloads.eligible', unavailable: 'workloads.unavailable', queued: 'workloads.queued',
   running: 'workloads.running', pending: 'workloads.queued', success: 'workloads.success',
   rejected: 'workloads.rejected', failure: 'workloads.failed', failed: 'workloads.failed',
+  deletion_incomplete: 'workloads.deletionIncomplete',
   partial: 'workloads.partial', cancelled: 'workloads.cancelled', skipped: 'workloads.skipped',
   not_evaluated: 'workloads.notEvaluated', outcome_unknown: 'workloads.outcomeUnknown',
   accepted: 'workloads.accepted', settled: 'workloads.settled', not_sent: 'workloads.notSent',

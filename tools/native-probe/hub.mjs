@@ -46,6 +46,7 @@ import { taskActivity } from '../../tests/native/webdriver/task-activity.mjs';
 import { taskInterruptCase } from '../../tests/native/webdriver/task-interrupt-resume.mjs';
 import { recoveredTaskCrossProjectExport, taskCrossProjectExport, verifyRecoveredDirectZip } from '../../tests/native/webdriver/task-cross-project-export.mjs';
 import { externalQueryDeletionCase, projectManagementCase } from '../../tests/native/webdriver/project-management.mjs';
+import { workloadDeletionCase } from '../../tests/native/webdriver/workload-deletion.mjs';
 import { workloadSettlementBatchCase } from '../../tests/native/webdriver/workload-settlement-batch.mjs';
 import { externalWorkPoolCase, workloadActionsCase, workloadManagementCase, workloadRunnerBatchesCase, workloadWarningsCase } from '../../tests/native/webdriver/workload-management.mjs';
 import { instanceStorage } from '../../tests/native/webdriver/instance-storage.mjs';
@@ -86,7 +87,8 @@ export async function runProbe(args, { smoke = false } = {}) {
     cases.push(hubModalInteractions(runnerRoot), reasoningFit(runnerRoot));
     cases.push(usageOrderCase(runnerRoot, 'light'), usageOrderCase(runnerRoot, 'black'));
     cases.push(accountUsageReadOnly(runnerRoot), runnerTabMenu(runnerRoot), instanceStorage(runnerRoot), desktopWorkToastsCase, desktopWorkToastClickCase,
-      desktopWorkToastZOrderCase, workloadExportToastCase, workloadManagementCase(runnerRoot), externalWorkPoolCase(runnerRoot),
+      desktopWorkToastZOrderCase, workloadExportToastCase, workloadManagementCase(runnerRoot), workloadDeletionCase(runnerRoot),
+      workloadDeletionCase(runnerRoot, true), externalWorkPoolCase(runnerRoot),
       workloadManagementCase(runnerRoot, 'workload-management-settlement'), workloadWarningsCase(runnerRoot),
       workloadActionsCase(runnerRoot), workloadActionsCase(runnerRoot, 'workload-reissue'), workloadRunnerBatchesCase(runnerRoot),
       workloadSettlementBatchCase(runnerRoot), workloadSettlementBatchCase(runnerRoot, { single: true }),

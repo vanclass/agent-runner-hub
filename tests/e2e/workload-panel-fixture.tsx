@@ -11,6 +11,12 @@ function Panel() {
 
 export function mountPanel() {
   const container = document.createElement('div');
+  container.className = 'hub shell-body';
+  const main = document.querySelector<HTMLElement>('.workload-management')!;
+  const appearance = () => { container.dataset.theme = main.dataset.theme; };
+  appearance();
+  new MutationObserver(appearance).observe(main, { attributes: true, attributeFilter: ['data-theme'] });
+  container.style.cssText = 'position:fixed;right:0;top:0;height:100%;width:0;overflow:visible;z-index:10';
   document.body.append(container);
   createRoot(container).render(<Panel />);
 }
