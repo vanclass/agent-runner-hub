@@ -12,7 +12,7 @@ const row = (page, name) => page.locator('.runner-row').filter({ has: page.getBy
 const home = page => page.getByRole('button', { name: 'Single Entry', exact: true }).click();
 
 async function disableConfirmation(page) {
-  await openAppMenu(page, 'runner');
+  await openAppMenu(page, 'settings');
   await expect(appItem(page, 'removal')).toBeChecked();
   await appItem(page, 'removal').click();
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.preferences.v1'))

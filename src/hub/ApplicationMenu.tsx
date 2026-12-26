@@ -1,7 +1,7 @@
 import { isTauri } from '@tauri-apps/api/core';
-import { useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type MutableRefObject, type PointerEvent, type ReactNode, type RefObject } from 'react';
+import { Fragment, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type MutableRefObject, type PointerEvent, type ReactNode, type RefObject } from 'react';
 import { errorText, i18n, useHubTranslation, type HubText, type MessageKey } from './i18n';
-import { allocationOptions, domainOptions } from './applicationChoices';
+import { allocationOptions as sharedAllocationOptions, domainOptions } from './applicationChoices';
 import { MenuItem, MenuPanel } from './MenuPanel';
 import { InstallationDialog } from './InstallationDialog';
 import { PreviewHelp } from './PreviewHelp';
@@ -44,8 +44,12 @@ export type ApplicationPreferences = {
   notificationSounds: NotificationSoundSettingsProps;
 };
 
-const groupLabels = { runner: 'menu.runner', project: 'project.menu', work: 'menu.work',
-  tools: 'menu.tools', view: 'menu.view', settings: 'menu.settings', help: 'menu.help' } as const;
+const allocationOptions = sharedAllocationOptions.map(({ value, label }) => ({
+  value,
+  label: value === 'reuse-same-mode' ? 'menu.reuseSameMode' : value === 'reuse-idle' ? 'menu.reuseIdle' : label,
+} as const));
+const groupLabels = { runner: 'menu.runner', project: 'project.menu', view: 'menu.view',
+  tools: 'menu.tools', settings: 'menu.settings', help: 'menu.help' } as const;
 type Group = keyof typeof groupLabels;
 const groups = Object.keys(groupLabels) as Group[];
 type Trigger = Group | 'compact';
@@ -273,11 +277,14 @@ export function ApplicationMenu({ workspace, projectStatus, videoDrop, onRestart
   }
   const entries = {
     runner: () => <>
-      {editorItem('installation', 'location.installation', '⌂', displayPath, location)}
+      {editorItem('installation', 'menu.installationPath', '⌂', displayPath, location)}
+      <hr role="separator" />
       {choiceItem('allocation', 'work.allocationPolicy', '⇄', allocationOptions, props.allocationPolicy,
         false, t('work.allocationHelp'))}
-      <MenuItem id="removal" label={t('tabs.confirmPreference')} checked={props.confirmRemoval}
-        value={t(props.confirmRemoval ? 'menu.on' : 'menu.off')} onSelect={() => props.onConfirmRemoval(!props.confirmRemoval)} />
+      {projectManagementAvailable() && <MenuItem id="external-runners" label={t('preferences.externalRunnerCount')} dialog
+        value={new Intl.NumberFormat(language).format(props.externalRunnerCount)}
+        onSelect={() => setPath({ ...path!, flyout: undefined, submenu: 'external-runners' })} />}
+      <hr role="separator" />
       <MenuItem id="restart-standby" label={t('restart.standbyAction')} icon="↻" disabled={!props.installation}
         onSelect={() => { close(); onRestart('standby'); }} />
       <MenuItem id="restart-all" label={t('restart.action')} icon="↻" disabled={!props.installation}
@@ -289,10 +296,14 @@ export function ApplicationMenu({ workspace, projectStatus, videoDrop, onRestart
         ['project-new', 'project.newProject', 'new'],
         ['project-link', 'project.linkProject', 'link'],
         ['project-unlink', 'project.unlinkProject', 'unlink'],
-      ] as const).map(([id, label, page]) => <MenuItem key={id} id={id} label={t(label)}
-        disabled={!props.installation || !projectManagementAvailable()}
-        title={projectManagementAvailable() ? undefined : t('project.nativeRequired')}
-        onSelect={() => openProject({ page })} />)}
+      ] as const).map(([id, label, page]) => <Fragment key={id}>
+        {page === 'new' && <hr role="separator" />}
+        <MenuItem id={id} label={t(label)}
+          disabled={!props.installation || !projectManagementAvailable()}
+          title={projectManagementAvailable() ? undefined : t('project.nativeRequired')}
+          onSelect={() => openProject({ page })} />
+      </Fragment>)}
+      {projectStatus.attention.length > 0 && <hr role="separator" />}
       {projectStatus.attention.map(item => <MenuItem key={item.identity} id={item.identity}
         label={projectResultText(item.effect, item.project, item.outcome)}
         onSelect={() => {
@@ -301,16 +312,9 @@ export function ApplicationMenu({ workspace, projectStatus, videoDrop, onRestart
         }} />)}
       {projectIssue && <p role="alert">{tr(projectIssue)}</p>}
     </>,
-    work: () => <>
-      <MenuItem id="desktop-notification-settings" label={t('desktopNotifications.title')} submenu
-        disabled={!desktopNotificationsAvailable()} expanded={path?.flyout === 'desktop-notification-settings'}
-        onSelect={event => openBranch(event, 'desktop-notification-settings')} />
-      <MenuItem id="notification-sounds" label={t('notificationSounds.title')} submenu expanded={path?.flyout === 'notification-sounds'}
-        onSelect={event => openBranch(event, 'notification-sounds')} />
-      <MenuItem id="workloads" label={t('menu.workHistory')} disabled={!workloadsAvailable}
-        title={workloadsTitle} onSelect={openWorkloads} />
-    </>,
     tools: () => <>
+      <MenuItem id="workloads" label={t('menu.workloadManagement')} disabled={!workloadsAvailable}
+        title={workloadsTitle} onSelect={openWorkloads} />
       <MenuItem id="process-management" disabled={!isTauri()} label={t('processManagement.title')} onSelect={() => {
         close();
         setProcessIssue(undefined);
@@ -320,27 +324,36 @@ export function ApplicationMenu({ workspace, projectStatus, videoDrop, onRestart
           <rect x="5" y="5" width="14" height="14" rx="2" />
           <path d="M9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3M19 9h3m-3 6h3" />
         </svg>} />
+      <hr role="separator" />
       {editorItem('video-editor', 'videoEditor.title', '▷')}
     </>,
     view: () => <>
+      {choiceItem('domain', 'sidebar.domainDisplay', '▤', domainOptions, props.domainDisplay)}
+      <hr role="separator" />
       {choiceItem('theme', 'preferences.theme', '◐', themes, props.theme)}
       {choiceItem('terminal-theme', 'preferences.terminalTheme', '▣', terminalThemes, props.terminalTheme)}
-      {choiceItem('domain', 'sidebar.domainDisplay', '▤', domainOptions, props.domainDisplay)}
     </>,
     settings: () => <>
       {choiceItem('language', 'preferences.language', '文', languages, language)}
+      {editorItem('shortcuts', 'shortcuts.title', '⌨')}
+      <hr role="separator" />
       {props.closeBehavior && choiceItem('close-behavior', 'preferences.closeBehavior', '×',
         closeBehaviors, props.closeBehavior)}
+      <MenuItem id="removal" label={t('tabs.confirmPreference')} checked={props.confirmRemoval}
+        value={t(props.confirmRemoval ? 'menu.on' : 'menu.off')} onSelect={() => props.onConfirmRemoval(!props.confirmRemoval)} />
+      <hr role="separator" />
+      <MenuItem id="desktop-notification-settings" label={t('desktopNotifications.title')} submenu
+        disabled={!desktopNotificationsAvailable()} expanded={path?.flyout === 'desktop-notification-settings'}
+        onSelect={event => openBranch(event, 'desktop-notification-settings')} />
+      <MenuItem id="notification-sounds" label={t('notificationSounds.title')} submenu expanded={path?.flyout === 'notification-sounds'}
+        onSelect={event => openBranch(event, 'notification-sounds')} />
+      <hr role="separator" />
       <MenuItem id="retention" label={t('hubLog.retention')} icon="◷" dialog
         value={new Intl.NumberFormat(language).format(props.retentionDays)}
         onSelect={() => setPath({ ...path!, flyout: undefined, submenu: 'retention' })} />
       <MenuItem id="page-retention" label={t('preferences.runnerPageRetentionCount')} dialog
         value={new Intl.NumberFormat(language).format(props.runnerPageRetentionCount)}
         onSelect={() => setPath({ ...path!, flyout: undefined, submenu: 'page-retention' })} />
-      {projectManagementAvailable() && <MenuItem id="external-runners" label={t('preferences.externalRunnerCount')} dialog
-        value={new Intl.NumberFormat(language).format(props.externalRunnerCount)}
-        onSelect={() => setPath({ ...path!, flyout: undefined, submenu: 'external-runners' })} />}
-      {editorItem('shortcuts', 'shortcuts.title', '⌨')}
     </>,
     help: () => editorItem('preview', 'preview.help', '?'),
   };

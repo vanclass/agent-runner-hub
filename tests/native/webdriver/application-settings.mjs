@@ -4,13 +4,13 @@ const item = id => `[data-menu-item="${id}"]`;
 const entries = {
   language: ['settings', 'language'],
   closeBehavior: ['settings', 'close-behavior'],
-  confirmRemoval: ['runner', 'removal'],
+  confirmRemoval: ['settings', 'removal'],
   allocationPolicy: ['runner', 'allocation'],
   domainDisplay: ['view', 'domain'],
   terminalTheme: ['view', 'terminal-theme'],
   retentionDays: ['settings', 'retention'],
   runnerPageRetentionCount: ['settings', 'page-retention'],
-  externalRunnerCount: ['settings', 'external-runners'],
+  externalRunnerCount: ['runner', 'external-runners'],
 };
 const numericFields = {
   retentionDays: '#retention-days', runnerPageRetentionCount: '#runner-page-retention-count',

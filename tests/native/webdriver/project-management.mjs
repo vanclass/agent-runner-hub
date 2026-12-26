@@ -1307,7 +1307,7 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       const hub = new HubActions(browser);
       if (isolated && !partial && !diagnostic) await hub.settings.edit('closeBehavior', 'tray');
       if (partial || diagnostic || notifications) {
-        await hub.settings.openMenu('work');
+        await hub.settings.openMenu('settings');
         await hub.dom.click('[data-menu-item="desktop-notification-settings"]');
         await hub.dom.click('[data-menu-item="notification-popups"]');
         await hub.dom.click('.application-menu-shield');

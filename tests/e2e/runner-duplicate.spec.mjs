@@ -262,7 +262,7 @@ test('fresh launch clears Root and copies the completion URL independently', asy
   } });
   await runner(page, 0).click();
   await expect(quickField(page, 'Run Mode')).toHaveText('Direct Run');
-  await openAppEntry(page, 'work', 'desktop-notification-settings');
+  await openAppEntry(page, 'settings', 'desktop-notification-settings');
   await appItem(page, 'work-completion-url').click();
   await page.locator('.application-menu-shield').click({ position: { x: 1200, y: 620 } });
   const url = 'https://chatgpt.com/c/12345678-1234-1234-1234-123456789abc';

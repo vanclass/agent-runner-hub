@@ -38,7 +38,7 @@ const storedTabs = page => page.evaluate(() => JSON.parse(localStorage.getItem('
 
 const dismissMenu = page => page.locator('.application-menu-shield').click({ position: { x: 1200, y: 620 } });
 
-async function settings(page) { await openAppEntry(page, 'work', 'desktop-notification-settings'); }
+async function settings(page) { await openAppEntry(page, 'settings', 'desktop-notification-settings'); }
 
 async function configureUrl(page, url, mode) {
   await button(page).click();

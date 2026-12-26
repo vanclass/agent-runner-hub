@@ -55,7 +55,8 @@ nativeSuite([{
   async run(browser, view) {
     const hub = new HubActions(browser);
     const { settings, tabs, terminal } = hub;
-    const expected = ['language', 'close-behavior', 'retention', 'page-retention', 'external-runners', 'shortcuts'];
+    const expected = ['language', 'shortcuts', 'close-behavior', 'removal', 'desktop-notification-settings',
+      'notification-sounds', 'retention', 'page-retention'];
     for (const language of ['ko', 'en']) {
       await settings.edit('language', language);
       assert.equal((await settings.appearance()).language, language);

@@ -22,7 +22,7 @@ async function checkExportNotification(page, row, notice, expect) {
   const cards = () => page.evaluate(() => window.exportFixture.cards);
   await send(notice);
   expect(await cards()).toEqual([]);
-  await openAppEntry(page, 'work', 'desktop-notification-settings');
+  await openAppEntry(page, 'settings', 'desktop-notification-settings');
   await appItem(page, 'notification-popups').click();
   await appItem(page, 'work-display-2').click();
   await appItem(page, 'work-copy-revision').click();
@@ -91,7 +91,7 @@ test('delivery preferences apply independently at admission and survive reload',
     method: 'export.start', outcome: 'success', operationId, requestId: 'matrix', archive: operationId + '.zip',
   }), id);
   const toggle = async sound => {
-    await openAppEntry(page, 'work', sound ? 'notification-sounds' : 'desktop-notification-settings');
+    await openAppEntry(page, 'settings', sound ? 'notification-sounds' : 'desktop-notification-settings');
     await appItem(page, sound ? 'notification-sounds-enabled' : 'notification-popups').click();
     await page.locator('.application-menu-shield').click({ position: { x: 1200, y: 620 } });
   };
@@ -109,7 +109,7 @@ test('delivery preferences apply independently at admission and survive reload',
   await expect.poll(titles).toEqual(['both.zip', 'popup.zip']);
   expect(await reads()).toEqual(['archive.wav']);
   await expect.poll(playback, { timeout: 8000 }).toEqual(['start', 'ended']);
-  await openAppEntry(page, 'work', 'notification-sounds');
+  await openAppEntry(page, 'settings', 'notification-sounds');
   await appItem(page, 'workloadCompleted').click();
   const selector = page.locator('.notification-sound-selector[open]');
   await selector.getByRole('option', { name: 'updated.wav' }).click();
@@ -135,11 +135,11 @@ test('delivery preferences apply independently at admission and survive reload',
   expect(await reads()).toEqual(expectedReads);
   await toggle(false);
   await page.reload();
-  await openAppEntry(page, 'work', 'notification-sounds');
+  await openAppEntry(page, 'settings', 'notification-sounds');
   await expect(appItem(page, 'notification-sounds-enabled')).toHaveAttribute('aria-checked', 'false');
   await expect(appItem(page, 'workloadCompleted')).toContainText('updated.wav');
   await page.keyboard.press('Tab');
-  await openAppEntry(page, 'work', 'desktop-notification-settings');
+  await openAppEntry(page, 'settings', 'desktop-notification-settings');
   await expect(appItem(page, 'notification-popups')).toHaveAttribute('aria-checked', 'false');
   expect(await titles()).toEqual([]);
 });
@@ -147,7 +147,7 @@ test('delivery preferences apply independently at admission and survive reload',
 test('desktop popup actions serialize sources and release ownership after failure', async ({ page }) => {
   await exportTransport(page, transport);
   await configure(page);
-  await openAppEntry(page, 'work', 'desktop-notification-settings');
+  await openAppEntry(page, 'settings', 'desktop-notification-settings');
   await appItem(page, 'notification-popups').click();
   await page.locator('.application-menu-shield').click({ position: { x: 1200, y: 620 } });
   await create(page);
@@ -264,7 +264,7 @@ test('desktop popup actions serialize sources and release ownership after failur
   await expect.poll(async () => (await snapshot()).ids).toContain(pending);
   await clicks(pending);
   await expect.poll(() => waiting(pending)).toBe(1);
-  await openAppEntry(page, 'work', 'desktop-notification-settings');
+  await openAppEntry(page, 'settings', 'desktop-notification-settings');
   await appItem(page, 'notification-popups').click();
   const commands = [...projectCalls, 'workload_management_select_archive', 'workload_management_select_archive',
     'activate_hub', 'workload_management_select_archive'];
@@ -293,7 +293,7 @@ test('active Issue Run can export without management and the ZIP notification su
     }));
   });
   await configure(page);
-  await openAppEntry(page, 'work', 'desktop-notification-settings');
+  await openAppEntry(page, 'settings', 'desktop-notification-settings');
   await appItem(page, 'work-completion-url').click();
   await page.locator('.application-menu-shield').click({ position: { x: 1200, y: 620 } });
   await page.evaluate(async () => {
@@ -576,7 +576,7 @@ for (const choice of ['numbered', 'overwrite', 'backdrop', 'Escape']) {
     await create(page);
     const id = await activeFixtureSession(page);
     const row = page.locator('.runner-row').first();
-    await openAppEntry(page, 'work', 'workloads');
+    await openAppEntry(page, 'tools', 'workloads');
     await page.evaluate(() => { window.exportFixture.collision = true; });
     await publishExportWork(page, id, 1, 'active');
     await tabAction(row, 'export');
@@ -692,7 +692,7 @@ async function setupProjectNotifications(page) {
       return true;
     };
   });
-  await openAppEntry(page, 'work', 'desktop-notification-settings');
+  await openAppEntry(page, 'settings', 'desktop-notification-settings');
   await appItem(page, 'notification-popups').click();
   await page.keyboard.press('Tab');
 }
@@ -717,6 +717,17 @@ test('Project Update retries replace only their unresolved result', async ({ pag
   await retry('partial', 1);
   await settleUpdate(page, 'CoreLinkAction', 'b'.repeat(32), 'rejected', at(2));
   await expect(badge).toHaveAttribute('data-project-errors', '2');
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 400, height: 550 });
+  await expect(page.locator('[data-menu-trigger="compact"] .project-status-badge'))
+    .toHaveAttribute('data-project-errors', '2');
+  await page.locator('[data-menu-trigger="compact"]').click();
+  await appItem(page, 'project').click();
+  const panel = page.locator('#application-menu-panel');
+  await expect(panel.getByRole('separator')).toHaveCount(2);
+  await expect(panel.locator('[data-menu-item="project-unlink"] + hr ~ button')).toHaveCount(2);
+  await page.keyboard.press('Tab');
+  await page.setViewportSize(viewport);
   await expect.poll(() => updateCards(page)).toMatchObject([{ marker: 'attention' }, { marker: 'failed' }]);
   const [first, other] = await updateCards(page);
   await retry('partial', 3);
@@ -907,7 +918,7 @@ test('Project attention uses the desktop popup and exact operation destination',
   await update([]);
   await expect.poll(cards).toEqual([]);
   await chooseAppPreference(page, 'settings', 'language', 'ko');
-  await openAppEntry(page, 'work', 'desktop-notification-settings');
+  await openAppEntry(page, 'settings', 'desktop-notification-settings');
   await expect(appItem(page, 'notification-popups')).toHaveAccessibleName('알림 팝업');
   await appItem(page, 'notification-popups').click();
   const whileDisabled = { ...success, operationId: 'disabled-success' };
@@ -1114,7 +1125,7 @@ test('Browser request preferences and stale clicks remain scoped to the authenti
       id: f.cards[0].id, generation: f.settings.generation, intent: 'execute',
     });
   });
-  await openAppEntry(page, 'work', 'desktop-notification-settings');
+  await openAppEntry(page, 'settings', 'desktop-notification-settings');
   await appItem(page, 'work-activate-hub').click();
   await page.keyboard.press('Tab');
   await browserWait(page, first, 'one');
@@ -1123,7 +1134,7 @@ test('Browser request preferences and stale clicks remain scoped to the authenti
   await expect.poll(cards).toHaveLength(0);
   expect(await activeFixtureSession(page)).toBe(second);
   expect(await page.evaluate(() => window.exportFixture.actions)).toEqual([]);
-  await openAppEntry(page, 'work', 'desktop-notification-settings');
+  await openAppEntry(page, 'settings', 'desktop-notification-settings');
   await appItem(page, 'work-activate-hub').click();
   await page.keyboard.press('Tab');
   await browserWait(page, first, 'two');
@@ -1419,7 +1430,7 @@ test('Task Run requests require independent attention during merge and repair', 
 test('Auto Resume without restart keeps the Task through waiting and publishes once', async ({ page }) => {
   await exportTransport(page, transport);
   await configure(page);
-  await openAppEntry(page, 'work', 'desktop-notification-settings');
+  await openAppEntry(page, 'settings', 'desktop-notification-settings');
   await appItem(page, 'notification-popups').click();
   await page.keyboard.press('Tab');
   await create(page);
@@ -1520,7 +1531,7 @@ test('preparation survives allocation and replaces with Task publication', async
 test('Task preparation failures notify once per confirmed attempt before execution', async ({ page }) => {
   await exportTransport(page, transport);
   await configure(page);
-  await openAppEntry(page, 'work', 'desktop-notification-settings');
+  await openAppEntry(page, 'settings', 'desktop-notification-settings');
   await appItem(page, 'notification-popups').click();
   await page.keyboard.press('Tab');
   await create(page);
@@ -1619,7 +1630,7 @@ test('Finalize pending publication plays sound with popups off and survives late
 test('Finalize and independent Settlement use returned operations once across transports', async ({ page }) => {
   await exportTransport(page, transport);
   await configure(page);
-  await openAppEntry(page, 'work', 'desktop-notification-settings');
+  await openAppEntry(page, 'settings', 'desktop-notification-settings');
   await appItem(page, 'notification-popups').click();
   await appItem(page, 'work-copy-revision').click();
   await page.keyboard.press('Tab');
@@ -1688,7 +1699,7 @@ test('Finalize and independent Settlement use returned operations once across tr
 test('operation selectors require a response and ordinary cancellations stay silent', async ({ page }) => {
   await exportTransport(page, transport);
   await configure(page);
-  await openAppEntry(page, 'work', 'desktop-notification-settings');
+  await openAppEntry(page, 'settings', 'desktop-notification-settings');
   await appItem(page, 'notification-popups').click();
   await page.keyboard.press('Tab');
   await create(page);
@@ -1715,7 +1726,7 @@ test('operation selectors require a response and ordinary cancellations stay sil
 test('resolution cancels a reserved Runner request and preserves the other incident', async ({ page }) => {
   await exportTransport(page, transport);
   await configure(page);
-  await openAppEntry(page, 'work', 'desktop-notification-settings');
+  await openAppEntry(page, 'settings', 'desktop-notification-settings');
   await appItem(page, 'notification-popups').click();
   await page.keyboard.press('Tab');
   await create(page);
@@ -1776,7 +1787,7 @@ test('a new execution keeps its predecessor and publication cancels only its own
 test('Work v1 interruption identities survive duplicate updates and Resume in every mode', async ({ page }) => {
   await exportTransport(page, transport);
   await configure(page);
-  await openAppEntry(page, 'work', 'desktop-notification-settings');
+  await openAppEntry(page, 'settings', 'desktop-notification-settings');
   await appItem(page, 'notification-popups').click();
   await page.keyboard.press('Tab');
   await create(page);
@@ -1916,7 +1927,7 @@ test('Subagent correction resolves only on the matching invocation and dismissal
 test('TaskRun interruption notification follows each suspension and keeps its own click action', async ({ page }) => {
   await exportTransport(page, transport);
   await configure(page);
-  await openAppEntry(page, 'work', 'desktop-notification-settings');
+  await openAppEntry(page, 'settings', 'desktop-notification-settings');
   await appItem(page, 'notification-popups').click();
   await appItem(page, 'work-copy-revision').click();
   await appItem(page, 'work-completion-url').click();
@@ -1951,7 +1962,7 @@ test('TaskRun interruption notification follows each suspension and keeps its ow
 test('IssueRun notification uses committed typed Run receipts and deduplicates matching Work', async ({ page }) => {
   await exportTransport(page, transport);
   await configure(page);
-  await openAppEntry(page, 'work', 'desktop-notification-settings');
+  await openAppEntry(page, 'settings', 'desktop-notification-settings');
   await appItem(page, 'notification-popups').click();
   await page.keyboard.press('Tab');
   await create(page);
@@ -2209,7 +2220,7 @@ test('work notifications follow live authoritative events across inactive tabs a
   }, [...fixtureWav()]);
 
   await configure(page);
-  await openAppEntry(page, 'work', 'desktop-notification-settings');
+  await openAppEntry(page, 'settings', 'desktop-notification-settings');
   await expect(appItem(page, 'back')).toHaveCount(0);
   await expect(appItem(page, 'notification-popups')).toHaveAccessibleName('Notification Popups');
   await expect(appItem(page, 'notification-popups')).toContainText('Do not show');
@@ -2217,14 +2228,14 @@ test('work notifications follow live authoritative events across inactive tabs a
   await page.keyboard.press('Tab');
   const viewport = page.viewportSize();
   await page.setViewportSize({ width: 400, height: 550 });
-  await openAppEntry(page, 'work', 'desktop-notification-settings');
+  await openAppEntry(page, 'settings', 'desktop-notification-settings');
   await expect(appItem(page, 'back')).toHaveCount(0);
   await expect(appItem(page, 'notification-popups')).toBeFocused();
   await expect(appItem(page, 'notification-popups')).toHaveAttribute('aria-checked', 'true');
   await page.keyboard.press('ArrowLeft');
   await expect(appItem(page, 'desktop-notification-settings')).toBeFocused();
   await page.keyboard.press('Escape');
-  await expect(appItem(page, 'work')).toBeFocused();
+  await expect(appItem(page, 'settings')).toBeFocused();
   await page.keyboard.press('Escape');
   await page.setViewportSize(viewport);
   const activePty = async () => {
@@ -2282,7 +2293,7 @@ test('work notifications follow live authoritative events across inactive tabs a
 
   const save = async (category, sound) => {
     const beforePreview = await started();
-    if (!await appItem(page, category).isVisible()) await openAppEntry(page, 'work', 'notification-sounds');
+    if (!await appItem(page, category).isVisible()) await openAppEntry(page, 'settings', 'notification-sounds');
     await appItem(page, category).click();
     const dialog = page.locator('.notification-sound-selector[open]');
     await dialog.getByRole('option', { name: sound, exact: true }).click();
@@ -2434,7 +2445,7 @@ test('work notifications follow live authoritative events across inactive tabs a
 
   await save('workCompleted', 'success-test.wav');
   await page.keyboard.press('Tab');
-  await openAppEntry(page, 'work', 'desktop-notification-settings');
+  await openAppEntry(page, 'settings', 'desktop-notification-settings');
   const popup = appItem(page, 'notification-popups');
   const display = appItem(page, 'work-display-1');
   const copyRevision = appItem(page, 'work-copy-revision');
@@ -2498,7 +2509,7 @@ test('work notifications follow live authoritative events across inactive tabs a
   await firstRow.locator('.nav-row').click();
   await expect(firstUnread).toHaveCount(0);
   await home.click();
-  await openAppEntry(page, 'work', 'desktop-notification-settings');
+  await openAppEntry(page, 'settings', 'desktop-notification-settings');
   await page.evaluate(() => {
     window.displayOptions = [{ number: 1, primary: false, name: 'DISPLAY6' }, { number: 2, primary: true, name: 'DISPLAY1' }];
     return window.toastEvent('desktop-notification-displays-changed');

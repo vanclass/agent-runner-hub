@@ -199,7 +199,7 @@ for (const ending of ['late receipt', 'lost connection']) {
   });
 }
 
-test('opens Work History from Work by click and keyboard in both menu layouts', async ({ page }) => {
+test('opens Workload Management from Tools by click and keyboard in both menu layouts', async ({ page }) => {
   await transport(page);
   await configure(page);
   await page.evaluate(() => {
@@ -211,28 +211,28 @@ test('opens Work History from Work by click and keyboard in both menu layouts', 
       return window.workloadOpens.length === 3 ? Promise.reject('Management window unavailable') : Promise.resolve();
     };
   });
-  const work = page.getByRole('button', { name: 'Work', exact: true });
+  const tools = page.getByRole('button', { name: 'Tools', exact: true });
   const panel = page.locator('#application-menu-panel');
-  const history = panel.getByRole('menuitem', { name: 'Work History' });
+  const management = panel.getByRole('menuitem', { name: 'Workload Management' });
   await page.locator('[data-menu-trigger="runner"]').click();
-  await work.hover();
+  await tools.hover();
   const entries = panel.getByRole('menuitem');
-  await expect(history).toBeEnabled();
-  await expect(entries.last()).toHaveAccessibleName('Work History');
+  await expect(management).toBeEnabled();
+  await expect(entries.first()).toHaveAccessibleName('Workload Management');
   expect(await page.evaluate(() => window.workloadOpens)).toEqual([]);
-  await history.click();
+  await management.click();
   await expect(panel).toHaveCount(0);
-  await expect(work).toBeFocused();
-  await work.press('ArrowDown');
-  await page.keyboard.press('End');
-  await expect(history).toBeFocused();
+  await expect(tools).toBeFocused();
+  await tools.press('ArrowDown');
+  await page.keyboard.press('Home');
+  await expect(management).toBeFocused();
   await page.keyboard.press('Enter');
-  await expect(work).toBeFocused();
+  await expect(tools).toBeFocused();
   await page.setViewportSize({ width: 440, height: 740 });
   const compact = page.locator('[data-menu-trigger="compact"]');
   await compact.click();
-  await panel.getByRole('menuitem', { name: 'Work', exact: true }).press('ArrowRight');
-  await history.press('Space');
+  await panel.getByRole('menuitem', { name: 'Tools', exact: true }).press('ArrowRight');
+  await management.press('Space');
   await expect(compact).toBeFocused();
   await expect(page.locator('.application-menu [role="alert"]')).toHaveText('Management window unavailable');
   expect(await page.evaluate(() => window.workloadOpens.map(args => ({ keys: Object.keys(args).sort(), destination: args.destination }))))

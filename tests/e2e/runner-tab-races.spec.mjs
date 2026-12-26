@@ -96,8 +96,8 @@ for (const language of ['en', 'ko']) for (const theme of ['light', 'black']) {
   test(`runner removal settings and context menu ${language} ${theme}`, async ({ page }, info) => {
     await transport(page, undefined, { auto: true, work: true, recoveryContexts: [] });
     await configure(page); await create(page);
-    await openAppMenu(page, 'runner');
-    const preference = page.getByRole('menuitemcheckbox', { name: 'Confirm before removing Runner tab', exact: true });
+    await openAppMenu(page, 'settings');
+    const preference = page.getByRole('menuitemcheckbox', { name: 'Confirm before closing a Runner tab', exact: true });
     await expect(preference).toBeChecked();
     await preference.click();
     await expect(preference).not.toBeChecked();
@@ -106,7 +106,9 @@ for (const language of ['en', 'ko']) for (const theme of ['light', 'black']) {
     await page.keyboard.press('Escape');
     await own(page).hover();
     const tab = own(page).locator('.nav-row');
-    await expect(own(page).locator('button')).toHaveCount(1);
+    await expect(own(page).locator('button')).toHaveCount(2);
+    await expect(own(page).locator('button.runner-avatar-button')).toBeVisible();
+    await expect(tab).toBeVisible();
     await expect(tab).toHaveCSS('padding-right', '10px');
     await tab.press('Shift+F10');
     const menu = page.locator('.hub-context-menu');
@@ -116,6 +118,10 @@ for (const language of ['en', 'ko']) for (const theme of ['light', 'black']) {
     await info.attach('sidebar-actions', { body: await page.screenshot({ path: info.outputPath('sidebar-actions.png') }), contentType: 'image/png' });
     await page.keyboard.press('Escape');
     await expect(tab).toBeFocused();
+    await page.evaluate(() => {
+      const fixture = window.__nativeFixture;
+      fixture.notify('pty-1', 'recovery.changed', fixture.connectedRecovery(fixture.sessions.get('pty-1')));
+    });
     await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1'))
       .tabs[0].recovery?.runMode)).toBe('task-run');
     await page.reload();
@@ -126,8 +132,8 @@ for (const language of ['en', 'ko']) for (const theme of ['light', 'black']) {
     await tabAction(own(page), 'close');
     await expect(own(page)).toHaveCount(0);
     await expect(page.getByRole('dialog')).toHaveCount(0);
-    await openAppMenu(page, 'runner');
-    const label = language === 'en' ? 'Confirm before removing Runner tab' : '러너 탭 제거 전 확인';
+    await openAppMenu(page, 'settings');
+    const label = language === 'en' ? 'Confirm before closing a Runner tab' : '러너 탭 닫기 전 확인';
     await page.getByRole('menuitemcheckbox', { name: label, exact: true }).click();
     await page.keyboard.press('Escape');
     await page.locator('.add-runner').click();

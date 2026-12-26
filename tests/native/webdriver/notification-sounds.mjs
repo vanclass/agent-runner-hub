@@ -135,7 +135,7 @@ async function exerciseHubPlayback(browser, runnerRoot, added, bundled) {
 }
 
 async function selectSound(browser, hub, category, added, bundled, preview) {
-  await hub.settings.openMenu('work');
+  await hub.settings.openMenu('settings');
   await hub.dom.click('[data-menu-item="notification-sounds"]');
   await hub.dom.click(`[data-menu-item="${category}"]`);
   const dialog = '.notification-sound-selector[open]';

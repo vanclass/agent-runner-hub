@@ -30,8 +30,10 @@ test('automatic process tree keeps partial values, promotion and exit distinct',
   await openAppMenu(page, 'tools');
   const item = appItem(page, 'process-management');
   await expect(item.locator('svg')).toBeVisible();
+  await expect(appItem(page, 'workloads')).toBeFocused();
+  await page.keyboard.press('ArrowDown');
   await expect(item).toBeFocused();
-  await expect(page.locator('[data-menu-item="process-management"] + [data-menu-item="video-editor"]')).toBeVisible();
+  await expect(page.locator('[data-menu-item="process-management"] + [role="separator"] + [data-menu-item="video-editor"]')).toBeVisible();
   await page.locator('.application-menu-panel').screenshot({ path: info.outputPath('tools.png') });
   await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
   await page.clock.pauseAt(new Date('2026-01-01T00:00:01Z'));

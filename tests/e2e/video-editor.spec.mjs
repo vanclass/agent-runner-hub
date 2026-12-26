@@ -1650,6 +1650,8 @@ test('Video Editor uses its own timeline, retains source order and preserves a p
 
   await appTrigger(page, 'tools').focus();
   await page.keyboard.press('ArrowDown');
+  await expect(appItem(page, 'workloads')).toBeFocused();
+  await page.keyboard.press('ArrowDown');
   await expect(appItem(page, 'process-management')).toBeFocused();
   await page.keyboard.press('ArrowDown');
   await expect(appItem(page, 'video-editor')).toBeFocused();

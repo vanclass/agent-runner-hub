@@ -8,7 +8,7 @@ const fixtures = ['First.wav', 'Second.wav', 'Third.wav'];
 const categories = ['userRequest', 'workCompleted', 'workInterrupted'];
 const existingPreferences = { version: 1, language: 'en', theme: 'light', singleEntry: {}, confirmRunnerRemoval: true };
 
-const openSettings = page => openAppEntry(page, 'work', 'notification-sounds');
+const openSettings = page => openAppEntry(page, 'settings', 'notification-sounds');
 const starts = page => page.evaluate(() => window.audioCalls.filter(call => call.type === 'start').map(call => call.duration));
 const selections = page => page.evaluate(key => JSON.parse(localStorage.getItem(key)).notificationSounds, preferenceKey);
 
@@ -108,7 +108,7 @@ test('notification sound previews switch, replay and stop without saving on dism
 for (const navigation of ['hover', 'click']) {
   test(`notification sound selector survives pointer exit from ${navigation} navigation`, async ({ page }) => {
     await installSoundTransport(page);
-    await page.locator('[data-menu-trigger="work"]').click();
+    await page.locator('[data-menu-trigger="settings"]').click();
     const branch = appItem(page, 'notification-sounds');
     if (navigation === 'hover') await branch.hover();
     else await branch.click();
@@ -166,7 +166,7 @@ test('notification dispatch isolates delivery settings and errors', async ({ pag
   expect(calls).toEqual([[], ['popup'], ['chime.wav'], ...Array(3).fill(['popup', 'chime.wav'])]);
 });
 
-test('notification sound discovery, fixed geometry and category persistence through Work', async ({ page }) => {
+test('notification sound discovery, fixed geometry and category persistence through Settings', async ({ page }) => {
   await installSoundTransport(page);
   await openSettings(page);
   const toggle = appItem(page, 'notification-sounds-enabled');

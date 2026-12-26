@@ -19,6 +19,7 @@
   background: var(--selected); color: var(--selected-text);
 }
 .application-menu-shield { position: fixed; inset: 0; touch-action: none; }
+.application-menu-panel > hr { margin: 4px 8px; border: 0; border-top: 1px solid var(--border); }
 .application-menu-panel {
   position: absolute; z-index: 2; top: calc(100% + 5px); inset-inline-start: 0;
   width: min(390px, calc(100vw - 190px)); max-height: calc(100dvh - 70px);

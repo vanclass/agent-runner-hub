@@ -35,7 +35,7 @@ export const hubModalInteractions = runnerRoot => defineNativeCase({
   async run(browser) {
     const hub = new HubActions(browser);
     const { dom } = hub;
-    await hub.settings.openMenu('work');
+    await hub.settings.openMenu('settings');
     await dom.click('[data-menu-item="desktop-notification-settings"]');
     await dom.click('[data-menu-item="work-completion-url"]');
     await dom.click('.application-menu-shield');

@@ -120,7 +120,7 @@ for (const fails of [false, true]) test(`navigation Custom domain deletion waits
   await sections(page).last().locator('.add-runner').click();
   const other = await activePty(page);
   await sections(page).first().locator('.runner-row .nav-row').last().click();
-  await openAppMenu(page, 'runner');
+  await openAppMenu(page, 'settings');
   await expect(appItem(page, 'removal')).toBeChecked();
   await appItem(page, 'removal').click();
   await page.keyboard.press('Escape');

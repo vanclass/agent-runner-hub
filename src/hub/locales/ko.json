@@ -846,8 +846,10 @@
     "folderFailed": "알림음 폴더를 열 수 없음"
   },
   "menu": {
-    "work": "작업",
-    "workHistory": "작업 이력",
+    "installationPath": "러너 설치 경로",
+    "workloadManagement": "작업 관리",
+    "reuseSameMode": "동일 모드의 유휴 러너 재사용",
+    "reuseIdle": "모든 모드의 유휴 러너 재사용",
     "tools": "도구",
     "label": "앱 메뉴",
     "compact": "메뉴",
@@ -1137,7 +1139,7 @@
     "detachRecoveryInUse": "사용 중"
   },
   "tabs": {
-    "confirmPreference": "러너 탭 제거 전 확인",
+    "confirmPreference": "러너 탭 닫기 전 확인",
     "failures": "Runner 정리 및 보관된 로그",
     "confirmTitle": "러너 탭 닫기",
     "target": "대상 탭",
@@ -1338,9 +1340,9 @@
     "saveFailed": "Hub 설정을 저장하지 못했습니다: {{diagnostic}}. 변경 사항은 이 창에 적용되며 마지막으로 저장된 설정은 유지했습니다.",
     "theme": "앱 테마",
     "terminalTheme": "터미널 테마",
-    "runnerPageRetentionCount": "Runner 페이지 보관 수",
+    "runnerPageRetentionCount": "러너 페이지 보관 수",
     "invalidPageRetention": "1 이상의 정수를 입력하세요.",
-    "externalRunnerCount": "외부 Runner 수",
+    "externalRunnerCount": "외부 러너 수",
     "invalidExternalRunnerCount": "1부터 {{max}}까지의 정수를 입력하세요.",
     "closeBehavior": "닫기 버튼 동작",
     "exitHub": "허브 종료",

@@ -9,9 +9,9 @@ const formats = JSON.parse(readFileSync(new URL('../../../src-tauri/src/preview_
 async function observePanelHeights(browser, { settings, dom }) {
   const observations = [];
   for (const { group, entry, taller } of [
-    { group: 'work', entry: 'notification-sounds', taller: 'flyout' },
-    { group: 'work', entry: 'desktop-notification-settings', taller: 'flyout' },
-    { group: 'view', entry: 'terminal-theme', taller: null },
+    { group: 'settings', entry: 'notification-sounds', taller: 'flyout' },
+    { group: 'settings', entry: 'desktop-notification-settings', taller: 'parent' },
+    { group: 'view', entry: 'terminal-theme', taller: 'parent' },
     { group: 'settings', entry: 'language', taller: 'parent' },
   ]) {
     await settings.openMenu(group);
@@ -40,12 +40,12 @@ async function observePanelHeights(browser, { settings, dom }) {
 
 async function observeWorkHistory(hub) {
   const { browser, settings, dom } = hub;
-  await settings.openMenu('work');
+  await settings.openMenu('tools');
   const entries = await browser.execute(() =>
     [...document.querySelectorAll('#application-menu-panel [data-menu-item]')]
       .map(item => [item.dataset.menuItem, item.getAttribute('aria-label')]));
-  assert.deepEqual(entries, [['desktop-notification-settings', '알림 팝업'], ['notification-sounds', '알림음'],
-    ['workloads', '작업 이력']]);
+  assert.deepEqual(entries, [['workloads', '작업 관리'], ['process-management', '프로세스 관리'],
+    ['video-editor', '비디오 편집기']]);
   if (process.platform !== 'win32') {
     await dom.click('.application-menu-shield');
     return { entries };
@@ -72,7 +72,7 @@ async function observeWorkHistory(hub) {
   }
   await hub.wait(async () => !(await browser.getWindowHandles()).includes(label) || !await visible(),
     'Workload Management remained visible after close');
-  assert.ok(await dom.state('[data-menu-trigger="work"]'), 'Main Hub menu unavailable after closing Workload Management');
+  assert.ok(await dom.state('[data-menu-trigger="tools"]'), 'Main Hub menu unavailable after closing Workload Management');
   return { entries, label, discovery: 'history', visible: true, closed: true };
 }
 
@@ -102,7 +102,7 @@ export const menuPresentation = runnerRoot => defineNativeCase({
         itemHeight: installation.getBoundingClientRect().height,
       };
     });
-    assert.deepEqual(menu.labels, ['러너', '프로젝트', '작업', '도구', '보기', '설정', '도움말']);
+    assert.deepEqual(menu.labels, ['러너', '프로젝트', '보기', '도구', '설정', '도움말']);
     assert.equal(menu.installation, (await hub.installationState()).saved);
     assert.ok(menu.shownPath && menu.active && menu.fits, JSON.stringify(menu));
     assert.ok(menu.itemHeight >= 32 && menu.itemHeight <= 36);

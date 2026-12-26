@@ -846,8 +846,10 @@
     "folderFailed": "Could not open the sound folder"
   },
   "menu": {
-    "work": "Work",
-    "workHistory": "Work History",
+    "installationPath": "Runner Installation Path",
+    "workloadManagement": "Workload Management",
+    "reuseSameMode": "Reuse an idle Runner in the same mode",
+    "reuseIdle": "Reuse an idle Runner from any mode",
     "tools": "Tools",
     "label": "Application menus",
     "compact": "Menu",
@@ -1137,7 +1139,7 @@
     "detachRecoveryInUse": "in use"
   },
   "tabs": {
-    "confirmPreference": "Confirm before removing Runner tab",
+    "confirmPreference": "Confirm before closing a Runner tab",
     "failures": "Runner cleanup and retained logs",
     "confirmTitle": "Close Runner tab",
     "target": "Target tab",

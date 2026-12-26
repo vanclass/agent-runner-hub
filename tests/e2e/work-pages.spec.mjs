@@ -1794,7 +1794,7 @@ test('WG4 committed message replaces only its exact body and survives rotation',
   });
   await mixed.locator('.code-copy').click();
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('const a = 3;');
-  await openAppEntry(page, 'work', 'desktop-notification-settings');
+  await openAppEntry(page, 'settings', 'desktop-notification-settings');
   await appItem(page, 'work-completion-url').click();
   await page.locator('.application-menu-shield').click({ position: { x: 1200, y: 620 } });
   await page.locator('.runner-log-viewport > .work-url-bookmark').click();
