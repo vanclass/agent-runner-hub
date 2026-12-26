@@ -44,6 +44,7 @@ export async function exportTransport(page, transport) {
       if (command === 'desktop_notifications_settings') { fixture.settings = args.settings; return; }
       if (command === 'desktop_notifications_open') return window.exportEvent('desktop-notifications-ready');
       if (command === 'plugin:clipboard-manager|read_text') {
+        fixture.clipboardReads = (fixture.clipboardReads ?? 0) + 1;
         if (fixture.clipboardRejected) throw new Error('fixture clipboard failure');
         return fixture.clipboardText;
       }

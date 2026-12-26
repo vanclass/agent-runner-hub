@@ -224,15 +224,12 @@ export class SingleEntry {
   readonly recovery = new EntryRecovery();
   recover(ticket: string) {
     if (this.instructionHistory.composing) return;
-    const draft = this.recovery.open(ticket, this.draft, this.attachments,
-      this.completionUrl, this.completionUrlSettings?.enabled() ?? false);
+    const draft = this.recovery.open(ticket, this.draft, this.attachments, this.completionUrl);
     if (!draft) return;
     this.instructionHistory.record(this.draft, draft.text);
     if (ticket === this.reported) this.detail = '';
-    if (draft.completionUrl) {
-      this.completionUrl = draft.completionUrl;
-      this.completionUrlSettings?.save(draft.completionUrl);
-    }
+    this.completionUrl = draft.completionUrl;
+    this.completionUrlSettings?.save(draft.completionUrl);
     this.setDraft(draft.text);
   }
   discard(ticket: string) {

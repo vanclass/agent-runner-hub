@@ -384,9 +384,12 @@ async function readConfiguration(page) {
 const attempts = page => page.evaluate(() => window.__nativeFixture.deliveredSets.map(item => item.instruction));
 const preferences = page => page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.preferences.v1')));
 
-test('recovering an instruction submitted while disabled isolates the newer enabled draft', async ({ page }) => {
+for (const [scenario, disabled, newer] of [
+  ['enabled recovery', false, '  Independent B\nsecond line  '],
+  ['disabled recovery', true, '  Independent B\nsecond line  '],
+  ['disabled recovery with URL only', true, ''],
+]) test(`uncaptured instruction isolates the newer draft during ${scenario}`, async ({ page }) => {
   const editor = await rejectedEntry(page);
-  const newer = '  Independent B\nsecond line  ';
   await editor.fill('Instruction A');
   await editor.press('Enter');
   await expect.poll(() => attempts(page)).toEqual(['Instruction A']);
@@ -394,8 +397,14 @@ test('recovering an instruction submitted while disabled isolates the newer enab
   await toggleIntegration(page);
   await editor.fill(newer);
   await configureUrl(page, projectConversation, 'send-revision');
+  if (disabled) await toggleIntegration(page);
   await page.getByRole('button', { name: 'Recover draft' }).click();
   await expect(editor).toHaveValue('Instruction A');
+  if (disabled) {
+    await expect(button(page)).toHaveCount(0);
+    expect((await preferences(page)).workCompletionUrlEnabled).toBe(false);
+    await toggleIntegration(page);
+  }
   const recovered = await readConfiguration(page);
   const saved = await preferences(page);
   expect(await attempts(page)).toEqual(['Instruction A']);
@@ -407,6 +416,7 @@ test('recovering an instruction submitted while disabled isolates the newer enab
   await expect(editor).toHaveValue(newer);
   const restored = await readConfiguration(page);
   expect(await attempts(page)).toEqual(['Instruction A', 'Instruction A']);
+  expect(await page.evaluate(() => window.exportFixture.clipboardReads ?? 0)).toBe(0);
   expect(await page.evaluate(() => window.exportFixture.actions)).toEqual([]);
   const neutral = { url: '', trigger: 'none' };
   expect({ recovered, assigned, restored }).toEqual({
@@ -417,6 +427,20 @@ test('recovering an instruction submitted while disabled isolates the newer enab
   expect((await preferences(page)).singleEntryCompletionUrl).toEqual(restored);
 });
 
+
+test('toggling integration without recovery keeps the Single Entry configuration', async ({ page }) => {
+  await rejectedEntry(page);
+  await toggleIntegration(page);
+  await configureUrl(page, projectConversation, 'send-revision');
+  const configured = { url: projectConversation, trigger: 'send-revision' };
+  await toggleIntegration(page);
+  await expect(button(page)).toHaveCount(0);
+  expect((await preferences(page)).singleEntryCompletionUrl).toEqual(configured);
+  await toggleIntegration(page);
+  expect(await readConfiguration(page)).toEqual(configured);
+  expect(await attempts(page)).toEqual([]);
+  expect(await page.evaluate(() => window.exportFixture.actions)).toEqual([]);
+});
 
 test('disabled recovery retains both saved configurations without transferring either', async ({ page }) => {
   const editor = await rejectedEntry(page);

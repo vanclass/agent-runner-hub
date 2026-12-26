@@ -80,16 +80,16 @@ export class EntryRecovery {
     this.drafts = this.drafts.filter(draft => draft.ticket !== ticket);
   }
   open(ticket: string, text: string, attachments: RunnerReferenceSelection,
-    url: WorkCompletionUrl | undefined, enabled: boolean) {
+    url: WorkCompletionUrl | undefined) {
     const draft = this.drafts.find(item => item.ticket === ticket);
     if (!draft || !attachments.available) return;
     const current = attachments.takeDraft();
     const empty: WorkCompletionUrl = { url: '', trigger: 'none' };
-    // An uncaptured instruction needs a neutral editor only while integration is enabled.
-    const incoming = draft.completionUrl ?? (enabled ? empty : undefined);
-    const completionUrl = incoming ? url ?? empty : undefined;
+    // Hidden settings still belong to the outgoing draft.
+    const incoming = draft.completionUrl ?? empty;
+    const completionUrl = url ?? empty;
     this.discard(ticket);
-    const urlChanged = completionUrl && (completionUrl.url || completionUrl.trigger !== incoming?.trigger);
+    const urlChanged = completionUrl.url || completionUrl.trigger !== incoming.trigger;
     if (text && text !== draft.text || current.hasDraft || urlChanged)
       this.drafts.push({ text, ticket: crypto.randomUUID(), number: ++this.sequence, completionUrl,
         ...current.detachUnregistered() });
