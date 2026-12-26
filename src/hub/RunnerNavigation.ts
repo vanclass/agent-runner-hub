@@ -90,6 +90,12 @@ export class RunnerNavigation {
       if (!assigned.has(id)) domains[0].tabs.push(id);
     }
   }
+  placement(id: string, runners: readonly RunnerView[]) {
+    const domain = this.value.customDomains?.find(item => item.tabs.includes(id));
+    return { index: this.ordered(runners, this.value.order).findIndex(row => row.id === id),
+      mode: this.groupFor(id), affinity: this.value.affinities[id], requested: this.value.requestedPlacements?.[id],
+      custom: domain && { id: domain.id, name: domain.name, index: domain.tabs.indexOf(id) } };
+  }
   forget(id: string, work: RunnerWork) {
     this.revise();
     this.provisionalModes.delete(id);

@@ -5,6 +5,7 @@ import { sessionInvoke, type Member, type Binding, type NativeReceipt } from './
 type Event = { id: string } & (
   | { type: 'output'; sequence: number; bytes: number[]; provenance?: PtyProvenance; cols: number; rows: number }
   | { type: 'caughtUp'; cols: number; rows: number }
+  | { type: 'draining' }
   | { type: 'control'; update: unknown; receipt?: boolean; admissions?: NativeReceipt[] }
   | ({ type: 'exit' } & PtyExit));
 export type Replay = {
@@ -14,7 +15,7 @@ export type Replay = {
 
 export async function connectPty(request: PtyRequest, binding: Binding, existing: Member | undefined,
   output: PtyOutput, exit: (event: PtyExit) => void, error: (reason: unknown) => void,
-  control: (id: string, update: unknown) => void, replay: Replay): Promise<Pty> {
+  control: (id: string, update: unknown) => void, replay: Replay, draining: () => void): Promise<Pty> {
   const channel = new Channel<Event>();
   let cursor = 0, exited = false, settled = false, replaying = !!existing;
   let opening = true;
@@ -35,6 +36,9 @@ export async function connectPty(request: PtyRequest, binding: Binding, existing
     };
     try {
       switch (event.type) {
+        case 'draining':
+          draining();
+          break;
         case 'exit':
           exited = true;
           settled = event.settled;
@@ -85,7 +89,7 @@ export async function connectPty(request: PtyRequest, binding: Binding, existing
       return sent;
     },
     resize: (cols, rows) => exited ? Promise.resolve() : sessionInvoke('pty_resize', { id, cols, rows }),
-    close: () => settled ? Promise.resolve(true) : closing ??= sessionInvoke<boolean>('pty_close', { id })
+    close: () => settled ? Promise.resolve(true) : closing ??= sessionInvoke<boolean>('pty_close', { id, exited })
       .then(verified => settled ||= verified === true).finally(() => { closing = undefined; }),
   };
 }

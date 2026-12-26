@@ -351,11 +351,12 @@ fn pty_ack<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>, epoch
 }
 
 #[tauri::command]
-async fn pty_close<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>, epoch: u64, id: String) -> Result<bool, serde_json::Value> {
+async fn pty_close<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>, epoch: u64, id: String,
+    exited: Option<bool>) -> Result<bool, serde_json::Value> {
     let sessions = state.inner().clone();
     let uncertain = |detail: String| serde_json::json!({ "code": "termination-unconfirmed", "detail": detail });
     let session = sessions.attached(window.label(), epoch, &id).map_err(uncertain)?;
-    tauri::async_runtime::spawn_blocking(move || sessions.close(&id, &session)).await
+    tauri::async_runtime::spawn_blocking(move || sessions.close(&id, &session, exited == Some(true))).await
         .map_err(|e| uncertain(e.to_string()))?
         .map_err(|detail| serde_json::json!({ "code": "termination-failed", "detail": detail }))
 }

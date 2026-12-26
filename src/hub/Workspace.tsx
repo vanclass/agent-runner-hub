@@ -15,6 +15,7 @@ import type { SingleEntry } from './singleEntry';
 import { SingleEntryComposer } from './SingleEntryComposer';
 import { HubActivity } from './HubActivity';
 import { ExecutionActivity } from './ExecutionActivity';
+import { QuickSettings } from './QuickSettings';
 import { WorkCompletionUrlSettings } from './WorkCompletionUrlSettings';
 import type { WorkCompletionTrigger } from './workCompletionUrl';
 
@@ -39,7 +40,7 @@ export function Workspace({ returnToProduct, runner, session, ownsLog, installat
   const workspaceKey = runner?.id ?? 'single-entry';
   const urlOwner = singleEntry ? entry : session;
   const bookmark = completionUrl && urlOwner
-    ? <WorkCompletionUrlSettings owner={urlOwner} {...completionUrl} /> : undefined;
+    ? <WorkCompletionUrlSettings owner={urlOwner} readOnly={!!failureActions} {...completionUrl} /> : undefined;
   return <main className={`workspace${fileDropActive ? ' attachment-drop-active' : ''}`} aria-label={singleEntry ? t('workspace.singleLabel') : t('workspace.runnerLabel')}>
     {fileDropActive && <div className="attachment-drop-hint" role="status">
       {t(singleEntry ? 'attachments.dropEntry' : 'attachments.dropRunner')}
@@ -64,6 +65,7 @@ export function Workspace({ returnToProduct, runner, session, ownsLog, installat
       <ExecutionActivity key={workspaceKey} activity={session.presentation.pages.activity} />}
     </div>
     {singleEntry ? <SingleEntryQuickSettings entry={entry} onSelectRunner={onSelectRunner} installationRoot={installation?.root} />
+      : session?.retiredTab ? <QuickSettings {...session.retiredTab.display} unavailable onChange={() => {}} />
       : session?.pendingProduct ? <div className="composer-note" role="status">
         {session.pendingProduct.product} · {t(session.quick.initializationFailed || session.view.status === 'failed'
           || session.view.status === 'exited' || session.control.snapshot.state === 'disconnected'
@@ -87,7 +89,7 @@ export function Workspace({ returnToProduct, runner, session, ownsLog, installat
         ? <LanguagePanel key={JSON.stringify([session.view.id, session.control.authenticatedConnection])}
           language={session.control.language} leave={returnToProduct} />
         : session && <RunnerQuickSettings key={session.control.sessionId ?? session.view.id} session={session} />}
-    {session ? <RunnerComposer key={'composer-' + workspaceKey} session={session} /> : singleEntry ? <SingleEntryComposer entry={entry}
+    {session && !session.retiredTab ? <RunnerComposer key={'composer-' + workspaceKey} session={session} /> : singleEntry ? <SingleEntryComposer entry={entry}
       location={installation?.root} onSelectRunner={onSelectRunner} /> : <section className="composer-area" aria-label={t('composer.label')}>
         <div className="composer"><textarea aria-label={t('composer.runnerInstructions')} disabled rows={3} />
         </div><p className="composer-note">{t('workspace.attachmentsUnavailable')}</p></section>}

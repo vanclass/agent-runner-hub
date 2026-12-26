@@ -1,3 +1,5 @@
+import { restore, saved, preferences as storedPreferences, tabId } from './quick-settings-fixture.mjs';
+import { chooseQuick, quickField } from './quick-settings-actions.mjs';
 import { exportTransport } from './work-notification-fixture.mjs';
 import { appItem, chooseAppPreference, openAppEntry } from './application-menu.mjs';
 import { activeFixtureSession, tabAction } from './runner-tab-actions.mjs';
@@ -61,6 +63,57 @@ async function expectDialogGeometry(page, expect) {
     await expect(action).toHaveCSS('border-radius', '10px');
   }
 }
+
+test('retired Runner keeps read-only settings through repeated failure and delayed exit', async ({ page }) => {
+  await restore(page, [saved('codex', 'second', 's2', { runMode: 'issue-run' }), saved('codex', 'first', 's1')]);
+  await runner(page, 0);
+  await expect(quickField(page, 'Run Mode')).toContainText('Issue Run');
+  await chooseQuick(page, 'Project / Target', 'Exact');
+  await expect(quickField(page, 'Project / Target')).toHaveText(/^Exact/);
+  await settings(page);
+  await appItem(page, 'work-completion-url').click();
+  await dismissMenu(page);
+  await configureUrl(page, projectConversation, 'send-revision');
+  const quick = page.locator('.runner-quick-settings button[name]');
+  const values = () => quick.evaluateAll(buttons => buttons.map(b => [b.name, b.textContent, b.title]));
+  const original = await values();
+  expect(original.length).toBeGreaterThanOrEqual(7);
+  const selections = (await storedPreferences(page)).runnerSelections;
+  await page.locator('textarea[data-instruction]').fill('unsent');
+  await page.evaluate(() => {
+    const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+    window.attempts = [];
+    native.invoke = (command, args) => {
+      if (command !== 'pty_close' || args.id !== 'pty-1') return invoke(command, args);
+      window.attempts.push(args.id);
+      return Promise.reject({ code: 'termination-failed', detail: 'denied attempt ' + window.attempts.length });
+    };
+  });
+  await tabAction(row(page), 'close');
+  await page.locator('.tab-close-confirm').click();
+  await page.locator('.termination-failures button').click();
+  await expect(page.locator('.runner-output-diagnostic').last()).toContainText('denied attempt 1');
+  expect(await values()).toEqual(original);
+  await expect(quick.first()).toBeDisabled();
+  await expect(page.locator('.runner-quick-settings button[name]:not([aria-disabled="true"])')).toHaveCount(0);
+  await expect(page.locator('textarea[data-instruction]')).toHaveCount(0);
+  await button(page).click();
+  await expect(field(page)).toHaveValue(projectConversation);
+  await expect(field(page)).not.toBeEditable();
+  await expect(trigger(page)).toHaveValue('send-revision');
+  await expect(trigger(page)).toBeDisabled();
+  await expect(urlActions(page).last()).toBeDisabled();
+  await expect(dialog(page).locator('button[type=submit]')).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Retry termination' }).click();
+  await expect(page.locator('.runner-output-diagnostic').last()).toContainText('denied attempt 2');
+  expect(await values()).toEqual(original);
+  expect((await storedPreferences(page)).runnerSelections).toEqual(selections);
+  expect(await page.evaluate(() => window.attempts)).toEqual(['pty-1', 'pty-1']);
+  await page.evaluate(() => window.__nativeFixture.exit('pty-1', 0));
+  await expect(page.locator('.termination-failures')).toHaveCount(0);
+  expect((await storedPreferences(page)).runnerSelections).toEqual({ [tabId(1)]: selections[tabId(1)] });
+});
 
 test('completion URL settings are independent, localized and restored by stable tab identity', async ({ page }, info) => {
   await transport(page);

@@ -98,6 +98,32 @@ async function setup(page, mounted = false, quick = false, viewportFixture = fal
   }, [mounted ? await activePty(page) : undefined, content]);
 }
 
+test('retired Runner keeps selected page and navigable original history until retry succeeds', async ({ page }) => {
+  await setup(page, true);
+  await page.evaluate(async () => {
+    const { send, bind, packet, pty } = window.pagesTest;
+    await send(bind(1, 'a') + packet('a', 'earlier output') + bind(2, 'b') + packet('b', 'latest output'));
+    const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+    native.invoke = (command, args) => {
+      if (command !== 'pty_close' || args.id !== pty) return invoke(command, args);
+      native.invoke = invoke;
+      return Promise.reject({ code: 'termination-failed', detail: 'hold original pages' });
+    };
+  });
+  const nav = page.locator('.work-pages');
+  await nav.getByText('2', { exact: true }).click();
+  await expect(page.locator('.work-page-output')).toContainText('earlier output');
+  await tabAction(page.locator('.runner-row').first(), 'close');
+  if (await page.locator('.tab-close-dialog').isVisible()) await page.locator('.tab-close-confirm').click();
+  await page.locator('.termination-failures button').click();
+  await expect(nav.locator('[aria-current]')).toHaveText('2');
+  await expect(page.locator('.work-page-output')).toContainText('earlier output');
+  await nav.getByText('1', { exact: true }).click();
+  await expect(page.locator('.terminal-host .xterm-rows')).toContainText('latest output');
+  await page.getByRole('button', { name: 'Retry termination' }).click();
+  await expect(page.locator('.termination-failures')).toHaveCount(0);
+});
+
 test('attachment restores selected cells before Local Control without reviving a deleted occurrence', async ({ page }) => {
   await setup(page);
   const result = await page.evaluate(async () => {

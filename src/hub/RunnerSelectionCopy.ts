@@ -1,6 +1,6 @@
 import { errorText, msg, tr, type HubText, type MessageKey } from './i18n';
 import { copy, isSessionProvider, locationFields, same, type ConfigDesired, type SettingKey } from './runnerConfigContract';
-import { observedSettings, savedModelRequest, savedProvider, settingChanges } from './runnerConfigDefaults';
+import { nextModel, observedSettings, savedModelRequest, savedProvider, settingChanges } from './runnerConfigDefaults';
 import { settingDifferences } from './RunnerConfigService';
 import { supportsRunMode } from './runnerWork';
 import { waitForActionDestination } from './RunnerWorkloadAction';
@@ -33,6 +33,31 @@ export function captureSelections(owner: RunnerSession['hubSelections'], control
   // A workspace recovery hint or legacy saved target cannot authorize a new Project binding.
   const target = fields.target ? (control.observationFresh ? current?.target : owner?.copyTarget) : undefined;
   return copy({ defaults, target, root: fields.root ? root : undefined });
+}
+
+export function captureRetiredTab(session: Pick<RunnerSession, 'control' | 'tab' | 'hubSelections' | 'initializingMode'>,
+  placement: ReturnType<import('./RunnerNavigation').RunnerNavigation['placement']>,
+  recent: ReturnType<import('./RecentRunnerWork').RecentRunnerWork['eligible']>) {
+  const { control, tab } = session;
+  const { config, snapshot } = control;
+  const selections = captureSelections(session.hubSelections, control, session.initializingMode);
+  const { provider, accountIdentity, model, runMode } = selections.defaults;
+  const observation = snapshot.observation;
+  const current = config.settings;
+  const effective = observation ? nextModel(observation) : config.actual?.next_execution?.model;
+  const location = observation?.context_location;
+  const target = selections.target ?? current?.target;
+  const selection = { provider, account: accountIdentity, run_mode: runMode, root: selections.root, target,
+    service_tier: model?.service_tier ?? current?.service_tier };
+  const displayModel = effective ?? (model && { id: model.model, reasoning_effort: model.reasoning_effort });
+  const reserved = { ...config.pendingSettings, account: config.reservedAccount, provider: config.reservedProvider };
+  const { providers, models, targets } = config.quickSettingsCatalog;
+  const catalog = { providers: providers.filter(p => p.agent_id === provider || p.agent_id === reserved.provider),
+    models: models.filter(m => m.id === displayModel?.id || m.id === reserved.model?.id),
+    targets: targets.filter(t => t.id === target || t.id === reserved.target), accounts: [], modes: [] };
+  return copy({ name: tab.name, createdOrder: tab.createdOrder, workCompletionUrl: tab.workCompletionUrl,
+    placement, selections, workload: recent?.selection, display: { selection, reserved, catalog, nextModel: displayModel,
+      effectiveTier: observation?.selection.service_tier, locationLabel: location?.kind === 'target' && target ? location.label : undefined } });
 }
 
 const labels = {

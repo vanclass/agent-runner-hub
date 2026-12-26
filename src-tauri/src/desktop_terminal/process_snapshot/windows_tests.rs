@@ -322,7 +322,7 @@ fn installed_process_snapshot() {
     assert_eq!(promoted.len(), 3);
     assert!(promoted.iter().any(|g| g.session.as_ref() == Some(&spare) && g.tab.as_deref() == Some("three")));
     let second_session = sessions.owned(&second, "main").unwrap();
-    sessions.close(&second, &second_session).unwrap();
+    sessions.close(&second, &second_session, false).unwrap();
     let deadline = Instant::now() + Duration::from_secs(15);
     while Instant::now() < deadline {
         let remaining = runners(&sessions, "main").unwrap();

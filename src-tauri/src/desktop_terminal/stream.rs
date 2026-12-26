@@ -56,6 +56,7 @@ struct Subscriber {
     replay: bool,
     fence: Option<(u64, (u16, u16))>,
     control_sent: bool,
+    draining: bool,
     include_admissions: bool,
     updates: VecDeque<control::Update>,
     activity: Option<control::Update>,
@@ -85,7 +86,12 @@ impl History {
         let sub = self.subscriber.as_mut()?;
         let epoch = sub.epoch;
         let sink = sub.sink.clone();
-        let event = if !sub.control_sent && (!sub.updates.is_empty() || sub.activity.is_some()) {
+        let pending = sub.parsed < self.high || sub.control_sent || !sub.updates.is_empty() || sub.activity.is_some();
+        let event = if pending && !sub.draining && sub.fence.is_none()
+            && matches!(self.exit, Some(PtyEvent::Exit { settled: true, .. })) {
+            sub.draining = true;
+            PtyEvent::Draining { id: id.into() }
+        } else if !sub.control_sent && (!sub.updates.is_empty() || sub.activity.is_some()) {
             sub.control_sent = true;
             let admissions = std::mem::take(&mut sub.include_admissions).then(|| serde_json::json!(self.receipts));
             let update = sub.updates.pop_front().or_else(|| sub.activity.take())?;
@@ -168,7 +174,7 @@ impl Stream {
     pub fn subscribe(&self, epoch: u64, sink: Sink, snapshot: impl FnOnce() -> Option<control::Snapshot>, replay: bool) {
         let mut state = self.history.lock().unwrap();
         let updates = snapshot().into_iter().map(|snapshot| control::Update::Snapshot { snapshot }).collect();
-        state.subscriber = Some(Subscriber { epoch, sink, parsed: 0, sent: 0, control_sent: false,
+        state.subscriber = Some(Subscriber { epoch, sink, parsed: 0, sent: 0, control_sent: false, draining: false,
             replay, include_admissions: replay, fence: replay.then_some((state.high, state.size)), updates, activity: None });
         self.signal();
     }

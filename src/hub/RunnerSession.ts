@@ -103,7 +103,7 @@ export class RunnerSession {
   get canConfirmRestoration() {
     return this.process.running && this.view.status === 'running' && !this.view.closing && !this.control.connectionFailed;
   }
-  get canRetryTermination() { return !!this.pty && !this.terminationSettled; }
+  get canRetryTermination() { return this.process.canRetryTermination; }
   get canRecover() { return this.actions.recover; }
   private get recoveryAvailable() {
     return this.showRecover && (this.terminationSettled || !!this.pty)
@@ -207,7 +207,8 @@ export class RunnerSession {
   get submissionUncertain() { return this.restoredAssignment || this.submission.uncertain; }
   view: RunnerView;
   private tabRecord?: RunnerTabRecord;
-  get workCompletionUrl() { return this.tabRecord?.workCompletionUrl; }
+  retiredTab?: ReturnType<typeof import('./RunnerSelectionCopy').captureRetiredTab>;
+  get workCompletionUrl() { return this.tabRecord?.workCompletionUrl ?? this.retiredTab?.workCompletionUrl; }
   setWorkCompletionUrl(workCompletionUrl: WorkCompletionUrl) {
     if (!this.tabRecord || this.disposed || this.view.closing) return;
     this.tabRecord = { ...this.tabRecord, workCompletionUrl };
@@ -301,7 +302,7 @@ export class RunnerSession {
     this.hubSelections = undefined;
     this.tabRecord = undefined;
     this.tabIdentity.observe(undefined, this.installationRoot, this.control.snapshot);
-    this.update({ closing: true });
+    this.update({ closing: true, canSubmit: false });
   }
   async verifyRestart(blocked?: () => void, scheduled = false) {
     if (this.terminationSettled) return true;
@@ -381,6 +382,7 @@ export class RunnerSession {
     this.process = new RunnerProcess(this.control, event => {
       if (this.disposed) return;
       if (event.kind === 'exit') this.processExited(event.exit);
+      else if (event.kind === 'draining') this.changed();
       else if (event.kind === 'started') {
         this.restoration.markPrevious(notifications);
         this.update({ status: 'running', exitCode: undefined });
@@ -440,7 +442,7 @@ export class RunnerSession {
   private update(change: Partial<RunnerView>) { this.view = { ...this.view, ...change }; this.changed(); }
   private captureVerified() { this.tabRecord = this.restoration.captureVerified(this.tabRecord, this.control); }
   private protocolChanged() {
-    const canSubmit = !this.process.exited && this.view.status !== 'failed' && !!this.input?.canSubmit;
+    const canSubmit = !this.view.closing && !this.process.exited && this.view.status !== 'failed' && !!this.input?.canSubmit;
     if (this.view.canSubmit !== canSubmit) this.update({ canSubmit });
   }
   private error(reason: unknown) {
@@ -684,13 +686,13 @@ export class RunnerSession {
     }
   }
 
-  async closeTab() {
+  async closeTab(observeOnly = false) {
     if (!this.disposed) {
       this.output.retireWait(true);
       this.control.tabClosing = true;
       this.update({ closing: true });
     }
-    const settled = await this.process.close();
+    const settled = await this.process.close(observeOnly);
     if (!this.disposed) this.changed();
     return settled;
   }
@@ -725,6 +727,7 @@ export class RunnerSession {
     if (this.disposed) return this.cleanup ?? Promise.resolve();
     const closing = this.closeTab();
     this.disposed = true;
+    this.retiredTab = undefined;
     this.control.recovery.discard();
     this.control.stop(msg('runtime.control.workspaceClosed'));
     this.submission.dispose();

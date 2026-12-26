@@ -7,7 +7,8 @@ import { useHubTranslation } from './i18n';
 import { isWorkCompletionTrigger, normalizeWorkCompletionUrl, type BrowserActionOutcome,
   type WorkCompletionTrigger, type WorkCompletionUrl } from './workCompletionUrl';
 
-export function WorkCompletionUrlSettings({ owner, lastTrigger, saveTrigger, scheduleOpenPage }: {
+export function WorkCompletionUrlSettings({ owner, lastTrigger, saveTrigger, scheduleOpenPage, readOnly }: {
+  readOnly?: boolean;
   scheduleOpenPage: <T>(open: () => Promise<T>) => Promise<T>;
   owner: { readonly workCompletionUrl?: WorkCompletionUrl; setWorkCompletionUrl(value: WorkCompletionUrl): void };
   lastTrigger: WorkCompletionTrigger;
@@ -35,8 +36,8 @@ export function WorkCompletionUrlSettings({ owner, lastTrigger, saveTrigger, sch
     t(trigger === 'send-revision' ? 'completionUrl.sendRevision' : 'completionUrl.none');
 
   function open() {
-    const value = saved ?? { url: '', trigger: lastTrigger };
-    if (!saved) owner.setWorkCompletionUrl(value);
+    const value = saved ?? { url: '', trigger: readOnly ? 'none' : lastTrigger };
+    if (!saved && !readOnly) owner.setWorkCompletionUrl(value);
     setInvalid(false);
     setFeedback(undefined);
     setDraft(value);
@@ -100,6 +101,7 @@ export function WorkCompletionUrlSettings({ owner, lastTrigger, saveTrigger, sch
       initialFocus={focusUrlInput} onClose={close}>
       <form noValidate onSubmit={event => {
         event.preventDefault();
+        if (readOnly) return;
         const url = normalizeWorkCompletionUrl(draft.url, draft.trigger);
         if (url === undefined) { setInvalid(true); return; }
         owner.setWorkCompletionUrl({ url, trigger: draft.trigger });
@@ -110,7 +112,7 @@ export function WorkCompletionUrlSettings({ owner, lastTrigger, saveTrigger, sch
           <label htmlFor={urlId}>{t('completionUrl.url')}</label>
           <div className="work-url-control">
             <div className="work-url-editor">
-              <input id={urlId} ref={urlInput} type="url" value={draft.url} title={draft.url || undefined}
+              <input id={urlId} ref={urlInput} readOnly={readOnly} type="url" value={draft.url} title={draft.url || undefined}
                 aria-invalid={invalid} spellCheck={false} aria-describedby={invalid ? 'work-url-error' : undefined}
                 onChange={event => { setInvalid(false); setFeedback(undefined); setDraft({ ...draft, url: event.target.value }); }} />
               <div className="work-url-display" aria-hidden="true">
@@ -129,13 +131,13 @@ export function WorkCompletionUrlSettings({ owner, lastTrigger, saveTrigger, sch
                   </>}
               </svg>
             </button>
-            <button type="button" title={pasteLabel} aria-label={pasteLabel} onClick={() => void pasteUrl()}>
+            <button type="button" disabled={readOnly} title={pasteLabel} aria-label={pasteLabel} onClick={() => void pasteUrl()}>
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                 <rect x="5.5" y="1.5" width="5" height="3" rx="1" />
                 <path d="M5.5 3H4a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V4a1 1 0 0 0-1-1h-1.5M8 6v5m-2-2 2 2 2-2" />
               </svg>
             </button>
-            <button type="button" title={openLabel} aria-label={openLabel} disabled={!openUrl}
+            <button type="button" title={openLabel} aria-label={openLabel} disabled={readOnly || !openUrl}
               onClick={() => { if (openUrl) void openPage(openUrl); }}>
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                 <path d="M8 4H4.5A1.5 1.5 0 0 0 3 5.5v6A1.5 1.5 0 0 0 4.5 13h6a1.5 1.5 0 0 0 1.5-1.5V8m-4 0 5-5m-4 0h4v4" />
@@ -144,10 +146,11 @@ export function WorkCompletionUrlSettings({ owner, lastTrigger, saveTrigger, sch
           </div>
         </div>
         <label>{t('completionUrl.trigger')}
-          <select value={draft.trigger} onChange={event => {
+          <select value={readOnly && !saved ? '' : draft.trigger} disabled={readOnly} onChange={event => {
             const trigger = event.target.value;
             if (isWorkCompletionTrigger(trigger)) { setInvalid(false); setDraft({ ...draft, trigger }); }
           }}>
+            {readOnly && !saved && <option value="">{t('quick.unset')}</option>}
             <option value="none">{triggerLabel('none')}</option>
             <option value="send-revision">{triggerLabel('send-revision')}</option>
           </select>
@@ -162,7 +165,7 @@ export function WorkCompletionUrlSettings({ owner, lastTrigger, saveTrigger, sch
         {feedback === 'pasteFailed' && <p role="alert">{t('composer.pasteFailed')}</p>}
         {feedback === 'openInterrupted' && <p role="status">{t('completionUrl.openInterrupted')}</p>}
         <div className="work-url-actions">
-          <button type="button" onClick={() => {
+          <button type="button" disabled={readOnly} onClick={() => {
             setInvalid(false);
             setFeedback(undefined);
             setDraft({ ...draft, url: '' });
@@ -171,7 +174,7 @@ export function WorkCompletionUrlSettings({ owner, lastTrigger, saveTrigger, sch
             {t('completionUrl.reset')}
           </button>
           <button type="button" onClick={close}>{t('menu.cancel')}</button>
-          <button type="submit" data-hub-primary>{t('completionUrl.save')}</button>
+          <button type="submit" disabled={readOnly} data-hub-primary>{t('completionUrl.save')}</button>
         </div>
       </form>
     </HubDialog>}

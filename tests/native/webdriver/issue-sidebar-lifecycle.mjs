@@ -68,7 +68,11 @@ export async function stageProducer(source, root, completion, bootstrapFile = '.
     // Canonical command discovery queries a Git index even in the isolated installation.
     await command(git, ['-C', root, 'init', '-b', 'main', '--template='], opts);
     await command(git, ['-C', root, 'config', 'core.longpaths', 'true'], opts);
-    await command(git, ['-C', root, '-c', 'core.autocrlf=false', 'add', '-f', '--', ...selection], opts);
+    // Keep each archive root within the existing command limit and identify
+    // the affected path even when Git exits without a diagnostic.
+    for (const entry of selection) {
+      await command(git, ['-C', root, '-c', 'core.autocrlf=false', 'add', '-f', '--', entry], opts);
+    }
     await fs.writeFile(path.join(root, 'signals/toolchain.json'), JSON.stringify({ git, completion }), { flag: 'wx' });
     await command('python', ['-I', '-m', 'venv', '--without-pip', envRoot], opts);
     const packages = path.join(envRoot, 'Lib/site-packages');

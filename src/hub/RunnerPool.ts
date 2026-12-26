@@ -16,6 +16,7 @@ type Member = {
   session: RunnerSession;
   state: PoolState;
   deletingDomain?: string;
+  releaseTab?: () => void;
   deadline?: ReturnType<typeof setTimeout>;
   restartPending?: boolean;
   prepared?: boolean;
@@ -145,11 +146,12 @@ export class RunnerPool {
     this.schedule();
   }
 
-  terminateSession(id: string, session: RunnerSession, deletingDomain?: string) {
-    const member: Member = { id, session, state: 'cleaning', deletingDomain };
+  terminateSession(id: string, session: RunnerSession, deletingDomain?: string, releaseTab?: () => void,
+    observeOnly = false) {
+    const member: Member = { id, session, state: 'cleaning', deletingDomain, releaseTab };
     this.members.set(id, member);
     session.retireTab(this.schedule);
-    return this.clean(member);
+    return this.clean(member, undefined, observeOnly);
   }
 
   domainTerminationBlock(id: string) {
@@ -312,13 +314,13 @@ export class RunnerPool {
     return member.state !== 'cleaning' && member.state !== 'cleanup-failed' && member.state !== 'restart-failed';
   }
 
-  private async clean(member: Member, preparationFailure?: RestartProblem) {
+  private async clean(member: Member, preparationFailure?: RestartProblem, observeOnly = false) {
     member.state = 'cleaning';
     this.clearDeadline(member);
     const { session, finish } = member;
     member.finish = undefined;
     this.schedule();
-    const settled = await session.closeTab();
+    const settled = await session.closeTab(observeOnly);
     if (!this.owns(member, 'cleaning')) { finish?.('removed'); return false; }
     if (!settled) {
       member.state = 'cleanup-failed';
@@ -337,6 +339,8 @@ export class RunnerPool {
   private remove(member: Member) {
     this.clearDeadline(member);
     this.members.delete(member.id);
+    member.releaseTab?.();
+    member.releaseTab = undefined;
   }
 
   restartTargets(): RestartTarget[] {
@@ -430,7 +434,7 @@ export class RunnerPool {
     this.disposal = Promise.all(members.map(member => {
       this.clearDeadline(member);
       member.finish?.('removed');
-      return member.session.dispose();
+      return member.session.dispose().then(() => member.releaseTab?.());
     })).then(() => {});
     return this.disposal;
   }

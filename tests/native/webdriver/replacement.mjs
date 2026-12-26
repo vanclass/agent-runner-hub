@@ -104,12 +104,54 @@ export function replacementCase(source) {
       console.log('Initial concurrent help complete');
       await hub.draft('runner', draft);
       const transitions = [];
-      for (const mode of ['reload', 'manual', 'renderer', 'loss', 'failed']) {
+      for (const mode of ['receipt', 'reload', 'manual', 'renderer', 'loss', 'failed']) {
         const previous = await epoch();
         const before = await view.activity();
+        if (mode === 'receipt') await browser.execute(id => {
+          const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+          if (Object.getOwnPropertyDescriptor(native, 'invoke')?.writable === false) {
+            // Hold a single output callback before parsing on immutable bridges.
+            // No receipt can leave this document until replay in a new epoch.
+            const callbacks = native.callbacks;
+            for (const [key, original] of callbacks) {
+              callbacks.set(key, data => {
+                const event = data?.message ?? data;
+                if (!window.stalledReceipt && event?.type === 'output' && event.id === id) {
+                  window.stalledReceipt = event.sequence;
+                  return;
+                }
+                return original(data);
+              });
+            }
+            return;
+          }
+          native.invoke = (command, args, ...rest) => {
+            if (command === 'pty_ack' && args.id === id && args.sequence > 0) {
+              window.stalledReceipt = args.sequence;
+              native.invoke = invoke;
+              return Promise.resolve();
+            }
+            return invoke(command, args, ...rest);
+          };
+        }, ids[0]);
         const admissions = await submit();
         console.log('Replacing document', mode, previous, admissions.map(item => item.id));
-        if (mode === 'reload') {
+        if (mode === 'receipt') {
+          await hub.wait(() => browser.execute(() => !!window.stalledReceipt), 'No intercepted PTY acknowledgment');
+          const stalled = await browser.execute(() => window.stalledReceipt);
+          let cursor;
+          await hub.wait(async () => {
+            cursor = (await view.activity()).find(row => row.id === ids[0])?.subscriber;
+            return cursor && cursor.sent === stalled && cursor.sent > cursor.acknowledged;
+          }, 'No stalled output receipt');
+          console.log('Waiting for automatic recovery', ids[0], cursor);
+          await view.restored(previous);
+          await browser.switchToWindow('main');
+          const events = await recoveryLog(browser);
+          console.log('Automatic recovery', events);
+          assert.ok(events.some(event => event.actual.includes(
+            'delivery overdue epoch ' + previous + ' PTY ' + ids[0] + ' sequence ' + cursor.sent)));
+        } else if (mode === 'reload') {
           // Let WebDriver return this command before navigation invalidates its callback.
           await browser.execute(() => { setTimeout(() => location.reload(), 200); });
           await delay(1200);

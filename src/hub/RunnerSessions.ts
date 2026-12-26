@@ -3,6 +3,7 @@ import { RunnerTerminalPresentation } from './RunnerTerminalPresentation';
 import type { RunnerRemovalTarget, RunnerView } from './model';
 import { SingleEntry, type EntryCompletionUrlSettings, type EntryDefaults, type SingleEntryDefaults } from './singleEntry';
 import { RunnerWorkspace, type RunnerTabRecord } from './RunnerWorkspace';
+import { captureRetiredTab } from './RunnerSelectionCopy';
 import { RunnerNavigation, type RunnerPlacement, type RunMode } from './RunnerNavigation';
 import { RunnerPool, type PoolEvent } from './RunnerPool';
 import { inventory, retained, checkpoint, type Member } from './hubAttachment';
@@ -268,6 +269,11 @@ export class RunnerSessions {
     return replacement;
   }
   close(id: string) { return !!this.requestClose(id); }
+  private releaseTab(id: string) {
+    this.recentWork.forget(id);
+    this.selectionBindings.forget(id);
+    void checkpoint('tab:' + id, undefined);
+  }
   private requestClose(id: string, deletingDomain?: string) {
     const session = this.sessions.get(id);
     if (!session || this.disposed) return;
@@ -276,13 +282,11 @@ export class RunnerSessions {
       this.publish();
       return;
     }
+    session.retiredTab = captureRetiredTab(session, this.navigation.placement(id, this.snapshot), this.recentWork.eligible(id));
     this.sessions.delete(id);
-    void checkpoint('tab:' + id, { removing: true });
-    this.recentWork.forget(id);
-    this.selectionBindings.forget(id);
+    void checkpoint('tab:' + id, { removing: true, retiredTab: session.retiredTab, deletingDomain });
     this.navigation.forget(id, session.control.work);
-    const settlement = this.pool.terminateSession(id, session, deletingDomain);
-    void settlement.then(settled => { if (settled) void checkpoint('tab:' + id, undefined); });
+    const settlement = this.pool.terminateSession(id, session, deletingDomain, () => this.releaseTab(id));
     this.entry.observe(candidate => candidate === session);
     this.restarts.observe(id);
     this.navigation.observe(undefined, session.control.work);
@@ -330,22 +334,31 @@ export class RunnerSessions {
     this.restored = true;
     this.entry.restoreEdits();
     const tabs = this.workspace.load(this.navigation.display);
+    const retiring: { id: string }[] = [];
     for (const [id, member] of live ?? []) {
       const { binding, state } = member;
       if (tabs.some(tab => tab.id === id)) continue;
-      if (state === 'closing' || state === 'exited' || retained<{ removing?: boolean }>('tab:' + id)?.removing) {
+      const saved = retained<{ removing?: boolean; retiredTab?: RunnerSession['retiredTab']; deletingDomain?: string }>('tab:' + id);
+      if (state === 'closing' || state === 'exited' || saved?.removing) {
         // A confirmed removal can outlive the document that removed the
         // workspace row. Reconnect only the existing pool cleanup owner.
         const session = this.newSession({ installationRoot: binding.root }, false, () => this.poolChanged());
+        retiring.push({ id });
+        session.retiredTab = saved?.retiredTab;
+        if (session.retiredTab) {
+          const { name, createdOrder } = session.retiredTab;
+          session.view = { ...session.view, id, name, createdOrder };
+        }
         attaching!.push(session.open(binding.root, member).then(async () => {
-          if (await this.pool.terminateSession(id, session)) void checkpoint('tab:' + id, undefined);
+          await this.pool.terminateSession(id, session, saved?.deletingDomain, () => this.releaseTab(id),
+            state === 'closing' || state === 'exited');
         }));
         continue;
       }
       tabs.push({ id, name: 'Runner ' + (tabs.length + 1), installationRoot: binding.root,
         createdOrder: (tabs.at(-1)?.createdOrder ?? 0) + 1, launchOnOpen: true });
     }
-    if (!this.workspace.issue) this.selectionBindings.forgetMissing(tabs);
+    if (!this.workspace.issue) this.selectionBindings.forgetMissing([...tabs, ...retiring]);
     this.navigation.restore(this.workspace.presentation, tabs);
     for (const tab of tabs) {
       const member = live?.get(tab.id);

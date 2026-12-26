@@ -41,6 +41,7 @@ pub enum PtyEvent {
     Control { id: String, update: control::Update, receipt: bool,
         #[serde(skip_serializing_if = "Option::is_none")] admissions: Option<serde_json::Value> },
     CaughtUp { id: String, cols: u16, rows: u16 },
+    Draining { id: String },
     Output { id: String, sequence: u64, bytes: Vec<u8>, cols: u16, rows: u16,
         #[serde(skip_serializing_if = "Option::is_none")] provenance: Option<PtyProvenance> },
     Exit { id: String, code: Option<u32>, error: Option<String>, settled: bool,
@@ -353,7 +354,7 @@ impl Sessions {
                 .map(|(id, s)| (id.clone(), s.clone())).collect::<Vec<_>>()
         };
         for (id, session) in sessions {
-            match self.close(&id, &session) {
+            match self.close(&id, &session, true) {
                 Err(error) => eprintln!("PTY termination: {error}"),
                 #[cfg(windows)]
                 Ok(false) if session.job.lock().unwrap().is_some() => {
@@ -384,17 +385,19 @@ impl Sessions {
         Ok((id, session))
     }
 
-    pub fn close(&self, id: &str, session: &Session) -> Result<bool, String> {
+    pub fn close(&self, id: &str, session: &Session, exit_received: bool) -> Result<bool, String> {
         session.close()?;
         #[cfg(windows)]
-        if session.exit_finished.load(Ordering::Acquire) && session.job.lock().unwrap().is_some() {
+        // Only a failed Exit needs a second settlement path. A successful Exit
+        // may still be queued behind terminal receipts, including during replay.
+        if exit_received && session.exit_finished.load(Ordering::Acquire) && session.job.lock().unwrap().is_some() {
             match session.clipboard.lock().unwrap().release_after_termination() {
                 Ok(()) => { self.sessions.lock().unwrap().remove(id); self.activity_changed(); }
                 Err(error) => eprintln!("PTY clipboard cleanup: {error}"),
             }
             return Ok(true);
         }
-        let _ = id;
+        let _ = (id, exit_received);
         Ok(false)
     }
 

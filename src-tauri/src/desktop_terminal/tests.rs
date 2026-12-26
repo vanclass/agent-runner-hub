@@ -147,6 +147,23 @@ fn child_fixture() {
 }
 
 #[test]
+fn settlement_does_not_overtake_outstanding_output() {
+    let h = Harness::new();
+    let (id, s) = h.reserve().unwrap();
+    let next = || h.events.recv_timeout(Duration::from_secs(5)).unwrap();
+    s.stream.append(b"first".to_vec(), None);
+    assert!(matches!(next(), PtyEvent::Output { sequence: 1, .. }));
+    s.stream.append(b"last".to_vec(), None);
+    s.stream.finish(PtyEvent::Exit { id, code: Some(0), settled: true, error: None,
+        termination_error: None, control: None });
+    assert!(matches!(next(), PtyEvent::Draining { .. }));
+    s.acknowledge(1, 1).unwrap();
+    assert!(matches!(next(), PtyEvent::Output { sequence: 2, .. }));
+    s.acknowledge(1, 2).unwrap();
+    assert!(matches!(next(), PtyEvent::Exit { settled: true, .. }));
+}
+
+#[test]
 fn attachment_replay_owns_the_cursor_and_geometry_until_exit() {
     let h = Harness::new();
     let (id, s) = h.reserve().unwrap();
@@ -173,6 +190,7 @@ fn attachment_replay_owns_the_cursor_and_geometry_until_exit() {
     assert!(matches!(next(), PtyEvent::Output { sequence: 2, rows: 30, .. }));
     s.acknowledge(2, 2).unwrap();
     assert!(matches!(next(), PtyEvent::CaughtUp { cols: 90, rows: 30, .. }));
+    assert!(matches!(next(), PtyEvent::Draining { .. }));
     assert!(matches!(next(), PtyEvent::Output { sequence: 3, cols: 100, .. }));
     s.acknowledge(2, 3).unwrap();
     assert!(matches!(next(), PtyEvent::Exit { settled: true, .. }));
@@ -297,7 +315,7 @@ impl Harness {
     }
     fn accept(&mut self, event: PtyEvent) {
         match event {
-            PtyEvent::CaughtUp { .. } => {}
+            PtyEvent::CaughtUp { .. } | PtyEvent::Draining { .. } => {}
             PtyEvent::Control { id, update, .. } => {
                 self.sessions.owned(&id, "main").unwrap().acknowledge(1, 0).unwrap();
                 self.updates.entry(id).or_default().push(update);

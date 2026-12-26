@@ -226,20 +226,65 @@ test('failed close retains the exact Runner for retry while standby remains assi
       ? Promise.reject({ code: 'termination-failed', detail: 'fixture exact cleanup denied' }) : invoke(command, args);
     window.__allowTermination = () => { native.invoke = invoke; };
     window.__failedClose = session;
+    await session.control.fresh();
+    const { terminalWork } = await import('/tests/fixtures/work.ts');
+    const work = terminalWork(1, 9, { run_mode: 'issue-run', work_id: { kind: 'issue', id: 'ir-885' } });
+    const identity = { session: id, generation: session.control.snapshot.features.generation };
+    owner.recentWork.observe(session.view.id, { identity, work }, session.control, session.installationRoot);
     owner.close(session.view.id);
     return session.view.id;
   });
   await expect.poll(() => page.evaluate(id => window.__spares.getFailure(id) === window.__failedClose, closedTab)).toBe(true);
+  expect(await page.evaluate(async id => {
+    const { retained } = await import('/src/hub/hubAttachment.ts');
+    const saved = retained('tab:' + id).retiredTab;
+    return [saved.placement.index, saved.workload.selector.workload.identity,
+      window.__spares.recentWork.eligible(id).selection.selector.workload.identity];
+  }, closedTab)).toEqual([0, 'ir-885', 'ir-885']);
   expect(await page.evaluate(() => window.__spares.allocation.allocate('/fixture/install').session.control.sessionId)).toBe('pty-1');
   await page.evaluate(id => {
     window.__allowTermination();
     window.__spares.retryFailure(id);
+    window.__spares.retryFailure(id);
   }, closedTab);
   await expect.poll(() => page.evaluate(() => window.__spares.failures.length)).toBe(0);
+  expect(await page.evaluate(async id => {
+    const { retained } = await import('/src/hub/hubAttachment.ts');
+    return !retained('tab:' + id) && !window.__spares.recentWork.eligible(id) && !window.__failedClose.retiredTab;
+  }, closedTab)).toBe(true);
   expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-2']);
   await page.evaluate(() => window.__spares.dispose());
 });
 
+test('settled process awaiting output cannot be retried or released ahead of Exit', async ({ page }) => {
+  await transport(page, undefined, { auto: true, work: true }); await spareOwner(page);
+  await page.clock.install();
+  await page.evaluate(async () => {
+    const owner = window.__spares, native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+    const { session, launched } = owner.create('/fixture/install');
+    await launched;
+    const id = session.control.sessionId;
+    window.__drain = { id, session, calls: 0 };
+    native.invoke = async (command, args) => {
+      if (command !== 'pty_close' || args.id !== id) return invoke(command, args);
+      window.__drain.calls++;
+      window.__nativeFixture.sessions.get(id).channel.onmessage({ type: 'draining', id });
+      return false;
+    };
+    owner.close(session.view.id);
+  });
+  await page.clock.runFor(11000);
+  expect(await page.evaluate(() => {
+    const { session, id } = window.__drain;
+    const owner = window.__spares, retained = owner.getFailure(session.view.id);
+    owner.retryFailure(session.view.id);
+    window.__nativeFixture.emit(id, 'last output');
+    return [retained === session, session.canRetryTermination, session.terminationIssue?.key, window.__drain.calls];
+  })).toEqual([true, false, 'tabs.states.synchronizing', 1]);
+  await page.evaluate(() => window.__nativeFixture.exit(window.__drain.id, 0));
+  await expect.poll(() => page.evaluate(() => window.__spares.failures.length)).toBe(0);
+  await page.evaluate(() => window.__spares.dispose());
+});
 test('failed standby promotion terminates the acquired Runner', async ({ page }) => {
   await transport(page, undefined, { auto: true, work: true }); await spareOwner(page); await prepareSpare(page);
   await expect.poll(() => page.evaluate(() => window.__spares.poolSnapshot.state)).toBe('ready');
