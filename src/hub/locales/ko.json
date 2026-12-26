@@ -1457,7 +1457,15 @@
     "closeSearch": "검색 닫기",
     "noMatches": "검색 결과 없음",
     "matches": "{{total}}개 중 {{index}}",
-    "cappedMatches": "{{total}}개 이상 중 {{index}}",
+    "currentPage": "현재 페이지",
+    "resume": "읽던 위치로 돌아가기",
+    "results": "검색 결과 보기",
+    "recent": "최근 검색어",
+    "matchCase": "대소문자 구분",
+    "wholeWord": "단어 단위",
+    "regex": "정규식",
+    "invalidRegex": "잘못된 정규식",
+    "copyResult": "검색 결과 복사",
     "copyFailed": "선택한 로그를 복사할 수 없습니다."
   },
   "images": {

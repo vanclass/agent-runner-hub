@@ -4,8 +4,7 @@ import type { RunnerSession } from './RunnerSession';
 import { PageNavigation } from './PageNavigation';
 import { i18n, t } from './i18n';
 import { bindLogTextDrag } from './logTextDrag';
-import { logKeyAction, logKeyContext } from './runnerLogKeys';
-import { searchHighlightLimit, type RunnerLogSearch } from './runnerLogSearch';
+import { RunnerLogSearchPanel } from './RunnerLogSearchPanel';
 import { OutputImages } from './RunnerImagePreviews';
 import { RunnerLogViewportState } from './runnerLogViewportState';
 
@@ -118,48 +117,8 @@ export const RunnerLogViewport = memo(function RunnerLogViewport({ session, book
             terminal.focus();
           }}><span aria-hidden="true">↓</span></button>}
       </div>
-      <RunnerLogSearchOverlay search={logViewport.search} />
+      <RunnerLogSearchPanel key={pages.viewer ? "history" : "live"} search={logViewport.search} copy={logViewport.copy} />
       {copyFailed && <div className="runner-log-copy-error" role="alert">{t('terminal.copyFailed')}</div>}
     </>}
   </div>;
 }, (before, after) => !before.foreground && !after.foreground && before.session === after.session);
-
-function RunnerLogSearchOverlay({ search }: { search: RunnerLogSearch }) {
-  const { open, query, focusRequest, resultIndex, resultCount } = useSyncExternalStore(search.subscribe, search.snapshot);
-  const input = useRef<HTMLInputElement>(null);
-  const lastFocusRequest = useRef(focusRequest);
-  useLayoutEffect(() => {
-    if (focusRequest === lastFocusRequest.current) return;
-    lastFocusRequest.current = focusRequest;
-    input.current?.focus();
-    input.current?.select();
-  }, [focusRequest]);
-  if (!open) return null;
-  const index = resultIndex < 0 ? '—' : resultIndex + 1;
-  return <div className="runner-log-search" data-runner-log-search role="search" aria-label={t('terminal.search')}
-    onKeyDown={event => {
-      const context = logKeyContext(event.target);
-      const action = context && logKeyAction(event.nativeEvent, context);
-      switch (action) {
-        case 'openSearch': search.open(); break;
-        case 'escape': search.close(); break;
-        case 'previousMatch': search.navigate(true); break;
-        case 'nextMatch': search.navigate(); break;
-        default: return;
-      }
-      event.preventDefault();
-      event.stopPropagation();
-    }}>
-    <input ref={input} type="text" aria-label={t('terminal.search')} placeholder={t('terminal.search')}
-      aria-keyshortcuts="F3 Shift+F3 Enter Shift+Enter Escape" value={query}
-      onChange={event => search.setQuery(event.target.value)} />
-    <output aria-live="polite">{query && (resultCount === 0 ? t('terminal.noMatches')
-      : t(resultCount === searchHighlightLimit ? 'terminal.cappedMatches' : 'terminal.matches', { index, total: resultCount }))}</output>
-    <button type="button" title={t('terminal.previousMatch')} aria-label={t('terminal.previousMatch')}
-      disabled={!resultCount} onClick={() => search.navigate(true)}><span aria-hidden="true">↑</span></button>
-    <button type="button" title={t('terminal.nextMatch')} aria-label={t('terminal.nextMatch')}
-      disabled={!resultCount} onClick={() => search.navigate()}><span aria-hidden="true">↓</span></button>
-    <button type="button" title={t('terminal.closeSearch')} aria-label={t('terminal.closeSearch')}
-      onClick={search.close}><span aria-hidden="true">×</span></button>
-  </div>;
-}

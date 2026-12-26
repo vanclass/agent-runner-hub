@@ -374,6 +374,77 @@ for (const action of ['empty composer Enter', 'short instruction', 'multiline in
   });
 }
 
+test('Log search panel targets exact cells, copies context and resumes reading', async ({ page, context }, info) => {
+  await transport(page, undefined, { work: true, auto: true });
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await configure(page); await create(page);
+  const owner = await activePty(page);
+  await page.evaluate(owner => {
+    const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    bridge.invoke = (name, args) => name === 'plugin:clipboard-manager|write_text'
+      ? navigator.clipboard.writeText(args.text) : invoke(name, args);
+    window.__nativeFixture.emit(owner, '\r\n[08:12:34] Echo Echo echo Echoes\r\nplain Echo\r\n'
+      + 'other\r\n'.repeat(100) + 'reading-here\r\n');
+  }, owner);
+  const host = page.locator('.terminal-host'), terminal = host.locator('textarea');
+  await expect(host).toContainText('reading-here');
+  const box = await host.boundingBox();
+  await terminal.press('Control+f');
+  const panel = page.locator('.runner-log-search'), input = panel.locator('input');
+  const button = name => panel.getByRole('button', { name, exact: true });
+  const count = panel.locator('output');
+  await input.fill('Echo');
+  await expect(count).toHaveText('1 of 5');
+  await button('Match case').click();
+  await expect(count).toHaveText('1 of 4');
+  await button('Whole word').click();
+  await expect(count).toHaveText('1 of 3');
+  await button('Regular expression').click();
+  await input.fill('[');
+  await expect(count).toHaveText('Invalid pattern');
+  await input.fill('Ech[o]');
+  await expect(count).toHaveText('1 of 3');
+  const compact = await panel.boundingBox();
+  await button('Show results').click();
+  const expanded = await panel.boundingBox();
+  expect(expanded.width).toBeGreaterThanOrEqual(460);
+  expect(expanded.height).toBeCloseTo(box.height * 0.6, -1);
+  const rows = panel.locator('.log-search-results button');
+  await expect(rows.locator('time')).toHaveText(['08:12:34', '08:12:34']);
+  await expect(rows.nth(2).locator('time')).toHaveCount(0);
+  const selected = () => host.locator('.xterm-selection > div').first().boundingBox();
+  const first = await selected();
+  await rows.nth(1).click();
+  await expect(count).toHaveText('2 of 3');
+  await expect.poll(async () => (await selected()).x).toBeGreaterThan(first.x);
+  await rows.nth(1).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Copy result' }).click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('[08:12:34] Echo Echo echo Echoes');
+  const move = async (selector, dx, dy) => {
+    const rect = await panel.locator(selector).boundingBox();
+    const x = rect.x + 4, y = rect.y + 6;
+    await page.mouse.move(x, y); await page.mouse.down();
+    await page.mouse.move(x + dx, y + dy); await page.mouse.up();
+  };
+  await move('.log-search-header', -40, 30);
+  expect((await panel.boundingBox()).y).toBeCloseTo(expanded.y + 30);
+  await move('.log-search-resize', -35, 20);
+  expect((await panel.boundingBox()).width).toBeCloseTo(expanded.width + 35);
+  expect(await host.boundingBox()).toEqual(box);
+  await info.attach('expanded-search', { body: await panel.screenshot(), contentType: 'image/png' });
+  await button('Show results').click();
+  await expect(count).toHaveText('2 of 3');
+  expect((await panel.boundingBox()).width).toBe(compact.width);
+  await button('Return to reading position').click();
+  await expect(host).toContainText('reading-here');
+  await expect(terminal).toBeFocused();
+  await terminal.press('Control+f');
+  await input.fill('other');
+  await button('Recent searches').click();
+  await page.getByRole('menuitem', { name: 'Ech[o]' }).click();
+  await expect(input).toHaveValue('Ech[o]');
+});
+
 test('Runner log search and copy use retained scrollback with per-tab shortcut context', async ({ page, context }, info) => {
   await transport(page, undefined, { work: true, auto: true });
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
@@ -466,7 +537,15 @@ test('Runner log search and copy use retained scrollback with per-tab shortcut c
   await terminal.press('Control+f');
   await query.fill('unmatched query'); await expect(count).toHaveText('No matches');
   await page.evaluate(owner => window.__nativeFixture.emit(owner, ' capped '.repeat(1200) + '\r\nfirst terminal tail\r\n'), owner);
-  await query.fill('capped'); await expect(count).toContainText('1000+');
+  await query.fill('capped'); await expect(count).toHaveText('1 of 1200');
+  await page.getByRole('button', { name: 'Show results' }).click();
+  await query.press('Shift+Enter');
+  await expect(count).toHaveText('1200 of 1200');
+  await expect(page.locator('.log-search-results [aria-current=true]')).toBeInViewport();
+  await expect(rows).toContainText('first terminal tail');
+  await query.press('Enter');
+  await expect(count).toHaveText('1 of 1200');
+  await page.getByRole('button', { name: 'Show results' }).click();
   await info.attach('runner-log-light', { body: await page.screenshot(), contentType: 'image/png' });
   await chooseAppPreference(page, 'view', 'theme', 'black');
   const searchColor = () => page.locator('.runner-log-search').evaluate(node => getComputedStyle(node).backgroundColor);

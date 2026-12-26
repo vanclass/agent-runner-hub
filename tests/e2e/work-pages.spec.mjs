@@ -1864,9 +1864,25 @@ test('WG4 committed message replaces only its exact body and survives rotation',
   await expect(page.locator('.work-url-dialog[open] input')).toBeFocused();
   await page.keyboard.press('Escape');
   await mixed.press('Control+f');
-  await page.locator('.runner-log-search input').fill('same');
+  const query = page.locator('.runner-log-search input');
+  await query.fill('SAME');
+  await page.locator('.log-search-controls button', { hasText: 'Aa' }).click();
+  await expect(page.locator('.runner-log-search output')).not.toContainText('3');
+  await query.press('Escape');
+  await mixed.locator('strong').dblclick();
+  const selected = await page.evaluate(() => window.getSelection().toString());
+  expect(selected.trim()).toBe('same');
+  await mixed.press('Control+f');
+  await expect(query).toHaveValue(selected);
+  await query.fill('same');
   await expect(page.locator('.runner-log-search output')).toContainText('3');
+  await page.locator('.log-search-header [aria-pressed]').click();
+  await page.locator('.log-search-results button').nth(1).click();
+  const activeMatch = () => page.evaluate(() =>
+    [...CSS.highlights.get('log-current')][0].startContainer.parentElement.tagName);
+  await expect.poll(activeMatch).toBe('STRONG');
   await page.keyboard.press('F3');
+  await expect.poll(activeMatch).not.toBe('STRONG');
   await page.keyboard.press('Escape');
   const strong = mixed.locator('strong');
   await strong.dblclick();

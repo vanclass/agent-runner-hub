@@ -1457,7 +1457,15 @@
     "closeSearch": "Close search",
     "noMatches": "No matches",
     "matches": "{{index}} of {{total}}",
-    "cappedMatches": "{{index}} of {{total}}+",
+    "currentPage": "Current page",
+    "resume": "Return to reading position",
+    "results": "Show results",
+    "recent": "Recent searches",
+    "matchCase": "Match case",
+    "wholeWord": "Whole word",
+    "regex": "Regular expression",
+    "invalidRegex": "Invalid pattern",
+    "copyResult": "Copy result",
     "copyFailed": "Could not copy the selected log."
   },
   "images": {
