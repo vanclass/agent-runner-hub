@@ -17,7 +17,7 @@ test('Single Entry migrates legacy implied tuning and preserves an explicitly bo
     model: 'm0', modelProvider: 'codex' });
 });
 
-test('future mode is data on read and cannot enter indirect configuration dispatch', async ({ page }) => {
+test('future mode is read-only in Single Entry and direct drafts use Runner plan authority', async ({ page }) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {
     const { createConfigHarness } = await import('/tests/fixtures/sessionConfig.ts');
@@ -35,6 +35,7 @@ test('future mode is data on read and cannot enter indirect configuration dispat
     await service.createPlan();
     await service.apply();
     const attempts = fixture.requests.filter(r => r.operation !== 'session_config.inspect');
+    const errors = service.plan.errors;
     service.resetDraft();
     service.setDraft({ target: 'project:Exact' });
     await service.createPlan();
@@ -48,11 +49,18 @@ test('future mode is data on read and cannot enter indirect configuration dispat
     service.plan.plan_status = 'confirmation_required';
     service.plan.continuation = { operation: 'session_config.confirm_reservation', interaction_owner: 'runner_terminal' };
     await service.apply();
-    return { saved, selection: entry.defaults.runMode, observed, attempts,
+    return { saved, selection: entry.defaults.runMode, observed, attempts, errors,
       returned: applied.result.current.run_mode, confirmations: fixture.requests.slice(before) };
   });
-  expect(result).toEqual({ saved: [], selection: 'direct-run', observed: 'future-run', attempts: [],
-    returned: 'future-run', confirmations: [] });
+  expect(result).toEqual({
+    saved: [], selection: 'direct-run', observed: 'future-run', returned: 'future-run',
+    attempts: [{ operation: 'session_config.plan', api_version: 1, desired: { run_mode: 'future-run' } }],
+    errors: ['CONFIG_RUN_MODE_INVALID'],
+    // Injected reservation metadata cannot replace the requested setting on the wire.
+    confirmations: [{ operation: 'session_config.confirm_reservation', api_version: 1,
+      desired: { run_mode: 'task-run' }, revision: expect.any(String), plan_id: 'c'.repeat(64) },
+      { operation: 'session_config.inspect', api_version: 1, offset: 0 }],
+  });
 });
 
 

@@ -114,7 +114,8 @@ for (const origin of ['api', 'terminal']) {
       }
       work.close(); return { checks };
     }, origin);
-    const modes = ['pure-direct-run', 'direct-run', 'task-run', 'issue-run', 'subagent-run', 'design-run', 'art-run'];
+    const modes = ['pure-direct-run', 'direct-run', 'task-run', 'issue-run', 'subagent-run', 'design-run', 'art-run', 'language-run'];
+    expect(result.checks.map(check => check.mode)).toEqual(modes);
     for (const [index, check] of result.checks.entries()) {
       expect(check.unconfirmed.executedModes).toEqual(modes.slice(0, index));
       expect(check.admissionOnly).toEqual(check.unconfirmed);

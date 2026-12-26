@@ -1,11 +1,12 @@
 import { PendingInputs } from './pendingInputs';
+import { reserveVisibleEntry } from './RunnerAllocation';
 import { checkpoint, retained } from './hubAttachment';
 import { msg, errorText, HubError, type HubText } from './i18n';
 import { projectSingleEntryDefaults } from './preferences';
 import type { RunnerSession } from './RunnerSession';
 import type { RunnerObservation } from './runnerControl';
 import { commandNamed, isRunnerCommand, isWorkDeliveryCommand, runnerCommandName } from './RunnerCommands';
-import { instructionRoute, verifyRoute } from './instructionRoute';
+import { instructionRoute, submissionDestination, verifyRoute } from './instructionRoute';
 import { awaitingAdmission, rejectedInstruction, SubmissionQueue, submitInstruction,
   submissionOutcome, type SubmissionReceipt } from './runnerSubmission';
 import { copy, isSessionProvider, same, sameInstallation, type ConfigAccount, type SessionProvider } from './runnerConfigContract';
@@ -136,32 +137,17 @@ export class SingleEntry {
     const provider = command ? undefined : providerFor(defaults);
     const mode = command ? undefined : entryMode(defaults, submission.brief);
     const policy = defaults.allocationPolicy ?? 'always-new';
-    let blocked: string | undefined;
-    if (policy !== 'always-new') for (const candidate of this.list()) {
-      if (submission.roleId && location && !sameInstallation(location, candidate.installationRoot)) continue;
-      if (!candidate.assignmentAvailable || policy === 'reuse-same-mode'
-        && (!defaults.runMode || this.affiliation(candidate.view.id) !== defaults.runMode)) continue;
-      try { await candidate.control.fresh(true); } catch { continue; }
-      const { control } = candidate;
-      if (provider && control.config.observedAgentId !== provider || mode && control.snapshot.observation?.run_mode !== mode)
-        continue;
-      if (submission.roleId && !this.compatibleRole(submission, candidate)) continue;
-      const observed = control.snapshot.observation;
-      if (observed?.run_mode === 'language-run') continue;
-      if (!command && (observed?.run_mode === 'design-run' && observed.design_run?.domain
-        || observed?.run_mode === 'art-run' && observed.art_run?.domain)) continue;
-      if (!candidate.actions.reuse(command)) {
-        if (!command) blocked ||= candidate.actions.freshWork.reason;
-        continue;
-      }
-      if (!candidate.reserve(token)) continue;
-      if (submission.roleId) submission.retainedRun = candidate.roles.live?.subagent_run_id ?? '';
-      return { session: candidate, reused: true };
+    const compatible = submission.roleId ? (session: RunnerSession) => this.compatibleRole(submission, session) : undefined;
+    const { session, blocked } = policy === 'always-new' ? {} : await reserveVisibleEntry(this.list(), {
+      defaults, command, token, provider, mode, location, compatible, brief: submission.brief, roleId: submission.roleId,
+    }, this.affiliation);
+    if (session) {
+      if (submission.roleId) submission.retainedRun = session.roles.live?.subagent_run_id ?? '';
+      return { session, reused: true };
     }
     if (!location) throw new HubError(blocked || msg('runtime.entry.noEligible'));
     const placement = runModes.find(candidate => candidate === mode);
-    return { ...this.create(location, token, provider, placement, mode, command,
-      submission.roleId ? session => this.compatibleRole(submission, session) : undefined), reused: false };
+    return { ...this.create(location, token, provider, placement, mode, command, compatible), reused: false };
   }
   private compatibleRole(submission: EntrySubmission, session: RunnerSession) {
     const live = session.roles.live;
@@ -356,17 +342,8 @@ export class SingleEntry {
         return;
       }
       submission.input!.connection = connection;
-      if (submission.command && runnerCommandName(submission.text) === '/run')
-        submission.input!.designBinding = control.typedRun.currentDesignBinding;
-      const destination = submission.command ? undefined : verifyRoute(instructionRoute(control));
-      if (!submission.command || isWorkDeliveryCommand(submission.text)) {
-        this.detail = msg('runtime.session.deliveryPending');
-        this.changed();
-      }
-      await this.checkpoint();
-      const receipt = await this.dispatch(submission, session, assigned.reused, connection, destination);
+      const receipt = await this.dispatch(submission, session, assigned.reused);
       this.receipts.set(receipt, { submission, session });
-      this.detail = submissionOutcome(session.control, receipt, session.view.name).detail;
       this.observe(candidate => candidate === session);
     } catch (reason) {
       this.settle(submission, session, false, false);
@@ -476,26 +453,39 @@ export class SingleEntry {
       throw new HubError(msg('runtime.entry.selectionMismatch'));
   }
 
-  private async dispatch(submission: EntrySubmission, session: RunnerSession, reused: boolean,
-    connection: RunnerSession['control']['authenticatedConnection'], destination: ReturnType<typeof instructionRoute>) {
+  private async dispatch(submission: EntrySubmission, session: RunnerSession, reused: boolean) {
     const { text, command, brief, token, selection, completionUrl } = submission;
     const { control } = session;
+    const input = submission.input!;
+    const { connection } = input;
+    const workCommand = command && isWorkDeliveryCommand(text);
+    const observation = control.snapshot.observation;
+    if (command && runnerCommandName(text) === '/run') input.designBinding = control.typedRun.currentDesignBinding;
+    const commandTarget = workCommand && observation ? copy(submissionDestination(observation)) : undefined;
+    const destination = command ? undefined : verifyRoute(instructionRoute(control));
+    const providerRevision = control.config.providerRevision;
+    if (!command || workCommand) {
+      this.detail = msg('runtime.session.deliveryPending');
+      this.changed();
+    }
+    await this.checkpoint();
     if (session.foregroundInteraction || !session.ownsAssignment(token)
       || !connection || !same(connection, control.authenticatedConnection))
       throw new HubError(msg('runtime.entry.inputUnsettled'));
     if (command) {
-      if (reused && isWorkDeliveryCommand(text)) await session.references.verifyAssignment();
+      if (reused && workCommand) await session.references.verifyAssignment();
+      const current = control.snapshot.observation;
       if (!session.ownsAssignment(token) || session.foregroundInteraction
+        || commandTarget && (!current || !same(commandTarget, submissionDestination(current)))
         || !same(connection, control.authenticatedConnection))
         throw new HubError(msg('runtime.entry.inputUnsettled'));
       if (completionUrl) session.setWorkCompletionUrl(completionUrl);
       session.quick.restoration.finish();
       session.presentation.pages.follow();
-      return control.commands.submitCommand(text, submission.input!.ticket);
+      return control.commands.submitCommand(text, input.ticket);
     }
     const attachments = selection!;
     attachments.bind(control.attachments);
-    const providerRevision = control.config.providerRevision;
     const verify = () => {
       verifyRoute(instructionRoute(control), destination);
       if (!session.ownsAssignment(token, attachments.preparationLease) || session.foregroundInteraction
@@ -506,13 +496,12 @@ export class SingleEntry {
       this.verifyRole(submission, session);
     };
     control.assignmentLocked = false;
-    const deliver = () => submitInstruction(control, text, brief, attachments, true, verify, {
+    return submitInstruction(control, text, brief, attachments, true, verify, {
       beforeDelivery: () => {
         session.presentation.pages.follow();
         if (completionUrl) session.setWorkCompletionUrl(completionUrl);
       },
-    }, submission.input!.ticket);
-    return deliver();
+    }, input.ticket);
   }
 
   private settle(submission: EntrySubmission, session: RunnerSession | undefined, delivered: boolean, returnAttachments: boolean) {
@@ -536,7 +525,7 @@ export class SingleEntry {
       this.inputs.reconcile(id =>
         sessions.find(session => session.view.id === id)?.control);
       for (const session of sessions) session.restoredAssignment = this.inputs.holds(session.view.id);
-      this.detail = this.inputs.uncertain ? msg('lifecycle.submissionUnverified') : '';
+      if (!this.reported) this.detail = this.inputs.uncertain ? msg('lifecycle.submissionUnverified') : '';
     }
     for (const [receipt, item] of this.receipts) {
       const { submission, session } = item;

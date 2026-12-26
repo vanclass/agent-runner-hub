@@ -189,7 +189,8 @@ export class RunnerBrief {
       if (status === 'completed') {
         if (staged) { this.detail = msg('brief.staged'); this.changed(); }
         if (!this.current(identity)) status = 'unknown';
-        else if (!supportsRun(this.snapshot?.features?.run, 'run.invoke')
+        else if (staged && !this.port.available(lease)
+          || !supportsRun(this.snapshot?.features?.run, 'run.invoke')
           || !supportsRun(this.snapshot?.features?.run, 'run.status')) status = 'rejected';
         else {
           this.detail = msg(staged ? 'brief.requesting' : 'brief.runRequesting'); this.changed();

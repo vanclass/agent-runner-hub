@@ -48,6 +48,44 @@ test('image checkpoints compare exact bytes and preserve native JSON through rol
   expect(result.cleared).toBe(true);
 });
 
+test('restored Brief and Run release rejected requests only on their own connection', async ({ page }) => {
+  await transport(page);
+  await page.goto('/');
+  await expect.poll(() => page.evaluate(() => window.__HUB_EPOCH__)).toBe(1);
+  const held = await page.evaluate(async () => {
+    const { inventory } = await import('/src/hub/hubAttachment.ts');
+    const { PendingInputs } = await import('/src/hub/pendingInputs.ts');
+    const connection = { id: 'owned', runnerSessionId: 'original', generation: 3, connectionGeneration: 2 };
+    const receipts = [
+      ['stage', 'brief.stage', 'rejected'], ['run', 'run.invoke', 'rejected'],
+      ['staged', 'brief.stage', 'accepted'], ['lost', 'run.invoke', undefined],
+      ['crossed', 'brief.stage', 'rejected'], ['waiting', 'run.invoke', 'accepted'],
+    ].map(([ticket, operation, outcome], id) => ({ ticket, operation, outcome,
+      connection: ticket === 'crossed' ? 1 : 2, generation: 3, id: id + 1 }));
+    inventory().push({ id: connection.id, receipts });
+    const inputs = new PendingInputs();
+    inputs.hydrate(receipts.map(({ ticket }) => ({ ticket, connection, text: ticket,
+      designBinding: ticket === 'lost' ? 'design' : undefined })));
+    const results = [];
+    let restored;
+    const lookup = () => ({ authenticatedConnection: connection, snapshot: { features: { results } },
+      commands: {}, typedRun: { observation: () => undefined, currentDesignBinding: 'design',
+        restoreDesign: (_, ticket) => { restored = ticket; }, holdsDesign: ticket => restored === ticket,
+        retireDesign: () => { restored = null; } } });
+    inputs.reconcile(lookup);
+    const before = inputs.checkpoint().map(input => input.ticket);
+    results.push({ operation: 'run.invoke', id: 4, state: 'outcome-unknown' },
+      { operation: 'brief.stage', id: 4, state: 'rejected' });
+    inputs.reconcile(lookup);
+    const pending = inputs.checkpoint().map(input => input.ticket);
+    results[0].state = 'rejected';
+    inputs.reconcile(lookup);
+    return { before, pending, restored, after: inputs.checkpoint().map(input => input.ticket) };
+  });
+  const pending = ['staged', 'lost', 'crossed', 'waiting'];
+  expect(held).toEqual({ before: pending, pending, restored: null, after: ['staged', 'crossed', 'waiting'] });
+});
+
 test('Single Entry ignores obsolete checkpoint data and settles only confirmed requests', async ({ page }) => {
   await transport(page);
   await page.goto('/');
@@ -63,8 +101,14 @@ test('Single Entry ignores obsolete checkpoint data and settles only confirmed r
     entry.restoreEdits();
     entry.observe();
     await entry.checkpoint();
-    return retained('entry');
+    const original = structuredClone(retained('entry'));
+    const before = entry.detail.key;
+    entry.setDraft('another submission');
+    await entry.submit();
+    entry.observe();
+    return { ...original, before, after: entry.detail.key };
   });
+  expect(saved).toMatchObject({ before: 'lifecycle.submissionUnverified', after: 'runtime.entry.unsent' });
   expect(saved).not.toHaveProperty('failed');
   expect(saved).toMatchObject({ draft: 'current', references: [{ path: '/fixture/keep.txt' }],
     inputs: [{ ticket: 'waiting', text: 'pending' }] });

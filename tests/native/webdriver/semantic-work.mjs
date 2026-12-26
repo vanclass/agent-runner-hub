@@ -158,7 +158,7 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
       throw new BlockedPrerequisite('The startup Direct session has no verified idle account and model for Work.');
     }
   }
-  let entryEffort;
+  let entryEffort, entryOriginMode;
   if (single) {
     await hub.settings.edit('allocationPolicy', fresh ? 'always-new' : 'reuse-idle');
     await hub.selectSingleEntry();
@@ -172,6 +172,9 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
     await hub.selectEntrySetting('model', model.id);
     await hub.selectEntrySetting('reasoning', entryEffort);
     const { observation } = await hub.observations.snapshot(connection);
+    entryOriginMode = observation.run_mode;
+    assert.ok(entryOriginMode);
+    assert.equal(entryOriginMode, canonicalConfig.current.run_mode);
     assert.equal(observation.selection.next_reasoning_effort ?? observation.selection.reasoning_effort, model.reasoning_effort);
   }
   const followReply = 'HUB_VIEWPORT_REPLY';
@@ -333,8 +336,12 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
   assert.ok(completed.started_event_id > 0, 'Canonical work start must be observed');
   let entryApplyRequestId;
   if (single) {
-    if (fresh) assert.notEqual(connection.tab, originatingTab, 'Single Entry must allocate a new Runner');
-    else assert.equal(connection.tab, originatingTab, 'Single Entry reused the eligible Runner');
+    assert.equal(completed.run_mode, 'pure-direct-run');
+    if (fresh || entryOriginMode !== 'pure-direct-run') {
+      assert.notEqual(connection.tab, originatingTab, 'Always-new or a different mode requires another Runner');
+      const tabs = (await hub.tabs.inventory()).domains.flatMap(domain => domain.tabs);
+      assert.ok(tabs.some(tab => tab.id === originatingTab), 'Original Runner must remain open');
+    } else assert.equal(connection.tab, originatingTab, 'Single Entry reused the eligible Runner');
     const snapshot = await hub.observations.snapshot(connection);
     const configured = snapshot.features.results.find(result => result.operation === 'session_config.apply'
       && result.phase === 'completed' && result.reply?.apply_status === 'applied'
@@ -342,7 +349,8 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
     assert.ok(configured && configured.id < submitted.id, 'Assigned settings committed before work admission');
     entryApplyRequestId = configured.id;
   }
-  const result = { ...settlement, draftCleared: true, ...(single && { entryApplyRequestId }) };
+  const result = { ...settlement, draftCleared: true,
+    ...(single && { entryApplyRequestId, entryOriginMode, originatingTab, assignedMode: completed.run_mode }) };
   if (!presentation) {
     await hub.wait(async () => {
       return executionReleased(await hub.observations.snapshot(connection));

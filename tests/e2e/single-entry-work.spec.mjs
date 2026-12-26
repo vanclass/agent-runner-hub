@@ -452,6 +452,24 @@ test('Single Entry leaves the editor clear after partial configuration without r
   await expect(page.getByRole('button', { name: 'Open attachment not-admitted.png' })).toHaveCount(0);
 });
 
+for (const mode of ['design-run', 'art-run']) test('Single Entry transfers an unbound ' + mode + ' draft', async ({ page }) => {
+  await ready(page, { quick: true, startupConfig: { 'pty-1': { current: { run_mode: mode } } } });
+  const editor = page.locator('textarea[data-instruction]');
+  const text = '  scope\nreview once  ';
+  await editor.fill(text);
+  await drop(page, ['/fixture/scope.txt']);
+  await editor.press('Enter');
+  await expect(page.locator('.runner-row.active')).toHaveCount(1);
+  await expect(editor).toHaveValue(text);
+  await expect(page.locator('.attachment-chip')).toContainText('scope.txt');
+  await home(page);
+  await expect(editor).toHaveValue('');
+  await expect(page.locator('.attachment-chip')).toHaveCount(0);
+  expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
+  expect(await page.evaluate(() => window.__nativeFixture.referenceRequests
+    .filter(r => r.request.operation === 'references.register'))).toEqual([]);
+});
+
 test('Single Entry projects only destination settings without selecting a default mode', async ({ page }) => {
   await page.goto('/');
   const selections = await page.evaluate(async () => {
@@ -913,6 +931,32 @@ test('work Single Entry confirmed-unsent rejection keeps the composer empty with
   await expect(input).toHaveValue('independent tab draft');
 });
 
+test('Single Entry partial preparation keeps registration with the destination and later edits at home', async ({ page }) => {
+  await ready(page, { auto: false });
+  const editor = page.locator('textarea[data-instruction]');
+  await editor.fill('first');
+  await drop(page, ['/fixture/one.txt', '/fixture/two.txt']);
+  await editor.press('Enter');
+  const registrations = () => page.evaluate(() => window.__nativeFixture.referenceRequests
+    .filter(row => row.request.operation === 'references.register'));
+  await expect.poll(registrations).toHaveLength(1);
+  await home(page);
+  await editor.fill('later');
+  await drop(page, ['/fixture/later.txt']);
+  const finish = async state => page.evaluate(({ id, requestId, state }) =>
+    window.__nativeFixture.finishReference(id, requestId, state), { ...(await registrations()).at(-1), state });
+  await finish('registered');
+  await expect.poll(registrations).toHaveLength(2);
+  await finish('rejected');
+  await page.locator('.runner-row .nav-row').first().click();
+  await expect(page.locator('.attachment-chip').filter({ hasText: 'one.txt' })).toContainText('Registered');
+  expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
+  await home(page);
+  await expect(editor).toHaveValue('later');
+  await expect(page.locator('.attachment-chip')).toHaveCount(1);
+  await expect(page.locator('.attachment-chip')).toContainText('later.txt');
+});
+
 test('confirmed-unsent Single Entry keeps the registered image on its Runner without replay', async ({ page }) => {
   await ready(page, { workMode: 'rejected' });
   await create(page);
@@ -1168,6 +1212,33 @@ test('Single Entry skips prepared references and sends an ordinary command witho
   expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').items.length)).toBe(0);
   await page.locator('.runner-row').filter({ hasText: 'Runner 1' }).locator('.nav-row').click();
   await expect(page.getByRole('button', { name: 'Open attachment image.png' })).toBeVisible();
+});
+
+test('Single Entry never redirects /run when its destination changes during inventory', async ({ page }) => {
+  await transport(page, undefined, { auto: true, work: true, quick: true, brief: 'accepted', runResult: 'started',
+    startupConfig: { 'pty-1': { current: { run_mode: 'issue-run' } } } });
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { RunnerSessions } = await import('/src/hub/RunnerSessions.ts');
+    const owner = new RunnerSessions({ allocationPolicy: 'reuse-idle' });
+    const { session, launched } = owner.create('/fixture/install');
+    await launched;
+    await session.control.fresh();
+    const fixture = window.__nativeFixture, member = fixture.sessions.get(session.control.sessionId);
+    const verify = session.references.verifyAssignment.bind(session.references);
+    session.references.verifyAssignment = async () => {
+      await verify();
+      member.feature.config.current.run_mode = 'task-run';
+      await session.control.fresh();
+    };
+    owner.entry.setDraft('/run original');
+    await owner.entry.submit('/fixture/install');
+    const result = { mode: session.control.snapshot.observation.run_mode, runs: member.run.requests,
+      commands: fixture.commands, detail: owner.entry.detail.key, held: session.assignmentReserved };
+    await owner.dispose();
+    return result;
+  });
+  expect(result).toEqual({ mode: 'task-run', runs: [], commands: [], detail: 'runtime.entry.unsent', held: false });
 });
 
 test('Single Entry leaves an instruction unsent when a fresh inventory reveals terminal-prepared references', async ({ page }) => {

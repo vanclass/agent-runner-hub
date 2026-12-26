@@ -64,17 +64,19 @@ for (const capability of ['invoke-only', 'status-only']) for (const body of ['',
   });
 }
 
-test('Brief receipt retains committed staging when Run status disappears before invocation', async ({ page }) => {
-  const observed = await page.evaluate(async () => {
+for (const loss of ['Run status', 'open tab'])
+test(`Brief receipt retains committed staging when ${loss} disappears before invocation`, async ({ page }) => {
+  const observed = await page.evaluate(async loss => {
     const { RunnerBrief } = await import('/src/hub/RunnerBrief.ts');
     const { RunFixture } = await import('/tests/fixtures/run.ts');
     const features = { generation: 1, brief: { version: 1, operations: ['brief.stage'] }, results: [] };
     const fixture = new RunFixture(features);
     let staged = 0;
     const brief = new RunnerBrief({ identity: () => ({ session: 'original', generation: 1 }),
-      available: () => true, completionMs: 65000, pollMs: 500,
+      available: () => loss !== 'open tab' || !staged, completionMs: 65000, pollMs: 500,
       stage: async () => {
-        staged++; features.run.operations = ['run.invoke'];
+        staged++;
+        if (loss === 'Run status') features.run.operations = ['run.invoke'];
         features.results.push({ id: 7, feature: 'brief', operation: 'brief.stage', state: 'accepted', phase: 'completed',
           reply: { staging_status: 'staged', owner: 'brief_staging', count: 1, outcome_unknown: false } });
         return { state: 'submitted', id: 7, generation: 1 };
@@ -83,7 +85,7 @@ test('Brief receipt retains committed staging when Run status disappears before 
     const result = await brief.submit('committed Brief');
     const retry = await brief.submit('must not restage');
     return { result, retry, staged, requests: fixture.requests };
-  });
+  }, loss);
   expect(observed).toMatchObject({ result: { status: 'rejected', staged: true },
     retry: { status: 'not-sent', staged: false }, staged: 1, requests: [] });
   expect(observed.result.stagingRequest).toMatchObject({ state: 'submitted', id: 7, generation: 1 });

@@ -23,7 +23,17 @@ function outcome(input: Input, control: RunnerControl) {
   const admissions = inventory().find(member => member.id === source.id)?.receipts;
   const receipt = admissions?.filter(item => item.ticket === input.ticket).at(-1);
   if (receipt && (receipt.connection !== current.connectionGeneration || receipt.generation !== current.generation)) return;
-  if (input.designBinding && (!receipt || receipt.operation === 'run.invoke') && receipt?.outcome !== 'not-sent') {
+  // Replay can precede the final result or outlive it after pruning. Neither
+  // staging nor invocation acceptance alone proves initiation.
+  if (receipt && (receipt.operation === 'brief.stage' || receipt.operation === 'run.invoke')) {
+    const state = receipt.outcome ?? control.snapshot.features?.results.find(result =>
+      result.id === receipt.id && result.operation === receipt.operation)?.state;
+    if (state === 'rejected' || state === 'failure' || state === 'not-sent') {
+      if (input.designBinding && control.typedRun.holdsDesign(input.ticket)) control.typedRun.retireDesign();
+      return 'rejected';
+    }
+  }
+  if (input.designBinding && (!receipt || receipt.operation === 'run.invoke')) {
     const run = control.typedRun;
     if (run.currentDesignBinding !== input.designBinding) return;
     if (!control.commands.resumeResult?.publicationRevision && !control.commands.resumeResult?.art?.outcome)

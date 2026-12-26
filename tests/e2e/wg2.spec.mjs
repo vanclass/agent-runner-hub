@@ -4,6 +4,35 @@ import { test, expect, useRunnerTestSettings, transport, configure } from './run
 
 useRunnerTestSettings();
 
+for (const pick of ['account', 'target', 'inactive-target', 'none']) test('Single Entry after installation change with ' + pick, async ({ page }) => {
+  const startupConfig = pick === 'inactive-target' ? { 'pty-1': { current: { run_mode: 'pure-direct-run' } } } : {};
+  await transport(page, undefined, { work: true, auto: true, quick: true, startupConfig });
+  await page.goto('/');
+  const result = await page.evaluate(async pick => {
+    const { RunnerSessions } = await import('/src/hub/RunnerSessions.ts');
+    const { resolveRunnerInstallation } = await import('/src/hub/runnerInstallation.ts');
+    const owner = new RunnerSessions({ allocationPolicy: 'reuse-idle' });
+    const old = owner.create('/fixture/install');
+    await old.launched;
+    await old.session.control.fresh();
+    const installation = await resolveRunnerInstallation('/fixture/other');
+    owner.setInstallation(installation);
+    const desired = pick === 'account' ? { account: { agent_id: 'codex', profile_name: 'first' } }
+      : pick === 'none' ? {} : { target: 'workspace' };
+    owner.entry.selectQuickSetting({ desired });
+    owner.entry.setDraft('Check installation');
+    await owner.entry.submit(installation.root);
+    const assigned = owner.get(owner.entry.runnerId);
+    const result = { root: assigned.installationRoot, id: assigned.control.sessionId,
+      retained: owner.get(old.session.view.id) === old.session, sends: window.__nativeFixture.deliveredSets };
+    await owner.dispose();
+    return result;
+  }, pick);
+  expect(result.retained).toBe(true);
+  expect(result.sends).toEqual([{ id: result.id, instruction: 'Check installation', ids: [] }]);
+  expect(result.root).toBe(['none', 'inactive-target'].includes(pick) ? '/fixture/install' : '/fixture/other');
+});
+
 for (const display of ['unified', 'run-mode']) for (const scenario of ['always-new', 'reuse-idle', 'reuse-same-mode', 'missing', 'busy']) {
   test(`WG2 allocation ${scenario} with ${display} display`, async ({ page }) => {
     await transport(page, undefined, { work: true, auto: true, startupConfig: {

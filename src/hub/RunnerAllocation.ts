@@ -2,7 +2,9 @@ import { HubError, msg } from './i18n';
 import type { RunnerNavigation, RunnerPlacement, RunMode } from './RunnerNavigation';
 import type { RunnerPool } from './RunnerPool';
 import type { RunnerSession } from './RunnerSession';
-import { isDirectRunMode } from './runnerConfigContract';
+import { isDirectRunMode, sameInstallation } from './runnerConfigContract';
+import { entrySettings } from './runnerConfigDefaults';
+import type { SingleEntryDefaults } from './singleEntry';
 import { defaultsFor } from './startupDefaults';
 
 export type AllocationRequest = {
@@ -15,6 +17,55 @@ export type AllocationRequest = {
 };
 
 type Allocation = { session: RunnerSession; launched: Promise<void> };
+
+type EntryCandidate = {
+  defaults: SingleEntryDefaults;
+  location?: string;
+  token: symbol;
+  provider?: string;
+  mode?: string;
+  command: boolean;
+  brief: boolean;
+  roleId?: string;
+  compatible?: AllocationRequest['eligible'];
+};
+
+function matchesEntryMode(session: RunnerSession, mode?: string) {
+  return !mode || session.control.snapshot.observation?.run_mode === mode;
+}
+
+function matchesInstallation(session: RunnerSession, request: EntryCandidate) {
+  const { command, location, defaults, brief, roleId } = request;
+  if (command || !location) return true;
+  // Profile names, role definitions and registered Targets are local to the catalog root.
+  const { execution } = entrySettings(defaults, brief, session.control.snapshot.observation?.run_mode);
+  return !(roleId || execution.account || execution.target) || sameInstallation(location, session.installationRoot);
+}
+
+export async function reserveVisibleEntry(sessions: readonly RunnerSession[], request: EntryCandidate,
+  affiliation: (id: string) => string | undefined) {
+  const { defaults, command, provider, mode, token, compatible } = request;
+  const sameMode = defaults.allocationPolicy === 'reuse-same-mode';
+  const matchesAffinity = (id: string) => !sameMode || !!defaults.runMode && affiliation(id) === defaults.runMode;
+  let blocked: string | undefined;
+  for (const session of sessions) {
+    const { control, view } = session;
+    if (!session.assignmentAvailable || !matchesAffinity(view.id)) continue;
+    try { await control.fresh(true); } catch { continue; }
+    const observed = control.snapshot.observation;
+    if (!matchesAffinity(view.id) || !matchesInstallation(session, request)
+      || provider && control.config.observedAgentId !== provider || !matchesEntryMode(session, mode)
+      || compatible && !compatible(session) || observed?.run_mode === 'language-run') continue;
+    if (!command && (observed?.run_mode === 'design-run' && observed.design_run?.domain
+      || observed?.run_mode === 'art-run' && observed.art_run?.domain)) continue;
+    if (!session.actions.reuse(command)) {
+      if (!command) blocked ||= session.actions.freshWork.reason;
+      continue;
+    }
+    if (session.reserve(token)) return { session };
+  }
+  return { blocked };
+}
 
 export class RunnerAllocation {
   constructor(
@@ -49,7 +100,7 @@ export class RunnerAllocation {
     compatible?: AllocationRequest['eligible']) {
     const allocated = this.allocate({ location, token, provider, placement: mode ? { kind: 'provisional', mode } : undefined,
       eligible: session => session.actions.reuse(command) && (!compatible || compatible(session))
-        && (!executionMode || session.control.snapshot.observation?.run_mode === executionMode) });
+        && matchesEntryMode(session, executionMode) });
     const { session } = allocated;
     const id = session.view.id;
     return { ...allocated, settlePlacement: (verifiedMode?: string) => {
