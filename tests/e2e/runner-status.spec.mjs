@@ -169,6 +169,14 @@ test('IssueRun keeps mixed counts with the accepted activity when an older revis
   // A root pause can clear before the scheduler advances. No terminal Work or Run receipt arrived.
   await publish(60, 'suspended');
   await expect(marker).toHaveAccessibleName('Suspended');
+  await page.evaluate(() => {
+    const { control } = window.__nativeFixture.sessions.get('pty-1');
+    control.results.push({ id: 950, command: '/status', state: 'accepted', phase: 'completed' });
+    control.observation.execution.lifecycle_state = 'INTERACTIVE_READY';
+  });
+  await publish(59, 'idle');
+  await expect(marker).toHaveAttribute('aria-description', 'sample 59');
+  await expect(marker).toHaveAccessibleName('Suspended');
   await publish(61, 'idle');
   await expect(marker).toHaveAccessibleName('Verified idle');
   await expect(page.locator('.unread-completion')).toHaveCount(0);

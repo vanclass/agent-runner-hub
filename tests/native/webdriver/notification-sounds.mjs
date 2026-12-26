@@ -86,6 +86,63 @@ export const subagentBindingCase = runnerRoot => defineNativeCase({
   },
 });
 
+export const issueInterruptionCase = runnerRoot => defineNativeCase({
+  id: 'issue-interruption-events',
+  presentation: 'background',
+  async ready(browser, { profile }) {
+    await readyInstalledHub(browser, runnerRoot);
+    await prepareSoundFiles(browser, profile);
+  },
+  async run(browser) {
+    const hub = new HubActions(browser);
+    await hub.addRunner();
+    const { session, generation, tab } = await visibleConnection(browser, runnerRoot);
+    await browser.execute(observePlayback, true);
+    const playback = index => browser.execute(i => window.notificationProbe.playbacks[i], index);
+    const bundled = await bundledSoundNames();
+    await selectSound(browser, hub, 'workInterrupted', addedName(bundled), bundled, () => playback(0));
+    const popup = await prepareRunnerToast(browser, hub, 'background', true);
+    const tabName = await browser.execute(() => document.querySelector('.runner-row.active .runner-name').textContent);
+    const card = event => verifyRunnerToast(browser, popup, { tabName, heading: 'Work Interrupted',
+      id: JSON.stringify(['work', tab, event]) });
+    const starts = () => browser.execute(() => window.notificationProbe.starts);
+    async function send(event, activity, incident = 0) {
+      const work = { observation_id: 'terminal:1', origin: 'terminal', submission_request_id: null,
+        run_mode: 'issue-run', state: incident ? 'suspended' : 'active', admission: 'admitted',
+        terminal: false, outcome: incident ? 'interrupted' : 'pending',
+        work_id: { kind: 'issue', id: 'fixture-issue' }, execution_id: 'fixture-exec',
+        event_id: event, started_event_id: 1, owner_revision: event, interruption_event_id: incident,
+        owner: incident === 2 ? 'issue_lifecycle' : 'issue_stage_control', code: '' };
+      assert.equal(await mountedRunner(browser, 'notification-probe', { session, generation, observations: [work],
+        activity, groups: activity === 'mixed' ? { active: 1, suspended: 1 } : undefined }), true);
+      await hub.wait(() => hub.dom.state('.runner-row.active .status-dot.' + activity),
+        'Missing ' + activity + ' marker', commandMs);
+    }
+    try {
+      await send(1, 'running');
+      await send(2, 'suspended', 2);
+      await hub.wait(() => playback(1), 'First interruption sound', commandMs);
+      const first = await card(1);
+      await send(3, 'suspended', 2);
+      await card(1);
+      assert.equal(await starts(), 2); // Includes selector preview.
+      await send(4, 'running');
+      await send(5, 'mixed', 5);
+      await hub.wait(() => playback(2), 'Second interruption sound', commandMs);
+      const second = await card(2);
+      assert.equal(await starts(), 3);
+      const sounds = [await playback(1), await playback(2)];
+      for (const sound of sounds) {
+        assert.equal(sound.duration, (await playback(0)).duration);
+        assert.ok(sound.duration > 0 && sound.elapsed >= sound.duration && sound.state === 'running');
+      }
+      return { first, second, sounds, audibleOutput: 'not exercised (muted graph)' };
+    } finally {
+      await stopWatching(browser);
+    }
+  },
+});
+
 export const notificationSoundEventsCase = runnerRoot => defineNativeCase({
   id: 'notification-sound-events',
   presentation: 'background',
@@ -127,9 +184,20 @@ async function exerciseHubPlayback(browser, runnerRoot, added, bundled) {
   await selectSound(browser, hub, 'userRequest', added, bundled, () => playback(2));
   const phases = [['MERGE_REQUIRED', false], ['MERGE_REQUIRED', true], ['MERGE_REQUIRED', true],
     ['REVALIDATION_REQUIRED', false], ['VALIDATING', false], ['REPAIR_EXHAUSTED', false]];
-  assert.equal(await mountedRunner(browser, 'notification-attention-probe', { session, generation, phases }), true);
+  // Resolved requests are retired even while the notice checkpoint is in flight.
+  const observe = phases => mountedRunner(browser, 'notification-attention-probe', { session, generation, phases });
+  assert.equal(await observe(phases.slice(0, 3)), true);
   await hub.wait(() => playback(3), 'Request sound did not finish in the WebView', commandMs);
   const card = await verifyRunnerToast(browser, popup, { tabName, count: 2, headings: ['Task Published', 'User Request'] });
+  assert.equal(await observe(phases.slice(3)), true);
+  await browser.switchToWindow('desktop-notifications');
+  try {
+    await browser.waitUntil(() => browser.execute(() => document.querySelectorAll('.work-toast-card').length === 1),
+      { timeout: commandMs, timeoutMsg: 'Resolved request remained visible' });
+  } finally {
+    await browser.switchToWindow('main');
+  }
+  await verifyRunnerToast(browser, popup, { tabName, heading: 'Task Published' });
   assert.equal(await browser.execute(() => window.notificationProbe.starts), 4);
   return { ...result, taskAttention: { phases, card, playback: await playback(3) } };
 }

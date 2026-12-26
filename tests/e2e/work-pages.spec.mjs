@@ -318,7 +318,7 @@ test('a rejected batch between valid starts only marks its own occurrence', asyn
 const producer = JSON.parse(readFileSync(new URL('./runner-content.json', import.meta.url), 'utf8'));
 
 async function imagePage(page, order, { delayed = false, invalid = false, fail = false, markdown = '# Result',
-  references, split, characters, art = false } = {}) {
+  references, split, characters, art = false, issue = false } = {}) {
   const fixture = generatedFixture();
   const count = characters?.length ?? order.filter(Number.isInteger).length;
   fixture.generatedImages = Array.from({ length: count }, (_, i) => ({
@@ -335,11 +335,11 @@ async function imagePage(page, order, { delayed = false, invalid = false, fail =
   }
   await setup(page, true, false, false, true, fixture);
   const pty = await activePty(page);
-  await expect(page.locator('.generated-image-preview img')).toBeVisible();
-  return page.evaluate(async ({ pty, large, order, delayed, invalid, fail, markdown, references, split, portraits, art }) => {
+  if (count) await expect(page.locator('.generated-image-preview img')).toBeVisible();
+  return page.evaluate(async ({ pty, large, order, delayed, invalid, fail, markdown, references, split, portraits, art, issue }) => {
     const session = window.__nativeFixture.sessions.get(pty);
     const { stream, events, send, bind, packet, frame } = window.pagesTest;
-    const original = document.querySelector('.generated-image-preview img').src;
+    const original = document.querySelector('.generated-image-preview img')?.src;
     const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
     const reads = window.pagesTest.reads = [];
     let active = 0;
@@ -358,12 +358,14 @@ async function imagePage(page, order, { delayed = false, invalid = false, fail =
       return result;
     };
     const design = images[0]?.source === 'design-run.mockup';
-    const owner = art ? { run_mode: 'art-run', role_id: 'art_surveyor',
+    const owner = issue ? { run_mode: 'issue-run' }
+      : art ? { run_mode: 'art-run', role_id: 'art_surveyor',
       workload_name: 'inspection', subagent_run_id: 'run', original_session_id: 'session' }
       : design ? { run_mode: 'subagent-run', role_id: 'design_advisor',
       workload_name: 'design-1', subagent_run_id: 'run', original_session_id: 'session' }
       : { run_mode: 'task-run', repository_namespace: 'repo', task_number: '1' };
-    const binding = design || art ? { invocation_id: '1' } : { task_workload_id: '1' };
+    const binding = issue ? { issue_run_id: 'ir-1' }
+      : design || art ? { invocation_id: '1' } : { task_workload_id: '1' };
     let data = bind(1, 'one', { ...owner, ...binding }) + packet('one', 'begin', { end: false });
     const publications = [];
     for (const [i, index] of order.entries()) {
@@ -417,7 +419,7 @@ async function imagePage(page, order, { delayed = false, invalid = false, fail =
     await send(data + 'end\r\n' + (delayed ? '' : window.pagesTest.publishImages()));
     return { pty, original, second: images[1]?.imageId, size: large.length };
   }, { pty, large: [...large], order, delayed, invalid, fail, markdown, references, split,
-    portraits: characters?.map(image => [...image.bytes]), art });
+    portraits: characters?.map(image => [...image.bytes]), art, issue });
 }
 
 const cards = { kind: 'cards', split: true, data: { title: 'Candidates', items: [
@@ -632,6 +634,41 @@ test('page capture shares confirmed ranges and trims on physical scrollback boun
   });
   // The ring evicts row data before the following hard separator.
   expect(result).toEqual([true, true, '\x1b[0m10009', 1099, '', '\x1b[0m1100', '\x1b[0mnew', 10011]);
+});
+
+test('IssueRun Plan Reviewer messages remain readable live and after recovery', async ({ page }) => {
+  const messages = [
+    '## Agent · Plan Reviewer\n\nChecking scope\n\nExecution result · revise\n\nUsage · 115 tokens',
+    '## Agent · Plan Reviewer\n\nSecond review\n\nDecision · approve',
+    '## Agent · Plan Reviewer\n\nExecution-time replan\n\nDecision · request changes',
+  ];
+  const { pty } = await imagePage(page, messages.map(raw => ({ kind: 'agent_message', raw, split: true })),
+    { issue: true, delayed: true });
+  await page.evaluate(async id => {
+    const { terminalWork } = await import('/tests/fixtures/work.ts');
+    const fixture = window.__nativeFixture, { control, feature } = fixture.sessions.get(id);
+    const work = terminalWork(7, 7, { run_mode: 'issue-run', work_id: { kind: 'issue', id: 'ir-1' },
+      execution_id: '1', owner: 'issue_lifecycle', owner_revision: 1, interruption_event_id: 0 });
+    feature.observations.set(work.observation_id, work);
+    feature.config.current.run_mode = control.observation.run_mode = 'issue-run';
+    control.activity = 'running';
+    fixture.notify(id, 'work.changed', { work, change: 'created' });
+    await fixture.publish(id);
+    await window.pagesTest.send(window.pagesTest.publishImages());
+  }, pty);
+  await expect(page.locator('.runner-row.active .status-dot')).toHaveAccessibleName('Running');
+  const reader = page.locator('.mixed-output');
+  async function check() {
+    await expect(reader.locator('h2')).toHaveText(messages.map(() => 'Agent · Plan Reviewer'));
+    const rows = messages.flatMap(message => message.split('\n\n').slice(1));
+    await expect(reader.locator('p')).toHaveText(rows);
+    for (const item of await reader.locator('h2, p').all()) await expect(item).toBeVisible();
+  }
+  await check();
+  await page.evaluate(id => window.__nativeFixture.exit(id, 23, undefined, { error: 'Fixture crash' }), pty);
+  await page.getByRole('button', { name: 'Recover', exact: true }).click();
+  await page.locator('.work-pages').getByText('2', { exact: true }).click();
+  await check();
 });
 
 test('verified inline preview, table and chart survive process replacement in retained history', async ({ page }) => {

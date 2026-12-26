@@ -224,7 +224,7 @@ export class HubWorkNotifications {
     }
     if (!control.work.hasConfirmedStart(attempt) || work.termination_action || work.operation_id) return;
     if (work.interruption_event_id !== undefined) {
-      if (work.interruption_event_id > Math.max(progress.incident ?? 0, work.started_event_id)
+      if (work.interruption_event_id > Math.max(progress.incident ?? 0, work.started_event_id, attempt.historicalInterruption ?? 0)
         && work.outcome === 'interrupted') {
         progress.incident = work.interruption_event_id;
         this.interrupt(session, work.run_mode, JSON.stringify(['interrupt', attempt.identity,

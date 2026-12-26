@@ -1784,6 +1784,37 @@ test('a new execution keeps its predecessor and publication cancels only its own
   expect(await page.evaluate(() => window.exportFixture.actions.map(([name]) => name))).toEqual(['activate_hub']);
 });
 
+test('inventory interruption stays historical on progress updates until another stop', async ({ page }) => {
+  const work = { observation_id: 'terminal:1', origin: 'terminal', submission_request_id: null,
+    run_mode: 'issue-run', state: 'suspended', admission: 'admitted', work_id: { kind: 'issue', id: 'ir-1' },
+    execution_id: 'execution', event_id: 3, started_event_id: 1, terminal: false, outcome: 'interrupted',
+    owner: 'issue_lifecycle', owner_revision: 3, code: '', interruption_event_id: 2 };
+  await exportTransport(page, (page, id, options) => transport(page, id, { ...options, workHistory: [work] }));
+  await page.addInitScript(() => localStorage.setItem('agent-runner-hub.preferences.v1', JSON.stringify({
+    version: 1, language: 'en', theme: 'light', singleEntry: {}, notificationSounds: { workInterrupted: 'stop.wav' },
+  })));
+  await configure(page);
+  await openAppEntry(page, 'settings', 'desktop-notification-settings');
+  await appItem(page, 'notification-popups').click();
+  await page.keyboard.press('Tab');
+  await create(page);
+  const id = await activeFixtureSession(page);
+  await expect.poll(() => page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.requests
+    .some(request => request.operation === 'work.list'), id)).toBe(true);
+  await page.evaluate(async ({ id, work }) => {
+    const { NotificationSoundPlayer } = await import('/src/hub/notificationSoundPlayback.ts');
+    window.exportFixture.sounds = [];
+    NotificationSoundPlayer.prototype.notify = async sound => { window.exportFixture.sounds.push(sound); return true; };
+    const send = fields => window.__nativeFixture.notify(id, 'work.changed', { change: 'updated', work: { ...work, ...fields } });
+    send({ event_id: 4, owner_revision: 4 });
+    send({ event_id: 5, owner_revision: 5, state: 'active', outcome: 'pending', interruption_event_id: 0 });
+    send({ event_id: 6, owner_revision: 6, interruption_event_id: 6 });
+  }, { id, work });
+  await expect.poll(() => page.evaluate(() => window.exportFixture.sounds)).toEqual(['stop.wav']);
+  await expect.poll(() => page.evaluate(() => window.exportFixture.cards.map(card => JSON.parse(card.id)[2])))
+    .toEqual([1]);
+});
+
 test('Work v1 interruption identities survive duplicate updates and Resume in every mode', async ({ page }) => {
   await exportTransport(page, transport);
   await configure(page);

@@ -15,6 +15,27 @@ export function mountedRunner(browser, operation, argument) {
       const terminal = session?.terminal;
       if (!tab || session?.view?.id !== tab || terminal?.element?.parentElement !== host) continue;
       const identity = { tab, session: session.control.sessionId };
+      // Keep the idle installation's snapshots separate from the controlled Work timeline.
+      function notificationFeed(control) {
+        const probe = window.notificationProbe;
+        if (probe.feed) return probe.feed;
+        const receive = control.receive, watch = window.__wg3Observation, restore = watch.restore;
+        let latest = control.snapshot;
+        const apply = update => receive.call(control, update);
+        control.receive = update => {
+          const next = update.kind === 'snapshot' && update.snapshot;
+          if (next?.state === 'ready' && next.runnerSessionId === latest.runnerSessionId
+            && next.features?.generation === argument.generation && next.activity === 'idle') latest = next;
+          else apply(update);
+        };
+        watch.restore = () => {
+          control.receive = receive;
+          delete probe.feed;
+          restore();
+          apply({ kind: 'snapshot', snapshot: latest });
+        };
+        return probe.feed = apply;
+      }
       switch (operation) {
         case 'identity': return identity;
         case 'track-issue-grant': {
@@ -490,16 +511,16 @@ export function mountedRunner(browser, operation, argument) {
           const { control } = session, snapshot = control.snapshot;
           if (identity.session !== argument.session || snapshot.features?.generation !== argument.generation
             || !control.observationFresh) return false;
+          const apply = notificationFeed(control);
           for (const [lifecycle_state, restart_confirmation_required] of argument.phases) {
             const observation = snapshot.observation;
-            control.receive({ kind: 'snapshot', snapshot: { ...snapshot, observation: {
+            apply({ kind: 'snapshot', snapshot: { ...snapshot, observation: {
               ...observation, run_mode: 'task-run',
               execution: { ...observation.execution, lifecycle_state },
               attention: { ...observation.attention, restart_confirmation_required },
-            } } });
+            }, activity: restart_confirmation_required ? 'attention' : 'running' } });
             if (control.snapshot.observation?.execution.lifecycle_state !== lifecycle_state) return false;
           }
-          control.receive({ kind: 'snapshot', snapshot });
           return true;
         }
         case 'notification-probe': {
@@ -507,6 +528,14 @@ export function mountedRunner(browser, operation, argument) {
           if (identity.session !== argument.session || control.snapshot.features?.generation !== argument.generation
             || !control.observationFresh) return false;
           if (argument.observations) {
+            if (argument.activity) {
+              const { snapshot } = control;
+              notificationFeed(control)({ kind: 'snapshot', snapshot: { ...snapshot, activity: argument.activity,
+                observation: { ...snapshot.observation, run_mode: 'issue-run',
+                  issue_run_activity_groups: argument.groups,
+                  issue_run_user_action: { schema_version: 'issue-run-user-action-v1', status: 'not_required', issue_run_id: 'fixture-issue',
+                    state_revision: argument.observations[0].owner_revision, requirements: [] } } } });
+            }
             for (const work of argument.observations) {
               control.receive({ kind: 'notification', notification: {
                 topic: 'work.changed', payload: { change: 'updated', work },

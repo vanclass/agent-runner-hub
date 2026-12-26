@@ -158,6 +158,7 @@ export type WorkObservation = {
 };
 export type WorkAttempt = { identity: ConfigIdentity; readonly instruction?: string; readonly issueFollowup?: boolean;
   submissionId?: number; submission?: FeatureResult; observationId?: string;
+  historicalInterruption?: number;
   status?: FeatureResult; work?: WorkObservation; uncertain: boolean; notSent: boolean; notified?: boolean;
   completion?: 'WORK_SUCCESS_LIVE' | 'WORK_SUCCESS_RECONCILED' | 'WORK_SUCCESS_HISTORICAL' | 'WORK_SUCCESS_DUPLICATE' };
 export type WorkActivity = 'idle' | 'running' | 'attention' | 'completed' | 'failed' | 'interrupted' | 'unknown';
@@ -793,6 +794,9 @@ export class RunnerWork {
       const trackedPreparation = (attempt.instruction || previous?.admission === 'admitted')
         && (taskPreparationFailed(work) || previous && taskPreparationFailed(previous));
       if (live || missed || success || trackedPreparation) this.observationApplied?.(attempt, success);
+      // Progress can advance event_id without changing the incident in the initial inventory.
+      else if (work.outcome === 'interrupted' && work.interruption_event_id)
+        attempt.historicalInterruption = work.interruption_event_id;
       if (!work.terminal && !publishedRevision(work) && work.admission === 'admitted' && work.outcome === 'pending') {
         void checkpoint(slot, { id: work.work_id && work.started_event_id ? workKey(attempt, work) : undefined,
           event: work.event_id, start: work.started_event_id });
