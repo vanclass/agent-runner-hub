@@ -15,6 +15,9 @@ export function prepareExport(target: ExportPlan['target'], requested: MediaRang
   mode: ExportMode, probe: MediaProbe, preferred: string | undefined, original: string | undefined): ExportPlan {
   const unavailable: ExportPlan = { target, requested, formats: [], adjusted: false, duration: 0 };
   if (!requested.length) return unavailable;
+  if (!probe.metadata.sha256 || probe.timing || probe.capabilities && (mode === 'exact'
+    ? probe.capabilities.frames !== 'ready'
+    : !['ready', 'unsupported'].includes(probe.capabilities.fast))) return unavailable;
   const projected = mode === 'fast' ? fastProjection(probe, requested) : { segments: requested };
   if (projected.error) return { ...unavailable, error: projected.error };
   const ranges = joinedRanges(projected.segments);

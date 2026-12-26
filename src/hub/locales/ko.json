@@ -166,6 +166,15 @@
     }
   },
   "videoEditor": {
+    "preparingEdits": "편집 준비 중",
+    "preparingFrames": "프레임 분석 중",
+    "analysisFailed": "분석 실패",
+    "analysisRetry": "재시도",
+    "stalled": "분석 응답 시간 초과",
+    "launchFailed": "분석 프로세스를 시작하지 못했습니다",
+    "exitFailed": "분석 프로세스가 오류로 종료되었습니다",
+    "playbackOnly": "재생 시간만 사용 가능",
+    "analysisDetails": "분석 세부 정보",
     "inspectionUnsupported": "프레임 탐색과 빠른 저장을 사용하려면 설치된 Runner를 업데이트하세요.",
     "title": "비디오 편집기",
     "fullscreenFailed": "편집기의 전체 화면 모드를 전환할 수 없습니다.",

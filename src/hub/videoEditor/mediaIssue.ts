@@ -13,6 +13,8 @@ const messages: Record<string, MessageKey> = {
   SOURCE_DESTINATION_CONFLICT: 'videoEditor.destinationInvalid',
   SOURCE_CHANGED: 'videoEditor.sourceChanged',
   SOURCE_INVALID: 'videoEditor.sourceInvalid',
+  PROBE_IO_FAILED: 'videoEditor.sourceInvalid',
+  MEDIA_PROCESS_START: 'videoEditor.launchFailed',
   DROP_NOT_ADMITTED: 'videoEditor.dropRetry',
   VIDEO_REQUIRED: 'videoEditor.sourceInvalid',
   STREAMS_UNSUPPORTED: 'videoEditor.sourceInvalid',
@@ -32,6 +34,10 @@ export function mediaIssue(reply: MediaReply<unknown>, readiness?: MediaDiagnost
     .filter((item): item is MediaDiagnostic => !!item);
   if (!diagnostics.length && reply.ok) return undefined;
   const named = diagnostics.find(item => Object.hasOwn(messages, item.code));
+  const native = diagnostics.find(item => item.native_classification)?.native_classification;
+  const key = native === 'timeout' ? 'videoEditor.stalled' : native === 'launch_failed'
+    ? 'videoEditor.launchFailed' : native === 'exit_nonzero' ? 'videoEditor.exitFailed' : undefined;
+  if (key) return { text: msg(key), diagnostics };
   return { text: msg(named ? messages[named.code] : reply.response_error ? 'videoEditor.responseIssue' : 'videoEditor.issue'),
     diagnostics };
 }

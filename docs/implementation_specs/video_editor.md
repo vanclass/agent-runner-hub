@@ -4,7 +4,7 @@
 
 Tools > Video Editor in either menu layout mounts a single workspace on first use. [ApplicationMenu](../../src/hub/ApplicationMenu.tsx) controls visibility. Dismissal closes the native dialog, restores menu focus and relinquishes input and drop ownership. The mounted editor keeps its inspected source, edits, preview and bounded thumbnail cache in memory. Playback pauses, gestures end and thumbnail decoding stops. Reopening restores the paused workspace and observes the current layout.
 
-Initial status binds the native session to the resolved Runner and supplies extensions. On reopen, the same session can restore drop admission without running status again when readiness succeeded and the installation and media file metadata still match. These observations only guide reuse. Runner verifies actual probe and edit operations. If the selected installation changes, the user can restore it to keep editing or close the video before using the new installation.
+Initial status binds the native session to the resolved Runner and supplies extensions and inspection capabilities. On reopen, the same session can restore drop admission without running status again when readiness succeeded and the installation and media file metadata still match. These observations only guide reuse. Runner verifies actual media operations. If the selected installation changes, the user can restore it to keep editing or close the video before using the new installation.
 
 The title bar groups export status, keyboard and mouse help, and an eject icon beside the dismissal X. X retains the workspace. Eject (Close video) releases the authorized asset and clears the keyed editing workspace while retaining valid readiness. Minimizing or hiding the Hub to the tray leaves ownership unchanged. Main window destruction and Hub exit release native ownership.
 
@@ -18,7 +18,11 @@ The preview uses the same centered Hub-accent spinner and localized status for m
 
 The main WebView loads the video with HTML5 Video over a Tauri asset URL. The editor's handler serves bounded byte ranges from the selected file handle. The URL uses a per-selection key, and the handler resolves that key only against the current selection. Successful replacement and Close video revoke the URL and release the handle. The built-in global filesystem asset scope stays disabled, including for unrelated file drops and dialogs.
 
-Runner probe supplies source SHA-256, container timing, the absolute video presentation interval, decoded video frame timestamps and Fast capabilities. Hub retains this response for the selected asset key. The initial WebView2 clock and the container origin establish the offset from source PTS, including when audio starts before video. The timeline owns one ordered set of retained segments in absolute source PTS and one selection of segment starts. The playhead, ruler, seek slider and edited duration use the joined sequence. Playback skips gaps by seeking the same video element.
+When Runner advertises staged inspection, playback supplies stream metadata, a change token and provisional timing. With unavailable timing, the player uses the element clock and finite duration for navigation only. Older installations without the declaration use probe. A failed staged request never starts a legacy probe.
+
+[Renderer inspection](../../src/hub/videoEditor/inspection.tsx) requests Fast first. Exact or frame stepping requests frames. A demand arriving during a scan waits to reuse its digest. Joint outstanding demand can use both. The header shows preparation, diagnostics and retry independently of playback recovery. Hiding retains requests and results. [Native inspection](../../src-tauri/src/video_editor/inspection.rs) matches the asset and active request, checks token, SHA-256 and timing, and supplies the digest on subsequent scans. Replacement, release and shutdown signal the retired request's private cancellation file. Shutdown waits for settlement. Accepted exports own separate source leases.
+
+Only verified evidence enables the corresponding edits and exports. Unsupported Fast splitting can still permit a whole-file copy. The initial WebView2 clock and the container origin establish the offset from source PTS, including when audio starts before video. The timeline owns one ordered set of retained segments in absolute source PTS and one selection of segment starts. The playhead, ruler, seek slider and edited duration use the joined sequence. Playback skips gaps by seeking the same video element.
 
 Seek-slider input is continuous scrubbing. While a seek is in flight, the slider and playhead follow the input and only the latest destination is retained, so at most one media seek is outstanding and the final release is applied when it settles. Ruler, thumbnail, keyboard, frame, boundary, split-inspection and post-edit seeks are discrete: they discard a pending scrub and seek immediately. Passing the sequence end while the slider is held does not end playback; the playing state resumes at release unless the release rests on the end.
 
@@ -56,7 +60,7 @@ History belongs to the mounted source key. Hiding, exporting, failed or canceled
 
 ## Export and settlement
 
-The editor resolves the Hub's configured Runner installation. Each status, authorized install, probe, or edit uses that installation's managed Python to run `src/runner/media/hub_service.py` with `-I -B --request … --response …`. The one-shot version 1 exchange uses fresh files in an editor-owned temporary directory. Installation requires the user to select Download and install media tools.
+The editor resolves the Hub's configured Runner installation. Each status, authorized install, playback, analyze, probe or edit uses that installation's managed Python to run `src/runner/media/hub_service.py` with `-I -B --request … --response …`. The one-shot version 1 exchange uses fresh files in an editor-owned temporary directory. Installation requires the user to select Download and install media tools.
 
 Save full video and Ctrl+S use the entire retained sequence. Export selection (Ctrl+Shift+S) uses selected segments in timeline order. Either mark gives In/Out exclusive priority, so incomplete or invalid marks disable that action. The [export plan](../../src/hub/videoEditor/exportPlan.ts) uses the selected intersections of the marked range. It coalesces adjacent material and checks Fast boundaries, join safety and formats for that target. A changed projection requires separate export confirmation. Acceptance submits the displayed effective intervals without committing an edit.
 
@@ -73,6 +77,8 @@ The export result displays the published destination and effective video ranges 
 The service adapter removes each request and response directory after its child settles. [True exit](runner_terminals.md#windows-tray-lifecycle) coordinates with the queue before Runner shutdown. Hiding and minimizing do not suspend it.
 
 ## Implementation and evidence
+
+The [pending header](video-editor/analysis-pending.png) and [retry details](video-editor/analysis-failure.png) show simulated renderer states. The Windows stagedVideoPlayback WebDriver case observes decoded frames, overlay clearance, playback advancement and a [WebView2 seek during analysis](video-editor/webview-playback.png) to the middle of a synthetic one-hour fixture before requesting Exact.
 
 The [empty preview](video-editor/empty.png), [loaded workspace](video-editor/loaded.png), [narrow marked range](video-editor/range.png) and [interaction guide](video-editor/help.png) illustrate the controls with simulated media. The black preview represents the renderer fixture.
 

@@ -127,6 +127,173 @@ async function simulateMedia(page, status = 'ready', originalStreamCopy = false)
   }, { initialStatus: status, originalStreamCopy });
 }
 
+async function staged(page, unavailable = false, earlyExact = false) {
+  await simulateMedia(page);
+  await page.evaluate(unavailable => {
+    const bridge = window.__TAURI_INTERNALS__;
+    const invoke = bridge.invoke;
+    window.scans = [];
+    window.resolveScan = [];
+    const probes = new Map();
+    bridge.invoke = async (command, args) => {
+      if (command !== 'video_editor') return invoke(command, args);
+      const action = args.action;
+      if (action.kind === 'analyze') {
+        window.scans.push(action.capability);
+        const data = structuredClone(probes.get(action.asset_key));
+        return new Promise(resolve => window.resolveScan.push(outcome => {
+          const fast = action.capability !== 'frames';
+          const frames = action.capability !== 'fast';
+          if (!fast) delete data.fast;
+          if (!frames) delete data.video_frame_pts;
+          data.capabilities = { fast: fast ? 'ready' : 'pending', frames: frames ? 'ready' : 'pending' };
+          if (outcome === 'unsupported') {
+            data.capabilities.fast = 'unsupported';
+            data.fast.boundaries = [];
+          }
+          if (outcome === 'changed') data.metadata.sha256 = 'c'.repeat(64);
+          resolve({ ok: outcome !== 'failed', cleanup_errors: [], result: data,
+            error: outcome === 'failed' ? { code: 'PROCESS_FAILED', phase: 'probe', stage: 'timeline',
+              path: 'C:/Video/sample.mp4', native_classification: 'timeout', timeout_seconds: 300,
+              next_action: 'Check source access and retry.' } : null });
+        }));
+      }
+      const response = await invoke(command, args);
+      if (response?.preview) {
+        const raw = response.media.result;
+        raw.source_token = 'b'.repeat(64);
+        probes.set(response.preview.assetKey, structuredClone(raw));
+        delete raw.metadata.sha256;
+        delete raw.fast;
+        delete raw.video_frame_pts;
+        raw.capabilities = { fast: 'pending', frames: 'pending' };
+        raw.timing = unavailable ? 'unavailable' : 'provisional';
+        if (unavailable) raw.source_range = null;
+      }
+      return response;
+    };
+  }, unavailable);
+  if (earlyExact) await page.evaluate(() => { window.holdPreview = true; });
+  await openAppEntry(page, 'tools', 'video-editor');
+  const dialog = page.locator('.video-editor');
+  await dialog.locator('.video-editor-open').click();
+  if (earlyExact) {
+    await dialog.locator('.video-editor-modes button').last().click();
+    await page.evaluate(() => { window.previewLoaded(); window.previewSeeked(); });
+  }
+  await expect.poll(() => page.evaluate(() => window.scans)).toEqual([earlyExact ? 'both' : 'fast']);
+  await expect(dialog.locator('.video-editor-transport button').first()).toBeEnabled();
+  return dialog;
+}
+test('staged early Exact demand coalesces with Fast and waits for proof', async ({ page }) => {
+  const dialog = await staged(page, false, true);
+  await expect(dialog.locator('.video-editor-save')).toBeDisabled();
+  await page.keyboard.press('i');
+  await expect(dialog.locator('.video-editor-range')).toHaveCount(0);
+  await page.evaluate(() => window.resolveScan[0]());
+  await expect(dialog.locator('.video-editor-save')).toBeEnabled();
+  await position(dialog.locator('video'), 9);
+  await page.keyboard.press('.');
+  await expect(dialog.locator('video')).toHaveJSProperty('currentTime', 9.2);
+  await dialog.locator('.video-editor-modes button').first().click();
+  await expect(dialog.locator('.video-editor-save')).toBeEnabled();
+  expect(await page.evaluate(() => window.scans)).toEqual(['both']);
+});
+
+test('staged playback stays interactive across hide, failure and retry', async ({ page }, info) => {
+  const dialog = await staged(page);
+  const video = dialog.locator('video');
+  const save = dialog.locator('.video-editor-save');
+  await expect(save).toBeDisabled();
+  await page.keyboard.press('k');
+  await expect(video).toHaveJSProperty('paused', false);
+  await page.keyboard.press('5');
+  await expect(video).toHaveJSProperty('currentTime', 10);
+  for (const key of ['s', 'i', 'Delete', 'Control+s']) await page.keyboard.press(key);
+  await expect(dialog.locator('.video-editor-track button')).toHaveCount(1);
+  await expect(dialog.locator('.video-editor-range')).toHaveCount(0);
+  await page.screenshot({ path: info.outputPath('pending.png') });
+  await dialog.locator('.settings-close').click();
+  await expect(dialog).not.toBeVisible();
+  await openAppEntry(page, 'tools', 'video-editor');
+  await expect(video).toHaveJSProperty('paused', true);
+  await page.evaluate(() => window.resolveScan[0]('failed'));
+  await dialog.locator('.video-analysis summary').click();
+  await expect(dialog.locator('.video-analysis')).toContainText('timeout_seconds = 300');
+  await page.screenshot({ path: info.outputPath('failure.png') });
+  await dialog.locator('.video-analysis button').click();
+  await expect.poll(() => page.evaluate(() => window.scans)).toEqual(['fast', 'fast']);
+  await page.evaluate(() => window.resolveScan[1]('unsupported'));
+  await expect(save).toBeEnabled();
+  await expect(dialog.locator('.video-editor-track button')).toHaveCount(1);
+});
+
+test('staged frame analysis joins Fast without resetting preview, edits or history', async ({ page }) => {
+  const dialog = await staged(page);
+  const video = dialog.locator('video');
+  await video.evaluate(element => { window.originalVideo = element; window.resolveScan[0](); });
+  await expect(dialog.locator('.video-editor-save')).toBeEnabled();
+  await position(video, 9);
+  await page.keyboard.press('s');
+  const segments = dialog.locator('.video-editor-track button');
+  await expect(segments).toHaveCount(2);
+  await page.keyboard.press('.');
+  await expect.poll(() => page.evaluate(() => window.scans)).toEqual(['fast', 'frames']);
+  await page.evaluate(() => window.resolveScan[1]('changed'));
+  await expect(dialog.locator('.video-analysis')).toHaveAttribute('data-frames', 'failed');
+  await expect(dialog.locator('.video-editor-save')).toBeEnabled();
+  await dialog.locator('.video-analysis button').click();
+  await page.waitForFunction(() => window.resolveScan.length === 3);
+  await page.evaluate(() => window.resolveScan[2]());
+  await expect(dialog.locator('.video-analysis')).toHaveAttribute('data-frames', 'ready');
+  expect(await video.evaluate(element => element === window.originalVideo)).toBeTruthy();
+  await expect(segments.last()).toHaveAttribute('aria-pressed', 'true');
+  await expect(video).toHaveJSProperty('currentTime', 9);
+  await page.keyboard.press('Control+z');
+  await expect(segments).toHaveCount(1);
+  await page.keyboard.press('Control+y');
+  await expect(segments).toHaveCount(2);
+});
+
+test('staged frame completion keeps an unchanged Fast adjustment review actionable', async ({ page }) => {
+  const dialog = await staged(page);
+  const video = dialog.locator('video');
+  await page.evaluate(() => window.resolveScan[0]());
+  await expect(dialog.locator('.video-editor-save')).toBeEnabled();
+  await page.keyboard.press('.');
+  await page.waitForFunction(() => window.resolveScan.length === 2);
+  await markInterval(dialog, video, 7.3, 10.6);
+  await page.keyboard.press('Control+Shift+s');
+  const proposal = dialog.locator('.video-editor-proposal');
+  await expect(proposal).toContainText('Effective 00:01.000–00:03.000');
+  await page.evaluate(() => window.resolveScan[1]());
+  await expect(dialog.locator('.video-analysis')).toHaveAttribute('data-frames', 'ready');
+  await expect(proposal.locator('button').first()).toBeEnabled();
+  await proposal.locator('button').first().click();
+  expect(await page.evaluate(() => window.mediaCalls.find(action => action.kind === 'save')?.ranges))
+    .toEqual([{ start: 8, end: 10 }]);
+});
+
+test('staged unavailable timing uses element duration and discards retired scans', async ({ page }) => {
+  const dialog = await staged(page, true);
+  const video = dialog.locator('video');
+  await video.evaluate(element => {
+    Object.defineProperty(element, 'duration', { value: 42 });
+    element.dispatchEvent(new Event('durationchange'));
+  });
+  await expect(dialog.locator('.video-editor-seek')).toHaveAttribute('max', '42');
+  await page.keyboard.press('5');
+  await expect(video).toHaveJSProperty('currentTime', 21);
+  await scriptedDropEvent(dialog, 'drop', ['C:/Video/new.mp4']);
+  await page.waitForFunction(() => window.resolveScan.length === 2);
+  await page.evaluate(() => window.resolveScan[0]('failed'));
+  await expect(dialog.locator('.video-analysis')).toHaveAttribute('data-fast', 'pending');
+  await dialog.locator('.video-editor-eject').click();
+  await page.evaluate(() => window.resolveScan[1]());
+  await expect(video).toHaveCount(0);
+  await expect(dialog.locator('.video-editor-open')).toBeEnabled();
+});
+
 async function scriptedDropEvent(surface, type, paths) {
   await surface.evaluate((node, { type, paths }) => {
     const { x, y, width, height } = node.getBoundingClientRect();

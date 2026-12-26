@@ -126,7 +126,7 @@ export function sameRanges(left: readonly MediaRange[], right: readonly MediaRan
 export function formatsFor(mode: ExportMode, probe: MediaProbe, segments: readonly MediaRange[]) {
   if (mode === 'exact') return [{ format: 'mp4', byte_copy: false, stream_copy: false }];
   const whole = sameRanges(joinedRanges(segments), [probe.source_range]);
-  return probe.fast.formats.filter(option => option.stream_copy || (whole && option.byte_copy))
+  return (probe.fast?.formats ?? []).filter(option => option.stream_copy || (whole && option.byte_copy))
     .map(option => ({ ...option, byte_copy: whole && option.byte_copy }));
 }
 
@@ -136,6 +136,8 @@ export function contiguousSelection(segments: readonly MediaRange[], selected: R
 }
 
 export function fastProjection(probe: MediaProbe, segments: readonly MediaRange[]) {
+  if (!probe.fast) return sameRanges(segments, [probe.source_range])
+    ? { segments: segments.slice() } : { error: 'fastUnavailable' } as const;
   const { boundaries, boundary_precision_seconds: precision, decode_join_min_gap_seconds: gap } = probe.fast;
   const tick = (value: number) => Math.round(value / precision);
   const points = boundaries.map(boundary => tick(boundary.time));

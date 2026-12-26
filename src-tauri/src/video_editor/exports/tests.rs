@@ -31,6 +31,66 @@ fn installed_queue_rejects_changed_source_then_publishes_fast_copy() {
 }
 
 #[test]
+#[ignore = "requires installed staged Runner, owned MP4 and private process temp"]
+fn staged_source_retirement_keeps_accepted_export() {
+    use super::super::{Editor, Session};
+    use std::{env, time::{Duration, Instant}};
+    let root = env::var("HUB_MEDIA_ACCEPTANCE_ROOT").unwrap();
+    let path = PathBuf::from(env::var_os("HUB_MEDIA_ACCEPTANCE_SOURCE").unwrap());
+    let temp = PathBuf::from(env::var_os("HUB_MEDIA_ACCEPTANCE_TEMP").unwrap());
+    assert_eq!(temp, env::temp_dir());
+    assert_eq!(fs::read_dir(&temp).unwrap().count(), 0);
+    let editor = Editor::default();
+    let mut session = Session { id: "fixture".into(), service: Service::resolve(&root).unwrap(),
+        source: None, previous_fullscreen: None, staged: false, inspection: None };
+    editor.check(&mut session, Operation::Status).unwrap();
+    assert!(session.staged);
+    let initial = editor.open(&mut session, path.clone()).unwrap();
+    assert!(initial["media"]["result"]["metadata"].get("sha256").is_none());
+    let key = session.source.as_ref().unwrap().asset_key.clone();
+    *editor.session.lock().unwrap() = Some(session);
+    let fast = editor.analyze("fixture", &key, "fast").unwrap();
+    let range: Range = serde_json::from_value(fast["result"]["source_range"].clone()).unwrap();
+    let destination = temp.join("export.mp4");
+    let accepted = {
+        let guard = editor.active("fixture").unwrap();
+        let current = guard.as_ref().unwrap();
+        editor.exports.admit(Request { source: current.source(&key).unwrap().clone(),
+            service: current.service.clone(), destination: destination.clone(),
+            mode: ExportMode::Fast, output_format: "mp4".into(), ranges: vec![range] }).unwrap().unwrap()
+    };
+    std::thread::scope(|scope| {
+        let worker = scope.spawn(|| editor.analyze("fixture", &key, "frames"));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let request = loop {
+            let request = fs::read_dir(&temp).unwrap().flatten()
+                .filter(|entry| entry.file_name().to_string_lossy().starts_with("hub-video-"))
+                .find_map(|entry| fs::read(entry.path().join("request.json")).ok())
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+            if let Some(request) = request { break request; }
+            assert!(Instant::now() < deadline && !worker.is_finished());
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(request["source_sha256"], fast["result"]["metadata"]["sha256"]);
+        let marker = PathBuf::from(request["cancel_path"].as_str().unwrap());
+        assert!(marker.is_absolute() && marker.starts_with(&temp) && !marker.exists());
+        let seek = tauri::http::Request::builder().header("Range", "bytes=32-63").body(vec![]).unwrap();
+        assert_eq!(editor.asset.lock().unwrap().as_mut().unwrap().read(&seek).unwrap().body().len(), 32);
+        {
+            let mut guard = editor.session.try_lock().expect("inspection held interactive lock");
+            editor.clear(&mut guard);
+            assert!(marker.is_file());
+        }
+        editor.exports.work(accepted, || {}, Request::run);
+        assert!(worker.join().unwrap().is_err());
+        assert!(!marker.exists());
+    });
+    assert_eq!(fs::read(&destination).unwrap(), fs::read(&path).unwrap());
+    fs::remove_file(destination).unwrap();
+    assert_eq!(fs::read_dir(temp).unwrap().count(), 0);
+}
+
+#[test]
 fn single_worker_owns_leases_and_transfers_fifo_across_failure() {
     let dir = tempfile::tempdir().unwrap();
     let path = |name: &str| dir.path().join(name);

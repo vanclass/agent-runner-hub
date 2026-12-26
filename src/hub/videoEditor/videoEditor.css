@@ -24,6 +24,33 @@
   min-width: 0;
 }
 .video-editor-header { color: var(--muted); justify-content: space-between; }
+.video-analysis, .video-analysis > div {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.video-analysis { margin-left: auto; }
+.video-editor .video-analysis button:not(.settings-close) {
+  min-height: 0;
+  margin-block: -5px;
+  padding: 2px 7px;
+}
+.video-analysis summary { cursor: pointer; color: var(--text); }
+.video-analysis details[open] > div {
+  position: absolute;
+  right: 14px;
+  z-index: 6;
+  width: min(470px, 84vw);
+  max-height: 45vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 12px;
+  background: var(--toolbar);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text);
+}
 .video-editor-source { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .video-editor-length, .video-editor-time {
   font-size: 12px;

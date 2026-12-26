@@ -8,7 +8,11 @@ export type FastBoundary = {
   previous_video_dts_offset: number | null;
   next_video_dts_offset: number | null;
 };
-export type MediaDiagnostic = { code: string; phase: string; path?: string; next_action?: string; detail?: string };
+export type MediaDiagnostic = {
+  code: string; phase: string; path?: string; next_action?: string; detail?: string;
+  stage?: string; native_classification?: string; timeout_seconds?: number;
+  returncode?: number; errno?: number; winerror?: number;
+};
 export type MediaReply<T> = {
   ok: boolean;
   result: T | null;
@@ -17,13 +21,19 @@ export type MediaReply<T> = {
   cleanup_errors: MediaDiagnostic[];
 };
 export type MediaStatus = { status: string; readiness_error?: MediaDiagnostic };
+export type Capability = 'fast' | 'frames';
+export type Analysis = Capability | 'both';
+export type EvidenceState = 'pending' | 'ready' | 'unsupported' | 'failed' | 'cancelled';
 export type MediaProbe = {
+  source_token?: string;
+  capabilities?: Record<Capability, EvidenceState>;
+  timing?: 'provisional' | 'unavailable';
   range_coordinates: 'absolute_source_pts_seconds';
   source_range: MediaRange;
-  metadata: { start: number | null; duration: number | null; sha256: string };
+  metadata: { start: number | null; duration: number | null; sha256?: string };
   video_frame_pts: number[];
   video_frame_pts_error: string | null;
-  fast: {
+  fast?: {
     formats: ExportFormat[];
     preferred_format: string | null;
     boundaries: FastBoundary[];
@@ -33,8 +43,11 @@ export type MediaProbe = {
     audio: { sample_rate: number; source_range: MediaRange; max_packet_duration_seconds: number } | null;
   };
 };
+export type Inspection = Omit<MediaProbe, 'fast' | 'video_frame_pts' | 'source_range'> & {
+  source_range: MediaRange | null; fast?: MediaProbe['fast']; video_frame_pts?: number[];
+};
 export type MediaOpen = {
-  media: MediaReply<MediaProbe>;
+  media: MediaReply<Inspection>;
   preview: { assetKey: string; name: string } | null;
 };
 export type MediaExport = {
@@ -67,6 +80,9 @@ export class VideoMedia {
   }
   openDrop(path: string) {
     return this.request<MediaOpen>({ kind: 'open_drop', path });
+  }
+  analyze(assetKey: string, capability: Analysis) {
+    return this.request<MediaReply<Inspection>>({ kind: 'analyze', asset_key: assetKey, capability });
   }
   save(title: string, assetKey: string, selection: ExportSelection) {
     return this.request<boolean | null>({

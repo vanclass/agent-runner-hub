@@ -1,5 +1,6 @@
 mod asset;
 mod exports;
+mod inspection;
 mod service;
 #[cfg(test)]
 mod tests;
@@ -22,6 +23,7 @@ pub struct Editor {
     drop_selection: Mutex<Option<DropSelection>>,
     asset: Mutex<Option<PlaybackAsset>>,
     revision: AtomicU64,
+    analyses: inspection::Active,
     stopping: AtomicBool,
 }
 
@@ -48,6 +50,8 @@ struct Session {
     id: String,
     service: Service,
     source: Option<Source>,
+    staged: bool,
+    inspection: Option<inspection::Evidence>,
     previous_fullscreen: Option<bool>,
 }
 
@@ -84,6 +88,7 @@ pub enum Action {
     Install { authorized: bool },
     Open { title: String, filter: String },
     OpenDrop { path: PathBuf },
+    Analyze { asset_key: String, capability: String },
     Save { title: String, asset_key: String, ranges: Vec<Range>, mode: ExportMode, output_format: String },
     Fullscreen { enabled: bool },
     Hide,
@@ -139,7 +144,8 @@ impl Editor {
                     }
                     current.service = service;
                 } else {
-                    *session = Some(Session { id: id.clone(), service, source: None, previous_fullscreen: None });
+                    *session = Some(Session { id: id.clone(), service, source: None, previous_fullscreen: None,
+                        staged: false, inspection: None });
                 }
                 let mut reply = self.check(session.as_mut().unwrap(), Operation::Status)?;
                 reply["supported_extensions"] = json!(asset::EXTENSIONS);
@@ -166,6 +172,7 @@ impl Editor {
                     .ok_or_else(|| Failure::new("DROP_NOT_ADMITTED", "Drop the video file into the active editor again."))?;
                 self.open(session.as_mut().unwrap(), selected)
             }
+            Action::Analyze { asset_key, capability } => self.analyze(&id, &asset_key, &capability),
             Action::Save { title, asset_key, ranges, mode, output_format } =>
                 self.save(window, &id, title, &asset_key, &ranges, mode, &output_format),
             Action::Fullscreen { enabled } => {
@@ -196,6 +203,7 @@ impl Editor {
                 let mut session = self.active(&id)?;
                 let current = session.as_mut().unwrap();
                 current.source(&asset_key)?;
+                current.inspection = None;
                 current.source = None;
                 *self.asset.lock().unwrap() = None;
                 if let Some(selection) = self.drop_selection.lock().unwrap().as_mut() {
@@ -210,6 +218,7 @@ impl Editor {
         *self.drop_selection.lock().unwrap() = None;
         let reply = serialize(session.service.check(operation)?)?;
         if reply["ok"] == true && reply["result"]["status"] == "ready" {
+            session.staged = inspection::supported(&reply["result"])?;
             *self.drop_selection.lock().unwrap() = Some(DropSelection { session_id: session.id.clone(), path: None });
         }
         Ok(reply)
@@ -219,20 +228,14 @@ impl Editor {
         let revision = self.revision.fetch_add(1, Ordering::Relaxed);
         let asset = PlaybackAsset::open(&path, revision)
             .map_err(|error| Failure::new("SOURCE_INVALID", error.to_string()))?;
-        let reply = session.service.run(Operation::Probe { source: &path })?;
+        let reply = session.service.run(if session.staged { Operation::Playback { source: &path } }
+            else { Operation::Probe { source: &path } })?;
         let preview = if let Some(result) = reply.result.as_ref().filter(|_| reply.ok) {
-            if !result.get("video_frame_pts").is_some_and(Value::is_array)
-                || !result.get("fast").is_some_and(Value::is_object) {
-                return Err(Failure::new("MEDIA_INSPECTION_UNSUPPORTED", "The Runner media service lacks frame and Fast inspection fields."));
-            }
-            let probe = Probe::deserialize(result)
-                .map_err(|error| Failure::new("MEDIA_RESPONSE_UNVERIFIED", error.to_string()))?;
-            if probe.range_coordinates != "absolute_source_pts_seconds" || probe.source_range.end <= probe.source_range.start {
-                return Err(Failure::new("TIMING_UNPROVEN", "The media probe did not return a usable source presentation interval."));
-            }
+            let (inspection, sha256) = inspection::acquire(result, session.staged)?;
             let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
             let preview = Preview { asset_key: asset.key.clone(), name };
-            session.source = Some(Source { path, asset_key: asset.key.clone(), sha256: probe.metadata.sha256 });
+            session.inspection = inspection;
+            session.source = Some(Source { path, asset_key: asset.key.clone(), sha256 });
             *self.asset.lock().unwrap() = Some(asset);
             Some(preview)
         } else {
@@ -250,6 +253,9 @@ impl Editor {
         let default_name = {
             let session = self.active(id)?;
             let source = session.as_ref().unwrap().source(asset_key)?;
+            if let Some(evidence) = &session.as_ref().unwrap().inspection {
+                evidence.allow(mode, ranges, output_format)?;
+            }
             let stem = source.path.file_stem().unwrap_or_default().to_string_lossy();
             format!("{stem}-edited.{output_format}")
         };
@@ -274,6 +280,7 @@ impl Editor {
         self.stopping.store(true, Ordering::Release);
         self.exports.prepare_exit(true);
         self.clear(&mut self.session.lock().unwrap());
+        self.analyses.wait();
     }
 }
 

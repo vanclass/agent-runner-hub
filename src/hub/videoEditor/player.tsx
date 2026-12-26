@@ -145,7 +145,8 @@ export function useEditedPlayer(assetKey: string, probe: MediaProbe, ranges: rea
     const element = video.current!;
     const { source_range: bounds, metadata } = probe;
     // WebView2 may expose either an origin-relative or a non-zero initial media clock.
-    const offsetSeconds = validatedOffset.current ?? element.currentTime - (metadata.start ?? bounds.start);
+    const offsetSeconds = validatedOffset.current ?? (probe.timing === 'unavailable'
+      ? 0 : element.currentTime - (metadata.start ?? bounds.start));
     const start = bounds.start + offsetSeconds;
     if (!Number.isFinite(start) || start < 0) {
       transition({ phase: 'failed', failure: { kind: 'timing', automatic: false,
@@ -204,7 +205,7 @@ export function useEditedPlayer(assetKey: string, probe: MediaProbe, ranges: rea
     const bounds = probe.source_range;
     const pts = currentPosition();
     setPosition(pts);
-    if (busyNow.current || element.paused || element.ended || !ranges.length) return;
+    if (busyNow.current || element.paused || element.ended || !ranges.length || !total) return;
     const next = ranges.find(range => range.end > pts);
     if (!next) {
       if (scrubbing.current) return;
@@ -469,7 +470,7 @@ export function Transport({ player, enabled, fullscreen, toggleFullscreen }: {
     <span className="video-editor-length">{t('videoEditor.duration', { duration: timeLabel(total) })}</span>
     <input className="video-editor-seek" type="range" aria-label={t('videoEditor.seek')}
       aria-valuetext={timeLabel(playhead)} min={0} max={total} step="any" value={playhead}
-      disabled={!enabled} onPointerDown={event => { if (event.isPrimary) player.holdScrub(); }}
+      disabled={!enabled || !total} onPointerDown={event => { if (event.isPrimary) player.holdScrub(); }}
       onChange={event => player.scrub(event.currentTarget.valueAsNumber)} />
     <button type="button" aria-label={muteLabel} title={muteLabel} disabled={!enabled} onClick={player.toggleMute}>
       {muted ? '🔇' : '🔊'}

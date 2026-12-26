@@ -30,6 +30,15 @@ pub enum Operation<'a> {
     Status,
     Install { authorized: bool },
     Probe { source: &'a Path },
+    Playback { source: &'a Path },
+    Analyze {
+        source: &'a Path,
+        source_token: &'a str,
+        capability: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        source_sha256: Option<&'a str>,
+        cancel_path: &'a Path,
+    },
     Edit {
         source: &'a Path,
         destination: &'a Path,
@@ -46,6 +55,8 @@ impl Operation<'_> {
             Self::Status => "status",
             Self::Install { .. } => "install",
             Self::Probe { .. } => "probe",
+            Self::Playback { .. } => "playback",
+            Self::Analyze { .. } => "analyze",
             Self::Edit { .. } => "edit",
         }
     }

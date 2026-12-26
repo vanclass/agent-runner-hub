@@ -166,6 +166,15 @@
     }
   },
   "videoEditor": {
+    "preparingEdits": "Preparing edits",
+    "preparingFrames": "Analyzing frames",
+    "analysisFailed": "Analysis failed",
+    "analysisRetry": "Retry",
+    "stalled": "Inspection stalled",
+    "launchFailed": "Could not start inspection",
+    "exitFailed": "Inspection exited with an error",
+    "playbackOnly": "Playback timing only",
+    "analysisDetails": "Analysis details",
     "inspectionUnsupported": "Update the installed Runner to use frame navigation and Fast export.",
     "title": "Video Editor",
     "fullscreenFailed": "The editor could not change fullscreen mode.",

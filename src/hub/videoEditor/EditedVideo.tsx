@@ -3,7 +3,8 @@ import { HubContextMenu, type ContextMenuAnchor, type ContextMenuItem } from '..
 import { useHubTranslation } from '../i18n';
 import { ExportControls } from './ExportControls';
 import { prepareExport, type ExportPlan } from './exportPlan';
-import { type ExportSelection, type MediaProbe, type MediaRange } from './mediaService';
+import type { ExportSelection, MediaRange } from './mediaService';
+import type { SelectedVideo } from './inspection';
 import { Transport, useEditedPlayer } from './player';
 import { PreviewLoading, type PreviewActivity } from './PreviewLoading';
 import { editorCommand, nativeInput, playbackShortcut, selectionKeys, type EditKey } from './shortcuts';
@@ -37,11 +38,13 @@ function TimelineMenu({ menu, plan, actions, dismiss }: {
     modal={menu.anchor.invoker.closest('dialog')} groups={[actions]} onDismiss={dismissOnce} /> : null;
 }
 
-export type SelectedVideo = { assetKey: string; name: string; probe: MediaProbe };
 type EditIssue = 'fastBoundary' | 'fastJoin' | 'fastUnavailable';
 
 export function EditedVideo({ source, visible, busy, activity, fullscreen, toggleFullscreen, feedback, save,
-  dismissEdit, editKey }: {
+  dismissEdit, editKey, requestFrames, onDuration, previewSettled }: {
+  previewSettled: (assetKey: string) => void;
+  requestFrames: () => void;
+  onDuration: (assetKey: string, seconds: number) => void;
   editKey: Ref<EditKey>;
   dismissEdit: Ref<(() => void) | null>;
   source: SelectedVideo;
@@ -55,11 +58,23 @@ export function EditedVideo({ source, visible, busy, activity, fullscreen, toggl
 }) {
   const { t } = useHubTranslation();
   const { probe } = source;
+  const [initialRange, setInitialRange] = useState(probe.source_range);
   const history = useEditHistory();
   const [{ mode, segments }, setEdit] = useState<Edit>({ mode: 'fast', segments: [probe.source_range] });
   const [selection, setSelection] = useState<Selection>({
     starts: new Set([probe.source_range.start]), anchor: probe.source_range.start,
   });
+  if (initialRange !== probe.source_range) {
+    // Only the untouched playback interval can change before the first verified edit.
+    const previous = initialRange;
+    setInitialRange(probe.source_range);
+    if (segments.length === 1 && segments[0] === previous) {
+      setEdit({ mode, segments: [probe.source_range] });
+      if (previous.start !== probe.source_range.start && selection.starts.has(previous.start)) {
+        setSelection({ starts: new Set([probe.source_range.start]), anchor: probe.source_range.start });
+      }
+    }
+  }
   const [menu, setMenu] = useState<Menu>();
   const [rawMarks, setMarks] = useState<RangeMarks>({});
   const [requestedFormat, setFormat] = useState<string>();
@@ -81,12 +96,20 @@ export function EditedVideo({ source, visible, busy, activity, fullscreen, toggl
 
   const joined = useMemo(() => joinedRanges(segments), [segments]);
   const player = useEditedPlayer(source.assetKey, probe, joined, busy);
+  useEffect(() => {
+    if (probe.capabilities && !source.previewSettled && (player.ready || player.issue)) {
+      previewSettled(source.assetKey);
+    }
+  }, [player.ready, player.issue, source, previewSettled]);
   const previewActivity = activity === undefined && !player.ready && !player.issue
     ? { message: t(player.recovering ? 'videoEditor.recovering' : 'videoEditor.opening') } : activity ?? undefined;
-  const points = useMemo(() => mode === 'fast' ? probe.fast.boundaries.map(edge => edge.time)
+  const points = useMemo(() => mode === 'fast' ? probe.fast?.boundaries.map(edge => edge.time) ?? []
     : probe.video_frame_pts, [mode, probe]);
   const enabled = player.ready && !player.issue && !busy && !proposal;
   const playable = enabled && !!segments.length;
+  const editable = !probe.capabilities || (mode === 'fast'
+    ? ['ready', 'unsupported'].includes(probe.capabilities.fast)
+    : probe.capabilities.frames === 'ready');
   const original = source.name.split('.').at(-1)?.toLowerCase();
   const whole = useMemo(() => prepareExport('whole', joined, mode, probe, requestedFormat, original),
     [joined, mode, probe, requestedFormat, original]);
@@ -96,7 +119,7 @@ export function EditedVideo({ source, visible, busy, activity, fullscreen, toggl
 
   const marked = rawMarks.start !== undefined || rawMarks.end !== undefined;
   const marks = useMemo(() => {
-    if (mode !== 'exact') return rawMarks;
+    if (mode !== 'exact' || !points.length) return rawMarks;
     const snap = (point?: number) => point === undefined ? undefined : markPoint(point, joined, points);
     return { start: snap(rawMarks.start), end: snap(rawMarks.end) };
   }, [mode, rawMarks, joined, points]);
@@ -108,7 +131,7 @@ export function EditedVideo({ source, visible, busy, activity, fullscreen, toggl
   }, [marked, resolved, segments, selection, mode, probe, requestedFormat, original]);
   const start = marks.start === undefined ? undefined : sequenceTime(joined, marks.start);
   const end = marks.end === undefined ? undefined : sequenceTime(joined, marks.end);
-  const canMark = playable && (mode === 'fast' || !!probe.video_frame_pts.length);
+  const canMark = playable && editable && (mode === 'fast' || !!probe.video_frame_pts.length);
 
   const historyEnabled = visible && enabled && !player.checkingFailure;
   function restore(direction: 'undo' | 'redo') {
@@ -144,12 +167,19 @@ export function EditedVideo({ source, visible, busy, activity, fullscreen, toggl
       && ['s', 'delete', 'i', 'o'].includes(key)) {
       event.preventDefault();
       event.stopPropagation();
-      if (event.repeat || !playable) return;
+      if (event.repeat || !playable || !editable) return;
       if (key === 's') splitSegment();
       else if (key === 'delete' && marked) deleteRange();
       else if (key === 'delete') remove();
       else mark(key === 'i' ? 'start' : 'end');
-    } else if (playable) playbackShortcut(event, player, segments);
+    } else if (playable) {
+      if (!event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey
+        && (key === ',' || key === '.') && probe.capabilities?.frames !== undefined
+        && probe.capabilities.frames !== 'ready') {
+        event.preventDefault();
+        if (!event.repeat) requestFrames();
+      } else playbackShortcut(event, player, segments);
+    }
   });
 
   function mark(edge: keyof RangeMarks) {
@@ -296,7 +326,7 @@ export function EditedVideo({ source, visible, busy, activity, fullscreen, toggl
   }
 
   function menuActions(target: TimelineTarget): ContextMenuItem[] {
-    if (!playable) return [];
+    if (!playable || !editable) return [];
     if (typeof target === 'object') return target.split === split
       ? [{ id: 'split', label: t('videoEditor.split'), select: splitSegment }] : [];
     if (target === 'marked') return resolved && selected.target === 'marked' ? [
@@ -319,7 +349,10 @@ export function EditedVideo({ source, visible, busy, activity, fullscreen, toggl
   }
 
   const proposalRanges = pending ? joinedRanges(pending.segments) : [];
-  const reviewCurrent = review === selected || review === whole;
+  const currentPlan = review?.target === 'whole' ? whole : selected;
+  const reviewCurrent = !!review?.output && !!currentPlan.output && review.target === currentPlan.target
+    && review.output.mode === currentPlan.output.mode && review.output.outputFormat === currentPlan.output.outputFormat
+    && sameRanges(review.requested, currentPlan.requested) && sameRanges(review.output.ranges, currentPlan.output.ranges);
   const diagnostic = issue ?? whole.error;
   const adjustedMarks = (marks.start !== rawMarks.start || marks.end !== rawMarks.end);
   return <div className="video-editor-workspace" ref={workspace} tabIndex={-1}
@@ -329,6 +362,8 @@ export function EditedVideo({ source, visible, busy, activity, fullscreen, toggl
     }}>
     <div className="video-editor-stage">
       <video key={player.resource} {...player.elementProps} preload="auto" playsInline crossOrigin="anonymous" aria-label={source.name}
+        onDurationChange={event => onDuration(source.assetKey, event.currentTarget.duration)}
+        onLoadedMetadata={event => onDuration(source.assetKey, event.currentTarget.duration)}
         hidden={!segments.length} />
       <PreviewLoading activity={previewActivity} />
     </div>
@@ -358,7 +393,8 @@ export function EditedVideo({ source, visible, busy, activity, fullscreen, toggl
         player.seekSource(split);
         return split;
       }}
-      disabled={!playable} mediaOffset={player.mediaOffset} thumbnailsSuspended={!player.ready || player.playing || busy}
+      disabled={!playable || !player.total} mediaOffset={player.mediaOffset}
+      thumbnailsSuspended={!player.ready || !player.total || player.playing || busy}
       select={select} selectSpan={selectSpan} seek={player.seek} />
     {marked && <div className="video-editor-range">
       <span role="status">
@@ -408,12 +444,12 @@ export function EditedVideo({ source, visible, busy, activity, fullscreen, toggl
     </p>}
     {mode === 'fast' && !points.length && !!whole.formats.length && !!segments.length &&
       <p className="video-editor-note">{t('videoEditor.fastNoCuts')}</p>}
-    {!probe.video_frame_pts.length &&
+    {!probe.video_frame_pts.length && (!probe.capabilities || probe.capabilities.frames === 'unsupported') &&
       <p className="video-editor-note">{t('videoEditor.framesUnavailable')}</p>}
     {feedback}
     <div className="video-editor-toolbar">
       <div className="video-editor-guidance">
-        {mode === 'fast' && probe.fast.audio && <span className="video-editor-note">
+        {mode === 'fast' && probe.fast?.audio && <span className="video-editor-note">
           {t('videoEditor.fastAudio', { rate: probe.fast.audio.sample_rate,
             milliseconds: Math.ceil(probe.fast.audio.max_packet_duration_seconds * 1000) })}
         </span>}
@@ -423,7 +459,13 @@ export function EditedVideo({ source, visible, busy, activity, fullscreen, toggl
         </span>
       </div>
       <ExportControls mode={mode} whole={whole} disabled={busy || !!proposal}
-        changeMode={next => { if (mode !== next) propose({ mode: next, segments }); }}
+        changeMode={next => {
+          if (next === 'exact' && probe.capabilities?.frames && probe.capabilities.frames !== 'ready') {
+            requestFrames();
+            setFormat(undefined);
+            setEdit({ mode: next, segments });
+          } else if (mode !== next) propose({ mode: next, segments });
+        }}
         changeFormat={setFormat} save={() => requestExport(whole)} />
     </div>
   </div>;

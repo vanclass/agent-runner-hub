@@ -141,7 +141,7 @@ export function TimelineView({ visible, assetKey, frames, segments, selected, po
   const tiles = useMemo(() => {
     const density = Math.min(16, Math.floor(width / 76));
     return segments.map(segment => {
-      const count = Math.floor(density * duration(segment) / total);
+      const count = total ? Math.floor(density * duration(segment) / total) : 0;
       return Array.from({ length: count }, (_, index) => {
         // Interpolate integral probe ticks before division so an exact boundary
         // such as 1.11 cannot round down into the preceding frame.
@@ -235,7 +235,7 @@ export function TimelineView({ visible, assetKey, frames, segments, selected, po
         const active = dragSpan ? index >= Math.min(...dragSpan) && index <= Math.max(...dragSpan)
           : selected.has(range.start);
         return <button type="button" key={range.start} disabled={disabled}
-          style={{ flexGrow: 100 * duration(range) / total }} aria-pressed={active}
+          style={{ flexGrow: total ? 100 * duration(range) / total : 0 }} aria-pressed={active}
           aria-label={t('videoEditor.segment', { number: index + 1, start: timeLabel(start), end: timeLabel(elapsed) })}
           onClick={event => {
             if (!event.detail) select(index, event.shiftKey, event.ctrlKey || event.metaKey);

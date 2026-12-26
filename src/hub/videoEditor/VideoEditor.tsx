@@ -3,7 +3,8 @@ import { HubDialog } from '../HubDialog';
 import type { VideoDropDestination } from '../hubFileDrop';
 import { msg, useHubTranslation, type HubText, type MessageKey } from '../i18n';
 import type { RunnerInstallation } from '../runnerInstallation';
-import { EditedVideo, type SelectedVideo } from './EditedVideo';
+import { EditedVideo } from './EditedVideo';
+import { AnalysisStatus, Diagnostic, useInspection } from './inspection';
 import { ExportStatus } from './ExportStatus';
 import { mediaIssue, nativeIssue, type Issue } from './mediaIssue';
 import { PreviewLoading } from './PreviewLoading';
@@ -46,7 +47,8 @@ export const VideoEditor = memo(function VideoEditor({ visible, installation, vi
   const [extensions, setExtensions] = useState<string[]>([]);
   const [dropHighlighted, setDropHighlighted] = useState(false);
   const [dropIssue, setDropIssue] = useState<HubText>();
-  const [source, setSource] = useState<SelectedVideo>();
+  const inspection = useInspection(media);
+  const { source } = inspection;
   const [issue, setIssue] = useState<Issue>();
   const [fullscreen, setFullscreen] = useState(false);
   const transitioning = useRef(false);
@@ -110,7 +112,7 @@ export const VideoEditor = memo(function VideoEditor({ visible, installation, vi
     if (!source || busy) return;
     perform({ stage: 'releasing' }, async () => {
       await media.release(source.assetKey);
-      setSource(undefined);
+      inspection.replace();
       if (available && root && (changed || !readiness)) await checkStatus(root);
     });
   }
@@ -127,7 +129,7 @@ export const VideoEditor = memo(function VideoEditor({ visible, installation, vi
       const { media: reply, preview } = opened;
       operationResult(reply);
       if (preview && reply.result) {
-        setSource({ ...preview, probe: reply.result });
+        inspection.replace(opened);
       }
     });
   }
@@ -220,12 +222,7 @@ export const VideoEditor = memo(function VideoEditor({ visible, installation, vi
       {issue && tr(issue.text)}
       {!!issue?.diagnostics.length && <details>
         <summary>{t('videoEditor.details')}</summary>
-        <ul>{issue.diagnostics.map((item, index) => <li key={index}>
-          <strong>{item.code}</strong> · {item.phase}
-          {item.path && <div>{item.path}</div>}
-          {item.detail && <div>{item.detail}</div>}
-          {item.next_action && <div>{item.next_action}</div>}
-        </li>)}</ul>
+        <ul>{issue.diagnostics.map((item, index) => <Diagnostic key={index} item={item} />)}</ul>
       </details>}
     </div>}
   </>;
@@ -284,10 +281,13 @@ export const VideoEditor = memo(function VideoEditor({ visible, installation, vi
     </div>
     {source && <div className="video-editor-header">
       <span className="video-editor-source" title={source.name}>{source.name}</span>
+      <AnalysisStatus source={source} retry={inspection.request} />
       <span className="video-editor-length">{t('videoEditor.sourceDuration', { duration: timeLabel(duration(source.probe.source_range)) })}</span>
     </div>}
     {source ? <EditedVideo key={source.assetKey} source={source} visible={visible} busy={busy || !canOpen} save={save} activity={activity}
       dismissEdit={dismissEdit} editKey={editKey}
+      requestFrames={() => inspection.request('frames')} onDuration={inspection.duration}
+      previewSettled={inspection.previewSettled}
       feedback={feedback} fullscreen={fullscreen} toggleFullscreen={() => void toggleFullscreen()} />
       : <div className="video-editor-stage video-editor-empty">
         <PreviewLoading activity={activity ?? undefined} />
