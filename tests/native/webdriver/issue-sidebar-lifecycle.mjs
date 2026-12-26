@@ -171,6 +171,53 @@ async function workResult(browser, connection, request) {
   return { admission, receipt };
 }
 
+function assertIssuePanel(view, execution) {
+  assert.equal(view.coverage, 'complete');
+  assert.ok(view.gaps.every(gap => Math.abs(gap - 6) < 0.001), JSON.stringify(view.gaps));
+  assert.equal(view.presenting, true);
+  const roots = view.records.filter(r => r.kind === 'issue');
+  assert.equal(roots.length, 1);
+  const [root] = roots;
+  assert.equal(root.associations.run_id, execution.issue_run_id);
+  assert.equal(root.parent_id, null);
+  assert.ok(Number.isFinite(root.elapsed?.active_seconds));
+  const roles = view.records.filter(r => r.kind === 'issue_role');
+  const running = !!execution.interpreter;
+  assert.equal(roles.length, running ? 1 : 0);
+  assert.equal(root.elapsed.running, running);
+  assert.equal(root.status, running ? 'running' : 'waiting_for_input');
+  if (running) {
+    const [child] = roles;
+    assert.equal(child.parent_id, root.activity_id);
+    assert.equal(child.parentage, 'known');
+    assert.equal(child.associations.invocation_id, execution.interpreter.invocation_id);
+    assert.equal(child.associations.turn_id, execution.interpreter.turn_id);
+    assert.equal(child.associations.thread_id, execution.interpreter.thread_id);
+    assert.ok(child.elapsed?.running && Number.isFinite(child.elapsed.active_seconds));
+    assert.ok(view.rows.some(row => row.kind === 'issue_role' && row.child === 'true'));
+  }
+  return root;
+}
+
+function assertDiscussionAnswers({ view, turns, markdown }, ...executions) {
+  for (let n = 1; n <= executions.length; n++) {
+    assert.deepEqual(turns[n - 1], { commentary: 1, answers: 1 });
+    const answer = 'Answer ' + n + ' with ';
+    const messages = view.messages.filter(message => message.text.startsWith(answer));
+    assert.equal(messages.length, 1);
+    assert.equal(messages[0].bound, true);
+    const { issue_run_id, interpreter } = executions[n - 1];
+    assert.deepEqual(JSON.parse(messages[0].id).slice(0, 3),
+      ['issue-run-discussion:' + issue_run_id + ':' + n, interpreter.turn_id, 'agent_message']);
+    assert.equal(messages[0].text, answer + '**detail**\n\n[Source](https://example.org/' + n + ')');
+    const articles = markdown.filter(article => article.text.startsWith(answer));
+    assert.equal(articles.length, 1);
+    assert.equal(articles[0].detail, 'detail');
+    assert.equal(articles[0].label, 'Source');
+    assert.equal(articles[0].text.replace(/\s+/g, ' '), answer + 'detail Source');
+  }
+}
+
 async function releasePeer(ready) {
   await fs.writeFile(ready.release, 'release\n', { flag: 'wx' });
 }
@@ -278,7 +325,10 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
     async ready(browser, { profile, executable }) {
       installation = path.join(profile, 'issue-sidebar');
       producer = await stageProducer(source, installation, completion || activity);
-      if (activity) await fs.writeFile(path.join(installation, 'signals/retained'), '', { flag: 'wx' });
+      if (activity) {
+        producer.pythonSha256 = digest(await fs.readFile(path.join(producer.envRoot, 'Scripts/python.exe')));
+        await fs.writeFile(path.join(installation, 'signals/retained'), '', { flag: 'wx' });
+      }
       if (settingsReservation) await fs.writeFile(path.join(installation, 'signals/settings'), '', { flag: 'wx' });
       const hash = createHash('sha256');
       for await (const chunk of createReadStream(executable)) hash.update(chunk);
@@ -301,7 +351,7 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
     },
     async run(browser, displayed = false) {
       if (activity && displayed !== true) return {};
-      let root, ready, holdingForCapture = false;
+      let root, ready, captures, holdingForCapture = false;
       try {
         const { tabs, terminal, settings } = new HubActions(browser);
         if (removalPresentation) {
@@ -483,12 +533,19 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
           observed('panel', await mountedRunner(browser, 'activity'));
           await browser.waitUntil(() => browser.execute(() => !!document.querySelector('.execution-activity')),
             { timeout: commandMs, timeoutMsg: 'No presentation grant during Interpretation' });
+          await mountedRunner(browser, 'track-issue-grant');
           await fs.writeFile(path.join(signals, 'peer'), '', { flag: 'wx' });
           await browser.waitUntil(() => browser.execute(() => {
             document.querySelector('.execution-row[aria-expanded=false]')?.click();
             return !!document.querySelector('.execution-tree');
           }), { timeout: commandMs, timeoutMsg: 'Missing concurrent Activity' });
-          observed('expanded', await mountedRunner(browser, 'activity'));
+          await browser.waitUntil(async () => (await mountedRunner(browser, 'activity')).rows
+            .some(row => row.kind === 'operation'), { timeout: commandMs, timeoutMsg: 'Missing independent peer' });
+          const expanded = await mountedRunner(browser, 'activity');
+          observed('expanded', expanded);
+          assertIssuePanel(expanded, first.execution);
+          captures = await fs.mkdtemp(path.resolve('temp/native-probe/issue-activity-'));
+          await browser.saveScreenshot(path.join(captures, 'active.png'));
         }
         if (removalPresentation) {
           await tabs.requestRemoval(connection.tab);
@@ -520,38 +577,70 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
           const hub = new HubActions(browser);
           const inspect = async () => {
             const log = (await terminal.buffer()).full;
-            const markdown = await browser.execute(() => [...document.querySelectorAll('.mixed-output')]
+            const markdown = await browser.execute(() => [...document.querySelectorAll('.mixed-output .output-message')]
               .filter(node => node.checkVisibility()).map(node => ({
                 detail: node.querySelector('strong')?.textContent,
-                link: node.querySelector('a')?.getAttribute('href'),
-                text: node.innerText.slice(-1500),
+                label: node.querySelector('span')?.textContent,
+                text: node.innerText.trim(),
               })));
             return { view: await mountedRunner(browser, 'activity'), markdown,
-              commentary: log.split('Checking 1').length - 1, answers: log.split('Answer 1').length - 1 };
+              turns: [1, 2].map(n => ({ commentary: log.split('Checking ' + n).length - 1,
+                answers: log.split('Answer ' + n).length - 1 })) };
           };
           await hub.wait(() => browser.execute(() =>
             !!document.querySelector('.execution-state[data-status=waiting_for_input]')), 'Missing input wait');
+          const answerReady = n => browser.waitUntil(() => browser.execute(n =>
+            [...document.querySelectorAll('.mixed-output .output-message')].some(node =>
+              node.checkVisibility() && node.innerText.includes('Answer ' + n + ' with detail')), n),
+          { timeout: commandMs, timeoutMsg: 'Missing rendered Discussion answer ' + n });
+          await answerReady(1);
           const waiting = await inspect();
-          await browser.execute(() => document.querySelector('.execution-row[aria-expanded=false]')?.click());
           observed('wait-panel', waiting);
-          assert.equal(waiting.view.presenting, true);
-          assert.equal(waiting.view.records.some(([, status, elapsed]) =>
-            status === 'waiting_for_input' && !elapsed?.running), true);
+          await browser.saveScreenshot(path.join(captures, 'waiting.png'));
+          const peerTime = view => view.rows.find(r => r.kind === 'operation')?.time;
+          await browser.waitUntil(async () => {
+            const time = peerTime(await mountedRunner(browser, 'activity'));
+            return time && time !== peerTime(waiting.view);
+          }, { timeout: commandMs, timeoutMsg: 'Independent operation clock did not advance' });
           const concurrent = await inspect();
           observed('concurrent', concurrent);
-          assert.ok(concurrent.view.records.some(([, status]) => status === 'waiting_for_input'));
-          assert.ok(concurrent.view.records.some(([, status, elapsed]) => status === 'running' && elapsed?.running));
+          const submission = performance.now();
           await hub.draft('runner', exactReply);
           await hub.submit('runner');
           const resumed = await waitSample(browser, connection, root, 'Live after Hub reply', s =>
             live(s) && s.execution.issue_run_id === id && s.execution.interpreter.turn_id !== original.turn_id);
-          observed('resumed-panel', await inspect());
+          const resumeMs = performance.now() - submission;
+          const continuing = await inspect();
+          observed('resumed-panel', { resumeMs, continuing });
           await releasePeer(ready);
           const settled = await waitSample(browser, connection, root, 'Second input wait',
             s => discussion(s, resumed.execution.state_revision, id));
+          await answerReady(2);
           const second = await inspect();
           observed('second-panel', second);
-          return { executableSha256, producer, binding, first, waiting, concurrent, resumed, settled, second };
+          const frozen = assertIssuePanel(waiting.view, wait.execution);
+          const still = assertIssuePanel(concurrent.view, wait.execution);
+          const running = assertIssuePanel(continuing.view, resumed.execution);
+          const final = assertIssuePanel(second.view, settled.execution);
+          assert.equal(frozen.elapsed.active_seconds, still.elapsed.active_seconds);
+          const issueTime = view => view.rows.find(r => r.kind === 'issue')?.time;
+          assert.match(issueTime(waiting.view), /^\d+:\d\d(:\d\d)?$/);
+          assert.equal(issueTime(concurrent.view), issueTime(waiting.view));
+          for (const root of [still, running, final]) assert.equal(root.activity_id, frozen.activity_id);
+          assert.ok(running.elapsed.active_seconds >= still.elapsed.active_seconds);
+          assert.ok(final.elapsed.active_seconds > frozen.elapsed.active_seconds);
+          assert.equal(resumed.execution.interpreter.thread_id, original.thread_id);
+          assert.notEqual(resumed.execution.interpreter.invocation_id, original.invocation_id);
+          const peer = view => view.records.find(r => r.associations.operation_category === 'workload_export');
+          for (const { view } of [waiting, concurrent, continuing, second]) {
+            assert.equal(peer(view).activity_id, peer(waiting.view).activity_id);
+            assert.equal(peer(view).elapsed.running, true);
+          }
+          assertDiscussionAnswers(waiting, first.execution);
+          assertDiscussionAnswers(second, first.execution, resumed.execution);
+          assert.equal(await mountedRunner(browser, 'stop-issue-grant'), 0, 'Lost grant during Discussion');
+          return { executableSha256, producer, binding, captures, first, waiting, concurrent,
+            resumeMs, resumed, continuing, settled, second };
         }
         // Atomic one-shot delivery of authority only. The bootstrap owns the sole text.
         const staged = path.join(signals, 'reply.tmp');
@@ -600,6 +689,7 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
           await fs.writeFile(ready.release, 'release\n');
           await fs.writeFile(path.join(root, 'signals', 'stop'), '');
         }
+        if (activity) await browser.execute(() => window.__wg3Observation?.unsubscribe?.());
         await stopWatching(browser);
       }
     },

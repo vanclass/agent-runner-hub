@@ -17,13 +17,37 @@ export function mountedRunner(browser, operation, argument) {
       const identity = { tab, session: session.control.sessionId };
       switch (operation) {
         case 'identity': return identity;
+        case 'track-issue-grant': {
+          const store = session.presentation.pages.activity;
+          const watch = window.__wg3Observation;
+          watch.lost = 0;
+          watch.unsubscribe = store.subscribe(() => {
+            if (!store.getSnapshot()?.presenting) watch.lost++;
+          });
+          return true;
+        }
+        case 'stop-issue-grant': {
+          const watch = window.__wg3Observation;
+          watch.unsubscribe?.();
+          return watch.lost;
+        }
         case 'activity': {
           const store = session.presentation.pages.activity;
           const state = store.getSnapshot();
+          const rect = selector => document.querySelector(selector)?.getBoundingClientRect();
+          const panel = rect('.execution-activity'), quick = rect('.quick-grid button'), composer = rect('.composer');
+          const rows = [...document.querySelectorAll('.execution-tree .execution-row')].map(row => ({
+            kind: row.querySelector('.execution-icon')?.dataset.kind, child: row.dataset.child,
+            time: row.querySelector('.execution-time')?.textContent, label: row.innerText,
+          }));
           return { seconds: session.control.snapshot.activityPresentationSeconds,
-            panel: document.querySelector('.execution-activity')?.innerText,
+            panel: document.querySelector('.execution-activity')?.innerText, rows,
+            gaps: panel && quick && composer && [quick.top - panel.bottom, composer.top - quick.bottom],
             coverage: state?.coverage, presenting: state?.presenting,
-            records: [...state?.records.values() ?? []].map(r => [r.kind, r.status, r.elapsed]) };
+            messages: [...session.presentation.pages.live?.content?.receipts.values() ?? []]
+              .filter(r => r.content?.kind === 'agent_message' && /^Answer [12] with /.test(r.content.text))
+              .map(r => ({ id: r.content.id, text: r.content.text, bound: !!r.boundary && r.source.final })),
+            records: [...state?.records.values() ?? []] };
         }
         case 'reservation-root-plan': {
           const { config, snapshot } = session.control;
