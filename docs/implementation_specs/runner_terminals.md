@@ -270,6 +270,10 @@ Replay can remain visible while it is in the live viewport. Uncorrelated or unpl
 
 ## Single Entry assignment
 
+[EntryRecovery](../../src/hub/entryRecovery.ts) keeps confirmed-unsent instructions by submission ticket in the process-local composer checkpoint. Opening one from [Single Entry](../../src/hub/SingleEntryComposer.tsx) saves intervening edits separately and restores the text, eligible attachments and captured completion URL and trigger for editing. Undo and Redo still move only text. Recovery never submits or changes the execution defaults.
+
+[Reference selection](../../src/hub/referenceSelection.ts) separates unregistered items from registered and uncertain items by original position. The latter stay with the assigned Runner. [Pending inputs](../../src/hub/pendingInputs.ts) reconcile restored requests only against their original connection and receipt. A negative invocation cannot undo committed Brief staging. Missing evidence and admitted execution failures do not enable replay. See [checkpoint cases](../../tests/e2e/entry-recovery.spec.mjs) and [assignment interactions](../../tests/e2e/single-entry-work.spec.mjs).
+
 [RunnerAllocation](../../src/hub/RunnerAllocation.ts) reserves visible candidates separately from standby acquisition. Standbys must belong to the launch installation. Existing tabs keep their original installations across setup changes and workspace restoration. An explicit Account, applicable bound Target or role refers to the catalog of the installation captured at submission. A matching name on another installation cannot establish that identity. Commands and instructions without those selections retain cross-installation idle reuse. See the [installation switch and affinity tests](../../tests/e2e/wg2.spec.mjs).
 
 `DirectoryInput.tsx` shares native folder browsing between installation and Runner-tab Direct Root fields. Installation verification and Runner configuration remain explicit actions. Late picker results are discarded after edits, view changes or session end.

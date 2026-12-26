@@ -114,7 +114,7 @@ export function registerAttachmentOutcomes({ test, expect, ready, paste, request
     expect((await requests(page)).map(r => r.id)).toEqual([id]);
   });
   for (const entry of [false, true]) {
-    test('attachment outcomes discards superseded unregistered attachments after late failure in ' + (entry ? 'Single Entry' : 'Runner'), async ({ page }) => {
+    test('attachment outcomes after late registration failure in ' + (entry ? 'Single Entry' : 'Runner'), async ({ page }) => {
       await ready(page);
       await page.evaluate(async () => {
         const { RunnerReferenceSelection } = await import('/src/hub/referenceSelection.ts');
@@ -156,6 +156,18 @@ export function registerAttachmentOutcomes({ test, expect, ready, paste, request
       await expect(page.getByRole('button', { name: /Restore failed draft|실패한 초안 복원/ })).toHaveCount(0);
       await expect(input).toHaveValue('Independent newer draft');
       await expect(page.locator('.attachment-open')).toHaveAttribute('title', '/fixture/next.txt');
+      if (entry) {
+        const recovery = page.locator('.entry-recovery');
+        await expect(recovery).toContainText('Attachment preparation');
+        await recovery.getByRole('button', { name: 'Recover draft' }).click();
+        await expect(input).toHaveValue(failed);
+        await expect(page.locator('.attachment-chip')).toHaveCount(2);
+        await expect(page.locator('.attachment-open').first()).toHaveAttribute('title', '/fixture/original.txt');
+        await expect(page.locator('.attachment-chip').last().locator('img')).toBeVisible();
+        await recovery.getByRole('button', { name: 'Switch drafts' }).click();
+        await expect(input).toHaveValue('Independent newer draft');
+        await expect(page.locator('.attachment-open')).toHaveAttribute('title', '/fixture/next.txt');
+      }
       await input.fill('');
       await page.locator('.attachment-tile').hover();
       await page.getByRole('button', { name: 'Remove attachment /fixture/next.txt', exact: true }).click();

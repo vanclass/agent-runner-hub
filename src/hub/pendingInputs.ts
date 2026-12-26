@@ -1,9 +1,13 @@
+import type { WorkCompletionUrl } from './workCompletionUrl';
 import { rejectedBeforeWork } from './runnerWork';
 import { inventory } from './hubAttachment';
 import type { RunnerControl } from './runnerControl';
 import type { RunnerReferenceSelection } from './referenceSelection';
 
-type Input = {
+export type Input = {
+  completionUrl?: WorkCompletionUrl;
+  brief?: boolean;
+  number?: number;
   text: string;
   ticket: string;
   items: ReturnType<RunnerReferenceSelection['checkpoint']> | undefined;
@@ -30,7 +34,7 @@ function outcome(input: Input, control: RunnerControl) {
       result.id === receipt.id && result.operation === receipt.operation)?.state;
     if (state === 'rejected' || state === 'failure' || state === 'not-sent') {
       if (input.designBinding && control.typedRun.holdsDesign(input.ticket)) control.typedRun.retireDesign();
-      return 'rejected';
+      return receipt.operation === 'run.invoke' ? 'invocation-failed' : 'rejected';
     }
   }
   if (input.designBinding && (!receipt || receipt.operation === 'run.invoke')) {
@@ -51,7 +55,8 @@ function outcome(input: Input, control: RunnerControl) {
   if (operation === 'work.submit') {
     const attempt = control.work.attempts.find(item => item.submissionId === id
       && item.identity.generation === current.generation && item.identity.session === current.id);
-    if (rejectedBeforeWork(control.snapshot.features?.results.find(r => r.id === id && r.operation === operation)))
+    const result = control.snapshot.features?.results.find(r => r.id === id && r.operation === operation);
+    if (!attempt?.work && (rejectedBeforeWork(result) || !result && receipt.outcome === 'rejected'))
       return 'rejected';
     if (attempt) return control.work.delivery(attempt, control.observationFresh ? control.snapshot.observation : undefined);
   }
@@ -59,7 +64,7 @@ function outcome(input: Input, control: RunnerControl) {
     const run = control.typedRun.observation(id);
     if (run && !run.outcome_unknown) {
       if (run.initiation_status === 'started') return 'delivered';
-      if (run.initiation_status === 'not_started') return 'rejected';
+      if (run.initiation_status === 'not_started') return 'invocation-failed';
     }
   }
   if (receipt.outcome === 'not-sent') return 'rejected';
@@ -80,11 +85,16 @@ export class PendingInputs {
   checkpoint() { return [...this.restored, ...this.active]; }
   hydrate(inputs: Input[]) { this.restored = inputs; }
   reconcile(lookup: (tab?: string) => RunnerControl | undefined) {
+    const rejected: Input[] = [];
+    const invocationFailures: Input[] = [];
     this.restored = this.restored.filter(input => {
       const control = lookup(input.tab);
       const state = !input.connection ? 'rejected' : control && outcome(input, control);
-      return state !== 'delivered' && state !== 'rejected' && state !== 'retired';
+      if (state === 'rejected') rejected.push(input);
+      if (state === 'invocation-failed') invocationFailures.push(input);
+      return state !== 'delivered' && state !== 'rejected' && state !== 'invocation-failed' && state !== 'retired';
     });
+    return { rejected, invocationFailures };
   }
   holds(tab: string) { return this.restored.some(input => input.tab === tab); }
 }

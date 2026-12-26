@@ -40,12 +40,14 @@ export class RunnerBrief {
     }
     this.snapshot = snapshot;
     this.mergeStaging(snapshot.observation?.brief_staging);
+    this.settleLateReceipt();
     this.wake?.();
   }
   receiveBrief(payload: Record<string, unknown>) {
     if (!['staged', 'consumed', 'cleared'].includes(String(payload.action)) || !this.mergeStaging(payload)) return;
     if (payload.action === 'staged' && Number(payload.count) > 0 && Number.isSafeInteger(payload.staging_request_id)
       && Number(payload.staging_request_id) > 0) this.stagedRequest = Number(payload.staging_request_id);
+    this.settleLateReceipt();
     this.wake?.();
   }
   private mergeStaging(payload: unknown) {
@@ -53,6 +55,20 @@ export class RunnerBrief {
       || Number(payload.count) < 0 || Number(payload.revision) <= (this.staging?.revision ?? -1)) return false;
     this.staging = { revision: Number(payload.revision), count: Number(payload.count) };
     return true;
+  }
+  private receiptState(id: number, operation: 'brief.stage' | RunRequest['operation']) {
+    const result = this.snapshot?.features?.results.find(r => r.id === id
+      && r.feature === (operation === 'brief.stage' ? 'brief' : 'run') && r.operation === operation);
+    if (operation === 'brief.stage' && this.stagedRequest === id) return 'completed';
+    if (!result) return;
+    if (result.state === 'outcome-unknown') return 'unknown';
+    if (result.state === 'not-sent' || result.state === 'rejected' || result.state === 'failure') return 'rejected';
+    if (result.state !== 'accepted' || result.phase !== 'completed') return;
+    if (operation !== 'brief.stage') return 'completed';
+    const reply = 'reply' in result ? result.reply : undefined;
+    return record(reply) && reply.staging_status === 'staged' && reply.owner === 'brief_staging'
+      && Number.isSafeInteger(reply.count) && Number(reply.count) > 0 && reply.outcome_unknown === false
+      ? 'completed' : 'unknown';
   }
   private async receipt(identity: ConfigIdentity, admission: FeatureAdmission, operation: 'brief.stage' | RunRequest['operation']) {
     if (admission.state !== 'submitted') return admission.state === 'not-sent' ? 'rejected' : 'unknown';
@@ -63,26 +79,28 @@ export class RunnerBrief {
       };
       const timer = setTimeout(() => finish('unknown'), this.port.completionMs);
       this.wake = () => {
-        const snapshot = this.snapshot;
         if (!this.current(identity)) { finish('unknown'); return; }
-        const result = snapshot?.features?.results.find(r => r.id === admission.id
-          && r.feature === (operation === 'brief.stage' ? 'brief' : 'run') && r.operation === operation);
-        if (operation === 'brief.stage' && this.stagedRequest === admission.id) { finish('completed'); return; }
-        if (!result) return;
-        if (result.state === 'outcome-unknown') { finish('unknown'); return; }
-        if (result.state === 'not-sent' || result.state === 'rejected' || result.state === 'failure') {
-          finish('rejected'); return;
-        }
-        if (result.state !== 'accepted' || result.phase !== 'completed') return;
-        if (operation === 'brief.stage') {
-          const reply = 'reply' in result ? result.reply : undefined;
-          finish(record(reply) && reply.staging_status === 'staged' && reply.owner === 'brief_staging'
-            && Number.isSafeInteger(reply.count) && Number(reply.count) > 0 && reply.outcome_unknown === false
-            ? 'completed' : 'unknown');
-        } else finish('completed');
+        const state = this.receiptState(admission.id, operation);
+        if (state) finish(state);
       };
       this.wake();
     });
+  }
+  private settleLateReceipt() {
+    const attempt = this.result;
+    if (!attempt?.identity || attempt.status !== 'unknown' || !this.current(attempt.identity)) return;
+    const { runRequest, stagingRequest } = attempt;
+    // A committed stage followed by a lost invocation receipt is still uncertain.
+    if (!stagingRequest || attempt.staged && !runRequest) return;
+    const request = runRequest ?? stagingRequest;
+    if (request?.state !== 'submitted' || request.generation !== attempt.identity.generation) return;
+    const state = this.receiptState(request.id, runRequest ? 'run.invoke' : 'brief.stage');
+    if (state !== 'rejected' && (runRequest || state !== 'completed')) return;
+    // The original submit has returned. Late staging cannot initiate a Run.
+    if (state === 'completed') attempt.staged = true;
+    attempt.status = 'rejected';
+    attempt.code = undefined;
+    this.detail = msg(runRequest ? 'brief.runRejected' : attempt.staged ? 'recovery.staged' : 'brief.stageRejected');
   }
   private current(identity: ConfigIdentity) {
     return same(identity, this.port.identity()) && this.snapshot?.state === 'ready';
@@ -115,7 +133,7 @@ export class RunnerBrief {
     const evidence: Partial<BriefResult> = {};
     try {
       const run = await this.readInitiation(identity, runRequest.id, evidence);
-      if (this.result !== attempt || !this.current(identity) || !run) return;
+      if (this.result !== attempt || attempt.status !== 'unknown' || !this.current(identity) || !run) return;
       this.applyReconciliation(attempt, run, evidence);
     } catch {
       // A status read can fail without settling the original invocation.

@@ -58,9 +58,9 @@ export function reportRendering(workspace: HTMLElement) {
 // Composer projections include immutable base64 strings, also in pending
 // submissions. Keep those strings by reference between writes, in JSON traversal order.
 function project(key: string, data: unknown): Edit {
-  const composer = data as { references?: unknown[]; inputs?: unknown[] } | undefined;
+  const composer = data as { references?: unknown[]; inputs?: unknown[]; recovery?: { drafts?: unknown[] } } | undefined;
   if ((key !== 'entry' && !key.startsWith('tab:')) ||
-      !(composer?.references?.length || composer?.inputs?.length))
+      !(composer?.references?.length || composer?.inputs?.length || composer?.recovery?.drafts?.length))
     return JSON.stringify(data) ?? '';
   const images: string[] = [];
   const json = JSON.stringify(data, (name, value) => {

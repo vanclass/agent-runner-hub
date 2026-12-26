@@ -361,6 +361,36 @@ test('completion URL draft actions preserve the full value and never save or sub
     .toContainText('Open Page');
 });
 
+test('completion URL Single Entry swaps the trigger and address with each unsent draft', async ({ page }) => {
+  await runnerTransport(page, undefined, { work: true, auto: true, workMode: 'rejected-before-work' });
+  await configure(page);
+  await settings(page);
+  await appItem(page, 'work-completion-url').click();
+  await dismissMenu(page);
+  await configureUrl(page, projectConversation, 'send-revision');
+  const editor = page.locator('textarea[data-instruction]');
+  await editor.fill('Original instruction');
+  await editor.press('Enter');
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.deliveredSets.length)).toBe(1);
+  await home(page);
+  await editor.fill('Independent draft');
+  await configureUrl(page, ordinary, 'none');
+  await expect(page.locator('.entry-recovery')).not.toContainText(projectConversation);
+  for (const [action, text, url, selection] of [
+    ['Recover draft', 'Original instruction', projectConversation, 'send-revision'],
+    ['Switch drafts', 'Independent draft', ordinary, 'none'],
+  ]) {
+    await page.getByRole('button', { name: action }).click();
+    await expect(editor).toHaveValue(text);
+    await expect(editor).toBeFocused();
+    await button(page).click();
+    await expect(field(page)).toHaveValue(url);
+    await expect(trigger(page)).toHaveValue(selection);
+    await page.keyboard.press('Escape');
+  }
+  expect(await page.evaluate(() => window.__nativeFixture.deliveredSets.length)).toBe(1);
+});
+
 test('completion URL Single Entry transfers configured and empty snapshots to the assigned Runner', async ({ page }) => {
   await transport(page);
   await configure(page);

@@ -255,6 +255,9 @@ test('Single Entry keeps a fresh instruction unsent after a Provider consent req
   await expect(editor).toHaveValue('');
   await editor.press('Control+z');
   await expect(editor).toHaveValue('Leave this instruction unsent');
+  await expect(page.locator('.entry-recovery')).toContainText('Execution settings');
+  await page.getByRole('button', { name: 'Recover draft' }).click();
+  await expect(editor).toHaveValue('Leave this instruction unsent');
   expect(await page.evaluate(() => [...window.__nativeFixture.sessions.values()].flatMap(session => [
     ...session.feature.config.requests.filter(r => /\.apply$/.test(r.operation)),
     ...session.feature.requests.filter(r => r.operation === 'work.submit'),
@@ -449,7 +452,9 @@ test('Single Entry leaves the editor clear after partial configuration without r
   await expect(page.locator('textarea[data-instruction]')).toHaveValue('');
   await page.locator('textarea[data-instruction]').press('Control+z');
   await expect(page.locator('textarea[data-instruction]')).toHaveValue('Unsent after a partial apply');
-  await expect(page.getByRole('button', { name: 'Open attachment not-admitted.png' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Recover draft' }).click();
+  await expect(page.getByRole('button', { name: 'Open attachment not-admitted.png' })).toBeVisible();
+  await expect(page.locator('textarea[data-instruction]')).toHaveValue('Unsent after a partial apply');
 });
 
 for (const mode of ['design-run', 'art-run']) test('Single Entry transfers an unbound ' + mode + ' draft', async ({ page }) => {
@@ -881,6 +886,7 @@ test('work Single Entry session exit after dispatch retains uncertainty and neve
       if (fiber.memoizedProps?.entry) return fiber.memoizedProps.entry.detail?.key;
     }
   })).toBe('work.retained');
+  await expect(page.locator('.entry-recovery')).toHaveCount(0);
   await expect(page.locator('textarea[data-instruction]')).toHaveValue('');
   await expect(page.locator('textarea[data-instruction]')).toBeEditable();
   expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests.filter(r => r.operation === 'work.submit').length)).toBe(1);
@@ -931,6 +937,25 @@ test('work Single Entry confirmed-unsent rejection keeps the composer empty with
   await expect(input).toHaveValue('independent tab draft');
 });
 
+test('Single Entry leaves uncertain registration on the Runner and recovers untouched items', async ({ page }) => {
+  await ready(page, { unknownAdmission: true });
+  const editor = page.locator('textarea[data-instruction]');
+  await drop(page, ['/fixture/unknown.txt', '/fixture/never-registered.txt']);
+  await editor.fill('Unsent after registration');
+  await assign(page);
+  await expect(page.locator('.runner-output-diagnostic')).toContainText('Attachment registration did not complete');
+  await expect(page.locator('.attachment-chip')).toContainText('unknown.txt');
+  await home(page);
+  await expect(page.locator('.recovery-row')).toContainText('Check items 1');
+  await expect(page.locator('.recovery-row')).toContainText('Recoverable attachments 2');
+  await page.getByRole('button', { name: 'Recover draft' }).click();
+  await expect(editor).toHaveValue('Unsent after registration');
+  await expect(page.locator('.attachment-chip')).toHaveCount(1);
+  await expect(page.locator('.attachment-chip')).toContainText('never-registered.txt');
+  expect(await page.evaluate(() => window.__nativeFixture.referenceRequests.filter(
+    row => row.request.operation === 'references.register'))).toHaveLength(1);
+});
+
 test('Single Entry partial preparation keeps registration with the destination and later edits at home', async ({ page }) => {
   await ready(page, { auto: false });
   const editor = page.locator('textarea[data-instruction]');
@@ -955,6 +980,19 @@ test('Single Entry partial preparation keeps registration with the destination a
   await expect(editor).toHaveValue('later');
   await expect(page.locator('.attachment-chip')).toHaveCount(1);
   await expect(page.locator('.attachment-chip')).toContainText('later.txt');
+  const row = page.locator('.recovery-row');
+  await expect(row).toContainText('Registered in Runner 1');
+  await expect(row).toContainText('Recoverable attachments 2');
+  await row.getByRole('button', { name: 'Recover draft' }).click();
+  await expect(editor).toHaveValue('first');
+  await expect(page.locator('.attachment-chip')).toHaveCount(1);
+  await expect(page.locator('.attachment-chip')).toContainText('two.txt');
+  await row.getByRole('button', { name: 'Switch drafts' }).click();
+  await expect(editor).toHaveValue('later');
+  await expect(page.locator('.attachment-chip')).toContainText('later.txt');
+  await row.getByRole('button', { name: 'Discard draft' }).click();
+  await expect(row).toHaveCount(0);
+  expect(await registrations()).toHaveLength(2);
 });
 
 test('confirmed-unsent Single Entry keeps the registered image on its Runner without replay', async ({ page }) => {
@@ -984,6 +1022,8 @@ test('confirmed-unsent Single Entry keeps the registered image on its Runner wit
   await home(page);
   await input.press('Control+z');
   await expect(input).toHaveValue('Keep the rejected origin');
+  await expect(page.locator('.entry-recovery')).toContainText('Runner rejected');
+  await page.getByRole('button', { name: 'Recover draft' }).click();
   await expect(selected).toHaveCount(0);
   const evidence = await page.evaluate(() => {
     const fixture = window.__nativeFixture;
@@ -1089,6 +1129,26 @@ test('Single Entry command uncertainty blocks replay or reassignment', async ({ 
   expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(2);
 });
 
+test('Single Entry startup failure preserves the instruction without delivery', async ({ page }) => {
+  await ready(page);
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture;
+    f.sessions.get('pty-1').control.state = 'disconnected';
+    await f.publish('pty-1');
+    f.failNext();
+  });
+  const editor = page.locator('textarea[data-instruction]');
+  await editor.fill('  preserve at startup  ');
+  await assign(page);
+  await expect(page.locator('.runner-output-diagnostic').filter({ hasText: 'Instruction not sent' }))
+    .toContainText('Runner launch failed');
+  await home(page);
+  await expect(page.locator('.entry-recovery')).toContainText('Runner startup');
+  await page.getByRole('button', { name: 'Recover draft' }).click();
+  await expect(editor).toHaveValue('  preserve at startup  ');
+  expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
+});
+
 test('Single Entry launch failure clears submission without retry', async ({ page }) => {
   await transport(page); await configure(page);
   await page.getByRole('textbox', { name: 'Single Entry instructions' }).fill('/status');
@@ -1118,6 +1178,9 @@ test('Single Entry process exit during readiness leaves the instruction unsent',
   await assignedEntry(page);
   await page.evaluate(() => window.__nativeFixture.exit('pty-2', 7));
   await expect(page.locator('.hub-activity')).toContainText(/unsent/i);
+  await home(page);
+  await page.getByRole('button', { name: 'Recover draft' }).click();
+  await expect(page.locator('textarea[data-instruction]')).toHaveValue('Wait for startup');
   expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([]);
   expect(await page.evaluate(() => window.__nativeFixture.writes)).toEqual([]);
   expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(3);

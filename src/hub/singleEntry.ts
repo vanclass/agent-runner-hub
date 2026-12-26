@@ -1,3 +1,4 @@
+import { EntryRecovery, stageLabels, type FailureStage } from './entryRecovery';
 import { PendingInputs } from './pendingInputs';
 import { reserveVisibleEntry } from './RunnerAllocation';
 import { checkpoint, retained } from './hubAttachment';
@@ -7,7 +8,7 @@ import type { RunnerSession } from './RunnerSession';
 import type { RunnerObservation } from './runnerControl';
 import { commandNamed, isRunnerCommand, isWorkDeliveryCommand, runnerCommandName } from './RunnerCommands';
 import { instructionRoute, submissionDestination, verifyRoute } from './instructionRoute';
-import { awaitingAdmission, rejectedInstruction, SubmissionQueue, submitInstruction,
+import { awaitingAdmission, SubmissionQueue, submitInstruction,
   submissionOutcome, type SubmissionReceipt } from './runnerSubmission';
 import { copy, isSessionProvider, same, sameInstallation, type ConfigAccount, type SessionProvider } from './runnerConfigContract';
 import { modelCapabilities, type EntryCatalog } from './RunnerOptionCatalogs';
@@ -35,6 +36,7 @@ export type SingleEntryDefaults = Pick<EntryDefaults, 'allocationPolicy' | 'runM
 const emptyCatalog: EntryCatalog = { providers: [], accounts: [], models: [], modes: [], targets: [] };
 
 type EntrySubmission = {
+  stage?: FailureStage;
   input?: ReturnType<PendingInputs['begin']>;
   roleId?: string;
   retainedRun?: string;
@@ -85,7 +87,7 @@ export class SingleEntry {
   detail: HubText = '';
   runnerId?: string;
   private readonly submissions = new SubmissionQueue();
-  private reported?: symbol;
+  private reported?: string | symbol;
   private draftRevision = 0;
   private completionUrl?: WorkCompletionUrl;
   get workCompletionUrl() { return this.completionUrl; }
@@ -98,7 +100,7 @@ export class SingleEntry {
 
   activity(session?: RunnerSession): HubText | undefined {
     for (const [receipt, item] of this.receipts) {
-      if (session ? item.session !== session : item.submission.token !== this.reported) continue;
+      if (session ? item.session !== session : item.submission.input?.ticket !== this.reported) continue;
       if (awaitingAdmission(receipt)) return msg('runtime.session.deliveryPending');
     }
     const { detail } = this;
@@ -219,15 +221,35 @@ export class SingleEntry {
     this.changed();
   }
 
+  readonly recovery = new EntryRecovery();
+  recover(ticket: string) {
+    if (this.instructionHistory.composing) return;
+    const draft = this.recovery.open(ticket, this.draft, this.attachments, this.completionUrl);
+    if (!draft) return;
+    this.instructionHistory.record(this.draft, draft.text);
+    if (ticket === this.reported) this.detail = '';
+    if (draft.completionUrl) {
+      this.completionUrl = draft.completionUrl;
+      this.completionUrlSettings?.save(draft.completionUrl);
+    }
+    this.setDraft(draft.text);
+  }
+  discard(ticket: string) {
+    this.recovery.discard(ticket);
+    if (ticket === this.reported) this.detail = '';
+    this.changed();
+  }
   private readonly inputs = new PendingInputs();
   private edits() {
-    return { inputs: this.inputs.checkpoint(), draft: this.draft, references: this.attachments.checkpoint() };
+    return { inputs: this.inputs.checkpoint(), draft: this.draft, references: this.attachments.checkpoint(),
+      recovery: this.recovery.checkpoint() };
   }
   checkpoint() { return checkpoint('entry', this.edits()); }
   restoreEdits() {
     const saved = retained<ReturnType<SingleEntry['edits']>>('entry');
     if (!saved) return;
     this.inputs.hydrate(saved.inputs);
+    this.recovery.hydrate(saved.recovery);
     this.draft = saved.draft;
     this.attachments.restore(saved.references);
   }
@@ -271,6 +293,7 @@ export class SingleEntry {
       text, defaults, roleId, selection, brief, command, completionUrl,
       revision: this.draftRevision, token: Symbol('Single Entry submission'),
     };
+    if (!command) this.recovery.capture(submission.input!, brief, completionUrl);
     const pending = this.submissions.enqueue(() => this.deliver(submission, location, focus));
     this.changed();
     await pending;
@@ -278,15 +301,17 @@ export class SingleEntry {
   }
 
   private async deliver(submission: EntrySubmission, location: string | undefined, focus: (id: string) => void) {
-    const { token, selection } = submission;
+    const { token } = submission;
     let session: RunnerSession | undefined;
     let settlePlacement: ((verifiedMode?: string) => void) | undefined;
     let verifiedMode: string | undefined;
-    this.reported = token;
+    this.reported = submission.input?.ticket ?? token;
     this.runnerId = undefined;
     this.detail = msg('runtime.entry.checking'); this.changed();
     try {
+      submission.stage = 'allocation';
       const assigned = await this.allocate(submission, location);
+      submission.stage = 'startup';
       session = assigned.session;
       if ('settlePlacement' in assigned) settlePlacement = assigned.settlePlacement;
       this.runnerId = session.view.id;
@@ -301,6 +326,7 @@ export class SingleEntry {
       if (!ready) throw new HubError(msg('runtime.control.unavailable'));
       const connection = control.authenticatedConnection;
       verifiedMode = control.snapshot.observation?.run_mode;
+      submission.stage = 'configuration';
       if (!submission.command) {
         try { await this.configureAssignment(submission, session); }
         finally {
@@ -341,13 +367,17 @@ export class SingleEntry {
         session.showDiagnostic(this.detail);
         return;
       }
+      submission.stage = 'routing';
       submission.input!.connection = connection;
       const receipt = await this.dispatch(submission, session, assigned.reused);
       this.receipts.set(receipt, { submission, session });
       this.observe(candidate => candidate === session);
     } catch (reason) {
-      this.settle(submission, session, false, false);
-      const detail = errorText(reason);
+      this.settle(submission, session, false, submission.stage ?? 'delivery');
+      const stage = submission.stage ?? 'delivery';
+      const detail = submission.selection ? msg('recovery.failure', {
+        stage: msg(stageLabels[stage]), reason: reason instanceof HubError ? reason.text : '',
+      }) : errorText(reason);
       this.detail = msg('runtime.entry.unsent', { reason: detail });
       session?.showDiagnostic(msg('lifecycle.submissionBlocked', { reason: detail }));
     } finally {
@@ -496,25 +526,26 @@ export class SingleEntry {
       this.verifyRole(submission, session);
     };
     control.assignmentLocked = false;
+    submission.stage = 'attachments';
     return submitInstruction(control, text, brief, attachments, true, verify, {
       beforeDelivery: () => {
+        submission.stage = brief ? 'staging' : 'delivery';
+        input.items = attachments.checkpoint();
         session.presentation.pages.follow();
         if (completionUrl) session.setWorkCompletionUrl(completionUrl);
       },
     }, input.ticket);
   }
 
-  private settle(submission: EntrySubmission, session: RunnerSession | undefined, delivered: boolean, returnAttachments: boolean) {
+  private settle(submission: EntrySubmission, session: RunnerSession | undefined, delivered: boolean,
+    result: FailureStage | SubmissionReceipt) {
     if (!submission.input) { session?.release(submission.token); return; }
     this.inputs.finish(submission.input);
     const { selection, token } = submission;
     selection?.finishSubmission(delivered, true);
-    if (!delivered && selection) {
-      if (returnAttachments && this.draftRevision === submission.revision
-        && this.attachments.available && !this.attachments.hasDraft && selection.unbind())
-        this.attachments.takeFrom(selection);
-      else if (session) session.references.retainPendingReferences(selection);
-    }
+    if (!delivered && selection)
+      this.recovery.failed(submission.input, selection, session?.references, session?.view.name, result,
+        !submission.input.connection || same(submission.input.connection, session?.control.authenticatedConnection));
     selection?.dispose();
     session?.release(token);
   }
@@ -522,8 +553,18 @@ export class SingleEntry {
   observe(includesSession: (session: RunnerSession) => boolean = () => true) {
     if (this.inputs.uncertain) {
       const sessions = this.list();
-      this.inputs.reconcile(id =>
+      const { rejected, invocationFailures } = this.inputs.reconcile(id =>
         sessions.find(session => session.view.id === id)?.control);
+      for (const input of rejected) {
+        const session = sessions.find(candidate => candidate.view.id === input.tab);
+        this.recovery.restored(input, session?.references, session?.view.name);
+      }
+      for (const input of invocationFailures) {
+        if (!input.brief) continue;
+        const session = sessions.find(candidate => candidate.view.id === input.tab);
+        this.recovery.restored(input, session?.references, session?.view.name, true);
+        session?.showDiagnostic(msg('brief.runRejected'));
+      }
       for (const session of sessions) session.restoredAssignment = this.inputs.holds(session.view.id);
       if (!this.reported) this.detail = this.inputs.uncertain ? msg('lifecycle.submissionUnverified') : '';
     }
@@ -531,13 +572,12 @@ export class SingleEntry {
       const { submission, session } = item;
       if (!includesSession(session)) continue;
       const { state, detail } = submissionOutcome(session.control, receipt, session.view.name);
-      if (this.reported === submission.token) this.detail = detail;
+      if (this.reported === submission.input?.ticket) this.detail = detail;
       session.presentSubmission(receipt);
       if (state === 'pending' || state === 'unknown') continue;
       if (submission.input && session.control.typedRun.holdsDesign(submission.input.ticket)) continue;
       this.receipts.delete(receipt);
-      this.settle(submission, session, state === 'delivered',
-        state === 'rejected' && !rejectedInstruction(receipt) && !('brief' in receipt && receipt.staged));
+      this.settle(submission, session, state === 'delivered', receipt);
     }
   }
 }

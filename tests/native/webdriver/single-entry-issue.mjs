@@ -155,7 +155,29 @@ export function singleEntryLocationCase(source) {
         assert.deepEqual(evidence, { desired, impact: 'unchanged', applied: 'applied',
           verification: 'verified', submissions: [body] });
         assert.ok(rejection.errors?.includes('DIRECT_WORKING_PATH_INVALID'), JSON.stringify(rejection));
-        return { revision: producer.revision, mode, issue, rejection, evidence, deliveries };
+        await hub.settings.edit('allocationPolicy', 'always-new');
+        await hub.selectSingleEntry();
+        await hub.selectEntrySetting('mode', 'direct-run');
+        await hub.wait(async () => (await hub.field('directRoot'))?.value === root, 'Missing Direct Root');
+        const unsent = '  Invalid Direct Root\nkeep this draft  ';
+        await hub.draft('single-entry', unsent);
+        await hub.attachments.pasteImage('single-entry', { bytes: png, name: 'unsent.png', type: 'image/png' });
+        await wait(browser, async () => (await hub.attachments.inventory('single-entry'))?.items.length === 1,
+          'Missing recovery image');
+        await hub.submit('single-entry');
+        await wait(browser, () => browser.execute(() => !!document.querySelector('.runner-output-diagnostic')),
+          'Missing failed assignment notice');
+        await hub.selectSingleEntry();
+        const recover = '.entry-recovery .recovery-row button:first-of-type';
+        await hub.wait(() => hub.dom.state(recover), 'Missing recovery control');
+        await hub.draft('single-entry', 'Newer text');
+        await hub.dom.click(recover);
+        assert.equal((await hub.instructionState('single-entry')).value, unsent);
+        assert.equal((await hub.attachments.inventory('single-entry')).items.length, 1);
+        await hub.dom.click(recover);
+        assert.equal((await hub.instructionState('single-entry')).value, 'Newer text');
+        assert.equal((await hub.attachments.inventory('single-entry')).items.length, 0);
+        return { revision: producer.revision, mode, issue, rejection, evidence, deliveries, recoveredImage: true };
       } finally { await stopWatching(browser); }
     }
   };

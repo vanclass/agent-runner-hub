@@ -96,6 +96,30 @@ export class RunnerReferenceSelection {
     selection.takeFrom(this, item => !item.retryRequired, false, false);
     return selection;
   }
+  // A negative registration can release one item even when earlier items committed.
+  detachUnregistered(destination?: RunnerReferenceSelection, originalConnection = true) {
+    const held: number[] = [], registered: number[] = [], available: number[] = [], missing: number[] = [];
+    this.candidates.forEach((item, index) => {
+      const state = this.state(item), result = originalConnection ? this.result(item) : undefined;
+      if (inactive(state)) return;
+      if (item.requestId !== undefined && result?.operation === 'references.register'
+        && !result.reference && (result.registrationStatus === 'not_registered'
+          || result.registrationStatus == null && result.state === 'rejected')
+        && (state === 'failed' || state === 'rejected')) {
+        item.requestId = undefined;
+        item.phase = 'staged';
+        item.detail = undefined;
+      }
+      if (originalConnection && state === 'registered') registered.push(index + 1);
+      else if (item.requestId !== undefined || state === 'outcome-unknown') held.push(index + 1);
+      else if (item.image ? this.images.has(item.image) : item.path) available.push(index + 1);
+      else missing.push(index + 1);
+    });
+    destination?.retainPendingReferences(this);
+    if (!this.unbind()) throw new HubError(msg('runtime.references.originChanged'));
+    const items = this.checkpoint().filter(item => item.imageData || item.path);
+    return { items, available, registered, held, missing };
+  }
   retainPendingReferences(source: RunnerReferenceSelection) {
     this.takeFrom(source, item => source.state(item) === 'outcome-unknown'
       || item.requestId !== undefined && !inactive(source.state(item)), true);

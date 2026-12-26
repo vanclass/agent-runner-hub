@@ -158,6 +158,50 @@ test('Runner keyboard submission sends unchanged text even when a Target is boun
   expect(await applies()).toBe(priorApplies);
 });
 
+for (const state of ['accepted', 'rejected']) test('Brief Run Single Entry settles a late stage ' + state, async ({ page }) => {
+  await ready(page, false, { brief: 'unknown' });
+  await input(page).fill('Delayed staging');
+  await input(page).press('Control+Enter');
+  await feedback(page, false, 'brief.stageUnknown');
+  await expect(page.locator('.entry-recovery')).toHaveCount(0);
+  await input(page).fill('Later draft');
+  await page.evaluate(async state => {
+    const f = window.__nativeFixture;
+    const stage = f.sessions.get('pty-1').feature.features.results.find(r => r.operation === 'brief.stage');
+    stage.state = state;
+    stage.reply.outcome_unknown = false;
+    stage.reply.staging_status = state === 'accepted' ? 'staged' : 'not_staged';
+    await f.publish('pty-1');
+  }, state);
+  await feedback(page, false, state === 'accepted' ? 'recovery.staged' : 'brief.stageRejected');
+  await expect(input(page)).toHaveValue('Later draft');
+  await expect(page.locator('.recovery-row')).toHaveCount(state === 'rejected' ? 1 : 0);
+  expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').run.requests)).toEqual([]);
+  expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').briefRequests.length)).toBe(1);
+});
+
+test('Brief Run Single Entry retains staging when invocation is not sent', async ({ page }) => {
+  await ready(page, false);
+  await page.evaluate(() => {
+    const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+    native.invoke = (command, args) => {
+      if (command === 'runner_feature' && args.request.request?.operation === 'run.invoke')
+        return Promise.resolve({ state: 'not-sent', detail: 'fixture blocked invocation' });
+      return invoke(command, args);
+    };
+  });
+  await input(page).fill('Keep this stage');
+  await input(page).press('Control+Enter');
+  await feedback(page, false, 'recovery.staged');
+  await expect(page.locator('.hub-activity')).toContainText('Brief staged. Run was not sent');
+  await expect(page.locator('.entry-recovery')).toHaveCount(0);
+  await expect(input(page)).toHaveValue('');
+  expect(await page.evaluate(() => {
+    const session = window.__nativeFixture.sessions.get('pty-1');
+    return [session.briefRequests.length, session.run.requests.length];
+  })).toEqual([1, 0]);
+});
+
 test('Brief Run Single Entry retires only its original attachments on late initiation', async ({ page }) => {
   await ready(page, false, { runResult: 'pending' });
   await chooseQuick(page, 'Run Mode', 'Direct Run');
@@ -362,6 +406,13 @@ for (const tab of [false, true]) {
       });
       expect(requests.runs).toEqual([]);
       expect(requests.briefs).toHaveLength(brief === 'unsupported' ? 0 : 1);
+      if (!tab) {
+        const recover = page.getByRole('button', { name: 'Recover draft' });
+        if (['rejected', 'unsupported'].includes(brief)) {
+          await recover.click();
+          await expect(input(page)).toHaveValue('  retained 한글\ntrailing  \n');
+        } else await expect(recover).toHaveCount(0);
+      }
       expect(await page.evaluate(() => window.__nativeFixture.writes)).toEqual([]);
     });
   }
@@ -378,6 +429,7 @@ for (const tab of [false, true]) {
     const staged = () => page.evaluate(() => [...window.__nativeFixture.sessions.values()].flatMap(s => s.briefRequests ?? []));
     expect(await runs()).toHaveLength(1);
     expect(await staged()).toHaveLength(1);
+    await expect(page.locator('.entry-recovery')).toHaveCount(0);
     await expect(page.getByRole('button', { name: /Restore failed draft|실패한 초안 복원/ })).toHaveCount(0);
     await input(page).press('Control+z');
     await expect(input(page)).toHaveValue('staged draft');

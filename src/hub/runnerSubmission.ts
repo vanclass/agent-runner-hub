@@ -92,6 +92,8 @@ function submissionDisposition(control: RunnerControl, receipt: SubmissionReceip
 export function submissionOutcome(control: RunnerControl, receipt: SubmissionReceipt, name: string) {
   if ('brief' in receipt) {
     const admission = receipt.runRequest ?? receipt.stagingRequest;
+    if (receipt.staged && (admission?.state === 'not-sent' || !receipt.runRequest && receipt.status === 'rejected'))
+      return { state: 'rejected' as const, detail: msg('recovery.staged') };
     if (admission?.state === 'not-sent') return {
       state: 'not-sent' as const, detail: msg('runtime.entry.unsent', { reason: admission.detail }),
     };

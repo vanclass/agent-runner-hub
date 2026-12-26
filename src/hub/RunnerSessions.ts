@@ -448,6 +448,7 @@ export class RunnerSessions {
     this.listeners.forEach(listener => listener());
     this.restarts.dispose();
     this.entry.attachments.dispose();
+    this.entry.recovery.dispose();
     this.disposal = Promise.all([this.pool.dispose(), ...[...this.sessions.values()].map(session => session.dispose())]);
     this.sessions.clear();
     this.recentWork.clear();
