@@ -79,18 +79,22 @@ export class EntryRecovery {
   discard(ticket: string) {
     this.drafts = this.drafts.filter(draft => draft.ticket !== ticket);
   }
-  open(ticket: string, text: string, attachments: RunnerReferenceSelection, url?: WorkCompletionUrl) {
+  open(ticket: string, text: string, attachments: RunnerReferenceSelection,
+    url: WorkCompletionUrl | undefined, enabled: boolean) {
     const draft = this.drafts.find(item => item.ticket === ticket);
     if (!draft || !attachments.available) return;
     const current = attachments.takeDraft();
-    const completionUrl = draft.completionUrl && (url ?? { url: '', trigger: 'none' });
+    const empty: WorkCompletionUrl = { url: '', trigger: 'none' };
+    // An uncaptured instruction needs a neutral editor only while integration is enabled.
+    const incoming = draft.completionUrl ?? (enabled ? empty : undefined);
+    const completionUrl = incoming ? url ?? empty : undefined;
     this.discard(ticket);
-    const urlChanged = completionUrl && (completionUrl.url || completionUrl.trigger !== draft.completionUrl?.trigger);
+    const urlChanged = completionUrl && (completionUrl.url || completionUrl.trigger !== incoming?.trigger);
     if (text && text !== draft.text || current.hasDraft || urlChanged)
       this.drafts.push({ text, ticket: crypto.randomUUID(), number: ++this.sequence, completionUrl,
         ...current.detachUnregistered() });
     current.dispose();
     attachments.restore(draft.items);
-    return draft;
+    return { ...draft, completionUrl: incoming };
   }
 }

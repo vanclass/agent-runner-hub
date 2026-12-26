@@ -224,7 +224,8 @@ export class SingleEntry {
   readonly recovery = new EntryRecovery();
   recover(ticket: string) {
     if (this.instructionHistory.composing) return;
-    const draft = this.recovery.open(ticket, this.draft, this.attachments, this.completionUrl);
+    const draft = this.recovery.open(ticket, this.draft, this.attachments,
+      this.completionUrl, this.completionUrlSettings?.enabled() ?? false);
     if (!draft) return;
     this.instructionHistory.record(this.draft, draft.text);
     if (ticket === this.reported) this.detail = '';
