@@ -1,5 +1,6 @@
 import { chooseAppPreference } from './application-menu.mjs';
 import { drop } from './composer-drop.mjs';
+import { display } from './runner-navigation-fixture.mjs';
 import { chooseQuick, quickField, setQuickRoot, quickMenu } from './quick-settings-actions.mjs';
 import { test, expect, useRunnerTestSettings, transport, configure, create } from './runner-test-setup.mjs';
 import { foreground, records } from './runner-terminal-fixture.mjs';
@@ -451,6 +452,100 @@ test('Single Entry leaves the editor clear after partial configuration without r
   await expect(page.getByRole('button', { name: 'Open attachment not-admitted.png' })).toHaveCount(0);
 });
 
+test('Single Entry projects only destination settings without selecting a default mode', async ({ page }) => {
+  await page.goto('/');
+  const selections = await page.evaluate(async () => {
+    const { entrySettings } = await import('/src/hub/runnerConfigDefaults.ts');
+    const execution = Object.freeze({ target: 'workspace', root: '/fixture/root' });
+    const project = (mode, picks = execution) => {
+      const { execution: checked, desired } = entrySettings({ execution: picks }, false, mode);
+      return [desired, checked];
+    };
+    return {
+      task: project('task-run'), issue: project('issue-run'), direct: project('direct-run'),
+      pure: project('pure-direct-run'), design: project('design-run'), art: project('art-run'),
+      subagent: project('subagent-run'), unbound: project('subagent-run', { ...execution, target: null }),
+      cleared: project('task-run', { ...execution, target: null }), omitted: project('direct-run', {}),
+      brief: entrySettings({ runMode: 'direct-run', execution }, true, 'direct-run').desired,
+    };
+  });
+  const target = { target: 'workspace' }, root = { root: '/fixture/root' }, both = { ...target, ...root };
+  expect(selections).toEqual({
+    task: [target, target], issue: [target, target], direct: [root, root], pure: [root, root],
+    design: [both, both], art: [target, target], subagent: [target, target], unbound: [{}, { target: null }],
+    cleared: [{}, {}], omitted: [{}, {}], brief: { run_mode: 'issue-run', ...target },
+  });
+});
+
+for (const initial of ['task-run', 'issue-run']) test('Single Entry assigns Issue Run from ' + initial, async ({ page }) => {
+  const startup = { current: { run_mode: initial }, fault: 'invalid-root' };
+  await ready(page, { quick: true, startupConfig: { 'pty-1': startup, 'pty-2': startup } });
+  await display(page, 'custom');
+  await chooseQuick(page, 'Project / Target', 'Direct / Pure Direct Root');
+  await setQuickRoot(page, 'D:/inaccessible');
+  await chooseQuick(page, 'Project / Target', 'Exact');
+  await chooseQuick(page, 'Run Mode', 'Issue Run');
+  await drop(page, ['/fixture/issue.png']);
+  const instruction = 'Review this issue attachment';
+  await page.locator('textarea[data-instruction]').fill(instruction);
+  await assign(page);
+  await expect(page.locator('.runner-row .nav-row[aria-current="page"]')).toContainText('Runner 1');
+  await expect.poll(() => page.evaluate(() => [...window.__nativeFixture.sessions.values()]
+    .flatMap(s => s.feature.config.requests.filter(r => r.operation === 'session_config.plan').map(r => r.desired))))
+    .toEqual([{ run_mode: 'issue-run', target: 'project:Exact' }]);
+  await expect(quickField(page, 'Run Mode')).toHaveText('Issue Run');
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.deliveredSets.length)).toBe(1);
+  const evidence = await page.evaluate(() => {
+    const { sessions, deliveredSets } = window.__nativeFixture;
+    const { feature, items } = sessions.get(deliveredSets[0].id);
+    return { deliveries: deliveredSets, ids: items.map(item => item.reference_id), mode: feature.work?.run_mode,
+      submissions: feature.requests.filter(r => r.operation === 'work.submit').map(r => r.instruction),
+      applied: feature.config.requests.filter(r => r.operation === 'session_config.apply').map(r => r.desired) };
+  });
+  expect(evidence.mode).toBe('issue-run');
+  expect(evidence.applied).toEqual([{ run_mode: 'issue-run', target: 'project:Exact' }]);
+  expect(evidence.ids).toHaveLength(1);
+  expect(evidence.deliveries).toEqual([{ id: initial === 'issue-run' ? 'pty-1' : 'pty-2', instruction, ids: evidence.ids }]);
+  expect(evidence.submissions).toEqual([instruction]);
+});
+
+test('Single Entry restores both preferences and uses only Root on a Direct destination', async ({ page }) => {
+  await ready(page, { quick: true, startupConfig: { 'pty-1': { current: { run_mode: 'pure-direct-run' } } } });
+  await chooseQuick(page, 'Project / Target', 'Direct / Pure Direct Root');
+  await setQuickRoot(page, '/fixture/folder');
+  await chooseQuick(page, 'Project / Target', 'Exact');
+  await page.reload();
+  await home(page);
+  await expect(quickField(page, 'Project / Target')).toHaveText('Exact');
+  await page.locator('textarea[data-instruction]').fill('Keep the assigned mode');
+  await assign(page);
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.deliveredSets.length)).toBe(1);
+  const result = await page.evaluate(() => {
+    const f = window.__nativeFixture, { config, work } = f.sessions.get(f.deliveredSets[0].id).feature;
+    return { mode: work.run_mode, target: config.current.target,
+      requests: config.requests.filter(r => /\.(plan|apply)$/.test(r.operation)).map(r => r.desired) };
+  });
+  expect(result).toEqual({ mode: 'pure-direct-run', target: 'workspace',
+    requests: [{ root: '/fixture/folder' }, { root: '/fixture/folder' }] });
+});
+
+test('Single Entry still rejects an applicable inaccessible Direct Root before delivery', async ({ page }) => {
+  const startup = { current: { run_mode: 'direct-run' }, fault: 'invalid-root' };
+  await ready(page, { quick: true, startupConfig: { 'pty-1': startup } });
+  await chooseQuick(page, 'Project / Target', 'Exact');
+  await chooseQuick(page, 'Run Mode', 'Direct Run');
+  await quickField(page, 'Direct / Pure Direct Root').click();
+  await setQuickRoot(page, 'D:/inaccessible');
+  await page.locator('textarea[data-instruction]').fill('Requires this Root');
+  await assign(page);
+  await expect(page.locator('.runner-output-diagnostic')).toContainText('DIRECT_WORKING_PATH_INVALID');
+  expect(await page.evaluate(() => {
+    const f = window.__nativeFixture, { config, requests } = f.sessions.get('pty-1').feature;
+    return { desired: config.requests.filter(r => /\.(plan|apply)$/.test(r.operation)).map(r => r.desired),
+      submissions: requests.filter(r => r.operation === 'work.submit'), deliveries: f.deliveredSets };
+  })).toEqual({ desired: [{ run_mode: 'direct-run', root: 'D:/inaccessible' }], submissions: [], deliveries: [] });
+});
+
 test('Single Entry preserves independently configured Direct Root and Target across mode changes', async ({ page }) => {
   await ready(page);
   const target = quickField(page, 'Project / Target');
@@ -593,6 +688,8 @@ test('work Single Entry explicit reuse preserves the selected visible process wh
   await domains.last().locator('.add-runner').click();
   await expect(quickField(page, 'Account')).toBeEnabled();
   await home(page);
+  await chooseQuick(page, 'Project / Target', 'Direct / Pure Direct Root');
+  await setQuickRoot(page, '/fixture/folder');
   await chooseQuick(page, 'Provider', 'Codex');
   await chooseQuick(page, 'Account', 'first');
   await chooseQuick(page, 'Model', 'm2');
@@ -607,6 +704,7 @@ test('work Single Entry explicit reuse preserves the selected visible process wh
   await expect(domains.last().locator('.runner-row.active')).toContainText('Runner 1');
   await expect.poll(() => page.evaluate(() => [...window.__nativeFixture.sessions.values()].map(s => s.feature.work).filter(Boolean)), { timeout: 35000 }).toEqual(expect.arrayContaining([expect.objectContaining({ started_event_id: expect.any(Number), work_id: expect.any(Object) })]));
   expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests.filter(r => r.operation === 'work.submit').length)).toBe(1);
+  expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.config.current.root)).toBe('');
   expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.config.current.model))
     .toEqual({ id: 'm2', reasoning_effort: 'high' });
   await home(page);
@@ -653,7 +751,7 @@ test('work Single Entry falls back to supported fresh launch when no spare is re
     const { RunnerSessions } = await import('/src/hub/RunnerSessions.ts');
     const owner = new RunnerSessions({ provider: 'codex', runMode: 'direct-run',
       execution: { account: { agent_id: 'codex', profile_name: 'second' }, model: 's2', reasoning: 'high',
-        tier: 'fast', root: 'C:/explicit-root' } });
+        tier: 'fast', root: 'C:/explicit-root', target: 'project:Exact' } });
     owner.entry.setDraft('fresh launch once');
     await owner.entry.submit('/fixture/install');
     const session = owner.get(owner.entry.runnerId);
@@ -664,7 +762,7 @@ test('work Single Entry falls back to supported fresh launch when no spare is re
   });
   expect(result, JSON.stringify(result.detail)).toMatchObject({ count: 1, id: 'pty-1', starts: 3, settings: {
     account: { agent_id: 'codex', profile_name: 'second' }, model: { id: 's2', reasoning_effort: 'high' },
-    service_tier: 'fast', run_mode: 'direct-run', root: 'C:/explicit-root' } });
+    service_tier: 'fast', run_mode: 'direct-run', root: 'C:/explicit-root', target: 'workspace' } });
 });
 
 test('work Single Entry simultaneous reuse assignments reserve distinct exact sessions', async ({ page }) => {

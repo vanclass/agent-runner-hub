@@ -1,4 +1,4 @@
-import { quickField, chooseQuick } from './quick-settings-actions.mjs';
+import { quickField, chooseQuick, setQuickRoot } from './quick-settings-actions.mjs';
 import { drop } from './composer-drop.mjs';
 import { test, expect, useRunnerTestSettings, transport, configure, create } from './runner-test-setup.mjs';
 
@@ -160,6 +160,11 @@ test('Runner keyboard submission sends unchanged text even when a Target is boun
 
 test('Brief Run Single Entry retires only its original attachments on late initiation', async ({ page }) => {
   await ready(page, false, { runResult: 'pending' });
+  await chooseQuick(page, 'Run Mode', 'Direct Run');
+  await quickField(page, 'Direct / Pure Direct Root').click();
+  await setQuickRoot(page, '/fixture/folder');
+  await chooseQuick(page, 'Run Mode', 'Issue Run');
+  await chooseQuick(page, 'Project / Target', 'Exact');
   await page.clock.install();
   await drop(page, ['/fixture/original.png']);
   const body = 'Late start 한글 🌍\n  original Brief  ';
@@ -178,6 +183,9 @@ test('Brief Run Single Entry retires only its original attachments on late initi
       ids: session.items.map(item => item.reference_id) };
   });
   const original = await readDelivery();
+  expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.config.requests
+    .filter(r => r.operation === 'session_config.apply').map(r => r.desired)))
+    .toEqual([{ run_mode: 'issue-run', target: 'project:Exact' }]);
   expect(original.ids).toHaveLength(1);
   await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-1').run.mode = 'crossed'; });
   await feedback(page, false, 'brief.runUnknown');

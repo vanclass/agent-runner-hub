@@ -1,7 +1,7 @@
 import { supportsRunMode } from './runnerWork';
-import type { EntryDefaults } from './singleEntry';
+import type { EntryDefaults, EntryExecution, SingleEntryDefaults } from './singleEntry';
 import type { RunnerObservation } from './runnerControl';
-import { isDirectRunMode, isSessionProvider, same, type ConfigDesired } from './runnerConfigContract';
+import { isDirectRunMode, isSessionProvider, locationFields, same, type ConfigDesired } from './runnerConfigContract';
 
 export function savedProvider(defaults: EntryDefaults) {
   if (defaults.provider) return defaults.provider;
@@ -56,6 +56,35 @@ export function savedModelRequest(agent_id?: string, id?: string, reasoning_effo
   if (agent_id && id === 'Latest' && reasoning_effort)
     return { agent_id, id, reasoning_effort, restore: true };
   if (id || reasoning_effort) return { ...(id && { id }), ...(reasoning_effort && { reasoning_effort }) };
+}
+
+export function providerFor({ provider, execution }: SingleEntryDefaults) {
+  return provider ?? execution?.account?.agent_id ?? execution?.modelProvider;
+}
+
+export function entryMode(defaults: SingleEntryDefaults, brief: boolean) {
+  return brief ? 'issue-run' : defaults.runMode;
+}
+
+export function entrySettings(defaults: SingleEntryDefaults, brief: boolean, destinationMode?: string) {
+  const mode = entryMode(defaults, brief);
+  const effective = mode ?? destinationMode;
+  const fields = effective ? locationFields(effective) : undefined;
+  const { root, target, ...picks } = defaults.execution ?? {};
+  const execution: EntryExecution = picks;
+  const desired: ConfigDesired = {};
+  if (mode) desired.run_mode = mode;
+  if (fields?.root && root) execution.root = desired.root = root;
+  if (fields?.target && target) execution.target = desired.target = target;
+  // Unbound is a Subagent precondition, never a request to release context.
+  if (effective === 'subagent-run' && target === null) execution.target = null;
+  if (picks.account) desired.account = picks.account;
+  if (picks.tier) desired.service_tier = picks.tier;
+  const model = savedModelRequest(picks.modelProvider, picks.model, picks.reasoning);
+  if (model) desired.model = model;
+  const provider = providerFor(defaults);
+  const selected = !!provider || Object.keys(desired).length > 0 || execution.target === null;
+  return { mode, provider, execution, desired, selected };
 }
 
 export function startupSettings(defaults: EntryDefaults, provider: string, currentMode: string): ConfigDesired {

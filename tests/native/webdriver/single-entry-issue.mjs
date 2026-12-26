@@ -4,7 +4,10 @@ import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { PNG } from 'pngjs';
 import { BlockedPrerequisite, UnverifiedObservation } from '../../../tools/native-probe/case.mjs';
-import { readyInstalledHub, visibleConnection } from './runner-flow.mjs';
+import fs from 'node:fs/promises';
+import { readyInstalledHub, stopWatching, visibleConnection } from './runner-flow.mjs';
+import { mountedRunner } from './mounted-runner.mjs';
+import { stageProducer } from './issue-sidebar-lifecycle.mjs';
 import { HubActions } from './hub-actions.mjs';
 import { observeConnection } from './runner-observations.mjs';
 
@@ -58,13 +61,104 @@ if kind == 'brief':
 print(json.dumps(records))
 `;
 
-export function acceptedInputs(runnerRoot, issue, brief, authority = '', includeResponse = false) {
+export function acceptedInputs(runnerRoot, issue, brief, authority = '', includeResponse = false, repository = runnerRoot) {
   if (!/^ir-[1-9][0-9]*$/.test(issue)) throw new UnverifiedObservation('Invalid native test IssueRun identity');
   const python = path.join(runnerRoot, 'local/runtime/python-env/Scripts/python.exe');
   return JSON.parse(execFileSync(python, ['-B', '-X', 'utf8', '-c', readInputs,
-    runnerRoot, issue, brief ? 'brief' : 'discussion', authority, includeResponse ? 'yes' : ''], {
+    repository, issue, brief ? 'brief' : 'discussion', authority, includeResponse ? 'yes' : ''], {
     encoding: 'utf8', timeout: 10_000, env: { ...process.env, PYTHONPATH: path.join(runnerRoot, 'src') }
   }));
+}
+
+export function singleEntryLocationCase(source) {
+  let installation, producer;
+  return {
+    id: 'single-entry-issue-location', presentation: 'background',
+    async ready(browser, { profile }) {
+      installation = path.join(profile, 'issue-location');
+      producer = await stageProducer(source, installation, true);
+      await fs.writeFile(path.join(installation, 'signals/settings'), '', { flag: 'wx' });
+      await readyInstalledHub(browser, installation);
+    },
+    async run(browser) {
+      const hub = new HubActions(browser);
+      try {
+        await hub.addRunner();
+        const connection = await visibleConnection(browser, installation);
+        assert.equal(connection.snapshot.observation.run_mode, 'issue-run');
+        const session = /Hub fixture ([a-f0-9]{32})/.exec((await hub.terminal.buffer()).full)?.[1];
+        assert.ok(session);
+        const child = path.join(installation, 'children', session);
+        const ready = JSON.parse(await fs.readFile(path.join(child, 'signals/ready.json'), 'utf8'));
+        assert.equal(ready.runnerSession, session);
+        assert.equal(await fs.realpath(ready.root), await fs.realpath(path.join(child, 'owner')));
+        const root = path.join(child, 'missing-directory');
+        const desired = { run_mode: 'issue-run', target: 'project:alpha' };
+        assert.ok(await mountedRunner(browser, 'retain-work-session', connection));
+        await hub.wait(async () => {
+          const catalog = await mountedRunner(browser, 'quick-state', connection.session);
+          return catalog?.options.targets.some(row => row.project === 'alpha');
+        }, 'Missing fixture Project');
+        // Exercise the rejected plan on this disposable session without applying it.
+        const rejection = await browser.execute(async desired => {
+          const { config } = window.__wg3Observation.workSession.control;
+          config.resetDraft();
+          config.setDraft(desired);
+          const state = await config.createPlan();
+          const errors = config.plan?.errors;
+          config.resetDraft();
+          return { state, errors };
+        }, { ...desired, root });
+        console.log('Invalid combined Issue plan', rejection);
+        await hub.settings.edit('domainDisplay', 'custom');
+        await hub.settings.edit('allocationPolicy', 'reuse-idle');
+        await hub.selectSingleEntry();
+        await hub.selectEntrySetting('mode', 'direct-run');
+        await hub.dom.click('.quick-grid button[name="location"]');
+        await hub.dom.changeValue('.quick-popover input', root);
+        await hub.dom.click('.quick-popover button[type="submit"]');
+        await hub.wait(async () => (await hub.field('directRoot'))?.value === root, 'Missing retained Root');
+        await hub.selectEntrySetting('mode', desired.run_mode);
+        await hub.selectEntrySetting('location', desired.target);
+        const body = 'Discuss the fixture goal.';
+        await hub.draft('single-entry', body);
+        await hub.attachments.pasteImage('single-entry', { bytes: png, name: 'issue.png', type: 'image/png' });
+        await wait(browser, async () => (await hub.attachments.inventory('single-entry'))?.items.length === 1,
+          'Single Entry image card unavailable');
+        await hub.submit('single-entry');
+        const assigned = await visibleConnection(browser, installation);
+        assert.equal(assigned.session, connection.session);
+        const mode = await browser.execute(() => document.querySelector('.quick-grid button[name="mode"]')?.textContent);
+        console.log('Assigned Runner', assigned.tab, mode);
+        assert.equal(mode, 'Issue Run');
+        let state;
+        await wait(browser, async () => {
+          state = await snapshot(browser, assigned);
+          return !!state.observation.issue_run_execution?.issue_run_id;
+        }, 'Missing assigned IssueRun').catch(async error => {
+          console.log(await mountedRunner(browser, 'config-trace', connection.session),
+            await browser.execute(() => document.querySelector('.runner-output-diagnostic')?.textContent));
+          throw error;
+        });
+        const evidence = await browser.execute(() => {
+          const { config, work } = window.__wg3Observation.workSession.control;
+          const application = config.latestApplication;
+          return { desired: application?.plan.desired, impact: application?.plan.impact.direct_root_preference,
+            applied: application?.result?.apply_status, verification: application?.verification,
+            submissions: work.attempts.filter(a => a.instruction).map(a => a.instruction) };
+        });
+        console.log('Assignment evidence', evidence);
+        const issue = state.observation.issue_run_execution.issue_run_id;
+        const deliveries = acceptedInputs(installation, issue, false, '', false, ready.root);
+        assert.deepEqual(deliveries.map(d => d.bodies), [[body]]);
+        assert.equal(deliveries[0].referenceIds.length, 1);
+        assert.deepEqual(evidence, { desired, impact: 'unchanged', applied: 'applied',
+          verification: 'verified', submissions: [body] });
+        assert.ok(rejection.errors?.includes('DIRECT_WORKING_PATH_INVALID'), JSON.stringify(rejection));
+        return { revision: producer.revision, mode, issue, rejection, evidence, deliveries };
+      } finally { await stopWatching(browser); }
+    }
+  };
 }
 
 export function singleEntryIssueCase(runnerRoot, project, brief) {

@@ -126,6 +126,7 @@ export class ConfigFixture {
       .filter(k => k in changes || k === 'run_mode' && 'root' in changes);
     if (reservations?.model && !steps.includes('model')) steps.push('model');
     const errors = this.planStatus === 'invalid' ? ['CONFIG_MODEL_INVALID'] : [];
+    if (this.fault === 'invalid-root' && desired.root) errors.push('DIRECT_WORKING_PATH_INVALID');
     const edit = desired.model, provider = this.reservedProvider ?? desired.account?.agent_id ?? this.current.account.agent_id;
     if (edit && 'restore' in edit && (edit.restore !== true || edit.id !== 'Latest'
       || !edit.agent_id || !edit.reasoning_effort || !this.features.sessionConfig?.latest_preference_restore))

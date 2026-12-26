@@ -17,7 +17,7 @@ import { terminalGeometryCase } from '../../tests/native/webdriver/terminal-geom
 import { parallelRecoveryCase, runnerToastCase, semanticWorkCase } from '../../tests/native/webdriver/semantic-work.mjs';
 import { replayProvenanceCase } from '../../tests/native/webdriver/runner-replay-provenance.mjs';
 import { claudeResumptionCase } from '../../tests/native/webdriver/claude-resumption.mjs';
-import { singleEntryIssueCase } from '../../tests/native/webdriver/single-entry-issue.mjs';
+import { singleEntryIssueCase, singleEntryLocationCase } from '../../tests/native/webdriver/single-entry-issue.mjs';
 import { singleEntrySettingsCase } from '../../tests/native/webdriver/single-entry-settings.mjs';
 import { issueSidebarLifecycle } from '../../tests/native/webdriver/issue-sidebar-lifecycle.mjs';
 import { taskPreparationToast, taskRecoveryToast } from '../../tests/native/webdriver/task-recovery-toast.mjs';
@@ -122,6 +122,7 @@ export async function runProbe(args, { smoke = false } = {}) {
     cases.push(semanticWorkCase(runnerRoot, root, surface));
     cases.push(semanticWorkCase(runnerRoot, root, surface, true));
   }
+  if (process.platform === 'win32') cases.push(singleEntryLocationCase(values.get('--producer-source')));
   cases.push(singleEntryIssueCase(runnerRoot, values.get('--issue-target'), false));
   cases.push(singleEntryIssueCase(runnerRoot, values.get('--issue-target'), true));
   cases.push(issueSidebarLifecycle(values.get('--producer-source')));

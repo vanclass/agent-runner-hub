@@ -119,6 +119,8 @@ Each has a separate `-presentation` case for output and composer geometry. See
 [`runner-flow.mjs`](../../tests/native/webdriver/runner-flow.mjs) and
 [`semantic-work.mjs`](../../tests/native/webdriver/semantic-work.mjs).
 
+The Windows background [single-entry-issue-location](../../tests/native/webdriver/single-entry-issue.mjs) case uses the [disposable IssueRun producer](../../tests/native/webdriver/issue-sidebar-lifecycle.mjs) with `--producer-source` pointing to a local Runner repository. It compares a deliberately invalid combined plan with a Custom display submission to an eligible Issue tab. The plan impact, rendered mode, submitted instruction and reference bundle in the receiving Discussion input establish separate properties. The peer is scripted and the image enters through the composer paste handler.
+
 The background `single-entry-fresh-continuation` variant requires a new tab and checks its mounted status stack for a continuation incident during active Pure Direct work and after successful release.
 
 The explicitly selected [Single Entry role cases](../../tests/native/webdriver/subagent.mjs) use the installed Runner and a real Provider. `single-entry-role` checks a single matching dialogue submission. `single-entry-report` checks Versioning navigation and cancellation before submitting a later-page report. The retained Turn and accepted attempt establish execution identity independently of the current command list.

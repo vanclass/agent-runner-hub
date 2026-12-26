@@ -8,10 +8,10 @@ import { commandNamed, isRunnerCommand, isWorkDeliveryCommand, runnerCommandName
 import { instructionRoute, verifyRoute } from './instructionRoute';
 import { awaitingAdmission, rejectedInstruction, SubmissionQueue, submitInstruction,
   submissionOutcome, type SubmissionReceipt } from './runnerSubmission';
-import { copy, isDirectRunMode, isSessionProvider, same, sameInstallation, type ConfigAccount, type ConfigDesired, type SessionProvider } from './runnerConfigContract';
+import { copy, isSessionProvider, same, sameInstallation, type ConfigAccount, type SessionProvider } from './runnerConfigContract';
 import { modelCapabilities, type EntryCatalog } from './RunnerOptionCatalogs';
 import type { QuickChange } from './QuickSettings';
-import { configuredTarget, savedModelRequest, settingChanges } from './runnerConfigDefaults';
+import { configuredTarget, entryMode, entrySettings, providerFor, settingChanges } from './runnerConfigDefaults';
 import { confirmedSettings } from './RunnerConfigService';
 import { modeAssignmentMessages } from './RunnerQuickConfig';
 import { RunnerReferenceSelection } from './referenceSelection';
@@ -32,7 +32,6 @@ export type EntryExecution = { account?: ConfigAccount; model?: string; reasonin
 export type SingleEntryDefaults = Pick<EntryDefaults, 'allocationPolicy' | 'runMode' | 'provider'> & { roleId?: string; execution?: EntryExecution };
 
 const emptyCatalog: EntryCatalog = { providers: [], accounts: [], models: [], modes: [], targets: [] };
-const providerFor = ({ provider, execution }: SingleEntryDefaults) => provider ?? execution?.account?.agent_id ?? execution?.modelProvider;
 
 type EntrySubmission = {
   input?: ReturnType<PendingInputs['begin']>;
@@ -135,7 +134,7 @@ export class SingleEntry {
   private async allocate(submission: EntrySubmission, location?: string) {
     const { defaults, command, token } = submission;
     const provider = command ? undefined : providerFor(defaults);
-    const mode = command ? undefined : submission.brief ? 'issue-run' : defaults.runMode;
+    const mode = command ? undefined : entryMode(defaults, submission.brief);
     const policy = defaults.allocationPolicy ?? 'always-new';
     let blocked: string | undefined;
     if (policy !== 'always-new') for (const candidate of this.list()) {
@@ -167,7 +166,7 @@ export class SingleEntry {
   private compatibleRole(submission: EntrySubmission, session: RunnerSession) {
     const live = session.roles.live;
     if (!live?.role_id) return !live?.selection && !live?.subagent_run_id && !live?.invocation_id
-      && !submission.retainedRun && (submission.defaults.execution?.target !== null
+      && !submission.retainedRun && (entrySettings(submission.defaults, submission.brief).execution.target !== null
         || session.control.config.settings?.target === '');
     if (live.role_id !== submission.roleId || !live.input_ready || live.active
       || submission.retainedRun !== undefined && submission.retainedRun !== live.subagent_run_id) return false;
@@ -383,10 +382,7 @@ export class SingleEntry {
   private async configureAssignment(submission: EntrySubmission, session: RunnerSession) {
     const { defaults, token, brief } = submission;
     const { control, quick } = session, { config } = control;
-    const { execution } = defaults;
-    const provider = providerFor(defaults), account = execution?.account;
-    const mode = brief ? 'issue-run' : defaults.runMode;
-    if (!provider && !mode && !Object.values(execution ?? {}).some(value => value !== undefined)) return;
+    const provider = providerFor(defaults);
     const mismatch = () => new HubError(msg('runtime.entry.selectionMismatch'));
     const live = submission.roleId ? session.roles.live : undefined;
     if (submission.retainedRun || live?.selection || live?.subagent_run_id || live?.invocation_id) {
@@ -395,22 +391,18 @@ export class SingleEntry {
     }
     if (provider && control.snapshot.observation?.selection.agent_id !== provider
       && !await quick.selectAssignedProvider(provider, token)) throw new HubError(quick.detail || msg('config.notSent'));
+    const current = config.settings;
+    const { desired, execution, selected } = entrySettings(defaults, brief, current?.run_mode);
+    if (!selected) return;
     if (!session.ownsAssignment(token) || config.uncertain
       || submission.roleId && !this.compatibleRole(submission, session)) throw mismatch();
-    const desired: ConfigDesired = { ...(mode && { run_mode: mode }),
-      ...(execution?.root && { root: execution.root }), ...(execution?.target && { target: execution.target }),
-      ...(account && { account }),
-      ...(execution?.tier && { service_tier: execution.tier }) };
-    const model = savedModelRequest(execution?.modelProvider, execution?.model, execution?.reasoning);
-    if (model) desired.model = model;
-    const current = config.settings;
     const changes = settingChanges(desired, current ?? {});
     const needsApply = Object.keys(changes).length > 0;
     if (desired.model?.id === 'Latest' && !desired.model.restore && !config.capability?.latest_model_selection)
       throw new HubError(msg('config.unsupported'));
     if (needsApply) {
       if (desired.model?.id === 'Latest' && !changes.model && !changes.account) delete desired.model;
-      const result = await quick.change(desired, execution?.modelProvider, token);
+      const result = await quick.change(desired, execution.modelProvider, token);
       if (result?.failure || !result?.application || result.application.verification !== 'verified'
         || result.application.result?.apply_status !== 'applied') throw new HubError(quick.detail
         || (result?.failure ? msg(modeAssignmentMessages[result.failure.status]) : msg('config.receiptUnknown')));
@@ -445,32 +437,30 @@ export class SingleEntry {
   }
 
   private assertSettings({ defaults, brief, roleId }: EntrySubmission, session: RunnerSession) {
-    const { execution } = defaults;
-    const provider = providerFor(defaults), account = execution?.account;
-    const mode = brief ? 'issue-run' : defaults.runMode;
-    if (!provider && !mode && !Object.values(execution ?? {}).some(v => v !== undefined)) return;
     const { config, snapshot } = session.control;
+    const settings = config.settings;
+    const { mode, provider, execution, selected } = entrySettings(defaults, brief, settings?.run_mode);
+    if (!selected) return;
+    const { account, model, reasoning, tier, target, root } = execution;
     const live = roleId ? session.roles.live : undefined;
     if (live?.selection || live?.subagent_run_id || live?.invocation_id) {
       if (config.uncertain || snapshot.observation?.run_mode !== mode
         || provider && snapshot.observation?.selection.agent_id !== provider
-        || !this.matchesPinned(execution ?? {}, session))
+        || !this.matchesPinned(execution, session))
         throw new HubError(msg('runtime.entry.selectionMismatch'));
       return;
     }
-    const settings = config.settings;
     if (config.uncertain || !settings
       || provider && (snapshot.observation?.selection.agent_id !== provider
         || config.reservedProvider && config.reservedProvider !== provider)
       || account && (!same(settings.account, account)
         || config.reservedAccount && !same(config.reservedAccount, account))
-      || execution?.model && execution.model !== settings.model?.id
-      || execution?.reasoning && execution.reasoning !== settings.model?.reasoning_effort
-      || execution?.tier && execution.tier !== settings.service_tier
+      || model && model !== settings.model?.id
+      || reasoning && reasoning !== settings.model?.reasoning_effort
+      || tier && tier !== settings.service_tier
       || mode && mode !== settings.run_mode
-      || execution?.target !== undefined && (execution.target !== null || mode === 'subagent-run')
-        && (execution.target ?? '') !== settings.target
-      || execution?.root && isDirectRunMode(settings.run_mode) && (!settings.root || !sameInstallation(settings.root, execution.root)))
+      || target !== undefined && (target ?? '') !== settings.target
+      || root && (!settings.root || !sameInstallation(settings.root, root)))
       throw new HubError(msg('runtime.entry.selectionMismatch'));
   }
 

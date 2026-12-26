@@ -88,6 +88,10 @@ Single Entry snapshots explicitly configured values with the instruction. A qual
 
 For a retained Subagent run, Single Entry checks explicit Account, Model, Reasoning, Service Tier and Target against Runner's pinned selection. The connected Provider qualifies the profile and model. A concrete model matches by ID. Latest requires the effective ID from the applicable Provider and pinned profile's model catalog. Current settings, reservations and next-execution preferences cannot establish or override a pin. An unbound request requires an explicit null Target inside the pin. Missing evidence for a requested value prevents reuse. Omitted settings impose no comparison.
 
+For each captured submission, [entrySettings](../../src/hub/runnerConfigDefaults.ts) selects applicable values for change detection, plan and Apply, pinned selection checks and the final destination check. Brief requests Issue Run. Without an explicit mode, the assigned Runner's authenticated mode determines applicability without adding a mode request.
+
+Task, Issue, Subagent and Art use Target only. Direct and Pure Direct use Direct Root only. Design allows both through [locationFields](../../src/hub/runnerConfigContract.ts). An excluded location is absent from both the request and the comparison. It cannot clear a binding, cancel a reservation or update a saved Root. Runner still validates each applicable value.
+
 Runner also validates the retained model and tier when changing only an Account. If they are incompatible with the chosen Account, select compatible advertised model settings for that Account before submitting.
 
 Standby promotion and eligible idle reuse filter candidates by the requested Provider and mode before reserving the session. Fresh launch begins with Runner startup settings. Single Entry uses its reservation token to invoke the same immediate Provider selection and revision-bound configuration operations used by Runner tabs.
@@ -184,7 +188,7 @@ Runner resolves defaults and compatibility. When a saved Claude `opus` ID has no
 
 The location trigger, menu and reservation marker follow the committed Runner mode or explicit Single Entry mode. Task and Issue show registered Targets including Workspace. Subagent keeps the optional Target and role restrictions. Direct and Pure Direct show only the working directory. The Runner trigger uses — for an unset value and exposes the full value in its title. A mode transition closes the location menu and retires outstanding picker results. Design keeps its existing controls.
 
-Single Entry retains both selections and offers both editors when no mode is selected. Clearing its directory removes the local request. Assignment still uses the explicit submission snapshot.
+Single Entry retains both selections across mode changes and restoration. With no selected mode both editors are available. Clearing the directory removes the local request. [Assignment](#preferences-and-single-entry-boundary) determines which captured location applies at the destination.
 
 Runner location edits send only the registered `target` ID or only `root`. An empty Root string requests clearing. A reserved clear keeps the committed trigger value and a cancellable marker. A Root-only receipt cannot commit a sidebar mode. A ready reservation goes through ordinary Apply. Only Runner-required consent uses the existing interaction flow. Reselecting the committed Target or Run Mode cancels that reservation. Root and tuning retain independent cancellation through explicit null fields.
 
