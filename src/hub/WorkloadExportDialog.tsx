@@ -72,9 +72,13 @@ export function WorkloadExportDialog({ decision, close, choose }: {
 }) {
   const { t } = useHubTranslation();
   const { plan, label } = decision;
+  const target = workloadTarget(decision.target);
   return <WorkloadDecisionDialog title={t('workloads.exportZip')} close={close} focusHeading>
     <p className="workload-decision-label">{label}</p>
-    <p>{t(plan.collision ? 'workloads.collision' : 'workloads.exportConsequence')}</p>
+    {target && target !== label && <div className="workload-path">{target}</div>}
+    <p className={plan.collision ? 'workload-collision' : undefined}>
+      {t(plan.collision ? 'workloads.collision' : 'workloads.exportConsequence')}
+    </p>
     <p className="workload-path">{plan.base_archive}</p>
     <div className="workload-dialog-buttons">
       {plan.collision ? plan.strategies.filter(value => value === 'overwrite' || value === 'numbered')

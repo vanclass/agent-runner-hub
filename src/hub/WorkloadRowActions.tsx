@@ -33,26 +33,28 @@ export function rowActionGroups(rows: PresentedWorkload[], context: {
   const { connection, scope, action, actionReady } = context;
   const information: ContextMenuItem[] = [];
   const runner: ContextMenuItem[] = [];
+  const exports: ContextMenuItem[] = [];
   const cleanup: ContextMenuItem[] = [];
   const item = (id: Parameters<typeof WorkloadIcon>[0]['name'], key: MessageKey, command: RowCommand, disabled?: boolean) => ({
     id, label: t(key), icon: <WorkloadIcon name={id} />, select: () => dispatch(command), disabled,
   });
   const row = rows.length === 1 ? rows[0] : undefined;
   if (row) information.push(item('details', 'workloads.details', { kind: 'details', row }));
-  if (!connection || !scope) return [information];
+  const info = { heading: t('workloads.infoGroup'), items: information };
+  if (!connection || !scope) return [info];
   const allows = (method: string) => connection.methods.includes(method);
   const targets = exactTargets(rows, scope, row => row.inventory);
   const history = exactTargets(rows, scope, row => row.history);
   const folders = targets.filter(target => target.folder);
   if (folders.length) information.push(item('folder', 'workloads.openFolder', { kind: 'folder', targets: folders }));
   if (history.length && allows('export.prepare') && allows('export.start'))
-    information.push(item('export', 'workloads.exportZip', { kind: 'export', targets: history }));
+    exports.push(item('export', 'workloads.exportZip', { kind: 'export', targets: history }));
   if (row?.history && targets.length && scope.kind === 'direct-run' && allows('tag.write'))
     information.push(item('tag', 'workloads.editTag', { kind: 'tag', item: targets[0], tag: row.tag ?? '' }));
   for (const next of ['recover', 'reissue', 'settle'] as const) {
     if (next === action) {
       const candidates = rows.flatMap(row => !discarded(row.inventory) && row.candidate && actionDelivery(next, row.candidate)
-        ? [{ candidate: row.candidate, label: row.title || row.identity || t('workloads.unavailable') }] : []);
+        ? [{ candidate: row.candidate, label: row.title || row.identity || t('workloads.noTitle') }] : []);
       if (candidates.length)
         runner.push(item(next, actionLabels[next], { kind: 'deliver', action: next, scope, candidates }, !actionReady));
     } else if (history.length && supportsScope(next, scope.kind) && allows('actions.resolve')) {
@@ -69,5 +71,6 @@ export function rowActionGroups(rows: PresentedWorkload[], context: {
   const waiting = exactTargets(rows, scope, row => row.reservation?.can_cancel ? row.inventory : undefined);
   if (waiting.length && allows('cleanup.cancel'))
     cleanup.push(item('cancel', 'workloads.cancelWaiting', { kind: 'cancel', targets: waiting }));
-  return [information, runner, cleanup];
+  return [info, { heading: t('workloads.manageGroup'), items: runner },
+    { heading: t('workloads.exportGroup'), items: exports }, cleanup];
 }

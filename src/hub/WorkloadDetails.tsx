@@ -2,7 +2,7 @@ import { useHubTranslation } from './i18n';
 import { residualText } from './WorkloadDeletion';
 import { Review } from './ProjectDiagnostic';
 import { WorkloadDecisionDialog } from './WorkloadExportDialog';
-import type { PresentedWorkload } from './WorkloadInventoryList';
+import { WorkloadBadges, type PresentedWorkload } from './WorkloadInventoryList';
 import type { Candidate, InventoryRow } from './workloadManagement';
 
 export function CandidateEvidence({ candidate }: { candidate: Candidate }) {
@@ -28,9 +28,16 @@ export function WorkloadDetails({ row, close }: {
   row: PresentedWorkload; close: () => void;
 }) {
   const { t } = useHubTranslation();
-  const title = row.title || t('workloads.unavailable');
+  const title = row.title || t('workloads.noTitle');
   return <WorkloadDecisionDialog title={t('workloads.details')} close={close}>
-      <p className="workload-decision-label">{title}</p>
+      <p className="workload-decision-label">
+        {row.identity && row.identity !== title && <span className="workload-identity">{row.identity} · </span>}
+        {title}
+      </p>
+      {row.inventory?.title && row.inventory.title !== title && <p>{row.inventory.title}</p>}
+      {row.candidate?.title && row.candidate.title !== title && row.candidate.title !== row.inventory?.title &&
+        <p>{row.candidate.title}</p>}
+      <WorkloadBadges row={row} />
       {row.reservation?.position != null && <small>{t('workloads.position', { position: row.reservation.position })}</small>}
       {row.inventory && <InventoryEvidence row={row.inventory} />}
       {row.candidate && <CandidateEvidence candidate={row.candidate} />}

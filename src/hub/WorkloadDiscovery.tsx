@@ -73,10 +73,18 @@ export function useWorkloadDiscovery(connection: WorkloadCatalog | undefined) {
 
 export function WorkloadKinds({ kind, options, choose }: { kind: Kind; options: readonly Kind[]; choose: (kind: Kind) => void }) {
   const { t } = useHubTranslation();
+  const groups: Kind[][] = [
+    ['direct-run', 'task-run', 'issue_runs', 'subagent-run'],
+    ['design-run', 'art-run'],
+    ['runner-session'],
+  ];
   return <nav className="workload-scopes" aria-label={t('workloads.scopes')}>
-    {options.map(item => <button key={item} type="button" aria-current={item === kind}
-      title={t(kindLabels[item])} aria-label={t(kindLabels[item])}
-      onClick={() => choose(item)}><WorkloadIcon name={item} /><span>{t(kindLabels[item])}</span></button>)}
+    {groups.map(group => group.filter(item => options.includes(item))).filter(group => group.length)
+      .map(group => <div key={group[0]}>
+        {group.map(item => <button key={item} type="button" aria-current={item === kind}
+          title={t(kindLabels[item])} aria-label={t(kindLabels[item])}
+          onClick={() => choose(item)}><WorkloadIcon name={item} /><span>{t(kindLabels[item])}</span></button>)}
+      </div>)}
   </nav>;
 }
 
@@ -93,7 +101,7 @@ export function WorkloadCleanup({ bulk, cancel, onCleanup, onCancel }: {
         const invoker = event.currentTarget;
         const bounds = invoker.getBoundingClientRect();
         setAnchor({ invoker, x: bounds.left, y: bounds.bottom });
-      }}><WorkloadIcon name="delete" /></button>
+      }}><WorkloadIcon name="delete" />{label}<WorkloadIcon name="expand" /></button>
     {anchor && <HubContextMenu anchor={anchor} label={label} onDismiss={() => setAnchor(undefined)} groups={[
       bulk ? [
         { id: 'scope', label: t('workloads.cleanScope'), icon: <WorkloadIcon name="delete" />, select: () => onCleanup('default') },
@@ -148,8 +156,10 @@ export function WorkloadFilters({ discovery, projects, roles, statuses, activeSt
           </option>)}
         </optgroup>)}
       </select>
-      <input type="search" aria-label={t('workloads.search')} placeholder={t('workloads.search')} value={search}
-        onChange={event => setSearch(event.target.value)} />
+    </div>
+    <input type="search" aria-label={t('workloads.search')} placeholder={t('workloads.search')} value={search}
+      onChange={event => setSearch(event.target.value)} />
+    <div className="workload-tools">
       <button type="button" onClick={refresh} disabled={refreshing} aria-label={t('workloads.refresh')}
         title={t('workloads.refresh')}><WorkloadIcon name="refresh" /></button>
       {children}

@@ -258,7 +258,7 @@ export function WorkloadManagement() {
         <WorkloadDiagnostics key={diagnosticKey} inventory={inventory} candidates={candidates}
           folderIssue={visibleFolderIssue} issue={connection && observation ? issue : undefined}
           requesting={log.some(item => (item.outcome === 'pending' || item.outcome === 'queued') && !item.operation)} />
-        <WorkloadInventoryList observationKey={observation && key} rows={visible} language={appearance.language}
+        <WorkloadInventoryList scope={scope} observationKey={observation && key} rows={visible} language={appearance.language}
           actions={rows => rowActionGroups(rows, { connection, scope, action, actionReady }, dispatch)}>
           {!connecting && (!connection || (issue && !observation))
             ? <WorkloadUnavailable key={diagnosticKey} issue={connectionIssue ?? issue} />
@@ -309,7 +309,11 @@ export function WorkloadManagement() {
     {decision && !details && <DecisionDialog key={decision.requestId} title={decision.kind === 'resolve' ? t(actionLabels[decision.action])
       : t(decision.kind === 'cleanup' ? 'workloads.cleanup' : decision.kind === 'delete' ? deletionLabel : 'workloads.editTag')}
       close={closeDecision}>
-      {'label' in decision && <p className="workload-decision-label">{decision.label}</p>}
+      {'label' in decision && <p className="workload-decision-label">
+        {decision.target.workload && decision.target.workload.identity !== decision.label &&
+          <span className="workload-identity">{decision.target.workload.identity} · </span>}
+        {decision.label}
+      </p>}
       {decision.kind === 'delete' && <>
         <p>{t('workloads.cleanupConsequence')}</p>
         {decision.items[0].target.scope.kind === 'subagent-run' && <p>{t('workloads.referenceImpact')}</p>}
@@ -367,10 +371,12 @@ export function WorkloadManagement() {
           {decision.result.rows.map((item, index) => {
             const exact = item.workload && decision.target.workload
               && identityKey(item.workload) === identityKey(decision.target.workload);
-            const label = exact ? decision.label : item.title || item.workload?.identity || t('workloads.unavailable');
+            const label = exact ? decision.label : item.title || item.workload?.identity || t('workloads.noTitle');
             return <div className="workload-candidate-option" key={candidateKey(item) + ':' + index}>
               <details open={decision.result.rows.length === 1}>
-                <summary>{label} <WorkloadStatus status={candidateStatus(item)} /></summary>
+                <summary>{label} <WorkloadStatus status={candidateStatus(item)} />
+                  {item.unavailable?.reason && <span className="workload-reason">{item.unavailable.reason}</span>}
+                </summary>
                 <CandidateEvidence candidate={item} />
               </details>
               {actionDelivery(decision.action, item) && <button type="button" className="workload-primary"

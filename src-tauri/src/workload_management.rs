@@ -13,7 +13,7 @@ const LABEL: &str = "workload-management";
 pub(super) const FEATURE: Feature = Feature {
     label: LABEL,
     title: "Workload Management",
-    korean_title: "작업 이력 관리",
+    korean_title: "작업 관리",
     size: (1060., 700.),
     minimum: (610., 410.),
     single_destination: true,

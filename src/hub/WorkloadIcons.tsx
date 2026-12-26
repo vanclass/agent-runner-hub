@@ -1,5 +1,5 @@
 const paths = {
-  more: 'M5 12h.01M12 12h.01M19 12h.01',
+  expand: 'M6 9l6 6 6-6',
   details: 'M12 11v6m0-10h.01M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z',
   folder: 'M3 6h7l2 2h9v12H3z',
   export: 'M12 3v12m-4-4 4 4 4-4M5 16v5h14v-5',
@@ -21,5 +21,5 @@ const paths = {
 
 export function WorkloadIcon({ name }: { name: keyof typeof paths }) {
   return <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-    strokeWidth={name === 'more' ? 3 : 1.7} strokeLinecap="round" strokeLinejoin="round"><path d={paths[name]} /></svg>;
+    strokeWidth={1.7} strokeLinecap="round" strokeLinejoin="round"><path d={paths[name]} /></svg>;
 }

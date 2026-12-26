@@ -318,9 +318,12 @@ test('reentry tracks reservations, SCM observations and absence without restorin
       return response;
     };
   });
+  await panel.locator('.operation-toggle').click();
   await page.getByRole('button', { name: 'Refresh' }).click();
   await expect(page.locator('.workload-incomplete')).toBeVisible();
   await expect(workloadRow(page, '100')).toContainText('1 remaining');
+  await panel.locator('.operation-toggle').click();
+  await expect(log).toBeVisible();
   await expect(retry).toHaveCount(0);
   await page.evaluate(() => {
     const f = window.fixture;
@@ -409,6 +412,57 @@ test('uses the native observation for query rows, failures and Worker occupancy'
 const workloadRow = (page, id) => page.locator(`.workload-row[data-workload-id="${id}"]`);
 const selection = page => page.locator('.workload-selection-count');
 
+test('aligns the inventory and retains compact controls at minimum width', async ({ page }, info) => {
+  await boot(page);
+  await page.evaluate(() => {
+    const f = window.fixture;
+    f.rows = Array.from({ length: 40 }, (_, i) => ({
+      ...f.rows[0], workload: { kind: 'task-run', identity: i ? String(i) : 'long-workload-identity', target_folder: 'Original' },
+      origin: { owner: 'Project', project: i === 1 ? 'Other' : 'Original' },
+      title: i === 3 ? '' : i ? 'Task ' + i : 'Long title '.repeat(30), tag: i === 1 ? 'review' : '',
+      classification: ['Completed', 'Recoverable', 'In Use', 'Inactive'][i % 4],
+      last_used: '2026-12-26T14:31:00Z',
+    }));
+  });
+  await page.locator('.workload-scopes button').filter({ hasText: 'Task Run' }).click();
+  const row = workloadRow(page, 'long-workload-identity');
+  await row.click();
+  await expect(row.locator('.workload-row-meta')).toHaveCount(0);
+  await expect(workloadRow(page, '1')).toContainText('Other');
+  await expect(page.locator('.workload-footer')).toContainText('40 shown');
+  await expect(row.locator('.workload-identity')).toHaveAttribute('title', 'long-workload-identity');
+  await expect(row.locator('.workload-row-title')).toHaveAttribute('title', 'Long title '.repeat(30));
+  const header = page.locator('.workload-columns');
+  for (const [width, height, theme, language] of [[1320, 620, 'light', 'en'], [610, 410, 'black', 'ko']]) {
+    await page.setViewportSize({ width, height });
+    await page.evaluate(value => window.fixture.updates('workload-management-appearance', value), { theme, language });
+    await expect(header).toContainText(language === 'ko' ? '최근 사용' : 'Last used');
+    await expect(workloadRow(page, '3')).toContainText(language === 'ko' ? '제목 정보 없음' : 'Title unavailable');
+    const positions = node => Array.from(node.children, child => Math.round(child.getBoundingClientRect().left));
+    expect(await row.evaluate(positions)).toEqual(await header.evaluate(positions));
+    expect((await row.locator('.workload-identity').boundingBox()).width).toBeLessThanOrEqual(110);
+    expect((await row.boundingBox()).height).toBeLessThan(50);
+    expect(await page.locator('.workload-main, .workload-list, .workload-toolbar')
+      .evaluateAll(nodes => nodes.every(node => node.scrollWidth <= node.clientWidth))).toBe(true);
+    await page.screenshot({ path: info.outputPath(theme + '.png') });
+  }
+  const y = (await header.boundingBox()).y;
+  await workloadRow(page, '39').scrollIntoViewIfNeeded();
+  expect((await header.boundingBox()).y).toEqual(y);
+  await workloadRow(page, '39').click({ button: 'right' });
+  await page.screenshot({ path: info.outputPath('menu.png') });
+  await page.getByRole('menuitem', { name: '작업 삭제' }).click();
+  await expect(page.getByRole('dialog')).toContainText('Task 39');
+  await page.screenshot({ path: info.outputPath('confirm.png') });
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: '정리', exact: true }).click();
+  await page.getByRole('menuitem', { name: '확장 정리' }).click();
+  await expect(page.getByRole('dialog')).toContainText('Original');
+  await expect(page.getByRole('dialog')).not.toContainText('Task 39');
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+});
+
 async function seedWorkloads(page) {
   await page.evaluate(() => {
     const template = window.fixture.rows[0];
@@ -456,15 +510,18 @@ test('selects visible workload identities with desktop gestures and menus withou
   await page.keyboard.press('ArrowDown');
   await expect(menu.getByRole('menuitem', { name: 'Open Workload Folder' })).toBeFocused();
   await page.keyboard.press('Escape');
-  const trigger = page.getByRole('button', { name: 'Actions for ALPHA' });
-  await expect(trigger).toBeVisible();
-  await trigger.press('Enter');
-  await expect(menu).toBeVisible();
+  await expect(page.locator('.workload-row-menu')).toHaveCount(0);
+  await a.press('ContextMenu');
+  await expect(menu.getByRole('group')).toHaveCount(3);
+  await expect(await menu.locator('[data-context-item]').evaluateAll(items => items.map(item => item.dataset.contextItem)))
+    .toEqual(['details', 'folder', 'tag', 'recover', 'export', 'delete']);
+  await expect(menu.getByRole('separator')).toHaveCount(3);
   await page.keyboard.press('Escape');
-  await expect(trigger).toBeFocused();
+  await expect(a).toBeFocused();
   await page.keyboard.press('Control+a');
   await expect(selection(page)).toHaveText('4 selected');
   await search.fill('bravo');
+  await expect(page.locator('.workload-footer')).toContainText('1 shown');
   await expect(selection(page)).toHaveText('1 selected');
   await search.press('Control+a');
   await expect.poll(() => search.evaluate(input => input.selectionEnd - input.selectionStart)).toBe(5);
@@ -1216,7 +1273,7 @@ test('keeps one history batch across candidate resolution, independent decisions
     ['Choose how to continue', 'Choose how to continue', 'Unavailable', 'Finding candidates']);
   const dialog = page.getByRole('dialog');
   const decide = async (expected, choose) => {
-    await expect(dialog.locator('.workload-decision-label')).toHaveText(expected);
+    await expect(dialog.locator('.workload-decision-label')).toHaveText(expected.toLowerCase() + ' · ' + expected);
     await dialog.getByRole('button', { name: choose, exact: true }).click();
   };
   await decide('ALPHA', 'Recover');
