@@ -43,6 +43,10 @@ export class RunnerSession {
   get logViewport() { return this.presentation.pages.viewer?.logViewport ?? this.presentation.logViewport; }
   hubSelections?: HubSelections;
   get pendingProduct() { return this.tabRecord?.productRun; }
+  get supportsActivityPanel() {
+    return !this.disposed && !this.presentationTransferred && !this.pendingProduct &&
+      !this.control.language.confirming && this.control.snapshot.observation?.run_mode !== 'language-run';
+  }
   get initializingMode() {
     const mode = this.tabRecord?.initializingMode;
     return supportsRunMode(mode) ? mode : undefined;
@@ -367,6 +371,7 @@ export class RunnerSession {
         this.submission.observe();
         this.geometry.observe();
         this.presentation.pages.observe(this.control);
+        if (!this.supportsActivityPanel) this.presentation.pages.activity.unavailable();
         return this.changed();
       }
     }, catalogs, observeAccountUsage, (attempt, success) => {

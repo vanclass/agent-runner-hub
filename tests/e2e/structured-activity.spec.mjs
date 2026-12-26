@@ -28,8 +28,9 @@ test.beforeEach(async ({ page }) => {
     };
     const binding = { stream_id: 'b'.repeat(32), subscription_id: 'c'.repeat(32) };
     const sync_id = 'd'.repeat(32);
-    const attach = (generation, version = 1) => {
+    const attach = (generation, version = 1, activityPresentationSeconds) => {
       control.snapshot = { ...control.snapshot, state: 'ready', presentationSupported: true,
+        activityPresentationSeconds,
         presentationContent: true, presentationGeneration: generation,
         structuredActivity: version && { version, max_nodes: 512, readiness_seconds: 15 } };
       pages.observe(control);
@@ -137,6 +138,83 @@ test('coverage invalidation, partial snapshot and fresh sync preserve the v1 cur
     acks: [[true, 5], [false, 5], [false, 8], [true, 12]] });
 });
 
+test('only mounted owners start grants, background renewal and release share the committed cursor', async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const { attach, reply, record, snapshot, read, wake, delta, state, calls, pages, count } = window.fixture;
+    attach(1, 1, 1);
+    await reply({ structured_activity: snapshot([record('issue')]) });
+    await read(5);
+    await reply({ ready: true });
+    const leave = pages.activity.mount();
+    await reply({ ready: true, presenting: true });
+    leave();
+    await new Promise(resolve => setTimeout(resolve, 850));
+    wake(6);
+    await reply({ ready: false, presenting: true });
+    const held = state().presenting;
+    await read(6, [delta(6, 6, record('peer'))]);
+    await reply({ ready: true, presenting: true });
+    const back = pages.activity.mount();
+    back();
+    pages.activity.unavailable();
+    await reply({ ready: true, presenting: false });
+    const acks = calls.filter(c => c.synchronized).map(c => [c.through_sequence, c.presentation_ready ?? null]);
+    return { acks, held, released: !state().presenting, size: state().records.size, count };
+  });
+  expect(result).toMatchObject({ held: true, released: true, size: 2,
+    acks: [[5, null], [5, true], [5, true], [6, true], [6, false]] });
+});
+
+test('a lagging first reply cannot take over, catch-up and retirement use the same binding', async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const { attach, reply, record, snapshot, read, state, calls, pages, delta, wake } = window.fixture;
+    pages.activity.mount();
+    attach(1, 1, 15);
+    await reply({ structured_activity: snapshot([record('old')]) });
+    await read(5);
+    await reply({ ready: false, presenting: true });
+    const premature = state().presenting;
+    await read(6, [delta(6, 6, record('peer'))]);
+    await reply({ ready: true, presenting: true });
+    const granted = state().presenting;
+    wake(8);
+    await read(8, ['old', 'peer'].map((activity_id, i) => ({ type: 'structured_activity',
+      sequence: i + 7, commit_sequence: 8, action: 'retire', activity_id })));
+    await reply({ ready: true, presenting: false });
+    return { premature, granted, size: state().records.size,
+      requests: calls.filter(c => c.synchronized).map(c => [c.through_sequence, c.presentation_ready]) };
+  });
+  expect(result).toEqual({ premature: false, granted: true, size: 0,
+    requests: [[5, true], [6, true], [8, false]] });
+});
+
+test('expiry while a background renewal is stalled restores fallback without losing data', async ({ page }) => {
+  await page.clock.install();
+  await page.clock.pauseAt(new Date(Date.now() + 1000));
+  await page.evaluate(async () => {
+    const { attach, record, snapshot, pages, pending, binding, sync_id } = window.fixture;
+    const leave = pages.activity.mount();
+    attach(1, 1, 15);
+    const deliver = async fields => {
+      pending.shift()({ ...binding, ...fields });
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    };
+    await deliver({ structured_activity: snapshot([record('live')]) });
+    await deliver({ next_sequence: 5, events: [], caught_up: true, coverage: 'complete',
+      structured_activity: { sync_id, coverage: 'complete', resync_required: false, ready: false } });
+    await deliver({ ready: true, presenting: true });
+    leave();
+  });
+  const inspect = () => page.evaluate(() => {
+    const { state, calls } = window.fixture;
+    return [state().presenting, state().records.size, calls.filter(c => c.presentation_ready).length];
+  });
+  await page.clock.runFor(12000);
+  expect(await inspect()).toEqual([true, 1, 2]);
+  await page.clock.runFor(5000);
+  expect(await inspect()).toEqual([false, 1, 2]);
+});
+
 test('stream replacement resets one cursor and renews only on consumer demand', async ({ page }) => {
   const result = await page.evaluate(async () => {
     const { attach, reply, record, snapshot, read, wake, state, calls, binding, pages } = window.fixture;
@@ -163,6 +241,40 @@ test('stream replacement resets one cursor and renews only on consumer demand', 
       cursors: calls.filter(c => 'after_sequence' in c).map(c => c.after_sequence) };
   });
   expect(result).toEqual({ discarded: true, ids: ['replacement'], acks: 3, cursors: [0, 5, 0] });
+});
+
+test('an obsolete grant cannot publish over a replacement and partial maps cannot claim', async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const { attach, reply, record, snapshot, read, state, calls, pages } = window.fixture;
+    pages.activity.mount();
+    attach(1, 1, 15);
+    await reply({ structured_activity: snapshot([record('old')]) });
+    await read(5);
+    attach(2, 1, 15);
+    await reply({ ready: true, presenting: true });
+    const discarded = !state();
+    await reply({ structured_activity: snapshot([record('partial')], { coverage: 'incomplete' }) });
+    await reply({ ready: false });
+    await read(5);
+    return { discarded, presented: state().presenting, grants: calls.filter(c => c.presentation_ready).length };
+  });
+  expect(result).toEqual({ discarded: true, presented: false, grants: 1 });
+});
+
+test('a late initial grant is returned if its panel is gone', async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const { attach, reply, record, snapshot, read, state, calls, pages, changes } = window.fixture;
+    const leave = pages.activity.mount();
+    attach(1, 1, 15);
+    await reply({ structured_activity: snapshot([record('live')]) });
+    await read(5);
+    leave();
+    await reply({ ready: true, presenting: true });
+    await reply({ ready: true, presenting: false });
+    return { published: changes.some(value => value?.presenting), retained: state().records.size,
+      flags: calls.filter(c => c.synchronized).map(c => c.presentation_ready) };
+  });
+  expect(result).toEqual({ published: false, retained: 1, flags: [true, false] });
 });
 
 test('a mixed snapshot watermark forces a new pin before history replay', async ({ page }) => {

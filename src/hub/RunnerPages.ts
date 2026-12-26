@@ -44,7 +44,7 @@ function erase(terminal: Terminal) {
 
 export class RunnerPages {
   private readonly activityStore = new ActivityStore();
-  readonly activity: Pick<ActivityStore, 'getSnapshot' | 'subscribe'> = this.activityStore;
+  readonly activity: Pick<ActivityStore, 'getSnapshot' | 'subscribe' | 'mount' | 'unavailable'> = this.activityStore;
   renewActivity() { this.connection?.renewActivity(); }
   private connection?: RunnerPageStream;
   private slot?: string;
@@ -191,7 +191,8 @@ export class RunnerPages {
       (this.connection?.id !== id || this.connection.generation !== generation)) {
       if (this.connection) this.disconnect();
       const capability = control.snapshot.structuredActivity;
-      const selection = capability?.version === 1 ? { store: this.activityStore, capability } : undefined;
+      const selection = capability?.version === 1 ? { store: this.activityStore, capability,
+        seconds: control.snapshot.activityPresentationSeconds } : undefined;
       this.connection = new RunnerPageStream(id, generation, () => this.reconcile(), control.snapshot.presentationContent, selection);
       if (this.slot || selection) this.connection.wake(undefined, 0, !!this.slot);
     }

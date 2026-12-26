@@ -29,7 +29,7 @@ type Event = { type: string; sequence: number; page: PageSelector; boundary_id: 
 type Reply = { stream_id: string; subscription_id: string; events: Event[]; coverage: string;
   next_sequence: number; caught_up: boolean; missing_range?: [number, number] | null;
   structured_activity?: ActivityProgress };
-type Selection = { store: ActivityStore; capability: ActivityCapability };
+type Selection = { store: ActivityStore; capability: ActivityCapability; seconds?: number };
 
 export class RunnerPageStream {
   private subscription?: ActivityReply;
@@ -60,7 +60,7 @@ export class RunnerPageStream {
 
   // No clock owner in the stream. Only explicit consumer demand can renew a quiet lease.
   renewActivity() {
-    if (!this.stopped && !this.reading && this.activity?.renewalDue)
+    if (!this.stopped && !this.reading && (this.activity?.demand || this.activity?.renewalDue))
       this.drained = this.drain(true);
   }
 
@@ -97,6 +97,7 @@ export class RunnerPageStream {
       this.inFlight = false;
       if (this.stopped) this.release();
       else if (this.requested || this.hint > this.cursor) this.drained = this.drain();
+      else if (this.activity?.demand) this.renewActivity();
     }
   }
 
@@ -104,9 +105,10 @@ export class RunnerPageStream {
     this.requested = false;
     let ordinary = this.ordinary;
     try {
+      let retriedLag = false;
       if (renew) {
-        await this.activity?.acknowledge(true);
-        if (!this.requested && this.hint <= this.cursor) return;
+        retriedLag = !!await this.activity?.acknowledge(true);
+        if (!retriedLag && !this.requested && this.hint <= this.cursor) return;
       }
       const types = this.supportsContent ? ['log', 'work', 'content'] : ['log', 'work'];
       if (!this.subscription) {
@@ -117,7 +119,8 @@ export class RunnerPageStream {
         if (selected) {
           const { stream_id, subscription_id } = this.subscription;
           this.activity = new ActivitySync(selected.store, selected.capability, { stream_id, subscription_id },
-            (operation, fields) => this.request<ActivityReply>(operation, fields));
+            (operation, fields) => this.request<ActivityReply>(operation, fields),
+            selected.seconds, () => this.renewActivity());
           await this.activity.attach(this.subscription);
           // Don't retain the first page alongside the installed records.
           this.subscription = { stream_id, subscription_id };
@@ -160,7 +163,14 @@ export class RunnerPageStream {
         if (this.activity && !this.stopped) {
           await this.activity.apply(reply.structured_activity, reply.events, after, this.cursor,
             reply.caught_up, this.hint);
-          if (reply.caught_up && this.hint <= this.cursor) await this.activity.acknowledge();
+          if (reply.caught_up && this.hint <= this.cursor) {
+            const lagging = await this.activity.acknowledge();
+            // A commit can race the ack before its coalesced wake arrives.
+            if (lagging && !retriedLag) {
+              retriedLag = true;
+              this.requested = true;
+            }
+          }
         }
         if (this.hint > this.cursor) {
           this.hint = 0;

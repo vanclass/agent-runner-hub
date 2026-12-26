@@ -12,6 +12,14 @@ pub struct Capability {
     readiness_seconds: u64,
 }
 
+// Project only the deadline after matching the entire visual handoff contract.
+pub fn presentation_seconds(v: &Value) -> Option<u64> {
+    let seconds = v["readiness_seconds"].as_u64()?;
+    (v["version"] == 1 && v["operation"] == "presentation.activity_ack"
+        && v["field"] == "presentation_ready" && v["scope"] == "retained_activity_v1"
+        && seconds > 0 && seconds <= i32::MAX as u64 / 1000).then_some(seconds)
+}
+
 pub fn capability(v: &Value) -> Option<Capability> {
     let max_nodes = v["max_nodes"].as_u64()?;
     let readiness_seconds = v["readiness_seconds"].as_u64()?;

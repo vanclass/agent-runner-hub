@@ -4,7 +4,7 @@ import { executionTree, type Branch } from './executionTree';
 import { i18n, t, useHubTranslation, type MessageKey } from './i18n';
 import './executionActivity.css';
 
-type Source = Pick<ActivityStore, 'getSnapshot' | 'subscribe'>;
+type Source = Pick<ActivityStore, 'getSnapshot' | 'subscribe' | 'mount'>;
 type Disclosure = { stream: string; primary?: string; open: boolean; closed: Set<string> };
 const disclosures = new WeakMap<Source, Disclosure>();
 
@@ -141,6 +141,7 @@ function Row({ branch, depth, expanded, toggle, summary }: RowProps) {
 export const ExecutionActivity = memo(function ExecutionActivity({ activity }: { activity: Source }) {
   useHubTranslation();
   const snapshot = useSyncExternalStore(activity.subscribe, activity.getSnapshot);
+  useLayoutEffect(() => activity.mount(), [activity]);
   const tree = useMemo(() => snapshot && executionTree(snapshot.records), [snapshot]);
   const [, refresh] = useReducer(n => n + 1, 0);
   const saved = disclosures.get(activity);
@@ -161,7 +162,7 @@ export const ExecutionActivity = memo(function ExecutionActivity({ activity }: {
     disclosures.set(activity, view);
   }, [activity, snapshot, view]);
 
-  if (!tree?.primary || !snapshot) return null;
+  if (!tree?.primary || !snapshot || snapshot.presenting === false) return null;
   function rows(branches: Branch[], depth: number): React.ReactNode {
     return branches.map(branch => {
       const id = branch.sample.activity_id;

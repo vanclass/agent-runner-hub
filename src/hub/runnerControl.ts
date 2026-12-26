@@ -97,6 +97,7 @@ export type ControlSnapshot = { task_operations?: TaskOperation[]; state: 'conne
   observationCurrent?: boolean; coverage?: string[]; subscription?: number | null;
   deliveryIncomplete?: boolean; controlFailure?: string | null;
   structuredActivity?: import('./runnerStructuredActivity').ActivityCapability;
+  activityPresentationSeconds?: number;
   generatedImagesSupported?: boolean; presentationContent?: boolean; presentationSupported?: boolean; presentationGeneration?: number;
   terminalGeometrySupported?: boolean; terminalGeometryRecoverySupported?: boolean; features?: FeatureSnapshot };
 

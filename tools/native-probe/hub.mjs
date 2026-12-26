@@ -126,6 +126,7 @@ export async function runProbe(args, { smoke = false } = {}) {
   cases.push(singleEntryIssueCase(runnerRoot, values.get('--issue-target'), false));
   cases.push(singleEntryIssueCase(runnerRoot, values.get('--issue-target'), true));
   cases.push(issueSidebarLifecycle(values.get('--producer-source')));
+  if (process.platform === 'win32') cases.push(issueSidebarLifecycle(values.get('--producer-source'), 'activity'));
   if (process.platform === 'win32') cases.push(taskRecoveryToast(values.get('--producer-source')),
     taskRecoveryToast(values.get('--producer-source'), true),
     taskRecoveryToast(values.get('--producer-source'), false, 'observed'),

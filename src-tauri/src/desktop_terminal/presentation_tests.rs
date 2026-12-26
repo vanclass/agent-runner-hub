@@ -1,6 +1,17 @@
 use super::*;
 use std::sync::mpsc;
 #[test]
+fn conditional_activity_capability() {
+    let cap = json!({"version":1,"operation":"presentation.activity_ack","field":"presentation_ready",
+        "scope":"retained_activity_v1","readiness_seconds":15});
+    assert_eq!(presentation::activity::presentation_seconds(&cap), Some(15));
+    for key in ["version","operation","field","scope","readiness_seconds"] {
+        let mut bad = cap.clone();
+        bad[key] = json!(0);
+        assert_eq!(presentation::activity::presentation_seconds(&bad), None);
+    }
+}
+#[test]
 fn structured_negotiation_and_authenticated_wake() {
     let mut p = ready();
     p.snapshot.presentation_supported = true;
@@ -47,8 +58,31 @@ fn structured_page_and_ack_use_bound_projection() {
     assert!(serde_json::from_value::<presentation::Request>(args.clone()).is_err());
     args.as_object_mut().unwrap().remove("offset");
     packet["ready"] = json!(true);
-    let ack: presentation::Request = serde_json::from_value(args).unwrap();
+    let ack: presentation::Request = serde_json::from_value(args.clone()).unwrap();
     assert_eq!(ack.response(&packet).unwrap(), json!({"ready":true,"stream_id":"b".repeat(32),"subscription_id":"c".repeat(32)}));
+    assert!(serde_json::to_value(&ack).unwrap().get("presentation_ready").is_none());
+    for invalid in [json!(null), json!(1), json!("true")] {
+        args["presentation_ready"] = invalid;
+        assert!(serde_json::from_value::<presentation::Request>(args.clone()).is_err());
+    }
+    for flag in [true, false] {
+        args["presentation_ready"] = json!(flag);
+        let ack: presentation::Request = serde_json::from_value(args.clone()).unwrap();
+        packet["presenting"] = json!(1);
+        assert!(ack.response(&packet).is_err());
+        packet["presenting"] = json!(flag);
+        assert_eq!(ack.response(&packet).unwrap()["presenting"], flag);
+        let mut p = ready();
+        p.snapshot.presentation_supported = true;
+        p.snapshot.structured_activity = presentation::activity::capability(
+            &json!({"version":1,"max_nodes":512,"readiness_seconds":15}));
+        let generation = p.snapshot.presentation_generation;
+        let (tx, _) = mpsc::channel();
+        assert!(p.presentation_request(ack.clone(), generation, tx.clone(), "private").is_err());
+        p.snapshot.activity_presentation_seconds = Some(15);
+        let wire = p.presentation_request(ack, generation, tx, "private").unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&wire).unwrap()["presentation_ready"], flag);
+    }
 }
 #[test]
 fn structured_read_preserves_v1_on_malformed_delta() {

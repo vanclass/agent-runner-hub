@@ -259,6 +259,8 @@ async function restartDuringWork(browser, hub, installation, idle) {
 }
 
 export function issueSidebarLifecycle(source, removalPresentation = false) {
+  const activity = removalPresentation === 'activity';
+  if (activity) removalPresentation = false;
   const soundOnly = removalPresentation === 'sound';
   const startupDefaults = removalPresentation === 'startup-defaults';
   const settingsReservation = startupDefaults || removalPresentation === 'settings-reservation';
@@ -269,13 +271,14 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
   if (completion || domainContinuity) removalPresentation = false;
   let installation, producer, executableSha256, sound;
   return defineNativeCase({
-    id: startupDefaults ? 'startup-defaults' : repeatRestart ? 'restart-all-again' : tabRun ? 'issue-tab-run' : settingsReservation ? 'issue-settings-reservation' : soundOnly ? 'issue-completion-sound' : completion ? 'issue-completion-toast'
+    id: activity ? 'issue-activity' : startupDefaults ? 'startup-defaults' : repeatRestart ? 'restart-all-again' : tabRun ? 'issue-tab-run' : settingsReservation ? 'issue-settings-reservation' : soundOnly ? 'issue-completion-sound' : completion ? 'issue-completion-toast'
       : domainContinuity ? 'domain-work-continuity'
         : removalPresentation ? 'runner-removal-presentation' : 'issue-sidebar-lifecycle',
-    presentation: removalPresentation ? 'nonactivating' : 'background',
+    presentation: removalPresentation || activity ? 'nonactivating' : 'background',
     async ready(browser, { profile, executable }) {
       installation = path.join(profile, 'issue-sidebar');
-      producer = await stageProducer(source, installation, completion);
+      producer = await stageProducer(source, installation, completion || activity);
+      if (activity) await fs.writeFile(path.join(installation, 'signals/retained'), '', { flag: 'wx' });
       if (settingsReservation) await fs.writeFile(path.join(installation, 'signals/settings'), '', { flag: 'wx' });
       const hash = createHash('sha256');
       for await (const chunk of createReadStream(executable)) hash.update(chunk);
@@ -296,7 +299,8 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
       await readyInstalledHub(browser, installation);
       if (soundOnly) await browser.execute(observePlayback, false);
     },
-    async run(browser) {
+    async run(browser, displayed = false) {
+      if (activity && displayed !== true) return {};
       let root, ready, holdingForCapture = false;
       try {
         const { tabs, terminal, settings } = new HubActions(browser);
@@ -475,6 +479,17 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
           submission_request_id: initial.admission.id });
         assert.equal(work.receipt.reply.work.started_event_id, 0, 'Live Interpreter must precede retrospective Work start');
         observed('initial-live', { initial, first, work });
+        if (activity) {
+          observed('panel', await mountedRunner(browser, 'activity'));
+          await browser.waitUntil(() => browser.execute(() => !!document.querySelector('.execution-activity')),
+            { timeout: commandMs, timeoutMsg: 'No presentation grant during Interpretation' });
+          await fs.writeFile(path.join(signals, 'peer'), '', { flag: 'wx' });
+          await browser.waitUntil(() => browser.execute(() => {
+            document.querySelector('.execution-row[aria-expanded=false]')?.click();
+            return !!document.querySelector('.execution-tree');
+          }), { timeout: commandMs, timeoutMsg: 'Missing concurrent Activity' });
+          observed('expanded', await mountedRunner(browser, 'activity'));
+        }
         if (removalPresentation) {
           await tabs.requestRemoval(connection.tab);
           assert.ok(await tabs.removalPrompt(), 'Active work must confirm with the preference disabled');
@@ -501,6 +516,43 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
         const gate = { issueRun: id, revision: wait.execution.state_revision, thread: original.thread_id,
           turn: original.turn_id, turnCount: 1 };
         observed('before-reply', { wait, gate });
+        if (activity) {
+          const hub = new HubActions(browser);
+          const inspect = async () => {
+            const log = (await terminal.buffer()).full;
+            const markdown = await browser.execute(() => [...document.querySelectorAll('.mixed-output')]
+              .filter(node => node.checkVisibility()).map(node => ({
+                detail: node.querySelector('strong')?.textContent,
+                link: node.querySelector('a')?.getAttribute('href'),
+                text: node.innerText.slice(-1500),
+              })));
+            return { view: await mountedRunner(browser, 'activity'), markdown,
+              commentary: log.split('Checking 1').length - 1, answers: log.split('Answer 1').length - 1 };
+          };
+          await hub.wait(() => browser.execute(() =>
+            !!document.querySelector('.execution-state[data-status=waiting_for_input]')), 'Missing input wait');
+          const waiting = await inspect();
+          await browser.execute(() => document.querySelector('.execution-row[aria-expanded=false]')?.click());
+          observed('wait-panel', waiting);
+          assert.equal(waiting.view.presenting, true);
+          assert.equal(waiting.view.records.some(([, status, elapsed]) =>
+            status === 'waiting_for_input' && !elapsed?.running), true);
+          const concurrent = await inspect();
+          observed('concurrent', concurrent);
+          assert.ok(concurrent.view.records.some(([, status]) => status === 'waiting_for_input'));
+          assert.ok(concurrent.view.records.some(([, status, elapsed]) => status === 'running' && elapsed?.running));
+          await hub.draft('runner', exactReply);
+          await hub.submit('runner');
+          const resumed = await waitSample(browser, connection, root, 'Live after Hub reply', s =>
+            live(s) && s.execution.issue_run_id === id && s.execution.interpreter.turn_id !== original.turn_id);
+          observed('resumed-panel', await inspect());
+          await releasePeer(ready);
+          const settled = await waitSample(browser, connection, root, 'Second input wait',
+            s => discussion(s, resumed.execution.state_revision, id));
+          const second = await inspect();
+          observed('second-panel', second);
+          return { executableSha256, producer, binding, first, waiting, concurrent, resumed, settled, second };
+        }
         // Atomic one-shot delivery of authority only. The bootstrap owns the sole text.
         const staged = path.join(signals, 'reply.tmp');
         await fs.writeFile(staged, JSON.stringify(gate), { flag: 'wx' });
@@ -532,7 +584,7 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
         return { executableSha256, producer, isolation: ready, binding, idle,
           initial, first, work, wait, gate, resumed, committed, settled, closure };
       } catch (error) {
-        if (settingsReservation && !ready) {
+        if ((settingsReservation || activity) && !ready) {
           const children = path.join(installation, 'children');
           for (const name of await fs.readdir(children).catch(() => [])) {
             if (!/^[a-f0-9]{32}$/.test(name)) continue;
@@ -552,6 +604,7 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
       }
     },
     async observe(browser) {
+      if (activity) return this.run(browser, true);
       const dialog = await browser.execute(() => {
         const node = document.querySelector('.tab-close-dialog[open]');
         if (!node) return null;

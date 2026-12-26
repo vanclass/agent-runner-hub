@@ -24,11 +24,29 @@ export type ActivityProgress = { sync_id: string; resync_required: boolean; cove
 export type Delta = { type: 'structured_activity'; sequence: number; commit_sequence: number } &
   ({ action: 'upsert'; record: ActivityRecord } | { action: 'retire'; activity_id: string } | { action: 'coverage' } & Coverage);
 export type Binding = { stream_id: string; subscription_id: string };
-export type ActivityReply = Binding & { structured_activity?: Page; ready?: boolean };
-type Snapshot = Readonly<Coverage & { stream: string; records: ReadonlyMap<string, ActivitySample> }>;
+export type ActivityReply = Binding & { structured_activity?: Page; ready?: boolean; presenting?: boolean };
+type Snapshot = Readonly<Coverage & { stream: string; records: ReadonlyMap<string, ActivitySample>;
+  presenting?: boolean }>;
 
 // Retain a stable subscription surface across stream replacement. Only ActivitySync writes.
 export class ActivityStore {
+  private panel: 'selected' | 'background' | 'unavailable' = 'unavailable';
+  onDemand?: () => void;
+  mount() {
+    this.panel = 'selected';
+    this.onDemand?.();
+    return () => {
+      if (this.panel === 'selected') this.panel = 'background';
+    };
+  }
+  unavailable() {
+    if (this.panel === 'unavailable') return;
+    this.panel = 'unavailable';
+    this.onDemand?.();
+  }
+  canPresent(granted: boolean) {
+    return this.panel === 'selected' || granted && this.panel === 'background';
+  }
   private listeners = new Set<() => void>();
   private current?: Snapshot;
   getSnapshot = () => this.current;
@@ -58,6 +76,8 @@ function unchanged(a: ActivitySample | undefined, b: ActivityRecord) {
     a.kind === b.kind && a.status === b.status && a.settlement === b.settlement && equalFields(a.associations, b.associations);
 }
 
+const finished = new Set(['completed', 'failed', 'cancelled', 'stopped', 'exited', 'settled']);
+
 export class ActivitySync {
   private stopped = false;
   private sync?: string;
@@ -66,11 +86,39 @@ export class ActivitySync {
   private staged = new Map<string, ActivitySample | null>();
   private pendingAck = false;
   private renewAfter = Infinity;
+  private expires = 0;
+  private timer?: number;
+  private visualPending = false;
+  private claiming = false;
   private through = 0;
   private get current() { return this.store.getSnapshot(); }
 
   constructor(private readonly store: ActivityStore, private readonly cap: ActivityCapability,
-    private readonly binding: Binding, private readonly request: (operation: string, args: object) => Promise<ActivityReply>) {}
+    private readonly binding: Binding, private readonly request: (operation: string, args: object) => Promise<ActivityReply>,
+    private readonly seconds?: number, private readonly schedule?: () => void) {
+    if (seconds) store.onDemand = () => {
+      if (!this.current || this.desired === (this.claiming || !!this.current.presenting)) return;
+      this.visualPending = true;
+      schedule?.();
+    };
+  }
+
+  private get desired() {
+    if (!this.seconds || this.current?.coverage !== 'complete' ||
+      !this.store.canPresent(!!this.current.presenting && this.expires > performance.now())) return false;
+    for (const item of this.current.records.values()) {
+      if (item.settlement !== 'settled' && !finished.has(item.status)) return true;
+    }
+    return false;
+  }
+
+  private grant(expires = 0) {
+    this.expires = expires;
+    window.clearTimeout(this.timer);
+    const current = this.current;
+    if (current && this.seconds && current.presenting !== !!expires)
+      this.store.publish({ ...current, presenting: !!expires });
+  }
 
   private async invoke(operation: string, args: object = {}) {
     const reply = await this.request(operation, { ...this.binding, ...args });
@@ -108,7 +156,8 @@ export class ActivitySync {
     this.sync = first.sync_id;
     this.watermark = this.through = first.snapshot_sequence;
     this.pendingAck = first.coverage === 'complete';
-    this.store.publish({ stream: this.binding.stream_id, records, coverage: first.coverage, reasons: first.reasons });
+    this.store.publish({ stream: this.binding.stream_id, records, coverage: first.coverage, reasons: first.reasons,
+      presenting: this.seconds ? false : undefined });
     if (!this.pendingAck) await this.ack(false);
   }
 
@@ -119,6 +168,8 @@ export class ActivitySync {
     this.pendingAck = false;
     this.renewAfter = Infinity;
     const invalidate = this.sync && this.current?.coverage === 'complete';
+    this.visualPending = false;
+    this.grant();
     this.store.publish();
     try {
       if (invalidate) await this.ack(false);
@@ -171,31 +222,83 @@ export class ActivitySync {
     if (changed) this.store.publish({ ...current, records: changed });
   }
 
-  // WG8 acknowledges applied data only. A future active consumer can request lease renewal.
+  // One grant timer per presenting session. Keep the original expiry armed while
+  // the serialized reader is busy, including while a renewal is outstanding.
+  private arm() {
+    window.clearTimeout(this.timer);
+    if (!this.expires || this.stopped) return;
+    const due = Math.min(this.renewAfter, this.expires);
+    this.timer = window.setTimeout(() => {
+      if (this.stopped) return;
+      if (performance.now() >= this.expires) {
+        this.grant();
+        this.visualPending = this.desired;
+      } else if (performance.now() >= this.renewAfter) {
+        this.visualPending = true;
+        this.renewAfter = Infinity;
+        this.arm();
+      } else return this.arm();
+      if (this.visualPending) this.schedule?.();
+    }, Math.ceil(due - performance.now()));
+  }
+
+  get demand() {
+    return !this.commit && this.current?.coverage === 'complete' && this.visualPending;
+  }
+
   get renewalDue() {
     return !this.commit && this.current?.coverage === 'complete' && performance.now() >= this.renewAfter;
   }
 
   async acknowledge(renew = false) {
     if (this.stopped || this.commit || this.current?.coverage !== 'complete' ||
-      !(this.pendingAck || renew && this.renewalDue)) return;
+      !(this.pendingAck || this.visualPending || renew && this.renewalDue)) return;
+    this.visualPending = false;
     this.renewAfter = Infinity;
     this.pendingAck = false;
-    await this.ack(true);
+    return this.ack(true);
   }
 
   private async ack(synchronized: boolean) {
     if (this.stopped) return;
     const started = performance.now();
+    const visual = synchronized && this.desired;
+    this.claiming = visual;
+    const flag = this.seconds && (visual || this.expires) ? { presentation_ready: visual } : {};
     try {
-      const reply = await this.invoke('activity_ack', { sync_id: this.sync, through_sequence: this.through, synchronized });
-      if (synchronized && reply.ready) this.renewAfter = started + this.cap.readiness_seconds * 1000 * 0.75;
-      else if (synchronized) this.pendingAck = true;
-    } catch { this.pendingAck = synchronized; }
+      const reply = await this.invoke('activity_ack', {
+        sync_id: this.sync, through_sequence: this.through, synchronized, ...flag });
+      if (this.stopped || !synchronized) return;
+      this.pendingAck = !reply.ready;
+      const duration = (this.seconds ?? this.cap.readiness_seconds) * 1000;
+      if (reply.ready) this.renewAfter = started + duration * 0.75;
+      if (!this.seconds) return;
+      const deadline = reply.ready ? started + duration : this.expires;
+      if (visual && reply.presenting && deadline > performance.now()) {
+        // The panel can disappear while the initial request is outstanding.
+        // Return a late grant on this binding before publishing anything.
+        if (!this.desired) {
+          this.expires = deadline;
+          this.visualPending = true;
+          return;
+        }
+        this.grant(deadline);
+        this.arm();
+      } else this.grant();
+      return visual && !reply.ready;
+    } catch {
+      if (this.stopped) return;
+      this.pendingAck = synchronized;
+      this.arm();
+    } finally {
+      this.claiming = false;
+    }
   }
 
   dispose() {
     this.stopped = true;
+    this.store.onDemand = undefined;
+    window.clearTimeout(this.timer);
     this.staged.clear();
     this.store.publish();
   }

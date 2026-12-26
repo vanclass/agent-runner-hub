@@ -60,8 +60,7 @@ export function Workspace({ returnToProduct, runner, session, ownsLog, installat
       <RunnerImagePreviews images={session.control.images}
         inline={session.control.snapshot.presentationContent === true} />
     </div>}
-    {!singleEntry && session && !session.pendingProduct && !session.control.language.confirming &&
-      session.control.snapshot.observation?.run_mode !== 'language-run' &&
+    {!singleEntry && session?.supportsActivityPanel &&
       <ExecutionActivity key={workspaceKey} activity={session.presentation.pages.activity} />}
     </div>
     {singleEntry ? <SingleEntryQuickSettings entry={entry} onSelectRunner={onSelectRunner} installationRoot={installation?.root} />

@@ -46,7 +46,9 @@ pub enum Request {
     Sync { api_version: u64, subscription_id: String, stream_id: String },
     #[serde(rename = "presentation.activity_ack")]
     Ack { api_version: u64, subscription_id: String, stream_id: String, sync_id: String,
-        through_sequence: u64, synchronized: bool },
+        through_sequence: u64, synchronized: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "visual_flag")]
+        presentation_ready: Option<bool> },
     #[serde(rename = "presentation.read")]
     Read { api_version: u64, subscription_id: String, after_sequence: u64 },
     #[serde(rename = "presentation.unsubscribe")]
@@ -54,7 +56,14 @@ pub enum Request {
 }
 #[path = "structured_activity.rs"]
 pub(super) mod activity;
+fn visual_flag<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<bool>, D::Error> {
+    bool::deserialize(input).map(Some)
+}
+
 impl Request {
+    pub(super) fn visual(&self) -> bool {
+        matches!(self, Self::Ack { presentation_ready: Some(_), .. })
+    }
     pub(super) fn structured(&self) -> bool {
         matches!(self, Self::Subscribe { structured_activity_version: Some(_), .. }
             | Self::Page { .. } | Self::Sync { .. } | Self::Ack { .. })
@@ -99,6 +108,9 @@ impl Request {
                 let mut reply = json!({"subscription_id":subscription_id, "stream_id":stream_id});
                 if matches!(self, Self::Ack { .. }) {
                     reply["ready"] = packet["ready"].as_bool().ok_or("Invalid Activity acknowledgement")?.into();
+                    if self.visual() {
+                        reply["presenting"] = packet["presenting"].as_bool().ok_or("Invalid presentation grant")?.into();
+                    }
                 } else {
                     let page = &packet["structured_activity"];
                     if !activity::page(page) || matches!(self, Self::Page { sync_id, offset, .. }

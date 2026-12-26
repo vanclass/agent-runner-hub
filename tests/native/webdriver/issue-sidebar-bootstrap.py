@@ -64,6 +64,38 @@ def main():
                                          codex_home=str(profile.home.resolve()))
     harness.runner._persist_runner_state(harness.state)
     controller = harness.runner._interactive_controller
+    retained = (installation / "signals/retained").exists()
+    if retained:
+        import sys
+        from runner.interactive.retained_backend import build_retained_interactive_backend
+        from prompt_toolkit.input.defaults import create_pipe_input
+        from contextlib import ExitStack
+        from tests.test_main_buffer_interactive_backend import _control
+        from tests.support.issue_run import system_acceptance
+        from runner.presentation.realtime_pipeline import agent_message
+        resources = ExitStack()
+        controller.backend = build_retained_interactive_backend(
+            is_tty=True, stdout=sys.stdout, hub_presentation=True,
+            prompt_input=resources.enter_context(create_pipe_input()), terminal_control_owner=_control())
+        resources.callback(controller.backend.close)
+        controller.backend.start(startup_timeout_seconds=10)
+        harness.runner.console.set_output_sink(controller.backend)
+        harness.watchdog_seconds = 180
+        save = system_acceptance.save_json
+        answers = []
+
+        def provide(path, value):
+            if (path.name == "fixture-discussion-request.json" and value["kind"] == "discussion"
+                    and "IssueRun Issue Interpreter discussion Turn." in value["instruction"]):
+                index = len(answers) + 1
+                answer = f"Answer {index} with **detail**\n\n[Source](https://example.org/{index})"
+                answers.append(answer)
+                value["response"] = json.dumps(dict(json.loads(value["response"]), response_text=answer))
+                harness.runner.console.emit_presentation_batch(
+                    agent_message(value["invocation_id"], f"Checking {index}"))
+            return save(path, value)
+
+        resources.enter_context(patch.object(system_acceptance, "save_json", side_effect=provide))
     controller.retain_context(harness.state, None, None)
     harness.process.retain_history = True
     release = repository.root / "local/profiles/codex/accounts/selected-account/fixture-turn-release"
@@ -91,6 +123,7 @@ def main():
         harness.runner.attach_local_control(channel)
         worker = threading.Thread(target=consume)
         worker.start()
+        operation = None
         try:
             save_json(signals / "ready.json", {
                 "pid": os.getpid(), "runnerSession": harness.state.identity.session_id,
@@ -104,6 +137,10 @@ def main():
             })
             reply = signals / "reply.json"
             while not channel.closed and not stop.wait(0.05) and not (signals / "stop").exists():
+                if retained and operation is None and (signals / "peer").exists():
+                    operation = controller.backend.begin_active_operation(
+                        operation_identity="export", operation_category="workload_export", phase_label="Fixture export")
+                    assert operation is not None
                 if reply.is_file():
                     expected = json.loads(reply.read_bytes())
                     reply.rename(signals / "reply-consumed.json")
@@ -115,8 +152,12 @@ def main():
             stop.set()
             if release.parent.is_dir():
                 release.touch()
+            if retained and operation is not None:
+                controller.backend.retire_active_operation(operation)
             worker.join(5)
             harness.close()
+            if retained:
+                resources.close()
             worker.join(10)
             assert not worker.is_alive()
             assert not errors, errors

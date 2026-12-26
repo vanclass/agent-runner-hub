@@ -17,6 +17,14 @@ export function mountedRunner(browser, operation, argument) {
       const identity = { tab, session: session.control.sessionId };
       switch (operation) {
         case 'identity': return identity;
+        case 'activity': {
+          const store = session.presentation.pages.activity;
+          const state = store.getSnapshot();
+          return { seconds: session.control.snapshot.activityPresentationSeconds,
+            panel: document.querySelector('.execution-activity')?.innerText,
+            coverage: state?.coverage, presenting: state?.presenting,
+            records: [...state?.records.values() ?? []].map(r => [r.kind, r.status, r.elapsed]) };
+        }
         case 'reservation-root-plan': {
           const { config, snapshot } = session.control;
           if (identity.session !== argument.session || snapshot.features?.generation !== argument.generation

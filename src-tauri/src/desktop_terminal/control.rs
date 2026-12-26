@@ -330,6 +330,7 @@ pub struct Snapshot {
     pub presentation_supported: bool,
     pub presentation_content: bool,
     pub structured_activity: Option<presentation::activity::Capability>,
+    pub activity_presentation_seconds: Option<u64>,
     pub presentation_generation: u64,
     pub terminal_geometry_supported: bool,
     pub terminal_geometry_recovery_supported: bool,
@@ -343,6 +344,7 @@ impl Default for Snapshot {
             references: References::default(),
             clipboard_staging: false, generated_images_supported: false, features: features::Features::default(),
             structured_activity: None,
+            activity_presentation_seconds: None,
             presentation_content: false, presentation_supported: false, presentation_generation: 0, terminal_geometry_supported: false,
             terminal_geometry_recovery_supported: false }
     }
@@ -436,6 +438,7 @@ impl Protocol {
         self.snapshot.presentation_supported = false;
         self.snapshot.presentation_content = false;
         self.snapshot.structured_activity = None;
+        self.snapshot.activity_presentation_seconds = None;
         self.snapshot.terminal_geometry_supported = verified.snapshot.terminal_geometry_supported;
         self.snapshot.terminal_geometry_recovery_supported = verified.snapshot.terminal_geometry_recovery_supported;
         self.snapshot.state = "connecting".into();
@@ -549,6 +552,7 @@ impl Protocol {
         if generation != self.snapshot.presentation_generation || self.snapshot.state != "ready"
             || !self.snapshot.presentation_supported || self.recovering_direct()
             || request.structured() && self.snapshot.structured_activity.is_none()
+            || request.visual() && self.snapshot.activity_presentation_seconds.is_none()
             || matches!(&request, presentation::Request::Subscribe { types, .. }
                 if !self.snapshot.presentation_content && types.iter().any(|kind| kind == "content"))
             || self.pending.values().any(|p| p.presentation.as_ref().is_some_and(|d| d.completion.is_some())) {
@@ -778,6 +782,8 @@ impl Protocol {
         self.snapshot.references.media_capability = references::MediaCapability::read(&capabilities["reference_media_selection"]);
         self.snapshot.features.discover(capabilities);
         self.snapshot.structured_activity = presentation::activity::capability(&capabilities["structured_activity"]);
+        self.snapshot.activity_presentation_seconds = presentation::activity::presentation_seconds(
+            &capabilities["activity_presentation"]);
         self.snapshot.presentation_supported = presentation::supported(&capabilities["presentation"]);
         self.snapshot.presentation_content = self.snapshot.presentation_supported
             && capabilities["presentation"]["types"].as_array().is_some_and(|types|
