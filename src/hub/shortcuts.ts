@@ -72,7 +72,8 @@ function isEditable(target: EventTarget | null) {
   return target instanceof HTMLElement && target.isContentEditable;
 }
 
-type ShortcutActions = { assign: () => void; select: (id: string | null) => void; selectedId: string | null };
+type ShortcutActions = { assign: () => void; select: (id: string | null) => void; selectedId: string | null;
+  logSearch: import('./retainedSearch').RetainedSearch };
 export function useHubShortcuts(shortcuts: ShortcutMap, runnerIds: readonly string[], canAssign: boolean, actions: ShortcutActions) {
   const current = useRef({ shortcuts, runnerIds, canAssign, actions });
   current.current = { shortcuts, runnerIds, canAssign, actions };
@@ -103,9 +104,23 @@ export function useHubShortcuts(shortcuts: ShortcutMap, runnerIds: readonly stri
       }
       const logContext = logKeyContext(event.target);
       const logAction = logContext && logKeyAction(event, logContext);
+      const search = state.actions.logSearch;
+      if (logContext && search.snapshot().open && logAction &&
+        ['openSearch', 'previousMatch', 'nextMatch', 'escape'].includes(logAction)) {
+        stop(event); held.add(identity);
+        if (logAction === 'openSearch') search.page();
+        else if (logAction === 'escape') search.close();
+        else search.navigate(logAction === 'previousMatch');
+        return;
+      }
       if (logAction === 'latest' && event.key === 'Enter') return;
       if (logAction && !['top', 'latest', 'lineUp', 'lineDown', 'pageUp', 'pageDown'].includes(logAction)) return;
       const action = shortcutAction(event, state.shortcuts);
+      if (chord === 'Ctrl+Shift+F' && state.actions.selectedId && (!action || action === 'assign')) {
+        stop(event); held.add(identity);
+        if (!event.repeat) search.open();
+        return;
+      }
       if (!action) return;
       if (action === 'assign' && (!(event.target instanceof HTMLTextAreaElement)
         || event.target !== document.activeElement || !event.target.dataset.instruction || event.target.disabled)) return;

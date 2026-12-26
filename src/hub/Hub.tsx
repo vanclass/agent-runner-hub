@@ -41,6 +41,7 @@ import { loadRunnerInstallation, type InstallationDraft, type RunnerInstallation
 import { defaultShortcuts, useHubShortcuts } from './shortcuts';
 import type { RunnerView } from './model';
 import { visibleRunners, type RunnerPlacement } from './RunnerNavigation';
+import { RetainedSearch, SearchContext } from './retainedSearch';
 import './hub.css';
 
 export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerView[] }) {
@@ -95,6 +96,14 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
   const domains = useMemo(() => sessions.navigation.project(allRunners, domainDisplay),
     [sessions, allRunners, domainDisplay, navigation]);
   const runners = visibleRunners(domains);
+  const [logSearch] = useState(() => new RetainedSearch(setSelectedId));
+  useLayoutEffect(() => {
+    logSearch.sync(runners.flatMap(({ id, name }) => {
+      const pages = sessions.get(id)?.presentation.pages;
+      return pages ? [{ id, name, pages }] : [];
+    }), selectedId);
+  });
+  useLayoutEffect(() => () => logSearch.close(false), [logSearch]);
   const installation = sessions.poolSnapshot.installation;
   useLayoutEffect(() => {
     if (domainDisplay !== 'custom' || !installation || sessions.navigation.snapshot.customDomains) return;
@@ -169,7 +178,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
   const { issue: windowIssue, dialog: exitDialog, trayAvailable } =
     useHubWindowLifecycle(sessions, settleManagement, language, closeBehavior);
   useHubShortcuts(shortcuts, runners.map(runner => runner.id), selectedId === null && !!installation, {
-    selectedId,
+    selectedId, logSearch,
     select: id => { setSelectedId(id); requestAnimationFrame(() => {
       document.querySelector<HTMLElement>(id === null ? '.composer textarea' : '.runner-row.active .nav-row')?.focus();
     }); },
@@ -349,7 +358,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
         preferences.update({ sidebarWidth });
         refreshPreferences(revision => revision + 1);
       }} />
-      {selectedWorkspace}
+      <SearchContext.Provider value={logSearch}>{selectedWorkspace}</SearchContext.Provider>
       <HubOperationPanel rows={operations.rows} dismiss={operations.dismiss} externalUsage={operations.externalUsage}
         focusWorkspace={focusOperationWorkspace} />
     </div>}

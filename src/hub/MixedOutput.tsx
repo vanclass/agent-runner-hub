@@ -68,7 +68,7 @@ type Props = { page: Projection | { owner: { scrollTop?: number }; output: React
   historical: boolean; options: ITerminalOptions; viewport: RunnerLogViewportState;
   host: RefObject<HTMLDivElement>; onAway: (away: boolean) => void };
 
-const ProjectedLines = memo(function ProjectedLines({ blocks, lines, first, theme, copy, historical }:
+export const ProjectedLines = memo(function ProjectedLines({ blocks, lines, first, theme, copy, historical }:
   RangeProps & { lines: Projection['lines']; historical: boolean }) {
   if (!Array.isArray(lines)) {
     return lines.groups.map(group => <Group key={Math.floor(group.start / groupSize)} group={group}

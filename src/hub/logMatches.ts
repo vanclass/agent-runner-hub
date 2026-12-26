@@ -4,6 +4,7 @@ export type SearchOptions = { caseSensitive: boolean; wholeWord: boolean; regex:
 export type LogMatch = {
   source: 'terminal' | 'mixed';
   block: number;
+  rich?: number;
   text: string;
   start: number;
   end: number;

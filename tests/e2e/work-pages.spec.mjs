@@ -98,6 +98,137 @@ async function setup(page, mounted = false, quick = false, viewportFixture = fal
   }, [mounted ? await activePty(page) : undefined, content]);
 }
 
+test('retained search follows open tab order, exact historical hits and origin', async ({ page }) => {
+  await setup(page, true);
+  await page.evaluate(() => {
+    const { send, bind, packet } = window.pagesTest;
+    return send(bind(1, 'a') + packet('a', 'old targetX targetX') +
+      bind(2, 'b') + packet('b', 'recent targetX'));
+  });
+  const panel = page.locator('.runner-log-search'), input = panel.locator('input');
+  const rows = panel.locator('.log-search-results [aria-current]');
+  const groups = panel.locator('.log-search-group');
+  const host = page.locator('.terminal-host');
+  await expect(host).toContainText('recent targetX');
+  await host.locator('textarea').press('Control+f');
+  await panel.getByText('Current Runner', { exact: true }).click();
+  await input.fill('targetX');
+  await expect(panel.locator('output')).toHaveText('Matches 3 · Pages 2');
+  await expect(groups).toHaveCount(0);
+  await expect(rows.locator('small')).toHaveText(['Page 1', 'Page 2', 'Page 2']);
+  await expect(page.locator('.work-page-output')).toHaveCount(0);
+  await input.press('Escape');
+  await create(page);
+  const other = await activePty(page);
+  await page.evaluate(id => window.__nativeFixture.emit(id, '\r\norigin targetX\r\n'), other);
+  await expect(host).toContainText('origin targetX');
+  await page.evaluate(id => window.__nativeFixture.exit(id, 0), other);
+  await host.locator('textarea').press('Control+Shift+f');
+  await input.fill('recent');
+  await input.fill('targetX');
+  await expect(panel.locator('output')).toHaveText('Matches 4 · Pages 3 · Runners 2');
+  await expect(groups).toHaveText([/\(3\)/, /\(1\)/]);
+  await expect(host).toContainText('origin targetX');
+  await groups.last().click();
+  await expect(rows).toHaveCount(3);
+  await rows.last().click();
+  await expect(page.locator('.work-page-output')).toContainText('old targetX targetX');
+  const selected = page.locator('.work-page-output .xterm-selection > div').first();
+  await expect(selected).toBeVisible();
+  const left = () => selected.evaluate(el => el.offsetLeft);
+  const second = await left();
+  await expect(input).toHaveValue('targetX');
+  await expect(groups.last()).toHaveAttribute('aria-expanded', 'false');
+  await input.press('Shift+Enter');
+  await expect.poll(left).toBeLessThan(second);
+  await expect(rows.nth(1)).toHaveAttribute('aria-current', 'true');
+  await panel.getByRole('button', { name: 'Return to reading position' }).click();
+  await expect(panel).toHaveCount(0);
+  await expect(host).toContainText('origin targetX');
+});
+
+test('retained result scroll survives navigation and returns to the reading row', async ({ page }) => {
+  await setup(page, true);
+  await page.evaluate(() => {
+    const { send, bind, packet } = window.pagesTest;
+    const lines = (prefix) => Array.from({ length: 90 }, (_, i) => prefix + i).join('\r\n');
+    return send(bind(1, 'a') + packet('a', lines('previousX')) +
+      bind(2, 'b') + packet('b', lines('readingX')));
+  });
+  const live = page.locator('.terminal-host .xterm').first();
+  await expect(live).toContainText('readingX89');
+  await live.locator('textarea').press('Home');
+  await expect(live).toContainText('readingX0');
+  await live.locator('textarea').press('Control+Shift+f');
+  const panel = page.locator('.runner-log-search');
+  await panel.locator('input').fill('previousX');
+  const list = panel.locator('.log-search-results');
+  await expect(list).toContainText('previousX0');
+  await list.evaluate(el => { el.scrollTop = 1300; });
+  await list.getByText('54', { exact: true }).click();
+  await expect(page.locator('.work-page-output')).toContainText('previousX54');
+  await expect.poll(() => list.evaluate(el => el.scrollTop)).toBe(1300);
+  await panel.getByRole('button', { name: 'Return to reading position' }).click();
+  await expect(panel).toHaveCount(0);
+  await expect(live).toContainText('readingX0');
+});
+
+test('search reconciles rotation, live input, deletion and tab closure', async ({ page }) => {
+  await setup(page, true);
+  const rotate = (id, text) => page.evaluate(([id, text]) => {
+    const { send, bind, packet } = window.pagesTest;
+    return send(bind(id, text) + packet(text, text + ' needleX'));
+  }, [id, text]);
+  await rotate(1, 'alpha');
+  await expect(page.locator('.terminal-host')).toContainText('alpha');
+  await create(page);
+  const id = await activePty(page);
+  await page.evaluate(id => window.__nativeFixture.emit(id, '\r\nsecond needleX\r\n'), id);
+  const composer = page.locator('textarea[data-instruction]');
+  await composer.fill('uninterrupted draft');
+  await composer.press('Control+Shift+f');
+  const panel = page.locator('.runner-log-search'), input = panel.locator('input');
+  await input.fill('alpha');
+  await input.fill('needleX');
+  const count = panel.locator('output');
+  await expect(count).toHaveText('Matches 2 · Pages 2 · Runners 2');
+  await rotate(2, 'beta');
+  await expect(count).toHaveText('Matches 3 · Pages 3 · Runners 2');
+  await expect(panel.locator('small')).toHaveText(['Page 1', 'Page 2', 'Page 1']);
+  await expect(composer).toHaveValue('uninterrupted draft');
+  await composer.press('End');
+  await page.evaluate(id => window.__nativeFixture.emit(id, 'another needleX\r\n'), id);
+  await composer.pressSequentially(' plus');
+  await expect(composer).toHaveValue('uninterrupted draft plus');
+  await expect(count).toHaveText('Matches 4 · Pages 3 · Runners 2');
+  await panel.getByText(/alpha/).click();
+  const previous = page.locator('.work-pages').getByText('2', { exact: true });
+  await expect(page.locator('.work-page-output')).toContainText('alpha');
+  await previous.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Delete Page', exact: true }).click();
+  await expect(count).toHaveText('Matches 3 · Pages 2 · Runners 2');
+  await expect(panel).not.toContainText('alpha');
+  await tabAction(page.locator('.runner-row').last(), 'close');
+  if (await page.locator('.tab-close-dialog').isVisible()) await page.locator('.tab-close-confirm').click();
+  await expect(count).toHaveText('Matches 1 · Pages 1 · Runners 1');
+  await expect(input).toHaveValue('needleX');
+  await panel.getByText(/beta/).click();
+  await rotate(3, 'gamma');
+  await expect(count).toHaveText('Matches 2 · Pages 2 · Runners 1');
+  await expect(panel.locator('[aria-current=true]')).toContainText('beta');
+  await page.evaluate(() => {
+    const host = document.querySelector('.terminal-host');
+    let fiber = host[Object.keys(host).find(key => key.startsWith('__reactFiber$'))];
+    while (!fiber.memoizedProps?.session) fiber = fiber.return;
+    fiber.memoizedProps.session.presentation.pages.setCapacity(1);
+  });
+  await expect(count).toHaveText('Matches 1 · Pages 1 · Runners 1');
+  await expect(panel).not.toContainText('beta');
+  await expect(panel.locator('[aria-current=true]')).toHaveCount(0);
+  await input.press('Enter');
+  await expect(panel.locator('[aria-current=true]')).toContainText('gamma');
+});
+
 test('retired Runner keeps selected page and navigable original history until retry succeeds', async ({ page }) => {
   await setup(page, true);
   await page.evaluate(async () => {
@@ -261,6 +392,26 @@ for (const mode of ['task-run', 'issue-run', 'direct-run', 'pure-direct-run']) {
     expect(result.current).toEqual(['different']);
   });
 }
+
+test('retained matches agree with inactive and historical wrapped terminal occurrences', async ({ page }) => {
+  await setup(page);
+  const result = await page.evaluate(async () => {
+    const { pages, send, packet, bind } = window.pagesTest;
+    const { TerminalSearch } = await import('/src/hub/terminalSearch.ts');
+    const body = 'z'.repeat(57) + '\x1b[31mneedle needle\x1b[0m';
+    await send(bind(1, 'one') + packet('one', body) + bind(2, 'two') + packet('two', body));
+    const scan = index => pages.matches(pages.identity(index), /needle/g);
+    const inactive = scan(0), prior = scan(1), mounted = !!pages.viewer;
+    pages.select(1);
+    while (!pages.viewer.ready) await new Promise(requestAnimationFrame);
+    const rendered = new TerminalSearch(pages.viewer.terminal).find(/needle/g);
+    return { inactive, prior, mounted, rendered };
+  });
+  expect(result.mounted).toBe(false);
+  expect(result.prior.map(hit => hit.start)).toEqual([57, 64]);
+  expect(result.inactive).toEqual(result.prior);
+  expect(result.rendered).toEqual(result.prior);
+});
 
 test('parser rotates before payload, preserves modes and styles and accepts delayed bindings', async ({ page }) => {
   await setup(page);
@@ -555,6 +706,52 @@ test('cold agent messages use the mixed reader only on demand', async ({ page, c
   await expect(reader.locator('code')).toHaveText('one two');
   await expect(reader.locator('.terminal-line').first()).toContainText('**too large**');
   await expect(reader.locator('.terminal-line').first()).toContainText('literal **instruction**');
+});
+
+test('wide structured matches reveal horizontally in current and retained mixed output', async ({ page }) => {
+  const columns = Array.from({ length: 8 }, (_, i) => 'Field ' + i);
+  await imagePage(page, [null, { kind: 'comparison', data: {
+    title: 'Wide', columns, rows: [[...columns.slice(0, -1), 'farneedle']] },
+  }], { markdown: '# Bold **needle**\n\n~~~js\nconst needle = 2\n~~~' });
+  const mixed = page.locator('.mixed-output:visible');
+  const cell = mixed.locator('td').last();
+  await expect(cell).toHaveText('farneedle');
+  await mixed.evaluate(el => { el.style.width = '340px'; });
+  const inside = () => cell.evaluate(td => {
+    const range = new Range();
+    range.selectNodeContents(td);
+    const view = td.closest('.rich-body').getBoundingClientRect(), rect = range.getBoundingClientRect();
+    return rect.left >= view.left && rect.right <= view.right;
+  });
+  expect(await inside()).toBe(false);
+  await mixed.press('Control+f');
+  const input = page.locator('.runner-log-search input');
+  await input.fill('farneedle');
+  await expect.poll(inside).toBe(true);
+  await input.press('Escape');
+  await page.evaluate(() => {
+    const { send, bind, packet } = window.pagesTest;
+    return send(bind(2, 'two') + packet('two', 'next log'));
+  });
+  await expect(mixed).toHaveCount(0);
+  await page.keyboard.press('Control+Shift+f');
+  await input.fill('needle');
+  const rows = page.locator('.log-search-results button[aria-current]');
+  await expect(rows).toHaveCount(3);
+  await rows.last().click();
+  await expect.poll(inside).toBe(true);
+  const highlighted = () => page.evaluate(() => [...CSS.highlights.get('log-current') ?? []]
+    .map(range => range.startContainer.parentElement.closest('td,code,strong')?.tagName));
+  await expect.poll(highlighted).toEqual(['TD']);
+  await input.press('Enter');
+  await expect.poll(highlighted).toEqual(['STRONG']);
+  await input.press('Enter');
+  await expect.poll(highlighted).toEqual(['CODE']);
+  await mixed.getByRole('button', { name: 'Wide' }).click();
+  await expect(cell).toHaveCount(0);
+  await rows.last().click();
+  await expect.poll(highlighted).toEqual(['TD']);
+  await expect.poll(inside).toBe(true);
 });
 
 test('queued mixed updates cannot follow a new page or outlive a closed tab', async ({ page }) => {

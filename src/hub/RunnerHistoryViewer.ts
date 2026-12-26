@@ -12,6 +12,11 @@ type Page = { cells?: PageSnapshot; history?: HistoryPage; incomplete?: boolean;
   scrollTop?: number };
 type Mixed = ReturnType<PageContent['project']>;
 
+export function historyWarning(page?: Page) {
+  return page?.history?.incomplete ? t('lifecycle.historyCoverageIncomplete')
+    : page?.incomplete ? t('lifecycle.historyUnverified') : '';
+}
+
 class HistoryView {
   readonly terminal: Terminal;
   readonly logViewport: RunnerLogViewportState;
@@ -108,8 +113,7 @@ export class RunnerHistoryViewer {
 
   show(source: Terminal, page?: Page) {
     const snapshot = page?.history ?? page?.cells;
-    const warning = page?.history?.incomplete ? t('lifecycle.historyCoverageIncomplete')
-      : page?.incomplete ? t('lifecycle.historyUnverified') : '';
+    const warning = historyWarning(page);
     const suffix = warning ? '\r\n' + warning : '';
     const mixed = page?.cells && page.content?.active ? page.content.project(page.cells) : undefined;
     const previous = this.current;

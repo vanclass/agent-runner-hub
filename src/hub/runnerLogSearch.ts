@@ -3,6 +3,11 @@ import { MixedSearch } from './mixedSearch';
 import { searchPattern, type LogMatch, type SearchOptions } from './logMatches';
 import { TerminalSearch } from './terminalSearch';
 
+export function sameOccurrence(a: LogMatch, b: LogMatch) {
+  return a.source === b.source && a.block === b.block && a.rich === b.rich && a.start === b.start && a.end === b.end
+    && a.text.slice(0, a.end) === b.text.slice(0, b.end);
+}
+
 const emptyResults = { resultIndex: -1, resultCount: 0, results: [] as LogMatch[], invalid: false };
 
 export class RunnerLogSearch {
@@ -12,6 +17,26 @@ export class RunnerLogSearch {
   private recent: string[] = [];
   private mixed?: MixedSearch;
   private changes?: MutationObserver;
+  private integrated?: { pattern: RegExp; hit?: LogMatch; expanding?: boolean };
+
+  readingPosition() {
+    const { viewportY, baseY, cursorY } = this.terminal.buffer.active;
+    const top = this.state.open ? this.mixedOrigin ?? this.rows.returnLine()
+      : this.mixed?.root.scrollTop ?? viewportY;
+    const marker = !this.mixed && this.terminal.registerMarker(top - baseY - cursorY);
+    return {
+      read: () => marker && !marker.isDisposed ? marker.line : top,
+      release: () => { if (marker) marker.dispose(); },
+    };
+  }
+
+  restorePosition(top: number) {
+    if (this.mixed) this.mixed.restore(top);
+    else this.scroll?.(top);
+  }
+
+  get attached() { return !!(this.mixed || this.scroll); }
+  focusLog() { (this.mixed?.root ?? this.terminal).focus(); }
 
   attach(root: HTMLElement, moved: (root: HTMLElement) => void) {
     const mixed = this.mixed = new MixedSearch(root, moved);
@@ -19,6 +44,7 @@ export class RunnerLogSearch {
     this.refresh();
     return () => {
       mixed.clear();
+      this.integrated = undefined;
       if (this.mixed === mixed) {
         this.mixed = undefined;
         this.observeMixed();
@@ -33,6 +59,7 @@ export class RunnerLogSearch {
     const resized = this.terminal.onResize(this.refresh);
     return () => {
       this.scroll = undefined;
+      this.integrated = undefined;
       parsed.dispose();
       resized.dispose();
       this.rows.clear();
@@ -40,7 +67,7 @@ export class RunnerLogSearch {
   }
 
   private observeMixed() {
-    if (!this.mixed || !this.state.open || !this.state.query) {
+    if (!this.mixed || (!this.integrated && (!this.state.open || !this.state.query))) {
       this.changes?.disconnect();
       this.changes = undefined;
     } else if (!this.changes) {
@@ -51,8 +78,28 @@ export class RunnerLogSearch {
   }
 
   refresh = () => {
-    if (this.state.open && this.state.query) this.find(false);
+    if (this.integrated) this.preview(this.integrated.pattern, this.integrated.hit, this.integrated.expanding);
+    else if (this.state.open && this.state.query) this.find(false);
   };
+
+  preview(pattern?: RegExp, hit?: LogMatch, reveal = false) {
+    const renderer = this.mixed ?? this.rows;
+    this.integrated = pattern && { pattern, hit };
+    this.observeMixed();
+    if (!pattern) {
+      renderer.clear();
+      this.refresh();
+      return;
+    }
+    if (hit && reveal && this.mixed?.expand(hit)) {
+      this.integrated = { pattern, hit, expanding: true };
+      return;
+    }
+    const results = renderer.find(pattern, true);
+    if (!hit) return;
+    const index = results.findIndex(candidate => sameOccurrence(candidate, hit));
+    if (index >= 0) this.highlight(index, reveal);
+  }
 
   private state = {
     open: false, expanded: false, query: '', focusRequest: 0, ...emptyResults,
@@ -76,7 +123,7 @@ export class RunnerLogSearch {
     for (const listener of this.listeners) listener();
   }
 
-  open = () => {
+  open = (seed?: { query: string; options: SearchOptions }) => {
     const { open, focusRequest, query } = this.state;
     let selected = '';
     if (!open) {
@@ -91,7 +138,10 @@ export class RunnerLogSearch {
       }
     }
     this.update({ open: true, focusRequest: focusRequest + 1 });
-    if (!open) this.setQuery(selected || query);
+    if (seed) {
+      this.update({ options: seed.options });
+      this.setQuery(seed.query);
+    } else if (!open) this.setQuery(selected || query);
   };
 
   resume = () => {

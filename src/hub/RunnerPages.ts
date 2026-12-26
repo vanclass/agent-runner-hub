@@ -3,9 +3,10 @@ import { PageContent, type PageSnapshot } from './pageContent';
 import type { Anchor } from './runnerContent';
 import type { RangeValidity, SourceRange } from './runnerReplayRows';
 import { checkpoint, retained } from './hubAttachment';
-import { RunnerHistoryViewer } from './RunnerHistoryViewer';
+import { historyWarning, RunnerHistoryViewer } from './RunnerHistoryViewer';
 import type { RunnerLogViewportState } from './runnerLogViewportState';
 import { PageCells } from './runnerPageCells';
+import { retainedMatches } from './retainedMatches';
 import { ActivityStore } from './runnerStructuredActivity';
 import { boundaryLimit, RunnerPageStream, type PageSelector } from './runnerPageStream';
 import type { RunnerControl } from './runnerControl';
@@ -115,6 +116,45 @@ export class RunnerPages {
   get index() { return this.selected ? this.position(this.records.indexOf(this.selected)) : 0; }
   get viewer() { return this.history.active; }
   identity(index: number) { return index === 0 && !this.live ? this.source : this.records[this.position(index)]; }
+
+  get searchReader() { return (this.viewer?.logViewport ?? this.liveViewport).search; }
+
+  watchSearch(change: (page?: object) => void) {
+    const live = () => change(this.live ?? this.source);
+    const parsed = this.source.onWriteParsed(live);
+    const resized = this.source.onResize(live);
+    let controls = this.controls;
+    const unsubscribe = this.subscribe(() => {
+      if (controls === this.controls) return;
+      controls = this.controls;
+      change();
+    });
+    return () => {
+      parsed.dispose();
+      resized.dispose();
+      unsubscribe();
+    };
+  }
+
+  matches(identity: object, pattern: RegExp) {
+    const source = this.searchSource(identity);
+    return source ? retainedMatches(source, pattern) : [];
+  }
+
+  searchSource(identity: object) {
+    if (identity === (this.live ?? this.source)) {
+      const cells = this.live?.content?.active && this.capture?.snapshot();
+      const mixed = cells ? this.live?.content?.project(cells) : undefined;
+      return { terminal: this.source, mixed, warning: '' };
+    }
+    const page = this.records.find(item => item === identity);
+    if (!page || (!page.cells && !page.history)) return;
+    const { history, cells } = page;
+    const warning = historyWarning(page);
+    const mixed = !history && cells && page.content?.active ? page.content.project(cells) : undefined;
+    return { history, cells, warning, mixed: mixed && warning
+      ? { ...mixed, lines: [...cells!.lines, warning] } : mixed };
+  }
 
   state(): RunnerPageState {
     return { pages: this.records.map(({ key, selector, completed, links, history, incomplete }) =>

@@ -33,11 +33,11 @@ export class TerminalSearch {
     this.spans = [];
   }
 
-  find(pattern: RegExp) {
+  find(pattern: RegExp, decorate = true) {
     this.clear();
     const buffer = this.terminal.buffer.active;
     const results: LogMatch[] = [];
-    for (let row = 0; row < buffer.length;) {
+    for (let row = 0, logical = 0; row < buffer.length; logical++) {
       const block = row;
       const offsets: number[] = [];
       let text = '';
@@ -71,7 +71,11 @@ export class TerminalSearch {
         }
         return (segment + 1) * this.terminal.cols;
       };
-      for (const hit of occurrences(text, pattern, 'terminal', block)) {
+      for (const hit of occurrences(text, pattern, 'terminal', logical)) {
+        if (!decorate) {
+          results.push(hit);
+          continue;
+        }
         const start = position(hit.start, false);
         const end = position(hit.end - 1, true);
         const span = { row: block + Math.floor(start / this.terminal.cols),
