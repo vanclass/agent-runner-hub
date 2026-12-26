@@ -212,6 +212,25 @@ const componentValues: Readonly<Record<string, MessageKey>> = {
   'Metadata refresh': 'project.reviewFields.metadataRefresh',
 };
 
+export function ReviewTable({ children }: { children: React.ReactNode }) {
+  const { t } = useHubTranslation();
+  return <table className="review-comparison">
+    <thead><tr>
+      <th scope="col">{t('project.comparisonSetting')}</th>
+      <th scope="col">{t('project.reviewFields.before')}</th>
+      <th scope="col">{t('project.reviewFields.after')}</th>
+    </tr></thead>
+    <tbody>{children}</tbody>
+  </table>;
+}
+
+export function changeValue(row: Record<string, Json>, value: Json) {
+  if (row.protected !== true) return value;
+  const status = Object.entries(record(value)).filter(([key, item]) =>
+    ['present', 'replacement', 'configured'].includes(key) && typeof item === 'boolean');
+  return status.length ? Object.fromEntries(status) : null;
+}
+
 export function Review({ value, settingLabels, localizeFields }: {
   value: Json; settingLabels?: Record<string, string>; localizeFields?: boolean;
 }) {
@@ -223,13 +242,36 @@ export function Review({ value, settingLabels, localizeFields }: {
       Object.hasOwn(settingLabels, value.setting_id) && settingLabels[value.setting_id];
     const operation = typeof value.setting_id === 'string' && value.setting_id.startsWith('operation.')
       || typeof value.component === 'string' && typeof value.action === 'string';
+    function changes(items: Json[]) {
+      const rows = items.map(record);
+      if (!rows.some(row => typeof row.setting_id === 'string' &&
+        Object.hasOwn(row, 'before') && Object.hasOwn(row, 'after'))) return child(items);
+      return <ReviewTable>{rows.map((row, index) => {
+        const { setting_id: id, display_name: name, before, after, ...extra } = row;
+        if (typeof id !== 'string' || !Object.hasOwn(row, 'before') || !Object.hasOwn(row, 'after')) {
+          return <tr key={index}><td colSpan={3}>{child(items[index])}</td></tr>;
+        }
+        const title = name && settingLabels && Object.hasOwn(settingLabels, id) ? settingLabels[id] : name;
+        const cell = (value: Json) => {
+          const item = changeValue(row, value);
+          return id.startsWith('operation.') && typeof item === 'string' && Object.hasOwn(componentValues, item)
+            ? t(componentValues[item]) : child(item);
+        };
+        return <tr key={index}><th scope="row"><span>{title ? child(title) : id}</span>
+          {title && title !== id && <small>{id}</small>}
+          {!!Object.keys(extra).length && <div className="review-context">{child(extra)}</div>}
+        </th><td>{cell(before)}</td><td>{cell(after)}</td></tr>;
+      })}</ReviewTable>;
+    }
     return <dl>{Object.entries(value).map(([key, item]) => {
       const heading = localizeFields && reviewFieldLabel(key);
       const translated = localizeFields && operation && ['before', 'after', 'action', 'disposition'].includes(key)
         && typeof item === 'string' && Object.hasOwn(componentValues, item) && componentValues[item];
-      const content = key === 'display_name' && label ? label : translated ? t(translated) : item;
+      const content = key === 'display_name' && label ? label : translated ? t(translated)
+        : ['before', 'after', 'value', 'actual', 'approved'].includes(key) ? changeValue(value, item) : item;
       return <div key={key}><dt>{heading ? t(heading) : key.replaceAll('_', ' ')}</dt>
-        <dd>{child(content)}</dd></div>;
+        <dd>{localizeFields && (key === 'changes' || key === 'setting_changes') && Array.isArray(item)
+          ? changes(item) : child(content)}</dd></div>;
     })}</dl>;
   }
   return <>{typeof value === 'string' ? value : value == null ? '—' : JSON.stringify(value)}</>;

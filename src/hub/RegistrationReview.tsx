@@ -1,5 +1,5 @@
 import { useHubTranslation, type MessageKey } from './i18n';
-import { Review, reviewFieldLabel } from './ProjectDiagnostic';
+import { changeValue, Review, reviewFieldLabel } from './ProjectDiagnostic';
 import type { Json } from './projectManagement';
 import { asRecord } from './projectManagementResults';
 
@@ -38,7 +38,7 @@ export function RegistrationReview({ value, settingLabels }: { value: Json; sett
             return <div key={index}><dt>{t('project.reviewFields.details')}</dt><dd>{content(item)}</dd></div>;
           }
           return <div key={index}><dt>{row.label}</dt>
-            {row.value !== '' ? <dd>{content(row.value)}</dd> : <dd />}</div>;
+            {row.value !== '' ? <dd>{content(changeValue(row, row.value))}</dd> : <dd />}</div>;
         })}</dl>
       </section>;
     })}</div>;

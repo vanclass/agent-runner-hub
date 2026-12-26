@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useHubTranslation } from './i18n';
 import { managementRequest, type ManagementResponse } from './projectManagement';
-import { reviewFieldLabel } from './ProjectDiagnostic';
+import { ReviewTable, reviewFieldLabel } from './ProjectDiagnostic';
 
 type Scalar = boolean | string | number;
 type Value = Scalar | { protected: true; configured: boolean };
@@ -90,6 +90,12 @@ export function RepositorySettings({ state, disabled }: {
     change({ edits: { ...edits, [key]: next }, connection: undefined });
   }
   const review = reviewed?.review;
+  function reviewedValue(key: string, values: Fields) {
+    if (!Object.hasOwn(values, key)) return null;
+    const item = values[key];
+    if (typeof previous[key] === 'object' && typeof item !== 'object') return t('project.reviewFields.protected');
+    return display(item);
+  }
   return <section className="management-review repository-settings">
     <h3>{t('project.reviewFields.branch')} · {draft.branch || '—'}</h3>
     <details><summary>{t('project.members')}</summary>
@@ -144,10 +150,22 @@ export function RepositorySettings({ state, disabled }: {
         </select></label>}
     </fieldset>
     {review && <>
-      <h3>{t('project.repoReview')} · {review.projects.join(', ')} · {review.connection}</h3>
-      <dl>{fields.map(key => <div key={key}><dt>{label(key)}</dt>
-        <dd>{review.changed.includes(key) && <strong>{display(review.previous[key])} → </strong>}
-          {display(review.values[key])}</dd></div>)}</dl>
+      <h3>{t('project.repoReview')} · {draft.repository_id ?? draft.project}</h3>
+      <p><strong>{t('project.affectedProjects')}</strong> · {review.projects.join(', ')}</p>
+      {review.connection && <p>{t('project.connection')} · {review.connection}</p>}
+      <ReviewTable>
+        {Array.from(new Set([...Object.keys(review.previous), ...Object.keys(review.values)])).map(key => {
+          const changed = review.changed.includes(key);
+          const paired = Object.hasOwn(review.previous, key) && Object.hasOwn(review.values, key);
+          return <tr key={key} data-changed={changed}>
+            <th scope="row">{label(key)}
+              {(changed || paired) && <small>{t(changed ? 'project.modified' : 'project.retained')}</small>}
+            </th>
+            <td>{reviewedValue(key, review.previous)}</td>
+            <td>{reviewedValue(key, review.values)}</td>
+          </tr>;
+        })}
+      </ReviewTable>
     </>}
     {uncertain && !disabled && <p role="alert">{t('project.repoRetry')}</p>}
     <div className="management-buttons settings-commands">

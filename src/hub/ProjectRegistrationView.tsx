@@ -68,7 +68,10 @@ function InlineField({ field, information, active, browse, pickerPending, onChan
   useEffect(() => {
     if (!issue || disabled || focusedIssue.current === issue) return;
     focusedIssue.current = issue;
-    if (active) input.current?.focus({ preventScroll: true });
+    if (active) {
+      input.current?.focus({ preventScroll: true });
+      input.current?.scrollIntoView({ block: 'nearest' });
+    }
   }, [active, issue, disabled]);
   const label = field.label ? t(field.label) : field.entry.semantic_label || field.entry.label;
   const canSubmit = !disabled && (!information.pendingInline || information.pendingId === field.id);
@@ -93,7 +96,8 @@ function InlineField({ field, information, active, browse, pickerPending, onChan
 }
 
 export function ProjectRegistrationView({ view: page, entryPoint, attempt, title, active, disabled, information, edit, fieldEdit,
-  bindPathDestination, isCurrent, returnToManagement }: {
+  bindPathDestination, isCurrent, returnToManagement, children }: {
+  children: React.ReactNode;
   view: RegistrationView; entryPoint: RegistrationEntryPoint; disabled: boolean; title?: string; fieldEdit: boolean;
   attempt?: ProjectOperationAttempt;
   active: boolean; information: ReturnType<typeof useRegistrationInformation>;
@@ -196,6 +200,7 @@ export function ProjectRegistrationView({ view: page, entryPoint, attempt, title
     const target = section.current?.querySelector<HTMLElement>(selector)
       ?? section.current?.querySelector<HTMLElement>(inlineControl)
       ?? section.current?.querySelector<HTMLElement>('h2');
+    if (changedPhase) section.current?.querySelector('.registration-scroll')?.scrollTo(0, 0);
     target?.focus({ preventScroll: true });
   }, [active, focusReturn, locked, view.closed, view.interaction_id, view.phase]);
 
@@ -213,6 +218,19 @@ export function ProjectRegistrationView({ view: page, entryPoint, attempt, title
   const diagnostic = view.diagnostic ?? (result && result.outcome !== 'success'
     ? operationDiagnostic(result, attempt?.events ?? []) : undefined);
   const issues = distinctDiagnostics([view.presentation_diagnostic, ...(result ? operationPresentationDiagnostics(result) : [])]);
+  const commands = presentation.rows.filter(({ entry, select }) => !select && !entry.field && !entry.selection &&
+    (!view.selection_executes || !!action) && (entry.kind === 'back' || entry.kind === 'continue' ||
+      ['continue', 'cancel'].includes(entry.id) || choices?.includes(entry.id) ||
+      (view.review_id && entry.kind === 'execute')));
+  const fields = presentation.rows.filter(row => !commands.includes(row));
+  const scm = view.screen === 'link_existing_scm' && !view.entries.some(row => row.id === 'continue')
+    ? fields.find(row => row.select?.group === 'scm')?.select : undefined;
+
+  function applyEntry(method: string, params: Record<string, unknown>) {
+    if (information.hasEdits && !action) {
+      void information.submitInformation(undefined, undefined, { method, params });
+    } else void editAndRestore(method, params);
+  }
 
   return <section ref={section} className="management-registration" aria-busy={page.busy || information.working || !!pathPage}
     onFocusCapture={event => {
@@ -223,7 +241,13 @@ export function ProjectRegistrationView({ view: page, entryPoint, attempt, title
     data-registration-screen={view.screen} data-registration-draft={view.draft_id}
     data-registration-interaction={view.interaction_id} data-registration-review={view.review_id}
     data-registration-intent={view.intent} data-registration-operation={view.operation}>
+    <div className="registration-scroll">
     <h2 tabIndex={-1}>{title ?? t(entryPoint === 'unlink' ? 'project.eligibleProjects' : 'project.registration')}</h2>
+    {children}
+    {entryPoint === 'unlink' && !view.closed && !action && view.selection_executes &&
+      <p role="note">{t('project.unlinkSelection')}</p>}
+    {entryPoint === 'unlink' && !view.closed && (view.project_id || view.project_folder) &&
+      <div className="unlink-identity"><strong>{view.project_id}</strong><small>{view.project_folder}</small></div>}
     {result && <ProjectResultSummary operation={result} reviewed={attempt?.binding?.reviewed} />}
     {picker.error && <p role="alert">{t('project.pickPathFailed', { reason: tr(picker.error) })}</p>}
     {entryPoint === 'new' && action?.kind === 'input' && view.directory &&
@@ -241,7 +265,7 @@ export function ProjectRegistrationView({ view: page, entryPoint, attempt, title
       </div>)}
     {action?.kind === 'input' && !information.pendingInline && <div>
       <InputAction key={view.inputIdentity ?? view.interaction_id} inputId={inputId}
-        action={action} disabled={locked} edit={(method, params) => void editAndRestore(method, params)} />
+        formId={inputId + '-scalar'} action={action} disabled={locked} edit={(method, params) => void editAndRestore(method, params)} />
     </div>}
     {view.review != null && <RegistrationReview value={view.review} settingLabels={view.review_labels} />}
     {!!view.consequences?.length && <div className="management-review" role="note">
@@ -257,24 +281,45 @@ export function ProjectRegistrationView({ view: page, entryPoint, attempt, title
     </div>}
     {action?.kind === 'open_url' && /^https?:\/\//i.test(action.url) &&
       <a href={locked ? undefined : action.url} aria-disabled={locked} target="_blank" rel="noopener noreferrer">{t('project.openLink')}</a>}
-    {entryPoint === 'unlink' && !view.closed && !view.entries.length && <p>{t('project.noEligibleProjects')}</p>}
+    {entryPoint === 'unlink' && !action && !view.closed && !view.entries.length && <p>{t('project.noEligibleProjects')}</p>}
     {information.folderIssue && <p role="status">{t('project.typedFolderUnavailable')}</p>}
-    <form noValidate autoComplete="off" onSubmit={event => {
+    <form id={inputId + '-entries'} noValidate autoComplete="off" onSubmit={event => {
       event.preventDefault();
       if (information.canContinue) void information.submitInformation();
     }}>
-    {!!presentation.rows.length && <ul className="management-entries">{presentation.rows.map(({ entry, select }) => {
+    {!!fields.length && <ul className="management-entries">{fields.map(renderEntry)}</ul>}
+      {information.advanceIssue && <p role="status">{t('project.completeRegistrationInformation')}</p>}
+    </form>
+    {view.recovery != null && <details className="management-review"><summary>{t('project.recovery')}</summary>
+      <ResultEvidence value={view.recovery} /></details>}
+    {information.destinationUnavailable && <p role="status">{t('project.destinationUnavailable')}</p>}
+    </div>
+    <footer className="registration-commands">
+      {view.back_available && contextualBack && entryPoint !== 'unlink' &&
+        <button className="registration-back" disabled={locked}
+          onClick={() => void editAndRestore('registration.back')}>{t('menu.back')}</button>}
+      {!!commands.length && <ul>{commands.map(renderEntry)}</ul>}
+      {action?.kind === 'input' && !information.pendingInline &&
+        <button type="submit" form={inputId + '-scalar'} disabled={locked}>{t('project.submit')}</button>}
+      {information.showContinue && <div data-entry-id="continue">
+        <button type="submit" form={inputId + '-entries'} disabled={!information.canContinue}>
+          {information.continueLabel ?? t('project.continueRegistration')}
+        </button>
+      </div>}
+      {scm && <button type="button" disabled={locked || !scm.selected?.enabled}
+        onClick={() => scm.selected && applyEntry('registration.invoke', { action_id: scm.selected.id })}>
+        {t('project.continueRegistration')}
+      </button>}
+    </footer>
+  </section>;
+
+  function renderEntry({ entry, select }: typeof presentation.rows[number]) {
       const direct = entry.id === 'direct_file' && visibleEntries.some(row => row.id === 'browse_files' &&
         row.enabled && supportsRegistrationPath(row.selection));
       const selection = direct ? undefined : entry.selection;
       const field = entry.field;
       const scalar = information.fields.find(row => row.entry.id === entry.id);
       const canSet = fieldEdit && field?.continuation === 'registration.set';
-      function applyEntry(method: string, params: Record<string, unknown>) {
-        if (information.hasEdits && !action) {
-          void information.submitInformation(undefined, undefined, { method, params });
-        } else void editAndRestore(method, params);
-      }
       const set = canSet ? (value: typeof entry.choice) =>
         applyEntry('registration.set', { action_id: entry.id, value }) : undefined;
       const invoke = () => {
@@ -288,19 +333,23 @@ export function ProjectRegistrationView({ view: page, entryPoint, attempt, title
       const rowDisabled = locked || information.pendingInline || !entry.enabled ||
         (choices != null && !choices.includes(entry.id)) ||
         (field?.editable === false && (entry.kind === 'choice' || entry.kind === 'toggle' || entry.selected != null));
+      const unlinkTarget = entryPoint === 'unlink' && view.selection_executes && !action &&
+        !entry.field && !selection && !select && !disclosure(entry) && entry.kind !== 'back' &&
+        entry.interaction !== 'information' && entry.selected == null;
       return <li key={entry.registration_id ? JSON.stringify([id, entry.registration_id]) : id}
         className="management-entry project-registration-entry" data-entry-id={id} data-kind={entry.kind}
+        data-removal={unlinkTarget || (entryPoint === 'unlink' && choices?.includes(id) && id !== 'cancel' && entry.kind !== 'back')}
+        data-primary={entryPoint !== 'unlink' && !!view.review_id && entry.kind !== 'back' && !['back', 'cancel'].includes(id)}
         data-depth={depth} style={{ '--settings-depth': depth } as CSSProperties}>
-        {select ? <>
-          <ProjectSelection select={select} disabled={locked || information.pendingInline}
+        {unlinkTarget ? <>
+          <strong>{entryLabel(entry)}</strong>
+          <button type="button" disabled={rowDisabled} onClick={invoke}
+            aria-label={t('project.removeRegistration') + ' · ' + entryLabel(entry)}>
+            {t('project.removeRegistration')}
+          </button>
+        </> : select ? <ProjectSelection select={select} disabled={locked || information.pendingInline}
             invoke={choice => applyEntry('registration.invoke', { action_id: choice.id })}
             set={fieldEdit ? (control, value) => applyEntry('registration.set', { action_id: control.id, value }) : undefined} />
-          {select.group === 'scm' && view.screen === 'link_existing_scm' && !view.entries.some(row => row.id === 'continue') &&
-            <button type="button" disabled={locked || !select.selected?.enabled}
-              onClick={() => select.selected && applyEntry('registration.invoke', { action_id: select.selected.id })}>
-              {t('project.continueRegistration')}
-            </button>}
-        </>
           : scalar ? <InlineField field={scalar} information={information} active={active} pickerPending={picker.pending}
           browse={supportsRegistrationPath(selection) ? () => void browse(selection, id, true) : undefined}
           onSubmit={() => void submitField(id)}
@@ -321,16 +370,5 @@ export function ProjectRegistrationView({ view: page, entryPoint, attempt, title
           return projected?.semantic_label || projected?.label || id;
         }} />}
       </li>;
-    })}</ul>}
-      {information.advanceIssue && <p role="status">{t('project.completeRegistrationInformation')}</p>}
-      {information.showContinue && <div data-entry-id="continue"><button type="submit" disabled={!information.canContinue}>
-        {information.continueLabel ?? t('project.continueRegistration')}
-      </button></div>}
-    </form>
-    {view.recovery != null && <details className="management-review"><summary>{t('project.recovery')}</summary>
-      <ResultEvidence value={view.recovery} /></details>}
-    {information.destinationUnavailable && <p role="status">{t('project.destinationUnavailable')}</p>}
-    {view.back_available && contextualBack && entryPoint !== 'unlink' &&
-      <button disabled={locked} onClick={() => void editAndRestore('registration.back')}>{t('menu.back')}</button>}
-  </section>;
+  }
 }

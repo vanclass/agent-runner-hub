@@ -52,7 +52,8 @@ function bridge() {
           execution: { continuation: 'settings.apply', review_id: 'exact', account_required: !window.uncertain,
             accounts_method: 'settings.migration_accounts', conflict_role: 'merge_resolver' },
           review: { structure: { source: 'Studio/Game', destination: 'Studio', project: 'Game',
-            mode: 'local', branch: 'main', base: 'abc', tracked: { 'Game/start': 'start' },
+            mode: 'local', branch: 'main', base: 'abc', directories: { ['Game/' + 'long-name/'.repeat(12)]: 'Shared/' + 'long-name/'.repeat(12) },
+            warnings: ['Review mapped paths'], tracked: { 'Game/start': 'start' },
             dependencies: { literal: { start: { before: 'after' } }, semantic: ['Game/start'] },
             selection: params.value, retained: ['Shared'] } } };
         return response(review);
@@ -154,6 +155,11 @@ export function multiCases(openManagement) {
     await expect(editor.getByLabel('Remote connection')).toHaveValue('connect');
     await expect(editor).toBeVisible();
     await editor.getByText('Review shared changes').click();
+    await expect(editor.getByRole('heading', { name: /Review shared changes.*repo/ })).toBeVisible();
+    await expect(editor.getByText(/Affected Projects.*Game, Other/)).toBeVisible();
+    const modified = editor.locator('tr[data-changed="true"]');
+    await expect(modified.locator('td')).toHaveText(['local', 'remote']);
+    await expect(editor.locator('tr').filter({ hasText: 'Configured' }).locator('td')).toHaveText(['Configured', 'Configured']);
     await page.getByRole('tab', { name: 'Project Settings' }).click();
     await page.getByRole('tab', { name: 'Repository Settings' }).click();
     await editor.getByText('Apply to all members').click();
@@ -207,6 +213,16 @@ export function multiCases(openManagement) {
     await page.getByLabel('Paths requiring Agent edits').fill('Game/start');
     await page.locator('.management-input button').click();
     await expect(page.locator('.management-review')).toContainText('Game/start');
+    const table = page.locator('.structure-review table');
+    await page.setViewportSize({ width: 680, height: 480 });
+    await expect(page.getByRole('alert').filter({ hasText: 'Review mapped paths' })).toBeInViewport({ ratio: 1 });
+    expect(await table.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await table.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: test.info().outputPath('structure.png') });
+    await expect(table.getByRole('columnheader')).toHaveText(['Original path', 'Destination path']);
+    await expect(table.locator('tbody tr').last().locator('td')).toHaveText(['Game/start', 'start']);
+    await page.locator('.structure-review details summary').click();
+    await expect(page.locator('.structure-review details')).toContainText('abc');
     const apply = page.getByRole('button', { name: 'Apply', exact: true });
     await expect(apply).toBeDisabled();
     await page.getByRole('combobox').selectOption('Bob');

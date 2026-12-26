@@ -44,7 +44,8 @@ export function ProjectRegistrationScreen({ kind, view, attempt, active, disable
         const complete = phase.id === phases.at(-1)?.id ? phase.id === completion?.phase_id : phase.complete;
         return (
         <li key={phase.id}><button type="button" data-step={index + 1} data-phase={phase.id}
-          data-completed={complete} data-visited={complete || phase.visited}
+          data-completed={complete} data-visited={phase.visited}
+          aria-description={complete ? t('project.stepDone') : phase.visited ? t('project.stepVisited') : undefined}
           data-available={!settled && !!page.navigation && phase.available}
           aria-current={currentPhase?.id === phase.id ? 'step' : undefined}
           disabled={!navigate || locked || information.formLocked || !registrationDestination(view, phase.id)}
@@ -56,23 +57,24 @@ export function ProjectRegistrationScreen({ kind, view, attempt, active, disable
       })}</ol>
     </nav>}
     <div className="management-content project-registration-content">
-      {kind === 'unlink' && <button className="project-return" onClick={() => returnToManagement()}>
-        ← {t('project.title')}
-      </button>}
-      {view.unavailable && <p role="alert">{t('project.registrationUnavailable')}</p>}
-      {wizard && page.entries.some(entry => entry.id === 'project.metadata.product_name') &&
-        <small>{t('quick.productUnavailable')}</small>}
-      {asRecord(page.review).recovered_pending === true && <p role="status">{t('project.pendingLinkReview')}</p>}
-      {page.restoredEntry && <p role="status">{t('project.recovery')} · {page.restoredEntry.label}</p>}
-      {refresh && (page.refresh_available || page.recovery_projection_unavailable) && !view.unavailable &&
-        <button type="button" data-registration-refresh disabled={locked}
-        onClick={refresh}>{t('project.refreshActivity')}</button>}
       <ProjectRegistrationView view={page} entryPoint={kind} attempt={attempt}
         title={page.title ?? currentPhase?.label} active={active} information={information}
         bindPathDestination={bindPathDestination} isCurrent={isCurrent}
-        disabled={locked} edit={edit} fieldEdit={fieldEdit} returnToManagement={returnToManagement} />
-      {view.unavailable && !page.closed && <button type="button" disabled={disabled}
-        onClick={retry}>{t('project.reconnect')}</button>}
+        disabled={locked} edit={edit} fieldEdit={fieldEdit} returnToManagement={returnToManagement}>
+        {kind === 'unlink' && <button className="project-return" onClick={() => returnToManagement()}>
+          ← {t('project.title')}
+        </button>}
+        {view.unavailable && <p role="alert">{t('project.registrationUnavailable')}</p>}
+        {wizard && page.entries.some(entry => entry.id === 'project.metadata.product_name') &&
+          <small>{t('quick.productUnavailable')}</small>}
+        {asRecord(page.review).recovered_pending === true && <p role="status">{t('project.pendingLinkReview')}</p>}
+        {page.restoredEntry && <p role="status">{t('project.recovery')} · {page.restoredEntry.label}</p>}
+        {refresh && (page.refresh_available || page.recovery_projection_unavailable) && !view.unavailable &&
+          <button type="button" data-registration-refresh disabled={locked}
+          onClick={refresh}>{t('project.refreshActivity')}</button>}
+        {view.unavailable && !page.closed && <button type="button" disabled={disabled}
+          onClick={retry}>{t('project.reconnect')}</button>}
+      </ProjectRegistrationView>
     </div>
   </div>;
 }

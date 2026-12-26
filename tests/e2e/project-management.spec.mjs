@@ -203,7 +203,7 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
         row('Other', 'Other')].filter(Boolean)
       : [row(eligible, eligible)];
     if (unlink) view = { ...view, screen: 'unlink_projects', refresh_available: true,
-      selection_executes: true, entries: unlinkRows(), user_action: undefined, review: undefined };
+      selection_executes: true, consequences: ['Remove local registration settings'], entries: unlinkRows(), user_action: undefined, review: undefined };
     const wizardPhases = interactive === 'link-wizard'
       ? ['link_existing_project_information', 'link_existing_project_folder', 'link_existing_scm',
         'link_existing_versioning', 'link_existing_review', 'link_existing_execution']
@@ -903,7 +903,7 @@ test('stages the native folder choice and keeps current text on cancel or late r
     { draft_id: 'draft', interaction_id: 'inline-1', value: 'C:/fixture/chosen' }]);
 });
 
-test('inline information retains staged edits and resumes after the rejected field', async ({ page }) => {
+test('inline information retains staged edits and resumes after the rejected field', async ({ page }, info) => {
   await openManagement(page, 'inline-information');
   await show(page, 'new');
   const name = page.getByRole('textbox', { name: 'Project Name', exact: true });
@@ -911,6 +911,15 @@ test('inline information retains staged edits and resumes after the rejected fie
   const organization = page.getByRole('textbox', { name: 'Organization Name' });
   const next = page.getByRole('button', { name: 'Continue', exact: true });
   await expect(organization).toHaveValue('');
+  await expect(page.locator('.registration-commands').getByRole('button', { name: 'Continue' })).toBeInViewport();
+  await page.screenshot({ path: info.outputPath('registration-wide.png') });
+  await page.setViewportSize({ width: 520, height: 380 });
+  await page.evaluate(() => window.managementFixture.emit({ language: 'en', theme: 'black' }, 'project-management-appearance'));
+  await expect(page.locator('.project-screens')).toHaveAttribute('data-theme', 'black');
+  await organization.scrollIntoViewIfNeeded();
+  await expect(next).toBeInViewport({ ratio: 1 });
+  expect(await page.locator('.registration-scroll').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await page.screenshot({ path: info.outputPath('registration-narrow.png') });
   await expect(page.getByText(/Pending registrations cannot run/)).toBeVisible();
   await expect(page.getByRole('button', { name: /^(Design|Art) Run$/ })).toHaveCount(0);
   await page.evaluate(() => window.managementFixture.language('ko'));
@@ -1005,11 +1014,16 @@ for (const kind of ['new', 'link']) {
     await expect(steps.nth(1)).toHaveAttribute('aria-current', 'step');
     await page.getByRole('button', { name: 'Continue', exact: true }).click();
     await expect(steps.nth(2)).toHaveAttribute('aria-current', 'step');
+    await expect(steps.first()).toHaveAttribute('data-completed', 'true');
+    await expect(steps.first()).toContainText('✓');
     await show(page, 'management');
     await expect(page.getByRole('heading', { name: 'Latest Project activity' })).toBeVisible();
     await show(page, kind);
     await expect(steps.nth(2)).toHaveAttribute('aria-current', 'step');
     await steps.first().click();
+    await expect(steps.nth(2)).toHaveAttribute('data-visited', 'true');
+    await expect(steps.nth(2)).toHaveAttribute('data-completed', 'false');
+    await expect(steps.nth(2)).toBeEnabled();
     await expect(steps.first()).toHaveAttribute('aria-current', 'step');
     await steps.nth(2).click();
     await expect(steps.nth(2)).toHaveAttribute('aria-current', 'step');
@@ -1375,7 +1389,7 @@ test('refresh reloads the Project list and associates activity with an externall
 test('projects Unlink failure from the exact terminal result and retains the Project', async ({ page }) => {
   await openManagement(page, 'unlink-removal', false, 'unlink-failed');
   await show(page, 'unlink');
-  await page.locator('.project-connection-screen:visible').getByRole('button', { name: 'Game', exact: true }).click();
+  await page.locator('.project-connection-screen:visible').getByRole('button', { name: 'Remove registration · Game', exact: true }).click();
   await expect.poll(() => projectedResults(page)).toMatchObject([
     { operationId: '[1,"unlink-attempt-2"]', effect: 'unlink', project: 'Game', outcome: 'failed' },
   ]);
@@ -1383,23 +1397,27 @@ test('projects Unlink failure from the exact terminal result and retains the Pro
   await expect(page.locator('.management-projects').getByRole('button', { name: 'Game', exact: true })).toBeVisible();
 });
 
-test('refreshes Unlink on re-entry, explicit request, and stale selection without replay', async ({ page }) => {
+test('refreshes Unlink on re-entry, explicit request, and stale selection without replay', async ({ page }, info) => {
   await openManagement(page, 'unlink-refresh');
   const requests = () => page.evaluate(() => window.managementFixture.requests);
   const update = name => page.evaluate(name => window.managementFixture.eligibility(name), name);
   await show(page, 'unlink');
-  await page.getByRole('button', { name: 'Game', exact: true }).click({ trial: true });
+  await expect(page.locator('.project-connection-screen nav')).toHaveCount(0);
+  await page.screenshot({ path: info.outputPath('unlink.png') });
+  await expect(page.getByText('Removing a registration leaves the Project source files in place.')).toBeVisible();
+  await expect(page.getByRole('note').filter({ hasText: 'Remove local registration settings' })).toBeVisible();
+  await page.getByRole('button', { name: 'Remove registration · Game', exact: true }).click({ trial: true });
   await show(page, 'management');
   await update('New eligible');
   await show(page, 'unlink');
-  await expect(page.getByRole('button', { name: 'New eligible', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Remove registration · New eligible', exact: true })).toBeVisible();
   await update('Explicit refresh');
   await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Explicit refresh', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Remove registration · Explicit refresh', exact: true })).toBeVisible();
   await update('Fresh choice required');
   await page.evaluate(() => window.managementFixture.supersedeUnlink());
-  await page.getByRole('button', { name: 'Explicit refresh', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Fresh choice required', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Remove registration · Explicit refresh', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Remove registration · Fresh choice required', exact: true })).toBeVisible();
   expect((await requests()).filter(([method]) => method === 'registration.invoke').map(([, params]) => params.action_id))
     .toEqual(['Explicit refresh']);
   expect((await requests()).filter(([method]) => method === 'registration.refresh').map(([, params]) => params.interaction_id))
@@ -1414,7 +1432,7 @@ test('clears Settings selection and eligibility after removal and opens fresh Se
   await project.click();
   await expect(project).toHaveAttribute('aria-current', 'true');
   await show(page, 'unlink');
-  await page.locator('.project-connection-screen:visible').getByRole('button', { name: 'Game', exact: true }).click();
+  await page.locator('.project-connection-screen:visible').getByRole('button', { name: 'Remove registration · Game', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Project unlinked' })).toBeVisible();
   await expect.poll(() => projectedResults(page)).toMatchObject([
     { operationId: '[1,"unlink-attempt-2"]', effect: 'unlink', project: 'Game', outcome: 'success' },
@@ -1708,6 +1726,8 @@ test('correlates the current Review and displays ordered progress, cancellation,
   await show(page, 'new');
   const registration = page.locator('.project-registration-content');
   const review = registration.locator('.management-review');
+  await expect(review.locator('table')).toHaveCount(0);
+  await expect(review).toContainText('Fresh');
   const originalReview = await review.elementHandle();
   const bounds = await registration.boundingBox();
   await page.getByRole('button', { name: 'Start creation' }).click();
@@ -2077,10 +2097,15 @@ for (const target of ['Workspace', 'Game']) {
       await expect(review.getByText(text, { exact: true })).toHaveCount(1);
     }
     await expect(review).not.toContainText('must-never-display');
-    await expect(review.locator('dt').filter({ hasText: /^Before$/ })).toHaveCount(3);
+    const comparisons = review.locator('.review-comparison');
+    await expect(comparisons.first().getByRole('columnheader')).toHaveText(['Setting', 'Before', 'After']);
+    await expect(comparisons.locator('tbody tr > td:first-of-type:not([colspan])')).toHaveCount(3);
+    await expect(comparisons.first().locator('tbody tr').first().locator('td')).toHaveText(['true', 'false']);
+    await expect(review.locator('[colspan="3"]')).toContainText('protected');
     await expect(review.getByText('false', { exact: true })).toHaveCount(2);
     await page.evaluate(() => window.managementFixture.emit({ language: 'ko', theme: 'light' }, 'project-management-appearance'));
     await expect(review).not.toContainText('.project-config');
+    await expect(comparisons.first().getByRole('columnheader')).toHaveText(['설정', '변경 전', '변경 후']);
     await expect(review.getByText('업데이트', { exact: true })).toHaveCount(1);
     await expect(review.getByText('적용된 상태', { exact: true })).toHaveCount(1);
     await expect(review).toContainText('제목 번호');

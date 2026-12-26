@@ -51,7 +51,8 @@ export function ChoiceInput({ type, onSelect, ...props }: Omit<React.ComponentPr
   return <input {...props} type={type} onChange={event => onSelect(event.target.checked)} />;
 }
 
-export function InputAction({ action, disabled, edit, retained, remember, inputId = 'project-setting-input' }: {
+export function InputAction({ formId, action, disabled, edit, retained, remember, inputId = 'project-setting-input' }: {
+  formId?: string;
   action: Extract<UserAction, { kind: 'input' }>; disabled: boolean; edit: Edit; inputId?: string;
   retained?: InputBuffer; remember?: (value: InputBuffer) => void;
 }) {
@@ -65,7 +66,7 @@ export function InputAction({ action, disabled, edit, retained, remember, inputI
   useEffect(() => {
     if (!action.protected) remember?.({ type, text, boolean });
   }, [action.protected, remember, type, text, boolean]);
-  return <form className="management-input" onSubmit={event => {
+  return <form id={formId} className="management-input" onSubmit={event => {
     event.preventDefault();
     setIssue(false);
     try {
@@ -111,7 +112,7 @@ export function InputAction({ action, disabled, edit, retained, remember, inputI
             step={type === 'integer' ? 1 : numeric ? 'any' : undefined} autoComplete="off"
             required={!action.empty_allowed} disabled={disabled} value={text} onChange={event => setText(event.target.value)} />}
     {issue && <span role="alert">{t('project.invalidValue')}</span>}
-    <button type="submit" disabled={disabled}>{t('project.submit')}</button>
+    {!formId && <button type="submit" disabled={disabled}>{t('project.submit')}</button>}
   </form>;
 }
 

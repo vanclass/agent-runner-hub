@@ -82,13 +82,21 @@ export function StructureReview({ view, methods, accounts, disabled, edit }: {
   const local = Object.entries(asRecord(plan.local));
   const mappings = [...Object.entries(asRecord(plan.directories)), ...Object.entries(asRecord(plan.tracked)),
     ...local.map(([path, data]) => [path, asRecord(data).target])];
-  return <section className="management-review">
+  return <section className="management-review structure-review">
     <h3>{t('project.structure')} · {String(plan.project)}</h3>
-    <p>{String(plan.source)} → {String(plan.destination)}</p>
+    {plan.warnings && <div role="alert"><Review value={plan.warnings} /></div>}
+    <table className="review-comparison">
+      <caption>{t('project.moves')} ({mappings.length})</caption>
+      <thead><tr><th scope="col">{t('project.originalPath')}</th>
+        <th scope="col">{t('project.destinationPath')}</th></tr></thead>
+      <tbody>
+        <tr><td><strong><Review value={plan.source} /></strong></td><td><strong><Review value={plan.destination} /></strong></td></tr>
+        {mappings.map(([path, to], index) => <tr key={index}>
+          <td><Review value={path} /></td><td><Review value={to} /></td>
+        </tr>)}
+      </tbody>
+    </table>
     <p>{t('project.reviewFields.branch')} · {String(plan.mode)} / {String(plan.branch)} @ {String(plan.base)}</p>
-    <details><summary>{t('project.moves')} ({mappings.length})</summary>
-      <ul>{mappings.map(([path, to]) => <li key={String(path)}>{String(path)} → {String(to)}</li>)}</ul>
-    </details>
     <h4>{t('project.retain')}</h4><Review value={plan.retained} />
     <h4>{t('project.shared')}</h4><Review value={asRecord(plan.selection).shared} />
     <h4>{t('project.dependencies')}</h4><Review value={dependencies.literal} />
@@ -97,6 +105,9 @@ export function StructureReview({ view, methods, accounts, disabled, edit }: {
       return (changes || pkg) && <div key={name}>{String(target)} · {String(pkg ?? '')}<Review value={changes} /></div>;
     })}
     <h4>{t('project.agentScope')}</h4><Review value={dependencies.semantic} />
+    <details><summary>{t('project.reviewFields.details')}</summary>
+      <Review value={plan} />
+    </details>
     {!supported ? <p role="alert">{t('project.unsupportedConversion')}</p>
       : !required ? <p>{t('project.noAgent')}</p> : <>
         <p>{t('project.migrationAccount')} · {catalog?.agent_id} · {execution?.conflict_role}</p>
