@@ -168,6 +168,53 @@ async function settleTabDetach(hub, connection, retained, workloadId, priorRecei
     requestId: receipt.id, workloadId };
 }
 
+export const retainedTabMenu = runnerRoot => defineNativeCase({
+  id: 'retained-tab-menu', presentation: 'nonactivating',
+  ready: browser => readyInstalledHub(browser, runnerRoot),
+  async run(browser) {
+    const hub = new HubActions(browser);
+    const tab = await hub.tabs.add('runner');
+    const connection = await visibleConnection(browser, runnerRoot);
+    // Refuse just the first close of this fixture's PTY. Retry uses the original native handle.
+    await browser.execute(({ tab, id }) => {
+      const host = document.querySelector('.terminal-host');
+      let node = host[Object.keys(host).find(key => key.startsWith('__reactFiber$'))];
+      for (; node; node = node.return) {
+        const session = node.memoizedProps?.session;
+        if (session?.view?.id !== tab || session.pty?.id !== id) continue;
+        const handle = session.pty, close = handle.close;
+        handle.close = async () => {
+          handle.close = close;
+          throw { code: 'termination-failed', detail: 'Fixture refused first close' };
+        };
+        return;
+      }
+      throw new Error('Fixture Runner is not mounted');
+    }, { tab, id: connection.session });
+    await hub.tabs.requestRemoval(tab);
+    if (await hub.tabs.removalPrompt()) await hub.tabs.confirmRemoval();
+    await hub.wait(async () => !!await hub.dom.state('.termination-failures .nav-row'), 'Missing retained row');
+    return { tab, firstCloseInjected: true };
+  },
+  async observe(browser) {
+    const hub = new HubActions(browser);
+    const row = '.termination-failures .nav-row', panel = '.hub-context-menu';
+    const copy = panel + ' [data-context-item="duplicate"]';
+    assert.equal(await hub.dom.rightClick(row), false);
+    await hub.wait(async () => (await hub.dom.state(copy))?.focused, 'Copy did not receive focus');
+    await hub.dom.key(copy, 'Escape');
+    assert.equal((await hub.dom.state(row)).focused, true);
+    await hub.dom.key(row, 'F10', { shiftKey: true });
+    await hub.wait(async () => (await hub.dom.state(copy))?.focused, 'Keyboard menu did not open');
+    const commands = await browser.execute(() => Array.from(document.querySelectorAll(
+      '.hub-context-menu [data-context-item]'), item => item.dataset.contextItem));
+    assert.deepEqual(commands, ['duplicate', 'retryTermination']);
+    await hub.dom.click(panel + ' [data-context-item="retryTermination"]');
+    await hub.wait(async () => !await hub.dom.state(row), 'Native retry did not settle');
+    return { commands, contextEventCancelled: true, focusRestored: true, retrySettled: true };
+  },
+});
+
 export const runnerTabMenu = runnerRoot => defineNativeCase({
   id: 'runner-tab-menu', presentation: 'nonactivating',
   ready: browser => readyInstalledHub(browser, runnerRoot),

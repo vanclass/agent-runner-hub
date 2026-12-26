@@ -186,7 +186,8 @@ export class RunnerSession {
     return this.onChanged();
   }
   private dismissIncident(incident: StatusIncident) {
-    if (this.disposed || this.presentationTransferred || !this.tabRecord) return false;
+    if (this.disposed || this.presentationTransferred) return false;
+    if (!this.tabRecord) return incident.kind === 'termination' || !!this.retiredTab;
     const prior = this.tabRecord;
     const recovery = this.control.recovery;
     const save = () => {

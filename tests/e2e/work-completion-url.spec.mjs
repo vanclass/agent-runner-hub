@@ -1,4 +1,4 @@
-import { restore, saved, preferences as storedPreferences, tabId } from './quick-settings-fixture.mjs';
+import { evidence, restore, saved, preferences as storedPreferences, tabId } from './quick-settings-fixture.mjs';
 import { chooseQuick, quickField } from './quick-settings-actions.mjs';
 import { exportTransport } from './work-notification-fixture.mjs';
 import { appItem, chooseAppPreference, openAppEntry } from './application-menu.mjs';
@@ -86,6 +86,9 @@ test('retired Runner keeps read-only settings through repeated failure and delay
     native.invoke = (command, args) => {
       if (command !== 'pty_close' || args.id !== 'pty-1') return invoke(command, args);
       window.attempts.push(args.id);
+      if (window.attempts.length === 2) return new Promise((_, reject) => {
+        window.rejectRetry = () => reject({ code: 'termination-failed', detail: 'denied attempt 2' });
+      });
       return Promise.reject({ code: 'termination-failed', detail: 'denied attempt ' + window.attempts.length });
     };
   });
@@ -105,14 +108,48 @@ test('retired Runner keeps read-only settings through repeated failure and delay
   await expect(urlActions(page).last()).toBeDisabled();
   await expect(dialog(page).locator('button[type=submit]')).toBeDisabled();
   await page.keyboard.press('Escape');
-  await page.getByRole('button', { name: 'Retry termination' }).click();
+  const card = page.locator('.runner-output-diagnostic').last();
+  await card.locator('.runner-status-toggle').click();
+  await card.locator('.runner-status-dismiss').click();
+  await expect(page.getByText('denied attempt 1', { exact: false })).toHaveCount(0);
+  const retained = page.locator('.termination-failures');
+  await tabAction(retained, 'retryTermination');
+  await expect(retained.getByRole('status')).toHaveText('Retrying termination…');
+  await retained.locator('button').press('Shift+F10');
+  await expect(page.locator('.hub-context-menu-heading')).toHaveText(['Tab Management']);
+  await expect(page.getByRole('menuitem')).toHaveText(['Duplicate Runner tab']);
+  await page.keyboard.press('Escape');
+  await page.evaluate(() => window.rejectRetry());
   await expect(page.locator('.runner-output-diagnostic').last()).toContainText('denied attempt 2');
   expect(await values()).toEqual(original);
   expect((await storedPreferences(page)).runnerSelections).toEqual(selections);
   expect(await page.evaluate(() => window.attempts)).toEqual(['pty-1', 'pty-1']);
+  const source = (await evidence(page)).find(s => s.id === 'pty-1');
+  await runner(page, 0);
+  await tabAction(retained, 'duplicate');
+  await expect(row(page)).toHaveClass(/active/);
+  const copy = await row(page).getAttribute('data-runner-id');
+  expect([tabId(0), tabId(1)]).not.toContain(copy);
+  await expect(row(page).locator('.nav-row')).toHaveAttribute('title', 'Saved 0');
+  const pty = await activeFixtureSession(page);
+  expect(['pty-1', 'pty-2']).not.toContain(pty);
+  const created = async () => (await evidence(page)).find(s => s.id === pty);
+  await expect.poll(async () => (await created())?.settings).toMatchObject(source.settings);
+  expect((await created()).recovery).toEqual([]);
+  await expect(page.locator('textarea[data-instruction]')).toHaveValue('');
+  await button(page).click();
+  await expect(field(page)).toHaveValue(projectConversation);
+  await expect(trigger(page)).toHaveValue('send-revision');
+  await page.keyboard.press('Escape');
+  await chooseQuick(page, 'Run Mode', 'Task Run');
+  await retained.locator('button').click();
+  expect(await values()).toEqual(original);
   await page.evaluate(() => window.__nativeFixture.exit('pty-1', 0));
-  await expect(page.locator('.termination-failures')).toHaveCount(0);
-  expect((await storedPreferences(page)).runnerSelections).toEqual({ [tabId(1)]: selections[tabId(1)] });
+  await expect(retained).toHaveCount(0);
+  const remaining = (await storedPreferences(page)).runnerSelections;
+  expect(remaining[tabId(0)]).toBeUndefined();
+  expect(remaining[tabId(1)]).toEqual(selections[tabId(1)]);
+  expect(remaining[copy].runMode).toBe('task-run');
 });
 
 test('completion URL settings are independent, localized and restored by stable tab identity', async ({ page }, info) => {

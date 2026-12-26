@@ -11,7 +11,7 @@ import { AccountAvatar, EditAccountAvatarButton } from './AccountAvatar';
 import { ProviderIcon } from './ProviderIcon';
 import { RunnerTabContent, RunnerTabMarker, StatusMarker } from './RunnerTabAppearance';
 import { RunnerTabRemoval } from './RunnerTabRemoval';
-import { RunnerTabMenu, type RunnerTabControls, type TabMenuAnchor } from './RunnerTabMenu';
+import { RetainedTabMenu, RunnerTabMenu, type RunnerTabControls, type TabMenuAnchor } from './RunnerTabMenu';
 import { runModeLabel } from './runModeLabel';
 import type { ExportRequest, SettlementSource } from './workloadManagement';
 import type { ContextMenuAnchor } from './HubContextMenu';
@@ -35,7 +35,7 @@ type SidebarProps = {
   onRename: (id: string, name: string) => void;
   onRemove: (id: string) => void;
   confirmRemoval: boolean;
-  failures: readonly RunnerView[];
+  failures: readonly (RunnerView & { retrying: boolean })[];
   onAdd: (placement?: RunnerPlacement) => void;
   addDisabled: boolean;
 };
@@ -44,6 +44,33 @@ type RowActions = Pick<SidebarProps, 'onSelect' | 'onRename' | 'onExport' | 'onS
   destinations: (id: string) => TabMenuAnchor['destinations'];
   onRemove: (runner: RunnerView, invoker: HTMLElement) => void;
 };
+
+function FailureRow({ runner, selectedId, tabControls, onSelect, onExport }: Pick<SidebarProps,
+  'selectedId' | 'tabControls' | 'onSelect' | 'onExport'> & { runner: SidebarProps['failures'][number] }) {
+  const [menu, setMenu] = useState<ContextMenuAnchor>();
+  const session = tabControls.getFailure(runner.id);
+  const retained = !!session?.retiredTab;
+  return <li onContextMenu={event => event.preventDefault()}>
+    <button type="button" className="nav-row" aria-current={selectedId === runner.id ? 'page' : undefined}
+      aria-haspopup={retained ? 'menu' : undefined} aria-expanded={retained ? !!menu : undefined}
+      onClick={() => onSelect(runner.id)}
+      onContextMenu={event => {
+        if (retained) setMenu({ x: event.clientX, y: event.clientY, invoker: event.currentTarget });
+      }}
+      onKeyDown={event => {
+        if (!retained || !(event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10')) return;
+        event.preventDefault();
+        const rect = event.currentTarget.getBoundingClientRect();
+        setMenu({ x: rect.left, y: rect.bottom, invoker: event.currentTarget });
+      }}>
+      <StatusMarker state={runner.retrying ? 'synchronizing' : 'failed'} tooltip />
+      <span className="runner-name">{runner.name}</span>
+    </button>
+    {runner.retrying && <span role="status">{t('lifecycle.retryingTermination')}</span>}
+    {menu && session && <RetainedTabMenu id={runner.id} session={session} controls={tabControls}
+      anchor={menu} onDismiss={() => setMenu(undefined)} onSelect={onSelect} onExport={onExport} />}
+  </li>;
+}
 
 const RunnerRow = memo(function RunnerRow({ runner, active, tabControls, actions, origin, offset }: {
   runner: RunnerView; active: boolean; tabControls: RunnerTabControls;
@@ -442,10 +469,8 @@ export function Sidebar({ managementGroups, domains, domainManagement, runners, 
       </div>
       {failures.length > 0 && <section className="termination-failures" aria-label={t('tabs.failures')}>
         <p className="sidebar-label">{t('tabs.failures')}</p>
-        <ul>{failures.map(runner => <li key={runner.id}><button type="button" className="nav-row"
-          aria-current={selectedId === runner.id ? 'page' : undefined} onClick={() => onSelect(runner.id)}>
-          <StatusMarker state="failed" tooltip /><span className="runner-name">{runner.name}</span>
-        </button></li>)}</ul>
+        <ul>{failures.map(runner => <FailureRow key={tabControls.getFailure(runner.id)?.presentationKey ?? runner.id}
+          runner={runner} tabControls={tabControls} selectedId={selectedId} onSelect={onSelect} onExport={onExport} />)}</ul>
       </section>}
     </nav>
     {drag && preview && <div className="runner-drag-preview nav-row" aria-hidden="true" style={{

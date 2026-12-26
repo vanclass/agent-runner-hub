@@ -395,15 +395,16 @@ export class RunnerSessions {
   add(location: string, placement?: RunnerPlacement) {
     return this.allocation.allocate({ location, placement });
   }
-  duplicate(id: string) {
-    const source = this.get(id);
-    if (!source) return;
-    const settings = this.selectionBindings.capture(source);
-    const name = source.tab.name;
+  duplicate(id: string, retained?: RunnerSession) {
+    const source = retained ?? this.get(id);
+    const snapshot = retained?.retiredTab;
+    if (!source || retained && (this.getFailure(id) !== retained || !snapshot)) return;
+    const settings = snapshot ? structuredClone(snapshot.selections) : this.selectionBindings.capture(source);
+    const name = snapshot ? snapshot.name : source.tab.name;
     const completion = structuredClone(source.workCompletionUrl);
     const token = Symbol();
     const { session, launched } = this.allocation.allocate({
-      location: source.installationRoot, token, placement: { kind: 'duplicate', source: id },
+      location: source.installationRoot, token, placement: { kind: 'duplicate', source: id, retained: snapshot?.placement },
       copy: { name, workCompletionUrl: completion },
     });
     void this.selectionBindings.applyCopy(session, settings, token, launched);

@@ -1139,6 +1139,15 @@ for (const failure of ['cleanup', 'launch', 'post-open']) {
     expect((await snapshot(page)).restarted).toBe(0);
     expect(await page.evaluate(() => window.__restartEvents)).toEqual(['spare-prepared', 'spare-failed']);
     expect(await page.evaluate(() => window.__restartOwner.failures.length)).toBe(failure === 'cleanup' ? 1 : 2);
+    if (failure !== 'cleanup') {
+      expect(await page.evaluate(() => {
+        const owner = window.__restartOwner;
+        const original = owner.failures.find(row => owner.getFailure(row.id).control.sessionId === 'pty-1');
+        if (!original || !owner.canDismissFailure(original.id)) return false;
+        owner.dismissFailure(original.id);
+        return !owner.getFailure(original.id) && owner.failures.length === 1;
+      })).toBe(true);
+    }
     const settled = failure === 'cleanup' ? [] : failure === 'launch' ? ['pty-1'] : ['pty-1', 'pty-2'];
     expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual(settled);
     const closed = await page.evaluate(async () => {

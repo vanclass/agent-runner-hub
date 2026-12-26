@@ -50,6 +50,9 @@
   text-align: left;
 }
 .runner-status-toggle[aria-expanded='true'] { padding-right: 76px; }
+div.runner-status-toggle { height: 100%; }
+.runner-status-header div.runner-status-toggle + .runner-status-dismiss { right: 4px; }
+.runner-status-header div.runner-status-toggle + .runner-status-dismiss::after { display: none; }
 .runner-status-title, .runner-status-summary {
   overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
 }

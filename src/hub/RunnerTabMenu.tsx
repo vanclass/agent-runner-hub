@@ -20,6 +20,7 @@ const icons = {
   finalize: 'M5 12l4 4L19 6M5 21h14',
   settle: 'M4 12h4l2 3h4l2-3h4M4 12l3-6h10l3 6v7H4z',
   detach: 'M8 5H4v14h4m8-14h4v14h-4M8 12h8m-3-3 3 3-3 3',
+  retryTermination: 'M4 12a8 8 0 1 1 2 5M4 5v7h7',
   retryDetach: 'M4 12a8 8 0 1 1 2 5M4 5v7h7',
   export: 'M12 3v12m-4-4 4 4 4-4M5 16v5h14v-5',
   configure: 'M12 7v5l3 2M21 12a9 9 0 1 1-9-9',
@@ -35,7 +36,7 @@ const icons = {
   close: 'M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7',
 };
 
-export type RunnerTabControls = Pick<RunnerSessions, 'get' | 'restarts' | 'recentWork' | 'duplicate' | 'subscribe' | 'revision'>;
+export type RunnerTabControls = Pick<RunnerSessions, 'get' | 'getFailure' | 'retryFailure' | 'restarts' | 'recentWork' | 'duplicate' | 'subscribe' | 'revision'>;
 const closed = () => () => {};
 type Confirmation = { session: RunnerSession; invoker: HTMLElement }
   & ({ kind: 'interrupt'; context: string; name: string }
@@ -54,15 +55,48 @@ function item(id: keyof typeof icons, key: MessageKey, select: () => void, disab
   return { id, label: t(key), select, disabled, icon: icon(id) };
 }
 
+type ExportWork = (root: string, request: ExportRequest) => void;
+type RecentWork = { root: string; selection?: ExportRequest['selection'] };
+
+function exportItem(name: string, eligible: () => RecentWork | undefined, onExport: ExportWork) {
+  const recent = projectManagementAvailable() ? eligible() : undefined;
+  if (!recent?.selection) return;
+  return {
+    ...item('export', 'tabMenu.exportRecentWorkload', () => {
+      const current = eligible();
+      if (!current?.selection) return;
+      onExport(current.root, { id: crypto.randomUUID(), selection: current.selection, sourceTabName: name });
+    }),
+    secondaryText: exportSelectionLabel(recent.selection),
+  };
+}
+
 export type TabMenuAnchor = ContextMenuAnchor & {
   destinations?: { id: string; label: string; select: () => void }[];
 };
+
+export function RetainedTabMenu({ id, session, anchor, controls, onDismiss, onSelect, onExport }: {
+  id: string; session: RunnerSession; anchor: ContextMenuAnchor;
+  controls: Pick<RunnerTabControls, 'getFailure' | 'retryFailure' | 'duplicate'>;
+  onDismiss: () => void; onSelect: (id: string) => void; onExport: ExportWork;
+}) {
+  const snapshot = session.retiredTab;
+  const current = () => controls.getFailure(id) === session && session.retiredTab === snapshot;
+  if (!snapshot || !current()) return null;
+  const recent = exportItem(snapshot.name, () => current() && projectManagementAvailable()
+    ? { root: session.installationRoot, selection: snapshot.workload } : undefined, onExport);
+  const retry = item('retryTermination', 'lifecycle.retryTermination', () => {
+    if (current()) controls.retryFailure(id);
+  });
+  return <TabCommands {...{ id, anchor, controls, onDismiss, onSelect }} name={snapshot.name} retained={session}
+    workload={recent ? [recent] : []} lifecycle={session.canRetryTermination ? [retry] : []} />;
+}
 
 export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename, onRemove, onSelect, onExport, onSettle }: {
   id: string; name: string; anchor?: TabMenuAnchor;
   controls: RunnerTabControls; onDismiss: () => void; onRename: () => void;
   onRemove: (invoker: HTMLElement) => void; onSelect: (tab?: string) => void;
-  onExport: (root: string, request: ExportRequest) => void;
+  onExport: ExportWork;
   onSettle: (source: SettlementSource) => void;
 }) {
   const [confirmation, setConfirmation] = useState<Confirmation>();
@@ -226,15 +260,8 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
       });
     }));
   }
-  const recent = projectManagementAvailable() ? controls.recentWork.eligible(id) : undefined;
-  if (recent?.selection) workload.unshift({
-    ...item('export', 'tabMenu.exportRecentWorkload', () => {
-      const current = controls.recentWork.eligible(id);
-      if (!current?.selection) return;
-      onExport(current.root, { id: crypto.randomUUID(), selection: current.selection, sourceTabName: name });
-    }),
-    secondaryText: exportSelectionLabel(recent.selection),
-  });
+  const recent = exportItem(name, () => controls.recentWork.eligible(id), onExport);
+  if (recent) workload.unshift(recent);
   const ownsSession = () => controls.get(id) === session;
   if (restart === 'ready') lifecycle.push(item('ready', 'tabMenu.restart', () => ownsSession() && controls.restarts.restart(id)));
   if (restart === 'deferred') lifecycle.push(item('deferred', 'tabMenu.scheduleRestart', () => ownsSession() && controls.restarts.restart(id)));
@@ -249,16 +276,27 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
     id: 'move', label: t('tabMenu.move'), icon: icon('move'),
     children: anchor.destinations, disabled: !anchor.destinations.length,
   });
-  tabs.push(item('duplicate', 'tabMenu.duplicate', () => {
-    const copy = controls.duplicate(id);
+  return <TabCommands {...{ id, name, anchor, controls, onDismiss, onSelect, tabs, workItems, workload, lifecycle }}
+    close={[item('close', 'tabMenu.close', () => onRemove(anchor.invoker))]} />;
+}
+
+function TabCommands({ id, name, anchor, controls, onDismiss, onSelect, tabs = [], workItems = [],
+  workload, lifecycle, close = [], retained }: {
+  id: string; name: string; anchor: ContextMenuAnchor; controls: Pick<RunnerTabControls, 'duplicate'>;
+  onDismiss: () => void; onSelect: (id: string) => void; retained?: RunnerSession;
+  tabs?: ContextMenuItem[]; workItems?: ContextMenuItem[]; workload: ContextMenuItem[];
+  lifecycle: ContextMenuItem[]; close?: ContextMenuItem[];
+}) {
+  const duplicate = item('duplicate', retained ? 'tabMenu.duplicateRetained' : 'tabMenu.duplicate', () => {
+    const copy = controls.duplicate(id, retained);
     if (copy) onSelect(copy);
-  }));
+  });
   return <HubContextMenu anchor={anchor} label={t('tabMenu.label', { name })}
     groups={[
-      { heading: t('tabMenu.groups.tab'), items: tabs },
+      { heading: t('tabMenu.groups.tab'), items: [...tabs, duplicate] },
       { heading: t('tabMenu.groups.work'), items: workItems },
       { heading: t('tabMenu.groups.workload'), items: workload },
       { heading: t('tabMenu.groups.runner'), items: lifecycle },
-      [item('close', 'tabMenu.close', () => onRemove(anchor.invoker))],
+      close,
     ]} onDismiss={onDismiss} />;
 }

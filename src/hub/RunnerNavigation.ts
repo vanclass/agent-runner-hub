@@ -7,7 +7,7 @@ export type RunnerPlacement =
   | { kind: 'manual'; mode: RunMode; productRun?: import('./productRun').ProductRun }
   | { kind: 'provisional'; mode: RunMode }
   | { kind: 'custom'; domainId: string }
-  | { kind: 'duplicate'; source: string };
+  | { kind: 'duplicate'; source: string; retained?: ReturnType<RunnerNavigation['placement']> };
 export type CustomDomain = { id: string; name: string; tabs: string[]; names: string[] };
 export type DomainMove = { edge: 'top' | 'bottom' } | { below: string };
 export type NavigationPresentation = {
@@ -110,15 +110,17 @@ export class RunnerNavigation {
   placeNewTab(id: string, placement?: RunnerPlacement, existing: readonly RunnerView[] = []) {
     this.revise();
     if (placement?.kind === 'duplicate') {
-      const { source } = placement;
-      const insert = (order: string[]) => {
-        order.splice(order.indexOf(source) + 1, 0, id);
+      const { source, retained } = placement;
+      const insert = (order: string[], index = order.indexOf(source) + 1) => {
+        order.splice(Math.max(0, index), 0, id);
         return order;
       };
-      this.requestPlacement(id, this.groupFor(source));
-      this.value.order = insert(this.ordered(existing, this.value.order).map(row => row.id));
-      const domain = this.value.customDomains?.find(domain => domain.tabs.includes(source));
-      if (domain) insert(domain.tabs);
+      this.requestPlacement(id, retained?.mode ?? this.groupFor(source));
+      this.value.order = insert(this.ordered(existing, this.value.order).map(row => row.id), retained?.index);
+      const domains = this.value.customDomains;
+      const domain = domains?.find(item => retained ? item.id === retained.custom?.id : item.tabs.includes(source));
+      if (domain) insert(domain.tabs, retained?.custom?.index);
+      else if (retained) domains?.[0]?.tabs.push(id);
       return;
     }
     if (placement?.kind === 'provisional') this.provisionalModes.set(id, placement.mode);

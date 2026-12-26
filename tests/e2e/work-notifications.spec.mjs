@@ -283,6 +283,102 @@ test('desktop popup actions serialize sources and release ownership after failur
   await expect.poll(snapshot).toEqual({ action: null, ids: [], commands });
 });
 
+test('retained menu exports the invoking workload with localized actions and restores focus', async ({ page }) => {
+  await exportTransport(page, transport);
+  await configure(page);
+  await create(page);
+  const id = await activeFixtureSession(page);
+  await publishExportWork(page, id, 1, 'failed', {
+    run_mode: 'issue-run', work_id: { kind: 'issue', id: 'ir-889' },
+  });
+  await page.locator('textarea[data-instruction]').fill('draft');
+  await page.evaluate(id => {
+    const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+    native.invoke = (command, args) => command === 'pty_close' && args.id === id
+      ? Promise.reject({ code: 'termination-failed', detail: 'fixture refused close' }) : invoke(command, args);
+    window.addEventListener('contextmenu', event => { window.prevented = event.defaultPrevented; });
+  }, id);
+  await tabAction(page.locator('.runner-row'), 'close');
+  await page.locator('.tab-close-confirm').click();
+  await create(page);
+  const other = await activeFixtureSession(page);
+  expect(other).not.toBe(id);
+  await publishExportWork(page, other, 1, 'failed');
+  await chooseAppPreference(page, 'settings', 'language', 'ko');
+  await page.keyboard.press('Escape');
+  const retained = page.locator('.termination-failures');
+  await expect(retained).toHaveAccessibleName('종료 문제');
+  const menu = await openTabMenu(retained);
+  expect(await page.evaluate(() => window.prevented)).toBe(true);
+  await expect(menu.locator('.hub-context-menu-heading')).toHaveText(['탭 관리', '워크로드', '러너 관리']);
+  await expect(menu.getByRole('menuitem')).toHaveText(['러너탭 복사', /최근 워크로드 내보내기/, '종료 다시 시도']);
+  await expect(menu.locator('.hub-context-menu-detail')).toHaveText('ir-889');
+  await expect(menu.locator('.hub-context-menu-icon svg')).toHaveCount(3);
+  await expect(menu.getByRole('separator')).toHaveCount(2);
+  await page.keyboard.press('Escape');
+  await expect(retained.locator('.nav-row')).toBeFocused();
+  await page.keyboard.press('Shift+F10');
+  await expect(menu.getByRole('menuitem').first()).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(menu.locator('[data-context-item="export"]')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect.poll(() => page.evaluate(() => window.exportFixture.requests.filter(r => r.method === 'export.start')))
+    .toMatchObject([{ params: { scope: { kind: 'issue_runs' }, workload: { identity: 'ir-889' } } }]);
+  expect(await activeFixtureSession(page)).toBe(other);
+});
+
+test('retained menu restores its checkpoint without a live recent-work record and follows draining', async ({ page }) => {
+  await exportTransport(page, transport);
+  await configure(page);
+  await create(page);
+  const tab = await page.locator('.runner-row').getAttribute('data-runner-id');
+  const id = await activeFixtureSession(page);
+  await publishExportWork(page, id, 1, 'failed');
+  await page.locator('textarea[data-instruction]').fill('draft');
+  await page.evaluate(id => {
+    const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+    native.invoke = (command, args) => command === 'pty_close' && args.id === id
+      ? Promise.reject({ code: 'termination-failed', detail: 'fixture refusal' }) : invoke(command, args);
+  }, id);
+  await tabAction(page.locator('.runner-row'), 'close');
+  await page.locator('.tab-close-confirm').click();
+  const row = page.locator('.termination-failures');
+  await expect(row).toBeVisible();
+  const checkpoint = await page.evaluate(async tab => {
+    const { retained } = await import('/src/hub/hubAttachment.ts');
+    return retained('tab:' + tab);
+  }, tab);
+  await page.addInitScript(({ tab, checkpoint }) => {
+    const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+    const id = 'retained-pty';
+    native.invoke = async (command, args) => {
+      if (command === 'hub_attach') return { epoch: 2, sessions: [
+        { id, binding: { root: '/fixture/install', tab }, state: 'live', high: 0 },
+      ], edits: { ['tab:' + tab]: [1, JSON.stringify(checkpoint)] } };
+      if (command === 'pty_attach' && args.id === id) {
+        window.retainedEvent = event => args.onEvent.onmessage({ id, ...event });
+        window.retainedEvent({ type: 'caughtUp', cols: 90, rows: 28 });
+        return;
+      }
+      if (command === 'pty_close' && args.id === id)
+        throw { code: 'termination-failed', detail: 'fixture refusal' };
+      return invoke(command, args);
+    };
+  }, { tab, checkpoint });
+  await page.reload();
+  await expect(page.locator('.runner-row')).toHaveCount(0);
+  const menu = await openTabMenu(row);
+  await expect(menu.locator('.hub-context-menu-detail')).toHaveText('original-session');
+  await expect(menu.locator('[data-context-item="retryTermination"]')).toBeVisible();
+  await page.evaluate(() => window.retainedEvent({ type: 'draining' }));
+  await expect(menu.locator('.hub-context-menu-heading')).toHaveText(['Tab Management', 'Workload']);
+  await menu.locator('[data-context-item="export"]').click();
+  await expect.poll(() => page.evaluate(() => window.exportFixture.requests.filter(r => r.method === 'export.start')))
+    .toMatchObject([{ params: { workload: { identity: 'original-session' } } }]);
+  await page.evaluate(() => window.retainedEvent({ type: 'exit', settled: true, code: 0 }));
+  await expect(row).toHaveCount(0);
+});
+
 test('active Issue Run can export without management and the ZIP notification survives tab removal', async ({ page }) => {
   await exportTransport(page, transport);
   await page.addInitScript(() => {

@@ -1116,6 +1116,7 @@
     "terminationUnknown": "Runner termination is unconfirmed.",
     "terminationUnknownDetail": "Runner termination is unconfirmed.\n{{code}}\n{{diagnostic}}",
     "retryTermination": "Retry termination",
+    "retryingTermination": "Retrying termination…",
     "dismissLog": "Dismiss retained log",
     "dismissMessage": "Dismiss message: {{summary}}",
     "dismissHelp": "The Hub still owns native cleanup for any unresolved process.",
@@ -1135,6 +1136,7 @@
   "tabMenu": {
     "move": "Move to Domain",
     "duplicate": "Duplicate Runner tab",
+    "duplicateRetained": "Duplicate Runner tab",
     "copyFailed": "Could not copy {{setting}}. {{detail}} Check Quick Settings.",
     "groups": {
       "work": "Work Control",
@@ -1190,7 +1192,7 @@
   },
   "tabs": {
     "confirmPreference": "Confirm before closing a Runner tab",
-    "failures": "Runner cleanup and retained logs",
+    "failures": "Termination issues",
     "confirmTitle": "Close Runner tab",
     "target": "Target tab",
     "consequence": {

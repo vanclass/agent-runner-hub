@@ -161,7 +161,8 @@ for (const fails of [false, true]) test(`navigation Custom domain deletion waits
     await page.keyboard.press('Escape');
     await failure.click();
     await expect(page.locator('.runner-output-diagnostic').last()).toContainText('fixture domain close denied');
-    const retry = page.getByRole('button', { name: 'Retry termination' });
+    await failure.click({ button: 'right' });
+    const retry = page.getByRole('menuitem', { name: 'Retry termination' });
     await expect(page.getByRole('button', { name: 'Dismiss retained log' })).toHaveCount(0);
     await expect(retry).toBeEnabled();
     await retry.click();

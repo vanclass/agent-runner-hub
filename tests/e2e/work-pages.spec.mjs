@@ -120,7 +120,7 @@ test('retired Runner keeps selected page and navigable original history until re
   await expect(page.locator('.work-page-output')).toContainText('earlier output');
   await nav.getByText('1', { exact: true }).click();
   await expect(page.locator('.terminal-host .xterm-rows')).toContainText('latest output');
-  await page.getByRole('button', { name: 'Retry termination' }).click();
+  await tabAction(page.locator('.termination-failures'), 'retryTermination');
   await expect(page.locator('.termination-failures')).toHaveCount(0);
 });
 

@@ -26,7 +26,7 @@ import { attachmentTileCase, attachmentWorkCase, videoReferenceCase } from '../.
 import { backgroundWorkspace, restartOperationPanel } from '../../tests/native/webdriver/background-workspace.mjs';
 import { runnerPoolCase } from '../../tests/native/webdriver/runner-pool.mjs';
 import { processManagementCase } from '../../tests/native/webdriver/process-management.mjs';
-import { runnerTabMenu } from '../../tests/native/webdriver/runner-tab-menu.mjs';
+import { retainedTabMenu, runnerTabMenu } from '../../tests/native/webdriver/runner-tab-menu.mjs';
 import { hubModalInteractions } from '../../tests/native/webdriver/hub-modal-interactions.mjs';
 import { controlledReplacementCase } from '../../tests/native/webdriver/controlled-replacement.mjs';
 import { pageCase } from '../../tests/native/webdriver/work-pages.mjs';
@@ -86,7 +86,7 @@ export async function runProbe(args, { smoke = false } = {}) {
     cases.push(...['fresh', 'promotion', 'target-mismatch'].map(allocation => singleEntrySettingsCase(runnerRoot, allocation)));
     cases.push(hubModalInteractions(runnerRoot), reasoningFit(runnerRoot));
     cases.push(usageOrderCase(runnerRoot, 'light'), usageOrderCase(runnerRoot, 'black'));
-    cases.push(accountUsageReadOnly(runnerRoot), runnerTabMenu(runnerRoot), instanceStorage(runnerRoot), desktopWorkToastsCase, desktopWorkToastClickCase,
+    cases.push(accountUsageReadOnly(runnerRoot), runnerTabMenu(runnerRoot), retainedTabMenu(runnerRoot), instanceStorage(runnerRoot), desktopWorkToastsCase, desktopWorkToastClickCase,
       desktopWorkToastZOrderCase, workloadExportToastCase, workloadManagementCase(runnerRoot), workloadDeletionCase(runnerRoot),
       workloadDeletionCase(runnerRoot, true), externalWorkPoolCase(runnerRoot),
       workloadManagementCase(runnerRoot, 'workload-management-settlement'), workloadWarningsCase(runnerRoot),

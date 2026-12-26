@@ -1116,6 +1116,7 @@
     "terminationUnknown": "Runner의 종료 여부를 확인할 수 없습니다.",
     "terminationUnknownDetail": "Runner의 종료 여부를 확인할 수 없습니다.\n{{code}}\n{{diagnostic}}",
     "retryTermination": "종료 다시 시도",
+    "retryingTermination": "종료 다시 시도 중…",
     "dismissLog": "보관된 로그 닫기",
     "dismissMessage": "메시지 닫기: {{summary}}",
     "dismissHelp": "종료가 확인되지 않은 프로세스의 네이티브 정리는 계속 Hub가 담당합니다.",
@@ -1135,6 +1136,7 @@
   "tabMenu": {
     "move": "도메인 이동",
     "duplicate": "탭 복사",
+    "duplicateRetained": "러너탭 복사",
     "copyFailed": "{{setting}} 복사 실패. {{detail}} 빠른 설정을 확인하세요.",
     "groups": {
       "work": "작업 제어",
@@ -1190,7 +1192,7 @@
   },
   "tabs": {
     "confirmPreference": "러너 탭 닫기 전 확인",
-    "failures": "Runner 정리 및 보관된 로그",
+    "failures": "종료 문제",
     "confirmTitle": "러너 탭 닫기",
     "target": "대상 탭",
     "consequence": {

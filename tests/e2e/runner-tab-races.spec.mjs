@@ -301,9 +301,9 @@ test('lost launch reply stays unconfirmed without a PTY handle', async ({ page }
     const result = { settled: session.terminationSettled, retryable: session.canRetryTermination,
       detail: session.presentation.notifications.entries.map(message => message.text) };
     owner.dismissFailure(id);
-    return result;
+    return { ...result, retained: owner.getFailure(id) === session };
   });
-  expect(diagnostic).toMatchObject({ settled: false, retryable: false });
+  expect(diagnostic).toMatchObject({ settled: false, retryable: false, retained: true });
   expect(JSON.stringify(diagnostic.detail)).toContain('fixture launch response lost');
   expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual([]);
 });
@@ -324,7 +324,7 @@ test('unsettled native exit can reconcile through an authoritative retry result'
   await confirm(page);
   await page.locator('.termination-failures button').click();
   await expect(page.locator('.runner-output-diagnostic').last()).toContainText('fixture termination denied');
-  await page.getByRole('button', { name: 'Retry termination' }).click();
+  await tabAction(page.locator('.termination-failures'), 'retryTermination');
   await expect(page.locator('.termination-failures')).toHaveCount(0);
 });
 
@@ -359,11 +359,28 @@ for (const mode of ['failed', 'unconfirmed']) {
     });
     await expect(page.locator('.xterm-rows')).toContainText('ORIGINAL_SCROLLBACK');
     expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(before);
-    await page.getByRole('button', { name: 'Dismiss retained log' }).click();
-    await expect(page.locator('.termination-failures')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /Dismiss retained log|Retry termination/ })).toHaveCount(0);
+    const incident = page.locator('.runner-output-diagnostic').last();
+    if (mode === 'failed') {
+      await incident.locator('.runner-status-toggle').click();
+      await expect(incident.locator('.runner-status-detail')).toContainText('fixture exact termination failed');
+      await expect(incident.locator('.runner-status-detail')).not.toContainText('Runner termination failed.');
+    } else {
+      await expect(incident.locator('.runner-status-title')).toHaveText('Runner termination is unconfirmed.');
+      await expect(incident.locator('.runner-status-detail, .runner-status-chevron')).toHaveCount(0);
+    }
+    await incident.locator('.runner-status-dismiss').click();
+    await expect(page.locator('.runner-output-diagnostic')).toHaveCount(0);
+    await expect(page.locator('.xterm-rows')).toContainText('ORIGINAL_SCROLLBACK');
+    const retained = page.locator('.termination-failures button');
+    await expect(retained).toBeVisible();
     await page.locator('.runner-row .nav-row').click();
     await expect(page.locator('.terminal-host .xterm-screen')).toBeVisible();
+    await retained.press('Shift+F10');
+    const menu = page.locator('.hub-context-menu');
+    await expect(menu.getByRole('menuitem')).toHaveText(['Duplicate Runner tab', 'Retry termination']);
     await page.evaluate(() => window.__nativeFixture.exit('pty-1', 0));
+    await expect(menu).toHaveCount(0);
     await expect(page.locator('.termination-failures')).toHaveCount(0);
     await expect(page.locator('.runner-row .nav-row')).toHaveAttribute('aria-current', 'page');
     expect(await page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).tabs.length)).toBe(1);

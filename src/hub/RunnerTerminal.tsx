@@ -22,7 +22,7 @@ export function RunnerTerminal({ session, ownsLog, failureActions, recover, book
   return <section className="runner-terminal" aria-label={t('terminal.label')}>
     <RunnerStatusStack key={'status-' + session.view.id} notifications={session.presentation.notifications} />
     <RunnerRecoveryAction key={'recovery-' + session.view.id} session={session} recover={recover} />
-    {failureActions && <div className="tab-close-actions">
+    {failureActions && !session.retiredTab && <div className="tab-close-actions">
       {session.canRetryTermination && <button type="button" onClick={failureActions.retry}>
         {t('lifecycle.retryTermination')}
       </button>}

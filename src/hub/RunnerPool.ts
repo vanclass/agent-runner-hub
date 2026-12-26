@@ -401,7 +401,8 @@ export class RunnerPool {
 
   get failures() {
     return [...this.members.values()].filter(member => this.getFailure(member.id))
-      .map(({ id, session }) => ({ ...session.view, id, name: session.view.name || 'Runner' }));
+      .map(({ id, session, state }) => ({ ...session.view, id, name: session.view.name || 'Runner',
+        retrying: state === 'cleaning' }));
   }
 
   retryFailure(id: string) {
@@ -411,7 +412,8 @@ export class RunnerPool {
   }
 
   canDismissFailure(id: string) {
-    return this.members.get(id)?.deletingDomain === undefined && !!this.getFailure(id);
+    const member = this.members.get(id);
+    return !!member && member.deletingDomain === undefined && !member.releaseTab && !member.session.retiredTab && !!this.getFailure(id);
   }
 
   dismissFailure(id: string) {
