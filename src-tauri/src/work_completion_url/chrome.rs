@@ -334,8 +334,10 @@ impl Automation {
     fn limit_probe_calls(&self) -> Result<(), &'static str> {
         let limits: IUIAutomation2 = self.client.cast().map_err(|_| "incomplete")?;
         unsafe {
-            limits.SetConnectionTimeout(35).map_err(|_| "incomplete")?;
-            limits.SetTransactionTimeout(35).map_err(|_| "incomplete")?;
+            // Windows UI Automation rejects either timeout below 50 ms.
+            const PROBE_TIMEOUT_MS: u32 = 50;
+            limits.SetConnectionTimeout(PROBE_TIMEOUT_MS).map_err(|_| "incomplete")?;
+            limits.SetTransactionTimeout(PROBE_TIMEOUT_MS).map_err(|_| "incomplete")?;
         }
         Ok(())
     }
@@ -1291,6 +1293,12 @@ mod tests {
         selected_address_matches, submission_document, wait_for_submission, web_url, Duration, Instant,
         BSTR, CONVERSATION_NOT_READY, DOCUMENT_NOT_READY, RESPONSE_GENERATING, SEND_NOT_READY,
     };
+
+    #[test]
+    fn native_automation_accepts_observation_timeouts() {
+        let uia = super::Automation::connect().expect("Windows UI Automation");
+        uia.limit_probe_calls().expect("post-invocation probe timeouts");
+    }
 
     #[test]
     #[ignore = "requires an owned foreground Chrome window with a one-use loopback editor"]
