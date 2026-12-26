@@ -50,6 +50,12 @@ impl Drop for Evidence {
     }
 }
 
+fn valid_origin(metadata: &Value) -> bool {
+    metadata.get("start").is_some_and(|v| v.is_null() || v.is_number())
+        && metadata["streams"].as_array().is_some_and(|streams|
+            streams.iter().any(|s| s["kind"] == "video"))
+}
+
 pub(super) fn acquire(result: &Value, staged: bool) -> Result<(Option<Evidence>, String), Failure> {
     if !staged {
         if !result["video_frame_pts"].is_array() || !result["fast"].is_object() {
@@ -65,8 +71,8 @@ pub(super) fn acquire(result: &Value, staged: bool) -> Result<(Option<Evidence>,
         _ => false,
     };
     if !timing || result["range_coordinates"] != "absolute_source_pts_seconds"
-        || !result["metadata"]["streams"].as_array().is_some_and(|streams|
-            streams.iter().any(|s| s["kind"] == "video")) {
+        || !valid_origin(&result["metadata"])
+        || result["capabilities"]["fast"] != "pending" || result["capabilities"]["frames"] != "pending" {
         return Err(invalid());
     }
     Ok((Some(Evidence {
@@ -75,25 +81,61 @@ pub(super) fn acquire(result: &Value, staged: bool) -> Result<(Option<Evidence>,
     }), String::new()))
 }
 
+fn has_error(value: &Value) -> bool {
+    value.as_str().is_some_and(|code| !code.trim().is_empty())
+}
+
+fn fast_formats(fast: &Value, state: &str) -> Result<Value, Failure> {
+    let formats = fast["formats"].as_array().ok_or_else(invalid)?;
+    let boundaries = fast["boundaries"].as_array().ok_or_else(invalid)?;
+    let error = &fast["boundary_error"];
+    if !error.is_null() && (state == "ready" || !has_error(error))
+        || formats.iter().any(|f| !f["format"].is_string()
+            || !f["byte_copy"].is_boolean() || !f["stream_copy"].is_boolean())
+        || boundaries.iter().any(|edge| !edge["time"].is_number())
+    {
+        return Err(invalid());
+    }
+    Ok(fast["formats"].clone())
+}
+
+fn frame_evidence(data: &Value, capability: &str) -> Result<bool, Failure> {
+    let error = &data["video_frame_pts_error"];
+    match (capability, data["capabilities"]["frames"].as_str()) {
+        ("fast", Some("pending")) => Ok(false),
+        ("frames" | "both", Some("failed" | "unsupported")) if has_error(error) => Ok(false),
+        ("frames" | "both", Some("ready")) if error.is_null() => {
+            let points = data["video_frame_pts"].as_array().ok_or_else(invalid)?;
+            if points.is_empty() || !points.iter().all(Value::is_number)
+                || points.windows(2).any(|pair| pair[0].as_f64() > pair[1].as_f64()) {
+                return Err(invalid());
+            }
+            Ok(true)
+        }
+        _ => Err(invalid()),
+    }
+}
+
 impl Evidence {
     fn accept(&mut self, data: &Value, capability: &str, digest: &mut String) -> Result<(), Failure> {
         let probe = verified(data)?;
         if data["source_token"] != self.token || (!digest.is_empty() && *digest != probe.metadata.sha256)
             || (!self.bounds.is_null() && self.bounds != data["source_range"])
-            || self.origin != data["metadata"]["start"] {
+            || !valid_origin(&data["metadata"]) || self.origin != data["metadata"]["start"] {
             return Err(Failure::new("SOURCE_CHANGED", "Inspection identity or source timing changed."));
         }
         let states = &data["capabilities"];
-        if capability != "frames" && (!matches!(states["fast"].as_str(), Some("ready" | "unsupported"))
-            || !data["fast"]["formats"].is_array() || !data["fast"]["boundaries"].is_array()) {
-            return Err(invalid());
-        }
-        if capability != "fast" && (states["frames"] != "ready" ||
-            !data["video_frame_pts"].as_array().is_some_and(|p| !p.is_empty() && p.iter().all(Value::is_number))) {
-            return Err(invalid());
-        }
-        if capability != "frames" { self.fast = Some(data["fast"]["formats"].clone()); }
-        if capability != "fast" { self.frames = true; }
+        // Validate the entire response before committing any new export authority.
+        let fast = match (capability, states["fast"].as_str()) {
+            ("frames", Some("pending")) => None,
+            ("fast" | "both", Some("failed")) if has_error(&data["fast"]["boundary_error"]) => None,
+            ("fast" | "both", Some(state @ ("ready" | "unsupported"))) =>
+                Some(fast_formats(&data["fast"], state)?),
+            _ => return Err(invalid()),
+        };
+        let frames = frame_evidence(data, capability)?;
+        if let Some(formats) = fast { self.fast = Some(formats); }
+        self.frames |= frames;
         self.bounds = data["source_range"].clone();
         *digest = probe.metadata.sha256;
         Ok(())
@@ -168,7 +210,8 @@ mod tests {
         let ranges = [Range { start: 1., end: 2. }];
         data["metadata"]["sha256"] = json!("b".repeat(64));
         data["capabilities"] = json!({"fast":"unsupported","frames":"pending"});
-        data["fast"] = json!({"formats":[{"format":"mp4","byte_copy":true}],"boundaries":[]});
+        data["fast"] = json!({"formats":[{"format":"mp4","byte_copy":true,"stream_copy":false}],
+            "boundaries":[],"boundary_error":"FAST_CODEC_UNSUPPORTED"});
         evidence.accept(&data, "fast", &mut digest).unwrap();
         evidence.allow(ExportMode::Fast, &ranges, "mp4").unwrap();
         data["capabilities"] = json!({"fast":"pending","frames":"ready"});
@@ -182,8 +225,66 @@ mod tests {
         evidence.allow(ExportMode::Exact, &ranges, "mp4").unwrap();
     }
 
+    fn analysis() -> Value {
+        let mut data = playback();
+        data["metadata"]["sha256"] = json!("b".repeat(64));
+        data["capabilities"] = json!({"fast":"ready","frames":"ready"});
+        data["fast"] = json!({"formats":[{"format":"mp4","byte_copy":true,"stream_copy":true}],
+            "boundaries":[{"time":1},{"time":1.5},{"time":2}]});
+        data["video_frame_pts"] = json!([1, 1.5]);
+        data
+    }
+
+    #[test]
+    fn partial_results_authorize_only_verified_exports_and_retry_independently() {
+        for failed in ["fast", "frames"] {
+            let (evidence, mut digest) = acquire(&playback(), true).unwrap();
+            let mut evidence = evidence.unwrap();
+            let mut data = analysis();
+            data["capabilities"][failed] = json!("failed");
+            if failed == "frames" {
+                data["video_frame_pts"] = json!([]);
+                data["video_frame_pts_error"] = json!("TIMING_UNPROVEN");
+            } else {
+                data["fast"]["boundary_error"] = json!("PACKET_EVIDENCE_INVALID");
+            }
+            evidence.accept(&data, "both", &mut digest).unwrap();
+            assert_eq!(digest, "b".repeat(64));
+            let ranges = [Range { start: 1., end: 1.5 }];
+            assert_eq!(evidence.allow(ExportMode::Exact, &ranges, "mp4").is_ok(), failed == "fast");
+            assert_eq!(evidence.allow(ExportMode::Fast, &ranges, "mp4").is_ok(), failed == "frames");
+            let mut retry = analysis();
+            let other = if failed == "fast" { "frames" } else { "fast" };
+            retry["capabilities"][other] = json!("pending");
+            retry["source_token"] = json!("d".repeat(64));
+            assert!(evidence.accept(&retry, failed, &mut digest).is_err());
+            retry["source_token"] = data["source_token"].clone();
+            evidence.accept(&retry, failed, &mut digest).unwrap();
+            evidence.allow(ExportMode::Exact, &ranges, "mp4").unwrap();
+            evidence.allow(ExportMode::Fast, &ranges, "mp4").unwrap();
+        }
+    }
+
+    #[test]
+    fn invalid_evidence_never_partially_commits() {
+        let (evidence, mut digest) = acquire(&playback(), true).unwrap();
+        let mut evidence = evidence.unwrap();
+        for (pointer, value) in [
+            ("/metadata/sha256", json!("bad")), ("/metadata/start", Value::Null),
+            ("/metadata/streams", json!([])), ("/source_range/start", json!(0)),
+            ("/source_token", json!("d".repeat(64))), ("/video_frame_pts", json!([1, null])),
+            ("/capabilities/frames", json!("failed")), ("/fast/formats", json!([{}])),
+        ] {
+            let mut data = analysis();
+            *data.pointer_mut(pointer).unwrap() = value;
+            assert!(evidence.accept(&data, "both", &mut digest).is_err(), "{pointer}");
+            assert!(digest.is_empty() && !evidence.frames && evidence.fast.is_none());
+        }
+    }
+
     fn playback() -> Value {
         json!({"source_token":"a".repeat(64),"range_coordinates":"absolute_source_pts_seconds",
+            "capabilities":{"fast":"pending","frames":"pending"},
             "metadata":{"start":1,"streams":[{"kind":"video"}]},
             "timing":"provisional","source_range":{"start":1,"end":2}})
     }

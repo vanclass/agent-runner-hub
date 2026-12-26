@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     fs::{self, File},
-    io,
+    io::{self, Write},
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -196,9 +196,10 @@ impl Service {
 
         let input = directory.join("request.json");
         let response = directory.join("response.json");
-        serde_json::to_writer(File::create_new(&input).map_err(request_failure)?,
-            &Request { schema_version: SCHEMA_VERSION, operation })
+        // Avoid a separate file write for every JSON fragment before starting the service.
+        let bytes = serde_json::to_vec(&Request { schema_version: SCHEMA_VERSION, operation })
             .map_err(|error| Failure::new("MEDIA_REQUEST_FILES", error.to_string()))?;
+        File::create_new(&input).and_then(|mut file| file.write_all(&bytes)).map_err(request_failure)?;
 
         let mut command = Command::new(&self.installation.python);
         command.args(["-I", "-B"]).arg(&self.entry)

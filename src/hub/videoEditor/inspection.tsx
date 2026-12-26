@@ -18,31 +18,51 @@ function playback(raw: Inspection): MediaProbe {
     video_frame_pts: raw.video_frame_pts ?? [] };
 }
 
-function join(previous: MediaProbe, result: Inspection, requested: Capability[]): MediaProbe | undefined {
+function join(source: SelectedVideo, result: Inspection, requested: Capability[]): SelectedVideo | undefined {
+  const previous = source.probe;
   const range = result.source_range;
-  const digest = result.metadata.sha256;
-  if (previous.source_token !== result.source_token || !digest || !/^[0-9a-f]{64}$/.test(digest)
+  const digest = result.metadata?.sha256;
+  if (!previous.source_token || previous.source_token !== result.source_token
+    || typeof digest !== 'string' || !/^[0-9a-f]{64}$/.test(digest)
     || previous.metadata.sha256 && previous.metadata.sha256 !== digest
-    || previous.metadata.start !== result.metadata.start || !range || !(range.start < range.end)
+    || previous.metadata.start !== result.metadata.start || !range || !Number.isFinite(range.start)
+    || !Number.isFinite(range.end) || !(range.start < range.end)
     || previous.timing !== 'unavailable' && (previous.source_range.start !== range.start || previous.source_range.end !== range.end)
     || previous.range_coordinates !== result.range_coordinates) return;
   const capabilities = { ...previous.capabilities! };
+  const errors = { ...source.errors };
   const next: MediaProbe = { ...previous, metadata: result.metadata, capabilities, timing: undefined,
     source_range: previous.timing === 'unavailable' ? range : previous.source_range };
-  for (const key of requested) {
+  for (const key of keys) {
     const state = result.capabilities?.[key];
+    if (!requested.includes(key)) {
+      if (state !== 'pending') return;
+      continue;
+    }
+    const code = key === 'fast' ? result.fast?.boundary_error : result.video_frame_pts_error;
+    if (state === 'failed') {
+      if (typeof code !== 'string' || !code.trim()) return;
+      capabilities[key] = state;
+      errors[key] = mediaIssue({ ok: false, result: null, cleanup_errors: [], response_error: null,
+        error: { code, phase: 'probe', stage: key === 'fast' ? 'timeline' : 'frames' } });
+      if (key === 'frames') next.video_frame_pts_error = code;
+      continue;
+    }
     if (state !== 'ready' && state !== 'unsupported') return;
+    if (state === 'ready' && code != null) return;
+    delete errors[key];
     capabilities[key] = state;
     if (key === 'fast') {
       if (!result.fast || !Array.isArray(result.fast.boundaries) || !Array.isArray(result.fast.formats)) return;
       next.fast = state === 'ready' ? result.fast : { ...result.fast, boundaries: [] };
     } else {
-      if (state === 'ready' && !result.video_frame_pts?.length) return;
+      if (state === 'ready' && (!Array.isArray(result.video_frame_pts) || !result.video_frame_pts.length
+        || !result.video_frame_pts.every((time, i, pts) => Number.isFinite(time) && (!i || time >= pts[i - 1])))) return;
       next.video_frame_pts = state === 'ready' ? result.video_frame_pts! : [];
       next.video_frame_pts_error = result.video_frame_pts_error;
     }
   }
-  return next;
+  return { ...source, probe: next, errors };
 }
 
 export function useInspection(media: VideoMedia) {
@@ -66,12 +86,18 @@ export function useInspection(media: VideoMedia) {
       running.current = undefined;
       setSource(current => {
         if (!current || current.assetKey !== run.assetKey) return current;
-        const merged = result && join(current.probe, result, requested);
-        if (merged) return { ...current, probe: merged };
+        const merged = result && join(current, result, requested);
+        if (merged) return merged;
         const capabilities = { ...current.probe.capabilities! };
         const errors = { ...current.errors };
+        const cancelled = issue?.diagnostics.some(d => d.code === 'INSPECTION_CANCELLED');
+        // Some services return only the failed stage. Leave its sibling pending
+        // for a single independent request when the combined reply has no proof.
+        const failure = issue?.diagnostics[0];
+        const stage = !result && !cancelled && failure?.phase === 'probe' ? failure.stage : undefined;
         for (const key of requested) {
-          const cancelled = issue?.diagnostics.some(d => d.code === 'INSPECTION_CANCELLED');
+          if (capability === 'both' && (key === 'fast' && stage === 'frames'
+            || key === 'frames' && stage === 'timeline')) continue;
           capabilities[key] = cancelled ? 'cancelled' : 'failed';
           if (!cancelled) errors[key] = issue ?? nativeIssue({ code: 'SOURCE_CHANGED' });
         }

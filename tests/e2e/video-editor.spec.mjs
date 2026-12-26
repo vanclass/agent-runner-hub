@@ -150,6 +150,23 @@ async function staged(page, unavailable = false, earlyExact = false) {
           if (outcome === 'unsupported') {
             data.capabilities.fast = 'unsupported';
             data.fast.boundaries = [];
+            data.fast.boundary_error = 'FAST_BOUNDARY_UNSUPPORTED';
+          }
+          if (outcome === 'fast') {
+            data.capabilities.fast = 'failed';
+            data.fast.boundaries = [];
+            data.fast.boundary_error = 'PACKET_EVIDENCE_INVALID';
+          }
+          if (outcome === 'frames') {
+            data.capabilities.frames = 'failed';
+            data.video_frame_pts = [];
+            data.video_frame_pts_error = 'TIMING_UNPROVEN';
+          }
+          if (outcome === 'wrong-token') data.source_token = 'd'.repeat(64);
+          if (outcome === 'stage-error') {
+            resolve({ ok: false, cleanup_errors: [], result: null,
+              error: { code: 'TIMING_UNPROVEN', phase: 'probe', stage: 'frames' } });
+            return;
           }
           if (outcome === 'changed') data.metadata.sha256 = 'c'.repeat(64);
           resolve({ ok: outcome !== 'failed', cleanup_errors: [], result: data,
@@ -198,6 +215,77 @@ test('staged early Exact demand coalesces with Fast and waits for proof', async 
   await dialog.locator('.video-editor-modes button').first().click();
   await expect(dialog.locator('.video-editor-save')).toBeEnabled();
   expect(await page.evaluate(() => window.scans)).toEqual(['both']);
+});
+
+for (const failed of ['fast', 'frames']) {
+  test(`staged combined result keeps the sibling usable through ${failed} retry`, async ({ page }) => {
+    const dialog = await staged(page, false, true);
+    const status = dialog.locator('.video-analysis');
+    const sibling = failed === 'fast' ? 'frames' : 'fast';
+    const code = failed === 'fast' ? 'PACKET_EVIDENCE_INVALID' : 'TIMING_UNPROVEN';
+    await page.evaluate(key => window.resolveScan[0](key), failed);
+    await expect(status).toHaveAttribute('data-' + failed, 'failed');
+    await expect(status).toHaveAttribute('data-' + sibling, 'ready');
+    await status.locator('summary').click();
+    await expect(status.getByRole('alert')).toContainText(code);
+    await expect(status.getByRole('alert')).not.toContainText('SOURCE_CHANGED');
+    if (sibling === 'frames') {
+      await position(dialog.locator('video'), 9);
+      await page.keyboard.press('.');
+      await expect(dialog.locator('video')).toHaveJSProperty('currentTime', 9.2);
+    }
+    if (failed === 'frames') await dialog.locator('.video-editor-modes button').first().click();
+    const save = dialog.locator('.video-editor-save');
+    await expect(save).toBeEnabled();
+    await status.locator('button').click();
+    await expect.poll(() => page.evaluate(() => window.scans)).toEqual(['both', failed]);
+    await expect(save).toBeEnabled();
+    await expect(status).toHaveAttribute('data-' + sibling, 'ready');
+    await page.evaluate(() => window.resolveScan[1]());
+    await expect(status).toHaveAttribute('data-' + failed, 'ready');
+    await expect(status.locator('summary')).toHaveCount(0);
+    await dialog.locator('.video-editor-modes button').nth(failed === 'fast' ? 0 : 1).click();
+    await expect(save).toBeEnabled();
+  });
+}
+
+test('staged envelope error recovers missing Fast proof without repeating failed frames', async ({ page }) => {
+  const dialog = await staged(page, false, true);
+  await page.evaluate(() => window.resolveScan[0]('stage-error'));
+  await expect.poll(() => page.evaluate(() => window.scans)).toEqual(['both', 'fast']);
+  await page.evaluate(() => window.resolveScan[1]('unsupported'));
+  const status = dialog.locator('.video-analysis');
+  await expect(status).toHaveAttribute('data-frames', 'failed');
+  await expect(status).toHaveAttribute('data-fast', 'unsupported');
+  await status.locator('summary').click();
+  await expect(status.getByRole('alert')).toContainText('TIMING_UNPROVEN');
+  await dialog.locator('.video-editor-modes button').first().click();
+  await expect(dialog.locator('.video-editor-save')).toBeEnabled();
+});
+
+test('staged wrong identity cannot authorize either capability', async ({ page }) => {
+  const dialog = await staged(page, false, true);
+  await page.evaluate(() => window.resolveScan[0]('wrong-token'));
+  const status = dialog.locator('.video-analysis');
+  await expect(status).toHaveAttribute('data-fast', 'failed');
+  await expect(status).toHaveAttribute('data-frames', 'failed');
+  await expect(dialog.locator('.video-editor-save')).toBeDisabled();
+});
+
+test('staged retired retry cannot replace the new source evidence', async ({ page }) => {
+  const dialog = await staged(page, false, true);
+  await page.evaluate(() => window.resolveScan[0]('frames'));
+  const status = dialog.locator('.video-analysis');
+  await status.locator('button').click();
+  await expect.poll(() => page.evaluate(() => window.scans)).toEqual(['both', 'frames']);
+  await page.evaluate(() => { window.holdPreview = false; });
+  await scriptedDropEvent(dialog, 'drop', ['C:/Video/replaced.mp4']);
+  await expect.poll(() => page.evaluate(() => window.scans)).toEqual(['both', 'frames', 'fast']);
+  await page.evaluate(() => window.resolveScan[1]());
+  await expect(status).toHaveAttribute('data-frames', 'pending');
+  await page.evaluate(() => window.resolveScan[2]());
+  await expect(status).toHaveAttribute('data-fast', 'ready');
+  await expect(status).toHaveAttribute('data-frames', 'pending');
 });
 
 test('staged playback stays interactive across hide, failure and retry', async ({ page }, info) => {

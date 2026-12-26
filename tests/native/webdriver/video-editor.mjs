@@ -40,8 +40,9 @@ async function observeOpening(hub) {
           const reply = data?.media ?? data;
           if (reply?.schema_version === 1 && ['status', 'playback', 'analyze', 'probe'].includes(reply.operation)) {
             const states = reply.result?.capabilities;
-            const capability = reply.operation === 'analyze'
-              ? states?.frames === 'ready' ? 'frames' : 'fast' : undefined;
+            const capability = reply.operation === 'analyze' && states
+              ? states.frames === 'pending' ? 'fast' : states.fast === 'pending' ? 'frames' : 'both'
+              : undefined;
             times.requests.push({ action: reply.operation, capability, end: Date.now(), ok: reply.ok });
           }
           return callback(data);
@@ -56,6 +57,7 @@ async function observeOpening(hub) {
       const row = { action: args.action.kind, capability: args.action.capability, start: Date.now() };
       times.requests.push(row);
       const result = await invoke(command, args, ...rest);
+      if (result?.media) row.action = result.media.operation;
       row.end = Date.now();
       return result;
     };
@@ -89,9 +91,9 @@ export function videoEditorReadiness(runnerRoot) {
   });
 }
 
-export function stagedVideoPlayback({ runnerRoot, source, choose, settle, capture }) {
+export function stagedVideoPlayback({ runnerRoot, source, choose, settle, capture, startupOnly = false }) {
   return defineNativeCase({
-    id: 'video-editor-staged', presentation: 'focus-required',
+    id: startupOnly ? 'video-editor-startup' : 'video-editor-staged', presentation: 'focus-required',
     async ready(browser) { await readyInstalledHub(browser, runnerRoot); },
     async settle(browser) { await stopWatching(browser); return settle(); },
     async run(browser, target) {
@@ -108,6 +110,19 @@ export function stagedVideoPlayback({ runnerRoot, source, choose, settle, captur
       }
       if (capture) await capture(browser);
       await waitForEvidence(hub, 'fast');
+      if (startupOnly) {
+        const times = await browser.execute(() => window.videoTimes);
+        console.log('Startup and Fast observation', JSON.stringify(times));
+        assert.deepEqual(times.requests.filter(row => ['status', 'playback', 'probe', 'analyze'].includes(row.action))
+          .map(row => row.action), ['status', 'playback', 'analyze']);
+        assert.equal(times.requests.find(row => row.action === 'analyze').capability, 'fast');
+        assert.ok(times.chooserReturned && times.chooserReturned <= times.attached);
+        assert.ok(times.metadata && times.frame && times.playing && times.advanced && times.uncovered);
+        assert.ok(times.sought < times.fast);
+        await hub.dom.click(editor + ' .video-editor-eject');
+        await hub.dom.click(close);
+        return times;
+      }
       await hub.dom.click(editor + ' .video-editor-modes button:last-child');
       await waitForEvidence(hub, 'frames');
       const times = await browser.execute(() => window.videoTimes);
@@ -141,6 +156,8 @@ async function observePlayback(browser) {
       if (times.frames) observer.disconnect();
       if (times.attached) return;
       times.attached = Date.now();
+      video.addEventListener('loadeddata', () => { times.loaded = Date.now(); }, { once: true });
+      video.addEventListener('canplay', () => { times.canPlay = Date.now(); }, { once: true });
       video.addEventListener('loadedmetadata', () => {
         times.metadata = Date.now();
         times.duration = video.duration;
