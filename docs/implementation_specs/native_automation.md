@@ -303,7 +303,14 @@ uses `--producer-source <Runner-checkout>` with an isolated scripted Task.
 It corrupts one observation receipt in the fixture, requests a fresh observation,
 then closes the inherited control channel. Each phase requests a new PTY token
 after its control transition and checks the owned PID, session, native activity
-and displayed sidebar. Releasing the scripted provider separately permits exit.
+and displayed sidebar. The sidebar shows Unknown during the failed observation
+and after disconnection. Interrupt depends on the current command catalog.
+Releasing the scripted provider separately permits exit.
+
+The companion `task-live-output` case uses the same producer source. It checks
+the active menu, in-place PTY progress and subsequent output, then releases the
+scripted Turn. The fixture prints the terminal Work outcome for the displayed
+output check. The case also verifies the idle marker and completed menu.
 
 The Windows background [Task availability case](../../tests/native/webdriver/task-availability.mjs)
 uses `--case task-availability --producer-source <Runner-checkout>` with an

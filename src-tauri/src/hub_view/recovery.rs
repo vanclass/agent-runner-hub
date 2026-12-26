@@ -45,7 +45,7 @@ struct State {
 #[derive(Default)]
 struct Delivery {
     document: u64,
-    deadline: Option<Instant>,
+    pending: std::collections::HashMap<(String, u64), Instant>,
     watching: bool,
 }
 
@@ -76,20 +76,28 @@ impl View {
         let mut state = self.0.lock().unwrap();
         if state.delivery.document == epoch {
             state.delivery.document = 0;
-            state.delivery.deadline = None;
+            state.delivery.pending.clear();
         }
     }
 
-    pub fn acknowledged(&self, epoch: u64) {
+    pub fn acknowledge(&self, epoch: u64, id: String, sequence: u64,
+        accept: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+        // Stream wakes the sender on acceptance. Serialize removal with the next
+        // delivery because successive control messages reuse sequence zero.
         let mut state = self.0.lock().unwrap();
-        if state.delivery.document == epoch { state.delivery.deadline = None; }
+        accept()?;
+        if state.delivery.document == epoch {
+            state.delivery.pending.remove(&(id, sequence));
+            if state.phase == Phase::Checking { self.1.notify_one(); }
+        }
+        Ok(())
     }
 
     pub fn rendered(&self, epoch: u64, probe: u64) {
         let mut state = self.0.lock().unwrap();
-        if epoch >= state.delivery.document {
+        if epoch > state.delivery.document {
             state.delivery.document = epoch;
-            state.delivery.deadline = None;
+            state.delivery.pending.clear();
         }
         let accepted = match state.phase {
             Phase::Checking => state.probe == probe,
@@ -134,12 +142,16 @@ pub(super) fn log<R: Runtime>(app: &AppHandle<R>, code: &str, actual: String, ne
     }
 }
 
-pub fn delivered<R: Runtime>(app: &AppHandle<R>, epoch: u64) {
+pub fn delivered<R: Runtime>(app: &AppHandle<R>, epoch: u64, id: &str, sequence: u64) {
     let view = app.state::<View>();
     let mut state = view.0.lock().unwrap();
-    if state.phase != Phase::Running || state.delivery.document != epoch { return; }
-    state.delivery.deadline.get_or_insert_with(|| Instant::now() + GRACE);
-    if state.delivery.watching { return; }
+    if !matches!(state.phase, Phase::Running | Phase::Checking) || state.delivery.document != epoch { return; }
+    state.delivery.pending.insert((id.to_owned(), sequence), Instant::now() + GRACE);
+    arm(app, &mut state);
+}
+
+fn arm<R: Runtime>(app: &AppHandle<R>, state: &mut State) {
+    if state.phase != Phase::Running || state.delivery.pending.is_empty() || state.delivery.watching { return; }
     state.delivery.watching = true;
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || watch_delivery(&app));
@@ -185,19 +197,31 @@ fn watch_delivery<R: Runtime>(app: &AppHandle<R>) {
     let view = app.state::<View>();
     loop {
         let mut state = view.0.lock().unwrap();
-        if let Some(wait) = state.delivery.deadline.and_then(|deadline| deadline.checked_duration_since(Instant::now())) {
+        let Some(((id, sequence), deadline)) = state.delivery.pending.iter().min_by_key(|(_, at)| **at) else {
+            state.delivery.watching = false;
+            return;
+        };
+        if let Some(wait) = deadline.checked_duration_since(Instant::now()) {
             drop(state);
             std::thread::sleep(wait);
             continue;
         }
+        let detail = format!("delivery overdue epoch {} PTY {id} sequence {sequence}", state.delivery.document);
         state.delivery.watching = false;
-        if state.delivery.deadline.take().is_none() || state.phase != Phase::Running { return; }
+        if state.phase != Phase::Running { return; }
         let (epoch, surface) = (state.delivery.document, state.surface);
         drop(state);
         if desktop_terminal::document_epoch(app) == epoch {
-            request(app, Some(surface), Cause::Unresponsive, format!("delivery overdue epoch {epoch}"));
+            request(app, Some(surface), Cause::Unresponsive, detail);
         }
         return;
+    }
+}
+
+impl State {
+    fn responsive(&self, challenge: Instant) -> bool {
+        // A working animation frame alone cannot confirm PTY or control delivery.
+        self.rendered.is_some() && self.delivery.pending.values().all(|deadline| *deadline > challenge)
     }
 }
 
@@ -206,17 +230,19 @@ fn run<R: Runtime>(app: &AppHandle<R>, cause: Cause, detail: String) {
     hub_window::refresh(app);
     log(app, "HUB_VIEW_REQUEST", format!("{cause:?} {detail}"), "Check Hub UI");
     if cause <= Cause::Unresponsive {
+        let challenge = Instant::now();
         let probe = view.0.lock().unwrap().probe;
         if let Some(main) = app.get_webview_window("main") {
             let _ = main.eval(format!("window.__HUB_RENDER__?.({probe})"));
         }
         let state = view.0.lock().unwrap();
         let (mut state, _) = view.1.wait_timeout_while(state, GRACE, |s| {
-            s.phase == Phase::Checking && s.rendered.is_none() && s.cause <= Some(Cause::Unresponsive)
+            s.phase == Phase::Checking && !s.responsive(challenge) && s.cause <= Some(Cause::Unresponsive)
         }).unwrap();
         if state.phase == Phase::Shutdown { return; }
-        if state.rendered.is_some() && state.cause <= Some(Cause::Unresponsive) {
+        if state.responsive(challenge) && state.cause <= Some(Cause::Unresponsive) {
             state.phase = Phase::Running;
+            arm(app, &mut state);
             drop(state);
             log(app, "HUB_VIEW_RESPONSIVE", format!("{cause:?} cleared"), "None");
             hub_window::refresh(app);
@@ -295,6 +321,24 @@ mod tests {
         assert_eq!(view.0.lock().unwrap().cause, Some(Cause::Manual));
         view.0.lock().unwrap().phase = Phase::Shutdown;
         assert!(!begin(&view, None, Cause::Manual));
+    }
+
+    #[test]
+    fn render_and_unrelated_receipts_cannot_clear_a_stalled_delivery() {
+        let view = View::default();
+        view.rendered(1, 0);
+        let challenge = Instant::now();
+        assert!(begin(&view, None, Cause::Unresponsive));
+        for key in [("a", 42), ("a", 0), ("b", 1)] {
+            view.0.lock().unwrap().delivery.pending.insert((key.0.into(), key.1), challenge);
+        }
+        view.rendered(1, 1);
+        view.acknowledge(1, "b".into(), 1, || Ok(())).unwrap();
+        view.acknowledge(1, "a".into(), 0, || Ok(())).unwrap();
+        assert!(view.acknowledge(1, "a".into(), 42, || Err("obsolete".into())).is_err());
+        assert!(!view.0.lock().unwrap().responsive(challenge));
+        view.acknowledge(1, "a".into(), 42, || Ok(())).unwrap();
+        assert!(view.0.lock().unwrap().responsive(challenge));
     }
 
     #[test]

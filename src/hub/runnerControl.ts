@@ -112,7 +112,16 @@ export class RunnerControl {
   snapshot: ControlSnapshot = { state: 'connecting', results: [] };
   // Presentation only. Admission always reads the current authenticated snapshot.
   private retainedActivity?: Pick<ControlSnapshot, 'activity' | 'observation'>;
-  get activityPresentation() { return this.retainedActivity ?? this.snapshot; }
+  get activityPresentation() {
+    const presentation = this.retainedActivity ?? this.snapshot;
+    // A covered partial observation can publish activity without a command catalog.
+    const currentPartial = this.snapshot.state === 'ready' && !this.snapshot.observation
+      && this.snapshot.activity === 'running' && !this.snapshot.observationFailure
+      && this.covers('runner.observation.changed');
+    if (presentation.activity === 'running' && (this.snapshot.deliveryIncomplete || !this.observationFresh && !currentPartial))
+      return { activity: 'unknown' as const, observation: undefined };
+    return presentation;
+  }
   private assignment = false;
   private closing = false;
   get assignmentLocked() { return this.assignment; }

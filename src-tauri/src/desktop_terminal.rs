@@ -287,8 +287,10 @@ fn delivery<R: Runtime>(_window: &Window<R>, _epoch: u64, channel: Channel<PtyEv
     let app = _window.app_handle().clone();
     Arc::new(move |event| {
         #[cfg(windows)]
-        if matches!(event, PtyEvent::Control { receipt: true, .. } | PtyEvent::Output { .. }) {
-            crate::hub_view::delivered(&app, _epoch);
+        match &event {
+            PtyEvent::Control { id, receipt: true, .. } => crate::hub_view::delivered(&app, _epoch, id, 0),
+            PtyEvent::Output { id, sequence, .. } => crate::hub_view::delivered(&app, _epoch, id, *sequence),
+            _ => {}
         }
         channel.send(event).map_err(|e| e.to_string())
     })
@@ -340,10 +342,12 @@ async fn pty_resize<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions
 
 #[tauri::command]
 fn pty_ack<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>, epoch: u64, id: String, sequence: u64) -> Result<(), String> {
-    state.attached(window.label(), epoch, &id)?.acknowledge(epoch, sequence)?;
+    let session = state.attached(window.label(), epoch, &id)?;
     #[cfg(windows)]
-    window.state::<crate::hub_view::View>().acknowledged(epoch);
-    Ok(())
+    return window.state::<crate::hub_view::View>().acknowledge(epoch, id, sequence,
+        || session.acknowledge(epoch, sequence));
+    #[cfg(not(windows))]
+    session.acknowledge(epoch, sequence)
 }
 
 #[tauri::command]

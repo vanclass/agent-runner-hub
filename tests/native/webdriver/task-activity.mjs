@@ -106,6 +106,26 @@ async function interruptAndReconcile(hub, connection, read, capture, action, ena
   }
 }
 
+async function verifyLiveFrames(hub, send, visible) {
+  await hub.browser.execute(() => {
+    const rows = document.querySelector('.terminal-host .xterm-rows');
+    const frames = window.liveFrames = [];
+    const observer = new MutationObserver(() => {
+      const text = rows.innerText.replaceAll('\u00a0', ' ');
+      const frame = text.match(/Working (\d+)/)?.[1];
+      if (frame && rows.checkVisibility({ visibilityProperty: true }) && frames.at(-1) !== frame) frames.push(frame);
+      if (text.includes('animate')) observer.disconnect();
+    });
+    observer.observe(rows, { subtree: true, childList: true, characterData: true });
+  });
+  await send('animate');
+  await hub.wait(() => visible('animate'), 'Missing animated output');
+  const frames = await hub.browser.execute(() => window.liveFrames);
+  assert.ok(frames.length > 1, JSON.stringify(frames));
+  await send('next-command');
+  await hub.wait(() => visible('next-command'), 'Missing subsequent command output');
+}
+
 export function taskActivity(source, id = 'task-activity') {
   const supervised = id === 'task-supervision';
   const incident = id === 'task-interrupted-recovery';
@@ -125,7 +145,8 @@ export function taskActivity(source, id = 'task-activity') {
         await signal('routing');
       }
       if (supervised) await signal('supervised');
-      if (id === 'task-control-fault') await signal('control-fault');
+      if (id === 'task-control-fault' || id === 'task-live-output') await signal('control-fault');
+      if (id === 'task-live-output') await signal('live-output');
       if (id === 'task-cleanup-failure') await signal('cleanup-failure');
       if (id === 'task-detach-recover') await signal('adoption');
       await readyInstalledHub(browser, root);
@@ -465,8 +486,39 @@ export function taskActivity(source, id = 'task-activity') {
         }
         mark('task-submit');
         await submit(goal);
+        if (id === 'task-control-fault') {
+          // The fault targets an executing Turn. Preparation can itself publish Running.
+          await hub.wait(async () => {
+            const { work } = await mountedRunner(browser, 'state');
+            return work?.admission === 'admitted' && work.started_event_id > 0;
+          }, 'Missing admitted Task execution before control fault', settlementMs);
+          mark('execution-started');
+        }
         await capture('running');
         mark('task-running');
+        if (id === 'task-live-output') {
+          const marker = path.join(root, 'signals', 'output-' + samples[0].runner);
+          const send = async token => {
+            await fs.writeFile(marker + '.pending', token, { flag: 'wx' });
+            await fs.rename(marker + '.pending', marker);
+          };
+          const visible = text => browser.execute(text => {
+            const rows = document.querySelector('.terminal-host .xterm-rows');
+            return rows?.checkVisibility({ visibilityProperty: true }) && rows.innerText.replaceAll('\u00a0', ' ').includes(text);
+          }, text);
+          await hub.tabs.openMenu(connection.tab);
+          const interrupt = '.hub-context-menu [data-context-item="interrupt"]';
+          await hub.wait(async () => (await hub.dom.state(interrupt))?.disabled === false, 'Missing active Interrupt');
+          await hub.dom.key('.hub-context-menu', 'Escape');
+          await verifyLiveFrames(hub, send, visible);
+          await signal('release');
+          await hub.wait(async () => (await read()).activity === 'idle', 'Task did not settle', settlementMs);
+          await capture('idle');
+          await hub.wait(() => visible('Task result succeeded'), 'Missing displayed success');
+          await hub.tabs.openMenu(connection.tab);
+          assert.ok(!await hub.dom.state(interrupt));
+          return { directory, samples, frames: await browser.execute(() => window.liveFrames) };
+        }
         if (id === 'task-control-fault') {
           const first = samples[0], pid = first.inventory.pid;
           const refresh = async () => assert.equal(await mountedRunner(browser, 'refresh-control', connection.session), true);
@@ -489,8 +541,13 @@ export function taskActivity(source, id = 'task-activity') {
             assert.equal(current.process, 'running');
             assert.equal(current.connection, state);
             assert.equal(current.fresh, fresh);
-            assert.equal(current.sidebar, 'running');
-            assert.equal(current.activity, 'running');
+            assert.equal(current.sidebar, fresh ? 'running' : 'unknown');
+            assert.equal(current.activity, current.sidebar);
+            await hub.tabs.openMenu(connection.tab);
+            const item = '.hub-context-menu [data-context-item="interrupt"]';
+            if (fresh) await hub.wait(async () => (await hub.dom.state(item))?.disabled === false, 'Interrupt missing');
+            else assert.ok(!await hub.dom.state(item));
+            await hub.dom.key('.hub-context-menu', 'Escape');
             assert.doesNotMatch(await browser.execute(() => document.body.innerText),
               /Runner execution unverified|해당 Runner가 종료되었습니다|The owning Runner has ended|Runner terminated|Recover Runner/i);
             phases.push({ phase, token, row, marker: current.sidebar });
@@ -678,7 +735,11 @@ export function taskActivity(source, id = 'task-activity') {
         await browser.saveScreenshot(path.join(directory, 'failure.png')).catch(() => {});
         const state = await mountedRunner(browser, 'state');
         const failure = await fs.readFile(path.join(root, 'signals/error'), 'utf8').catch(() => '');
+        const delivery = id === 'task-control-fault'
+          ? await host.activity().then(rows => rows.find(row => row.id === state?.identity.session)).catch(() => undefined)
+          : undefined;
         throw Error([error.message, state?.activity, state?.work?.code,
+          JSON.stringify({ fresh: state?.fresh, serial: state?.serial, delivery }),
           JSON.stringify(state?.observation?.execution), failure.slice(-900)].join(' '));
       } finally {
         if (routing) {

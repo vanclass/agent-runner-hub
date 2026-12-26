@@ -282,13 +282,16 @@ for (const observation of ['fresh', 'unavailable', 'disconnected']) {
       s.feature.mode = 'succeeded';
       s.control.activity = observation === 'unavailable' ? 'unknown' : 'idle';
       if (observation === 'unavailable') s.control.observation = null;
-      if (observation === 'disconnected') s.control.state = 'disconnected';
+      if (observation === 'disconnected') {
+        s.control.state = 'disconnected';
+        s.incomplete = true;
+      }
       await window.__nativeFixture.publish('pty-1');
     }, observation);
     const [state, label, color] = {
       fresh: ['idle', 'Verified idle', 'rgb(34, 197, 94)'],
       unavailable: ['unknown', 'Status unknown', 'rgb(156, 163, 175)'],
-      disconnected: ['running', 'Running', 'rgb(59, 130, 246)'],
+      disconnected: ['unknown', 'Status unknown', 'rgb(156, 163, 175)'],
     }[observation];
     await expect(marker).toHaveClass(`status-dot ${state}`);
     await expect(marker).toHaveAttribute('aria-label', label);
@@ -325,7 +328,7 @@ test('inactive tab rejects obsolete control snapshots after successor hello', as
   await expect(marker).toHaveClass('status-dot running');
 });
 
-test('runner tabs retain Running during refresh and individual observe failure', async ({ page }) => {
+test('runner tabs require current evidence for Running and recover after observe failure', async ({ page }) => {
   await ready(page); await assign(page);
   const marker = row(page, 'Runner 1').locator('.status-dot');
   const update = (current, alive, failure) => page.evaluate(async ([current, alive, failure]) => {
@@ -340,10 +343,10 @@ test('runner tabs retain Running during refresh and individual observe failure',
   await update(true, true, false);
   for (const current of [false, true, false, true]) {
     await update(current, true, false);
-    await expect(marker).toHaveClass('status-dot running');
+    await expect(marker).toHaveClass(current ? 'status-dot running' : 'status-dot unknown');
   }
   await update(false, true, true);
-  await expect(marker).toHaveClass('status-dot running');
+  await expect(marker).toHaveClass('status-dot unknown');
   await expect(page.locator('.runner-output-diagnostic')).toContainText('DISPATCH_FAILED');
   const draft = page.locator('.runner-composer textarea');
   await draft.fill('/status'); await draft.press('Enter');

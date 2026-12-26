@@ -545,7 +545,8 @@ export class RunnerSession {
     const requestKinds = activity !== 'attention' ? undefined : authentication ? [authentication.kind]
       : observation && issueUserAction(undefined, observation) === 'required'
         ? observation.issue_run_user_action?.requirements.map(item => item.kind) : undefined;
-    const synchronizing = activity === 'unknown' && this.view.status === 'running' && deliveryIncomplete === true;
+    const synchronizing = activity === 'unknown' && this.view.status === 'running'
+      && state !== 'disconnected' && deliveryIncomplete === true;
     if (this.pendingProduct && activity !== 'failed') activity = this.quick.initializationFailed
       || state === 'disconnected' || this.view.status === 'exited' ? 'failed' : 'starting';
     const phase = activity === 'running' && observation === this.control.snapshot.observation

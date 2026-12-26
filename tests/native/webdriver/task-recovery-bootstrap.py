@@ -383,6 +383,10 @@ def run(args, installation, signals, case):
                     packet = take()
                     if packet:
                         event = json.loads(packet)
+                        if event["event_type"] == "work.changed" and (signals / "live-output").exists():
+                            work = event["payload"]["work"]
+                            if work["terminal"]:
+                                os.write(1, f"Task result {work['outcome']}\r\n".encode())
                         if cleanup_failure and event["event_type"] == "work.changed":
                             with (signals / (session + ".work")).open("a", encoding="utf-8") as out:
                                 print(json.dumps(event["payload"]["work"]), file=out)
@@ -417,6 +421,11 @@ def run(args, installation, signals, case):
                             if marker.exists():
                                 token = marker.read_text(encoding="ascii")
                                 marker.unlink()
+                                if token == "animate":
+                                    for frame in range(10):
+                                        os.write(1, f"\rWorking {frame}".encode())
+                                        time.sleep(0.1)
+                                    os.write(1, b"\r\n")
                                 os.write(1, f"Probe {os.getpid()} {token}\r\n".encode())
                         if (channel.closed and not control_fault) or (signals / "release").exists():
                             publish(peer, *peer.held_completion)

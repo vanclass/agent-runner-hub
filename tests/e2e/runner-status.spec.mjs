@@ -97,6 +97,8 @@ test('runner sidebar follows reported activity through preparation, execution, s
   await set('unknown', { partial: true, failure: true, incomplete: true });
   await expect(marker).toHaveAccessibleName('Needs attention');
   await set('running', { partial: true, incomplete: true });
+  await expect(marker).toHaveAccessibleName('Synchronizing status');
+  await set('running', { partial: true });
   await expect(marker).toHaveAccessibleName('Running');
   await set('unknown');
   await expect(marker).toHaveAccessibleName('Status unknown');
