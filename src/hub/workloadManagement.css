@@ -1,15 +1,3 @@
-:is(.workload-management, .hub) {
-  --workload-danger: #ac3026;
-  --workload-danger-bg: #fff0ee;
-  --workload-good-bg: #eaf6ee;
-  --workload-warning-bg: #fff5df;
-}
-:is(.workload-management, .hub)[data-theme='black'] {
-  --workload-danger: #ffaaa2;
-  --workload-danger-bg: #3a2525;
-  --workload-good-bg: #203128;
-  --workload-warning-bg: #352d20;
-}
 :is(.workload-management, .hub .workload-dialog) :is(button, select, input):not(:where([role='menuitem'])) {
   min-height: 32px; border: 1px solid var(--border); border-radius: 6px;
   padding: 5px 9px; background: var(--surface); color: var(--text);
@@ -23,7 +11,7 @@
   background: var(--selected); color: var(--selected-text);
 }
 :is(.workload-management, .hub .workload-dialog) .workload-danger { color: var(--workload-danger); background: var(--workload-danger-bg); }
-.workload-tools, .workload-filters, .workload-log-bar, .workload-active-controls {
+.workload-tools, .workload-filters, .workload-active-controls {
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
 }
 .workload-layout { display: grid; grid-template-columns: max-content minmax(0, 1fr); flex: 1; min-height: 0; }
@@ -87,33 +75,11 @@
 .workload-row-meta .workload-reason { white-space: normal; overflow-wrap: anywhere; }
 .workload-tag { padding-inline: 5px; border-radius: 3px; background: var(--inset); }
 .workload-identity { font-size: 12px; font-family: ui-monospace, Consolas, monospace; }
-.workload-status {
-  display: inline-block; align-self: center; border-radius: 4px; padding: 2px 6px; line-height: 1.25;
-  background: var(--toolbar); color: var(--text); font-size: 11px; font-weight: 600; white-space: nowrap;
-}
-.workload-status:is([data-status='success'], [data-status='Completed'], [data-status='eligible'],
-  [data-status='recovered'], [data-status='allocated'], [data-status='settled'],
-  [data-status='removed'], [data-status='already_absent']) {
-  background: var(--workload-good-bg); color: var(--running);
-}
 .workload-status[data-status='deletion_incomplete'] {
   background: var(--workload-warning-bg); color: var(--attention); white-space: normal; overflow-wrap: anywhere;
 }
 .workload-status[data-status='deletion_incomplete']::before { content: '⚠ '; color: #e78219; }
 .workload-residuals { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
-.workload-status:is([data-status='Recoverable'], [data-status='partial'], [data-status='decision_required'],
-  [data-status='outcome_unknown'], [data-status='blocked'], [data-status='incomplete'], [data-status='unverified'],
-  [data-status='retained'], [data-status='not_evaluated']) {
-  background: var(--workload-warning-bg); color: var(--attention);
-}
-.workload-status:is([data-status='failed'], [data-status='failure'], [data-status='rejected']) {
-  background: var(--workload-danger-bg); color: var(--workload-danger);
-}
-.workload-status:is([data-status='In Use'], [data-status='in_use'], [data-status='running'],
-  [data-status='resolving'], [data-status='accepted']) { background: var(--selected); color: var(--selected-text); }
-.workload-status:is([data-status='Unknown'], [data-status='unavailable'], [data-status='Inactive']) {
-  color: var(--muted); background: var(--inset);
-}
 .workload-footer {
   display: flex; gap: 16px;
   padding: 3px 9px; border-top: 1px solid var(--border); background: var(--inset);
@@ -135,40 +101,13 @@
 .workload-management dd { margin-inline-start: 14px; }
 .workload-management dl, .workload-management li { overflow-wrap: anywhere; }
 .workload-layout { min-height: min(38vh, 180px); }
-.workload-log { font-size: 12px; max-height: 70vh; flex: 0 1 auto; }
-.workload-log .management-log-resize { z-index: 2; }
-.workload-log .management-log-resize::after {
-  content: ''; display: block; width: 52px; height: 4px; margin: 3px auto;
-  border-radius: 3px; background: var(--muted);
-}
-.workload-log .management-log-resize:is(:hover, :focus-visible, :active)::after { background: var(--accent); }
-.workload-log-bar {
-  flex: none; min-height: 34px; padding-inline: 6px 12px; flex-wrap: nowrap; overflow-wrap: anywhere;
-}
-.workload-management .workload-log-bar button {
-  flex: none; border-color: transparent; background: transparent; font-weight: 600; padding: 2px 6px;
-}
-.workload-latest { color: var(--muted); display: flex; align-items: center; gap: 6px; min-width: 0; }
-.workload-latest > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .workload-active-count { color: var(--accent); margin-inline-start: auto; flex: none; }
 .workload-active-controls { padding: 2px 10px; flex: none; }
-.workload-log-body { flex: 1; overflow: auto; scroll-padding-top: 32px; background: var(--surface); }
-.workload-log-body > p { margin: 8px 12px; color: var(--muted); }
-.workload-log-list {
-  width: 100%; table-layout: fixed; border-spacing: 0; overflow-wrap: anywhere;
-  text-align: start; font-variant-numeric: tabular-nums;
-}
-.workload-log-list :is(th, td) { text-align: start; padding: 4px 8px; border-bottom: 1px solid var(--border); }
-.workload-log-list th {
-  position: sticky; top: 0; z-index: 1; background: var(--toolbar); color: var(--muted);
-  height: 32px; box-sizing: border-box; font-weight: 600;
-}
 .workload-log-list th:first-child { width: 108px; }
 .workload-log-list th:nth-child(2) { width: 17%; }
 .workload-log-list th:nth-child(3) { width: 22%; }
 .workload-log-list th:nth-child(4) { width: clamp(128px, 17%, 184px); }
 .workload-log-row { cursor: pointer; }
-.workload-log-row:hover { background: var(--hover); }
 .workload-log-list [data-open=true], .workload-log-list .workload-log-detail { background: var(--inset); }
 .workload-log-list [data-child=true] td:first-child { box-shadow: inset 3px 0 var(--border); padding-inline-start: 15px; }
 .workload-management .workload-log-row button {
@@ -183,7 +122,6 @@
 .workload-log :is([data-status=not_sent], [data-status=unavailable]) { color: var(--workload-danger); font-weight: 600; }
 .workload-log-list .workload-log-detail { padding: 4px 14px 8px 28px; user-select: text; }
 .workload-log-detail details { margin-top: 5px; }
-.workload-log-detail summary { color: var(--muted); cursor: pointer; }
 .workload-effect + .workload-effect { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--border); }
 .workload-effect-status { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
 .workload-source-results { list-style: none; margin: 2px 0 0; padding: 0; }
@@ -225,7 +163,6 @@
 .workload-batch-targets li { border-bottom: 1px solid var(--border); padding-block: 6px; overflow-wrap: anywhere; }
 .workload-collision { color: var(--attention); display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 @media (max-width: 760px) {
-  .workload-log-list :is(th, td) { padding-inline: 4px; }
   .workload-log-list th:first-child { width: 92px; }
   .workload-log-list th:nth-child(4) { width: 20%; }
   .workload-log-list [data-child=true] td:first-child { padding-inline-start: 9px; }

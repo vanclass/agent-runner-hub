@@ -1,17 +1,25 @@
-import { useRef, useState } from 'react';
+import { useState } from 'react';
+import { asRecord, registrationCompletion } from './projectManagementResults';
+import { ManagementLog } from './ManagementLog';
 import { useHubTranslation } from './i18n';
-import { copyManagementText, DiagnosticDetails, evidenceText, PresentationDiagnostics, ResultEvidence } from './ProjectDiagnostic';
-import { elapsedLabel, operationLabel, operationPresentationDiagnostics, operationResultEvidence, outcomeLabel, progressLabel } from './ProjectOperationDetails';
-import type { ManagementEvent, Operation } from './projectManagement';
+import { copyManagementText, DiagnosticDetails, distinctDiagnostics, evidenceText, PresentationDiagnostics, ResultEvidence } from './ProjectDiagnostic';
+import { elapsedLabel, operationDiagnostic, operationLabel, operationPresentationDiagnostics,
+  operationResultEvidence, outcomeLabel, progressLabel, readableLabel } from './ProjectOperationDetails';
+import type { Json, ManagementEvent, Operation } from './projectManagement';
+
+function EventEvidence({ value, label }: { value?: Json; label: string }) {
+  return value != null && evidenceText(value) ? <details>
+    <summary>{label}</summary>
+    <ResultEvidence value={value} />
+  </details> : null;
+}
 
 type Row = { key: string; operation: Operation; events: ManagementEvent[] };
-export function ProjectManagementLog({ row, shown, onShow }: {
-  row?: Row; shown: boolean; onShow: (shown: boolean) => void;
+export function ProjectManagementLog({ row, visible, shown, onShow }: {
+  visible: boolean; row?: Row; shown: boolean; onShow: (shown: boolean) => void;
 }) {
   const { t } = useHubTranslation();
-  const [height, setHeight] = useState(220);
   const [copy, setCopy] = useState<{ key: string; status: 'ok' | 'failed' }>();
-  const drag = useRef<{ y: number; height: number }>();
   const describe = (item: Operation) =>
     [item.project, operationLabel(item.operation, t)].filter(Boolean).join(' · ');
   const operation = row?.operation;
@@ -19,54 +27,85 @@ export function ProjectManagementLog({ row, shown, onShow }: {
     .filter((item): item is ManagementEvent => item != null);
   const lines = events.map(event => ({ event, time: event.elapsed_seconds == null ? '' : elapsedLabel(event.elapsed_seconds),
     label: progressLabel(event, t) }));
-  function resize(value: number) { setHeight(Math.max(120, Math.min(value, window.innerHeight - 160))); }
-  return <section className="management-log" aria-label={t('project.log')}
-    style={shown ? { height, maxHeight: '65vh' } : undefined}>
-    {shown && <div className="management-log-resize" tabIndex={0} role="separator"
-      aria-label={t('project.resizeLog')} aria-orientation="horizontal" aria-valuenow={height}
-      onKeyDown={event => {
-        if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
-          event.preventDefault();
-          resize(height + (event.key === 'ArrowUp' ? 20 : -20));
-        }
-      }}
-      onPointerDown={event => {
-        drag.current = { y: event.clientY, height };
-        event.currentTarget.setPointerCapture(event.pointerId);
-      }}
-      onPointerMove={event => { if (drag.current) resize(drag.current.height + drag.current.y - event.clientY); }}
-      onLostPointerCapture={() => { drag.current = undefined; }} />}
-    <header className="management-log-tools">
-      <button type="button" aria-expanded={shown} aria-controls="management-log-body" onClick={() => onShow(!shown)}>
-        {shown ? '▾' : '▸'} {t('project.log')}
-      </button>
-      {shown && <>
-        <button type="button" disabled={!row} onClick={() => {
+  const outcome = operation && (operation.outcome ?? operation.state);
+  const diagnostic = operation && operationDiagnostic(operation, events);
+  const presentation = operation ? operationPresentationDiagnostics(operation) : [];
+  const result = operation && operationResultEvidence(operation);
+  const fields = asRecord(result);
+  const identity = operation?.project || registrationCompletion(operation)?.project_id ||
+    [fields.project_identity, fields.project_id, fields.target_project].find(value => typeof value === 'string');
+  const title = operation && [identity, operationLabel(operation.operation, t)].filter(Boolean).join(' · ');
+  const evidence = operation?.evidence?.filter(item => item.boundary !== 'presentation_diagnostic');
+  return <ManagementLog className="project-log" label={t('project.log')} visible={visible}
+    shown={shown} onShow={onShow} minimum={120} reserve={260}
+    summary={<>
+      {operation && outcome && <span className="management-latest" data-log-operation={operation.request_id}>
+        <span title={title}>{title}</span>
+        <span className="management-status" data-status={outcome}>{outcomeLabel(outcome, t)}</span>
+      </span>}
+      {shown && copy && copy.key === row?.key &&
+        <span role="status">{t(copy.status === 'ok' ? 'project.copied' : 'preview.copyFailed')}</span>}
+      {shown && <button type="button" className="log-copy" disabled={!row}
+        aria-label={t('project.copy')} title={t('project.copy')} onClick={() => {
           if (!row || !operation) return;
           const text = [describe(operation), outcomeLabel(operation.outcome ?? operation.state, t),
             ...lines.flatMap(({ event, time, label }, index) => [
               [time, index === lines.length - 1 ? '└─' : '├─', label].filter(Boolean).join(' '),
               event.evidence != null ? evidenceText(event.evidence) : '',
-            ]), ...[operation.diagnostic, ...operationPresentationDiagnostics(operation), operationResultEvidence(operation), operation.recovery]
+            ]), ...[operation.diagnostic, ...presentation, result, operation.recovery]
               .map(value => value == null ? '' : evidenceText(value))].filter(Boolean).join('\n');
           void copyManagementText(text).then(() => setCopy({ key: row.key, status: 'ok' }),
             () => setCopy({ key: row.key, status: 'failed' }));
-        }}>{t('project.copy')}</button>
-        {copy && copy.key === row?.key && <span role="status">{t(copy.status === 'ok' ? 'project.copied' : 'preview.copyFailed')}</span>}
-      </>}
-    </header>
-    <div id="management-log-body" className="management-log-body" hidden={!shown}>
-      {operation && <strong data-log-operation={operation.request_id}>{describe(operation)} · {
-        outcomeLabel(operation.outcome ?? operation.state, t)
-      }</strong>}
-      <ol>{lines.map(({ event, time, label }, index) => <li key={index} data-event={event.event}>
-        <time>{time}</time><span>{label}</span>
-        {event.evidence != null && <ResultEvidence value={event.evidence} />}
-      </li>)}</ol>
-      {operation?.diagnostic && <DiagnosticDetails key={operation.request_id} diagnostic={operation.diagnostic} />}
-      {operation && <PresentationDiagnostics items={operationPresentationDiagnostics(operation)} />}
+        }}>
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+          <rect x="5.5" y="5.5" width="8" height="9" rx="1.4" />
+          <path d="M3.5 10.5h-1a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v1" />
+        </svg>
+      </button>}
+    </>}>
       {!operation && <p>{t('project.noOperations')}</p>}
-    </div>
-  </section>;
+      {operation && <div key={row?.key}>
+        {!!lines.length && <table className="management-table" aria-label={t('project.log')}>
+          <thead><tr>
+            <th scope="col">{t('project.logElapsed')}</th>
+            <th scope="col">{t('project.logStage')}</th>
+            <th scope="col">{t('project.logContent')}</th>
+          </tr></thead>
+          <tbody>{lines.map(({ event, time, label }, index) => {
+            const type = event.event === 'progress' ? t('project.progress')
+              : event.event === 'checkpoint' ? t('project.checkpoint')
+              : event.event === 'completion' ? t('project.completion') : outcomeLabel(event.event, t);
+            const stage = event.stage && readableLabel(event.stage);
+            const separate = stage && (event.message || event.label || event.labels?.length) && stage !== label;
+            const content = label === type || label === event.event || label === diagnostic?.actual_result
+              ? undefined : label;
+            const [issue] = distinctDiagnostics([event.diagnostic], [diagnostic, ...presentation]);
+            return <tr key={index} data-event={event.event}>
+              <td>{time && <time>{time}</time>}</td>
+              <td>{type}{separate && stage !== type && <div>{stage}</div>}</td>
+              <td>{content}
+                {event.next_action && event.next_action !== diagnostic?.recommended_next_action &&
+                  event.next_action !== issue?.recommended_next_action &&
+                  <div>{t('project.nextAction')} · {event.next_action}</div>}
+                <EventEvidence value={event.evidence} label={t('project.evidence')} />
+                {issue && <DiagnosticDetails diagnostic={issue} />}
+              </td>
+            </tr>;
+          })}</tbody>
+        </table>}
+        {diagnostic && <DiagnosticDetails diagnostic={diagnostic} />}
+        <PresentationDiagnostics items={presentation} />
+        {result != null && (!diagnostic || evidenceText(result) !== evidenceText(diagnostic)) &&
+          <EventEvidence value={result} label={t('project.result')} />}
+        <EventEvidence label={t('project.evidence')} value={{
+          completed_effect_ids: operation.completed_effect_ids ?? [],
+          remaining_effect_ids: operation.remaining_effect_ids ?? [],
+        }} />
+        <EventEvidence value={operation.remaining} label={t('project.recovery')} />
+        <EventEvidence value={operation.recovery} label={t('project.recovery')} />
+        {evidence?.map(({ boundary, payload }, index) =>
+          <EventEvidence key={index} value={payload} label={readableLabel(boundary)} />)}
+      </div>}
+  </ManagementLog>;
 }
 

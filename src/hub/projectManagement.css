@@ -165,22 +165,21 @@
 .management-diagnostic dd { margin-inline-start: 12px; white-space: pre-wrap; }
 .management-diagnostic { overflow-wrap: anywhere; }
 .management-diagnostic p { margin-block: 4px; }
-.management-log { position: relative; flex-shrink: 0; display: flex; flex-direction: column;
-  background: var(--inset); border-top: 1px solid var(--border); min-height: 0; }
-.management-log-resize { position: absolute; inset: -5px 0 auto; height: 10px; cursor: ns-resize; touch-action: none; }
-.management-log-resize:focus-visible { outline: 2px solid var(--focus); }
-.management-log-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 6px 12px; }
-.management-log-body { overflow: auto; padding: 8px 14px;
-  font: 12px/1.5 ui-monospace, Consolas, monospace; color: var(--text); overflow-wrap: anywhere; }
-.management-log-body ol { list-style: none; margin: 3px 0 0 8px; padding: 0; }
-.management-log-body li { position: relative; padding: 3px 3px 3px 15px; border-left: 1px solid var(--muted); }
-.management-log-body li::before { content: ''; position: absolute; top: .9em; left: 0; width: 9px;
-  border-top: 1px solid var(--muted); }
-.management-log-body li:last-child { border-color: transparent; }
-.management-log-body li:last-child::after { content: ''; position: absolute; top: 0; left: -1px; height: .9em;
-  border-left: 1px solid var(--muted); }
-.management-log-body time { margin-inline-end: .8em; color: var(--muted); }
-.management-log-body li[data-event='checkpoint'] { color: var(--accent); }
+.project-log .management-latest { flex: 1; }
+.project-log .log-copy { margin-inline-start: auto; display: grid; place-items: center; }
+.project-log .management-log-body { overflow-wrap: anywhere; user-select: text; }
+.project-log th:first-child { width: 104px; }
+.project-log th:nth-child(2) { width: 160px; }
+@media (max-width: 640px) {
+  .project-log th:first-child { width: 86px; }
+  .project-log th:nth-child(2) { width: 112px; }
+}
+.project-log td { vertical-align: top; line-height: 1.5; }
+.project-log time { color: var(--muted); }
+.project-log [data-event="checkpoint"] td:nth-child(2) { color: var(--accent); font-weight: 600; }
+.project-log .management-log-body > div > :is(details, section, .management-presentation) { margin: 6px 8px; }
+.project-log .management-review { border: 0; padding: 2px 8px; }
+.project-log summary:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .project-selection {
   position: relative;
   display: flex;

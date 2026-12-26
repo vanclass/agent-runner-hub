@@ -1,3 +1,4 @@
+import { ManagementLog } from './ManagementLog';
 import { Fragment, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { HubContextMenu, type ContextMenuAnchor } from './HubContextMenu';
 import { t, useHubTranslation } from './i18n';
@@ -13,7 +14,7 @@ import { workloadTarget } from './WorkloadOperationPresentation';
 
 export function WorkloadStatus({ status, remaining }: { status: string; remaining?: number }) {
   const { t } = useHubTranslation();
-  return <span className="workload-status" data-status={status}>{status === 'deletion_incomplete' && remaining != null
+  return <span className="management-status workload-status" data-status={status}>{status === 'deletion_incomplete' && remaining != null
     ? t('workloads.remainingDeletion', { count: remaining }) : statusLabels[status] ? t(statusLabels[status]) : status}</span>;
 }
 
@@ -102,8 +103,6 @@ export function WorkloadManagementLog({ log, groups, detailRequest, cancel, open
   const [shown, setShown] = useState(false);
   const [expanded, setExpanded] = useState(new Set<number | string>());
   const [menu, setMenu] = useState<{ anchor: ContextMenuAnchor; archive: string }>();
-  const [height, setHeight] = useState<number>();
-  const drag = useRef<{ y: number; height: number }>();
   const { rows, membership } = useMemo(() => historyRows(log, groups), [log, groups]);
   const active = log.filter(activeActivity);
   const cancellable = active.filter(item => workloadCancelToken(item) !== undefined);
@@ -214,43 +213,12 @@ export function WorkloadManagementLog({ log, groups, detailRequest, cancel, open
   }
 
   const aggregate = batch && groupText(batch);
-  const [viewport, setViewport] = useState(window.innerHeight);
-  useLayoutEffect(() => {
-    const update = () => setViewport(window.innerHeight);
-    window.addEventListener('resize', update);
-    return () => window.removeEventListener('resize', update);
-  }, []);
-  const minHeight = 116 + (cancellable.length ? 44 : 0);
-  const maxHeight = Math.max(minHeight, Math.min(viewport * .7, viewport - 204));
-  const size = Math.round(Math.max(minHeight, Math.min(maxHeight, height ?? Math.max(180, viewport / 4))));
-  function resize(value: number) { setHeight(Math.max(minHeight, Math.min(value, maxHeight))); }
-  return <section className="management-log workload-log" aria-label={t('workloads.log')}
-    style={shown ? { height: size } : undefined}>
-    {shown && <div className="management-log-resize" role="separator" tabIndex={0} aria-orientation="horizontal"
-      aria-label={t('project.resizeLog')} aria-valuemin={minHeight} aria-valuemax={Math.round(maxHeight)} aria-valuenow={size}
-      onPointerDown={event => {
-        if (event.button !== 0) return;
-        drag.current = { y: event.clientY, height: event.currentTarget.parentElement!.offsetHeight };
-        event.currentTarget.setPointerCapture(event.pointerId);
-      }}
-      onPointerMove={event => {
-        if (drag.current && event.currentTarget.hasPointerCapture(event.pointerId))
-          resize(drag.current.height + drag.current.y - event.clientY);
-      }}
-      onLostPointerCapture={() => { drag.current = undefined; }}
-      onKeyDown={event => {
-        if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
-          event.preventDefault();
-          resize(size + (event.key === 'ArrowUp' ? 24 : -24));
-        }
-      }} />}
-    <div className="workload-log-bar">
-      <button type="button" onClick={() => setShown(!shown)} aria-expanded={shown} aria-controls="workload-log-body">
-        <span aria-hidden="true">{shown ? '▾' : '▸'}</span> {t('workloads.log')}
-      </button>
-      {batch && aggregate ? <span className="workload-latest" data-problem={batch.problem}>
+  return <ManagementLog label={t('workloads.log')} className="workload-log" shown={shown} onShow={setShown}
+    minimum={116 + (cancellable.length ? 44 : 0)} reserve={204} defaultMinimum={180}
+    summary={<>
+      {batch && aggregate ? <span className="management-latest workload-latest" data-problem={batch.problem}>
         <span>{tr(batch.group.name)}</span> {[aggregate.result, aggregate.details].filter(Boolean).join(' · ')}
-      </span> : current && <span className="workload-latest" title={current.identity}>
+      </span> : current && <span className="management-latest workload-latest" title={current.identity}>
         <span>{current.identity} · {action(current)}</span>
         <WorkloadStatus status={current.outcome} remaining={current.operation?.result?.remaining_count} />
         {current.operation?.total != null && <span>{current.operation.completed == null
@@ -258,26 +226,24 @@ export function WorkloadManagementLog({ log, groups, detailRequest, cancel, open
           : t('workloads.progress', { completed: current.operation.completed, total: current.operation.total })}</span>}
       </span>}
       {active.length > 0 && <span className="workload-active-count">{t('workloads.activeCount', { count: active.length })}</span>}
-    </div>
-    {cancellable.length > 0 && <div className="workload-active-controls">
+    </>}
+    controls={cancellable.length > 0 && <div className="workload-active-controls">
       {cancellable.map(entry => <button key={entry.id} type="button" title={entry.identity} onClick={() => cancel(entry)}>
         {t(entry.method.startsWith('export.') ? 'workloads.cancelExport'
           : entry.method === 'cleanup.start' ? 'workloads.cancelWaiting' : 'workloads.cancel')}
         {' · ' + entry.identity}
       </button>)}
-    </div>}
-    {shown && <div id="workload-log-body" className="workload-log-body">
-      {!rows.length ? <p>{t('workloads.noActivity')}</p> :
-        <table className="workload-log-list" aria-label={t('workloads.log')}>
+    </div>}>
+      {shown && (!rows.length ? <p>{t('workloads.noActivity')}</p> :
+        <table className="management-table workload-log-list" aria-label={t('workloads.log')}>
           <thead><tr>
             <th scope="col">{t('workloads.logTime')}</th><th scope="col">{t('workloads.logAction')}</th><th scope="col">{t('workloads.logTarget')}</th>
             <th scope="col">{t('workloads.logResult')}</th><th scope="col">{t('workloads.logDetails')}</th>
           </tr></thead>
           <tbody>{rows.map(row => 'group' in row ? groupRow(row) : activityRow(row))}</tbody>
-        </table>}
-    </div>}
+        </table>)}
     {shown && menu && <HubContextMenu anchor={menu.anchor} label={t('workloads.additionalActions')}
       onDismiss={() => setMenu(undefined)} groups={[[{ id: 'archive', label: t('workloads.exportFolder'),
         select: () => openArchiveFolder(menu.archive) }]]} />}
-  </section>;
+  </ManagementLog>;
 }

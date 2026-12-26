@@ -244,7 +244,7 @@ export function ProjectManagement() {
       openLog={registrationActivity ? () => setLogShown(true) : undefined}
       cancel={registrationActivity && model.canInspect(registrationActivity.key)
         ? () => void model.cancel(registrationActivity.key) : undefined} />}
-    {(page !== 'management' || operationId || logRow) && <ProjectManagementLog
-      row={logRow} shown={logShown} onShow={setLogShown} />}
+    <ProjectManagementLog visible={page !== 'management' || !!operationId || !!logRow}
+      row={logRow} shown={logShown} onShow={setLogShown} />
   </main>;
 }

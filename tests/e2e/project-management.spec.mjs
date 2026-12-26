@@ -289,7 +289,10 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
             destination = undefined;
             return next;
           }
-          case 'plugin:clipboard-manager|write_text': window.managementFixture.clipboard = args.text; return;
+          case 'plugin:clipboard-manager|write_text':
+            if (window.managementFixture.rejectCopy) throw Error('Clipboard unavailable');
+            window.managementFixture.clipboard = args.text;
+            return;
           case 'plugin:dialog|open': dialogs.push(args.options); return new Promise(resolve => { resolveDialog = resolve; });
           case 'project_management_submit': return submit(args);
           case 'project_management_continue': {
@@ -761,6 +764,12 @@ test('projects Settings Apply failure with the exact admitted operation', async 
   await expect.poll(() => projectedResults(page)).toMatchObject([
     { operationId: 'live-configuration', effect: 'settings', project: 'Game', outcome: 'failed' },
   ]);
+  const log = page.locator('.project-log');
+  await expect(log.locator('[data-log-operation="live-configuration"]')).toContainText('Game');
+  await log.getByRole('button', { name: 'Management log' }).click();
+  await expect(log.getByRole('separator')).toBeVisible();
+  await expect(log.locator('[data-status="failed"]')).toBeVisible();
+  await expect(page.locator('.project-return')).toBeInViewport();
 });
 
 test('projects Link failure with the exact admitted operation', async ({ page }) => {
@@ -1465,11 +1474,21 @@ test('opens the original Settings receipt and preserves success without a refres
   await page.getByRole('button', { name: 'Game', exact: true }).click();
   await page.locator('.management-settings').getByText('Recovery', { exact: true }).click();
   await expect(page.getByText('accepted-revision')).toBeVisible();
+  const log = page.locator('.project-log');
+  await log.getByRole('button', { name: 'Management log' }).click();
+  await expect(log.locator('[data-log-operation="original-apply"] [data-status="success"]')).toBeVisible();
+  await expect(page.locator('.settings-pane:visible .settings-commands')).toBeInViewport();
   await page.locator('.management-content details.management-operations > summary').click();
   await page.getByRole('button', { name: 'Diagnostic details', exact: true }).click();
   const detail = page.locator('.project-operation-screen');
   await expect(detail.locator('[data-operation-id="original-apply"]')).toHaveAttribute('data-operation-outcome', 'success');
   await expect(detail.locator('.management-diagnostic > p')).toHaveText('Reopen to refresh Settings.');
+  await detail.getByRole('button', { name: 'Open log' }).first().click();
+  await expect(log.locator('.management-presentation')).toContainText('Reopen to refresh Settings.');
+  await expect(log.locator('[data-status="success"]')).toBeVisible();
+  await log.getByText('Result', { exact: true }).click();
+  await expect(log.getByText('published')).toBeVisible();
+  await expect(log).not.toContainText('secret fixture value');
   await detail.locator('.management-diagnostic summary').click();
   await expect(detail.locator('.management-diagnostic').getByText('READBACK_FAILED')).toBeVisible();
   await detail.locator('.management-diagnostic').getByRole('button', { name: 'Copy', exact: true }).click();
@@ -1721,7 +1740,8 @@ test('retains rejected input in the same pending field without a Project result'
   expect(updates.every(update => !update.results.length && !update.requests.length)).toBe(true);
 });
 
-test('correlates the current Review and displays ordered progress, cancellation, and partial recovery', async ({ page }) => {
+test('correlates the current Review and displays ordered progress, cancellation, and partial recovery', async ({ page }, info) => {
+  await page.setViewportSize({ width: 1100, height: 800 });
   await openManagement(page);
   await show(page, 'new');
   const registration = page.locator('.project-registration-content');
@@ -1738,6 +1758,10 @@ test('correlates the current Review and displays ordered progress, cancellation,
   expect(await registration.boundingBox()).toEqual(bounds);
   await expect(row).not.toContainText('started');
   await expect(row.locator('+ .management-log')).toHaveCount(1);
+  await page.evaluate(() => window.managementFixture.emit({ kind: 'event', record: {
+    event: 'checkpoint', operation_id: 'attempt', interaction_id: 'attempt', draft_id: 'draft',
+    stage: 'review_files', message: 'Review ready', evidence: { report_path: '/fixture/checkpoint.md', trace: 'private' },
+  } }));
   await row.getByRole('button', { name: 'Cancel operation' }).click();
   await page.evaluate(() => window.managementFixture.settle());
   await expect(page.getByRole('button', { name: 'Resume pending Project' })).toBeVisible();
@@ -1747,8 +1771,18 @@ test('correlates the current Review and displays ordered progress, cancellation,
   await expect(row).not.toContainText('trace must stay private');
   await expect(row.getByRole('button', { name: 'Cancel operation' })).toHaveCount(0);
   await row.getByRole('button', { name: 'Open log' }).first().click();
-  const log = page.getByRole('region', { name: 'Management log' });
-  await expect(log.locator('.management-log-body ol > li')).toHaveText([/scaffold/, /setup/]);
+  const log = page.getByRole('region', { name: /Management log|관리 로그/ });
+  await expect(log.getByRole('columnheader')).toHaveText(['Elapsed time', 'Processing stage', 'Processing details']);
+  const events = log.locator('tr[data-event]');
+  await expect(events.locator('td:nth-child(3)')).toHaveText([/^scaffold$/, /^setup$/, /Review ready/]);
+  await expect(events.locator('td:first-child')).toHaveText(['0.3 sec', '1 sec', '']);
+  await expect(events.last().locator('td:nth-child(2)')).toContainText(/Checkpoint.*review files/);
+  await events.last().locator('summary').click();
+  await expect(events.last().getByText('/fixture/checkpoint.md')).toBeVisible();
+  await expect(log).not.toContainText('private');
+  await expect(log).toContainText('Setup did not finish');
+  await log.getByText('Recovery', { exact: true }).click();
+  await expect(log.locator('details[open]').last()).toContainText('scaffold');
   await expect(log.locator('[data-log-operation="attempt"]')).toBeVisible();
   await page.evaluate(() => window.managementFixture.emit({ kind: 'event', record: {
     event: 'completion', draft_id: 'draft', interaction_id: 'later-field', operation_id: 'later-field',
@@ -1756,20 +1790,56 @@ test('correlates the current Review and displays ordered progress, cancellation,
       action: 'set', terminal: true, state: 'completed', outcome: 'success' },
   } }));
   await expect(log.locator('[data-log-operation="attempt"]')).toBeVisible();
+  await expect(log.getByRole('separator')).toHaveAttribute('aria-valuenow', '200');
   await log.getByRole('separator').press('ArrowUp');
-  await expect(log.getByRole('separator')).toHaveAttribute('aria-valuenow', '240');
+  await expect(log.getByRole('separator')).toHaveAttribute('aria-valuenow', '224');
   const handle = await log.getByRole('separator').boundingBox();
   await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
   await page.mouse.down();
   await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2 - 25);
   await page.mouse.up();
-  await expect(log.getByRole('separator')).toHaveAttribute('aria-valuenow', '265');
+  await expect(log.getByRole('separator')).toHaveAttribute('aria-valuenow', '249');
   await expect(log.getByRole('combobox')).toHaveCount(0);
   await expect(log.getByRole('button', { name: /Maximize|Restore size/ })).toHaveCount(0);
-  await log.locator('.management-log-tools').getByRole('button', { name: 'Copy', exact: true }).click();
-  await expect.poll(() => page.evaluate(() => window.managementFixture.clipboard)).toMatch(/scaffold[\s\S]*setup/);
+  const copy = log.locator('.management-log-tools').getByRole('button', { name: 'Copy', exact: true });
+  await expect(copy).toHaveAttribute('title', 'Copy');
+  await expect(copy.locator('svg')).toBeVisible();
+  await copy.press('Enter');
+  await expect(log.getByRole('status')).toBeVisible();
+  const copiedLog = await page.evaluate(() => window.managementFixture.clipboard);
+  expect(copiedLog).toMatch(/0.3 sec.*scaffold[\s\S]*1 sec.*setup[\s\S]*Review ready/);
+  expect(copiedLog).toContain('/fixture/checkpoint.md');
+  expect(copiedLog).toContain('SETUP_FAILED');
+  expect(copiedLog).toContain('completed_effect_ids');
+  expect(copiedLog).not.toContain('private');
+  await page.evaluate(() => { window.managementFixture.rejectCopy = true; });
+  await copy.click();
+  await expect(log.getByRole('status')).toHaveText('Could not copy text');
+  await page.evaluate(() => { window.managementFixture.rejectCopy = false; });
+  await copy.click();
+  await expect(log.getByRole('status')).toHaveText('Copied');
   await log.getByRole('button', { name: 'Management log' }).click();
-  await expect(log.locator('[data-log-operation="attempt"]')).toBeHidden();
+  const toggle = log.getByRole('button', { name: 'Management log' });
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(log.getByRole('table')).toBeHidden();
+  await expect(log.locator('[data-log-operation="attempt"]')).toBeVisible();
+  expect((await log.boundingBox()).height).toBeLessThanOrEqual(36);
+  await page.screenshot({ path: info.outputPath('project-collapsed.png') });
+  await toggle.click();
+  await expect(log.getByRole('separator')).toHaveAttribute('aria-valuenow', '249');
+  await log.locator('.management-log-body').evaluate(node => { node.scrollTop = 0; });
+  await page.screenshot({ path: info.outputPath('project-wide.png') });
+  await page.setViewportSize({ width: 520, height: 380 });
+  await page.evaluate(() => window.managementFixture.emit({ language: 'ko', theme: 'black' }, 'project-management-appearance'));
+  await expect(log.getByRole('columnheader')).toHaveText(['경과 시간', '처리 단계', '처리 내용']);
+  expect((await log.boundingBox()).height).toBeLessThanOrEqual(120);
+  await expect(registration.locator('.registration-scroll')).toBeInViewport();
+  await expect(log.getByRole('columnheader').last()).toBeInViewport();
+  await page.screenshot({ path: info.outputPath('project-narrow.png') });
+  await page.setViewportSize({ width: 1100, height: 800 });
+  await page.evaluate(() => window.managementFixture.language('en'));
+  await expect(log.getByRole('separator')).toHaveAttribute('aria-valuenow', '249');
+  await toggle.click();
   await row.getByRole('button', { name: 'Check result' }).click();
   const details = page.locator('.project-operation-screen');
   await expect(details.getByLabel('Diagnostic code')).toHaveText('SETUP_FAILED');
