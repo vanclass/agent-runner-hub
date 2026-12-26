@@ -984,7 +984,7 @@ async function exerciseWorkspaceApply(browser, installation, language) {
   await report();
   assert.equal(await checked(), !before);
   await hub.dom.click(field);
-  const discard = settings + ' > .management-buttons button:last-child:enabled';
+  const discard = settings + ' > .settings-commands [data-discard]:enabled';
   await hub.wait(async () => await checked() === before && await hub.dom.state(discard), 'Discard edit did not stage');
   await hub.dom.click(discard);
   await waitForSettings(browser, () => browser.execute(cancelled =>

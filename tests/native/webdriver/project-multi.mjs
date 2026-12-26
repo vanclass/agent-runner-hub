@@ -25,10 +25,10 @@ export async function exerciseManaged({ browser, hub, click, clickEntry, project
 
 export async function exerciseRepository({ browser, hub, click, drift, game, other, waitForSettings }) {
   const editor = '.repository-settings';
-  const scm = '.management-content > .project-return + button';
+  const scm = '.settings-tabs [role="tab"]:last-child';
   const choice = editor + ' .repository-field select:has(option[value="Other"])';
   const accept = editor + ' [role="alert"] button';
-  const primary = editor + ' .management-buttons button:first-child';
+  const primary = editor + ' .settings-commands button:last-child';
   const wait = (test, message) => waitForSettings(browser, test, message, startupMs);
   const read = selector => hub.dom.state(selector);
   const review = async name => {
@@ -53,7 +53,7 @@ export async function exerciseRepository({ browser, hub, click, drift, game, oth
   assert.match(diagnostic, /REPOSITORY_REVIEW_STALE/);
   assert.match(diagnostic, /Reload Review/);
   assert.ok(!diagnostic.includes('fixture-token'));
-  await click(editor + ' .management-buttons button:last-child');
+  await click(editor + ' .settings-commands [data-discard]');
   await review('current');
   await wait(async () => !await read(editor), 'Shared SCM settlement');
   await click(other + ' button');
@@ -207,13 +207,13 @@ export async function exerciseMulti({ browser, hub, open, interrupt, establishHi
   await click(heading);
   await ready(selected);
   assert.equal(await draftId(), draft);
-  const scm = '.management-content > .project-return + button';
+  const scm = '.settings-tabs [role="tab"]:last-child';
   await click(scm);
   const checkbox = '.repository-field input[type="checkbox"]';
   await ready(checkbox);
   const initial = (await hub.dom.state(checkbox)).checked;
   await click(checkbox);
-  const primary = '.repository-settings .management-buttons button:first-child';
+  const primary = '.repository-settings .settings-commands button:last-child';
   await click(primary);
   await wait(() => hub.dom.state('.repository-settings > dl'), 'Shared Review');
   await click(primary);
@@ -222,7 +222,7 @@ export async function exerciseMulti({ browser, hub, open, interrupt, establishHi
   await click(scm);
   await ready(checkbox);
   assert.equal((await hub.dom.state(checkbox)).checked, !initial);
-  await click('.repository-settings .management-buttons button:last-child');
+  await click('.repository-settings .settings-commands [data-discard]');
   await ready(selected.replace(row, sibling));
   assert.ok(await hub.dom.drag(sibling, row));
   await wait(() => hub.dom.state(sibling + ' + ' + row), 'Sibling order');

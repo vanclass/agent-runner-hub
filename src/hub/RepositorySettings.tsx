@@ -150,11 +150,11 @@ export function RepositorySettings({ state, disabled }: {
           {display(review.values[key])}</dd></div>)}</dl>
     </>}
     {uncertain && !disabled && <p role="alert">{t('project.repoRetry')}</p>}
-    <div className="management-buttons">
+    <div className="management-buttons settings-commands">
+      <button data-discard disabled={disabled} onClick={() => submit('discard')}>{t('project.discard')}</button>
       {review ? <button disabled={disabled} onClick={() => submit('apply')}>{t('project.repoApply')}</button>
         : <button disabled={disabled || uncertain || conflicts.some(key => !choices[key]) || (remote && !connection)}
           onClick={() => submit('review')}>{t('project.repoReview')}</button>}
-      <button disabled={disabled} onClick={() => submit('discard')}>{t('project.discard')}</button>
     </div>
   </section>;
 }

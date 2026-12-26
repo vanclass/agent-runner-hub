@@ -396,7 +396,7 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
               { failure_code: 'FIXTURE_REFRESH_FAILED', actual_result: 'Project list read failed' });
             return response({ projects: view.result ?
             [workspace, original, other, { owner: 'Project', project: 'Fresh' }] :
-            conflict || renamed ? current : [workspace, original, other] });
+            conflict || renamed ? current : [workspace, original, other, ...(window.extraProjects ?? [])] });
           case 'projects.order.capture': return response({ order_id: 'order', projects: [workspace, original, other] });
           case 'projects.order.apply':
             conflict = true;
@@ -1176,15 +1176,66 @@ test('passes only the selected Data Sheet path through the advertised continuati
     { draft_id: 'draft', interaction_id: 'path-3', value: 'C:/fixture/output' }]);
 });
 
+test('Project list scroll keeps search reachable and long names intact', async ({ page }) => {
+  await page.setViewportSize({ width: 700, height: 480 });
+  await page.addInitScript(() => {
+    window.extraProjects = Array.from({ length: 30 }, (_, index) => ({
+      owner: 'Project', project: 'Long Project name for the navigation panel ' + index,
+    }));
+  });
+  await openManagement(page);
+  const search = page.getByRole('searchbox');
+  const before = await search.boundingBox();
+  await page.getByRole('button', { name: 'Workspace', exact: true }).press('Shift+F10');
+  await expect(page.getByRole('menu')).toHaveCount(0);
+  const label = 'Long Project name for the navigation panel 29';
+  const last = page.getByRole('button', { name: label, exact: true });
+  await last.focus();
+  await expect(last).toBeInViewport();
+  await expect(last).toHaveAttribute('title', label);
+  expect(await search.boundingBox()).toEqual(before);
+  await search.fill('panel 29');
+  await expect(page.locator('.management-projects li')).toHaveText([label]);
+});
+
+test('Compact Project panes keep activity, form and commands accessible', async ({ page }, info) => {
+  await openManagement(page, 'settings-controls', false, undefined, [
+    { request_id: 'live', sequence: 2, project: 'Game', operation: 'project_update', state: 'running',
+      terminal: false, last_progress: { event: 'progress', message: 'Preparing files' } },
+    { request_id: 'done', sequence: 1, project: 'Other', operation: 'settings_apply', state: 'completed',
+      terminal: true, outcome: 'success', completed_at: '2026-12-01T05:06:00Z' },
+  ]);
+  for (const [width, theme] of [[1280, 'light'], [650, 'black']]) {
+    await page.setViewportSize({ width, height: 540 });
+    await page.evaluate(theme => window.managementFixture.emit({ theme, language: 'en' }, 'project-management-appearance'), theme);
+    const table = page.locator('.project-activity-list');
+    await expect(table.getByRole('columnheader')).toHaveText(['Project', 'Latest task', 'Status', 'Processed at']);
+    await expect(table.getByText('Preparing files')).toBeVisible();
+    expect((await page.locator('.management-projects').boundingBox()).width).toBeLessThanOrEqual(260);
+    await page.screenshot({ path: info.outputPath(theme + '-activity.png') });
+    await page.getByRole('button', { name: 'Game', exact: true }).click();
+    const pane = page.locator('.settings-pane:visible');
+    await expect(pane.locator('.settings-commands')).toBeInViewport();
+    await page.screenshot({ path: info.outputPath(theme + '-settings.png') });
+    expect(await pane.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    await pane.evaluate(node => { node.scrollTop = node.scrollHeight; });
+    await expect(pane.locator('.settings-commands')).toBeInViewport();
+    await page.locator('.project-return').click();
+  }
+});
+
 test('shows only the latest durable record and reuses its outcome details', async ({ page }) => {
   const failed = { request_id: 'failed-apply', project: 'Game', operation: 'settings_apply', sequence: 1,
     terminal: true, state: 'failed', detail: { outcome: 'partial', diagnostic: {
       actual_result: 'Publication stopped', recommended_next_action: 'Check the configured destination',
+      failed_stage: 'push_fixture',
     } } };
   await openManagement(page, false, false, undefined, [failed]);
   const problem = page.locator('[data-operation-id="failed-apply"]');
   await expect(problem).toContainText('Time unavailable');
   await expect(problem).toContainText('Publication stopped');
+  await problem.locator('.management-diagnostic summary').click();
+  await expect(problem.getByText('push_fixture', { exact: true })).toBeVisible();
   await problem.getByRole('button', { name: 'Diagnostic details', exact: true }).click();
   await expect(page.locator('.project-operation-screen')).toContainText('Check the configured destination');
   await page.getByRole('button', { name: 'Back', exact: true }).click();
@@ -1567,6 +1618,7 @@ test('sets repository and branch text once per edit without opening scalar discl
     await input.press('Enter');
     const row = page.locator('[data-entry-id="project.scm.git.' + id + '"]');
     await expect(row.getByRole('button', { name: 'Submit' })).toBeDisabled();
+    await expect(row.locator('strong')).toHaveText(label);
     await expect(row.locator('button[aria-expanded]')).toHaveCount(0);
   }
   const calls = await page.evaluate(() => window.managementFixture.requests.filter(([method]) =>

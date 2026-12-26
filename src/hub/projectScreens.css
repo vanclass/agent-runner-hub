@@ -2,27 +2,53 @@
 .project-screens .management-header { padding: 15px 20px; }
 .project-screens .management-header h1 { font-size: 19px; }
 .project-screens .management-content { padding: 18px 20px; }
-.project-screens .management-projects { padding: 14px 12px; }
-.project-screens .management-main { grid-template-columns: minmax(145px, 26%) minmax(0, 1fr); }
+.project-screens .management-projects { padding: 8px 5px; display: flex; flex-direction: column; overflow: hidden; }
+.project-screens .management-main { grid-template-columns: clamp(145px, 26vw, 248px) minmax(0, 1fr); }
+.management-main .management-projects ul { overflow: auto; margin: 6px 0 0; padding: 3px; }
+.management-main .management-projects li { margin-bottom: 2px; }
+.management-main .management-projects button {
+  background: transparent; border: 0; padding: 6px 8px; min-height: 30px;
+}
+.management-main .management-projects button[aria-current='true'] {
+  background: var(--selected); color: var(--selected-text); font-weight: 600;
+}
+.management-main .management-projects [data-member='true'] {
+  padding-inline-start: 25px; position: relative;
+}
+.management-projects [data-member='true']::before {
+  content: ''; position: absolute; inset: 0 auto 0 12px; border-left: 1px solid var(--border);
+}
+.management-projects .repository-heading strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.management-main :is(button, input, select, summary):focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.product-run-feedback { margin: 6px; overflow-wrap: anywhere; max-height: 30%; overflow: auto; }
 .project-content-heading { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between;
   gap: 8px; margin-bottom: 12px; }
 .project-screens .project-content-heading h2 { margin: 0; }
 .project-return { margin-bottom: 12px; }
 .project-muted { color: var(--muted); }
-.project-activity-list { list-style: none; padding: 0; margin: 0; border: 1px solid var(--border); border-radius: 8px; }
-.project-activity-list:empty { display: none; }
-.project-activity-list > li { display: grid; gap: 4px; padding: 11px 14px; overflow-wrap: anywhere; }
-.project-activity-list > li + li { border-top: 1px solid var(--border); }
-.project-activity-summary { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px 18px; }
-.project-activity-summary > div { display: grid; gap: 4px; }
-.project-activity-meta { text-align: end; font-variant-numeric: tabular-nums; }
-.project-activity-meta :is(time, span:last-child) { color: var(--muted); }
-.project-outcome { font-weight: 600; }
+.project-activity-list { width: 100%; table-layout: fixed; border-spacing: 0; overflow-wrap: anywhere; }
+.project-activity-list :is(th, td) { text-align: start; padding: 7px 8px; }
+.project-activity-list thead th {
+  background: var(--toolbar); position: sticky; top: 0; color: var(--muted); font-size: 12px; font-weight: 600;
+}
+.project-activity-list thead th:nth-child(3) { width: 19%; }
+.project-activity-list tbody tr:first-child > *, .project-activity-list thead th { border-bottom: 1px solid var(--border); }
+.project-activity-list td:nth-child(4) { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.project-outcome {
+  font-size: 12px; font-weight: 600; border-radius: 5px; padding: 3px 6px; display: inline-block;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
 .project-outcome:is([data-outcome='running'], [data-outcome='success']) { color: var(--running); }
 .project-outcome:is([data-outcome='waiting'], [data-outcome='claimed'], [data-outcome='accepted']) { color: var(--accent); }
 .project-outcome:is([data-outcome='failed'], [data-outcome='rejected'], [data-outcome='blocked'],
   [data-outcome='partial'], [data-outcome='unverified']) { color: var(--attention); }
-.project-activity-detail > p, .project-activity-list > li > p { margin: 4px 0; }
+.project-activity-list .project-outcome:is([data-required='true'], [data-outcome='cancelled']) { color: var(--attention); }
+.project-activity-list p { margin: 4px 0; }
+.project-activity-detail { border-bottom: 1px solid var(--border); }
+@media (max-width: 740px) {
+  .project-activity-list :is(th, td) { padding: 6px 3px; font-size: 12px; }
+  .project-activity-list thead th:nth-child(3) { width: 24%; }
+}
 
 .project-wizard, .project-connection-screen { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
 .project-wizard { grid-template-columns: minmax(157px, 28%) minmax(0, 1fr); }
@@ -66,8 +92,6 @@
 
 @media (max-width: 600px) {
   .project-screens .management-header, .project-screens .management-content { padding: 12px; }
-  .project-activity-meta { text-align: start; }
-  .project-activity-summary { gap: 4px 10px; }
   .project-steps { padding: 8px 5px; }
   .project-screens .project-registration-entry { padding-block: 5px; }
   .project-registration-content .management-entries { margin-block: 6px; }

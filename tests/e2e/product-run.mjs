@@ -26,11 +26,38 @@ async function connect(manager) {
 }
 
 const launch = async (manager, mode) => {
-  await manager.getByRole('button', { name: mode, exact: true }).click();
-  await expect(manager.locator('.product-runs')).toContainText('Check setup');
+  await manager.locator('.management-projects [aria-current]').click({ button: 'right' });
+  await manager.getByRole('menuitem', { name: mode, exact: true }).click();
+  await expect(manager.getByRole('menu')).toHaveCount(0);
+  await expect(manager.locator('.product-run-feedback')).toContainText('Check setup');
 };
 
 export function productCases(openManagement, multi) {
+  test('Background Product captures membership and retains the edited Project after dismissal', async ({ page }) => {
+    await multi(page);
+    await page.getByRole('button', { name: 'Convert' }).click();
+    await page.getByLabel('Shared directories').fill('Pending');
+    const before = await page.evaluate(() => {
+      window.productEntry = payload => { window.launch = payload; };
+      return window.managementFixture.requests;
+    });
+    const other = page.getByRole('button', { name: 'Other', exact: true });
+    await other.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Art Run' }).click();
+    await expect(page.getByRole('menu')).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => window.launch?.run)).toEqual({
+      mode: 'art-run', product: 'Other', registration: 'b'.repeat(32), members: ['Game', 'Other'],
+    });
+    await other.press('Shift+F10');
+    await expect(page.getByRole('menuitem').first()).toBeDisabled();
+    await page.keyboard.press('Escape');
+    await page.evaluate(() => window.managementFixture.emit({ id: window.launch.id, tab: 'Runner 8' },
+      'project-product-run-receipt'));
+    await expect(page.locator('.product-run-feedback')).toContainText('Runner 8');
+    await expect(page.locator('.management-projects [aria-current]')).toHaveText('Game');
+    await expect(page.getByLabel('Shared directories')).toHaveValue('Pending');
+    expect(await page.evaluate(() => window.managementFixture.requests)).toEqual(before);
+  });
   test('Language Product entry preserves unsaved Settings on older Runner', async ({ page }, info) => {
     test.setTimeout(90000);
     const main = await connect(page);
@@ -38,7 +65,10 @@ export function productCases(openManagement, multi) {
     await page.getByRole('button', { name: 'Game', exact: true }).click();
     const name = page.getByRole('textbox', { name: 'Name', exact: true });
     await name.fill('Pending 🚀 | 원고');
-    const button = page.getByRole('button', { name: 'Language Run', exact: true });
+    const row = page.locator('.management-projects [aria-current]');
+    await row.press('Shift+F10');
+    await expect(page.getByRole('menuitem')).toHaveText(['Design Run', 'Art Run', 'Language Run']);
+    const button = page.getByRole('menuitem', { name: 'Language Run', exact: true });
     await button.focus();
     await page.screenshot({ path: info.outputPath('product.png') });
     await button.press('Enter');
@@ -46,7 +76,11 @@ export function productCases(openManagement, multi) {
     await expect(name).toHaveValue('Pending 🚀 | 원고');
     await page.setViewportSize({ width: 980, height: 700 });
     await page.evaluate(() => window.managementFixture.language('ko'));
-    await expect(button).toBeVisible();
+    await row.press('Shift+F10');
+    await expect(page.getByRole('group', { name: '제품 실행' }).getByRole('menuitem'))
+      .toHaveText(['디자인 실행', '아트 실행', '언어 실행']);
+    await page.keyboard.press('Escape');
+    await expect(row).toBeFocused();
     await expect(page.getByRole('textbox', { name: '이름', exact: true })).toHaveValue('Pending 🚀 | 원고');
     await page.screenshot({ path: info.outputPath('product-ko.png') });
   });

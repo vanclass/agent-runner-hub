@@ -345,21 +345,21 @@ export function designSelection(runnerRoot, project = 'AgentRunnerHub', discuss 
           await hub.wait(() => browser.execute(key => {
             const item = [...document.querySelectorAll('.management-projects li[data-project-key] button:enabled')]
               .find(button => button.textContent.trim() === key);
-            item?.click();
+            item?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
             return !!item;
           }, project), 'Registered Product');
-          const action = '.product-runs button:first-of-type:enabled';
+          const action = '.hub-context-menu [data-context-item="design-run"]:enabled';
           await hub.wait(() => hub.dom.state(action), 'Design action').catch(async error => {
             const state = await browser.execute(() => ({
               selected: document.querySelector('.management-projects [aria-current]')?.textContent,
               screen: document.querySelector('[data-settings-screen]')?.dataset.settingsScreen,
-              guidance: document.querySelector('.product-runs [role=status]')?.textContent,
+              guidance: document.querySelector('.product-run-feedback')?.textContent,
               feedback: document.querySelector('.management-feedback [role=status]')?.textContent,
             }));
             throw new Error(JSON.stringify({ message: error.message, state }));
           });
           await hub.dom.click(action);
-          await hub.wait(async () => (await hub.dom.state('.product-runs [role=status]'))?.text.includes('Runner '),
+          await hub.wait(async () => (await hub.dom.state('.product-run-feedback'))?.text.includes('Runner '),
             'Hub tab allocation');
         } finally { await browser.switchToWindow('main'); }
         const tab = await visibleConnection(browser, runnerRoot);

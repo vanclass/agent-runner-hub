@@ -1,7 +1,8 @@
-import { useRef, useState, type MutableRefObject } from 'react';
+import { useEffect, useRef, useState, type MutableRefObject } from 'react';
 import { useHubTranslation } from './i18n';
 import { draftKey, projectKey, type ProjectIdentity } from './projectManagement';
 import { ProjectActivityOverview } from './ProjectActivityOverview';
+import type { ContextMenuAnchor } from './HubContextMenu';
 import { ProductRunActions } from './ProductRunActions';
 import { projectGroups } from './ProjectInventory';
 import { DiagnosticDetails, distinctDiagnostics } from './ProjectDiagnostic';
@@ -45,10 +46,21 @@ export function ProjectSettingsScreen({ model, active, openDetails, windowGenera
   });
   const selectedKey = model.selected && projectKey(model.selected);
   const repository = groups.find(group => group.members.some(member => projectKey(member) === selectedKey))?.repo;
+  const [menu, setMenu] = useState<{ key: string; anchor: ContextMenuAnchor }>();
+  const target = visible.find(row => row.key === menu?.key)?.item;
+  useEffect(() => {
+    if (!active || !target) setMenu(undefined);
+  }, [active, target]);
+  const membership = target && groups.find(group => group.members.includes(target));
+  const [repositoryTab, setRepositoryTab] = useState<string>();
   const activity = model.activity;
   const canEditRepository = ['open', 'review', 'apply', 'discard'].every(action =>
     model.methods.includes('repositories.' + action));
   const project = model.selected?.owner === 'Project' ? model.selected.project : undefined;
+  const draft = model.scm.editor?.draft;
+  const sameScope = !!draft && (draft.repository_id
+    ? draft.repository_id === repository?.repository_id : draft.project === project);
+  const showRepository = !!project && !!sameScope && repositoryTab === selectedKey;
   const shown = [model.diagnostic, model.view?.diagnostic, model.view?.component_currency?.diagnostic,
     ...(model.view?.presentation_diagnostics ?? [])];
   const activityDiagnostics = distinctDiagnostics([model.releaseDiagnostic, activity?.diagnostic], shown);
@@ -93,7 +105,7 @@ export function ProjectSettingsScreen({ model, active, openDetails, windowGenera
               dragged.current = undefined;
               setDropTarget(undefined);
             }}>
-            {!item && group && <button type="button" className="repository-heading" title={group.repository_id}
+            {!item && group && <button type="button" className="repository-heading" title={group.display_name + ' · ' + group.repository_id}
               aria-expanded={expanded} aria-disabled={searching} onClick={() => !searching && toggle(group.repository_id)}>
               <strong>{group.display_name} · {t('project.multiRepository')}</strong>
               <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5">
@@ -101,46 +113,74 @@ export function ProjectSettingsScreen({ model, active, openDetails, windowGenera
               </svg>
             </button>}
             {item && <button type="button" disabled={!connected || model.pending} title={name(item)}
-              data-member={!!group}
+              data-member={!!group} aria-haspopup={item.owner === 'Project' ? 'menu' : undefined}
+              onContextMenu={event => {
+                if (item.owner !== 'Project') return;
+                event.preventDefault();
+                setMenu({ key, anchor: { x: event.clientX, y: event.clientY, invoker: event.currentTarget } });
+              }}
+              onKeyDown={event => {
+                if (item.owner !== 'Project' || !(event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) return;
+                event.preventDefault();
+                const { left, bottom } = event.currentTarget.getBoundingClientRect();
+                setMenu({ key, anchor: { x: left, y: bottom, invoker: event.currentTarget } });
+              }}
               aria-current={model.selected && projectKey(model.selected) === key ? 'true' : undefined}
-              onClick={() => void model.openSettings(item)}>
+              onClick={() => { setRepositoryTab(undefined); void model.openSettings(item); }}>
               {name(item)}
             </button>}
           </li>;
         })}</ul>
+        <ProductRunActions selected={target?.owner === 'Project' ? target : undefined}
+          members={membership?.repo?.projects ?? membership?.members ?? []}
+          enabled={connected && !model.pending && !model.connectionIssue}
+          anchor={active ? menu?.anchor : undefined} dismiss={() => setMenu(undefined)} />
       </aside>
       <div className="management-content" aria-busy={model.pending}>
         {model.pending && <p role="status">{t('project.working')}</p>}
-        {model.scm.editor && <details key={model.scm.editor.draft.draft_id}
-          open={model.scm.editor.draft.repository_id
-            ? repository?.repository_id === model.scm.editor.draft.repository_id
-            : model.scm.editor.draft.project === project}>
-          <summary>{t('project.repoSettings')} · {model.scm.editor.draft.projects.join(', ')}</summary>
-          <RepositorySettings state={model.scm} disabled={!connected || model.pending} />
-        </details>}
-        {model.selected ? <>
-          <button className="project-return" onClick={() => { model.deselect(); model.clearFeedback(); }}>
-            ← {t('project.latestActivity')}
+        {model.selected && <header className="project-content-heading">
+          <h2>{name(model.selected)}</h2>
+          <button className="project-return" onClick={() => {
+            setRepositoryTab(undefined);
+            model.deselect();
+            model.clearFeedback();
+          }}>← {t('project.latestActivity')}</button>
+        </header>}
+        {project && (canEditRepository || sameScope) && <div role="tablist" className="settings-tabs"
+          aria-label={project} onKeyDown={event => {
+            if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+            event.preventDefault();
+            event.currentTarget.querySelector<HTMLButtonElement>('button:enabled:not(:focus)')?.focus();
+          }}>
+          <button role="tab" aria-selected={!showRepository} onClick={() => setRepositoryTab(undefined)}>
+            {t('project.settings')}
           </button>
-          {project && canEditRepository && !model.scm.editor && <>
-            <button type="button" disabled={!connected || model.pending}
-              onClick={() => model.scm.open(project, repository?.repository_id)}>
-              {t('project.repoSettings')} · {repository?.display_name ?? project}
-            </button>
-            {repository && model.scm.result?.repository_id === repository.repository_id &&
-              <p role="status">{t('project.repoSaved')} · {model.scm.result.projects.join(', ')}</p>}
-          </>}
-          {model.selected.owner === 'Project' &&
-            <ProductRunActions key={selectedKey} selected={model.selected}
-              members={repository?.projects ?? model.projects.filter(item => projectKey(item) === selectedKey)}
-              enabled={connected && !model.connectionIssue} />}
+          <button role="tab" aria-selected={showRepository} title={repository?.display_name ?? project}
+            disabled={!connected || model.pending || (!!draft && !sameScope)}
+            onClick={() => {
+              setRepositoryTab(selectedKey);
+              if (!draft) void model.scm.open(project, repository?.repository_id);
+            }}>{t('project.repoSettings')}</button>
+        </div>}
+        {draft && <div className="settings-pane" hidden={sameScope && !showRepository}>
+          {sameScope ? <>
+            <div className="repository-scope">{t('project.affectedProjects')} · {draft.projects.join(', ')}</div>
+            <RepositorySettings state={model.scm} disabled={!connected || model.pending} />
+          </> : <details key={draft.draft_id}>
+            <summary>{t('project.repoSettings')} · {draft.projects.join(', ')}</summary>
+            <RepositorySettings state={model.scm} disabled={!connected || model.pending} />
+          </details>}
+        </div>}
+        {model.selected ? <div className="settings-pane" hidden={showRepository}>
+          {project && canEditRepository && !draft && repository && model.scm.result?.repository_id === repository.repository_id &&
+            <p role="status">{t('project.repoSaved')} · {model.scm.result.projects.join(', ')}</p>}
           {model.view?.saved ? <section className="management-settings" aria-label={t('project.settings')}>
             <p role="status">{t('project.settingsSaved', { target: name(model.selected) })}</p>
             {reopenSettings}
             <SettingsDiagnostics view={model.view} />
           </section> : model.reopen ? null
           : model.view ? <ProjectSettingsView key={draftKey(model.view.workerId, model.view.draft_id)}
-            view={model.view} projectName={name(model.selected)} active={active} windowGeneration={windowGeneration}
+            view={model.view} projectName={name(model.selected)} active={active && !showRepository} windowGeneration={windowGeneration}
             disabled={model.pending || !connected} edit={model.edit}
             methods={model.methods} accounts={accounts.current} promote={repository?.structure === 'multi'}
             inputMemory={settingsInputs.current} openLog={operationId ? () => openLog(operationId) : undefined} />
@@ -173,7 +213,7 @@ export function ProjectSettingsScreen({ model, active, openDetails, windowGenera
           {activityDiagnostics.map((diagnostic, index) =>
             <DiagnosticDetails key={activity?.interaction_id + ':' + index} diagnostic={diagnostic}
               openLog={activity?.operation_id ? () => openLog(activity.operation_id!) : undefined} />)}
-        </> : active && <ProjectActivityOverview model={model} openDetails={openDetails} />}
+        </div> : active && <ProjectActivityOverview model={model} openDetails={openDetails} />}
       </div>
     </div>;
 }

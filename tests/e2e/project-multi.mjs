@@ -22,7 +22,10 @@ function bridge() {
       case 'projects.order.apply':
         order = params.projects;
         return response({ projects: order });
-      case 'repositories.open': return response({ draft_id, repository_id: 'repo', project: params.project,
+      case 'repositories.open':
+        if (params.project === 'Flat') return response({ draft_id: 'single', repository_id: 'flat', project: 'Flat',
+          projects: ['Flat'], previous, origin: previous, sources: { Flat: previous }, conflicts: [], drift: [], options: {} });
+        return response({ draft_id, repository_id: 'repo', project: params.project,
         projects: ['Game', 'Other'], previous, origin: { repository_name: 'observed' },
         sources: { Game: { ...previous, repository_name: 'stored' }, Other: { ...previous, auto_commit_publish: true } },
         conflicts: ['auto_commit_publish'], drift: ['repository_name'],
@@ -73,6 +76,28 @@ export function multiCases(openManagement) {
     await page.getByRole('button', { name: 'Game', exact: true }).click();
   };
   productCases(openManagement, open);
+  test('Multi inventory retains standalone input and editor across tabs', async ({ page }, info) => {
+    await open(page);
+    await page.getByRole('button', { name: 'Flat', exact: true }).click();
+    await page.getByRole('button', { name: 'Convert' }).click();
+    const child = page.getByLabel('Child folder');
+    await child.fill('Pending');
+    const input = await child.elementHandle();
+    await page.getByRole('tab', { name: 'Repository Settings' }).click();
+    await expect(page.locator('.repository-scope')).toContainText('Flat');
+    const value = page.locator('.repository-field input[value="observed"]');
+    await value.fill('edited');
+    const requests = await calls(page);
+    await page.getByRole('tab', { name: 'Project Settings' }).click();
+    await expect(child).toHaveValue('Pending');
+    expect(await child.evaluate((node, before) => node === before, input)).toBe(true);
+    await page.getByRole('tab', { name: 'Repository Settings' }).click();
+    await expect(page.locator('.repository-field input[value="edited"]')).toBeVisible();
+    expect(await calls(page)).toEqual(requests);
+    await page.setViewportSize({ width: 680, height: 480 });
+    await expect(page.locator('.repository-settings .settings-commands')).toBeInViewport();
+    await page.screenshot({ path: info.outputPath('repository.png') });
+  });
   test('Multi groups follow exact captured order and keep selection', async ({ page }) => {
     await open(page);
     const sidebar = page.locator('.management-projects');
@@ -109,20 +134,28 @@ export function multiCases(openManagement) {
     await expect(heading).toBeFocused();
     await heading.click();
     await expect(sidebar.locator('[aria-current]')).toHaveText('Game');
+    await sidebar.getByRole('button', { name: 'Game' }).dragTo(sidebar.getByRole('button', { name: 'Other' }));
+    await expect(sidebar.locator('[data-project-key] button')).toHaveText(['Workspace', 'Flat', 'Game', 'Other']);
+    await expect(sidebar.locator('[aria-current]')).toHaveText('Game');
   });
   test('Multi Repository conflict, drift and stale synchronous Review', async ({ page }) => {
     await open(page);
-    await page.getByRole('button', { name: /Repository SCM/ }).click();
+    await page.getByRole('tab', { name: 'Repository Settings' }).click();
     const editor = page.locator('.repository-settings');
+    await expect(page.locator('.repository-scope')).toContainText('Game, Other');
     await expect(editor).toContainText('Configured');
     await editor.getByLabel(/Choose a source/).selectOption('Other');
     await editor.getByText('Use observed origin').click();
     await editor.locator('select').first().selectOption('remote');
     await editor.getByLabel('Remote connection').selectOption('connect');
     await page.getByRole('button', { name: 'Other', exact: true }).click();
+    await expect(page.getByRole('tab', { name: 'Project Settings' })).toHaveAttribute('aria-selected', 'true');
+    await page.getByRole('tab', { name: 'Repository Settings' }).click();
     await expect(editor.getByLabel('Remote connection')).toHaveValue('connect');
     await expect(editor).toBeVisible();
     await editor.getByText('Review shared changes').click();
+    await page.getByRole('tab', { name: 'Project Settings' }).click();
+    await page.getByRole('tab', { name: 'Repository Settings' }).click();
     await editor.getByText('Apply to all members').click();
     await expect(page.getByText('PROJECT_MANAGEMENT_REVIEW_CHANGED', { exact: false }).first()).toBeVisible();
     await expect(editor.getByText('Apply to all members')).toHaveCount(0);

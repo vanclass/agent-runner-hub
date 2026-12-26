@@ -89,39 +89,49 @@ export function ProjectActivityOverview({ model, openDetails }: {
     {!connected && !model.connectionIssue && <p>{t('project.connecting')}</p>}
     {connected && <p className="project-muted">{t('project.select')}</p>}
     {connected && !model.projects.some(item => item.owner === 'Project') && <p>{t('project.noRegisteredProjects')}</p>}
-    <ul className="project-activity-list">{model.projects.flatMap(project => {
+    <table className="project-activity-list" aria-labelledby="project-activity-heading">
+      <thead><tr>
+        <th scope="col">{t('project.activityProject')}</th>
+        <th scope="col">{t('project.activityTask')}</th>
+        <th scope="col">{t('project.activityState')}</th>
+        <th scope="col">{t('project.activityTime')}</th>
+      </tr></thead>
+      {model.projects.flatMap(project => {
       const key = projectKey(project);
       const attempt = latest.get(key);
       if (!attempt && project.owner === 'Workspace') return [];
       const name = project.owner === 'Workspace' ? t('project.workspace') : project.project;
-      if (!attempt) return [<li key={key}><strong>{name}</strong>
-        <span className="project-muted">{t('project.noHistory')}</span></li>];
+      if (!attempt) return [<tbody key={key}><tr><th scope="row"><strong>{name}</strong></th>
+        <td colSpan={3} className="project-muted">{t('project.noHistory')}</td></tr></tbody>];
       const { operation, events } = attempt;
       const outcome = operation.outcome ?? operation.state;
       const time = displayedTime(operation);
       const diagnostic = operationDiagnostic(operation, events);
       const presentation = operationPresentationDiagnostics(operation);
       const progress = operation.last_progress ?? [...events].reverse().find(event => event.event === 'progress');
-      return [<li key={key} data-operation-id={operation.request_id}
+      const required = attempt.requirement?.requirement;
+      return [<tbody key={key} data-operation-id={operation.request_id}
         data-operation-outcome={outcome} data-operation-terminal={operation.terminal}>
-        <div className="project-activity-summary">
-          <div><strong>{name}</strong><span className="project-muted">{operationLabel(operation.operation, t)}</span></div>
-          <div className="project-activity-meta">
-            <span className="project-outcome" data-outcome={outcome}>{outcomeLabel(outcome, t)}</span>
-            {time ? <time dateTime={time.timestamp}>{time.label}</time> : <span>{t('project.timeUnavailable')}</span>}
-          </div>
-        </div>
-        {!operation.terminal && progress && <p role="status">{progressLabel(progress, t)}</p>}
-        {projectFailure(outcome) || outcome === 'cancelled' || !operation.terminal || presentation.length > 0
-          ? <div className="project-activity-detail">
+        <tr className="project-activity-summary">
+          <th scope="row"><strong>{name}</strong></th>
+          <td>{operationLabel(operation.operation, t)}
+            {!operation.terminal && progress && <p role="status">{progressLabel(progress, t)}</p>}
+          </td>
+          <td><span className="project-outcome" data-outcome={outcome} data-required={!!required}>
+            {outcomeLabel(outcome, t)}
+          </span></td>
+          <td>{time ? <time dateTime={time.timestamp}>{time.label}</time> : t('project.timeUnavailable')}</td>
+        </tr>
+        {projectFailure(outcome) || outcome === 'cancelled' || !operation.terminal || presentation.length > 0 || required
+          ? <tr><td colSpan={4} className="project-activity-detail">
               {diagnostic && <DiagnosticDetails diagnostic={diagnostic} />}
               <PresentationDiagnostics items={presentation} />
               {attempt.requirement?.requirement && <p role="status">{String(attempt.requirement.requirement.message ??
                 t('project.actionRequired'))}</p>}
               <button onClick={() => openDetails(attempt.key)}>{t('project.diagnostics')}</button>
-            </div>
+            </td></tr>
           : null}
-      </li>];
-    })}</ul>
+      </tbody>];
+    })}</table>
   </section>;
 }

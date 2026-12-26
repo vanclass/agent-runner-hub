@@ -8,10 +8,31 @@
 .management-projects, .management-content { min-height: 0; overflow: auto; }
 .management-projects { padding: 12px; border-right: 1px solid var(--border); background: var(--sidebar); }
 .management-content { padding: 14px 18px; }
-.product-runs { min-width: 0; margin: 10px 0; padding: 10px; border: 1px solid var(--border); overflow-wrap: anywhere; }
-.product-runs legend { padding-inline: 6px; font-weight: 600; }
-.product-runs button { margin-inline-end: 8px; }
-.product-runs p { margin: 6px 0 0; }
+.management-main .management-content:has(.settings-pane) {
+  display: flex; flex-direction: column; padding: 12px 14px 0; min-width: 0;
+}
+.management-main .project-content-heading { margin-bottom: 8px; }
+.management-main .project-return { margin: 0; }
+.settings-tabs { display: flex; gap: 6px; border-bottom: 1px solid var(--border); }
+.project-management .settings-tabs button {
+  background: transparent; border: 0; border-radius: 0; border-bottom: 2px solid transparent;
+}
+.project-management .settings-tabs [aria-selected='true'] { border-color: var(--accent); font-weight: 600; }
+.settings-pane { overflow: auto; padding: 8px 2px 0; scroll-padding-bottom: 65px; overflow-wrap: anywhere; }
+.settings-pane:not([hidden]):last-child, .settings-pane:has(+ [hidden]) { flex: 1; }
+.settings-pane > .management-settings { min-height: 100%; display: flex; flex-direction: column; }
+.settings-pane > .management-settings > * { flex-shrink: 0; }
+.settings-pane .settings-commands { margin-top: auto; }
+.repository-scope { color: var(--muted); margin-bottom: 6px; }
+.settings-pane .management-path { font-size: 13px; margin: 0; }
+.settings-pane .settings-commands {
+  position: sticky; bottom: 0; background: var(--toolbar); padding: 8px;
+  border-top: 1px solid var(--border); justify-content: flex-end; align-items: center;
+}
+.settings-commands .settings-back { margin-inline-end: auto; }
+.settings-commands > div { display: flex; align-items: center; gap: 6px; }
+.settings-commands :is(.settings-review-trigger, [data-entry-id="apply"] button),
+.repository-settings .settings-commands button:last-child { background: var(--selected); color: var(--selected-text); font-weight: 600; }
 .management-content h2 { margin: 0 0 10px; font-size: 17px; overflow-wrap: anywhere; }
 .management-projects ul, .management-entries, .management-operations ul { padding: 0; margin: 10px 0; list-style: none; }
 .management-projects button { width: 100%; text-align: start; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -27,9 +48,39 @@
 .repository-heading[aria-expanded='false'] svg { transform: rotate(-90deg); }
 .management-projects button[data-member='true'] { padding-inline-start: 1.5em; }
 .repository-settings, .repository-settings fieldset { min-width: 0; overflow-wrap: anywhere; }
-.repository-settings fieldset { border: 1px solid var(--border); }
-.repository-field { display: flex; flex-wrap: wrap; gap: .5em; align-items: center; padding-block: .4em; }
-.repository-field strong { flex: 1 1 40%; }
+.settings-pane .repository-settings, .repository-settings fieldset {
+  margin: 0; border: 0; padding: 8px 0 0; background: transparent;
+}
+.repository-settings legend { padding: 8px 0; color: var(--muted); font-weight: 600; }
+.repository-field, .settings-pane .settings-entry {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, min(54%, 440px));
+  align-items: center; gap: 6px 16px; padding-block: 7px;
+}
+.repository-field > :not(strong) { grid-column: 2; }
+.repository-field > strong { grid-row: 1; }
+.repository-field input[type='checkbox'] { justify-self: start; }
+.settings-pane .settings-controls { justify-content: flex-start; }
+.settings-pane .settings-inline { width: 100%; }
+.settings-pane .settings-inline input { flex: 1 1 100px; min-width: 0; }
+.settings-pane .settings-controls select, .repository-field input:not([type='checkbox']) { width: 100%; }
+.settings-pane .settings-entry:has(.settings-controls:empty) { display: block; color: var(--muted); }
+.settings-pane .settings-entry:has(> div:first-child:empty) { display: block; }
+.settings-pane .settings-entry:has(.project-selection) .settings-controls { display: block; }
+.settings-pane .project-selection { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, min(54%, 440px)); gap: 6px 16px; }
+.settings-pane .project-selection label { display: contents; font-weight: 600; }
+.settings-pane .project-selection:has(.project-type-help) select { width: calc(100% - 42px); }
+.settings-pane .project-selection select { grid-column: 2; grid-row: 1; }
+.settings-pane .project-type-help { grid-area: 1 / 2; justify-self: end; }
+.settings-pane .project-type-help-content { inset-inline: auto 0; }
+@media (max-width: 820px) {
+  .settings-pane .project-selection { grid-template-columns: minmax(0, 1fr); }
+  .settings-pane .project-selection select, .settings-pane .project-type-help { grid-area: 2 / 1; }
+}
+.settings-pane .settings-entry button { white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 820px) {
+  .repository-field, .settings-pane .settings-entry { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .repository-field > :not(strong) { grid-column: 1; }
+}
 .repository-field :is(input, select, label), .structure-input textarea { max-width: 100%; box-sizing: border-box; }
 .structure-input label { display: grid; gap: .25em; }
 .structure-input textarea { resize: vertical; }

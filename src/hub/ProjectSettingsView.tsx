@@ -190,13 +190,16 @@ function Row({ entry, select, presentation, view, disabled, edit, browse, picker
   return <li className="management-entry settings-entry" data-entry-id={entry.id} data-depth={depth}
     style={{ '--settings-depth': depth } as CSSProperties}>
     <div>
-      {!select && !disclosure(entry) && <strong>{label}</strong>}
+      {!select && (type || !disclosure(entry)) && <strong>{label}</strong>}
       {!select && entry.description && <small>{entry.description}</small>}
       {!select && entry.state_text && !type && entry.kind !== 'choice' && !label.includes(entry.state_text) &&
         <small>{entry.state_text}</small>}
       {!select && !type && !entry.state_text && disclosure(entry) && !field?.protected && field?.value != null &&
         <small>{display(field.value)}</small>}
       {!entry.state_text && entry.kind === 'status' && label !== entry.label && <small>{entry.label}</small>}
+      {!field?.protected && entry.validation?.reason && actionableValidation(entry.validation) &&
+        entry.validation.reason !== entry.state_text && entry.validation.reason !== entry.description &&
+        <small role="alert">{entry.validation.reason}</small>}
       {dependencies && <SettingDependencies dependencies={dependencies} />}
     </div>
     <div className="settings-controls">
@@ -346,6 +349,21 @@ export function ProjectSettingsView({ view, projectName, active, windowGeneratio
   }, [key, inputIdentity, action, inputMemory]);
   const canReview = view.screen === 'project_settings_root' && !view.path.length && !action
     && !view.entries.some(entry => entry.id === 'review');
+  const showCommands = !view.closed && !view.busy;
+  const commands = presentation.rows.filter(({ entry, select }) =>
+    !select && !entry.field && !entry.selection && entry.enabled && entry.interaction === 'action' &&
+    ['review', 'discard', 'apply'].includes(entry.id) && !(conversion && entry.id === 'apply'));
+  function command(id: string) {
+    const entry = commands.find(row => row.entry.id === id)?.entry;
+    if (!entry) return null;
+    return <div data-entry-id={id}>
+      {entry.description && <small>{entry.description}</small>}
+      {entry.state_text && <small>{entry.state_text}</small>}
+      <button type="button" className={id === 'review' ? 'settings-review-trigger' : undefined}
+        disabled={locked || (id === 'apply' && !view.review_id)} aria-pressed={entry.selected ?? undefined}
+        onClick={() => entryAction(entry, view, dispatch)}>{entryLabel(entry)}</button>
+    </div>;
+  }
   return <section ref={section} className="management-settings" aria-label={t('project.settings')}
     aria-busy={view.busy} data-draft-id={view.draft_id} data-settings-screen={view.screen}>
     <h2 className="management-path" tabIndex={-1}>
@@ -381,7 +399,7 @@ export function ProjectSettingsView({ view, projectName, active, windowGeneratio
     <ul className="management-entries">{presentation.rows.filter(({ entry }) => entry.kind !== 'path_choice' &&
       (!['project_settings_path_browser', 'project_settings_pr_document_browser'].includes(view.screen) ||
         entry.id === 'create_directory')).map(({ entry, select }) => {
-      if (conversion && entry.id === 'apply') return null;
+      if ((conversion && entry.id === 'apply') || commands.some(row => row.entry === entry)) return null;
       if (entry.id === 'component_currency' && entry.kind === 'status' &&
           view.component_currency?.state === 'unavailable' && view.component_currency.diagnostic) return null;
       const buffer = staged[fieldKey(entry)];
@@ -391,13 +409,17 @@ export function ProjectSettingsView({ view, projectName, active, windowGeneratio
         staged={buffer?.accepted === display(entry.field?.value) ? buffer.text : undefined}
         stage={stage} />;
     })}</ul>
-    {!view.closed && !view.busy && <div className="management-buttons">
-      {(view.path.length > 0 || action?.kind === 'input' || view.screen !== 'project_settings_root' && !view.review_id) &&
-        <button disabled={disabled} onClick={() => dispatch('settings.back')}>{t('menu.back')}</button>}
-      {canReview && <button className="settings-review-trigger" disabled={disabled}
+    {(showCommands || commands.length > 0) && <div className="management-buttons settings-commands">
+      {showCommands &&
+        (view.path.length > 0 || action?.kind === 'input' || view.screen !== 'project_settings_root' && !view.review_id) &&
+        <button className="settings-back" disabled={disabled} onClick={() => dispatch('settings.back')}>{t('menu.back')}</button>}
+      {command('discard')}
+      {showCommands && !view.entries.some(entry => entry.id === 'discard') &&
+        <button data-discard disabled={disabled} onClick={() => dispatch('settings.discard')}>{t('project.discard')}</button>}
+      {command('review')}
+      {command('apply')}
+      {showCommands && canReview && <button className="settings-review-trigger" disabled={disabled}
         onClick={() => dispatch('settings.review')}>{t('project.review')}</button>}
-      {!view.entries.some(entry => entry.id === 'discard') &&
-        <button disabled={disabled} onClick={() => dispatch('settings.discard')}>{t('project.discard')}</button>}
     </div>}
   </section>;
 }
