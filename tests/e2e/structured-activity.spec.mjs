@@ -1,0 +1,213 @@
+import { test, expect, transport, useRunnerTestSettings } from './runner-test-setup.mjs';
+
+useRunnerTestSettings();
+
+test.beforeEach(async ({ page }) => {
+  await transport(page, undefined, { auto: true, work: true });
+  await page.goto('/');
+  await page.evaluate(async () => {
+    const { RunnerTerminalPresentation } = await import('/src/hub/RunnerTerminalPresentation.ts');
+    const { RunnerControl } = await import('/src/hub/runnerControl.ts');
+    const { elapsedSeconds, activityOrder } = await import('/src/hub/runnerStructuredActivity.ts');
+    const presentation = new RunnerTerminalPresentation();
+    const { pages } = presentation;
+    const count = { control: 0, pages: 0, saves: 0 };
+    const control = new RunnerControl(() => { count.control++; });
+    control.start('fixture');
+    pages.bind(control, undefined, false, () => count.saves++);
+    pages.subscribe(() => count.pages++);
+    const changes = [];
+    pages.activity.subscribe(() => changes.push(pages.activity.getSnapshot()));
+    const calls = [], pending = [];
+    const native = window.__TAURI_INTERNALS__, original = native.invoke;
+    native.invoke = (command, args) => {
+      if (command !== 'runner_presentation' || args.id !== 'fixture') return original(command, args);
+      calls.push(args.request);
+      if (args.request.operation === 'presentation.unsubscribe') return Promise.resolve({ unsubscribed: true });
+      return new Promise(resolve => pending.push(resolve));
+    };
+    const binding = { stream_id: 'b'.repeat(32), subscription_id: 'c'.repeat(32) };
+    const sync_id = 'd'.repeat(32);
+    const attach = (generation, version = 1) => {
+      control.snapshot = { ...control.snapshot, state: 'ready', presentationSupported: true,
+        presentationContent: true, presentationGeneration: generation,
+        structuredActivity: version && { version, max_nodes: 512, readiness_seconds: 15 } };
+      pages.observe(control);
+    };
+    const wake = (sequence, generation = 1) => control.receive({ kind: 'activityChanged', generation,
+      sequence, stream: binding.stream_id, subscription: binding.subscription_id });
+    const reply = async fields => {
+      pending.shift()({ ...binding, ...fields });
+      await new Promise(resolve => setTimeout(resolve, 0));
+    };
+    const record = (activity_id, parent_id = null, kind = 'specialist') => ({
+      activity_id, parent_id, kind, parentage: parent_id ? 'known' : 'root', name: 'Worker', detail: 'test',
+      order: 2, associations: { operation_id: 'op', operation_generation: 1 }, status: 'running',
+      elapsed: { active_seconds: 8, running: true },
+    });
+    const snapshot = (records, extra = {}) => ({ version: 1, snapshot_sequence: 5, sync_id,
+      coverage: 'complete', reasons: [], records, offset: 0, next_offset: null, total_records: records.length, ...extra });
+    const read = (next_sequence, events = [], extra = {}) => reply({ next_sequence, events, caught_up: true,
+      coverage: 'complete', structured_activity: { sync_id, coverage: 'complete', resync_required: false, ready: false }, ...extra });
+    const state = () => pages.activity.getSnapshot();
+    const delta = (sequence, commit_sequence, record) => ({ type: 'structured_activity', sequence, commit_sequence,
+      action: 'upsert', record });
+    window.fixture = { count, calls, pending, changes, attach, reply, record, snapshot, read, state,
+      delta, wake, binding, sync_id, elapsedSeconds, activityOrder, pages };
+  });
+});
+
+test('pinned pages, shared replay, atomic Issue wait and quiet resume bypass ordinary publication', async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const { attach, reply, record, snapshot, read, delta, wake, state, calls, changes, count,
+      elapsedSeconds, activityOrder } = window.fixture;
+    attach(1);
+    const issue = { ...record('issue', null, 'issue'), associations: { operation_id: 'op', run_id: 'ir-1' } };
+    const rest = [{ ...record('child', 'issue'), name: 'Interpreter' }, record('peer', null, 'operation'),
+      record('a', 'issue', 'work_group'), record('b', 'issue', 'work_group'), record('nested', 'a'),
+      record('leaf', 'nested'), { ...record('orphan'), parentage: 'unknown', elapsed: null }];
+    await reply({ snapshot_sequence: 5, structured_activity: snapshot([issue], { total_records: 8, next_offset: 1 }) });
+    const invisible = !state();
+    await reply({ structured_activity: snapshot(rest, { total_records: 8, offset: 1 }) });
+    const before = state().records;
+    await read(2, [], { coverage: 'incomplete', missing_range: [1, 2], caught_up: false });
+    await read(5);
+    await reply({ ready: true });
+    const baseline = { ...count };
+    const wait = { ...issue, status: 'waiting_for_input', associations: { run_id: 'ir-1' },
+      elapsed: { active_seconds: 10, running: false } };
+    for (let i = 0; i < 20; i++) wake(7);
+    await read(6, [delta(6, 7, wait)], { caught_up: false });
+    const staged = state().records === before;
+    wake(7);
+    await read(8, [{ type: 'structured_activity', sequence: 7, commit_sequence: 7,
+      action: 'retire', activity_id: 'child' }]);
+    const waiting = state().records, root = waiting.get('issue');
+    await reply({ ready: true });
+    wake(7);
+    wake(10);
+    await read(10, [delta(10, 10, issue)]);
+    await reply({ ready: true });
+    const resumed = state().records.get('issue');
+    return { invisible, staged, baseline, count, publishes: changes.length,
+      subscribe: calls[0], offset: calls[1].offset,
+      cursors: calls.filter(c => 'after_sequence' in c).map(c => c.after_sequence),
+      acknowledgements: calls.filter(c => c.synchronized).map(c => c.through_sequence),
+      ids: [...waiting.values()].sort(activityOrder).map(r => r.activity_id),
+      parent: waiting.get('leaf').parent_id, unknown: waiting.get('orphan').parentage,
+      peer: waiting.get('peer') === before.get('peer'), associations: root.associations,
+      times: [elapsedSeconds(root, root.received + 5000), elapsedSeconds(resumed, resumed.received + 3000),
+        elapsedSeconds(waiting.get('orphan'))], statuses: [root.status, resumed.status] };
+  });
+  expect(result.subscribe).toMatchObject({ types: ['log', 'work', 'content'], structured_activity_version: 1 });
+  expect(result.count).toEqual(result.baseline);
+  expect(result).toMatchObject({ invisible: true, staged: true, publishes: 3, offset: 1,
+    cursors: [0, 2, 5, 6, 8], acknowledgements: [5, 8, 10],
+    ids: ['a', 'b', 'issue', 'leaf', 'nested', 'orphan', 'peer'], parent: 'nested', unknown: 'unknown',
+    peer: true, times: [10, 11, null], statuses: ['waiting_for_input', 'running'] });
+  expect(result.associations).toEqual({ run_id: 'ir-1' });
+});
+
+test('coverage invalidation, partial snapshot and fresh sync preserve the v1 cursor', async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const { attach, reply, record, snapshot, read, wake, state, calls, sync_id } = window.fixture;
+    attach(1);
+    await reply({ structured_activity: snapshot([]) });
+    await read(5);
+    await reply({ ready: true });
+    wake(6);
+    const loss = { sync_id, resync_required: true, coverage: 'incomplete', ready: false };
+    await read(6, [], { structured_activity: loss });
+    await reply({ ready: false });
+    const partial = 'e'.repeat(32);
+    await reply({ structured_activity: snapshot([record('partial')], { sync_id: partial, coverage: 'incomplete',
+      reasons: ['node_limit'], snapshot_sequence: 8 }) });
+    await reply({ ready: false });
+    const incomplete = state().coverage;
+    wake(9);
+    await read(9, [{ type: 'structured_activity', action: 'coverage', coverage: 'complete',
+      reasons: [], sequence: 9, commit_sequence: 9 }], { structured_activity: { ...loss, sync_id: partial } });
+    await reply({ structured_activity: snapshot([record('new')], { snapshot_sequence: 12, sync_id: 'f'.repeat(32) }) });
+    await reply({ ready: true });
+    return { incomplete, ids: [...state().records.keys()],
+      cursors: calls.filter(c => 'after_sequence' in c).map(c => c.after_sequence),
+      acks: calls.filter(c => 'synchronized' in c).map(c => [c.synchronized, c.through_sequence]) };
+  });
+  expect(result).toEqual({ incomplete: 'incomplete', ids: ['new'], cursors: [0, 5, 6],
+    acks: [[true, 5], [false, 5], [false, 8], [true, 12]] });
+});
+
+test('stream replacement resets one cursor and renews only on consumer demand', async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const { attach, reply, record, snapshot, read, wake, state, calls, binding, pages } = window.fixture;
+    let now = performance.now();
+    performance.now = () => now;
+    attach(1);
+    await reply({ structured_activity: snapshot([record('obsolete')]) });
+    await read(5);
+    await reply({ ready: true });
+    pages.renewActivity();
+    now += 12000;
+    pages.renewActivity();
+    pages.renewActivity();
+    await reply({ ready: true });
+    wake(6);
+    binding.stream_id = 'f'.repeat(32);
+    await read(6);
+    const discarded = !state();
+    binding.subscription_id = 'a'.repeat(32);
+    await reply({ structured_activity: snapshot([record('replacement')]) });
+    await read(5);
+    await reply({ ready: true });
+    return { discarded, ids: [...state().records.keys()], acks: calls.filter(c => c.synchronized).length,
+      cursors: calls.filter(c => 'after_sequence' in c).map(c => c.after_sequence) };
+  });
+  expect(result).toEqual({ discarded: true, ids: ['replacement'], acks: 3, cursors: [0, 5, 0] });
+});
+
+test('a mixed snapshot watermark forces a new pin before history replay', async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const { attach, reply, record, snapshot, read, wake, delta, state, calls, changes, pages } = window.fixture;
+    attach(1);
+    await reply({ structured_activity: snapshot([record('first')], { next_offset: 1, total_records: 2 }) });
+    await reply({ structured_activity: snapshot([record('wrong')], { offset: 1, total_records: 2, snapshot_sequence: 6 }) });
+    const unpublished = !state();
+    const fresh = 'f'.repeat(32);
+    const item = { ...record('new'), elapsed: null, status: 'paused' };
+    await reply({ structured_activity: snapshot([item], { snapshot_sequence: 8, sync_id: fresh }) });
+    const progress = { structured_activity: { sync_id: fresh, coverage: 'complete', resync_required: false, ready: false } };
+    await read(8, [], progress);
+    await reply({ ready: true });
+    wake(9);
+    await read(9, [delta(9, 9, item)], progress);
+    await reply({ ready: true });
+    const stable = changes.length === 1 && state().records.get('new').status === 'paused';
+    pages.dispose();
+    return { stable, unpublished, cleared: !state(), operation: calls[2].operation, cursor: calls[3].after_sequence };
+  });
+  expect(result).toEqual({ stable: true, unpublished: true, cleared: true, operation: 'presentation.activity_sync', cursor: 0 });
+});
+
+test('replacement rejects delayed pages, obsolete hints and legacy opt-in', async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const { attach, reply, record, snapshot, read, wake, state, calls, binding, pages } = window.fixture;
+    attach(1);
+    await reply({ structured_activity: snapshot([record('first')], { next_offset: 1, total_records: 2 }) });
+    attach(2);
+    await reply({ structured_activity: snapshot([record('late')], { offset: 1, total_records: 2 }) });
+    binding.stream_id = 'a'.repeat(32);
+    await reply({ structured_activity: snapshot([record('current')]) });
+    await read(5);
+    await reply({ ready: true });
+    wake(6, 1);
+    const current = [...state().records.keys()];
+    attach(3, 2);
+    pages.begin('legacy');
+    await reply({});
+    await read(1);
+    pages.dispose();
+    return { current, empty: !state(), selected: calls.filter(c => c.types).map(c => c.structured_activity_version ?? null),
+      cursors: calls.filter(c => 'after_sequence' in c).map(c => c.after_sequence) };
+  });
+  expect(result).toEqual({ current: ['current'], empty: true, selected: [1, 1, null], cursors: [0, 0] });
+});

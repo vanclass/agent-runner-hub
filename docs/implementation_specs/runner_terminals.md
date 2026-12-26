@@ -106,6 +106,16 @@ On selection the historical viewer builds [shared Markdown](../../src/hub/output
 
 See [page checks](../../tests/e2e/work-pages.spec.mjs), [history checks](../../tests/e2e/page-history.spec.mjs), [idle interactions after restart](../../tests/e2e/runner-auto-recovery.spec.mjs), [Windows attachment](../../tests/native/webdriver/work-pages.mjs) and [Windows restart](../../tests/native/webdriver/page-history.mjs).
 
+### Structured Activity
+
+The [native presentation bridge](../../src-tauri/src/desktop_terminal/presentation.rs) opts into schema 1 only when the session advertises it. [Activity validation](../../src-tauri/src/desktop_terminal/structured_activity.rs) isolates optional fields and authenticated wakeups. A pending wakeup occupies one coalesced slot beside the control queue. It bypasses observation publication, command results and the tray.
+
+[RunnerPages](../../src/hub/RunnerPages.ts) exposes `activity.getSnapshot()` and `activity.subscribe(listener)` for the session, including while its terminal is hidden. [RunnerPageStream](../../src/hub/runnerPageStream.ts) serializes paging, reads, synchronization and acknowledgements on the existing subscription. It advances one cursor over filtered events. A structured snapshot never advances ordinary replay. A log gap affects ordinary placement independently. Activity-only reads skip page reconciliation.
+
+[ActivitySync](../../src/hub/runnerStructuredActivity.ts) installs a complete set of pinned pages together and stages replacements and exact retirements through their shared commit. The map is keyed by Activity ID within the stream. Only known parent IDs resolve through the map. Explicit roots and unresolved parents remain distinct. Use `activityOrder` for deterministic siblings and `elapsedSeconds` to sample local monotonic time without mutating records. Issue input waits retain the producer's frozen sample and current associations.
+
+Incomplete coverage can expose a partial snapshot but cannot earn a positive acknowledgement. Loss of coverage invalidates the old synchronization and requires a fresh pin. Acknowledgements describe applied data only. Lease renewal requires explicit demand. Activity grants no command authority and never suppresses terminal bytes. Session and stream replacement discard live Activity. See [native projection fixtures](../../src-tauri/src/desktop_terminal/presentation_tests.rs) and [Hub synchronization fixtures](../../tests/e2e/structured-activity.spec.mjs).
+
 ### Terminal theme and viewport
 
 `terminalTheme.ts` owns the Light and Dark xterm palettes. The resolved theme travels from the [Hub preference](hub_preferences.md#independent-preference-storage) through `RunnerSessions` to mounted, retained and restored Runner tabs. Live changes update the existing xterm options in place, preserving the process, buffer and scrollback.

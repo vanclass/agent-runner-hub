@@ -96,6 +96,7 @@ export type ControlSnapshot = { task_operations?: TaskOperation[]; state: 'conne
   observationSerial?: number; observationAgeMs?: number | null; references?: ReferenceSnapshot; clipboardStaging?: boolean;
   observationCurrent?: boolean; coverage?: string[]; subscription?: number | null;
   deliveryIncomplete?: boolean; controlFailure?: string | null;
+  structuredActivity?: import('./runnerStructuredActivity').ActivityCapability;
   generatedImagesSupported?: boolean; presentationContent?: boolean; presentationSupported?: boolean; presentationGeneration?: number;
   terminalGeometrySupported?: boolean; terminalGeometryRecoverySupported?: boolean; features?: FeatureSnapshot };
 
@@ -336,10 +337,15 @@ export class RunnerControl {
   }
 
   get observationFailed() { return !this.snapshot.observationCurrent && !!this.snapshot.observationFailure; }
+  activityChanged?: (event: import('./runnerStructuredActivity').ActivityWake) => void;
   receive(message: unknown) {
     if (this.stopped || !this.id) return;
     const update = controlUpdate(message);
     if (!update) return;
+    if (update.kind === 'activityChanged') {
+      if (update.generation === this.snapshot.presentationGeneration) this.activityChanged?.(update);
+      return;
+    }
     if (update.kind === 'notification') {
       this.receiveEvent(update.notification);
       return;

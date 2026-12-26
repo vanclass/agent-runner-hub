@@ -234,6 +234,8 @@ fn serve(read: &OwnedHandle, write: &OwnedHandle, protocol: &mut Protocol, key: 
                 } else if packet["event"] == "hello" {
                     protocol.successor_hello(&packet)?;
                     snapshot(protocol);
+                } else if packet["event"] == "presentation.activity_changed" {
+                    if let Some(update) = protocol.activity_changed(&packet) { notify(update); }
                 } else if packet["event"] == "notification" {
                     let serial = protocol.snapshot.observation_serial;
                     let subscription = protocol.snapshot.subscription;

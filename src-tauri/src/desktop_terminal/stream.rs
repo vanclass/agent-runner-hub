@@ -58,6 +58,7 @@ struct Subscriber {
     control_sent: bool,
     include_admissions: bool,
     updates: VecDeque<control::Update>,
+    activity: Option<control::Update>,
 }
 
 #[derive(Default)]
@@ -84,10 +85,11 @@ impl History {
         let sub = self.subscriber.as_mut()?;
         let epoch = sub.epoch;
         let sink = sub.sink.clone();
-        let event = if !sub.control_sent && !sub.updates.is_empty() {
+        let event = if !sub.control_sent && (!sub.updates.is_empty() || sub.activity.is_some()) {
             sub.control_sent = true;
             let admissions = std::mem::take(&mut sub.include_admissions).then(|| serde_json::json!(self.receipts));
-            PtyEvent::Control { id: id.into(), update: sub.updates.pop_front()?, receipt: true, admissions }
+            let update = sub.updates.pop_front().or_else(|| sub.activity.take())?;
+            PtyEvent::Control { id: id.into(), update, receipt: true, admissions }
         } else if sub.sent != sub.parsed {
             return None;
         } else if let Some((_, (cols, rows))) = sub.fence.filter(|(seq, _)| sub.parsed >= *seq) {
@@ -167,7 +169,7 @@ impl Stream {
         let mut state = self.history.lock().unwrap();
         let updates = snapshot().into_iter().map(|snapshot| control::Update::Snapshot { snapshot }).collect();
         state.subscriber = Some(Subscriber { epoch, sink, parsed: 0, sent: 0, control_sent: false,
-            replay, include_admissions: replay, fence: replay.then_some((state.high, state.size)), updates });
+            replay, include_admissions: replay, fence: replay.then_some((state.high, state.size)), updates, activity: None });
         self.signal();
     }
 
@@ -230,6 +232,12 @@ impl Stream {
             for receipt in state.receipts.iter_mut().filter(|r| r.outcome.is_none()) { receipt.observe(snapshot); }
         }
         let Some(sub) = state.subscriber.as_mut() else { return; };
+        // Advisory wakeups cannot displace control observations or command receipts.
+        if matches!(update, control::Update::ActivityChanged { .. }) {
+            sub.activity = Some(update);
+            self.signal();
+            return;
+        }
         if sub.updates.len() == CONTROL_BACKLOG {
             sub.updates.pop_front();
             if let control::Update::Snapshot { snapshot } = &mut update {

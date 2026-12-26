@@ -37,18 +37,41 @@ impl super::Protocol {
 #[serde(tag = "operation", deny_unknown_fields)]
 pub enum Request {
     #[serde(rename = "presentation.subscribe")]
-    Subscribe { api_version: u64, types: Vec<String> },
+    Subscribe { api_version: u64, types: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        structured_activity_version: Option<u64> },
+    #[serde(rename = "presentation.activity_page")]
+    Page { api_version: u64, subscription_id: String, stream_id: String, sync_id: String, offset: u64 },
+    #[serde(rename = "presentation.activity_sync")]
+    Sync { api_version: u64, subscription_id: String, stream_id: String },
+    #[serde(rename = "presentation.activity_ack")]
+    Ack { api_version: u64, subscription_id: String, stream_id: String, sync_id: String,
+        through_sequence: u64, synchronized: bool },
     #[serde(rename = "presentation.read")]
     Read { api_version: u64, subscription_id: String, after_sequence: u64 },
     #[serde(rename = "presentation.unsubscribe")]
     Unsubscribe { api_version: u64, subscription_id: String },
 }
+#[path = "structured_activity.rs"]
+pub(super) mod activity;
 impl Request {
+    pub(super) fn structured(&self) -> bool {
+        matches!(self, Self::Subscribe { structured_activity_version: Some(_), .. }
+            | Self::Page { .. } | Self::Sync { .. } | Self::Ack { .. })
+    }
     pub fn validate(&self) -> Result<(), &'static str> {
         let valid = match self {
-            Self::Subscribe { api_version, types } => {
+            Self::Page { api_version, subscription_id, stream_id, sync_id, offset } =>
+                *api_version == 1 && identity(subscription_id) && identity(stream_id) && identity(sync_id)
+                    && *offset < activity::MAX_NODES,
+            Self::Sync { api_version, subscription_id, stream_id } =>
+                *api_version == 1 && identity(subscription_id) && identity(stream_id),
+            Self::Ack { api_version, subscription_id, stream_id, sync_id, through_sequence, .. } =>
+                *api_version == 1 && identity(subscription_id) && identity(stream_id) && identity(sync_id)
+                    && *through_sequence <= activity::MAX_SAFE,
+            Self::Subscribe { api_version, types, structured_activity_version } => {
                 let has = |kind: &str| types.iter().any(|value| value == kind);
-                *api_version == 1 && has("log")
+                *api_version == 1 && has("log") && structured_activity_version.is_none_or(|v| v == 1)
                     && (has("work") || has("activity"))
                     && (!has("content") || has("work"))
                     && types.len() == 1 + usize::from(has("work")) + usize::from(has("activity"))
@@ -67,6 +90,27 @@ impl Request {
             return if packet["unsubscribed"] == true { Ok(json!({"unsubscribed":true})) }
                 else { Err("Invalid presentation release".into()) };
         }
+        match self {
+            Self::Page { subscription_id, stream_id, .. } | Self::Sync { subscription_id, stream_id, .. }
+            | Self::Ack { subscription_id, stream_id, .. } => {
+                if packet["subscription_id"] != *subscription_id || packet["stream_id"] != *stream_id {
+                    return Err("Activity binding changed".into());
+                }
+                let mut reply = json!({"subscription_id":subscription_id, "stream_id":stream_id});
+                if matches!(self, Self::Ack { .. }) {
+                    reply["ready"] = packet["ready"].as_bool().ok_or("Invalid Activity acknowledgement")?.into();
+                } else {
+                    let page = &packet["structured_activity"];
+                    if !activity::page(page) || matches!(self, Self::Page { sync_id, offset, .. }
+                        if page["sync_id"] != *sync_id || page["offset"] != *offset) {
+                        return Err("Invalid Activity page".into());
+                    }
+                    reply["structured_activity"] = page.clone();
+                }
+                return Ok(reply);
+            }
+            _ => {}
+        }
         if packet["api_version"] != 1 || !packet["stream_id"].as_str().is_some_and(identity)
             || !packet["subscription_id"].as_str().is_some_and(identity) {
             return Err("Invalid presentation identity".into());
@@ -79,7 +123,14 @@ impl Request {
             _ => &["api_version", "stream_id", "subscription_id", "events", "next_sequence", "through_sequence", "caught_up", "coverage", "missing_range", "closed"],
         };
         // Never expose the authenticated envelope (or private pipe identity) to the WebView.
-        Ok(Value::Object(fields.iter().map(|key| ((*key).into(), packet[*key].clone())).collect()))
+        let mut reply = Value::Object(fields.iter().map(|key| ((*key).into(), packet[*key].clone())).collect());
+        let data = &packet["structured_activity"];
+        if self.structured() && activity::page(data) && data["snapshot_sequence"] == packet["snapshot_sequence"] {
+            reply["structured_activity"] = data.clone();
+        } else if matches!(self, Self::Read { .. }) {
+            activity::project_read(data, &mut reply);
+        }
+        Ok(reply)
     }
 }
 fn identity(value: &str) -> bool { value.len() == 32 && value.bytes().all(|b| b.is_ascii_hexdigit()) }

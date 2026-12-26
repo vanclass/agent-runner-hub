@@ -1,0 +1,202 @@
+export type ActivityCapability = { version: number; max_nodes: number; readiness_seconds: number };
+export type ActivityWake = { kind: 'activityChanged'; generation: number; stream: string; subscription: string; sequence: number };
+type Associations = Partial<Record<'task_number' | 'workload_id' | 'operation_id' | 'operation_category' |
+  'run_mode' | 'run_id' | 'execution_id' | 'generation_id' | 'invocation_id' | 'work_group_id' |
+  'candidate_generation_id' | 'thread_id' | 'turn_id', string> & { operation_generation: number; task_generation: number }>;
+export type ActivityRecord = Readonly<{
+  activity_id: string; parent_id: string | null; parentage: 'known' | 'root' | 'unknown';
+  kind: string; status: string; name: string; detail: string; order: number;
+  associations: Readonly<Associations>; settlement?: 'settled' | 'unsettled';
+  elapsed: Readonly<{ active_seconds: number; running: boolean }> | null;
+}>;
+export type ActivitySample = ActivityRecord & { readonly received: number };
+export function elapsedSeconds({ elapsed, received }: ActivitySample, now = performance.now()) {
+  return elapsed && elapsed.active_seconds + (elapsed.running ? Math.max(0, now - received) / 1000 : 0);
+}
+export function activityOrder(a: ActivityRecord, b: ActivityRecord) {
+  return a.order - b.order || (a.activity_id < b.activity_id ? -1 : a.activity_id > b.activity_id ? 1 : 0);
+}
+
+type Coverage = { coverage: 'complete' | 'incomplete'; reasons: readonly string[] };
+type Page = Coverage & { version: number; sync_id: string; snapshot_sequence: number; records: ActivityRecord[];
+  total_records: number; offset: number; next_offset?: number | null };
+export type ActivityProgress = { sync_id: string; resync_required: boolean; coverage: string; ready: boolean };
+export type Delta = { type: 'structured_activity'; sequence: number; commit_sequence: number } &
+  ({ action: 'upsert'; record: ActivityRecord } | { action: 'retire'; activity_id: string } | { action: 'coverage' } & Coverage);
+export type Binding = { stream_id: string; subscription_id: string };
+export type ActivityReply = Binding & { structured_activity?: Page; ready?: boolean };
+type Snapshot = Readonly<Coverage & { stream: string; records: ReadonlyMap<string, ActivitySample> }>;
+
+// Retain a stable subscription surface across stream replacement. Only ActivitySync writes.
+export class ActivityStore {
+  private listeners = new Set<() => void>();
+  private current?: Snapshot;
+  getSnapshot = () => this.current;
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  };
+  publish(value?: Snapshot) {
+    if (value === this.current) return;
+    this.current = value;
+    this.listeners.forEach(listener => listener());
+  }
+  dispose() {
+    this.publish();
+    this.listeners.clear();
+  }
+}
+
+function equalFields(a: object, b: object) {
+  return Object.keys(a).length === Object.keys(b).length &&
+    Object.entries(a).every(([key, value]) => Reflect.get(b, key) === value);
+}
+function unchanged(a: ActivitySample | undefined, b: ActivityRecord) {
+  return a && !b.elapsed?.running && a.elapsed?.running === b.elapsed?.running &&
+    a.elapsed?.active_seconds === b.elapsed?.active_seconds && a.order === b.order &&
+    a.parentage === b.parentage && a.parent_id === b.parent_id && a.name === b.name && a.detail === b.detail &&
+    a.kind === b.kind && a.status === b.status && a.settlement === b.settlement && equalFields(a.associations, b.associations);
+}
+
+export class ActivitySync {
+  private stopped = false;
+  private sync?: string;
+  private watermark = -1;
+  private commit = 0;
+  private staged = new Map<string, ActivitySample | null>();
+  private pendingAck = false;
+  private renewAfter = Infinity;
+  private through = 0;
+  private get current() { return this.store.getSnapshot(); }
+
+  constructor(private readonly store: ActivityStore, private readonly cap: ActivityCapability,
+    private readonly binding: Binding, private readonly request: (operation: string, args: object) => Promise<ActivityReply>) {}
+
+  private async invoke(operation: string, args: object = {}) {
+    const reply = await this.request(operation, { ...this.binding, ...args });
+    if (this.stopped || reply.stream_id !== this.binding.stream_id || reply.subscription_id !== this.binding.subscription_id)
+      throw Error('Obsolete Activity reply');
+    return reply;
+  }
+
+  async attach(first: ActivityReply) {
+    try { await this.install(first.structured_activity); }
+    catch { await this.recover(); }
+  }
+
+  private async install(first?: Page) {
+    const received = performance.now();
+    if (!first || !first.sync_id || first.sync_id === this.sync || !Number.isSafeInteger(first.snapshot_sequence)
+      || first.snapshot_sequence < this.through || first.total_records > this.cap.max_nodes)
+      throw Error('Invalid Activity snapshot');
+    const records = new Map<string, ActivitySample>();
+    let page = first;
+    for (;;) {
+      if (page.version !== 1 || page.sync_id !== first.sync_id || page.snapshot_sequence !== first.snapshot_sequence ||
+        page.coverage !== first.coverage || page.total_records !== first.total_records || page.offset !== records.size ||
+        !equalFields(page.reasons, first.reasons)) throw Error('Activity snapshot changed');
+      for (const record of page.records) {
+        if (records.has(record.activity_id)) throw Error('Duplicate Activity');
+        records.set(record.activity_id, { ...record, received });
+      }
+      if (page.next_offset == null) break;
+      if (page.next_offset !== records.size || !page.records.length || records.size >= first.total_records)
+        throw Error('Invalid Activity continuation');
+      page = (await this.invoke('activity_page', { sync_id: first.sync_id, offset: page.next_offset })).structured_activity!;
+    }
+    if (records.size !== first.total_records || this.stopped) throw Error('Unfinished Activity snapshot');
+    this.sync = first.sync_id;
+    this.watermark = this.through = first.snapshot_sequence;
+    this.pendingAck = first.coverage === 'complete';
+    this.store.publish({ stream: this.binding.stream_id, records, coverage: first.coverage, reasons: first.reasons });
+    if (!this.pendingAck) await this.ack(false);
+  }
+
+  async recover(minimum = 0) {
+    if (this.stopped) return;
+    this.staged.clear();
+    this.commit = 0;
+    this.pendingAck = false;
+    this.renewAfter = Infinity;
+    const invalidate = this.sync && this.current?.coverage === 'complete';
+    this.store.publish();
+    try {
+      if (invalidate) await this.ack(false);
+      if (!this.stopped) {
+        const page = (await this.invoke('activity_sync')).structured_activity;
+        if (page && page.snapshot_sequence >= minimum) await this.install(page);
+      }
+    } catch { /* Retry only on another presentation read. */ }
+  }
+
+  async apply(progress: ActivityProgress | undefined, events: readonly { type: string; sequence: number }[],
+    after: number, next: number, caughtUp: boolean, hint: number) {
+    const current = this.current;
+    // A partial snapshot stays inspectable until new evidence warrants another sync.
+    if (current?.coverage === 'incomplete' && progress?.sync_id === this.sync && hint <= this.watermark &&
+      !events.some(e => e.type === 'structured_activity' && e.sequence > this.watermark)) return;
+    if (!current || current.coverage !== 'complete' || !progress || progress.sync_id !== this.sync ||
+      progress.resync_required || progress.coverage !== 'complete') return this.recover(next);
+    let changed: Map<string, ActivitySample> | undefined;
+    const received = performance.now();
+    let previous = after;
+    for (const event of events) {
+      if (event.type !== 'structured_activity') continue;
+      const delta = event as Delta;
+      if (delta.sequence <= this.watermark) continue;
+      if (!Number.isSafeInteger(delta.sequence) || delta.sequence <= previous || delta.sequence > next ||
+        !Number.isSafeInteger(delta.commit_sequence) || delta.commit_sequence < delta.sequence ||
+        this.commit && (this.commit !== delta.commit_sequence || delta.sequence !== previous + 1)) return this.recover(next);
+      previous = delta.sequence;
+      this.commit = delta.commit_sequence;
+      if (delta.action === 'upsert') this.staged.set(delta.record.activity_id, { ...delta.record, received });
+      else if (delta.action === 'retire') this.staged.set(delta.activity_id, null);
+      else return this.recover(next); // Coverage transitions require a new baseline.
+      if (this.staged.size > 2 * this.cap.max_nodes) return this.recover(next);
+      if (delta.sequence !== this.commit) continue;
+      for (const [id, sample] of this.staged) {
+        const before = (changed ?? current.records).get(id);
+        if (sample ? unchanged(before, sample) : !before) continue;
+        changed ??= new Map(current.records);
+        if (sample) changed.set(id, sample);
+        else changed.delete(id);
+      }
+      if ((changed?.size ?? 0) > this.cap.max_nodes) return this.recover(next);
+      this.commit = 0;
+      this.staged.clear();
+      this.pendingAck = true;
+    }
+    if (this.commit && (caughtUp || next >= this.commit || previous !== next)) return this.recover(next);
+    if (!this.commit) this.through = Math.max(this.through, next);
+    if (changed) this.store.publish({ ...current, records: changed });
+  }
+
+  // WG8 acknowledges applied data only. A future active consumer can request lease renewal.
+  get renewalDue() {
+    return !this.commit && this.current?.coverage === 'complete' && performance.now() >= this.renewAfter;
+  }
+
+  async acknowledge(renew = false) {
+    if (this.stopped || this.commit || this.current?.coverage !== 'complete' ||
+      !(this.pendingAck || renew && this.renewalDue)) return;
+    this.renewAfter = Infinity;
+    this.pendingAck = false;
+    await this.ack(true);
+  }
+
+  private async ack(synchronized: boolean) {
+    if (this.stopped) return;
+    const started = performance.now();
+    try {
+      const reply = await this.invoke('activity_ack', { sync_id: this.sync, through_sequence: this.through, synchronized });
+      if (synchronized && reply.ready) this.renewAfter = started + this.cap.readiness_seconds * 1000 * 0.75;
+      else if (synchronized) this.pendingAck = true;
+    } catch { this.pendingAck = synchronized; }
+  }
+
+  dispose() {
+    this.stopped = true;
+    this.staged.clear();
+    this.store.publish();
+  }
+}

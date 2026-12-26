@@ -1,5 +1,76 @@
 use super::*;
 use std::sync::mpsc;
+#[test]
+fn structured_negotiation_and_authenticated_wake() {
+    let mut p = ready();
+    p.snapshot.presentation_supported = true;
+    let generation = p.snapshot.presentation_generation;
+    let request = presentation::Request::Subscribe { api_version: 1,
+        types: vec!["log".into(), "work".into()], structured_activity_version: Some(1) };
+    let (tx, _) = mpsc::channel();
+    assert!(p.presentation_request(request.clone(), generation, tx.clone(), "private").is_err());
+    let mut cap = json!({"version":2,"max_nodes":512,"readiness_seconds":15});
+    assert!(presentation::activity::capability(&cap).is_none());
+    cap["version"] = json!(1);
+    p.snapshot.structured_activity = presentation::activity::capability(&cap);
+    let wire = p.presentation_request(request, generation, tx, "private").unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&wire).unwrap()["structured_activity_version"], 1);
+    let mut event = hello();
+    event["event"] = json!("presentation.activity_changed");
+    event["stream_id"] = json!("b".repeat(32));
+    event["subscription_id"] = json!("c".repeat(32));
+    event["activity_sequence"] = json!(17);
+    assert!(matches!(p.activity_changed(&event), Some(Update::ActivityChanged { sequence: 17, .. })));
+    event["connection_id"] = json!("stale");
+    assert!(p.activity_changed(&event).is_none());
+}
+#[test]
+fn structured_page_and_ack_use_bound_projection() {
+    let mut packet = json!({"status":"accepted","stream_id":"b".repeat(32),"subscription_id":"c".repeat(32),
+        "key":"private","structured_activity":{"sync_id":"d".repeat(32),"version":1,"snapshot_sequence":4,
+        "offset":0,"next_offset":null,"total_records":1,"coverage":"complete","reasons":[],
+        "records":[{"activity_id":"issue","parent_id":null,"parentage":"root","kind":"issue","name":"Issue",
+        "detail":"","status":"waiting_for_input","order":0,"associations":{"run_id":"ir-1"},
+        "elapsed":{"active_seconds":7,"running":false}}]}});
+    let mut args = json!({"operation":"presentation.activity_page","api_version":1,"offset":0,
+        "stream_id":"b".repeat(32),"subscription_id":"c".repeat(32),"sync_id":"d".repeat(32)});
+    let page: presentation::Request = serde_json::from_value(args.clone()).unwrap();
+    assert!(page.validate().is_ok());
+    let reply = page.response(&packet).unwrap();
+    assert_eq!(reply["structured_activity"], packet["structured_activity"]);
+    assert!(reply.get("key").is_none());
+    packet["structured_activity"]["records"][0]["associations"]["private"] = json!(1);
+    assert!(page.response(&packet).is_err());
+    args["operation"] = json!("presentation.activity_ack");
+    args["through_sequence"] = json!(4);
+    args["synchronized"] = json!(true);
+    assert!(serde_json::from_value::<presentation::Request>(args.clone()).is_err());
+    args.as_object_mut().unwrap().remove("offset");
+    packet["ready"] = json!(true);
+    let ack: presentation::Request = serde_json::from_value(args).unwrap();
+    assert_eq!(ack.response(&packet).unwrap(), json!({"ready":true,"stream_id":"b".repeat(32),"subscription_id":"c".repeat(32)}));
+}
+#[test]
+fn structured_read_preserves_v1_on_malformed_delta() {
+    let sub = "c".repeat(32);
+    let request = presentation::Request::Read { api_version: 1, subscription_id: sub.clone(), after_sequence: 0 };
+    let mut packet = json!({"api_version":1,"status":"accepted","stream_id":"b".repeat(32),
+        "subscription_id":sub,"next_sequence":5,"through_sequence":5,"caught_up":true,
+        "coverage":"complete","structured_activity":{"sync_id":"d".repeat(32),
+            "coverage":"complete","ready":false,"resync_required":false,"missing_through":null},
+        "events":[{"type":"log","sequence":1},{"type":"structured_activity","sequence":2,
+          "commit_sequence":3,"action":"retire","activity_id":"old"},
+          {"type":"structured_activity","sequence":3,"commit_sequence":3,"action":"coverage",
+           "coverage":"complete","reasons":[]}]});
+    let good = request.response(&packet).unwrap();
+    assert_eq!(good["events"], packet["events"]);
+    assert_eq!(good["structured_activity"], packet["structured_activity"]);
+    packet["events"][1]["key"] = json!("private");
+    let isolated = request.response(&packet).unwrap();
+    assert_eq!(isolated["events"][0], packet["events"][0]);
+    assert_eq!(isolated["events"].as_array().unwrap().len(), 2);
+    assert!(isolated.get("structured_activity").is_none());
+}
 fn capability() -> Value {
     json!({"version":1,"delivery":"pull","read_only":true,"lifetime":"process_session",
         "operations":["presentation.subscribe","presentation.read","presentation.unsubscribe"]})
@@ -7,6 +78,7 @@ fn capability() -> Value {
 #[test]
 fn work_subscription_preserves_log_dependency_and_exact_types() {
     let validate = |types: Vec<&str>| presentation::Request::Subscribe {
+        structured_activity_version: None,
         api_version: 1, types: types.into_iter().map(String::from).collect(),
     }.validate();
     assert!(validate(vec!["log", "work"]).is_ok());
@@ -19,7 +91,7 @@ fn work_subscription_preserves_log_dependency_and_exact_types() {
     assert!(validate(vec!["log", "work", "other"]).is_err());
 }
 
-fn subscribe() -> presentation::Request { presentation::Request::Subscribe { api_version: 1, types: vec!["log".into(), "activity".into()] } }
+fn subscribe() -> presentation::Request { presentation::Request::Subscribe { api_version: 1, structured_activity_version: None, types: vec!["log".into(), "activity".into()] } }
 #[test]
 fn discovers_only_supported_pull_contract() {
     assert!(presentation::supported(&capability()));
@@ -33,11 +105,15 @@ fn authenticated_observation_discovers_presentation_without_command_results() {
     let mut p = ready();
     p.request(None, "private").unwrap();
     let mut reply = packet(p.next, "accepted", "completed");
+    reply["capabilities"]["structured_activity"] = json!({"version":1,
+        "max_nodes":512, "readiness_seconds":15,"private":true});
     reply["observation"] = observation(); reply["capabilities"]["presentation"] = capability();
     reply["capabilities"]["presentation"]["types"] = json!(["log", "work", "content"]);
     p.response(reply).unwrap();
     assert!(p.public_snapshot().presentation_supported);
     assert!(p.public_snapshot().presentation_content);
+    assert_eq!(serde_json::to_value(p.public_snapshot()).unwrap()["structuredActivity"],
+        json!({"version":1,"max_nodes":512,"readiness_seconds":15}));
     assert!(p.snapshot.results.is_empty());
 }
 #[test]
@@ -46,6 +122,7 @@ fn content_subscription_requires_advertised_type() {
     p.snapshot.presentation_supported = true;
     let generation = p.snapshot.presentation_generation;
     let request = || presentation::Request::Subscribe {
+        structured_activity_version: None,
         api_version: 1, types: vec!["log".into(), "work".into(), "content".into()],
     };
     let (send, _) = mpsc::channel();

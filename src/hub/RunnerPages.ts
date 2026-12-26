@@ -6,6 +6,7 @@ import { checkpoint, retained } from './hubAttachment';
 import { RunnerHistoryViewer } from './RunnerHistoryViewer';
 import type { RunnerLogViewportState } from './runnerLogViewportState';
 import { PageCells } from './runnerPageCells';
+import { ActivityStore } from './runnerStructuredActivity';
 import { boundaryLimit, RunnerPageStream, type PageSelector } from './runnerPageStream';
 import type { RunnerControl } from './runnerControl';
 import { coversPage, HistoryReadError, latestPageAttempt, refersTo, settledForHistory, settledPage, type HistoryPage } from './runnerPageHistory';
@@ -42,6 +43,9 @@ function erase(terminal: Terminal) {
 }
 
 export class RunnerPages {
+  private readonly activityStore = new ActivityStore();
+  readonly activity: Pick<ActivityStore, 'getSnapshot' | 'subscribe'> = this.activityStore;
+  renewActivity() { this.connection?.renewActivity(); }
   private connection?: RunnerPageStream;
   private slot?: string;
   private writer?: string;
@@ -82,6 +86,7 @@ export class RunnerPages {
 
   bind(control: RunnerControl, saved: PageSelector | undefined, cold: boolean, save: () => void) {
     this.owner = control;
+    control.activityChanged = event => this.connection?.activityChanged(event);
     if (control.recovery) control.recovery.pageReplay = reference => this.preference(reference);
     this.save = save;
     this.fallback = saved;
@@ -139,6 +144,7 @@ export class RunnerPages {
   replace(saved?: RecoveryRecord) {
     this.finishOutput();
     this.disconnect();
+    if (this.owner) this.owner.activityChanged = undefined;
     this.owner = undefined;
     this.ready = undefined;
     this.needsRead = false;
@@ -178,11 +184,16 @@ export class RunnerPages {
       && (work.run_mode === 'direct-run' || work.run_mode === 'pure-direct-run')
       && work.execution_id === reference.source_exec_run_id && control.work.matchesAdmittedWork(work.run_mode, reference))
       this.directTurn = { reference, turn: work.work_id.id };
+    // End live reads without tearing down retained page content on process exit.
+    if (state === 'disconnected') this.connection?.dispose();
+    else if (this.connection && generation && generation !== this.connection.generation) this.disconnect();
     if (state === 'ready' && id && presentationSupported && generation &&
       (this.connection?.id !== id || this.connection.generation !== generation)) {
       if (this.connection) this.disconnect();
-      this.connection = new RunnerPageStream(id, generation, () => this.reconcile(), control.snapshot.presentationContent);
-      if (this.slot) this.connection.wake();
+      const capability = control.snapshot.structuredActivity;
+      const selection = capability?.version === 1 ? { store: this.activityStore, capability } : undefined;
+      this.connection = new RunnerPageStream(id, generation, () => this.reconcile(), control.snapshot.presentationContent, selection);
+      if (this.slot || selection) this.connection.wake(undefined, 0, !!this.slot);
     }
     if (this.capture && !this.live && !control.recovery.busy
       && !(this.capture.assignedTask && control.assignmentLocked)) {
@@ -677,6 +688,8 @@ export class RunnerPages {
   }
 
   dispose() {
+    if (this.owner) this.owner.activityChanged = undefined;
+    this.activityStore.dispose();
     this.cancelFrame();
     this.listeners.clear();
     for (const page of this.records) page.content?.clear(this.connection);

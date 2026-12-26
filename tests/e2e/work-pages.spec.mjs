@@ -1478,17 +1478,20 @@ for (const scenario of ['combined', 'standalone', 'delayed']) test('completed Ta
   }
 });
 
-async function message(page, delayed = false, physical = 'single', mounted = true) {
+async function message(page, delayed = false, physical = 'single', mounted = true, issue = false) {
   await setup(page, mounted, false, false, true);
-  await page.evaluate(async ({ delayed, physical }) => {
+  await page.evaluate(async ({ delayed, physical, issue }) => {
     const { stream, events, send, bind, packet, frame } = window.pagesTest;
     const parts = ['# Hello 😀', '\n\n**same** 界 \u0060x\u0060\n\n\u0060\u0060\u0060js\nconst a = 3;\n\u0060\u0060\u0060'];
     const plain = parts.join('').replace('\u0060x\u0060', 'x').replaceAll('\n', '\r\n');
-    const start = bind(1, 'one') + packet('one', '\x1b[31msame\x1b[0m', { end: false });
+    const selector = issue ? { run_mode: 'issue-run', issue_run_id: 'ir-1' } : undefined;
+    const start = bind(1, 'one', selector) + packet('one', '\x1b[31msame\x1b[0m', { end: false });
     const anchor = { stream_id: stream.streamId, writer_id: 'writer', batch: 2, index: 0 };
     const source = { owner: { run_mode: 'task-run', repository_namespace: 'repo', task_number: '1' },
       binding: { task_workload_id: '1' }, publication_identity: 'body',
       start_offset: 0, end_offset: 100, final_fragment: true, acceptance_sequence: 1, journal_sequence: null };
+    if (issue) Object.assign(source, { owner: { run_mode: 'issue-run' }, binding: { issue_run_id: 'ir-1' },
+      publication_identity: 'issue-run-discussion:ir-1:1' });
     const separator = '─'.repeat(60) + '\r\n\r\n';
     const payload = plain + '\r\n\r\n  └ 3s\r\n';
     const extent = (at, text, fields) => frame('range', {
@@ -1508,7 +1511,7 @@ async function message(page, delayed = false, physical = 'single', mounted = tru
       const final = extent(anchor, payload.slice(split), {
         start_offset: physical === 'overlap' ? offset - 1 : offset,
         end_offset: Array.from(separator + payload).length,
-        publication_identity: physical === 'conflict' ? 'other' : 'body',
+        publication_identity: physical === 'conflict' ? 'other' : source.publication_identity,
         acceptance_sequence: physical === 'fifo' ? 2 : 1,
       });
       if (sameBatch) {
@@ -1534,8 +1537,17 @@ async function message(page, delayed = false, physical = 'single', mounted = tru
     window.pagesTest.publish = publish;
     window.pagesTest.range = range;
     await send(start + (delayed ? range : publish()));
-  }, { delayed, physical });
+  }, { delayed, physical, issue });
 }
+
+test('Issue Interpreter answer retains delayed Agent Message Markdown on the bound Issue', async ({ page }) => {
+  await message(page, true, 'complete', true, true);
+  await page.evaluate(() => window.pagesTest.send(window.pagesTest.publish()));
+  const mixed = page.locator('.mixed-output');
+  await expect(mixed.locator('h1')).toHaveText('Hello 😀');
+  await expect(mixed.locator('strong')).toHaveText('same');
+  await expect(mixed).toContainText('tail same');
+});
 
 async function sampleRunnerSwitches(page, tabs) {
   const samples = [];

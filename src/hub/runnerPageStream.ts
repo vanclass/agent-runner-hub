@@ -1,3 +1,5 @@
+import { ActivitySync, type ActivityCapability, type ActivityReply, type ActivityProgress,
+  type ActivityStore, type ActivityWake } from './runnerStructuredActivity';
 import { sessionInvoke } from './hubAttachment';
 import { RunnerContent, type ContentFragment } from './runnerContent';
 
@@ -25,10 +27,15 @@ export function selector(page: PageSelector) {
 type Event = { type: string; sequence: number; page: PageSelector; boundary_id: string; after_sequence: number;
   boundary: string; presentation_id: string; record_id: number; start_offset: number; end_offset: number; final_fragment: boolean };
 type Reply = { stream_id: string; subscription_id: string; events: Event[]; coverage: string;
-  next_sequence: number; caught_up: boolean; missing_range?: [number, number] | null };
+  next_sequence: number; caught_up: boolean; missing_range?: [number, number] | null;
+  structured_activity?: ActivityProgress };
+type Selection = { store: ActivityStore; capability: ActivityCapability };
 
 export class RunnerPageStream {
-  private subscription?: Reply;
+  private subscription?: ActivityReply;
+  private activity?: ActivitySync;
+  private hint = 0;
+  private ordinary = false;
   private drained?: Promise<void>;
   private inFlight = false;
   get reading() { return this.inFlight; }
@@ -44,15 +51,30 @@ export class RunnerPageStream {
   readonly content = new RunnerContent();
 
   constructor(readonly id: string, readonly generation: number, private readonly changed: () => void,
-    readonly supportsContent = false) {}
+    readonly supportsContent = false, private readonly selection?: Selection) {}
 
-  private request(operation: string, fields: object) {
-    return sessionInvoke<Reply>('runner_presentation', { id: this.id, generation: this.generation,
+  private request<T = Reply>(operation: string, fields: object) {
+    return sessionInvoke<T>('runner_presentation', { id: this.id, generation: this.generation,
       request: { operation: 'presentation.' + operation, api_version: 1, ...fields } });
   }
 
-  wake(stream?: string, through = 0) {
+  // No clock owner in the stream. Only explicit consumer demand can renew a quiet lease.
+  renewActivity() {
+    if (!this.stopped && !this.reading && this.activity?.renewalDue)
+      this.drained = this.drain(true);
+  }
+
+  activityChanged(event: ActivityWake) {
+    if (this.stopped || !this.activity || event.generation !== this.generation ||
+      event.stream !== this.stream || event.subscription !== this.subscription?.subscription_id ||
+      event.sequence <= Math.max(this.cursor, this.hint)) return;
+    this.hint = event.sequence;
+    if (!this.reading) this.drained = this.drain();
+  }
+
+  wake(stream?: string, through = 0, ordinary = true) {
     if (this.stopped || stream && this.stream && stream !== this.stream || through && through <= this.cursor) return;
+    this.ordinary ||= ordinary;
     this.requested = true;
     if (!this.reading) this.drained = this.drain();
   }
@@ -67,27 +89,61 @@ export class RunnerPageStream {
     if (!this.stopped) return this.bindings.get(boundary)?.page;
   }
 
-  private async drain() {
+  private async drain(renew = false) {
     this.inFlight = true;
-    this.requested = false;
     try {
+      await this.read(renew, true);
+    } finally {
+      this.inFlight = false;
+      if (this.stopped) this.release();
+      else if (this.requested || this.hint > this.cursor) this.drained = this.drain();
+    }
+  }
+
+  private async read(renew: boolean, retry: boolean): Promise<void> {
+    this.requested = false;
+    let ordinary = this.ordinary;
+    try {
+      if (renew) {
+        await this.activity?.acknowledge(true);
+        if (!this.requested && this.hint <= this.cursor) return;
+      }
       const types = this.supportsContent ? ['log', 'work', 'content'] : ['log', 'work'];
-      this.subscription ??= await this.request('subscribe', { types });
+      if (!this.subscription) {
+        const selected = this.selection?.capability.version === 1 ? this.selection : undefined;
+        this.subscription = await this.request<ActivityReply>('subscribe',
+          selected ? { types, structured_activity_version: 1 } : { types });
+        if (this.stopped) return;
+        if (selected) {
+          const { stream_id, subscription_id } = this.subscription;
+          this.activity = new ActivitySync(selected.store, selected.capability, { stream_id, subscription_id },
+            (operation, fields) => this.request<ActivityReply>(operation, fields));
+          await this.activity.attach(this.subscription);
+          // Don't retain the first page alongside the installed records.
+          this.subscription = { stream_id, subscription_id };
+        }
+      }
       const { subscription_id, stream_id } = this.subscription;
       this.requested = true;
       while (!this.stopped && this.requested) {
         this.requested = false;
+        ordinary = this.ordinary;
+        this.ordinary = false;
         const reply = await this.request('read', { subscription_id, after_sequence: this.cursor });
         if (this.stopped) return;
-        if (reply.stream_id !== stream_id || reply.subscription_id !== subscription_id ||
-          !Number.isSafeInteger(reply.next_sequence) || reply.next_sequence < this.cursor ||
+        if (reply.stream_id !== stream_id || reply.subscription_id !== subscription_id)
+          throw Error('Presentation subscription changed');
+        if (!Number.isSafeInteger(reply.next_sequence) || reply.next_sequence < this.cursor ||
           (!reply.caught_up && reply.next_sequence === this.cursor)) throw Error('Invalid presentation cursor');
+        let pages = ordinary || reply.coverage !== 'complete';
         if (reply.coverage !== 'complete') {
           this.floor = reply.missing_range?.[1] ?? reply.next_sequence;
           this.content.clear();
           this.fragment = undefined;
         }
         for (const event of reply.events) {
+          if (event.type === 'structured_activity') continue;
+          pages = true;
           if (!Number.isSafeInteger(event.sequence) || event.sequence > reply.next_sequence) continue;
           if (event.type === 'gap') {
             this.floor = Math.max(this.floor, event.sequence);
@@ -98,19 +154,45 @@ export class RunnerPageStream {
             else this.accept(event);
           }
         }
+        const after = this.cursor;
         this.cursor = reply.next_sequence;
+        if (pages) this.changed();
+        if (this.activity && !this.stopped) {
+          await this.activity.apply(reply.structured_activity, reply.events, after, this.cursor,
+            reply.caught_up, this.hint);
+          if (reply.caught_up && this.hint <= this.cursor) await this.activity.acknowledge();
+        }
+        if (this.hint > this.cursor) {
+          this.hint = 0;
+          this.requested = true;
+        }
         this.requested ||= !reply.caught_up && !this.stopped;
+      }
+    } catch (error) {
+      if (this.stopped) return;
+      const replaced = /Presentation subscription changed|PRESENTATION_SUBSCRIPTION_MISMATCH|INVALID_PRESENTATION_CURSOR/.test(String(error));
+      if (replaced) {
+        this.activity?.dispose();
+        this.activity = undefined;
+        this.subscription = undefined;
+        this.bindings.clear();
+        this.dividers.clear();
+        this.fragment = undefined;
+        this.hint = this.floor = this.cursor = 0;
+        this.content.clear();
+      }
+      // A quiet wake may be the last one. Retry once, never poll a failed connection.
+      if (retry && (replaced || this.activity && this.hint > this.cursor)) {
+        this.ordinary ||= ordinary;
+        return this.read(false, false);
+      }
+      if (this.activity && this.hint > this.cursor) await this.activity.recover(this.cursor);
+      this.hint = 0;
+      // A failed optional read leaves the live terminal authoritative.
+      if (!this.activity || ordinary) {
+        this.content.clear();
         this.changed();
       }
-    } catch {
-      this.content.clear();
-      if (this.stopped) return;
-      // A failed optional read leaves the live terminal authoritative.
-      this.changed();
-    } finally {
-      this.inFlight = false;
-      if (this.stopped) this.release();
-      else if (this.requested) this.wake();
     }
   }
 
@@ -141,7 +223,9 @@ export class RunnerPageStream {
   }
 
   dispose() {
+    if (this.stopped) return;
     this.stopped = true;
+    this.activity?.dispose();
     if (!this.reading) this.release();
   }
 }
