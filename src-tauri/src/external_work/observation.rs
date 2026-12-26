@@ -29,6 +29,7 @@ pub(crate) struct Observation<'a> {
     waiting: usize,
     jobs: Vec<JobObservation<'a>>,
     terminal: Vec<JobObservation<'a>>,
+    restarts: Vec<&'a super::restart::Target>,
 }
 
 #[derive(Serialize)]
@@ -102,6 +103,7 @@ impl Schedule {
     pub(super) fn observation<'a>(&'a self, settled: &'a [(&Job, &Result<Completion, Failure>)]) -> Observation<'a> {
         let mut observation = Observation {
             capacity: self.desired, waiting: self.queue.len(),
+            restarts: self.restarts.snapshot(),
             assigned: 0, starting: 0, idle: 0, idle_with_leases: 0, retiring: 0, unavailable: 0,
             jobs: self.queue.iter().map(|job| JobObservation::new(job, JobState::Queued)).collect(),
             terminal: settled.iter().map(|(job, result)| JobObservation::terminal(job, result)).collect(),

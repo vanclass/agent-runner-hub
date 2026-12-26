@@ -18,6 +18,19 @@ The [Worker interface](../../src-tauri/src/external_work/worker.rs) returns a Wo
 
 The [native observation](../../src-tauri/src/external_work/observation.rs) gives the main Hub an initial in-memory snapshot followed by ordered scheduler updates. It carries job identities, presentation bindings, terminal transitions, and Worker occupancy. The active snapshot includes every registered job from both domains. Active jobs and utilization come from the same scheduler state. Cache reuse and direct continuations create no new job.
 
+### Explicit Worker restart
+
+The main Windows Hub calls `external_work_restart` without arguments. The [manager](../../src-tauri/src/external_work.rs) captures current Workers, including those still starting. It skips lost Workers and ordinary retirements. An empty pool yields an empty receipt. The command leaves the verified installation and configured count unchanged.
+
+The receipt contains `requestId` and `targets`. An overlapping call joins pending [reservations](../../src-tauri/src/external_work/restart.rs), including replacements still starting. Each target keeps its originating `requestId` and `workerId`. A later request can capture a ready replacement under its own identity. The existing `external_work_observe` channel includes `restarts` in its snapshots. Merge the receipt and channel by the target's original pair, applying only higher `revision` values. Count each terminal once. Terminal rows remain available until the next request.
+
+- `waiting_for_work` keeps the assignment through observation, direct continuations, lease changes and caller delivery.
+- `waiting_for_handles` preserves leases and queued requests for the exact Worker. Reserved Workers take no ordinary work. When an ordinary FIFO head has no unreserved Worker to serve it, a reserved Worker may take its earliest exact continuation under the normal assignment limit. Ordinary jobs keep their relative order.
+- `restarting` covers retirement and subsequent startup. The original holds capacity through contained process settlement. Current capacity determines whether to start a replacement. Its `replacementId` appears at allocation. Only verified management readiness for both domains produces `restarted`. Project Update observation follows the existing watcher reassignment path.
+- `failed` carries `stage` (original loss, termination, startup or readiness), the management `failure` and any additional cleanup error. Ordinary capacity recovery leaves that result intact. `unconfirmed` carries the stage and detail when resizing, installation change or shutdown supersedes completion.
+
+[Restart tests](../../src-tauri/src/external_work/restart_tests.rs) exercise scheduling and injected failures, plus disposable Windows process, draft and export cases through the management adapters.
+
 ## Inventory and artifact decisions
 
 Runner owns discarded workloads. Both inventory views expose the retained identity, title, origin, `deletion_state`, `remaining_count`, `last_deletion_attempt`, `retry_available` and `unresolved` evidence independently of execution files. The [inventory list](../../src/hub/WorkloadInventoryList.tsx) projects the warning and classification filter. Only an advertised, unreserved retry uses the existing selection confirmation and exact `cleanup.start` selector. Discarded rows provide no execution or export targets. Selection and cached candidates lose invalidated identities. A newer observation supersedes older requests for that scope.

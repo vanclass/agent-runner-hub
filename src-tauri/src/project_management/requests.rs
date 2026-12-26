@@ -287,6 +287,12 @@ fn observe(job: &Job, worker_id: u32, connection: &Connection, reply: &Value) ->
 }
 
 #[test]
+#[ignore = "Requires HUB_DISPOSABLE_RUNNER_ROOT"]
+fn restart_preserves_registration_draft() {
+    crate::external_work::restart_tests::registration(retention, observe);
+}
+
+#[test]
 fn accepted_settings_binds_distinct_interaction_and_durable_operation() {
     let request = Request { method: "project.settings.apply".into(), affinity: Some(2),
         params: json!({"draft_id":"draft","review_id":"review"}), include_methods: false };

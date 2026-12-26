@@ -145,3 +145,11 @@ fn continue_cancellation(origin: Active, selector: Option<Value>) -> Result<Opti
     })?;
     Ok(response.map(|response| CancellationReply { worker_id: origin.worker_id, response }))
 }
+
+#[test]
+#[ignore = "Requires HUB_DISPOSABLE_RUNNER_ROOT and fresh HUB_EXPORT_WORKLOAD and HUB_CANCEL_WORKLOAD fixtures"]
+fn restart_preserves_export_and_cancellation() {
+    crate::external_work::restart_tests::exports(observe, |origin| {
+        continue_cancellation(origin, None).unwrap().unwrap().response
+    });
+}

@@ -3,7 +3,7 @@ use serde_json::json;
 use std::{collections::BTreeSet, sync::Barrier};
 use tauri::{async_runtime::{channel, Receiver}, ipc::Channel};
 
-fn job(id: impl ToString, affinity: Option<WorkerId>) -> (Arc<Job>, Receiver<Result<Completion, Failure>>) {
+pub(super) fn job(id: impl ToString, affinity: Option<WorkerId>) -> (Arc<Job>, Receiver<Result<Completion, Failure>>) {
     let (reply, result) = channel(1);
     let request = Request { method: "workload.scopes".into(), params: json!({}), affinity, include_methods: false };
     let key = JobKey { id: id.to_string(), owner: "test".into() };
@@ -15,7 +15,7 @@ fn idle() -> Slot {
         supports_update_watch: false }
 }
 
-fn ready_schedule() -> Schedule {
+pub(super) fn ready_schedule() -> Schedule {
     Schedule {
         desired: 2, sequence: 2,
         installation: Some(Arc::new(Installation { root: "test".into(), python: String::new(), interpreter: String::new() })),
@@ -32,7 +32,7 @@ fn observation_tracks_capacity_and_terminal_results_independently_of_presentatio
     let first = state.acquire(1).unwrap();
     let second = state.acquire(2).unwrap();
     state.desired = 1;
-    state.retire_surplus();
+    state.retire_eligible();
     let busy = serde_json::to_value(state.observation(&[])).unwrap();
     assert_eq!(busy["assigned"], 2);
     assert_eq!(busy["capacity"], 1);
@@ -100,7 +100,7 @@ fn shrinking_two_busy_workers_then_growing_dispatches_waiting_request() {
     assert_eq!(state.acquire(1).unwrap().key.id, "a");
     assert_eq!(state.acquire(2).unwrap().key.id, "b");
     state.desired = 1;
-    state.retire_surplus();
+    state.retire_eligible();
     assert!(matches!(state.workers[&1].phase, Phase::Assigned(_)));
     assert!(matches!(state.workers[&2].phase, Phase::Assigned(_)));
     state.release(1, true);
@@ -143,7 +143,7 @@ fn surplus_leases_survive_unrelated_work_and_only_run_their_affine_head() {
     assert!(state.acquire(2).is_some());
     state.release(2, true);
     state.desired = 1;
-    state.retire_surplus();
+    state.retire_eligible();
     assert!(state.workers[&2].surplus);
     assert!(state.reserve_starts().is_empty());
     state.queue.push_back(job("first", None).0);
@@ -165,7 +165,7 @@ fn losing_the_base_worker_promotes_the_surviving_affine_worker() {
     let mut state = ready_schedule();
     for slot in state.workers.values_mut() { slot.leases.insert("settings".into()); }
     state.desired = 1;
-    state.retire_surplus();
+    state.retire_eligible();
     assert!(state.workers[&2].surplus);
     state.queue.push_back(job("lost", Some(1)).0);
     state.queue.push_back(job("unrelated", None).0);
@@ -358,7 +358,7 @@ fn process_inventory_lists_launched_workers_with_their_phase() {
 }
 
 // Active members of a job. Exited processes no longer count.
-fn active(job: &crate::desktop_terminal::job::Job) -> u32 {
+pub(super) fn active(job: &crate::desktop_terminal::job::Job) -> u32 {
     use windows_sys::Win32::System::JobObjects::*;
     let mut state: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
     assert_ne!(unsafe { QueryInformationJobObject(job.raw_handle(), JobObjectBasicAccountingInformation,
@@ -366,7 +366,7 @@ fn active(job: &crate::desktop_terminal::job::Job) -> u32 {
     state.ActiveProcesses
 }
 
-fn contains(job: &crate::desktop_terminal::job::Job, pid: u32) -> Option<bool> {
+pub(super) fn contains(job: &crate::desktop_terminal::job::Job, pid: u32) -> Option<bool> {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows_sys::Win32::System::{JobObjects::IsProcessInJob, Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION}};
     let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };

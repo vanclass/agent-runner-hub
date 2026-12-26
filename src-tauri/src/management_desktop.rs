@@ -292,14 +292,19 @@ impl Process {
             let _ = output.join();
             let stderr_size = errors.join().unwrap_or(0);
             let forced = matches!(exit, Ok(None)) && observing.link.lock().unwrap().methods.is_some();
+            let wait_failed = exit.is_err();
             let (kind, detail) = match exit {
                 Ok(Some(code)) => (FailureKind::ProcessExit, format!("Runner management exited with status {code}")),
                 Ok(None) => (FailureKind::Shutdown, "Runner management did not settle after stdin closed".into()),
                 Err(error) => (FailureKind::ProcessExit, format!("Could not observe Runner management exit: {error}")),
             };
             let cleanup_detail = cleanup.as_ref().err().map_or(String::new(), |e| format!(". {e}"));
-            observing.fail(Failure::new(kind, format!("{detail} ({stderr_size} stderr bytes){cleanup_detail}")));
+            let detail = format!("{detail} ({stderr_size} stderr bytes){cleanup_detail}");
+            observing.fail(Failure::new(kind, detail.clone()));
             (observing.notify)(Notice::Drained);
+            // Intentional close suppresses transport notices. Preserve failed
+            // native exit observation for the caller joining this monitor.
+            if wait_failed { return Err(detail); }
             if forced {
                 return cleanup.and(Err("Runner management was terminated after its shutdown deadline. Operation outcomes require verification.".into()));
             }

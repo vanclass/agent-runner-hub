@@ -54,7 +54,8 @@ pub fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
         workload_management::requests::workload_management_submit, workload_management::requests::workload_management_cancel,
         workload_management::workload_management_destination, workload_management::workload_management_open_folder,
         workload_management::workload_management_select_archive,
-        external_work::external_work_observe, external_work::external_work_configure, external_work::external_work_settle,
+        external_work::external_work_observe, external_work::external_work_configure,
+        external_work::external_work_restart, external_work::external_work_settle,
         #[cfg(all(target_arch = "x86_64", feature = "native-io"))]
         crate::video_editor::video_editor];
     #[cfg(not(windows))]
