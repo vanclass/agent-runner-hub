@@ -8,6 +8,119 @@ useRunnerTestSettings();
 
 const modes = ['pure-direct-run', 'direct-run', 'task-run', 'issue-run'];
 
+test('tab menu offers only displayed modes and rejects changed destination membership', async ({ page }) => {
+  await transport(page, undefined, { auto: true, work: true, quick: true });
+  await configure(page);
+  for (const mode of ['issue-run', 'direct-run', 'task-run']) {
+    await create(page);
+    await publish(page, await selectedPty(page), mode);
+  }
+  const selected = await selectedPty(page);
+  await display(page, 'run-mode');
+  const source = domain(page, 'issue-run'), target = domain(page, 'direct-run');
+  const row = source.locator('.runner-row');
+  const [moved] = await ids(source);
+  const move = page.locator('[data-context-item="move"]');
+  const children = page.locator('.hub-context-flyout [role="menuitem"]');
+  await row.click({ button: 'right' });
+  await move.press('ArrowRight');
+  await expect(children).toHaveText(['Direct Run', 'Task Run']);
+  await expect(children.first()).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(move).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await publish(page, selected, 'direct-run');
+  await expect(target.locator('.runner-row')).toHaveCount(2);
+  const peers = await ids(target);
+  await children.first().press('Enter');
+  await expect(move).toHaveCount(0);
+  expect(await ids(source)).toEqual([moved]);
+  await row.click({ button: 'right' });
+  await move.press('ArrowRight');
+  await expect(children).toHaveText(['Direct Run']);
+  await expect(children).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(source).toHaveCount(0);
+  await expect.poll(() => ids(target)).toEqual([...peers, moved]);
+  expect(await selectedPty(page)).toBe(selected);
+  await chooseAppPreference(page, 'settings', 'language', 'ko');
+  await page.keyboard.press('Escape');
+  await target.locator('.runner-row').last().click({ button: 'right' });
+  await expect(page.getByRole('group', { name: '탭 관리' }).getByRole('menuitem'))
+    .toHaveText(['러너 이름 변경', /도메인 이동/, '탭 복사']);
+  await expect(move).toBeDisabled();
+  await page.keyboard.press('Escape');
+});
+
+test('run-mode end drag appends the background tab and hides its empty source', async ({ page }) => {
+  await transport(page, undefined, { auto: true, work: true, quick: true });
+  await configure(page);
+  for (const mode of ['issue-run', 'direct-run', 'direct-run']) {
+    await create(page);
+    await publish(page, await selectedPty(page), mode);
+  }
+  const selected = await selectedPty(page);
+  await display(page, 'run-mode');
+  const source = domain(page, 'issue-run'), target = domain(page, 'direct-run');
+  const [moved] = await ids(source), peers = await ids(target);
+  await hoverDrop(page, source.locator('.runner-row'), target.locator('.runner-row').last(), true);
+  await page.mouse.up();
+  await expect(source).toHaveCount(0);
+  await expect.poll(() => ids(target)).toEqual([...peers, moved]);
+  expect(await selectedPty(page)).toBe(selected);
+});
+
+test('tab menu and end drop preserve Custom order and the selected peer', async ({ page }) => {
+  await transport(page, undefined, { auto: true, work: true, quick: true });
+  await configure(page);
+  await create(page);
+  await create(page);
+  const [moved, selected] = await ids(page);
+  const row = page.locator(`.runner-row[data-runner-id="${moved}"]`);
+  const move = page.locator('[data-context-item="move"]');
+  await row.click({ button: 'right' });
+  await expect(page.locator('[data-context-item="rename"]')).toBeVisible();
+  await expect(move).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await display(page, 'custom');
+  await row.click({ button: 'right' });
+  await expect(move).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await page.locator('.custom-domain-label').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Add Domain' }).click();
+  await page.getByRole('textbox', { name: 'Domain name' }).fill('Empty destination');
+  await page.keyboard.press('Enter');
+  const [primary, secondary] = (await presentation(page)).customDomains;
+  const from = domain(page, primary.id), to = domain(page, secondary.id);
+  const active = page.locator('.runner-row.active');
+  const editor = page.locator('.composer textarea');
+  await editor.fill('keep this peer draft');
+  async function transfer(destination) {
+    await row.click({ button: 'right' });
+    await expect(page.getByRole('group', { name: 'Tab Management' }).getByRole('menuitem'))
+      .toHaveText(['Rename', /Move to Domain/, 'Duplicate Runner tab']);
+    await move.hover();
+    const child = page.locator('.hub-context-flyout [role="menuitem"]');
+    await expect(child).toHaveText([await destination.locator('.custom-domain-label').innerText()]);
+    await child.click();
+    await expect(destination.locator(row)).toBeVisible();
+    await expect(active).toHaveAttribute('data-runner-id', selected);
+    await expect(editor).toHaveValue('keep this peer draft');
+  }
+  await transfer(to);
+  await hoverDrop(page, row, from.locator('.runner-row'), true);
+  await page.mouse.up();
+  await expect.poll(() => ids(from)).toEqual([selected, moved]);
+  await expect(active).toHaveAttribute('data-runner-id', selected);
+  await transfer(to);
+  await transfer(from);
+  expect(await ids(from)).toEqual([selected, moved]);
+  await expect(to).toBeVisible();
+  await page.reload();
+  await expect.poll(() => ids(from)).toEqual([selected, moved]);
+  await expect(to).toBeVisible();
+});
+
 test('Task Run alone transfers its reordered tabs into an existing single Custom domain', async ({ page }) => {
   await transport(page, undefined, { auto: true, work: true });
   await configure(page);

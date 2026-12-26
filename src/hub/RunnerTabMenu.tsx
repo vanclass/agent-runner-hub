@@ -13,6 +13,7 @@ import { projectManagementAvailable } from './projectManagement';
 import { exportSelectionLabel, type ExportRequest, type SettlementSource } from './workloadManagement';
 
 const icons = {
+  move: 'M3 7h17m-5-5 5 5-5 5M21 17H4m5-5-5 5 5 5',
   run: 'M8 5l12 7-12 7z',
   interrupt: 'M6 6h12v12H6z',
   resume: 'M8 5l12 7-12 7z',
@@ -42,15 +43,23 @@ type Confirmation = { session: RunnerSession; invoker: HTMLElement }
         reference: Extract<RecoveryReference, { family: 'task-run' }> }
     | { kind: 'detach'; inspection: DetachInspection });
 
-function item(id: keyof typeof icons, key: MessageKey, select: () => void, disabled?: boolean): ContextMenuItem {
-  return { id, label: t(key), select, disabled, icon: <svg viewBox="0 0 24 24" fill="none"
+function icon(id: keyof typeof icons) {
+  return <svg viewBox="0 0 24 24" fill="none"
     stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
     <path d={icons[id]} />
-  </svg> };
+  </svg>;
 }
 
+function item(id: keyof typeof icons, key: MessageKey, select: () => void, disabled?: boolean): ContextMenuItem {
+  return { id, label: t(key), select, disabled, icon: icon(id) };
+}
+
+export type TabMenuAnchor = ContextMenuAnchor & {
+  destinations?: { id: string; label: string; select: () => void }[];
+};
+
 export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename, onRemove, onSelect, onExport, onSettle }: {
-  id: string; name: string; anchor?: ContextMenuAnchor;
+  id: string; name: string; anchor?: TabMenuAnchor;
   controls: RunnerTabControls; onDismiss: () => void; onRename: () => void;
   onRemove: (invoker: HTMLElement) => void; onSelect: (tab?: string) => void;
   onExport: (root: string, request: ExportRequest) => void;
@@ -133,7 +142,7 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
   const restart = controls.restarts.state(id);
   const work = session?.actions.work;
   const workItems: ContextMenuItem[] = [];
-  const autoResume: ContextMenuItem[] = [];
+  let settlement: ContextMenuItem | undefined;
   const workload: ContextMenuItem[] = [];
   const lifecycle: ContextMenuItem[] = [];
   if (session && work) {
@@ -147,6 +156,12 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
       if (current() && sameProduct()) void runTabWork(session, 'run');
     }));
     if (work.resume) workItems.push(item('resume', 'tabMenu.resume', () => { if (current()) void runTabWork(session, 'resume'); }));
+    if (work.configure) workItems.push(item('configure', 'tabMenu.autoResume', () => {
+      if (!current()) return;
+      onSelect();
+      void runTabWork(session, 'configure');
+    }));
+    if (work.cancel) workItems.push(item('cancel', 'tabMenu.cancelAutoResume', () => { if (current()) void runTabWork(session, 'cancel'); }));
     if (work.interrupt) workItems.push(item('interrupt', 'tabMenu.interrupt', () =>
       setConfirmation({ kind: 'interrupt', name, session, context: interruptContext(session), invoker: anchor.invoker })));
     if (authenticated) {
@@ -172,15 +187,9 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
         secondaryText: t('tabMenu.finalizeConsequence'),
       });
       const detached = work.settle;
-      if (detached) workload.push(item('settle', 'tabMenu.settle', () => selectTaskAction(() =>
-        onSettle({ tab: id, connection: authenticated, detached }))));
+      if (detached) settlement = item('settle', 'tabMenu.settle', () => selectTaskAction(() =>
+        onSettle({ tab: id, connection: authenticated, detached })));
     }
-    if (work.configure) autoResume.push(item('configure', 'tabMenu.autoResume', () => {
-      if (!current()) return;
-      onSelect();
-      void runTabWork(session, 'configure');
-    }));
-    if (work.cancel) autoResume.push(item('cancel', 'tabMenu.cancelAutoResume', () => { if (current()) void runTabWork(session, 'cancel'); }));
   }
   const owner = session?.control.detachments;
   if (session && owner?.applicable) {
@@ -192,12 +201,12 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
     const active = activity === 'running' || activity === 'mixed' || execution?.owned_execution_alive
       || execution?.task_phase_active || execution?.lifecycle_state === 'TASK_STARTING';
     if (inspection && (inspection.reconcile || !active) && session.actions.canDetach(inspection)) {
-      workItems.push(item('detach', inspection.reconcile ? 'tabMenu.reconcile' : 'tabMenu.detach', () => {
+      workload.push(item('detach', inspection.reconcile ? 'tabMenu.reconcile' : 'tabMenu.detach', () => {
         if (current() && session.actions.canDetach(inspection))
           setConfirmation({ kind: 'detach', session, inspection, invoker: anchor.invoker });
       }));
     }
-    if (decision?.kind === 'failed') workItems.push({
+    if (decision?.kind === 'failed') workload.push({
       ...item('retryDetach', 'tabMenu.retryDetach', () => {
         owner.invalidate();
         setDetach(undefined);
@@ -218,7 +227,7 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
     }));
   }
   const recent = projectManagementAvailable() ? controls.recentWork.eligible(id) : undefined;
-  if (recent?.selection) workload.push({
+  if (recent?.selection) workload.unshift({
     ...item('export', 'tabMenu.exportRecentWorkload', () => {
       const current = controls.recentWork.eligible(id);
       if (!current?.selection) return;
@@ -234,18 +243,22 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
   if (session?.actions.recover && restart !== 'running') lifecycle.push(item('recover', 'tabMenu.recover', () => {
     if (ownsSession()) controls.restarts.recover(id);
   }));
-  const tabs = [item('rename', 'sidebar.rename', onRename),
-    item('duplicate', 'tabMenu.duplicate', () => {
-      const copy = controls.duplicate(id);
-      if (copy) onSelect(copy);
-    }),
-    item('close', 'tabMenu.close', () => onRemove(anchor.invoker))];
+  if (settlement) workload.push(settlement);
+  const tabs: ContextMenuItem[] = [item('rename', 'sidebar.rename', onRename)];
+  if (anchor.destinations) tabs.push({
+    id: 'move', label: t('tabMenu.move'), icon: icon('move'),
+    children: anchor.destinations, disabled: !anchor.destinations.length,
+  });
+  tabs.push(item('duplicate', 'tabMenu.duplicate', () => {
+    const copy = controls.duplicate(id);
+    if (copy) onSelect(copy);
+  }));
   return <HubContextMenu anchor={anchor} label={t('tabMenu.label', { name })}
     groups={[
+      { heading: t('tabMenu.groups.tab'), items: tabs },
       { heading: t('tabMenu.groups.work'), items: workItems },
-      { heading: t('tabMenu.groups.autoResume'), items: autoResume },
       { heading: t('tabMenu.groups.workload'), items: workload },
       { heading: t('tabMenu.groups.runner'), items: lifecycle },
-      { heading: t('tabMenu.groups.tab'), items: tabs },
+      [item('close', 'tabMenu.close', () => onRemove(anchor.invoker))],
     ]} onDismiss={onDismiss} />;
 }

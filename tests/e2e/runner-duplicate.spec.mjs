@@ -188,7 +188,7 @@ test('Korean action never applies legacy or recovery Project metadata', async ({
   await chooseAppPreference(page, 'settings', 'language', 'ko');
   await page.keyboard.press('Escape');
   const menu = await openTabMenu(rows(page).first());
-  await menu.getByRole('menuitem', { name: '러너탭 복사', exact: true }).click();
+  await menu.getByRole('menuitem', { name: '탭 복사', exact: true }).click();
   await expect(runner(page, 1)).toHaveAttribute('aria-current', 'page');
   const pty = await activeFixtureSession(page);
   const created = (await evidence(page)).find(s => s.id === pty);

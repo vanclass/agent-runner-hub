@@ -11,7 +11,8 @@ import { AccountAvatar, EditAccountAvatarButton } from './AccountAvatar';
 import { ProviderIcon } from './ProviderIcon';
 import { RunnerTabContent, RunnerTabMarker, StatusMarker } from './RunnerTabAppearance';
 import { RunnerTabRemoval } from './RunnerTabRemoval';
-import { RunnerTabMenu, type RunnerTabControls } from './RunnerTabMenu';
+import { RunnerTabMenu, type RunnerTabControls, type TabMenuAnchor } from './RunnerTabMenu';
+import { runModeLabel } from './runModeLabel';
 import type { ExportRequest, SettlementSource } from './workloadManagement';
 import type { ContextMenuAnchor } from './HubContextMenu';
 import { domainInsertion, hitDomain, measureDomains, releasedDomainIntent, type DomainDrag } from './runnerDomainDrag';
@@ -39,7 +40,8 @@ type SidebarProps = {
   addDisabled: boolean;
 };
 
-type RowActions = Pick<SidebarProps, 'onSelect' | 'onRename' | 'onExport' | 'onSettle'> & {
+type RowActions = Pick<SidebarProps, 'onSelect' | 'onRename' | 'onExport' | 'onSettle' | 'onDropRunner'> & {
+  destinations: (id: string) => TabMenuAnchor['destinations'];
   onRemove: (runner: RunnerView, invoker: HTMLElement) => void;
 };
 
@@ -53,7 +55,9 @@ const RunnerRow = memo(function RunnerRow({ runner, active, tabControls, actions
   const onRename = (name: string) => actions.current!.onRename(runner.id, name);
   const onRemove = (invoker: HTMLElement) => actions.current!.onRemove(runner, invoker);
   const [editing, setEditing] = useState(false);
-  const [menu, setMenu] = useState<ContextMenuAnchor>();
+  const [menu, setMenu] = useState<TabMenuAnchor>();
+  const openMenu = (anchor: ContextMenuAnchor) =>
+    setMenu({ ...anchor, destinations: actions.current!.destinations(runner.id) });
   const rowButton = useRef<HTMLButtonElement>(null);
   function startRename() {
     setMenu(undefined);
@@ -69,7 +73,7 @@ const RunnerRow = memo(function RunnerRow({ runner, active, tabControls, actions
     data-drag-origin={origin || undefined} style={offset ? { transform: `translateY(${offset}px)` } : undefined}
     onContextMenu={event => {
       event.preventDefault();
-      if (!editing && rowButton.current) setMenu({ x: event.clientX, y: event.clientY, invoker: rowButton.current });
+      if (!editing && rowButton.current) openMenu({ x: event.clientX, y: event.clientY, invoker: rowButton.current });
     }}
     onMouseDown={event => { if (event.button === 1) event.preventDefault(); }}
     onAuxClick={event => {
@@ -86,7 +90,7 @@ const RunnerRow = memo(function RunnerRow({ runner, active, tabControls, actions
         if (event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10') {
           event.preventDefault();
           const rect = event.currentTarget.getBoundingClientRect();
-          setMenu({ x: rect.left, y: rect.bottom, invoker: event.currentTarget });
+          openMenu({ x: rect.left, y: rect.bottom, invoker: event.currentTarget });
         }
       }}
       title={[runner.productLabel, runner.name].filter(Boolean).join(' · ')}>
@@ -345,7 +349,24 @@ export function Sidebar({ managementGroups, domains, domainManagement, runners, 
   }
   // Rows keep one stable reference, so a new handler does not render every row.
   const rowActions = useRef<RowActions>();
-  useLayoutEffect(() => { rowActions.current = { onSelect, onRename, onRemove: remove, onExport, onSettle }; });
+  useLayoutEffect(() => {
+    rowActions.current = {
+      onSelect, onRename, onRemove: remove, onExport, onSettle, onDropRunner,
+      destinations(id) {
+        const source = captures.find(capture => capture.ids.includes(id));
+        if (!source || domains[0].kind === 'unified') return;
+        return domains.flatMap((domain, index) => {
+          const destination = captures[index];
+          if (domain.kind === 'unified' || destination === source || !canDropRunner(id, source.domain, domain.id)) return [];
+          return [{
+            id: domain.id,
+            label: domain.kind === 'custom' ? domain.name : runModeLabel(domain.id),
+            select: () => rowActions.current!.onDropRunner({ id, source, destination, before: null }),
+          }];
+        });
+      },
+    };
+  });
   const cursor = drag ? (placement ? 'move' : 'not-allowed')
     : domainDrag ? (domainIntent ? 'move' : 'not-allowed') : undefined;
   const sidebar = useHubDragCursor<HTMLElement>('data-navigation-cursor', cursor);

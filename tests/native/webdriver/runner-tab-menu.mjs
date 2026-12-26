@@ -277,7 +277,7 @@ export const runnerTabMenu = runnerRoot => defineNativeCase({
         });
         assert.ok(variant.fits);
         assert.deepEqual(variant.headings, language === 'ko'
-          ? ['러너 관리', '탭 관리'] : ['Runner Management', 'Tab Management']);
+          ? ['탭 관리', '러너 관리'] : ['Tab Management', 'Runner Management']);
         variants.push({ language, theme, ...variant });
         await captureTabMenu(browser, language + '-' + theme);
         await dom.key('.hub-context-menu', 'Escape');
@@ -299,9 +299,10 @@ export const runnerTabMenu = runnerRoot => defineNativeCase({
       };
     });
     assert.ok(menu.fits);
-    assert.deepEqual(menu.labels.slice(-3), ['Rename', 'Duplicate Runner tab', 'Close Tab']);
+    assert.deepEqual(menu.labels.slice(0, 2), ['Rename', 'Duplicate Runner tab']);
+    assert.equal(menu.labels.at(-1), 'Close Tab');
     assert.ok(menu.heights.every(height => height >= 30 && height <= 32));
-    assert.equal(menu.separators, 1);
+    assert.equal(menu.separators, 2);
     assert.equal(menu.tabButtons, 1);
     assert.equal(menu.rightPadding, '10px');
     assert.ok(await dom.state('.hub-context-menu'));

@@ -1329,8 +1329,8 @@ test('Runner tab menu binds Interrupt and Resume to the background tab and its w
   await selected.locator('.nav-row').click();
   await draft(page).fill('Unsent neighbor draft');
   const menu = await openTabMenu(target);
-  await expect(menu.getByRole('menuitem')).toHaveText(['Interrupt', 'Restart', 'Rename', 'Duplicate Runner tab', 'Close Tab']);
-  await expect(menu.getByRole('separator')).toHaveCount(2);
+  await expect(menu.getByRole('menuitem')).toHaveText(['Rename', 'Duplicate Runner tab', 'Interrupt', 'Restart', 'Close Tab']);
+  await expect(menu.getByRole('separator')).toHaveCount(3);
   await expect(selected.locator('.nav-row')).toHaveAttribute('aria-current', 'page');
   await page.locator('header.toolbar').click({ position: { x: 2, y: 2 } });
   await expect(menu).toHaveCount(0);
@@ -1483,17 +1483,17 @@ test('Runner tab groups follow available commands and skip headings during keybo
   const item = id => menu.locator(`[data-context-item="${id}"]`);
   await expect(item('export')).toHaveAttribute('title', identity);
   await expect(menu.locator('.hub-context-menu-heading')).toHaveText([
-    'Work Control', 'Auto Resume', 'Workload', 'Runner Management', 'Tab Management',
+    'Tab Management', 'Work Control', 'Workload', 'Runner Management',
   ]);
   await expect(menu.getByRole('separator')).toHaveCount(4);
-  await expect.poll(() => menu.getByRole('group').evaluateAll(groups => groups.map(group =>
+  await expect.poll(() => menu.locator(':scope > div').evaluateAll(groups => groups.map(group =>
     [...group.children].map(node => node.dataset.contextItem ?? node.getAttribute('role') ?? 'heading'))))
     .toEqual([
-      ['heading', 'run', 'resume', 'interrupt'],
-      ['separator', 'heading', 'configure'],
+      ['heading', 'rename', 'duplicate'],
+      ['separator', 'heading', 'run', 'resume', 'configure', 'interrupt'],
       ['separator', 'heading', 'export'],
       ['separator', 'heading', 'ready'],
-      ['separator', 'heading', 'rename', 'duplicate', 'close'],
+      ['separator', 'close'],
     ]);
   const detail = item('export').locator('.hub-context-menu-detail');
   await expect(detail).toHaveText(identity);
@@ -1501,9 +1501,10 @@ test('Runner tab groups follow available commands and skip headings during keybo
   if (process.env.HUB_MENU_SCREENSHOTS)
     await menu.screenshot({ path: process.env.HUB_MENU_SCREENSHOTS + '/five-groups-chromium.png' });
   expect(await detail.evaluate(node => node.scrollWidth > node.clientWidth)).toBe(true);
-  await expect(item('run')).toBeFocused();
-  for (const [key, id] of [['End', 'close'], ['ArrowDown', 'run'], ['ArrowUp', 'close'], ['Home', 'run'],
-    ['ArrowDown', 'resume'], ['ArrowDown', 'interrupt'], ['ArrowDown', 'configure'], ['ArrowDown', 'export']]) {
+  await expect(item('rename')).toBeFocused();
+  for (const [key, id] of [['End', 'close'], ['ArrowDown', 'rename'], ['ArrowUp', 'close'], ['Home', 'rename'],
+    ['ArrowDown', 'duplicate'], ['ArrowDown', 'run'], ['ArrowDown', 'resume'],
+    ['ArrowDown', 'configure'], ['ArrowDown', 'interrupt'], ['ArrowDown', 'export']]) {
     await page.keyboard.press(key);
     await expect(item(id)).toBeFocused();
   }
@@ -1516,9 +1517,9 @@ test('Runner tab menu requires observed Auto Resume state and the completed Off 
   await state(page, { interrupt: false, exhausted: true, auto: { enabled: null, phase: null, mode: null } });
   const tab = row(page);
   const menu = await openTabMenu(tab);
-  await expect(menu.getByRole('menuitem')).toHaveText(['Restart', 'Rename', 'Duplicate Runner tab', 'Close Tab']);
-  await expect(menu.locator('.hub-context-menu-heading')).toHaveText(['Runner Management', 'Tab Management']);
-  await expect(menu.getByRole('separator')).toHaveCount(1);
+  await expect(menu.getByRole('menuitem')).toHaveText(['Rename', 'Duplicate Runner tab', 'Restart', 'Close Tab']);
+  await expect(menu.locator('.hub-context-menu-heading')).toHaveText(['Tab Management', 'Runner Management']);
+  await expect(menu.getByRole('separator')).toHaveCount(2);
 
   await state(page, { exhausted: null, auto: { enabled: false, phase: 'off', mode: null } });
   await expect(menu.getByRole('menuitem', { name: 'Auto Resume', exact: true })).toHaveCount(0);
@@ -1527,7 +1528,7 @@ test('Runner tab menu requires observed Auto Resume state and the completed Off 
   await state(page, { auto: { enabled: true, phase: 'waiting', mode: 'custom_interval' }, autoCommand: false });
   await expect(menu.getByRole('menuitem', { name: 'Cancel Auto Resume' })).toHaveCount(0);
   await state(page, { autoCommand: true });
-  await expect(menu.getByRole('group', { name: 'Auto Resume' }).getByRole('menuitem')).toHaveText(['Cancel Auto Resume']);
+  await expect(menu.getByRole('group', { name: 'Work Control' }).getByRole('menuitem')).toHaveText(['Cancel Auto Resume']);
   await menu.getByRole('menuitem', { name: 'Cancel Auto Resume' }).click();
   await expect.poll(() => commandLog(page)).toEqual([{ id, command: '/auto-resume off' }]);
   await expect(page.getByRole('dialog')).toHaveCount(0);

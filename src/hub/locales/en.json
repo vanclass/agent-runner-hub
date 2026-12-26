@@ -1081,11 +1081,11 @@
     "presentationFailed": "Could not present or close the Hub exit confirmation. {{detail}}"
   },
   "tabMenu": {
+    "move": "Move to Domain",
     "duplicate": "Duplicate Runner tab",
     "copyFailed": "Could not copy {{setting}}. {{detail}} Check Quick Settings.",
     "groups": {
       "work": "Work Control",
-      "autoResume": "Auto Resume",
       "workload": "Workload",
       "runner": "Runner Management",
       "tab": "Tab Management"

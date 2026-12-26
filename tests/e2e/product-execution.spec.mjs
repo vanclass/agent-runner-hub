@@ -246,13 +246,13 @@ for (const mode of ['design-run', 'art-run']) {
       r.request.operation === 'references.register'))).toHaveLength(1);
   });
 
-  test(mode + ' Korean Run stays first and keeps the local draft', async ({ page }) => {
+  test(mode + ' Korean Run leads work controls and keeps the local draft', async ({ page }) => {
     await setup(page);
     const id = await open(page, mode);
     await chooseAppPreference(page, 'settings', 'language', 'ko');
     await page.keyboard.press('Escape');
     const menu = await openTabMenu(page.locator('.runner-row.active'));
-    await expect(menu.locator('[data-context-item]').first()).toHaveText('작업 실행');
+    await expect(menu.getByRole('group', { name: '작업 제어' }).getByRole('menuitem').first()).toHaveText('작업 실행');
     await menu.locator('[data-context-item="run"]').click();
     await expect.poll(() => deliveries(page, id)).toEqual({ work: [], runs: [bare], brief: [] });
     await expect(input(page)).toHaveValue(note);
@@ -374,7 +374,7 @@ for (const mode of ['design-run', 'art-run']) {
     const other = await open(page, mode === 'art-run' ? 'design-run' : 'art-run');
     await input(page).fill('unrelated');
     const menu = await openTabMenu(first);
-    await expect(menu.locator('[data-context-item]').first()).toHaveText('Run');
+    await expect(menu.getByRole('group', { name: 'Work Control' }).getByRole('menuitem').first()).toHaveText('Run');
     await menu.locator('[data-context-item="run"]').click();
     await expect.poll(() => deliveries(page, id)).toEqual({ work: [], runs: [bare], brief: [] });
     expect(await deliveries(page, other)).toEqual({ work: [], runs: [], brief: [] });
