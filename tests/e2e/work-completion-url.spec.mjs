@@ -576,6 +576,66 @@ async function publish(page, first, id, published) {
   }, { first, id, published });
 }
 
+test('Send Revision retains the visible popup until a transition is observed', async ({ page }) => {
+  await transport(page);
+  await configure(page);
+  await settings(page);
+  await appItem(page, 'notification-popups').click();
+  await appItem(page, 'work-completion-url').click();
+  await dismissMenu(page);
+  await create(page);
+  const id = await activeFixtureSession(page);
+  await configureUrl(page, conversation, 'send-revision');
+  await page.evaluate(async () => {
+    const resources = performance.getEntriesByType('resource').map(entry => entry.name);
+    const { default: React } = await import(resources.find(url => /\/react\.js\?/.test(url)));
+    const { default: { createRoot } } = await import(resources.find(url => /\/react-dom_client\.js\?/.test(url)));
+    const { DesktopNotificationStack } = await import('/src/hub/DesktopNotificationStack.tsx');
+    const host = document.body.appendChild(document.createElement('div'));
+    host.style.cssText = 'position:fixed;inset:0 0 auto auto;width:320px;height:150px;z-index:99999';
+    window.exportFixture.renderStack = true;
+    createRoot(host).render(React.createElement(DesktopNotificationStack));
+  });
+  await expect.poll(() => page.evaluate(() => window.exportFixture.stackReady)).toBe(true);
+  await publish(page, id, 10, 'controlled-revision');
+  const card = page.locator('[data-card]');
+  await expect(card).toBeVisible();
+  const requests = () => page.evaluate(() => window.exportFixture.actions.filter(([cmd]) => cmd === 'work_completion_url').length);
+  const uncertain = [
+    { outcome: 'completed' },
+    { outcome: 'interrupted', reason: 'check_conversation',
+      diagnostic: { stage: 'post_invoke', condition: 'not_empty', timeout: true, route: 'reused' } },
+    { outcome: 'interrupted', reason: 'check_conversation',
+      diagnostic: { stage: 'post_invoke', condition: 'departed', timeout: false, route: 'reused' } },
+  ];
+  for (const [i, outcome] of uncertain.entries()) {
+    await page.evaluate(value => { window.exportFixture.browserOutcome = value; }, outcome);
+    await card.click();
+    await expect.poll(requests).toBe(i + 1);
+    await expect.poll(() => browserLogs(page)).toHaveLength(i + 1);
+    await expect(card).toHaveAttribute('title', /Check the conversation.*\nLeft-click to retry/);
+    await expect(card).toBeVisible();
+  }
+  await page.evaluate(() => {
+    window.exportFixture.browserOutcome = null;
+    window.exportFixture.holdAction = 'work_completion_url';
+  });
+  await card.click();
+  await expect.poll(requests).toBe(4);
+  await expect(card).toBeVisible();
+  expect(await browserLogs(page)).toHaveLength(3);
+  await page.evaluate(() => window.exportFixture.finishAction());
+  await expect(card).toHaveCount(0);
+  expect(await requests()).toBe(4);
+  const logs = await browserLogs(page);
+  expect(logs.map(log => log.nextAction)).toEqual([...Array(3).fill('check-conversation'), 'none']);
+  expect(logs.slice(1).map(log => log.actual)).toEqual([
+    'revision post_invoke/not_empty route/reused timeout check_conversation delivery/unknown',
+    'revision post_invoke/departed route/reused check_conversation delivery/unknown',
+    'revision post_invoke/observed route/reused delivery/unknown',
+  ]);
+});
+
 test('Send Revision uses each replaced publication and ignores the interrupted event', async ({ page }) => {
   await transport(page);
   await configure(page);
@@ -945,7 +1005,8 @@ test('completion URL popup uses click-time originating tab and captured publicat
   await expect.poll(() => page.evaluate(() => window.exportFixture.action)).toBeNull();
   expect(await actions()).toEqual(Array(6).fill(failed).flat());
   await page.evaluate(() => { window.exportFixture.browserOutcome = { outcome: 'completed',
-    diagnostic: { route: 'reused', evidence: { phase: 'post', terminal: { check: 'private-check' } } } }; });
+    diagnostic: { stage: 'post_invoke', condition: 'observed', timeout: false,
+      route: 'reused', evidence: { phase: 'post', terminal: { check: 'private-check' } } } }; });
   await click();
   await expect.poll(cards).toEqual([]);
   expect(await actions()).toEqual(Array(7).fill(failed).flat());
@@ -988,7 +1049,7 @@ test('completion URL popup uses click-time originating tab and captured publicat
   expect(attempts.slice(3, 10).every(match => match[1] === attempts[3][1])).toBe(true);
   expect(logs[8].target).toContain('build/ff phase/pre check/empty_host');
   expect(logs[8].target).toContain('end/1:0:11uuuuuuu0 follow/same/1:1:11u1u1u11u');
-  expect(logs[9]).toMatchObject({ code: 'WORK_POPUP_BROWSER_INVOKED', nextAction: 'none' });
+  expect(logs[9]).toMatchObject({ code: 'WORK_POPUP_BROWSER_OBSERVED', nextAction: 'none' });
   expect(logs[9].target).toContain('check/unknown');
   expect(await page.evaluate(async () => {
     const { browserDiagnostic } = await import('/src/hub/workCompletionUrl.ts');
@@ -1000,7 +1061,7 @@ test('completion URL popup uses click-time originating tab and captured publicat
     'revision send/not_ready route/dispatched timeout check_conversation',
     'revision renderer/ambiguous route/dispatched',
     'revision renderer/missing route/reused',
-    'revision send/invoked route/reused delivery/unknown',
+    'revision post_invoke/observed route/reused delivery/unknown',
     'url navigation/identity_mismatch route/reused',
   ]);
   for (const secret of [conversation, projectConversation, ordinary, revision, 'target-unavailable', 'private-']) {
@@ -1019,6 +1080,6 @@ test('completion URL popup uses click-time originating tab and captured publicat
   await home(page);
   await expect(page.locator('.hub-log-message.warning').filter({ hasText: 'revision focus/lost' }))
     .toContainText('check_conversation');
-  await expect(page.locator('.hub-log-message.normal').filter({ hasText: 'revision send/invoked' }).first())
+  await expect(page.locator('.hub-log-message.normal').filter({ hasText: 'revision post_invoke/observed' }).first())
     .toContainText('delivery/unknown');
 });

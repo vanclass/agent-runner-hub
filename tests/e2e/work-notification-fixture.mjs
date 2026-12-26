@@ -42,6 +42,11 @@ export async function exportTransport(page, transport) {
       if (command === 'workload_management_cancel') return transport.cancel(args);
       if (command === 'desktop_notification_displays') return [{ number: 2, primary: false, name: 'DISPLAY6' }];
       if (command === 'desktop_notifications_settings') { fixture.settings = args.settings; return; }
+      if (fixture.renderStack) {
+        if (command === 'desktop_notifications_ready') { fixture.stackReady = true; return; }
+        if (command === 'desktop_notifications_region') return;
+        if (command === 'desktop_notifications_click') return window.exportEvent('desktop-notification-clicked', args);
+      }
       if (command === 'desktop_notifications_open') return window.exportEvent('desktop-notifications-ready');
       if (command === 'plugin:clipboard-manager|read_text') {
         fixture.clipboardReads = (fixture.clipboardReads ?? 0) + 1;
@@ -52,6 +57,7 @@ export async function exportTransport(page, transport) {
         if (args.event === 'desktop-notifications-state') {
           fixture.cards = args.payload.cards;
           fixture.action = args.payload.action;
+          if (fixture.renderStack) return invoke(command, args);
           return;
         }
         if (args.event === 'workload-management-result') fixture.result = args.payload;
@@ -69,7 +75,9 @@ export async function exportTransport(page, transport) {
         }
         if (command === 'work_completion_url') {
           if (fixture.browserFailure) throw fixture.browserFailure;
-          return fixture.browserOutcome ?? { outcome: 'completed' };
+          return fixture.browserOutcome ?? (args.revision ? { outcome: 'completed',
+            diagnostic: { stage: 'post_invoke', condition: 'observed', route: 'reused', timeout: false },
+          } : { outcome: 'completed' });
         }
         return;
       }

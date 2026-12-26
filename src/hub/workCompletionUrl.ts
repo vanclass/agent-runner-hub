@@ -3,11 +3,11 @@ export type BrowserActionOutcome = { outcome: 'completed'; diagnostic?: unknown 
   | { outcome: 'interrupted'; reason: 'departed' | 'check_conversation'; diagnostic?: unknown };
 
 const stages = ['request', 'worker', 'automation', 'direct_launch',
-  'destination', 'navigation', 'renderer', 'composer', 'focus', 'revision_entry', 'send'];
+  'destination', 'navigation', 'renderer', 'composer', 'focus', 'revision_entry', 'send', 'post_invoke'];
 const conditions = ['incomplete', 'rejected', 'unavailable', 'not_found', 'timeout', 'departed',
   'identity_mismatch',
   'editing', 'missing', 'ambiguous', 'navigation_mismatch', 'not_ready', 'action_unavailable', 'generating',
-  'not_acquired', 'lost', 'draft', 'not_observed', 'empty', 'not_enabled', 'unconfirmed'];
+  'not_acquired', 'lost', 'draft', 'not_observed', 'empty', 'not_enabled', 'unconfirmed', 'not_empty', 'enabled', 'observed'];
 const browserCodes = ['ORIGIN', 'URL', 'MESSAGE', 'UIA', 'LAUNCH', 'TARGET', 'DOCUMENT', 'READY',
   'FOCUS', 'DRAFT', 'SEND_READY', 'INPUT', 'SUBMIT'].map(code => 'WORK_POPUP_BROWSER_' + code);
 
@@ -18,7 +18,7 @@ function known(value: unknown, allowed: string[]) {
 const checks = ['foreground', 'selection', 'window', 'traversal', 'unique_tab', 'tab', 'address_bar',
   'documents', 'empty_host', 'empty_set', 'ancillary_only', 'editing', 'conversation', 'address', 'page',
   'unique_page', 'document', 'composer', 'editor', 'ready', 'focus', 'set_focus', 'draft', 'buttons',
-  'entry', 'content', 'invoke', 'enabled', 'pattern'];
+  'entry', 'content', 'invoke', 'enabled', 'pattern', 'transition'];
 
 function observation(input: unknown) {
   if (!input || typeof input !== 'object') return 'unknown';
@@ -46,21 +46,27 @@ function revisionEvidence(detail?: Record<string, unknown>) {
 }
 
 // Only closed vocabulary reaches Hub Log, including when the bridge rejects with arbitrary data.
-export function browserDiagnostic(action: 'settings' | 'url' | 'revision', value: unknown, interrupted: boolean, invoked = false) {
+export function browserDiagnostic(action: 'settings' | 'url' | 'revision', value: unknown, interrupted: boolean, completedRevision = false) {
   const result = value as { code?: unknown; diagnostic?: Record<string, unknown>;
     reason?: unknown; submission_uncertain?: unknown } | null;
   const detail = result?.diagnostic;
   const stage = known(detail?.stage, stages);
   const condition = known(detail?.condition, conditions);
   const route = known(detail?.route, ['none', 'dispatched', 'reused']);
-  const review = result?.reason === 'check_conversation' || result?.submission_uncertain === true;
-  const code = invoked ? 'WORK_POPUP_BROWSER_INVOKED' : interrupted ? 'WORK_POPUP_BROWSER_INTERRUPTED'
+  const postInvoke = action === 'revision' && stage === 'post_invoke';
+  const observed = completedRevision && postInvoke && condition === 'observed' && detail?.timeout === false
+    && !result?.reason && result?.submission_uncertain !== true;
+  const review = !observed && (completedRevision || postInvoke
+    || result?.reason === 'check_conversation' || result?.submission_uncertain === true);
+  const code = observed ? 'WORK_POPUP_BROWSER_OBSERVED'
+    : interrupted || completedRevision ? 'WORK_POPUP_BROWSER_INTERRUPTED'
     : typeof result?.code === 'string' && browserCodes.includes(result.code) ? result.code : 'WORK_POPUP_BROWSER_FAILED';
   return {
     operation: action === 'settings' ? 'open-page' : 'completion-url',
     code, review, evidence: action === 'revision' ? revisionEvidence(detail) : undefined,
-    cause: invoked ? `revision send/invoked route/${route} delivery/unknown` : `${action} ${stage}/${condition} route/${route}`
-      + (detail?.timeout === true ? ' timeout' : '') + (review ? ' check_conversation' : ''),
+    cause: `${action} ${stage}/${!observed && condition === 'observed' ? 'unconfirmed' : condition} route/${route}`
+      + (detail?.timeout === true ? ' timeout' : '') + (review ? ' check_conversation' : '')
+      + (postInvoke || completedRevision ? ' delivery/unknown' : ''),
   };
 }
 

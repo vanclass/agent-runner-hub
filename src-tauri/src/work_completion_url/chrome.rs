@@ -234,6 +234,7 @@ const SEND_LABELS: &[&str] = &["Send prompt", "프롬프트 보내기", "프롬�
 const DISCOVERY_WAIT: Duration = Duration::from_secs(15);
 const COMPOSER_WAIT: Duration = Duration::from_secs(30);
 const SEND_WAIT: Duration = Duration::from_secs(35);
+const TRANSITION_WAIT: Duration = Duration::from_secs(3);
 const SELECTION_WAIT: Duration = Duration::from_millis(1200);
 
 fn composer_action_ready(name: &BSTR, is_enabled: impl FnOnce() -> bool) -> Result<bool, BrowserFailure> {
@@ -328,6 +329,15 @@ impl Automation {
             timeouts.SetTransactionTimeout(1200)?;
             Ok(Self { client, _apartment: apartment, probe_until: Default::default() })
         }
+    }
+
+    fn limit_probe_calls(&self) -> Result<(), &'static str> {
+        let limits: IUIAutomation2 = self.client.cast().map_err(|_| "incomplete")?;
+        unsafe {
+            limits.SetConnectionTimeout(35).map_err(|_| "incomplete")?;
+            limits.SetTransactionTimeout(35).map_err(|_| "incomplete")?;
+        }
+        Ok(())
     }
 
     fn in_budget(&self) -> bool {
@@ -978,6 +988,7 @@ struct SubmissionTarget<'a> {
 enum ComposerBinding<'a> {
     Preparing(&'a mut bool),
     Entered,
+    Observing,
 }
 
 impl ComposerBinding<'_> {
@@ -990,7 +1001,7 @@ impl ComposerBinding<'_> {
                 if matches != Some(true) { **focus_requested = false; }
                 Ok(pinned.insert(observed))
             }
-            Self::Entered => {
+            Self::Entered | Self::Observing => {
                 require_match(matches, "identity_mismatch")?;
                 pinned.as_ref().ok_or("incomplete")
             }
@@ -1006,11 +1017,7 @@ impl SubmissionTarget<'_> {
     }
 
     fn follow(&self, uia: &Automation, obs: &mut Observation) -> Result<(), &'static str> {
-        let limits: IUIAutomation2 = uia.client.cast().map_err(|_| "incomplete")?;
-        unsafe {
-            limits.SetConnectionTimeout(35).map_err(|_| "incomplete")?;
-            limits.SetTransactionTimeout(35).map_err(|_| "incomplete")?;
-        }
+        uia.limit_probe_calls()?;
         let (address, editing, documents) = self.destination.submission_page(uia, obs)?;
         let page = submission_document(obs, &address, editing, self.url, documents.into_iter(),
             |doc| uia.in_budget().then(|| value(doc)).flatten())?;
@@ -1034,7 +1041,9 @@ impl SubmissionTarget<'_> {
             _ => BrowserFailure::interrupt("composer", why),
         };
         let (address, editing, documents) = self.destination.submission_page(uia, obs).map_err(renderer)?;
-        if !preparing && !editing && temporary_address(&address) {
+        // A blank read after Invoke is inconclusive. A different explicit URL still stops the attempt.
+        let blank_read = matches!(binding, ComposerBinding::Observing) && address.is_empty();
+        if !preparing && !blank_read && !editing && temporary_address(&address) {
             obs.check = "address";
             obs.address = displayed_address_matches(&address, self.url);
             require_match(obs.address, "identity_mismatch").map_err(renderer)?;
@@ -1114,8 +1123,8 @@ fn submit(uia: &Automation, mut target: SubmissionTarget<'_>, revision: &str, ro
     -> Result<BrowserActionOutcome, BrowserFailure> {
     let mut evidence = Evidence { phase: "pre", ..Default::default() };
     match perform_submission(uia, &mut target, revision, &mut evidence) {
-        Ok(_) => Ok(BrowserActionOutcome::Invoked { diagnostic: super::Diagnostic {
-            build: super::BUILD, stage: "send", condition: "invoked", route, timeout: false, evidence: Some(Box::new(evidence)),
+        Ok(()) => Ok(BrowserActionOutcome::TransitionObserved { diagnostic: super::Diagnostic {
+            build: super::BUILD, stage: "post_invoke", condition: "observed", route, timeout: false, evidence: Some(Box::new(evidence)),
         }}),
         Err(failure) => Err(attach_failure(failure, evidence, || {
             // The per-command client is discarded on return. No automation follows this read.
@@ -1129,7 +1138,7 @@ fn submit(uia: &Automation, mut target: SubmissionTarget<'_>, revision: &str, ro
 }
 
 fn perform_submission(uia: &Automation, target: &mut SubmissionTarget<'_>, revision: &str, evidence: &mut Evidence)
-    -> Result<BrowserActionOutcome, BrowserFailure> {
+    -> Result<(), BrowserFailure> {
     let mut focus_requested = false;
     let deadline = Instant::now() + COMPOSER_WAIT;
     let (pattern, has_draft) = wait_for_submission("composer", deadline, || {
@@ -1211,7 +1220,7 @@ fn composer_has_content(edit: &IUIAutomationElement, pattern: &IUIAutomationValu
 }
 
 fn invoke_send(uia: &Automation, target: &mut SubmissionTarget<'_>, evidence: &mut Evidence)
-    -> Result<BrowserActionOutcome, BrowserFailure> {
+    -> Result<(), BrowserFailure> {
     let mut saw_content = false;
     let send = wait_for_submission("send", Instant::now() + SEND_WAIT, || {
         let composer = target.composer(uia, evidence, ComposerBinding::Entered)?;
@@ -1222,14 +1231,57 @@ fn invoke_send(uia: &Automation, target: &mut SubmissionTarget<'_>, evidence: &m
         result
     })??;
     evidence.terminal.check = "invoke";
-    activate_send(&send)
+    activate_send(&send)?;
+    let deadline = Instant::now() + TRANSITION_WAIT;
+    uia.probe_until.set(Some(deadline));
+    uia.limit_probe_calls().map_err(|why| BrowserFailure::interrupt("post_invoke", why))?;
+    wait_for_transition(deadline, || {
+        let (document, edit, pattern) = target.composer(uia, evidence, ComposerBinding::Observing)
+            .map_err(|failure| failure.diagnostic.condition)?;
+        let obs = &mut evidence.terminal;
+        obs.check = "content";
+        require_transition(composer_has_content(&edit, &pattern), || {
+            if !uia.in_budget() { return Err(SEND_NOT_READY); }
+            obs.check = "buttons";
+            uia.enabled_send(&document).map(|buttons| buttons.len())
+        })?;
+        target.destination.observe_active(obs)?;
+        obs.check = "transition";
+        Ok(())
+    })
 }
 
-fn activate_send(send: &IUIAutomationInvokePattern) -> Result<BrowserActionOutcome, BrowserFailure> {
+fn require_transition(content: Result<bool, BrowserFailure>,
+    enabled_count: impl FnOnce() -> Result<usize, BrowserFailure>) -> Result<(), &'static str> {
+    if content.map_err(|_| "incomplete")? { return Err("not_empty"); }
+    match enabled_count().map_err(|_| "incomplete")? {
+        0 => Ok(()),
+        1 => Err("enabled"),
+        _ => Err("ambiguous"),
+    }
+}
+
+// Only confirmed destination loss ends observation early. A failed read
+// cannot prove that either the editor or the set of enabled buttons is empty.
+fn wait_for_transition(deadline: Instant, mut observe: impl FnMut() -> Result<(), &'static str>)
+    -> Result<(), BrowserFailure> {
+    wait_for_submission("post_invoke", deadline, || match observe() {
+        Ok(()) => Ok(()),
+        Err(why @ ("departed" | "identity_mismatch" | "editing")) =>
+            Err(BrowserFailure::interrupt("post_invoke", why)),
+        Err(why) => Err(SEND_NOT_READY.at("post_invoke", why)),
+    }).map_err(|failure| {
+        let mut uncertain = BrowserFailure::interrupt("post_invoke", failure.diagnostic.condition);
+        uncertain.diagnostic.timeout = failure.diagnostic.timeout;
+        uncertain.after_entry()
+    })
+}
+
+fn activate_send(send: &IUIAutomationInvokePattern) -> Result<(), BrowserFailure> {
     unsafe { send.Invoke() }.map_err(|_| BrowserFailure::new(
         "WORK_POPUP_BROWSER_SUBMIT", "Chrome did not confirm Send invocation",
     ).at("send", "unconfirmed"))?;
-    Ok(BrowserActionOutcome::Completed)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1719,6 +1771,49 @@ mod tests {
     }
 
     #[test]
+    fn unobserved_transition_keeps_review_and_stops_on_departure() {
+        use super::*;
+        for reason in ["departed", "identity_mismatch", "editing", "not_empty", "incomplete"] {
+            let departure = matches!(reason, "departed" | "identity_mismatch" | "editing");
+            let mut polls = 0;
+            let failure = wait_for_transition(Instant::now() + TRANSITION_WAIT, || {
+                polls += 1;
+                Err(reason)
+            }).unwrap_err();
+            assert_eq!(polls == 1, departure);
+            assert_eq!(failure.diagnostic.timeout, !departure);
+            assert_eq!(failure.diagnostic.condition, reason);
+            assert_eq!(failure.diagnostic.stage, "post_invoke");
+            assert!(matches!(failure.finish("reused"), Ok(BrowserActionOutcome::Interrupted {
+                reason: super::super::Interruption::CheckConversation, ..
+            })));
+        }
+        let late = wait_for_transition(Instant::now() + Duration::from_millis(30), || {
+            thread::sleep(Duration::from_millis(45));
+            Ok(())
+        }).unwrap_err();
+        assert!(late.diagnostic.timeout && late.submission_uncertain);
+    }
+
+    #[test]
+    fn transition_requires_two_positive_reads_in_one_poll() {
+        use super::*;
+        assert_eq!(TRANSITION_WAIT, Duration::from_secs(3));
+        let start = Instant::now();
+        wait_for_transition(start + TRANSITION_WAIT, || require_transition(Ok(false), || Ok(0))).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(1));
+
+        let mut samples = [
+            Err("missing"), Err("unavailable"), require_transition(Err(NOT_READY), || panic!()),
+            require_transition(Ok(false), || Err(SEND_NOT_READY)),
+            require_transition(Ok(false), || Ok(2)), require_transition(Ok(false), || Ok(1)),
+            require_transition(Ok(true), || panic!()), require_transition(Ok(false), || Ok(0)),
+        ].into_iter();
+        wait_for_transition(Instant::now() + TRANSITION_WAIT, || samples.next().unwrap()).unwrap();
+        assert_eq!(samples.len(), 0);
+    }
+
+    #[test]
     fn send_budget_allows_late_readiness_and_returns_immediately_when_ready() {
         assert_eq!(super::SEND_WAIT, Duration::from_secs(35));
         for delay in [0, 26] {
@@ -1888,14 +1983,16 @@ mod tests {
     #[test]
     fn entered_elements_never_follow_replacement_or_unknown_identity() {
         let mut pinned = Some(1);
-        for next in [1, 1, 2, 0] {
-            let held = super::ComposerBinding::Entered.bind(&mut pinned, next, |a, b| (*b != 0).then_some(a == b));
-            assert_eq!(held.copied(), match next {
-                1 => Ok(1),
-                2 => Err("identity_mismatch"),
-                _ => Err("incomplete"),
-            });
-            assert_eq!(pinned, Some(1));
+        for mut binding in [super::ComposerBinding::Entered, super::ComposerBinding::Observing] {
+            for next in [1, 1, 2, 0] {
+                let held = binding.bind(&mut pinned, next, |a, b| (*b != 0).then_some(a == b));
+                assert_eq!(held.copied(), match next {
+                    1 => Ok(1),
+                    2 => Err("identity_mismatch"),
+                    _ => Err("incomplete"),
+                });
+                assert_eq!(pinned, Some(1));
+            }
         }
     }
 

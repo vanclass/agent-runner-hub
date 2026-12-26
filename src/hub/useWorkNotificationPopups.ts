@@ -87,12 +87,14 @@ export function useWorkNotificationPopups(dismiss: DesktopNotificationQueue['dis
                 url, revision: sendRevision,
               });
               if (result.outcome === 'completed') {
-                if (sendRevision) report(browserDiagnostic(action, result, false, true));
-                return sendRevision ? result : localResult;
+                if (!sendRevision) return localResult;
+                const receipt = browserDiagnostic(action, result, false, true);
+                report(receipt);
+                return receipt.review ? { outcome: 'interrupted', reason: 'checkConversation' } : result;
               }
-              report(browserDiagnostic(action, result, true));
-              return { outcome: 'interrupted',
-                reason: result.reason === 'check_conversation' ? 'checkConversation' : 'browserDeparted' };
+              const diagnostic = browserDiagnostic(action, result, true);
+              report(diagnostic);
+              return { outcome: 'interrupted', reason: diagnostic.review ? 'checkConversation' : 'browserDeparted' };
             } catch (failure) {
               report(browserDiagnostic(action, failure, false));
               let reason: 'browserFailed' | 'existingDraft' | 'checkConversation' = 'browserFailed';
