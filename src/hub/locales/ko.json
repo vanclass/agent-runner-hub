@@ -1507,6 +1507,7 @@
   "executionActivity": {
     "materials": "자료 준비",
     "label": "실행 활동",
+    "resize": "위아래 화살표로 활동 높이 조절. Enter 또는 두 번 클릭으로 자동 높이 복원.",
     "admitted": "승인됨",
     "preparing": "준비 중",
     "verified_live": "실행 중",

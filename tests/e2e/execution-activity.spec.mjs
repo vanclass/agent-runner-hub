@@ -1,9 +1,17 @@
 import { test, expect, transport, configure, create, activePty, useRunnerTestSettings } from './runner-test-setup.mjs';
 import { chooseAppPreference } from './application-menu.mjs';
+import { tabAction } from './runner-tab-actions.mjs';
 
 useRunnerTestSettings();
 
-test.beforeEach(async ({ page }) => {
+test.beforeEach(async ({ page }, info) => {
+  if (info.title.startsWith('Large hierarchy')) await page.addInitScript(() => {
+    window.commits = 0;
+    window.__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
+      supportsFiber: true, inject: () => 1, onCommitFiberUnmount() {},
+      onCommitFiberRoot() { window.commits++; },
+    };
+  });
   await page.setViewportSize({ width: 1280, height: 800 });
   await transport(page, undefined, { auto: true, work: true });
   await configure(page);
@@ -205,15 +213,26 @@ test('Issue ir-197, independent group generations and recovery wording', async (
   const recovery = activity('o', 'operation', 'recovery', { task_number: '7391', operation_category: 'recovery' },
     'Restoring historical presentation', null, 'checking');
   await install(page, [recovery], 1);
-  await expect(panel.locator('.execution-row')).toHaveAttribute('title', 'Restoring history · Task 7391 · Checking');
+  await expect(panel.locator('.execution-row')).toHaveAttribute('title', 'Task 7391 · Restoring history · Checking');
   await shot(panel, info, 'recovery-en-v1');
   await commit(page, { ...recovery, status: 'failed', detail: 'History unavailable · Retry with access' });
   await expect(panel).toContainText('Retry with access');
   await expect(panel).toContainText('Failed');
   await commit(page, activity('o', 'operation', 'auto_resume', { operation_category: 'auto_resume',
     run_mode: 'issue-run', run_id: 'ir-197' }, 'Weekly reset', null, 'waiting_for_retry'));
-  await expect(panel.locator('.execution-row')).toHaveAttribute('title', 'Auto-resume · Issue ir-197 · Weekly reset · Waiting to retry');
+  await expect(panel.locator('.execution-row')).toHaveAttribute('title', 'Issue ir-197 · Auto-resume · Weekly reset · Waiting to retry');
   await shot(panel, info, 'auto-resume-en-v1');
+  await chooseAppPreference(page, 'settings', 'language', 'ko');
+  await page.keyboard.press('Escape');
+  await expect(panel.locator('strong')).toHaveText('이슈 ir-197');
+  await commit(page, { ...recovery, associations: { operation_category: 'recovery',
+    run_mode: 'issue-run', run_id: 'ir-197' }, status: 'resuming' });
+  await expect(panel.locator('.execution-row')).toHaveAttribute('title', '이슈 ir-197 · 실행 기록 복원 · 재개 중');
+  await commit(page, recovery);
+  await expect(panel.locator('.execution-row')).toHaveAttribute('title', '작업 7391 · 실행 기록 복원 · 확인 중');
+  await shot(panel, info, 'recovery-ko-v1');
+  await commit(page, { ...recovery, associations: { operation_category: 'recovery' } });
+  await expect(panel.locator('strong')).toHaveText('실행 기록 복원');
 });
 test('Action titles, actual roles and independent status do not expose transport labels', async ({ page }, info) => {
   await chooseAppPreference(page, 'settings', 'language', 'ko');
@@ -363,7 +382,7 @@ test('Independent roots stay separate and clipped durations sleep', async ({ pag
   await expect(header).toHaveAttribute('aria-expanded', 'false');
 });
 
-test('Activity resizing retains terminal history, selection and page navigation', async ({ page }) => {
+async function enableGeometry(page) {
   await page.evaluate(async id => {
     const fixture = window.__nativeFixture;
     const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
@@ -391,6 +410,10 @@ test('Activity resizing retains terminal history, selection and page navigation'
     const p = window.visibleSession.presentation;
     return p.terminal.rows === p.measuredGeometry().rows;
   })).toBe(true);
+}
+
+test('Activity resizing retains terminal history, selection and page navigation', async ({ page }) => {
+  await enableGeometry(page);
   await page.evaluate(id => window.__nativeFixture.emit(id, '\r\n' + Array.from({ length: 120 },
     (_, i) => 'line-' + i + '\r\n').join('')), await activePty(page));
   const rows = page.locator('.xterm-rows');
@@ -416,6 +439,11 @@ test('Activity resizing retains terminal history, selection and page navigation'
   await expect.poll(async () => (await state())[3]).toBeLessThan(initial[3] - 3);
   await expect(rows).toContainText('line-0');
   expect((await state()).slice(0, 3)).toEqual(initial.slice(0, 3));
+  const beforeDrag = await state();
+  await dragBoundary(page, 65);
+  await expect.poll(async () => (await state())[3]).toBeLessThan(beforeDrag[3]);
+  expect((await state()).slice(0, 3)).toEqual(initial.slice(0, 3));
+  await expect(rows).toContainText('line-0');
   await show(page, 'none');
   await expect.poll(state).toEqual(initial);
 });
@@ -434,6 +462,7 @@ test('One active clock, isolated ticks and independent Runner disclosures', asyn
   expect(await read()).toMatchObject({ ...before, ticks: expect.any(Number) });
   await create(page);
   await expect(header).toHaveCount(0);
+  await expect(page.locator('.execution-status[data-spinning]')).toHaveCount(0);
   await show(page, 'wait-child');
   await expect(header).toHaveAttribute('aria-expanded', 'false');
   await expect.poll(() => clocks(page)).toBe(baseline);
@@ -449,4 +478,319 @@ test('One active clock, isolated ticks and independent Runner disclosures', asyn
   });
   expect(delta).toBeLessThan(1.5);
   await expect.poll(() => clocks(page)).toBe(baseline + 1);
+});
+
+test('Role shapes follow structured subjects and only confirmed live states rotate', async ({ page }) => {
+  const panel = page.locator('.execution-activity');
+  const roles = ['Interpreter', 'Planner', 'Worker', 'Reviewer', 'research', 'Artist', 'Reporter', 'merge_resolver'];
+  const subjects = ['task', 'issue', 'direct', 'work_group', 'operation'].map(kind =>
+    activity(kind, kind, 'Worker', {}, '', null, 'paused'));
+  const worker = name => activity('s', 'issue_role', name, {}, '', null, 'paused');
+  const outlines = new Set();
+  for (const sample of [...subjects, ...roles.map(worker)]) {
+    await install(page, [sample]);
+    const svg = panel.locator('.execution-icon');
+    await expect(svg).toHaveCSS('animation-name', 'none');
+    outlines.add(await svg.locator('path').getAttribute('d'));
+  }
+  expect(outlines.size).toBe(subjects.length + roles.length);
+  await commit(page, worker('Reviewer'));
+  const outline = panel.locator('.execution-icon path');
+  const reviewer = await outline.getAttribute('d');
+  for (const name of ['reviewer_revision', 'reviewer_plan', 'plan_reviewer', 'revision_reviewer']) {
+    await commit(page, { ...worker(name), invocation_ordinal: 5 });
+    await expect(outline).toHaveAttribute('d', reviewer);
+  }
+
+  const icon = panel.locator('.execution-status');
+  for (const [type, list] of Object.entries({
+    running: 'running verified_live', starting: 'starting preparing', recovery: 'resuming', settling: 'settling',
+    waiting: 'waiting pending waiting_result resume_ready admitted checking settled retired', input: 'waiting_for_input',
+    paused: 'paused suspended', blocked: 'blocked', unverified: 'unverified', unsettled: 'unsettled terminated',
+    stopped: 'interrupt_pending interrupted stopped stopping', cancelled: 'cancelled', failed: 'failed',
+    completed: 'completed', retry: 'waiting_for_retry',
+  })) {
+    for (const status of list.split(' ')) {
+      await commit(page, { ...worker('Reviewer'), status });
+      await expect(icon).toHaveAttribute('data-indicator', type);
+      const live = ['running', 'starting', 'recovery', 'settling'].includes(type);
+      await expect(icon).toHaveCSS('animation-name', live ? 'execution-spin' : 'none');
+      await expect(panel.locator('.execution-state')).not.toBeEmpty();
+    }
+  }
+  await commit(page, { ...worker('Reviewer'), status: 'retained' });
+  await expect(icon).toHaveCount(0);
+  await commit(page, activity('s', 'operation', 'recovery', { operation_category: 'recovery' },
+    '', null, 'verified_live'));
+  await expect(icon).toHaveAttribute('data-indicator', 'recovery');
+  await expect(icon).toHaveCSS('animation-name', 'execution-spin');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await expect(icon).toHaveCSS('animation-name', 'none');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await expect(icon).toHaveCSS('animation-name', 'none');
+  await page.evaluate(() => {
+    delete document.hidden;
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await expect(icon).toHaveCSS('animation-name', 'execution-spin');
+});
+
+async function dragBoundary(page, distance, release = true) {
+  const grip = page.locator('.execution-resize');
+  const { x, y, width, height } = await grip.boundingBox();
+  const center = x + width / 2, start = y + height / 2;
+  await page.mouse.move(center, start);
+  await page.mouse.down();
+  await page.mouse.move(center, start - distance, { steps: 16 });
+  if (release) await page.mouse.up();
+}
+
+test('Drag preview commits once and respects banner and pagination geometry', async ({ page }, info) => {
+  await show(page, 'tree');
+  const header = page.locator('.execution-activity > button');
+  await header.click();
+  const grip = page.locator('.execution-resize');
+  const auto = (await measure(page)).height;
+  const height = async () => (await measure(page)).height;
+  await dragBoundary(page, 80, false);
+  expect(await height()).toBe(auto);
+  await page.mouse.up();
+  const requested = Math.round(auto + 80);
+  expect(await height()).toBe(requested);
+  await dragBoundary(page, -50);
+  expect(await height()).toBe(requested - 50);
+  await dragBoundary(page, 45, false);
+  await grip.dispatchEvent('pointercancel', { pointerId: 1 });
+  await page.mouse.up();
+  expect(await height()).toBe(requested - 50);
+  await header.click();
+  expect(await height()).toBe(40);
+  await header.click();
+  expect(await height()).toBe(requested - 50);
+  await grip.dblclick();
+  expect(await height()).toBe(auto);
+  await grip.press('Home');
+  expect(await height()).toBe(40);
+  await grip.press('ArrowUp');
+  expect(await height()).toBe(80);
+  await grip.press('ArrowDown');
+  expect(await height()).toBe(40);
+  await grip.press('Enter');
+  expect(await height()).toBe(auto);
+
+  const bounds = () => page.evaluate(() => {
+    const rect = s => document.querySelector(s)?.getBoundingClientRect();
+    const log = rect('.runner-log-viewport'), pages = rect('.work-pages');
+    const banners = rect('.runner-output-diagnostics');
+    const box = rect('.execution-activity'), context = rect('.workspace-context');
+    return { height: box.height, log: log.height, top: log.top, pages: pages.top, gap: context.top - pages.bottom,
+      banner: banners?.bottom ?? 0, pageHeight: pages.height, composer: rect('.composer').bottom };
+  });
+  async function check(label) {
+    await expect.poll(async () => (await bounds()).pages - (await bounds()).top).toBeGreaterThanOrEqual(0);
+    const b = await bounds();
+    console.log(label, b);
+    expect(b.top).toBeGreaterThanOrEqual(b.banner);
+    expect(b.gap).toBe(6);
+    expect(b.composer).toBeLessThanOrEqual(page.viewportSize().height);
+    expect(await measure(page)).toMatchObject({ top: 6, bottom: 6 });
+    await expect(page.locator('.work-pages')).toBeInViewport({ ratio: 1 });
+    await page.locator('.work-pages button:enabled').first().click({ trial: true });
+    return b.height;
+  }
+  await grip.press('End');
+  const max = await check('maximum');
+  await page.locator('.terminal-host textarea').press('Control+f');
+  const search = page.locator('.log-search-controls');
+  await expect(search).toBeVisible();
+  await expect.poll(async () => {
+    const box = await search.boundingBox();
+    return box.y + box.height <= (await bounds()).pages;
+  }).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect.poll(height).toBe(max);
+  async function notify(title) {
+    await page.evaluate(title => {
+      const session = window.visibleSession;
+      session.presentation.notifications.publish({}, { kind: 'recovery', title, tone: 'warning',
+        text: 'Review the recovery target before continuing.' }, true);
+      session.changed();
+    }, title);
+  }
+  await notify('Recovery available');
+  const banners = page.locator('.runner-status-toggle');
+  await expect(banners).toHaveCount(1);
+  const single = await check('single');
+  expect(single).toBeLessThan(max);
+  await notify('Previous session ended');
+  await expect(banners).toHaveCount(2);
+  const stack = await check('stack');
+  expect(stack).toBeLessThan(single);
+  await banners.first().click();
+  expect(await check('expanded')).toBeLessThan(stack);
+  await page.mouse.move(0, 0);
+  await capture(page, info, 'maximum-stack');
+  await page.setViewportSize({ width: 850, height: 550 });
+  expect(await check('short')).toBeLessThan(stack);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  for (let i = 0; i < 2; i++) {
+    if (!await page.locator('.runner-status-dismiss').count()) await banners.first().click();
+    await page.locator('.runner-status-dismiss').first().click();
+  }
+  await expect.poll(height).toBe(max);
+  for (const title of ['Recovery available', 'Previous session ended']) {
+    await notify(title);
+    await grip.press('Home');
+    expect(await height()).toBe(40);
+    await grip.press('Enter');
+    expect(await height()).toBe(auto);
+  }
+  for (let i = 0; i < 2; i++) {
+    await banners.first().click();
+    await page.locator('.runner-status-dismiss').first().click();
+  }
+  // The current Hub always mounts pagination. Exercise its absence as a layout fixture.
+  await page.locator('.work-pages').evaluate(node => node.remove());
+  await expect.poll(async () => Number(await grip.getAttribute('aria-valuemax'))).toBeGreaterThan(max);
+  await grip.press('End');
+  const bare = await measure(page);
+  console.log('without pagination', bare);
+  expect(bare.log).toBeGreaterThanOrEqual(await page.locator('.xterm-rows > div').first().evaluate(row =>
+    row.getBoundingClientRect().height));
+  await grip.press('Enter');
+  expect(await height()).toBe(auto);
+});
+
+test('Large hierarchy isolates drag and CSS animation from rendering and geometry', async ({ page }, info) => {
+  await enableGeometry(page);
+  const records = [activity('i', 'issue', 'issue_run', { run_id: 'ir-198' }, 'Workspace layout and validation')];
+  for (let i = 1; i <= 20; i++) {
+    const id = 'WG' + i;
+    const ids = { work_group_id: id, candidate_generation_id: '2', task_number: String(7390 + i) };
+    records.push(activity(id, 'work_group', id, ids, 'AgentRunnerHub', 'i'));
+    for (const [n, role, status] of [[1, 'planner', 'completed'], [2, 'worker', 'running'],
+      [3, 'reviewer_revision', 'waiting'], [4, 'reporter', 'paused']]) {
+      records.push({ ...activity(id + '-' + n, 'issue_role', role, ids, '', id, status),
+        invocation_ordinal: i + 1 });
+    }
+  }
+  const baseline = await clocks(page);
+  await install(page, records.map((record, order) => ({ ...record, order, elapsed: null })));
+  const header = page.locator('.execution-activity > button');
+  await header.click();
+  const tree = page.locator('.execution-tree');
+  await expect(tree.locator('.execution-row')).toHaveCount(100);
+  await expect.poll(() => clocks(page)).toBe(baseline);
+  await expect.poll(() => page.evaluate(() => window.commits)).toBeGreaterThan(0);
+  await expect.poll(() => page.evaluate(() => {
+    const p = window.visibleSession.presentation;
+    return p.terminal.rows === p.measuredGeometry().rows;
+  })).toBe(true);
+  await page.evaluate(() => {
+    const p = window.visibleSession.presentation;
+    window.stats = { layouts: 0, measures: 0, resizes: 0, writes: 0, requests: [], commits: window.commits };
+    const resize = new ResizeObserver(() => window.stats.layouts++);
+    resize.observe(document.querySelector('.terminal-host'));
+    for (const [owner, name, key] of [[p, 'measuredGeometry', 'measures'], [p, 'resize', 'resizes'],
+      [p.terminal, 'write', 'writes']]) {
+      const original = owner[name];
+      owner[name] = function (...args) { window.stats[key]++; return original.apply(this, args); };
+    }
+    const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    bridge.invoke = (command, args) => {
+      window.stats.requests.push(command);
+      return invoke(command, args);
+    };
+  });
+  const read = () => page.evaluate(() => ({ ...window.stats, commits: window.commits - window.stats.commits }));
+  await expect.poll(async () => (await read()).layouts).toBe(1);
+  const active = header.locator('.execution-status');
+  await active.evaluate(async el => {
+    const animation = el.getAnimations()[0];
+    await new Promise(resolve => el.addEventListener('animationiteration', resolve, { once: true }));
+    if (!animation || animation.currentTime <= 0) throw Error('No running animation');
+  });
+  console.log('idle', await read());
+  expect(await read()).toMatchObject({ layouts: 1, measures: 0, resizes: 0, writes: 0, commits: 0 });
+  await dragBoundary(page, 185, false);
+  console.log('drag', await read());
+  expect(await read()).toMatchObject({ layouts: 1, measures: 0, resizes: 0, writes: 0, commits: 0 });
+  await page.mouse.up();
+  await expect.poll(async () => (await read()).resizes).toBe(1);
+  console.log('release', await read());
+  expect((await read()).layouts).toBe(2);
+  await page.mouse.move(0, 0);
+  await capture(page, info, 'large-hierarchy');
+  await tree.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  await expect(tree.getByText('WG20 #2')).toBeInViewport();
+  await expect(tree.locator('.execution-status').first()).toHaveCSS('animation-name', 'none');
+  await header.click();
+  await expect(tree).toHaveCount(0);
+  await expect(page.locator('.execution-status')).toHaveCount(1);
+  await page.evaluate(() => {
+    const store = window.visibleSession.presentation.pages.activity;
+    store.publish({ ...store.getSnapshot(), presenting: false });
+  });
+  await expect(page.locator('.execution-status')).toHaveCount(0);
+});
+
+test('Panel heights follow Runner tabs and are retired on close', async ({ page }) => {
+  const header = page.locator('.execution-activity > button');
+  const grip = page.locator('.execution-resize');
+  await show(page, 'tree');
+  await header.click();
+  const auto = (await measure(page)).height;
+  await grip.press('Home');
+  await grip.press('ArrowUp');
+  await create(page);
+  await show(page, 'tree');
+  await header.click();
+  expect((await measure(page)).height).toBe(auto);
+  await grip.press('End');
+  const tabs = page.locator('.runner-row .nav-row');
+  await tabs.first().click();
+  expect((await measure(page)).height).toBe(80);
+  await dragBoundary(page, 30, false);
+  await tabs.last().evaluate(button => button.click());
+  await page.mouse.up();
+  expect((await measure(page)).height).toBeGreaterThan(auto);
+  await tabAction(page.locator('.runner-row').last(), 'close');
+  if (await page.locator('.tab-close-dialog').isVisible()) await page.locator('.tab-close-confirm').click();
+  await expect(tabs).toHaveCount(1);
+  expect((await measure(page)).height).toBe(80);
+  await create(page);
+  await show(page, 'tree');
+  await header.click();
+  expect((await measure(page)).height).toBe(auto);
+});
+
+test('Review active and inactive roles together with retained Researcher ancestry', async ({ page }, info) => {
+  await page.setViewportSize({ width: 1140, height: 940 });
+  const roles = [
+    ['Interpreter', 'completed'], ['Planner', 'waiting_for_input'], ['Worker', 'starting'],
+    ['Reviewer', 'blocked'], ['Researcher', 'retained'], ['Artist', 'preparing'],
+    ['Reporter', 'failed'], ['Merge Resolver', 'settling'], ['Plan Reviewer', 'waiting_for_retry'],
+    ['Revision Reviewer', 'interrupted'], ['Worker', 'cancelled'], ['Researcher', 'unverified'],
+    ['Reporter', 'suspended'], ['Merge Resolver', 'unsettled'],
+  ];
+  const issue = activity('i', 'issue', 'issue_run', { run_id: 'ir-199' }, 'Review project changes');
+  const group = activity('g', 'work_group', 'WG4', { work_group_id: 'WG4' }, 'AgentRunnerHub', 'i');
+  await install(page, [issue, { ...group, order: 1 }, ...roles.map(([name, status], index) => ({
+    ...activity(String(index), 'issue_role', name, {}, status === 'failed' ? 'Report destination unavailable' : '',
+      name === 'Artist' ? '4' : 'g', status),
+    order: index + 2, invocation_ordinal: index > 7 ? 2 : 1,
+  }))]);
+  await page.locator('.execution-activity > button').click();
+  await page.locator('.execution-resize').press('End');
+  const tree = page.locator('.execution-tree');
+  await expect(tree.getByTitle('Researcher', { exact: true }).locator('.execution-state')).toHaveCount(0);
+  await expect(tree.getByText('Report destination unavailable')).toBeVisible();
+  await expect(tree.locator('.execution-row').last()).toBeInViewport({ ratio: 1 });
+  await page.locator('.terminal-host textarea').focus();
+  await page.mouse.move(0, 0);
+  await shot(page.locator('.execution-activity'), info, 'role-states');
 });

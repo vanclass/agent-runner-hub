@@ -1507,6 +1507,7 @@
   "executionActivity": {
     "materials": "Preparing materials",
     "label": "Execution activity",
+    "resize": "Resize activity with Up or Down. Enter or double-click restores automatic height.",
     "admitted": "Admitted",
     "preparing": "Preparing",
     "verified_live": "Running",

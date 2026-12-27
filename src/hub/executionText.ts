@@ -68,20 +68,24 @@ export function executionText(branch: Branch, version: number) {
   const { kind, name, detail, status, settlement, associations: a } = sample;
   const category = a.operation_category ?? name;
   const group = a.work_group_id ?? '';
-  const task = a.task_number ? t('executionActivity.task', { id: a.task_number }) : '';
-  const issue = a.run_id && (kind === 'issue' || a.run_mode === 'issue-run')
+  const recovery = (kind === 'operation' || kind === 'issue' || kind === 'task') &&
+    (category === 'recovery' || category === 'auto_resume');
+  const task = a.task_number && (!recovery || /^\d+$/.test(a.task_number))
+    ? t('executionActivity.task', { id: a.task_number }) : '';
+  const issue = a.run_id?.trim() && (kind === 'issue' || a.run_mode === 'issue-run')
     ? t('executionActivity.issue', { id: a.run_id }) : '';
   const role = kind === 'issue_role' || kind === 'specialist' || kind === 'subagent_run';
   const direct = kind === 'direct' || kind === 'operation' && category === 'direct';
   const materials = kind === 'subagent_run' &&
     ['Finding and validating role inputs', '역할 입력 검색 및 검증 중'].includes(detail);
-  const recovery = kind === 'operation' && category === 'recovery';
+  const target = recovery ? issue || task : '';
   const action = direct ? directActions.get(status) : operations.get(category);
   const raw = actor(name.trim());
   const display = internal.test(raw) || raw.includes('_') ? '' : raw;
   let identity = join(group !== ancestorGroup ? group : '', a.task_number !== ancestorTask ? task : '');
   let title: string;
-  if (kind === 'task') title = task || t('executionActivity.taskFallback');
+  if (target) title = target;
+  else if (kind === 'task') title = task || t('executionActivity.taskFallback');
   else if (kind === 'issue') title = issue || t('executionActivity.issueFallback');
   else if (kind === 'work_group') title = group || display || t('executionActivity.group');
   else if (role) title = display || t(materials ? 'executionActivity.materials' : 'executionActivity.agent');
@@ -89,6 +93,8 @@ export function executionText(branch: Branch, version: number) {
   else title = !a.operation_category && display ? display : t('executionActivity.operation');
 
   if (kind === 'task' || kind === 'work_group') identity = '';
+  else if (target) identity = join(group !== ancestorGroup ? group : '',
+    issue && a.task_number !== ancestorTask ? task : '');
   else if (kind !== 'issue' && a.run_id !== ancestorIssue) identity = join(issue, identity);
   const base = title;
   title += suffix(branch, version);
@@ -128,15 +134,21 @@ export function executionText(branch: Branch, version: number) {
   });
   if ((recovery || kind === 'issue' && !issue && parts[0] === 'Discovering recoverable IssueRuns') && parts.length) {
     const phase = recoveryPhases.get(parts[0]);
-    if (phase) title = t(phase);
-    if (phase || parts[0] === title) parts.shift();
+    if (phase && target) parts[0] = t(phase);
+    else if (phase) {
+      title = t(phase);
+      parts.shift();
+    }
   }
-  if (recovery && status === 'resuming') title = t('executionActivity.resumeWork');
+  if (target && category === 'auto_resume') parts.unshift(t('executionActivity.autoResume'));
+  if (recovery && !target && status === 'resuming') title = t('executionActivity.resumeWork');
   if (kind === 'work_group' && task) {
     // Runner puts the project before any phase in the group detail.
     parts.splice(Math.min(1, parts.length), 0, task);
   }
   const progress = parts.map(part => part.startsWith('Agent: ') ? actor(part) : part).join(' · ');
   if (state === title || direct && status === 'waiting_result' && state === current) state = '';
-  return { title, identity, progress, state, tooltip: join(title, identity, progress, state) };
+  const targetKind = issue ? 'issue' : 'task';
+  const subject = direct ? 'direct' : role ? raw : target ? targetKind : kind;
+  return { title, identity, progress, state, subject, recovery, tooltip: join(title, identity, progress, state) };
 }

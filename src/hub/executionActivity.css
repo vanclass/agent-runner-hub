@@ -10,7 +10,10 @@
 }
 .execution-activity {
   /* 높이 비율을 키우면 활동 목록이 길어지고 줄이면 로그 영역이 넓어진다. */
-  max-height: max(80px, 30%);
+  max-height: min(var(--activity-max, 100%), var(--requested-height, max(80px, 30%)));
+  height: var(--requested-height, auto);
+  min-height: var(--activity-min, min-content);
+  position: relative;
   box-sizing: border-box;
   flex: none;
   display: flex;
@@ -18,13 +21,24 @@
   margin: 0 var(--composer-inline-inset) var(--quick-settings-gap);
   border: 1px solid var(--border);
   border-radius: 9px;
-  overflow: hidden;
   background: var(--inset);
   color: var(--text);
   container-type: inline-size;
 }
 .execution-activity ul { margin: 0; padding: 0; list-style: none; }
-.execution-tree { overflow: hidden auto; overscroll-behavior: contain; border-top: 1px solid var(--border); }
+.execution-tree {
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  border-radius: 0 0 8px 8px;
+  box-shadow: inset 0 1px var(--border);
+}
+.execution-activity > .execution-row { border-radius: 8px; }
+.workspace-log-area:has(.execution-resize) { container-type: size; }
+.workspace-log-area:has(.execution-resize) .runner-output-diagnostics {
+  /* 배너 한도를 늘리면 알림이 더 보이고 줄이면 로그 공간이 늘어난다. */
+  max-height: 40cqh;
+  flex-shrink: 0;
+}
 .execution-activity .execution-row {
   /* 들여쓰기를 늘리면 단계 간 거리가 넓어지고 줄이면 이름 공간이 늘어난다. */
   --indent: min(calc(var(--depth) * 26px), 22cqw);
@@ -60,6 +74,32 @@
   border-bottom-left-radius: 4px;
 }
 .execution-chevron { display: flex; flex: 0 0 12px; }
+.execution-resize {
+  position: absolute;
+  z-index: 3;
+  inset: -5px 0 auto;
+  height: 9px;
+  cursor: ns-resize;
+  touch-action: none;
+  user-select: none;
+}
+.execution-resize::before {
+  content: '';
+  display: block;
+  margin: 3px auto;
+  width: 42px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--muted);
+  opacity: .55;
+}
+.execution-resize:focus-visible { outline: none; }
+.execution-resize:is(:hover, :focus-visible, [data-dragging])::before {
+  background: var(--focus);
+  opacity: 1;
+}
+.execution-resize:focus-visible::before { width: 30%; height: 3px; }
+.execution-resize[data-dragging]::before { width: 100%; transform: translateY(var(--preview)); }
 .execution-icon {
   box-sizing: border-box;
   flex: 0 0 24px;
@@ -87,7 +127,42 @@
 .execution-peer[data-status="running"], .execution-peer[data-status="verified_live"] { color: var(--running); }
 .execution-warning, .execution-state { white-space: normal; overflow-wrap: anywhere; }
 .execution-warning, .execution-state[data-status="waiting_for_input"] { color: var(--attention); font-weight: 600; }
-.execution-state { flex: none; max-width: 24%; margin-left: auto; text-align: right; }
+.execution-state {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 24%;
+  margin-left: auto;
+  text-align: right;
+}
+.execution-status {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 2.2;
+  color: var(--muted);
+}
+.execution-status:is([data-indicator="running"], [data-indicator="completed"]) { color: var(--running); }
+.execution-status:is([data-indicator="starting"], [data-indicator="recovery"], [data-indicator="settling"]) {
+  color: var(--accent);
+}
+.execution-status[data-indicator="failed"] { color: var(--termination); }
+.execution-status[data-indicator="paused"] { color: color-mix(in srgb, darkorange 80%, var(--text)); }
+.execution-status:is([data-indicator="input"], [data-indicator="blocked"], [data-indicator="unsettled"]) {
+  color: var(--attention);
+}
+@keyframes execution-spin { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: no-preference) {
+  .execution-activity[data-visible] .execution-status[data-spinning] {
+    /* 회전 시간을 늘리면 느려지고 줄이면 빨라진다. */
+    animation: execution-spin 1.2s linear infinite;
+  }
+}
 .execution-time { flex: none; }
 .execution-row :not(.execution-state) + .execution-time { margin-left: auto; }
 .execution-peer { flex-shrink: 0; max-width: 22%; margin-left: 6px; }

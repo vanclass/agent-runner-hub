@@ -3,6 +3,8 @@ import { elapsedSeconds, type ActivitySample, type ActivityStore } from './runne
 import { executionTree, type Branch } from './executionTree';
 import { t, useHubTranslation } from './i18n';
 import { executionText } from './executionText';
+import { RoleIcon, StatusIcon } from './ExecutionIcons';
+import { ActivityResize } from './ActivityResize';
 import './executionActivity.css';
 
 type Source = Pick<ActivityStore, 'getSnapshot' | 'subscribe' | 'mount'>;
@@ -74,20 +76,6 @@ function Duration({ sample }: { sample: ActivitySample }) {
   </span>;
 }
 
-function RoleIcon({ kind, name }: ActivitySample) {
-  const role = name.toLowerCase();
-  const path = kind === 'work_group' ? 'M3 4h7l2 3h9v13H3z'
-    : role.includes('research') ? 'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-2 5 6 6'
-    : role.includes('review') ? 'M12 2 3 6v6q1 6 9 10 8-4 9-10V6zM8 12l3 3 5-6'
-    : role.includes('worker') ? 'M8 6l-6 6 6 6M16 6l6 6-6 6M14 4l-4 16'
-    : kind === 'specialist' ? 'M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM4 21a8 7 0 0 1 16 0'
-    : kind === 'operation' ? 'M2 12h5l3-8 4 16 3-8h5'
-    : 'M4 5h16v14H4zM8 9l3 3-3 3M14 15h3';
-  return <svg className="execution-icon" data-kind={kind} viewBox="0 0 24 24" aria-hidden="true">
-    <path d={path} />
-  </svg>;
-}
-
 type RowProps = {
   version: number;
   branch: Branch; depth: number; expanded?: boolean; toggle?: () => void;
@@ -96,7 +84,7 @@ type RowProps = {
 
 function Row({ branch, depth, expanded, toggle, summary, version }: RowProps) {
   const { sample, unresolved } = branch;
-  const { title: label, identity: id, progress: detail, state, tooltip } = executionText(branch, version);
+  const { title: label, identity: id, progress: detail, state, tooltip, subject, recovery } = executionText(branch, version);
   const peers = expanded ? undefined : summary?.separate;
   const single = peers?.length === 1 ? peers[0] : undefined;
   const peer = single ? executionText(single, version).tooltip
@@ -111,14 +99,16 @@ function Row({ branch, depth, expanded, toggle, summary, version }: RowProps) {
         <path d={expanded ? 'M2 4l4 4 4-4' : 'M4 2l4 4-4 4'} />
       </svg>}
     </span>
-    <RoleIcon {...sample} />
+    <RoleIcon kind={sample.kind} subject={subject} />
     <strong>{label}</strong>
     {id && id !== label && <span className="execution-id">{id}</span>}
     {unresolved && <span className="execution-warning">{t('executionActivity.unresolved')}</span>}
     {summary?.partial && <span className="execution-warning">{t('executionActivity.partial')}</span>}
     {detail && <span className="execution-detail">{detail}</span>}
     {peer && <span className="execution-peer" data-status={single?.sample.status}>{peer}</span>}
-    {state && <span className="execution-state" data-status={sample.status}>{state}</span>}
+    {sample.status !== 'retained' && <span className="execution-state" data-status={sample.status}>
+      <StatusIcon sample={sample} recovery={recovery} />{state}
+    </span>}
     <Duration sample={sample} />
   </Tag>;
 }
@@ -148,7 +138,17 @@ export const ExecutionActivity = memo(function ExecutionActivity({ activity }: {
     disclosures.set(activity, view);
   }, [activity, snapshot, view]);
 
-  if (!tree?.primary || !snapshot || snapshot.presenting === false) return null;
+  const panel = useRef<HTMLElement>(null);
+  const visible = !!tree?.primary && snapshot?.presenting !== false;
+  useLayoutEffect(() => {
+    if (!visible) return;
+    const sync = () => panel.current?.toggleAttribute('data-visible', !document.hidden);
+    sync();
+    document.addEventListener('visibilitychange', sync);
+    return () => document.removeEventListener('visibilitychange', sync);
+  }, [visible]);
+
+  if (!tree?.primary || !snapshot || !visible) return null;
   const version = snapshot.version;
   function rows(branches: Branch[], depth: number): React.ReactNode {
     return branches.map(branch => {
@@ -166,7 +166,8 @@ export const ExecutionActivity = memo(function ExecutionActivity({ activity }: {
     });
   }
   const expandable = snapshot.records.size > 1;
-  return <section className="execution-activity" aria-label={t('executionActivity.label')}>
+  return <section ref={panel} className="execution-activity" aria-label={t('executionActivity.label')}>
+    {expandable && view.open && <ActivityResize key={JSON.stringify([view.stream, view.primary])} session={activity} />}
     <Row branch={tree.primary} version={version} depth={0} expanded={expandable ? view.open : undefined}
       summary={{ partial: snapshot.coverage !== 'complete', separate: tree.separate }}
       toggle={expandable ? () => { view.open = !view.open; refresh(); } : undefined} />

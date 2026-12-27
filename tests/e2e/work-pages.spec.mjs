@@ -3129,3 +3129,50 @@ test('bounded page inventory, protected work and browsing while output advances'
   });
   expect(result).toEqual({ first: '2', historical: ['work 3'], protectedCount: 2, remaining: ['12'], latest: 'running' });
 });
+
+test('Activity height preserves mixed page, Markdown, images and scroll anchor', async ({ page }) => {
+  await imagePage(page, [1, null, 0], { markdown: '# Result\n\n' + 'Body paragraph.\n\n'.repeat(65) });
+  const mixed = page.locator('.mixed-output');
+  await expect(mixed.locator('h1')).toHaveText('Result');
+  await expect(mixed.locator('figure img')).toHaveCount(2);
+  await page.evaluate(() => {
+    const host = document.querySelector('.terminal-host');
+    let fiber = host[Object.keys(host).find(key => key.startsWith('__reactFiber$'))];
+    while (fiber && !fiber.memoizedProps?.session) fiber = fiber.return;
+    const { pages } = fiber.memoizedProps.session.presentation;
+    const records = new Map();
+    for (const id of ['task', 'specialist']) records.set(id, {
+      activity_id: id, kind: id, status: 'paused', name: 'Researcher', detail: '', associations: { task_number: '903' },
+      parentage: id === 'task' ? 'root' : 'known', parent_id: id === 'task' ? null : 'task',
+      order: records.size, elapsed: null, received: performance.now(),
+    });
+    pages.activity.publish({ version: 1, stream: 'mixed', coverage: 'complete', reasons: [], records });
+    const output = document.querySelector('.mixed-output');
+    const elements = Array.from(output.querySelectorAll('h1, figure img'));
+    window.inspectMixed = () => [pages.index, output.scrollTop, elements.every(e => e.isConnected),
+      ...elements.map(e => e.src || e.textContent), window.pagesTest.reads.length];
+  });
+  const read = () => page.evaluate(() => window.inspectMixed());
+  await mixed.press('Control+Home');
+  await expect(page.locator('.runner-log-latest')).toBeVisible();
+  await mixed.evaluate(el => { el.scrollTop = 130; });
+  await expect.poll(async () => (await read())[1]).toBe(130);
+  const initial = await read();
+  await page.locator('.execution-activity > button').click();
+  const grip = page.locator('.execution-resize');
+  await grip.press('End');
+  await expect(page.locator('.work-pages')).toBeInViewport({ ratio: 1 });
+  expect(await read()).toEqual(initial);
+  await grip.press('Enter');
+  await expect.poll(read).toEqual(initial);
+  await page.evaluate(async () => {
+    const { send, bind, packet } = window.pagesTest;
+    await send(bind(2, 'two') + packet('two', 'new page'));
+  });
+  const previous = page.locator('.work-pages').getByText('2', { exact: true });
+  await expect(previous).toBeVisible();
+  await grip.press('End');
+  await previous.click();
+  await expect(mixed.locator('h1')).toHaveText('Result');
+  await expect(mixed.locator('figure img')).toHaveCount(2);
+});
