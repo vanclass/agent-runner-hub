@@ -8,7 +8,7 @@ import type { RunnerView } from './model';
 import type { HubPreferences } from './preferences';
 import type { RunnerSessions } from './RunnerSessions';
 import { runModeLabel } from './runModeLabel';
-import { browserDiagnostic, type BrowserActionOutcome } from './workCompletionUrl';
+import { browserDiagnostic, invocationDiagnostic, type BrowserActionOutcome } from './workCompletionUrl';
 
 const source = 'runner-work';
 
@@ -86,11 +86,10 @@ export function useWorkNotificationPopups(dismiss: DesktopNotificationQueue['dis
               const result = await invoke<BrowserActionOutcome>('work_completion_url', {
                 url, revision: sendRevision,
               });
-              if (result.outcome === 'completed') {
-                if (!sendRevision) return localResult;
-                const receipt = browserDiagnostic(action, result, false, true);
-                report(receipt);
-                return receipt.review ? { outcome: 'interrupted', reason: 'checkConversation' } : result;
+              if (!sendRevision && result?.outcome === 'completed') return localResult;
+              if (sendRevision && result?.outcome === 'send_invoked' && !result.reason && !result.submission_uncertain) {
+                report(invocationDiagnostic(result));
+                return { outcome: 'completed' };
               }
               const diagnostic = browserDiagnostic(action, result, true);
               report(diagnostic);

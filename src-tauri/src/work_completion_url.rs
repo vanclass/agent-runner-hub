@@ -16,8 +16,7 @@ static BROWSER_ACTION: Mutex<()> = Mutex::const_new(());
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum BrowserActionOutcome {
     Completed,
-    #[serde(rename = "completed")]
-    TransitionObserved { diagnostic: Diagnostic },
+    SendInvoked { diagnostic: Diagnostic },
     Interrupted { reason: Interruption, diagnostic: Diagnostic },
 }
 
@@ -216,13 +215,6 @@ mod tests {
         use serde_json::{json, to_value};
 
         assert_eq!(to_value(BrowserActionOutcome::Completed).unwrap(), json!({ "outcome": "completed" }));
-        let receipt = to_value(BrowserActionOutcome::TransitionObserved { diagnostic: super::Diagnostic {
-            build: super::BUILD, stage: "post_invoke", condition: "observed", route: "reused",
-            timeout: false, evidence: Some(Box::default()),
-        }}).unwrap();
-        assert_eq!(receipt["outcome"], "completed");
-        assert_eq!(receipt["diagnostic"]["condition"], "observed");
-        assert!(receipt.get("delivered").is_none());
         let interrupted = BrowserFailure::interrupt("focus", "lost").after_entry().finish("reused").unwrap();
         assert_eq!(to_value(interrupted).unwrap(),
             json!({ "outcome": "interrupted", "reason": "check_conversation",

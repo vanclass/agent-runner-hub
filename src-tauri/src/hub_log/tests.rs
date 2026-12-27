@@ -25,20 +25,20 @@ fn work_completion_url_diagnostics_survive_native_storage() {
         ("desktop-work-popup/completion-url", "revision destination/incomplete route/dispatched"),
         ("desktop-work-popup/completion-url", "revision focus/lost route/reused check_conversation"),
         ("desktop-work-popup/completion-url", "revision renderer/missing route/reused"),
-        ("desktop-work-popup/completion-url", "revision post_invoke/not_empty route/reused timeout check_conversation delivery/unknown"),
-        ("desktop-work-popup/completion-url", "revision post_invoke/observed route/reused delivery/unknown"),
+        ("desktop-work-popup/completion-url", "revision send/incomplete route/reused timeout check_conversation delivery/unknown"),
+        ("desktop-work-popup/completion-url", "revision send/invoked route/reused delivery/unknown"),
     ] {
-        let observed = actual.contains("post_invoke/observed");
-        let target = if observed {
-            "Chrome event/abc attempt/2 build/ff phase/post check/transition last/1:1:111111111u end/1:1:111111111u"
+        let invoked = actual.contains("send/invoked");
+        let target = if invoked {
+            "Chrome event/abc attempt/2 build/ff phase/post check/invoke last/1:1:111111111u end/1:1:111111111u"
         } else if actual.contains("renderer/missing") {
             "Chrome event/abc attempt/1 build/ff phase/pre check/empty_set last/1:1:1111111111 end/0:0:1111111uuu follow/same/1:1:111111111u/document"
         } else { "Chrome" };
         let entry = Event { component: "system".into(), operation: operation.into(), runner: String::new(),
             target: target.into(),
             expected: "confirmed-outcome".into(), actual: actual.into(),
-            code: if observed { "WORK_POPUP_BROWSER_OBSERVED" } else { "WORK_POPUP_BROWSER_INTERRUPTED" }.into(),
-            next_action: if observed { "none" } else if actual.contains("check_conversation") {
+            code: if invoked { "WORK_POPUP_BROWSER_INVOKED" } else { "WORK_POPUP_BROWSER_INTERRUPTED" }.into(),
+            next_action: if invoked { "none" } else if actual.contains("check_conversation") {
                 "check-conversation"
             } else { "inspect-browser" }.into() };
         fixture.call(1, Some(entry), 100).unwrap();

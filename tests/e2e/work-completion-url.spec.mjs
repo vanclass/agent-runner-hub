@@ -666,7 +666,7 @@ async function publish(page, first, id, published) {
   }, { first, id, published });
 }
 
-test('Send Revision retains the visible popup until a transition is observed', async ({ page }) => {
+test('Send Revision closes the visible popup on Send invocation alone and retains uncertain attempts', async ({ page }) => {
   await transport(page);
   await configure(page);
   await settings(page);
@@ -693,13 +693,17 @@ test('Send Revision retains the visible popup until a transition is observed', a
   const requests = () => page.evaluate(() => window.exportFixture.actions.filter(([cmd]) => cmd === 'work_completion_url').length);
   const uncertain = [
     { outcome: 'completed' },
+    { outcome: 'send_invoked', submission_uncertain: true },
     { outcome: 'interrupted', reason: 'check_conversation',
-      diagnostic: { stage: 'post_invoke', condition: 'not_empty', timeout: true, route: 'reused' } },
-    { outcome: 'interrupted', reason: 'check_conversation',
-      diagnostic: { stage: 'post_invoke', condition: 'departed', timeout: false, route: 'reused' } },
+      diagnostic: { stage: 'revision_entry', condition: 'empty', timeout: false, route: 'reused' } },
+    { code: 'WORK_POPUP_BROWSER_SUBMIT', cause: 'Chrome did not confirm Send invocation',
+      submission_uncertain: true, diagnostic: { stage: 'send', condition: 'unconfirmed', route: 'reused' } },
   ];
   for (const [i, outcome] of uncertain.entries()) {
-    await page.evaluate(value => { window.exportFixture.browserOutcome = value; }, outcome);
+    await page.evaluate(value => {
+      if (value.code) window.exportFixture.browserFailure = value;
+      else window.exportFixture.browserOutcome = value;
+    }, outcome);
     await card.click();
     await expect.poll(requests).toBe(i + 1);
     await expect.poll(() => browserLogs(page)).toHaveLength(i + 1);
@@ -707,22 +711,25 @@ test('Send Revision retains the visible popup until a transition is observed', a
     await expect(card).toBeVisible();
   }
   await page.evaluate(() => {
-    window.exportFixture.browserOutcome = null;
+    window.exportFixture.browserFailure = null;
+    window.exportFixture.browserOutcome = { outcome: 'send_invoked' };
     window.exportFixture.holdAction = 'work_completion_url';
   });
   await card.click();
-  await expect.poll(requests).toBe(4);
+  await expect.poll(requests).toBe(uncertain.length + 1);
   await expect(card).toBeVisible();
-  expect(await browserLogs(page)).toHaveLength(3);
+  expect(await browserLogs(page)).toHaveLength(uncertain.length);
   await page.evaluate(() => window.exportFixture.finishAction());
   await expect(card).toHaveCount(0);
-  expect(await requests()).toBe(4);
+  expect(await requests()).toBe(uncertain.length + 1);
   const logs = await browserLogs(page);
-  expect(logs.map(log => log.nextAction)).toEqual([...Array(3).fill('check-conversation'), 'none']);
-  expect(logs.slice(1).map(log => log.actual)).toEqual([
-    'revision post_invoke/not_empty route/reused timeout check_conversation delivery/unknown',
-    'revision post_invoke/departed route/reused check_conversation delivery/unknown',
-    'revision post_invoke/observed route/reused delivery/unknown',
+  expect(logs.map(log => log.nextAction)).toEqual([...Array(uncertain.length).fill('check-conversation'), 'none']);
+  expect(logs.map(log => log.actual)).toEqual([
+    'revision unknown/unknown route/unknown check_conversation',
+    'revision unknown/unknown route/unknown check_conversation',
+    'revision revision_entry/empty route/reused check_conversation',
+    'revision send/unconfirmed route/reused check_conversation',
+    'revision send/invoked route/unknown delivery/unknown',
   ]);
 });
 
@@ -1094,8 +1101,8 @@ test('completion URL popup uses click-time originating tab and captured publicat
   await expect.poll(cards).toMatchObject([{ result: { outcome: 'interrupted', reason: 'browserDeparted' } }]);
   await expect.poll(() => page.evaluate(() => window.exportFixture.action)).toBeNull();
   expect(await actions()).toEqual(Array(6).fill(failed).flat());
-  await page.evaluate(() => { window.exportFixture.browserOutcome = { outcome: 'completed',
-    diagnostic: { stage: 'post_invoke', condition: 'observed', timeout: false,
+  await page.evaluate(() => { window.exportFixture.browserOutcome = { outcome: 'send_invoked',
+    diagnostic: { stage: 'send', condition: 'invoked', timeout: false,
       route: 'reused', evidence: { phase: 'post', terminal: { check: 'private-check' } } } }; });
   await click();
   await expect.poll(cards).toEqual([]);
@@ -1139,7 +1146,7 @@ test('completion URL popup uses click-time originating tab and captured publicat
   expect(attempts.slice(3, 10).every(match => match[1] === attempts[3][1])).toBe(true);
   expect(logs[8].target).toContain('build/ff phase/pre check/empty_host');
   expect(logs[8].target).toContain('end/1:0:11uuuuuuu0 follow/same/1:1:11u1u1u11u');
-  expect(logs[9]).toMatchObject({ code: 'WORK_POPUP_BROWSER_OBSERVED', nextAction: 'none' });
+  expect(logs[9]).toMatchObject({ code: 'WORK_POPUP_BROWSER_INVOKED', nextAction: 'none' });
   expect(logs[9].target).toContain('check/unknown');
   expect(await page.evaluate(async () => {
     const { browserDiagnostic } = await import('/src/hub/workCompletionUrl.ts');
@@ -1151,7 +1158,7 @@ test('completion URL popup uses click-time originating tab and captured publicat
     'revision send/not_ready route/dispatched timeout check_conversation',
     'revision renderer/ambiguous route/dispatched',
     'revision renderer/missing route/reused',
-    'revision post_invoke/observed route/reused delivery/unknown',
+    'revision send/invoked route/reused delivery/unknown',
     'url navigation/identity_mismatch route/reused',
   ]);
   for (const secret of [conversation, projectConversation, ordinary, revision, 'target-unavailable', 'private-']) {
@@ -1170,6 +1177,6 @@ test('completion URL popup uses click-time originating tab and captured publicat
   await home(page);
   await expect(page.locator('.hub-log-message.warning').filter({ hasText: 'revision focus/lost' }))
     .toContainText('check_conversation');
-  await expect(page.locator('.hub-log-message.normal').filter({ hasText: 'revision post_invoke/observed' }).first())
+  await expect(page.locator('.hub-log-message.normal').filter({ hasText: 'revision send/invoked' }).first())
     .toContainText('delivery/unknown');
 });
