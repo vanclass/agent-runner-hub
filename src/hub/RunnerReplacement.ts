@@ -72,7 +72,8 @@ export class RunnerReplacement {
       const problem = session.restartCleanupProblem;
       if (manual) {
         session.recoveringCrash = false;
-        session.showCrashRecoveryFailure(problem.detail);
+        if (!session.terminationIssue) session.showCrashRecoveryFailure(problem.detail);
+        else this.changed(session);
       }
       this.reportReplacement(session, problem, manual);
       return problem;

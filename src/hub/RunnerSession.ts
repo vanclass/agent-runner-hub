@@ -165,7 +165,7 @@ export class RunnerSession {
     if (communication && key) notifications.publish(this.observationTimeout ??= { key }, { text: communication }, true);
     this.control.typedRun.presentInitiations(notifications);
     this.control.recovery.presentNotices(notifications, this.connected && !this.view.closing,
-      this.control.work.hasExecution('pure-direct-run'));
+      this.control.recoveryExecutingMode);
     this.process.presentTerminationIssue(notifications);
     this.geometry.presentSuspension(notifications, this.view.status === 'running');
   }

@@ -64,6 +64,142 @@ const terminationDetail = page => page.locator('.runner-status-detail:visible');
 
 const restoreRecords = contexts.map(({ runMode, reference }) => ({ runMode, reference, state: 'eligible' }));
 
+test('Issue Run publication evidence churn leaves no recovery banners after finalization', async ({ page }) => {
+  await seed(page, [undefined], { recoveryContexts: contexts });
+  await page.locator('.runner-row .nav-row').click();
+  await expect.poll(() => operations(page)).toContain('recovery.current');
+  await page.evaluate(async ({ reference }) => {
+    const f = window.__nativeFixture, s = f.sessions.get('pty-1');
+    s.feature.config.current.run_mode = s.control.observation.run_mode = 'issue-run';
+    s.control.activity = 'running';
+    s.control.observation.issue_run_execution = { status: 'running', issue_run_id: reference.issue_run_id };
+    s.connectedRecovery = { reference, runMode: 'issue-run', disposition: 'in_use' };
+    await f.publish('pty-1');
+    const verified = (disposition, terminal) => {
+      const reply = f.connectedRecovery(s);
+      Object.assign(reply.lifecycle, { disposition, terminal, ownership: terminal ? 'available' : 'in_use' });
+      f.notify('pty-1', 'recovery.changed', reply);
+    };
+    verified('in_use', false);
+    for (let publication = 0; publication < 6; publication++) {
+      for (let observation = 0; observation < 2; observation++) {
+        s.currentStatus = 'unverified';
+        s.currentCode = 'RECOVERY_EVIDENCE_CHANGED';
+        f.notify('pty-1', 'recovery.changed', f.connectedRecovery(s));
+        s.currentStatus = 'present';
+        verified('in_use', false);
+      }
+    }
+    s.control.activity = 'idle';
+    s.control.observation.issue_run_execution.status = 'idle';
+    verified('completed', true);
+    await f.publish('pty-1');
+  }, contexts[3]);
+  const incidents = page.locator('.runner-status-incident').filter({ hasText: 'RECOVERY_EVIDENCE_CHANGED' });
+  const retained = (await saved(page)).tabs[0].incidents.filter(entry =>
+    entry.text?.values?.code === 'RECOVERY_EVIDENCE_CHANGED');
+  console.log('Issue Run finalized: %d visible recovery cards, %d retained recovery incidents',
+    await incidents.count(), retained.length);
+  await expect(incidents).toHaveCount(0);
+  expect(retained).toHaveLength(0);
+  expect((await saved(page)).tabs[0].recovery).toEqual(restoreRecords[3]);
+  expect(await calls(page)).toEqual([]);
+});
+
+test('Task recovery evidence rechecks at settlement and keeps dismissal scoped to the incident', async ({ page }) => {
+  const code = 'RECOVERY_EVIDENCE_CHANGED';
+  const obsolete = { id: 'a'.repeat(36), kind: 'recovery', text: { key: 'lifecycle.recovery',
+    values: { code, cause: { key: 'lifecycle.recoveryOutcome.unverified' } } } };
+  const historical = { ...obsolete, id: 'b'.repeat(36), recoveryTarget: 'task-run:project-exact:2:exact-work-2' };
+  await seed(page, [undefined, undefined], { recoveryContexts: contexts }, [{ incidents: [obsolete, historical] }]);
+  const rows = page.locator('.runner-row .nav-row');
+  await rows.first().click();
+  await expect.poll(() => operations(page)).toContain('recovery.current');
+  const observe = (stage, repeats = 1) => page.evaluate(async ({ context, code, stage, repeats }) => {
+    const f = window.__nativeFixture, s = f.sessions.get('pty-1');
+    const active = stage === 'running';
+    s.feature.config.current.run_mode = s.control.observation.run_mode = context.runMode;
+    s.control.activity = active ? 'running' : 'idle';
+    s.control.observation.execution.owned_execution_alive = active;
+    await f.publish('pty-1');
+    if (stage === 'settled') return;
+    s.currentStatus = stage === 'verified' ? 'present' : stage === 'conflict' ? 'identity_conflict' : 'unverified';
+    s.currentCode = stage === 'conflict' ? 'RECOVERY_IDENTITY_CONFLICT' : code;
+    s.connectedRecovery = context;
+    for (let i = 0; i < repeats; i++) {
+      const reply = f.connectedRecovery(s);
+      if (reply.lifecycle) reply.lifecycle.terminal = false;
+      f.notify('pty-1', 'recovery.changed', reply);
+    }
+  }, { context: contexts[2], code, stage, repeats });
+  await observe('verified');
+  await expect.poll(async () => (await saved(page)).tabs[0].incidents.map(entry => entry.id)).toEqual([historical.id]);
+  await expect.poll(async () => (await mounted(page, 'history-status'))?.lifecycle).toBe('suspended');
+  const warning = page.locator('.runner-status-incident').filter({ hasText: 'Recovery evidence unverified' });
+  const currentCount = async () => (await operations(page)).filter(op => op === 'recovery.current').length;
+  const before = await currentCount();
+  await observe('running', 3);
+  await expect(warning).toHaveCount(0);
+  expect(await currentCount()).toBe(before);
+  expect((await saved(page)).tabs[0].recovery).toEqual(restoreRecords[2]);
+  expect((await mounted(page, 'history-status')).recovery).toBe(false);
+  await observe('settled');
+  await expect(warning).toHaveCount(1);
+  await expect(warning).toHaveAttribute('data-tone', 'warning');
+  expect(await currentCount()).toBe(before + 1);
+  await warning.locator('.runner-status-toggle').click();
+  await expect(warning.locator('.runner-status-detail')).toContainText(code);
+  await warning.locator('.runner-status-dismiss').click();
+  await observe('uncertain', 3);
+  await expect(warning).toHaveCount(0);
+  expect(await currentCount()).toBe(before + 1);
+  await observe('verified');
+  await observe('uncertain');
+  await expect(warning).toHaveCount(1);
+  expect(await currentCount()).toBe(before + 2);
+  await rows.last().click();
+  await expect(warning).toHaveCount(0);
+  await rows.first().click();
+  await expect(warning).toHaveCount(1);
+  await observe('conflict');
+  await expect(warning).toHaveCount(0);
+  await expect(page.locator('.runner-status-incident').filter({ hasText: 'RECOVERY_IDENTITY_CONFLICT' })).toHaveCount(1);
+  expect((await saved(page)).tabs[0].incidents.map(entry => entry.id)).toContain(historical.id);
+  expect((await saved(page)).tabs[0].recovery).toEqual(restoreRecords[2]);
+  expect(await calls(page)).toEqual([]);
+  await page.reload();
+  await rows.first().click();
+  await expect.poll(() => calls(page)).toHaveLength(1);
+  await expect(warning).toHaveCount(0);
+  await expect.poll(async () => (await saved(page)).tabs[0].incidents.map(entry => entry.id)).toContain(historical.id);
+});
+
+test('manual recovery cleanup failure has one actionable card alongside the crash', async ({ page }) => {
+  await seed(page, [undefined], { recoveryContexts: contexts });
+  await page.locator('.runner-row .nav-row').click();
+  await expect.poll(() => operations(page)).toContain('recovery.current');
+  await page.evaluate(() => {
+    const tauri = window.__TAURI_INTERNALS__, invoke = tauri.invoke;
+    tauri.invoke = (command, args) => command === 'pty_close' && args.id === 'pty-1'
+      ? Promise.reject({ code: 'termination-failed', detail: 'Fixture close failed' })
+      : invoke(command, args);
+    window.__nativeFixture.exit('pty-1', 23, undefined, { settled: false, error: 'Fixture crash' });
+  });
+  const recover = page.getByRole('button', { name: 'Recover', exact: true });
+  await expect(recover).toBeEnabled();
+  const unknown = page.locator('.runner-status-incident').filter({ hasText: 'Runner termination is unconfirmed.' });
+  await expect(unknown).toHaveCount(1);
+  await recover.click();
+  const incidents = page.locator('.runner-status-incident');
+  await expect(incidents.filter({ hasText: 'Fixture close failed' })).toHaveCount(1);
+  await expect(unknown).toHaveCount(0);
+  await expect(terminationToggle(page, /Runner terminated.*Exit code 23/)).toHaveCount(1);
+  const retained = (await saved(page)).tabs[0].incidents;
+  console.log('Manual recovery cleanup failure: %d cards, %d replacement cards',
+    await incidents.count(), retained.filter(entry => entry.kind === 'replacement').length);
+  expect(retained.filter(entry => entry.kind === 'replacement')).toHaveLength(0);
+});
+
 test('cold recovery owns the workload or whole Direct generation across tabs and reloads', async ({ page }) => {
   const metadata = contexts.map(({ runMode, reference: ref }) => {
     const { family, version, ...fields } = ref;
@@ -567,7 +703,7 @@ for (const scenario of ['adopts the exact context', 'retains failed evidence',
         window.__nativeFixture.failNext();
       });
       await page.getByRole('button', { name: 'Recover', exact: true }).click();
-      await expect(page.locator('.runner-output-diagnostics').getByRole('status')).toBeVisible();
+      await expect(page.locator('.hub-activity')).toHaveText('Hub Recovering Runner…');
       await latest.click();
       await expect(retainedOutput(page)).toContainText('Latest crash output');
       await expect(terminationDetail(page)).toContainText('Latest fixture crash');

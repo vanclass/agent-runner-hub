@@ -11,13 +11,16 @@ const isConnectedMode = (value: unknown): value is ConnectedRunMode =>
 const familyFor = (mode: ConnectedRunMode) => mode === 'pure-direct-run' ? 'direct-run' : mode;
 const unsupportedMode = 'RECOVERY_MODE_UNSUPPORTED';
 const continuationCode = 'DIRECT_CONTINUATION_UNVERIFIED';
+const evidenceChangedCode = 'RECOVERY_EVIDENCE_CHANGED';
+type ObservationNotice = { code: typeof continuationCode | typeof evidenceChangedCode;
+  mode: ConnectedRunMode; target?: string; recheck: 'waiting' | 'due' | 'used' };
 
-function obsoleteContinuation(incident: StatusIncident) {
+function obsoleteObservation(incident: StatusIncident, code: ObservationNotice['code']) {
   const { text } = incident;
   if (incident.kind !== 'recovery' || incident.recoveryTarget !== undefined
     || typeof text === 'string' || text.key !== 'lifecycle.recovery') return false;
   const cause = text.values?.cause;
-  return text.values?.code === continuationCode && typeof cause === 'object'
+  return text.values?.code === code && typeof cause === 'object'
     && cause.key === 'lifecycle.recoveryOutcome.unverified';
 }
 
@@ -174,18 +177,23 @@ export class RunnerRecovery {
       target: referenceKey(reference) + ':' + (options.direct_turn_id ?? '') };
   }
 
-  private continuationNotice?: object;
+  private observationNotice?: ObservationNotice;
 
-  presentNotices(notifications: RunnerStatusNotifications, connected: boolean, executingPure = false) {
-    const pending = this.continuationNotice;
-    const captured = this.connectedRunMode === 'pure-direct-run';
+  presentNotices(notifications: RunnerStatusNotifications, connected: boolean, executingMode?: string) {
+    const pending = this.observationNotice;
+    const captured = this.contextReconciled;
     const restored = !this.failure && this.outcome === 'recovered' && referenceKey(this.connectedReference);
-    notifications.reconcilePresentation(incident => !!(captured || pending) && obsoleteContinuation(incident)
+    notifications.reconcilePresentation(incident =>
+      (this.connectedRunMode === 'pure-direct-run' || pending?.code === continuationCode)
+        && obsoleteObservation(incident, continuationCode)
+      || (captured || pending?.code === evidenceChangedCode) && obsoleteObservation(incident, evidenceChangedCode)
       || !!restored && incident.recoveryTarget === restored && incident.id === this.failureIncident);
-    if (pending && connected && !executingPure) {
+    const checking = pending?.code === evidenceChangedCode && (pending.recheck === 'waiting' || !!this.capturing);
+    if (pending && connected && pending.mode !== executingMode && !checking) {
       notifications.publish(pending, {
-        text: msg('lifecycle.continuationUnverified', { code: continuationCode }), tone: 'warning',
-      }, true, () => pending !== this.continuationNotice);
+        text: msg(pending.code === continuationCode ? 'lifecycle.continuationUnverified'
+          : 'lifecycle.recoveryEvidenceUnverified', { code: pending.code }), tone: 'warning',
+      }, true, () => pending !== this.observationNotice);
     } else if (pending) notifications.remove(pending);
     const detail = recoveryDetail(this.failure);
     if (this.failure && detail && (connected || this.failure === this.migratedFailure)) {
@@ -329,7 +337,7 @@ export class RunnerRecovery {
     this.migratedFailure = this.failure;
   }
   observe(snapshot: FeatureSnapshot | undefined, ready: boolean, available: boolean, startupReady = ready,
-    interactionRequired = false, runMode?: string) {
+    interactionRequired = false, runMode?: string, executingMode?: string, deliveryComplete = true) {
     if (this.snapshot && this.snapshot.generation !== snapshot?.generation) this.invalidate();
     this.snapshot = snapshot;
     this.currentMode = ready ? runMode : undefined;
@@ -377,8 +385,16 @@ export class RunnerRecovery {
     if (unmatched?.context?.reference
       && this.transport.matchesAdmittedWork?.(unmatched.context.runMode, unmatched.context.reference))
       this.applyConnected(unmatched);
-    if (available && this.supportsCurrent(snapshot) && this.dirty)
+    const pending = this.observationNotice;
+    const recheck = pending?.code === evidenceChangedCode && pending.recheck !== 'used'
+      && deliveryComplete && runMode === pending.mode && executingMode !== runMode;
+    if (available && this.supportsCurrent(snapshot) && (this.dirty || recheck)) {
+      if (recheck) pending.recheck = 'used';
       void this.refreshConnected();
+    } else if (recheck && pending.recheck === 'waiting') {
+      pending.recheck = 'due';
+      this.changed();
+    }
   }
   private supportsCurrent(snapshot: FeatureSnapshot) {
     const cap = snapshot.recovery;
@@ -668,13 +684,21 @@ export class RunnerRecovery {
       }
     }
     if (!context) {
-      if (reply?.connected_version === 1 && reply.run_mode === 'pure-direct-run'
-        && reply.reference_status === 'unverified' && reply.code === continuationCode
+      if (reply?.connected_version === 1 && isConnectedMode(reply.run_mode)
+        && reply.reference_status === 'unverified'
+        && (reply.code === continuationCode && reply.run_mode === 'pure-direct-run'
+          || reply.code === evidenceChangedCode && (!this.currentMode || reply.run_mode === this.currentMode))
         && reply.reference == null && reply.lifecycle == null) {
-        this.continuationNotice ??= {};
+        const pending = this.observationNotice;
+        const target = referenceKey(retained);
+        if (pending?.code !== reply.code || pending.mode !== reply.run_mode || pending.target !== target)
+          this.observationNotice = { code: reply.code, mode: reply.run_mode, target, recheck: 'waiting' };
         this.changed();
         return;
       }
+      // A failed recheck can leave the same observational uncertainty unresolved.
+      if (reply) this.observationNotice = undefined;
+      else if (this.observationNotice?.code === evidenceChangedCode) return;
       if (!this.saved || this.protectRetainedReference || this.outcome === 'recovered') return;
       if (reply?.reference_status === 'unsupported' && typeof reply.run_mode === 'string'
         && reply.run_mode && !isConnectedMode(reply.run_mode)) return;
@@ -683,7 +707,7 @@ export class RunnerRecovery {
     } else {
       if (!same(context, this.saved) && this.outcome === 'recovered') this.outcome = undefined;
       if (this.commit(context)) {
-        this.continuationNotice = undefined;
+        this.observationNotice = undefined;
         this.verifiedContext = context;
         this.verifiedLifecycle = connected.lifecycle;
         this.protectRetainedReference = false;
@@ -821,7 +845,7 @@ export class RunnerRecovery {
       if (connected.reference && !this.replay?.target.startsWith(referenceKey(connected.reference) + ':'))
         this.replayReceipt(connected.reference, {}, undefined);
       this.outcome = 'recovered';
-      this.continuationNotice = undefined;
+      this.observationNotice = undefined;
       this.restorationFailed = false;
       if (persisted) this.failure = this.code = undefined;
       this.verifiedContext = connected;
@@ -836,7 +860,7 @@ export class RunnerRecovery {
     if (this.busy) this.fail(this.restoring ? 'partial' : 'unverified', 'RECOVERY_CONNECTION_ENDED');
     this.epoch++;
     this.closed = true;
-    this.continuationNotice = undefined;
+    this.observationNotice = undefined;
     this.explicitOperation = undefined;
     this.deferred = this.unmatchedConnected = undefined;
     this.verifiedContext = undefined;

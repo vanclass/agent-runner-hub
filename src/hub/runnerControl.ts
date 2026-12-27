@@ -9,6 +9,7 @@ import { RunnerBrief } from './RunnerBrief';
 import { RunnerTypedRun } from './RunnerTypedRun';
 import type { RunRequest } from './runnerRunContract';
 import { RunnerRecovery } from './RunnerRecovery';
+import { executionActive } from './RunnerRestarts';
 import { deliveryDiagnostic } from './runnerSubmission';
 import { same, type FeatureSnapshot, type ObservedConfig, type QualifiedModel } from './runnerConfigContract';
 import { controlUpdate, type RunnerNotification } from './RunnerEvents';
@@ -312,6 +313,12 @@ export class RunnerControl {
     return this.snapshot.state === 'ready' && this.snapshot.observationCurrent === true
       && this.covers('runner.observation.changed');
   }
+  get recoveryExecutingMode() {
+    const { observation, activity, deliveryIncomplete } = this.snapshot;
+    if (!this.observationFresh || deliveryIncomplete || !observation) return;
+    const mode = observation.run_mode;
+    if (this.work.hasExecution(mode) || executionActive(observation, activity)) return mode;
+  }
   get freshWork() {
     const execution = this.observationFresh && !this.snapshot.deliveryIncomplete
       ? this.snapshot.observation?.execution : undefined;
@@ -429,7 +436,8 @@ export class RunnerControl {
       !this.assignmentLocked && !this.attachments.locked && !this.otherControlBusyWithoutRecovery()
         && !observation?.attention.foreground_interaction_active && !this.config.busy && !this.work.busy && !this.brief.busy,
       observation?.execution.lifecycle_state === 'INTERACTIVE_READY',
-      observation?.attention.foreground_interaction_active === true, observation?.run_mode);
+      observation?.attention.foreground_interaction_active === true, observation?.run_mode,
+      this.recoveryExecutingMode, !snapshot.deliveryIncomplete);
     void this.work.syncSubmission();
     const brief = this.brief.result;
     if (brief?.status === 'unknown') void this.brief.reconcile(brief, this.attachments.lease);

@@ -1086,6 +1086,7 @@
     "submissionUnverified": "Instruction delivery is unconfirmed. Check the Runner before sending it again.",
     "recovery": "Workload recovery\n{{cause}}\n{{code}}",
     "continuationUnverified": "Conversation continuation unverified\nKeep this tab open. Resuming the conversation may be unavailable.\n{{code}}",
+    "recoveryEvidenceUnverified": "Recovery evidence unverified\nHub could not confirm the current recovery reference.\n{{code}}",
     "recoveryDiscoveryIncomplete": "Recovery target discovery was incomplete, and the recovery result could not be verified.",
     "recoveryEvidence": "{{code}}\nEvidence code {{evidence}}",
     "recoveryInUse": "The saved workload is in use.",

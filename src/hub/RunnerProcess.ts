@@ -38,8 +38,11 @@ export class RunnerProcess {
   private terminationNotice?: object;
 
   presentTerminationIssue(notifications: RunnerStatusNotifications) {
-    if (this.terminationIssue) {
-      notifications.publish(this.terminationNotice ??= {}, { kind: 'termination', text: this.terminationIssue });
+    if (this.terminationIssue && !this.draining) {
+      const source = this.terminationNotice ??= {};
+      const failed = this.terminationFailed;
+      notifications.publish(source, { kind: 'termination', text: this.terminationIssue },
+        undefined, () => !failed && (source !== this.terminationNotice || !this.terminationIssue));
     }
   }
   terminationFailed = false;
