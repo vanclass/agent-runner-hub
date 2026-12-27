@@ -929,6 +929,31 @@ fn issue_execution_projection_is_optional_and_excludes_private_fields() {
     assert!(malformed.schema_version.is_empty());
 }
 #[test]
+fn issue_execution_ownership_replaced_with_each_authenticated_sample() {
+    let mut protocol = ready();
+    let ownership = |status: &str, revision: Value| json!({
+        "schema_version":"issue-run-execution-ownership-v1", "issue_run_id":"ir",
+        "state_revision":revision, "status":status
+    });
+    for (index, sample) in [
+        ownership("absent", json!(5)), ownership("present", json!(5)),
+        ownership("absent", json!(5)), ownership("unknown", Value::Null),
+        ownership("absent", json!(5)), ownership("absent", json!("bad")),
+        ownership("absent", json!(5)), Value::Null,
+    ].into_iter().enumerate() {
+        protocol.request(None, "private").unwrap();
+        let mut reply = packet(index as u64 + 2, "accepted", "completed");
+        let mut value = observation();
+        value["run_mode"] = json!("issue-run");
+        if !sample.is_null() { value["issue_run_execution_ownership"] = sample.clone(); }
+        reply["observation"] = value;
+        protocol.response(reply).unwrap();
+        let projected = json!(protocol.public_snapshot().observation.unwrap());
+        let expected = if sample["state_revision"].is_string() { Value::Null } else { sample };
+        assert_eq!(projected["issue_run_execution_ownership"], expected);
+    }
+}
+#[test]
 fn issue_observation_binds_live_interpreter_and_handles_incomplete_native_fields() {
     let mut protocol = ready();
     assert!(protocol.public_snapshot().observation.unwrap().issue_run_execution.is_none());

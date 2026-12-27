@@ -304,25 +304,6 @@ export function issueUserAction(attempt: WorkAttempt | undefined, observation: R
 }
 const nonempty = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
 
-type RestartObservation = Pick<ControlSnapshot, 'activity' | 'observation'>;
-
-// An Issue can retain its admission and first start after the scheduler stops.
-// Attention can mask other executing groups, so it cannot establish a stop.
-function stoppedIssue(attempt: WorkAttempt, { observation, activity }: RestartObservation) {
-  const work = attempt.work;
-  if (observation?.run_mode !== 'issue-run' || activity !== 'suspended' && activity !== 'idle'
-    || work?.owner !== 'issue_lifecycle' || work.run_mode !== 'issue-run' || work.work_id?.kind !== 'issue'
-    || work.outcome !== 'pending' || !['active', 'instruction_admitted'].includes(work.state)) return false;
-  const { execution, issue_run_activity_groups: groups, issue_run_execution: issue } = observation;
-  if (execution.owned_execution_alive !== false || !execution.lifecycle_state || execution.lifecycle_state === 'UNKNOWN'
-    || execution.work_blocker === 'execution' || execution.work_disposition === 'executing'
-    || groups && (groups.active !== 0 || !Number.isSafeInteger(groups.suspended) || groups.suspended < 0)) return false;
-  const action = issueActionSignal(attempt, observation);
-  return issue?.schema_version === 'issue-run-execution-v1' && issue.status === 'idle' && issue.interpreter === null
-    && issue.issue_run_id === work.work_id.id && positive(issue.state_revision) && issue.state_revision === work.owner_revision
-    && action?.status === 'not_required' && action.state_revision === issue.state_revision;
-}
-
 export interface WorkTransport {
   supervisedTask?(): RecoveryReference | undefined;
   identity(): ConfigIdentity | undefined;
@@ -620,7 +601,7 @@ export class RunnerWork {
   get restartEvidence() {
     return this.restartEvidenceFor();
   }
-  restartEvidenceFor(current?: RestartObservation) {
+  restartEvidenceFor(absent?: { issue_run_id: string; state_revision: number }) {
     if (this.closed) return 'unverified';
     const incomplete = this.inventoryUnverified || this.discoveryFailed
       || !this.discoverySupported || !this.coverage || !this.inventoryVerified;
@@ -629,7 +610,12 @@ export class RunnerWork {
     for (const attempt of this.attempts) {
       const state = this.attemptExecution(attempt);
       if (state === 'running') {
-        if (incomplete || !current || !stoppedIssue(attempt, current)) return state;
+        // Only the retained lifecycle record for the verified Issue may outlive execution.
+        const work = attempt.work;
+        if (incomplete || !absent || !same(attempt.identity, this.identity) || !same(this.identity, this.transport.identity())
+          || work?.owner !== 'issue_lifecycle' || work.run_mode !== 'issue-run' || work.work_id?.kind !== 'issue'
+          || work.work_id.id !== absent.issue_run_id || work.owner_revision !== absent.state_revision
+          || work.outcome !== 'pending' || !['active', 'instruction_admitted'].includes(work.state)) return state;
         attention = true;
       } else if (state === 'attention') attention = true;
       if (state === 'unverified') uncertain = true;

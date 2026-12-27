@@ -1573,11 +1573,14 @@ test('Restarting stays disabled and keyboard navigation skips it', async ({ page
   }
 });
 
-for (const activity of ['suspended', 'attention'])
-test(`Interrupted Issue Run with fourteen waiting groups restarts from its own tab (${activity})`, async ({ page }) => {
+for (const [activity, status, interrupted] of [
+  ['suspended', 'absent', false], ['attention', 'absent', true], ['attention', 'absent', false],
+  ['attention', 'present', false], ['attention', 'present', true], ['attention', 'unknown', false],
+]) {
+test(`Issue Run with fourteen waiting groups (${activity}, ${status}, ${interrupted ? 'interrupted' : 'active'})`, async ({ page }) => {
   const id = await setup(page, 2);
   await draft(page).fill('Keep this Issue draft');
-  await page.evaluate(async ({ id, activity }) => {
+  await page.evaluate(async ({ id, activity, status, interrupted }) => {
     const { terminalWork } = await import('/tests/fixtures/work.ts');
     const f = window.__nativeFixture, { control, feature } = f.sessions.get(id);
     feature.config.current.run_mode = 'issue-run';
@@ -1586,24 +1589,39 @@ test(`Interrupted Issue Run with fourteen waiting groups restarts from its own t
     const o = control.observation;
     o.issue_run_execution = { ...binding, schema_version: 'issue-run-execution-v1', status: 'idle', interpreter: null };
     o.issue_run_user_action = { ...binding, schema_version: 'issue-run-user-action-v1', status: 'not_required', requirements: [] };
-    o.issue_run_activity_groups = { active: 0, suspended: 14 };
+    o.issue_run_execution_ownership = { ...binding, schema_version: 'issue-run-execution-ownership-v1', status };
+    // A current request masks group counts, even with no executing groups.
+    delete o.issue_run_activity_groups;
     Object.assign(o.execution, { fresh_work_eligible: false, work_disposition: 'continuation', work_blocker: 'workload' });
     o.commands.find(c => c.text === '/resume').enabled = true;
     const work = terminalWork(1, 18, { run_mode: 'issue-run', owner: 'issue_lifecycle', owner_revision: 23,
       work_id: { kind: 'issue', id: binding.issue_run_id }, started_event_id: 2 });
-    if (activity === 'attention') {
-      Object.assign(work, { owner: 'issue_stage_control', state: 'suspended', outcome: 'interrupted', interruption_event_id: 18 });
-      Object.assign(o.issue_run_user_action, { status: 'required', requirements: [{ kind: 'human_request',
-        request_key: 'decision', request_version: 'v1', waiting_since: '', work_group_id: 'waiting' }] });
-    }
+    if (interrupted) Object.assign(work, { owner: 'issue_stage_control', state: 'suspended',
+      outcome: 'interrupted', interruption_event_id: 18 });
+    if (activity === 'attention') Object.assign(o.issue_run_user_action, { status: 'required',
+      requirements: Array.from({ length: 14 }, (_, i) => ({ kind: 'human_request',
+        request_key: `decision-${i}`, request_version: 'v1', waiting_since: '2026-12-01T00:00:00Z',
+        work_group_id: `waiting-${i}` })) });
     feature.observations.set(work.observation_id, work);
     f.notify(id, 'work.changed', { change: 'created', work });
     await f.publish(id);
-  }, { id, activity });
+  }, { id, activity, status, interrupted });
   await expect(row(page).locator('.status-dot.' + activity)).toBeVisible();
   const menu = await openTabMenu(row(page));
   await expect(menu.getByRole('menuitem', { name: 'Resume Work', exact: true })).toBeVisible();
   const runner = menu.getByRole('group', { name: 'Runner Management' });
+  if (status !== 'absent') {
+    await expect(runner.getByRole('menuitem')).toHaveText(['Schedule Restart']);
+    await runner.getByRole('menuitem').click();
+    await openTabMenu(row(page));
+    await expect(runner.getByRole('menuitem')).toHaveText(['Cancel Scheduled Restart']);
+    await runner.getByRole('menuitem').click();
+    expect(await activeFixtureSession(page)).toBe(id);
+    expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual([]);
+    await expect(draft(page)).toHaveValue('Keep this Issue draft');
+    expect(await commandLog(page)).toEqual([]);
+    return;
+  }
   await expect(runner.getByRole('menuitem')).toHaveText(['Restart']);
   await runner.getByRole('menuitem', { name: 'Restart', exact: true }).click();
   await expect.poll(() => activeFixtureSession(page)).not.toBe(id);
@@ -1612,6 +1630,7 @@ test(`Interrupted Issue Run with fourteen waiting groups restarts from its own t
   await expect((await openTabMenu(row(page))).locator('[data-context-item="ready"]')).toBeVisible();
   expect(await commandLog(page)).toEqual([]);
 });
+}
 
 test('A mixed IssueRun keeps its reservation across missing coverage until settlement', async ({ page }) => {
   const id = await setup(page);

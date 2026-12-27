@@ -35,6 +35,10 @@ export type IssueRunUserAction = {
   requirements: { kind: 'clarification' | 'approval' | 'discussion' | 'dialogue' | 'human_request'; request_key: string; request_version: string;
     work_group_id: string; waiting_since: string }[];
 };
+export type IssueRunExecutionOwnership = {
+  schema_version: 'issue-run-execution-ownership-v1'; issue_run_id: string;
+  state_revision: number | null; status: 'present' | 'absent' | 'unknown';
+};
 export type IssueRunActivityGroups = { active: number; suspended: number };
 export type RunnerObservation = {
   task_operations?: TaskOperation[];
@@ -45,6 +49,7 @@ export type RunnerObservation = {
   configured_startup_agent_id?: 'codex' | 'claude' | 'none' | null;
   direct_user_action?: DirectUserAction | null;
   issue_run_user_action?: IssueRunUserAction | null;
+  issue_run_execution_ownership?: IssueRunExecutionOwnership;
   issue_run_activity_groups?: IssueRunActivityGroups;
   subagent_run?: { session_state: string; subagent_run_id: string;
     selection?: { profile: string; model: string; reasoning_effort: string; service_tier: string;
@@ -390,11 +395,27 @@ export class RunnerControl {
     }
     const before = previous.observation?.issue_run_user_action;
     const next = snapshot.observation?.issue_run_user_action;
-    if (generation === current && snapshot.runnerSessionId === previous.runnerSessionId
+    const regressedWait = generation === current && snapshot.runnerSessionId === previous.runnerSessionId
       && previous.observation && snapshot.observation?.run_mode === 'issue-run'
       && before?.issue_run_id && before.issue_run_id === next?.issue_run_id
       && before.state_revision !== null && next.state_revision !== null && next.state_revision < before.state_revision
-      && issueUserAction(undefined, previous.observation) !== 'unknown') {
+      && issueUserAction(undefined, previous.observation) !== 'unknown';
+    // Feature receipts can repeat a native snapshot. Only a new observation may
+    // establish absence after the binding, wait or delivery coverage changes.
+    const ownership = snapshot.observation?.issue_run_execution_ownership;
+    if (snapshot.observation && ownership?.status === 'absent' && (
+      regressedWait || snapshot.state !== 'ready' || !snapshot.runnerSessionId || !snapshot.features
+      || !snapshot.observationCurrent || snapshot.deliveryIncomplete || snapshot.observationFailure
+      || !snapshot.coverage?.includes('runner.observation.changed') || !snapshot.coverage.includes('work.changed')
+      || snapshot.observationSerial === previous.observationSerial && (
+        generation !== current || snapshot.runnerSessionId !== previous.runnerSessionId
+        || snapshot.features?.generation !== previous.features?.generation
+        || snapshot.subscription !== previous.subscription || !same(before, next)
+        || !same(previous.observation?.issue_run_execution, snapshot.observation.issue_run_execution)
+        || !same(previous.observation?.issue_run_execution_ownership, ownership)
+      )
+    )) snapshot.observation = { ...snapshot.observation, issue_run_execution_ownership: undefined };
+    if (regressedWait && snapshot.observation) {
       snapshot.observation = { ...snapshot.observation, issue_run_user_action: before };
       snapshot.activity = previous.activity;
       // Mixed counts belong to the accepted revision. Keep them out of command and restart decisions.

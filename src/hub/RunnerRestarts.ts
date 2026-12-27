@@ -3,12 +3,36 @@ import type { RunnerPool } from './RunnerPool';
 import type { RunnerReplacement } from './RunnerReplacement';
 import type { RunnerSession } from './RunnerSession';
 import type { RunnerActivity, RunnerObservation } from './runnerControl';
+import { issueUserAction } from './runnerWork';
 
 export function executionActive(observation: RunnerObservation, activity?: RunnerActivity) {
   const { execution, issue_run_execution, issue_run_activity_groups } = observation;
   return execution.owned_execution_alive || activity === 'running'
     || observation.run_mode === 'issue-run' && (issue_run_execution?.status === 'running'
       || activity === 'mixed' && (issue_run_activity_groups?.active ?? 0) > 0);
+}
+
+type IssueOwnership = { status: 'present' | 'unknown' }
+  | { status: 'absent'; issue_run_id: string; state_revision: number };
+
+function issueOwnershipForRestart(observation: RunnerObservation): IssueOwnership | undefined {
+  if (observation.run_mode !== 'issue-run') return;
+  const { issue_run_execution_ownership: owner, issue_run_execution: interpreter,
+    issue_run_user_action: action } = observation;
+  // An idle Runner without an Issue has no ownership verdict to verify.
+  if (!interpreter?.issue_run_id && !action?.issue_run_id && (!owner ||
+    owner.issue_run_id === '' && owner.state_revision === null && owner.status === 'unknown')) return;
+  if (owner?.schema_version !== 'issue-run-execution-ownership-v1'
+    || typeof owner.issue_run_id !== 'string' || !owner.issue_run_id.trim()
+    || owner.state_revision === null || !Number.isSafeInteger(owner.state_revision) || owner.state_revision <= 0)
+    return { status: 'unknown' };
+  if (owner.status === 'present') return { status: 'present' };
+  if (owner.status !== 'absent' || interpreter?.schema_version !== 'issue-run-execution-v1'
+    || interpreter.issue_run_id !== owner.issue_run_id || interpreter.state_revision !== owner.state_revision
+    || !['idle', 'unsupported'].includes(interpreter.status) || interpreter.interpreter !== null
+    || action?.issue_run_id !== owner.issue_run_id || action.state_revision !== owner.state_revision
+    || issueUserAction(undefined, observation) === 'unknown') return { status: 'unknown' };
+  return { status: 'absent', issue_run_id: owner.issue_run_id, state_revision: owner.state_revision };
 }
 
 export type RestartDecision = 'available' | 'deferred' | 'unverified' | 'blocked' | 'unavailable';
@@ -18,14 +42,19 @@ export function restartDecision(control: Pick<RunnerSession['control'],
   const { observation, deliveryIncomplete, activity } = control.snapshot;
   if (!control.authenticatedConnection || !observation) return 'unverified';
   const { execution } = observation;
-  if (control.observationFresh && executionActive(observation, activity)) return 'deferred';
+  const ownership = issueOwnershipForRestart(observation);
+  const issueBusy = observation.run_mode === 'issue-run' && (ownership?.status === 'present' || activity === 'mixed'
+    || execution.work_blocker === 'execution' || execution.work_disposition === 'executing');
+  if (control.observationFresh && (issueBusy || executionActive(observation, activity))) return 'deferred';
+  const current = control.observationFresh && !deliveryIncomplete && execution.lifecycle_state !== 'UNKNOWN';
+  const settling = execution.work_blocker === 'release' || execution.work_blocker === 'post_run_action';
   // An existing reservation still requires whole-Work settlement.
-  const evidence = !reserved && observation.run_mode === 'issue-run' && control.observationFresh && !deliveryIncomplete
-    ? control.work.restartEvidenceFor(control.snapshot) : control.work.restartEvidence;
+  const evidence = !reserved && !settling && current && ownership?.status === 'absent'
+    && execution.owned_execution_alive === false && execution.lifecycle_state
+    ? control.work.restartEvidenceFor(ownership) : control.work.restartEvidence;
   if (evidence === 'running') return 'deferred';
-  if (!control.observationFresh || deliveryIncomplete || evidence === 'unverified'
-    || execution.lifecycle_state === 'UNKNOWN') return 'unverified';
-  if (reserved && (execution.work_blocker === 'release' || execution.work_blocker === 'post_run_action')) return 'deferred';
+  if (!current || evidence === 'unverified' || ownership?.status === 'unknown') return 'unverified';
+  if (reserved && settling) return 'deferred';
   return 'available';
 }
 

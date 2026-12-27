@@ -158,6 +158,15 @@ fn issue_execution<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Optio
         state_revision: None, interpreter: None,
     })))
 }
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct IssueRunExecutionOwnership {
+    pub schema_version: String, pub issue_run_id: String,
+    pub state_revision: Option<u64>, pub status: String,
+}
+fn issue_ownership<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Option<IssueRunExecutionOwnership>, D::Error> {
+    let raw = Value::deserialize(decoder)?;
+    Ok(serde_json::from_value(raw).ok())
+}
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum StartupProvider { Codex, Claude, None }
@@ -219,6 +228,8 @@ pub struct Observation {
     pub issue_run_user_action: Option<IssueRunUserAction>,
     #[serde(default, deserialize_with = "issue_execution", skip_serializing_if = "Option::is_none")]
     pub issue_run_execution: Option<IssueRunExecution>,
+    #[serde(default, deserialize_with = "issue_ownership", skip_serializing_if = "Option::is_none")]
+    pub issue_run_execution_ownership: Option<IssueRunExecutionOwnership>,
     #[serde(default, deserialize_with = "activity_groups", skip_serializing_if = "Option::is_none")]
     pub issue_run_activity_groups: Option<IssueRunActivityGroups>,
     #[serde(default, deserialize_with = "subagent_workload", skip_serializing_if = "Option::is_none")]

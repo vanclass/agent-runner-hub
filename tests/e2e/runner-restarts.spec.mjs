@@ -205,28 +205,34 @@ for (const kind of ['task', 'issue']) {
   });
 }
 
-async function stoppedIssue(page, started = true) {
+async function stoppedIssue(page, started = true, interrupted = false) {
   await owner(page);
-  await page.evaluate(async started => {
+  await page.evaluate(async ({ started, interrupted }) => {
     const { terminalWork } = await import('/tests/fixtures/work.ts');
     const [session] = window.__originals, f = window.__nativeFixture;
     const { control, feature } = f.sessions.get(session.control.sessionId);
     const binding = { issue_run_id: 'paused', state_revision: 23 };
     feature.config.current.run_mode = 'issue-run';
-    control.activity = 'suspended';
+    control.activity = 'attention';
     // Runner sends group counts only for mixed activity.
+    delete control.observation.issue_run_activity_groups;
+    control.observation.issue_run_execution_ownership = { ...binding,
+      schema_version: 'issue-run-execution-ownership-v1', status: 'absent' };
     control.observation.issue_run_execution = { ...binding, schema_version: 'issue-run-execution-v1',
       status: 'idle', interpreter: null };
     control.observation.issue_run_user_action = { ...binding, schema_version: 'issue-run-user-action-v1',
-      status: 'not_required', requirements: [] };
+      status: 'required', requirements: Array.from({ length: 14 }, (_, i) => ({ kind: 'human_request',
+        request_key: `decision-${i}`, request_version: 'v1', waiting_since: '2026-12-01T00:00:00Z',
+        work_group_id: `waiting-${i}` })) };
     const work = terminalWork(1, 18, { run_mode: 'issue-run', owner: 'issue_lifecycle', owner_revision: 23,
       work_id: { kind: 'issue', id: binding.issue_run_id }, started_event_id: started ? 2 : 0,
+      ...(interrupted && { owner: 'issue_stage_control', state: 'suspended', outcome: 'interrupted', interruption_event_id: 18 }),
       ...(!started && { state: 'instruction_admitted', execution_id: '' }) });
     feature.observations.set(work.observation_id, work);
     f.notify(session.control.sessionId, 'work.changed', { change: 'created', work });
     await session.control.fresh();
     await session.control.work.refreshInventory();
-  }, started);
+  }, { started, interrupted });
 }
 
 for (const started of [true, false]) {
@@ -234,6 +240,7 @@ for (const started of [true, false]) {
     await stoppedIssue(page, started);
     const decisions = await page.evaluate(() => {
       const [session] = window.__originals, { work } = session.control;
+      session.setDraft('unsent Issue draft');
       const before = [work.restartEvidence, session.actions.restart, session.actions.reservedRestart,
         work.hasUnresolvedAttempts, session.actions.assignment, session.removalRisk];
       window.__restartOwner.restarts.restartAll();
@@ -241,7 +248,12 @@ for (const started of [true, false]) {
     });
     expect(decisions).toEqual(['running', 'available', 'deferred', true, 'blocked', 'active']);
     await expect.poll(() => snapshot(page)).toMatchObject({ pending: 0, running: 0, restarted: 1 });
-    expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-1']);
+    expect(await page.evaluate(() => {
+      const replacement = window.__restartOwner.get(window.__originals[0].view.id);
+      const f = window.__nativeFixture;
+      return [f.closed, replacement.control.sessionId, replacement.view.draft, f.commands,
+        f.sessions.get(replacement.control.sessionId).feature.requests.filter(r => r.operation === 'work.submit')];
+    })).toEqual([['pty-1'], 'pty-2', 'unsent Issue draft', [], []]);
     await cleanup(page);
   });
 }
@@ -253,6 +265,14 @@ test('retained Issue Work needs a matching stop and cannot hide another executio
     const c = native.control, o = c.observation, issue = o.issue_run_execution;
     const sample = async () => { await s.control.fresh(); return s.actions.restart; };
     const results = { stopped: await sample() };
+    o.execution.owned_execution_alive = true;
+    results.live = await sample();
+    o.execution.owned_execution_alive = false;
+    for (const blocker of ['execution', 'release', 'post_run_action']) {
+      o.execution.work_blocker = blocker;
+      results[blocker] = await sample();
+    }
+    o.execution.work_blocker = 'workload';
     c.activity = 'running';
     results.running = await sample();
     c.activity = 'mixed';
@@ -290,9 +310,174 @@ test('retained Issue Work needs a matching stop and cannot hide another executio
     results.concurrent = s.actions.restart;
     return results;
   });
-  expect(states).toEqual({ stopped: 'available', running: 'deferred', mixed: 'deferred', masked: 'deferred', interpreter: 'deferred',
+  expect(states).toEqual({ stopped: 'available', live: 'deferred', execution: 'deferred', release: 'deferred',
+    post_run_action: 'deferred', running: 'deferred', mixed: 'deferred', masked: 'available', interpreter: 'deferred',
     unknown: 'deferred', mismatched: 'deferred', other: 'deferred', incomplete: 'deferred',
     idle: 'available', concurrent: 'deferred' });
+  await cleanup(page);
+});
+
+test('idle Issue mode without a current Issue does not require an ownership verdict', async ({ page }) => {
+  await owner(page);
+  expect(await page.evaluate(async () => {
+    const [s] = window.__originals, f = window.__nativeFixture;
+    const { control, feature } = f.sessions.get('pty-1');
+    feature.config.current.run_mode = 'issue-run';
+    const unbound = { issue_run_id: '', state_revision: null };
+    Object.assign(control.observation, {
+      issue_run_execution: { ...unbound, schema_version: 'issue-run-execution-v1', status: 'idle', interpreter: null },
+      issue_run_execution_ownership: { ...unbound, schema_version: 'issue-run-execution-ownership-v1', status: 'unknown' },
+      issue_run_user_action: { ...unbound, schema_version: 'issue-run-user-action-v1', status: 'not_required', requirements: [] },
+    });
+    await f.publish('pty-1');
+    return [s.actions.restart, s.actions.reservedRestart];
+  })).toEqual(['available', 'available']);
+  await cleanup(page);
+});
+
+test('Issue ownership changes at one revision and loses authority with invalid evidence', async ({ page }) => {
+  await stoppedIssue(page);
+  const states = await page.evaluate(async () => {
+    const [s] = window.__originals, f = window.__nativeFixture;
+    const native = f.sessions.get('pty-1'), c = native.control, o = c.observation;
+    const original = o.issue_run_execution_ownership;
+    const sample = async owner => {
+      o.issue_run_execution_ownership = owner;
+      await f.publish('pty-1');
+      return s.actions.restart;
+    };
+    const results = { initial: s.actions.restart, present: await sample({ ...original, status: 'present' }),
+      absent: await sample(original), missing: await sample(undefined) };
+    for (const [key, change] of Object.entries({
+      unknown: { status: 'unknown' }, unfamiliar: { status: 'stopped' }, schema: { schema_version: 'future' },
+      other: { issue_run_id: 'other' }, missingId: { issue_run_id: '' }, revision: { state_revision: 24 },
+      unverified: { state_revision: null }, malformed: { state_revision: '23' },
+    })) results[key] = await sample({ ...original, ...change });
+    return results;
+  });
+  expect(states).toEqual({ initial: 'available', present: 'deferred', absent: 'available', missing: 'deferred',
+    unknown: 'deferred', unfamiliar: 'deferred', schema: 'deferred', other: 'deferred', missingId: 'deferred',
+    revision: 'deferred', unverified: 'deferred', malformed: 'deferred' });
+  await cleanup(page);
+});
+
+test('interrupted Issue ownership protects a root operation independently of the Interpreter', async ({ page }) => {
+  await stoppedIssue(page, true, true);
+  const decisions = await page.evaluate(async () => {
+    const [s] = window.__originals, f = window.__nativeFixture;
+    const { observation } = f.sessions.get('pty-1').control;
+    const owner = observation.issue_run_execution_ownership;
+    const sample = async status => {
+      observation.issue_run_execution_ownership = status && { ...owner, status };
+      await f.publish('pty-1');
+      return s.actions.restart;
+    };
+    const absent = await sample('absent'), unknown = await sample('unknown'), missing = await sample();
+    observation.issue_run_execution.status = 'unknown';
+    observation.issue_run_user_action = null;
+    return [absent, unknown, missing, await sample('present'), s.actions.reservedRestart];
+  });
+  expect(decisions).toEqual(['available', 'unverified', 'unverified', 'deferred', 'deferred']);
+  await cleanup(page);
+});
+
+test('Issue absence cannot survive lost coverage or a changed wait in a repeated snapshot', async ({ page }) => {
+  await stoppedIssue(page);
+  const results = await page.evaluate(async () => {
+    const [s] = window.__originals, f = window.__nativeFixture, states = {};
+    for (const [key, change] of Object.entries({
+      stale: snap => { snap.observationCurrent = false; }, incomplete: snap => { snap.deliveryIncomplete = true; },
+      unavailable: snap => { snap.observation = undefined; }, subscription: snap => { snap.subscription++; },
+      work: snap => { snap.coverage = snap.coverage.filter(t => t !== 'work.changed'); },
+      control: snap => { snap.coverage = snap.coverage.filter(t => t !== 'runner.observation.changed'); },
+      wait: snap => { snap.observation.issue_run_user_action.requirements[0].request_version = 'v2'; },
+      crossed: snap => { snap.observation.issue_run_execution.issue_run_id = 'different'; },
+      staleAction: snap => { snap.observation.issue_run_user_action.state_revision--; },
+    })) {
+      const original = structuredClone(s.control.snapshot), revised = structuredClone(original);
+      change(revised);
+      s.control.receive({ kind: 'snapshot', snapshot: revised });
+      const first = s.actions.restart;
+      s.control.receive({ kind: 'snapshot', snapshot: original });
+      // The inventory reply itself publishes a new observation in this transport.
+      const replay = [s.actions.restart, s.control.snapshot.observation?.issue_run_execution_ownership];
+      await s.control.work.refreshInventory();
+      await f.publish('pty-1');
+      states[key] = [first, ...replay, s.actions.restart];
+    }
+    return states;
+  });
+  for (const [key, states] of Object.entries(results))
+    expect(states, key).toEqual([key === 'unavailable' ? 'unverified' : 'deferred', 'deferred', undefined, 'available']);
+  await cleanup(page);
+});
+
+test('global restart reserves present Issue ownership through absence until whole Work settles', async ({ page }) => {
+  await stoppedIssue(page);
+  expect(await page.evaluate(async () => {
+    const [s] = window.__originals, { restarts } = window.__restartOwner, f = window.__nativeFixture;
+    const { control } = f.sessions.get('pty-1');
+    control.observation.issue_run_execution_ownership.status = 'present';
+    await f.publish('pty-1');
+    const decision = s.actions.restart;
+    restarts.restartAll();
+    control.observation.issue_run_execution_ownership.status = 'absent';
+    await f.publish('pty-1');
+    return [decision, s.actions.restart, s.actions.reservedRestart, restarts.state(s.view.id)];
+  })).toEqual(['deferred', 'available', 'deferred', 'pending']);
+  expect(await snapshot(page)).toMatchObject({ pending: 1, running: 0, restarted: 0 });
+  expect(await page.evaluate(() => {
+    const { restarts } = window.__restartOwner;
+    return [restarts.cancel(window.__originals[0].view.id), window.__nativeFixture.closed];
+  })).toEqual([true, []]);
+  await cleanup(page);
+});
+
+for (const during of ['refresh', 'admission']) {
+  test(`global restart protects an interrupted Issue when ownership appears at ${during}`, async ({ page }) => {
+    await stoppedIssue(page, true, true);
+    expect(await page.evaluate(during => {
+      const [s] = window.__originals, f = window.__nativeFixture;
+      const owner = f.sessions.get('pty-1').control.observation.issue_run_execution_ownership;
+      const verify = s.verifyRestart.bind(s);
+      s.verifyRestart = async (...args) => {
+        if (during === 'refresh') owner.status = 'present';
+        const verified = await verify(...args);
+        if (during === 'admission') {
+          owner.status = 'present';
+          await f.publish('pty-1');
+        }
+        window.__verified = verified;
+        return verified;
+      };
+      return [s.actions.restart, window.__restartOwner.restarts.restartAll()];
+    }, during)).toEqual(['available', true]);
+    await expect.poll(() => page.evaluate(() => window.__verified)).toBe(during === 'admission');
+    await expect.poll(() => snapshot(page)).toMatchObject({ pending: 1, running: 0, restarted: 0 });
+    expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual([]);
+    await page.evaluate(() => window.__restartOwner.restarts.cancel(window.__originals[0].view.id));
+    await cleanup(page);
+  });
+}
+
+test('an Issue restart cannot use absence from a replaced authenticated session', async ({ page }) => {
+  await stoppedIssue(page);
+  expect(await page.evaluate(() => {
+    const [s] = window.__originals;
+    const verify = s.verifyRestart.bind(s);
+    s.verifyRestart = async (...args) => {
+      const verified = await verify(...args);
+      const next = structuredClone(s.control.snapshot);
+      next.presentationGeneration++;
+      next.runnerSessionId = 'replacement';
+      s.control.receive({ kind: 'snapshot', snapshot: next });
+      window.__changedConnection = s.actions.restart;
+      return verified;
+    };
+    return window.__restartOwner.restarts.restart(s.view.id);
+  })).toBe(true);
+  await expect.poll(() => snapshot(page)).toMatchObject({ pending: 0, unconfirmed: 1, restarted: 0 });
+  expect(await page.evaluate(() => [window.__changedConnection, window.__nativeFixture.closed])).toEqual(['deferred', []]);
   await cleanup(page);
 });
 

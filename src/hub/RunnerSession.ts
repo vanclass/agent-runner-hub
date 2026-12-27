@@ -289,14 +289,15 @@ export class RunnerSession {
   private restartDecision(reserved: boolean): RestartDecision {
     if (this.disposed || this.recoveringCrash || this.view.closing && !this.terminationIssue) return 'unavailable';
     if (this.terminationSettled) return 'available';
-    if (this.control.detachments.unsettled) return 'unverified';
-    return restartDecision(this.control, reserved);
+    const decision = restartDecision(this.control, reserved);
+    if (decision === 'deferred' && this.control.snapshot.observation?.run_mode === 'issue-run') return decision;
+    return this.control.detachments.unsettled ? 'unverified' : decision;
   }
   get restartReady() { return this.actions.restart === 'available'; }
   get restartObservation() {
     const { snapshot, work } = this.control;
     return JSON.stringify([this.actions.reservedRestart, snapshot.subscription, snapshot.runnerSessionId,
-      snapshot.observation?.execution, work.restartEvidence]);
+      snapshot.observation?.execution, snapshot.observation?.issue_run_execution_ownership, work.restartEvidence]);
   }
   private get restartConfigurationUnsettled() {
     const { config } = this.control;
@@ -316,7 +317,10 @@ export class RunnerSession {
   async verifyRestart(blocked?: () => void, scheduled = false) {
     if (this.terminationSettled) return true;
     if (!this.control.authenticatedConnection) return false;
-    await this.control.fresh(true);
+    const observation = this.control.snapshot.observation;
+    const verifyAbsence = observation?.run_mode === 'issue-run'
+      && observation.issue_run_execution_ownership?.status === 'absent';
+    await this.control.fresh(!verifyAbsence);
     if (this.control.authenticatedConnection) await this.control.work.refreshInventory();
     const state = scheduled ? this.actions.reservedRestart : this.actions.restart;
     if (state === 'deferred') blocked?.();
