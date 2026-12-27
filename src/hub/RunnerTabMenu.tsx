@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useState, useSyncExternalStore } from 'react';
 import { ConfirmationDialog } from './ConfirmationDialog';
-import { HubContextMenu, type ContextMenuAnchor, type ContextMenuItem } from './HubContextMenu';
+import { HubContextMenu, type ContextMenuAnchor, type ContextMenuChild, type ContextMenuItem } from './HubContextMenu';
 import { t, type MessageKey } from './i18n';
 import type { RunnerSession } from './RunnerSession';
 import type { RunnerSessions } from './RunnerSessions';
@@ -72,7 +72,7 @@ function exportItem(name: string, eligible: () => RecentWork | undefined, onExpo
 }
 
 export type TabMenuAnchor = ContextMenuAnchor & {
-  destinations?: { id: string; label: string; select: () => void }[];
+  destinations?: ContextMenuChild[];
 };
 
 export function RetainedTabMenu({ id, session, anchor, controls, onDismiss, onSelect, onExport }: {
@@ -293,10 +293,10 @@ function TabCommands({ id, name, anchor, controls, onDismiss, onSelect, tabs = [
   });
   return <HubContextMenu anchor={anchor} label={t('tabMenu.label', { name })}
     groups={[
-      { heading: t('tabMenu.groups.tab'), items: [...tabs, duplicate] },
       { heading: t('tabMenu.groups.work'), items: workItems },
       { heading: t('tabMenu.groups.workload'), items: workload },
       { heading: t('tabMenu.groups.runner'), items: lifecycle },
+      { heading: t('tabMenu.groups.tab'), items: [...tabs, duplicate] },
       close,
     ]} onDismiss={onDismiss} />;
 }

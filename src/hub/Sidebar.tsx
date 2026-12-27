@@ -3,7 +3,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type M
 import { useHubDragCursor } from './useHubDragCursor';
 import { dropSettlement, navigationDragThreshold, settleNavigationDrop } from './sidebarDrag';
 import { SidebarGroupContainer, type SidebarGroupRegistration } from './SidebarGroup';
-import type { DomainCapture, RunnerDomain, RunnerDrop, RunnerPlacement } from './RunnerNavigation';
+import type { DomainCapture, RunnerDomain, RunnerDrop, RunnerMove, RunnerPlacement } from './RunnerNavigation';
 import { domainPlacement, InlineNavigationName, RunnerDomainHeading, type DomainManagement } from './RunnerDomainHeading';
 import { selectableMode } from './runnerWork';
 import type { RunnerView } from './model';
@@ -29,7 +29,7 @@ type SidebarProps = {
   onDeleteDomain: (id: string, tabs: readonly string[]) => void;
   runners: readonly RunnerView[];
   canDropRunner: (id: string, source: RunnerDomain['id'], destination: RunnerDomain['id']) => boolean;
-  onDropRunner: (drop: RunnerDrop) => void;
+  onDropRunner: (move: RunnerMove) => string | undefined;
   selectedId: string | null;
   onSelect: (id: string | null) => void;
   onRename: (id: string, name: string) => void;
@@ -72,8 +72,8 @@ function FailureRow({ runner, selectedId, tabControls, onSelect, onExport }: Pic
   </li>;
 }
 
-const RunnerRow = memo(function RunnerRow({ runner, active, tabControls, actions, origin, offset }: {
-  runner: RunnerView; active: boolean; tabControls: RunnerTabControls;
+const RunnerRow = memo(function RunnerRow({ runner, active, editingDomain, tabControls, actions, origin, offset }: {
+  runner: RunnerView; active: boolean; editingDomain: boolean; tabControls: RunnerTabControls;
   actions: MutableRefObject<RowActions | undefined>;
   origin: boolean; offset: number;
 }) {
@@ -108,7 +108,7 @@ const RunnerRow = memo(function RunnerRow({ runner, active, tabControls, actions
       event.preventDefault(); event.stopPropagation();
       if (!editing && rowButton.current) onRemove(rowButton.current);
     }}>
-    <button ref={rowButton} className="nav-row" hidden={editing} type="button" autoFocus={active}
+    <button ref={rowButton} className="nav-row" hidden={editing} type="button" autoFocus={active && !editingDomain}
       aria-current={active ? 'page' : undefined} onClick={event => { if (event.button === 0) onSelect(); }}
       onDoubleClick={event => { if (event.button === 0) startRename(); }}
       aria-haspopup="menu" aria-expanded={!!menu}
@@ -382,7 +382,7 @@ export function Sidebar({ managementGroups, domains, domainManagement, runners, 
       destinations(id) {
         const source = captures.find(capture => capture.ids.includes(id));
         if (!source || domains[0].kind === 'unified') return;
-        return domains.flatMap((domain, index) => {
+        const destinations: NonNullable<TabMenuAnchor['destinations']> = domains.flatMap((domain, index) => {
           const destination = captures[index];
           if (domain.kind === 'unified' || destination === source || !canDropRunner(id, source.domain, domain.id)) return [];
           return [{
@@ -391,6 +391,14 @@ export function Sidebar({ managementGroups, domains, domainManagement, runners, 
             select: () => rowActions.current!.onDropRunner({ id, source, destination, before: null }),
           }];
         });
+        if (domains[0].kind === 'custom') destinations.push({
+          id: 'move-new-domain', label: t('tabMenu.moveNewDomain'), icon: '+', separatorBefore: true,
+          select: () => {
+            const created = rowActions.current!.onDropRunner({ id, source, newDomain: t('sidebar.newDomain') });
+            if (created) editDomain(created);
+          },
+        });
+        return destinations;
       },
     };
   });
@@ -454,7 +462,7 @@ export function Sidebar({ managementGroups, domains, domainManagement, runners, 
             <ul className="runner-list" style={slot?.extraSpace ? { paddingBottom: `calc(var(--runner-list-padding) + ${slot.extraSpace}px)` } : undefined}>
               {domain.runners.map((runner, index) => <RunnerRow key={runner.id} runner={runner} tabControls={tabControls}
                 origin={drag?.id === runner.id} offset={slot?.offset(index) ?? 0}
-                active={selectedId === runner.id} actions={rowActions} />)}
+                active={selectedId === runner.id} editingDomain={editingDomain === domain.id} actions={rowActions} />)}
               {slot && <li className="runner-drop-space" aria-hidden="true" data-before={placement?.before ?? ''}
                 data-same-list={sameList || undefined} style={{ top: slot.top, height: slot.height }} />}
             </ul>

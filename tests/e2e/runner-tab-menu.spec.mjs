@@ -1329,7 +1329,7 @@ test('Runner tab menu binds Interrupt and Resume to the background tab and its w
   await selected.locator('.nav-row').click();
   await draft(page).fill('Unsent neighbor draft');
   const menu = await openTabMenu(target);
-  await expect(menu.getByRole('menuitem')).toHaveText(['Rename', 'Duplicate Runner tab', 'Interrupt', 'Restart', 'Close Tab']);
+  await expect(menu.getByRole('menuitem')).toHaveText(['Interrupt', 'Restart', 'Rename', 'Duplicate Runner tab', 'Close Tab']);
   await expect(menu.getByRole('separator')).toHaveCount(3);
   await expect(selected.locator('.nav-row')).toHaveAttribute('aria-current', 'page');
   await page.locator('header.toolbar').click({ position: { x: 2, y: 2 } });
@@ -1483,16 +1483,16 @@ test('Runner tab groups follow available commands and skip headings during keybo
   const item = id => menu.locator(`[data-context-item="${id}"]`);
   await expect(item('export')).toHaveAttribute('title', identity);
   await expect(menu.locator('.hub-context-menu-heading')).toHaveText([
-    'Tab Management', 'Work Control', 'Workload', 'Runner Management',
+    'Work Control', 'Workload', 'Runner Management', 'Tab Management',
   ]);
   await expect(menu.getByRole('separator')).toHaveCount(4);
   await expect.poll(() => menu.locator(':scope > div').evaluateAll(groups => groups.map(group =>
     [...group.children].map(node => node.dataset.contextItem ?? node.getAttribute('role') ?? 'heading'))))
     .toEqual([
-      ['heading', 'rename', 'duplicate'],
-      ['separator', 'heading', 'run', 'resume', 'configure', 'interrupt'],
+      ['heading', 'run', 'resume', 'configure', 'interrupt'],
       ['separator', 'heading', 'export'],
       ['separator', 'heading', 'ready'],
+      ['separator', 'heading', 'rename', 'duplicate'],
       ['separator', 'close'],
     ]);
   const detail = item('export').locator('.hub-context-menu-detail');
@@ -1501,10 +1501,10 @@ test('Runner tab groups follow available commands and skip headings during keybo
   if (process.env.HUB_MENU_SCREENSHOTS)
     await menu.screenshot({ path: process.env.HUB_MENU_SCREENSHOTS + '/five-groups-chromium.png' });
   expect(await detail.evaluate(node => node.scrollWidth > node.clientWidth)).toBe(true);
-  await expect(item('rename')).toBeFocused();
-  for (const [key, id] of [['End', 'close'], ['ArrowDown', 'rename'], ['ArrowUp', 'close'], ['Home', 'rename'],
-    ['ArrowDown', 'duplicate'], ['ArrowDown', 'run'], ['ArrowDown', 'resume'],
-    ['ArrowDown', 'configure'], ['ArrowDown', 'interrupt'], ['ArrowDown', 'export']]) {
+  await expect(item('run')).toBeFocused();
+  for (const [key, id] of [['End', 'close'], ['ArrowDown', 'run'], ['ArrowUp', 'close'], ['Home', 'run'],
+    ['ArrowDown', 'resume'], ['ArrowDown', 'configure'], ['ArrowDown', 'interrupt'], ['ArrowDown', 'export'],
+    ['ArrowDown', 'ready'], ['ArrowDown', 'rename'], ['ArrowDown', 'duplicate']]) {
     await page.keyboard.press(key);
     await expect(item(id)).toBeFocused();
   }
@@ -1517,8 +1517,8 @@ test('Runner tab menu requires observed Auto Resume state and the completed Off 
   await state(page, { interrupt: false, exhausted: true, auto: { enabled: null, phase: null, mode: null } });
   const tab = row(page);
   const menu = await openTabMenu(tab);
-  await expect(menu.getByRole('menuitem')).toHaveText(['Rename', 'Duplicate Runner tab', 'Restart', 'Close Tab']);
-  await expect(menu.locator('.hub-context-menu-heading')).toHaveText(['Tab Management', 'Runner Management']);
+  await expect(menu.getByRole('menuitem')).toHaveText(['Restart', 'Rename', 'Duplicate Runner tab', 'Close Tab']);
+  await expect(menu.locator('.hub-context-menu-heading')).toHaveText(['Runner Management', 'Tab Management']);
   await expect(menu.getByRole('separator')).toHaveCount(2);
 
   await state(page, { exhausted: null, auto: { enabled: false, phase: 'off', mode: null } });

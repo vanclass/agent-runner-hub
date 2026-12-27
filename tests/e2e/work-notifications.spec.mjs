@@ -310,8 +310,8 @@ test('retained menu exports the invoking workload with localized actions and res
   await expect(retained).toHaveAccessibleName('종료 문제');
   const menu = await openTabMenu(retained);
   expect(await page.evaluate(() => window.prevented)).toBe(true);
-  await expect(menu.locator('.hub-context-menu-heading')).toHaveText(['탭 관리', '워크로드', '러너 관리']);
-  await expect(menu.getByRole('menuitem')).toHaveText(['러너탭 복사', /최근 워크로드 내보내기/, '종료 다시 시도']);
+  await expect(menu.locator('.hub-context-menu-heading')).toHaveText(['워크로드', '러너 관리', '탭 관리']);
+  await expect(menu.getByRole('menuitem')).toHaveText([/최근 워크로드 내보내기/, '종료 다시 시도', '러너탭 복사']);
   await expect(menu.locator('.hub-context-menu-detail')).toHaveText('ir-889');
   await expect(menu.locator('.hub-context-menu-icon svg')).toHaveCount(3);
   await expect(menu.getByRole('separator')).toHaveCount(2);
@@ -320,6 +320,8 @@ test('retained menu exports the invoking workload with localized actions and res
   await page.keyboard.press('Shift+F10');
   await expect(menu.getByRole('menuitem').first()).toBeFocused();
   await page.keyboard.press('ArrowDown');
+  await expect(menu.locator('[data-context-item="retryTermination"]')).toBeFocused();
+  await page.keyboard.press('ArrowUp');
   await expect(menu.locator('[data-context-item="export"]')).toBeFocused();
   await page.keyboard.press('Enter');
   await expect.poll(() => page.evaluate(() => window.exportFixture.requests.filter(r => r.method === 'export.start')))
@@ -371,7 +373,7 @@ test('retained menu restores its checkpoint without a live recent-work record an
   await expect(menu.locator('.hub-context-menu-detail')).toHaveText('original-session');
   await expect(menu.locator('[data-context-item="retryTermination"]')).toBeVisible();
   await page.evaluate(() => window.retainedEvent({ type: 'draining' }));
-  await expect(menu.locator('.hub-context-menu-heading')).toHaveText(['Tab Management', 'Workload']);
+  await expect(menu.locator('.hub-context-menu-heading')).toHaveText(['Workload', 'Tab Management']);
   await menu.locator('[data-context-item="export"]').click();
   await expect.poll(() => page.evaluate(() => window.exportFixture.requests.filter(r => r.method === 'export.start')))
     .toMatchObject([{ params: { workload: { identity: 'original-session' } } }]);

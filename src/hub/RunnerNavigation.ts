@@ -29,7 +29,12 @@ export type RunnerDrop = {
   destination: DomainCapture;
   before: string | null;
 };
+export type RunnerMove = RunnerDrop | { id: string; source: DomainCapture; newDomain: string };
 export const emptyPresentation = (): NavigationPresentation => ({ executedModes: [], order: [], affinities: {} });
+
+function createDomain(name: string): CustomDomain {
+  return { id: crypto.randomUUID(), name, tabs: [], names: [] };
+}
 
 function insertTab(order: string[], id: string, peers: readonly string[], before: string | null) {
   const remaining = order.filter(candidate => candidate !== id);
@@ -180,9 +185,7 @@ export class RunnerNavigation {
     this.active = display;
     const order = incoming.map(row => row.id);
     if (display === 'custom') {
-      const domains = this.value.customDomains ??= [
-        { id: crypto.randomUUID(), name: defaultName, tabs: [], names: [] },
-      ];
+      const domains = this.value.customDomains ??= [createDomain(defaultName)];
       if (domains.length === 1) domains[0].tabs = order;
       else restoreByName(domains, incoming);
       this.rememberCustom(incoming);
@@ -200,13 +203,16 @@ export class RunnerNavigation {
     }
   }
   addDomain(after: string, name: string) {
+    const domain = this.insertDomain(after, createDomain(name));
+    if (domain) this.changed();
+    return domain?.id;
+  }
+  private insertDomain(after: string, domain: CustomDomain) {
     const domains = this.value.customDomains;
     const index = domains?.findIndex(domain => domain.id === after) ?? -1;
     if (!domains || index < 0) return;
-    const id = crypto.randomUUID();
-    domains.splice(index + 1, 0, { id, name, tabs: [], names: [] });
-    this.changed();
-    return id;
+    domains.splice(index + 1, 0, domain);
+    return domain;
   }
   renameDomain(id: string, draft: string) {
     const domain = this.value.customDomains?.find(domain => domain.id === id);
@@ -271,19 +277,32 @@ export class RunnerNavigation {
   canDrop(display: DomainDisplay, source: string, destination: string, liveTab: boolean) {
     return source === destination || display === 'custom' || (display === 'run-mode' && liveTab);
   }
-  drop(runners: readonly RunnerView[], display: DomainDisplay, { id, source, destination, before }: RunnerDrop, liveTab: boolean) {
+  drop(runners: readonly RunnerView[], display: DomainDisplay, move: RunnerMove, liveTab: boolean) {
+    const { id, source } = move;
+    let pending: CustomDomain | undefined;
+    let destination: DomainCapture;
+    let before: string | null = null;
+    if ('newDomain' in move) {
+      if (display !== 'custom' || this.active !== 'custom') return;
+      pending = createDomain(move.newDomain);
+      destination = { domain: pending.id, ids: [] };
+    } else {
+      ({ destination, before } = move);
+    }
     if (!this.canDrop(display, source.domain, destination.domain, liveTab)) return;
     const domains = this.project(runners, display);
     const matches = (capture: DomainCapture) => {
       const rows = domains.find(domain => domain.id === capture.domain)?.runners;
       return rows?.length === capture.ids.length && rows.every((row, index) => row.id === capture.ids[index]);
     };
-    if (!matches(source) || !matches(destination) || !source.ids.includes(id)
+    if (!matches(source) || (!pending && !matches(destination)) || !source.ids.includes(id)
       || before === id || (before !== null && !destination.ids.includes(before))) return;
     if (display === 'custom') {
       const domains = this.value.customDomains!;
       const from = domains.find(domain => domain.id === source.domain)!;
-      const to = domains.find(domain => domain.id === destination.domain)!;
+      const to = pending ? this.insertDomain(from.id, pending)
+        : domains.find(domain => domain.id === destination.domain);
+      if (!to) return;
       from.tabs = from.tabs.filter(tab => tab !== id);
       to.tabs = insertTab(to.tabs, id, destination.ids.filter(tab => tab !== id), before);
     } else {
@@ -296,5 +315,6 @@ export class RunnerNavigation {
       this.value.order = insertTab(order, id, peers, before);
     }
     this.changed();
+    return pending?.id;
   }
 }

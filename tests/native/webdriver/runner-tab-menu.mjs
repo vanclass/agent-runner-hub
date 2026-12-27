@@ -208,7 +208,7 @@ export const retainedTabMenu = runnerRoot => defineNativeCase({
     await hub.wait(async () => (await hub.dom.state(copy))?.focused, 'Keyboard menu did not open');
     const commands = await browser.execute(() => Array.from(document.querySelectorAll(
       '.hub-context-menu [data-context-item]'), item => item.dataset.contextItem));
-    assert.deepEqual(commands, ['duplicate', 'retryTermination']);
+    assert.deepEqual(commands, ['retryTermination', 'duplicate']);
     await hub.dom.click(panel + ' [data-context-item="retryTermination"]');
     await hub.wait(async () => !await hub.dom.state(row), 'Native retry did not settle');
     return { commands, contextEventCancelled: true, focusRestored: true, retrySettled: true };
@@ -324,7 +324,7 @@ export const runnerTabMenu = runnerRoot => defineNativeCase({
         });
         assert.ok(variant.fits);
         assert.deepEqual(variant.headings, language === 'ko'
-          ? ['탭 관리', '러너 관리'] : ['Tab Management', 'Runner Management']);
+          ? ['러너 관리', '탭 관리'] : ['Runner Management', 'Tab Management']);
         variants.push({ language, theme, ...variant });
         await captureTabMenu(browser, language + '-' + theme);
         await dom.key('.hub-context-menu', 'Escape');
@@ -346,7 +346,7 @@ export const runnerTabMenu = runnerRoot => defineNativeCase({
       };
     });
     assert.ok(menu.fits);
-    assert.deepEqual(menu.labels.slice(0, 2), ['Rename', 'Duplicate Runner tab']);
+    assert.deepEqual(menu.labels.slice(-3, -1), ['Rename', 'Duplicate Runner tab']);
     assert.equal(menu.labels.at(-1), 'Close Tab');
     assert.ok(menu.heights.every(height => height >= 30 && height <= 32));
     assert.equal(menu.separators, 2);

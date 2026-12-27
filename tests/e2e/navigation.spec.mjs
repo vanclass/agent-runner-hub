@@ -211,6 +211,29 @@ test('navigation migrates the active legacy order and carries each visible seque
     grouped: ['2', '1', '3'], migrated: ['2', '3'], names: ['3', '2', '1'], memory: ['3', '2', '1'] });
 });
 
+test('navigation rejects stale new-domain moves without publishing an empty domain', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { RunnerNavigation } = await import('/src/hub/RunnerNavigation.ts');
+    const changes = [];
+    const nav = new RunnerNavigation(() => changes.push(nav.snapshot.customDomains.map(d => d.tabs)));
+    const tabs = ['a', 'b'].map(id => ({ id, name: id }));
+    nav.transition('custom', tabs, 'Default');
+    const source = { domain: nav.snapshot.customDomains[0].id, ids: ['a', 'b'] };
+    const move = { id: 'a', source, newDomain: 'New' };
+    nav.drop(tabs.slice(1), 'custom', move, true);
+    nav.drop(tabs, 'custom', { ...move, id: 'c' }, true);
+    nav.drop(tabs, 'custom', { ...move, source: { ...source, ids: ['b', 'a'] } }, true);
+    nav.restoreDisplay('unified');
+    nav.drop(tabs, 'custom', move, true);
+    nav.restoreDisplay('custom');
+    nav.drop(tabs, 'custom', move, true);
+    nav.drop(tabs, 'custom', move, true);
+    return changes;
+  });
+  expect(result).toEqual([[['a', 'b']], [['b'], ['a']]]);
+});
+
 test('navigation stale drag snapshot rejects removal, membership change and cancellation', async ({ page }) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {

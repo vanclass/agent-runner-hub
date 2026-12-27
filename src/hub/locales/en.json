@@ -1136,6 +1136,7 @@
   },
   "tabMenu": {
     "move": "Move to Domain",
+    "moveNewDomain": "Move to New Domain",
     "duplicate": "Duplicate Runner tab",
     "duplicateRetained": "Duplicate Runner tab",
     "copyFailed": "Could not copy {{setting}}. {{detail}} Check Quick Settings.",

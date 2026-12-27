@@ -84,7 +84,12 @@ test('tab menu and end drop preserve Custom order and the selected peer', async 
   await page.keyboard.press('Escape');
   await display(page, 'custom');
   await row.click({ button: 'right' });
-  await expect(move).toBeDisabled();
+  await move.press('ArrowRight');
+  const flyout = page.locator('.hub-context-flyout');
+  await expect(flyout.getByRole('menuitem')).toHaveAccessibleName('Move to New Domain');
+  await expect(flyout.getByRole('separator')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(move).toBeFocused();
   await page.keyboard.press('Escape');
   await page.locator('.custom-domain-label').click({ button: 'right' });
   await page.getByRole('menuitem', { name: 'Add Domain' }).click();
@@ -101,8 +106,9 @@ test('tab menu and end drop preserve Custom order and the selected peer', async 
       .toHaveText(['Rename', /Move to Domain/, 'Duplicate Runner tab']);
     await move.hover();
     const child = page.locator('.hub-context-flyout [role="menuitem"]');
-    await expect(child).toHaveText([await destination.locator('.custom-domain-label').innerText()]);
-    await child.click();
+    await expect(child.first()).toHaveAccessibleName(await destination.locator('.custom-domain-label').innerText());
+    await expect(child.nth(1)).toHaveAccessibleName('Move to New Domain');
+    await child.first().click();
     await expect(destination.locator(row)).toBeVisible();
     await expect(active).toHaveAttribute('data-runner-id', selected);
     await expect(editor).toHaveValue('keep this peer draft');

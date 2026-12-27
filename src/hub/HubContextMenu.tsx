@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import './hubContextMenu.css';
 
@@ -13,8 +13,9 @@ type ContextMenuAction = {
   select: () => void;
 };
 export type ContextMenuItem = ContextMenuAction | (Omit<ContextMenuAction, 'select'> & {
-  children: readonly ContextMenuAction[];
+  children: readonly ContextMenuChild[];
 });
+export type ContextMenuChild = ContextMenuAction & { separatorBefore?: boolean };
 
 export type ContextMenuAnchor = { x: number; y: number; invoker: HTMLElement };
 
@@ -163,10 +164,16 @@ export function HubContextMenu({ anchor, label, groups, onDismiss, modal }: {
     </div>
     {branch && <div ref={flyout} id={flyoutId} className="hub-context-menu hub-context-flyout"
       role="menu" aria-label={branch.label}>
-      {branch.children.map(item => <button type="button" role="menuitem" tabIndex={-1}
-        title={item.disabledReason} aria-description={item.disabledReason}
-        key={item.id} data-context-item={item.id} disabled={item.disabled}
-        onClick={() => { restoreFocus(); onDismiss(); item.select(); }}>{item.label}</button>)}
+      {branch.children.map((item, index) => <Fragment key={item.id}>
+        {index > 0 && item.separatorBefore && <div role="separator" />}
+        <button type="button" role="menuitem" tabIndex={-1}
+          title={item.disabledReason} aria-description={item.disabledReason}
+          data-context-item={item.id} disabled={item.disabled}
+          onClick={() => { restoreFocus(); onDismiss(); item.select(); }}>
+          {item.icon && <span className="hub-context-menu-icon" aria-hidden="true">{item.icon}</span>}
+          {item.label}
+        </button>
+      </Fragment>)}
     </div>}
   </div>, modal ?? invoker.closest('.hub') ?? document.body);
 }

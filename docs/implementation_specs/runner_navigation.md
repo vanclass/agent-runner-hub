@@ -52,6 +52,10 @@ Returning to one Custom domain keeps the incoming sequence. With multiple domain
 
 ## Ordering and interaction
 
+The Runner tab menu omits Move to Domain in Unified. By Execution Mode lists eligible destinations in display order and disables the command when none remain. Custom always offers Move to New Domain after the existing destinations, with a separator only when there are other choices.
+
+RunnerNavigation checks the invoking tab and captured source against current membership before inserting the new domain immediately after the source. It saves the layout through the same placement path as a cross-domain drop, including when the source becomes empty. The new heading opens in the existing inline editor. Escape keeps the localized default name and the completed move.
+
 [Duplicate Runner tab](runner_session_config.md#duplicating-a-runner-tab) inserts a fresh UUID directly after the source in the active layout. A later return to multiple Custom domains uses only the current names. RunnerNavigation resolves creation-order fallbacks before inserting. It uses the displayed mode group as a placement request, including for a manually moved source. Placement alone grants no configuration or execution authority. The existing workspace presentation record preserves the new order.
 
 Sidebar tracks a primary mouse press on the Runner tab's selection control with Pointer Events and pointer capture. At the drag threshold, a floating preview follows the pointer with the tab's Provider, avatar, status, name and unread indicator when available. The source row goes vacant while retaining capture. In the same list, neighboring rows slide into the vacated space as a single tab-sized insertion space moves to the prospective position. Across eligible lists, the source stays subdued while the destination opens space before a row or at the end. The preview and insertion space ignore pointer input.
