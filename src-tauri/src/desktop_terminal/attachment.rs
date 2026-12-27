@@ -114,7 +114,7 @@ impl Sessions {
         let mut sessions = self.sessions.lock().unwrap();
         // A restart can race the old document's final release message.
         sessions.retain(|_, session| {
-            !session.releasable.load(Ordering::Acquire) || candidate.tab.is_none()
+            !session.releasable() || candidate.tab.is_none()
                 || session.binding.lock().unwrap().tab != candidate.tab
         });
         for session in sessions.values() {
@@ -148,7 +148,7 @@ impl Sessions {
 
     pub(super) fn release_settled(&self, id: &str) {
         let mut sessions = self.sessions.lock().unwrap();
-        if sessions.get(id).is_some_and(|s| s.releasable.load(Ordering::Acquire)) {
+        if sessions.get(id).is_some_and(|s| s.releasable()) {
             sessions.remove(id);
             self.activity_changed();
         }

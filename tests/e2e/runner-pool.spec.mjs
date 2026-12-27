@@ -256,35 +256,52 @@ test('failed close retains the exact Runner for retry while standby remains assi
   await page.evaluate(() => window.__spares.dispose());
 });
 
-test('settled process awaiting output cannot be retried or released ahead of Exit', async ({ page }) => {
+async function delayClose(page, confirmed) {
   await transport(page, undefined, { auto: true, work: true }); await spareOwner(page);
   await page.clock.install();
-  await page.evaluate(async () => {
+  await page.evaluate(async confirmed => {
     const owner = window.__spares, native = window.__TAURI_INTERNALS__, invoke = native.invoke;
     const { session, launched } = owner.create('/fixture/install');
     await launched;
     const id = session.control.sessionId;
-    window.__drain = { id, session, calls: 0 };
+    window.__deferredClose = { session, id, calls: 0 };
     native.invoke = async (command, args) => {
       if (command !== 'pty_close' || args.id !== id) return invoke(command, args);
-      window.__drain.calls++;
-      window.__nativeFixture.sessions.get(id).channel.onmessage({ type: 'draining', id });
+      window.__deferredClose.calls++;
+      if (confirmed) window.__nativeFixture.sessions.get(id).channel.onmessage({ type: 'draining', id });
       return false;
     };
     owner.close(session.view.id);
-  });
+  }, confirmed);
   await page.clock.runFor(11000);
+}
+
+test('late ordered Exit resolves an unconfirmed close without another termination request', async ({ page }) => {
+  await delayClose(page, false);
   expect(await page.evaluate(() => {
-    const { session, id } = window.__drain;
+    const { session } = window.__deferredClose;
+    return window.__spares.getFailure(session.view.id) === session;
+  })).toBe(true);
+  await page.evaluate(() => window.__nativeFixture.exit(window.__deferredClose.id, 0));
+  await expect.poll(() => page.evaluate(() => [window.__spares.failures.length, !!window.__deferredClose.session.retiredTab,
+    window.__deferredClose.calls])).toEqual([0, false, 1]);
+  await page.evaluate(() => window.__spares.dispose());
+});
+
+test('settled process awaiting output cannot be retried or released ahead of Exit', async ({ page }) => {
+  await delayClose(page, true);
+  expect(await page.evaluate(() => {
+    const { session, id } = window.__deferredClose;
     const owner = window.__spares, retained = owner.getFailure(session.view.id);
     owner.retryFailure(session.view.id);
     window.__nativeFixture.emit(id, 'last output');
-    return [retained === session, session.canRetryTermination, session.terminationIssue?.key, window.__drain.calls];
-  })).toEqual([true, false, 'tabs.states.synchronizing', 1]);
-  await page.evaluate(() => window.__nativeFixture.exit(window.__drain.id, 0));
-  await expect.poll(() => page.evaluate(() => window.__spares.failures.length)).toBe(0);
+    return [retained === session, session.canRetryTermination, session.terminationIssue?.key, window.__deferredClose.calls, !!session.retiredTab];
+  })).toEqual([false, false, undefined, 1, true]);
+  await page.evaluate(() => window.__nativeFixture.exit(window.__deferredClose.id, 0));
+  await expect.poll(() => page.evaluate(() => [window.__spares.failures.length, !!window.__deferredClose.session.retiredTab])).toEqual([0, false]);
   await page.evaluate(() => window.__spares.dispose());
 });
+
 test('failed standby promotion terminates the acquired Runner', async ({ page }) => {
   await transport(page, undefined, { auto: true, work: true }); await spareOwner(page); await prepareSpare(page);
   await expect.poll(() => page.evaluate(() => window.__spares.poolSnapshot.state)).toBe('ready');

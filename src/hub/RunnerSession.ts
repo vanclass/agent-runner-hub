@@ -94,7 +94,7 @@ export class RunnerSession {
   }
   get replacementReady() {
     const { observation, deliveryIncomplete } = this.control.snapshot;
-    return this.process.running && !this.view.closing && this.control.observationFresh
+    return this.process.running && !!this.control.authenticatedConnection && this.control.observationFresh
       && !deliveryIncomplete && !!observation && observation.execution.lifecycle_state !== 'INTERACTIVE_STARTING';
   }
   private connected = false;
@@ -383,7 +383,7 @@ export class RunnerSession {
     this.process = new RunnerProcess(this.control, event => {
       if (this.disposed) return;
       if (event.kind === 'exit') this.processExited(event.exit);
-      else if (event.kind === 'draining') this.changed();
+      else if (event.kind === 'draining' || event.kind === 'close-complete') this.changed();
       else if (event.kind === 'started') {
         this.restoration.markPrevious(notifications);
         this.update({ status: 'running', exitCode: undefined });
@@ -687,15 +687,13 @@ export class RunnerSession {
     }
   }
 
-  async closeTab(observeOnly = false) {
+  closeTab(observeOnly = false) {
     if (!this.disposed) {
       this.output.retireWait(true);
       this.control.tabClosing = true;
       this.update({ closing: true });
     }
-    const settled = await this.process.close(observeOnly);
-    if (!this.disposed) this.changed();
-    return settled;
+    return this.process.close(observeOnly);
   }
   closeFailure(reason: unknown) {
     const detail = errorText(reason);

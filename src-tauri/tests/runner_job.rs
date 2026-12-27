@@ -15,7 +15,7 @@ impl Directory {
     fn new() -> Self {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../temp");
         fs::create_dir_all(&root).unwrap();
-        let name = format!("job-fixture-{}-{}", std::process::id(),
+        let name = format!("job-fixture-{}-{:?}-{}", std::process::id(), thread::current().id(),
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
         let path = root.join(name);
         fs::create_dir(&path).unwrap();

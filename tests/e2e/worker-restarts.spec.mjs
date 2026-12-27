@@ -102,6 +102,57 @@ for (const [language, theme] of [['ko', 'black'], ['en', 'light']]) {
   });
 }
 
+test('two Workers succeed while standby lacks authenticated observation and replenishes independently', async ({ page }, info) => {
+  await setup(page, true, { pendingStartups: ['pty-2'] });
+  await page.clock.install();
+  await page.evaluate(async () => {
+    const { RunnerPool } = await import('/src/hub/RunnerPool.ts');
+    const capture = RunnerPool.prototype.restartTargets;
+    RunnerPool.prototype.restartTargets = function () {
+      window.testPool = this;
+      return capture.call(this);
+    };
+    window.__nativeFixture.emit('pty-1', 'original standby log\r\n');
+  });
+  await command(page);
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.observed.has('pty-2'))).toBe(true);
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture;
+    f.emit('pty-2', 'Runner ready (terminal only)\r\n');
+    Object.assign(f.sessions.get('pty-2').control, { state: 'ready', unverified: true });
+    await f.publish('pty-2');
+  });
+  await resolve(page, 0, [worker(7, 1, 'restarting'), worker(8, 1, 'restarting')]);
+  await publish(page, worker(7, 2, 'restarted', { replacementId: 9 }), worker(8, 2, 'restarted', { replacementId: 10 }));
+  await page.locator('.operation-toggle').click();
+  const group = groups(page), progress = group.locator('.operation-group-row .operation-target');
+  await expect(progress).toHaveText('2 / 3');
+  await page.clock.fastForward(41000);
+  await expect(progress).toHaveText('3 / 3');
+  await group.locator('.operation-group-row').click();
+  await expect(group.locator('.operation-counts')).toContainText('2 succeeded');
+  await expect(group.locator('.operation-counts')).toContainText('1 uncertain');
+  const workers = group.locator('[data-operation-id^="restart:worker:"]');
+  await expect(workers.locator('.operation-target')).toHaveText(['#7 → #9', '#8 → #10']);
+  await expect(workers.locator('.operation-outcome')).toHaveText(['Restart complete', 'Restart complete']);
+  const standby = group.locator('.operation-children > [data-status="problem"]');
+  await expect(standby.locator('.operation-outcome')).toHaveText('Restart unconfirmed');
+  await standby.locator('.operation-row').click();
+  const detail = standby.locator('pre');
+  await expect(detail).toContainText('Fresh authenticated observation unavailable');
+  await expect(detail).toContainText('original standby log');
+  await expect(detail).toContainText('Runner ready (terminal only)');
+  await expect(page.locator('.termination-failures')).toHaveCount(0);
+  expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-1', 'pty-2']);
+  await page.clock.fastForward(5100);
+  await expect.poll(() => page.evaluate(() => window.testPool.snapshot.state)).toBe('ready');
+  await expect(detail).toContainText('original standby log');
+  await expect(page.locator('.termination-failures')).toHaveCount(0);
+  await info.attach('replenished', { body: await page.screenshot(), contentType: 'image/png' });
+  await group.locator(':scope > .operation-detail button').click();
+  await expect(group).toHaveCount(0);
+});
+
 test('empty and overlapping menu commands join outstanding work and capture ready replacements once', async ({ page }) => {
   await setup(page, false);
   for (const id of ['restart-all', 'restart-standby']) {

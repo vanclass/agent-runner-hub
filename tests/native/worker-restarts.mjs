@@ -92,6 +92,7 @@ nativeSuite([{
     assert.ok(active.rows.some(row => row.state === 'pending' && row.id.endsWith(':' + inventoryReply.worker)));
     await retired();
     const dedicated = await inventory();
+    assert.equal(await browser.execute(() => document.querySelectorAll('.termination-failures').length), 0);
     const after = await pool();
     assert.ok(after.every(p => !initial.some(old => old.pid === p.pid)));
     const visible = rows => rows.filter(row => row.tab === tab);

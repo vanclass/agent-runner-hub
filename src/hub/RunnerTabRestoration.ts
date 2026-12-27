@@ -28,6 +28,30 @@ export function failureRecord(value: unknown): RunnerFailure | undefined {
     truncated: truncated || output.length > maxOutputCharacters };
 }
 
+export function terminalTail(terminal: Terminal, start = 0) {
+  const buffer = terminal.buffer.active;
+  const lines: string[] = [];
+  let remaining = maxOutputCharacters;
+  let truncated = false;
+  const first = Math.max(0, start);
+  for (let index = buffer.length - 1; index >= first; index--) {
+    const line = buffer.getLine(index)?.translateToString(true) ?? '';
+    if (!lines.length && !line) continue;
+    if (line.length > remaining) {
+      if (remaining) lines.push(line.slice(-remaining));
+      truncated = true;
+      break;
+    }
+    lines.push(line);
+    remaining -= line.length + 1;
+    if (remaining < 0) {
+      truncated = index > first;
+      break;
+    }
+  }
+  return { output: lines.reverse().join('\n'), truncated };
+}
+
 export class RunnerTabRestoration {
   private readonly observedAdmissions = new WeakSet<WorkAttempt>();
   private subsequentWorkAdmitted = false;
@@ -116,27 +140,7 @@ export class RunnerTabRestoration {
 
   private capture(notifications: RunnerStatusNotifications, terminal: Terminal, exitCode: number | null,
     diagnostic: FailureDiagnostic, start = 0, truncation = {}) {
-    const buffer = terminal.buffer.active;
-    const lines: string[] = [];
-    let remaining = maxOutputCharacters;
-    let truncated = false;
-    const first = Math.max(0, start);
-    for (let index = buffer.length - 1; index >= first; index--) {
-      const line = buffer.getLine(index)?.translateToString(true) ?? '';
-      if (!lines.length && !line) continue;
-      if (line.length > remaining) {
-        if (remaining) lines.push(line.slice(-remaining));
-        truncated = true;
-        break;
-      }
-      lines.push(line);
-      remaining -= line.length + 1;
-      if (remaining < 0) {
-        truncated = index > first;
-        break;
-      }
-    }
-    const failure = { exitCode, output: lines.reverse().join('\n'), truncated };
+    const failure = { exitCode, ...terminalTail(terminal, start) };
     return this.present(notifications, diagnostic.source, failure, diagnostic.text, truncation);
   }
 

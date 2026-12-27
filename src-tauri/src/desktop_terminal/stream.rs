@@ -70,12 +70,21 @@ struct History {
     size: (u16, u16),
     provenance: Option<PtyProvenance>,
     high: u64,
+    termination_confirmed: bool,
     exit: Option<PtyEvent>,
     receipts: VecDeque<Receipt>,
     subscriber: Option<Subscriber>,
 }
 
 impl History {
+    fn confirm_termination(&mut self) {
+        self.termination_confirmed = true;
+        if let Some(PtyEvent::Exit { settled, termination_error, .. }) = &mut self.exit {
+            *settled = true;
+            *termination_error = None;
+        }
+    }
+
     fn trim(&mut self) {
         while self.retained > self.limit && self.chunks.len() > 1 {
             self.retained -= self.chunks.pop_front().unwrap().cost();
@@ -87,8 +96,8 @@ impl History {
         let epoch = sub.epoch;
         let sink = sub.sink.clone();
         let pending = sub.parsed < self.high || sub.control_sent || !sub.updates.is_empty() || sub.activity.is_some();
-        let event = if pending && !sub.draining && sub.fence.is_none()
-            && matches!(self.exit, Some(PtyEvent::Exit { settled: true, .. })) {
+        let event = if !sub.draining && sub.fence.is_none() && self.termination_confirmed
+            && (pending || self.exit.is_none()) {
             sub.draining = true;
             PtyEvent::Draining { id: id.into() }
         } else if !sub.control_sent && (!sub.updates.is_empty() || sub.activity.is_some()) {
@@ -267,9 +276,19 @@ impl Stream {
         self.signal();
     }
 
+    pub fn confirm_termination(&self) {
+        let mut state = self.history.lock().unwrap();
+        state.confirm_termination();
+        self.signal();
+    }
+
     pub fn finish(&self, exit: PtyEvent) {
         let mut state = self.history.lock().unwrap();
         state.exit = Some(exit);
+        // Explicit close may have settled the job while root exit was joining the reader.
+        if state.termination_confirmed || matches!(state.exit, Some(PtyEvent::Exit { settled: true, .. })) {
+            state.confirm_termination();
+        }
         self.signal();
     }
 }

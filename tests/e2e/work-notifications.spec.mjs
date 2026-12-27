@@ -372,11 +372,12 @@ test('retained menu restores its checkpoint without a live recent-work record an
   const menu = await openTabMenu(row);
   await expect(menu.locator('.hub-context-menu-detail')).toHaveText('original-session');
   await expect(menu.locator('[data-context-item="retryTermination"]')).toBeVisible();
-  await page.evaluate(() => window.retainedEvent({ type: 'draining' }));
-  await expect(menu.locator('.hub-context-menu-heading')).toHaveText(['Workload', 'Tab Management']);
+  await expect(menu.locator('.hub-context-menu-heading')).toHaveText(['Workload', 'Runner Management', 'Tab Management']);
   await menu.locator('[data-context-item="export"]').click();
   await expect.poll(() => page.evaluate(() => window.exportFixture.requests.filter(r => r.method === 'export.start')))
     .toMatchObject([{ params: { workload: { identity: 'original-session' } } }]);
+  await page.evaluate(() => window.retainedEvent({ type: 'draining' }));
+  await expect(row).toHaveCount(0);
   await page.evaluate(() => window.retainedEvent({ type: 'exit', settled: true, code: 0 }));
   await expect(row).toHaveCount(0);
 });

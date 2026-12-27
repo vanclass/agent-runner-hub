@@ -1024,6 +1024,8 @@
     "worker": "External Worker",
     "workerCommand": "External Worker restart",
     "workerDiagnostic": "External Worker {{ids}}\n{{detail}}",
+    "originalOutput": "{{detail}}\n\nPrevious Runner output\n{{notice}}{{output}}",
+    "replacementOutput": "{{detail}}\n\nReplacement Runner output\n{{notice}}{{output}}",
     "observationFailed": "Restart observation failed\n{{detail}}",
     "requestFailed": "External Worker restart request unconfirmed\n{{detail}}",
     "workerStatus": {

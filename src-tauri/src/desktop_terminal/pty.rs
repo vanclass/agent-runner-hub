@@ -70,7 +70,7 @@ pub struct Session {
     binding: Mutex<attachment::Binding>,
     pid: AtomicU64,
     started_process: AtomicBool,
-    releasable: AtomicBool,
+    cleanup_complete: AtomicBool,
 }
 
 fn size(cols: u16, rows: u16) -> Result<PtySize, String> {
@@ -301,6 +301,30 @@ impl Session {
         if let Some(control) = client { control.close(); }
     }
 
+    fn releasable(&self) -> bool {
+        self.exit_finished.load(Ordering::Acquire) && self.cleanup_complete.load(Ordering::Acquire)
+    }
+
+    fn confirmed(&self, contained: bool) -> Option<String> {
+        self.killer.lock().unwrap().take();
+        if !contained {
+            self.cleanup_complete.store(true, Ordering::Release);
+            return None;
+        }
+        #[cfg(windows)]
+        let cleanup = {
+            let mut clipboard = self.clipboard.lock().unwrap();
+            if self.cleanup_complete.load(Ordering::Acquire) { return None; }
+            let error = clipboard.release_after_termination().err();
+            if error.is_none() { self.cleanup_complete.store(true, Ordering::Release); }
+            error
+        };
+        #[cfg(not(windows))]
+        let cleanup: Option<String> = None;
+        self.stream.confirm_termination();
+        cleanup
+    }
+
     pub fn close(&self) -> Result<(), String> {
         self.closing.store(true, Ordering::Release);
         {
@@ -310,14 +334,18 @@ impl Session {
         #[cfg(windows)]
         self.stop_control();
         #[cfg(windows)]
-        if let Some(job) = self.job.lock().map_err(|e| e.to_string())?.as_ref() {
-            // A successful job teardown already terminated the root. TerminateProcess
-            // can reject a second request while that process is finishing termination.
-            let result = job.terminate();
-            if result.is_err() {
-                if let Some(killer) = self.killer.lock().map_err(|e| e.to_string())?.as_mut() { let _ = killer.kill(); }
+        {
+            // An empty job before spawn cannot confirm a process that's still being created.
+            let started = self.started_process.load(Ordering::Acquire);
+            let containment = self.job.lock().map_err(|e| e.to_string())?.as_ref().map(|job| job.terminate());
+            if let Some(result) = containment {
+                if result.is_err() {
+                    if let Some(killer) = self.killer.lock().map_err(|e| e.to_string())?.as_mut() { let _ = killer.kill(); }
+                } else if started {
+                    if let Some(error) = self.confirmed(true) { eprintln!("PTY clipboard cleanup: {error}"); }
+                }
+                return result;
             }
-            return result;
         }
         self.killer.lock().map_err(|e| e.to_string())?.as_mut().map_or(Ok(()), ProcessKiller::kill)
     }
@@ -354,16 +382,7 @@ impl Sessions {
                 .map(|(id, s)| (id.clone(), s.clone())).collect::<Vec<_>>()
         };
         for (id, session) in sessions {
-            match self.close(&id, &session, true) {
-                Err(error) => eprintln!("PTY termination: {error}"),
-                #[cfg(windows)]
-                Ok(false) if session.job.lock().unwrap().is_some() => {
-                    if let Err(error) = session.clipboard.lock().unwrap().release_after_termination() {
-                        eprintln!("PTY clipboard cleanup: {error}");
-                    }
-                }
-                Ok(_) => {}
-            }
+            if let Err(error) = self.close(&id, &session, true) { eprintln!("PTY termination: {error}"); }
         }
     }
 
@@ -377,7 +396,7 @@ impl Sessions {
             #[cfg(windows)] clipboard: Mutex::new(clipboard::ClipboardFiles::default()),
             startup_ready: Mutex::new(!cfg!(windows)), started: Condvar::new(),
             stream: stream::Stream::new(id.clone()), binding: Mutex::new(binding),
-            pid: AtomicU64::new(0), started_process: AtomicBool::new(false), releasable: AtomicBool::new(false) });
+            pid: AtomicU64::new(0), started_process: AtomicBool::new(false), cleanup_complete: AtomicBool::new(false) });
         let mut sessions = self.sessions.lock().map_err(|e| e.to_string())?;
         sessions.insert(id.clone(), session.clone());
         self.activity_changed();
@@ -391,10 +410,7 @@ impl Sessions {
         // Only a failed Exit needs a second settlement path. A successful Exit
         // may still be queued behind terminal receipts, including during replay.
         if exit_received && session.exit_finished.load(Ordering::Acquire) && session.job.lock().unwrap().is_some() {
-            match session.clipboard.lock().unwrap().release_after_termination() {
-                Ok(()) => { self.sessions.lock().unwrap().remove(id); self.activity_changed(); }
-                Err(error) => eprintln!("PTY clipboard cleanup: {error}"),
-            }
+            self.release_settled(id);
             return Ok(true);
         }
         let _ = (id, exit_received);
@@ -479,7 +495,7 @@ impl Sessions {
                     *output_session.startup_ready.lock().unwrap() = true;
                     output_session.started.notify_all();
                 }
-                if forwarded.is_empty() || output_session.closing.load(Ordering::Acquire) { continue; }
+                if forwarded.is_empty() { continue; }
                 output_session.stream.append(forwarded, provenance.take());
             }
             delivery_error.map_or(Ok(()), Err)
@@ -545,25 +561,19 @@ impl Sessions {
             #[cfg(not(windows))]
             let containment: Option<Result<(), String>> = None;
             let settled = containment.as_ref().map_or(status.is_ok(), Result::is_ok);
+            let cleanup = if settled { session.confirmed(containment.is_some()) } else { None };
             let termination_error = containment.and_then(Result::err);
-            #[cfg(windows)]
-            let cleanup = if settled { session.clipboard.lock().unwrap().release_after_termination().err() } else { None };
-            #[cfg(not(windows))]
-            let cleanup = None;
             // Close ConPTY away from its reader while that reader can still drain output.
             session.master.lock().unwrap().take();
             session.writer.lock().unwrap().take();
             *session.startup_ready.lock().unwrap() = true;
             session.started.notify_all();
-            if settled { session.killer.lock().unwrap().take(); }
             let read_result = output.join().unwrap_or_else(|_| Err("PTY reader panicked".into()));
-            let retain = !settled || cleanup.is_some();
             let error = startup_error.or_else(|| status.as_ref().err().map(ToString::to_string))
                 .or_else(|| read_result.err()).or(cleanup);
             let code = status.ok().map(|s| s.exit_code());
             let control = session.control_snapshot().ok();
             session.exit_finished.store(true, Ordering::Release);
-            session.releasable.store(!retain, Ordering::Release);
             session.stream.finish(PtyEvent::Exit { id: exit_id, code, error, settled, termination_error, control });
             #[cfg(windows)]
             if let Some(tray) = tray { let _ = tray.try_send(()); }

@@ -1024,6 +1024,8 @@
     "worker": "외부 워커",
     "workerCommand": "외부 워커 재시작",
     "workerDiagnostic": "외부 워커 {{ids}}\n{{detail}}",
+    "originalOutput": "{{detail}}\n\n이전 러너 출력\n{{notice}}{{output}}",
+    "replacementOutput": "{{detail}}\n\n교체 러너 출력\n{{notice}}{{output}}",
     "observationFailed": "재시작 상태 수신 실패\n{{detail}}",
     "requestFailed": "외부 워커 재시작 요청 접수 미확인\n{{detail}}",
     "workerStatus": {

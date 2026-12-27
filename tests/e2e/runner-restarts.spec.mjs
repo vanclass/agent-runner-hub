@@ -822,6 +822,49 @@ for (const path of ['visible', 'speculative']) {
   });
 }
 
+test('standby startup observation waits for the native open identity before evaluating buffered evidence', async ({ page }) => {
+  await owner(page, 0);
+  await page.evaluate(() => window.__restartOwner.setInstallation({ root: '/fixture/install', python: '/fixture/python' }));
+  await expect.poll(() => page.evaluate(() => window.__restartOwner.poolSnapshot.state)).toBe('ready');
+  await page.clock.install();
+  await page.evaluate(() => {
+    const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+    native.invoke = async (command, args) => {
+      const id = await invoke(command, args);
+      if (command === 'pty_open' && id === 'pty-2')
+        await new Promise(resolve => { window.bindReplacement = resolve; });
+      return id;
+    };
+    window.__restartOwner.restarts.restartAll('standby');
+  });
+  await expect.poll(() => replacementObserved(page)).toBe(true);
+  await page.clock.fastForward(41000);
+  await page.evaluate(() => window.bindReplacement());
+  await expect.poll(async () => (await snapshot(page)).restarted).toBe(1);
+  await expect.poll(() => page.evaluate(() => window.__restartOwner.poolSnapshot.state)).toBe('ready');
+  expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-1']);
+  await cleanup(page);
+});
+
+test('authenticated standby restart completes while assignment awaits account setup', async ({ page }) => {
+  await replacement(page, 'speculative');
+  await expect.poll(() => replacementObserved(page)).toBe(true);
+  await page.evaluate(() => {
+    window.__nativeFixture.sessions.get('pty-2').control.observation.attention.account_setup_required = true;
+  });
+  await page.evaluate(releaseReplacement);
+  await expect.poll(async () => (await snapshot(page)).restarted).toBe(1);
+  expect(await page.evaluate(() => window.__restartOwner.poolSnapshot.state)).toBe('unavailable');
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture;
+    f.sessions.get('pty-2').control.observation.attention.account_setup_required = false;
+    await f.publish('pty-2', true);
+  });
+  await expect.poll(() => page.evaluate(() => window.__restartOwner.poolSnapshot.state)).toBe('ready');
+  expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-1']);
+  await cleanup(page);
+});
+
 async function answerWarning(page, accepted) {
   await expect.poll(() => page.evaluate(() => !!window.__restartOwner.restarts.warning)).toBe(true);
   await page.evaluate(accepted => window.__restartOwner.restarts.warning.answer(accepted), accepted);
@@ -905,7 +948,7 @@ for (const path of ['visible', 'speculative']) {
       expect(await page.evaluate(path => {
         const o = window.__restartOwner, original = window.__originals[0];
         return path === 'visible' ? o.get(original.view.id)?.terminal === original.terminal
-          : o.failures.length > 0;
+          : o.failures.length === 0 && !!o.restarts.snapshot.failures[0]?.detail;
       }, path)).toBe(true);
       await cleanup(page);
     });
@@ -1225,8 +1268,33 @@ test('global restart excludes closed Runners and replaces visible and prepared R
   expect(await page.evaluate(() => [...new Set(window.__nativeFixture.closed)].length)).toBe(8);
 });
 
+test('standby replacement keeps only its own unresolved process until retry', async ({ page }) => {
+  await replacement(page, 'speculative');
+  await expect.poll(() => replacementObserved(page)).toBe(true);
+  await page.evaluate(async () => {
+    const native = window.__TAURI_INTERNALS__, invoke = native.invoke, f = window.__nativeFixture;
+    native.invoke = (command, args) => {
+      if (command !== 'pty_close' || args.id !== 'pty-2') return invoke(command, args);
+      native.invoke = invoke;
+      throw { code: 'termination-failed', detail: 'descendants still active' };
+    };
+    Object.assign(f.sessions.get('pty-2').control, { state: 'disconnected', detail: 'startup disconnected' });
+    await f.publish('pty-2');
+  });
+  await expect.poll(async () => (await snapshot(page)).unconfirmed).toBe(1);
+  const before = await snapshot(page);
+  expect(JSON.stringify(before.items)).toContain('startup disconnected');
+  expect(await page.evaluate(() => window.__restartOwner.failures.map(row =>
+    window.__restartOwner.getFailure(row.id).control.sessionId))).toEqual(['pty-2']);
+  await page.evaluate(() => window.__restartOwner.retryFailure(window.__restartOwner.failures[0].id));
+  await expect.poll(() => page.evaluate(() => window.__restartOwner.failures.length)).toBe(0);
+  expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-1', 'pty-2']);
+  expect((await snapshot(page)).items).toEqual(before.items);
+  await cleanup(page);
+});
+
 for (const failure of ['cleanup', 'launch', 'post-open']) {
-  test(`global restart speculative owner retains ${failure} failure resources without success`, async ({ page }) => {
+  test(`global restart speculative owner retains only unresolved cleanup after ${failure}`, async ({ page }) => {
     await owner(page, 0);
     await page.evaluate(() => {
       window.__restartEvents = [];
@@ -1235,6 +1303,7 @@ for (const failure of ['cleanup', 'launch', 'post-open']) {
     await page.evaluate(() => window.__restartOwner.setInstallation({ root: '/fixture/install', python: '/fixture/python' }));
     await expect.poll(() => page.evaluate(() => window.__restartOwner.poolSnapshot.state)).toBe('ready');
     await page.evaluate(failure => {
+      window.__nativeFixture.emit('pty-1', 'before standby restart\r\n');
       const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
       window.__restoreInvoke = () => { native.invoke = invoke; };
       native.invoke = async (command, args) => {
@@ -1254,16 +1323,10 @@ for (const failure of ['cleanup', 'launch', 'post-open']) {
     await expect.poll(async () => (await snapshot(page))[failure === 'post-open' ? 'unconfirmed' : 'failed']).toBe(1);
     expect((await snapshot(page)).restarted).toBe(0);
     expect(await page.evaluate(() => window.__restartEvents)).toEqual(['spare-prepared', 'spare-failed']);
-    expect(await page.evaluate(() => window.__restartOwner.failures.length)).toBe(failure === 'cleanup' ? 1 : 2);
-    if (failure !== 'cleanup') {
-      expect(await page.evaluate(() => {
-        const owner = window.__restartOwner;
-        const original = owner.failures.find(row => owner.getFailure(row.id).control.sessionId === 'pty-1');
-        if (!original || !owner.canDismissFailure(original.id)) return false;
-        owner.dismissFailure(original.id);
-        return !owner.getFailure(original.id) && owner.failures.length === 1;
-      })).toBe(true);
-    }
+    const diagnostic = JSON.stringify((await snapshot(page)).items[0].detail);
+    expect(diagnostic).toContain('before standby restart');
+    if (failure === 'cleanup') expect(diagnostic).toContain('owned spare cleanup failure');
+    expect(await page.evaluate(() => window.__restartOwner.failures.length)).toBe(failure === 'cleanup' ? 1 : 0);
     const settled = failure === 'cleanup' ? [] : failure === 'launch' ? ['pty-1'] : ['pty-1', 'pty-2'];
     expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual(settled);
     const closed = await page.evaluate(async () => {

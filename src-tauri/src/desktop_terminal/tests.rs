@@ -147,6 +147,28 @@ fn child_fixture() {
 }
 
 #[test]
+fn confirmed_close_reconciles_late_failed_exit_without_losing_output() {
+    for retry_after_finish in [false, true] {
+        let h = Harness::new();
+        let (id, s) = h.reserve().unwrap();
+        let next = || h.events.recv_timeout(Duration::from_secs(5)).unwrap();
+        s.stream.append(b"first".to_vec(), None);
+        assert!(matches!(next(), PtyEvent::Output { sequence: 1, .. }));
+        if !retry_after_finish { s.confirmed(true); }
+        s.stream.append(b"last".to_vec(), None);
+        s.stream.finish(PtyEvent::Exit { id, code: Some(1), settled: false, error: Some("read".into()),
+            termination_error: Some("earlier failure".into()), control: None });
+        if retry_after_finish { s.confirmed(true); }
+        assert!(matches!(next(), PtyEvent::Draining { .. }));
+        s.acknowledge(1, 1).unwrap();
+        assert!(matches!(next(), PtyEvent::Output { sequence: 2, .. }));
+        s.acknowledge(1, 2).unwrap();
+        assert!(matches!(next(), PtyEvent::Exit { settled: true, termination_error: None,
+            error: Some(error), .. } if error == "read"));
+    }
+}
+
+#[test]
 fn settlement_does_not_overtake_outstanding_output() {
     let h = Harness::new();
     let (id, s) = h.reserve().unwrap();

@@ -1,16 +1,16 @@
 
 import { errorText, msg, type HubText } from './i18n';
-import type { RestartProblem } from './RunnerRestarts';
+import { terminalTail } from './RunnerTabRestoration';
 import type { RunnerSession } from './RunnerSession';
 import { controlTiming } from './runnerControlTransport';
 import { idleReason } from './singleEntry';
 import type { RunnerInstallation } from './runnerInstallation';
-import { sessionRestartTarget, type RestartTarget } from './RunnerRestarts';
+import { sessionRestartTarget, type RestartProblem, type RestartTarget } from './RunnerRestarts';
 
 type Installation = Readonly<RunnerInstallation>;
 type PoolState = 'opening' | 'preparing' | 'pooled' | 'acquiring'
-  | 'restarting' | 'cleaning' | 'cleanup-failed' | 'restart-failed';
-type PreparationResult = 'ready' | 'removed' | RestartProblem;
+  | 'restarting' | 'cleaning' | 'cleanup-failed';
+type PreparationResult = 'restarted' | 'removed' | RestartProblem;
 type Member = {
   id: string;
   session: RunnerSession;
@@ -20,7 +20,6 @@ type Member = {
   deadline?: ReturnType<typeof setTimeout>;
   restartPending?: boolean;
   prepared?: boolean;
-  cleanupDetail?: HubText;
   dismissed?: boolean;
   finish?: (result: PreparationResult) => void;
 };
@@ -50,8 +49,7 @@ function canonicalReason(session: RunnerSession) {
     ? msg('runtime.entry.settingsIncomplete') : '';
 }
 
-function failureReason({ session, finish }: Member) {
-  if (finish) return session.replacementProblem?.detail ?? '';
+function failureReason({ session }: Member) {
   if (session.view.status === 'failed' || session.view.status === 'exited' || session.view.detail)
     return session.view.detail || msg('spare.exited');
   if (session.control.connectionFailed)
@@ -62,6 +60,14 @@ function failureReason({ session, finish }: Member) {
 function readinessReason({ session }: Member) {
   return canonicalReason(session) || (!session.input.canSubmit || !session.assignmentAvailable
     || session.control.busy ? msg('spare.inputUnavailable') : '');
+}
+
+function withOutput(problem: RestartProblem, tail: ReturnType<typeof terminalTail>, original: boolean): RestartProblem {
+  if (!tail.output) return problem;
+  return { state: problem.state, detail: msg(original ? 'restart.originalOutput' : 'restart.replacementOutput', {
+    detail: problem.detail, output: tail.truncated ? '\n' + tail.output : tail.output,
+    notice: tail.truncated ? msg('lifecycle.crashOutputTruncated') : '',
+  }) };
 }
 
 function installationFailure(reason: HubText) {
@@ -97,12 +103,12 @@ export class RunnerPool {
     const members = [...this.members.values()];
     if (members.some(member => this.assignable(member)))
       return { state: 'ready', installation, detail: msg('spare.ready') } as const;
-    const cleanup = members.find(member => member.state === 'cleanup-failed');
+    const cleanup = members.find(member => member.state === 'cleanup-failed')?.session.terminationIssue;
     const setup = members.find(member => member.state === 'pooled' && this.awaitingSetup(member));
     const reason = this.installationBlock || this.lastFailure || (setup && canonicalReason(setup.session));
     if (cleanup || reason || !installation)
-      return { state: 'unavailable', installation, detail: cleanup?.cleanupDetail
-        ? msg('spare.cleanupFailed', { reason: cleanup.cleanupDetail })
+      return { state: 'unavailable', installation, detail: cleanup
+        ? msg('spare.cleanupFailed', { reason: cleanup })
         : reason ? msg('spare.unavailable', { reason }) : msg('spare.verify') } as const;
     const preparing = members.some(member => member.state === 'opening' || member.state === 'preparing'
       || member.state === 'restarting');
@@ -202,13 +208,8 @@ export class RunnerPool {
       this.clearRetry();
       return;
     }
-    if (!this.retry && !members.some(member => this.coversPreparation(member)))
+    if (!this.retry && members.every(member => member.state === 'acquiring'))
       this.launch(this.verified.root, this.verified);
-  }
-
-  private coversPreparation(member: Member) {
-    if (member.state === 'restart-failed' || member.state === 'acquiring') return false;
-    return true;
   }
 
   async adopt(existing: import('./hubAttachment').Member, installation: Installation) {
@@ -228,13 +229,14 @@ export class RunnerPool {
     const session = this.create(root, this.schedule, installation);
     const member: Member = { id: crypto.randomUUID(), session, state: 'opening', finish, restartPending: !!finish };
     this.members.set(member.id, member);
-    this.armDeadline(member, startupMs);
+    if (!finish) this.armDeadline(member, startupMs);
     void session.open(root, undefined, member.id).then(() => {
       if (!this.owns(member, 'opening')) return;
       member.state = 'preparing';
+      // Restart observes startup once the PTY can authenticate buffered observations.
+      if (finish) this.armDeadline(member, startupMs);
       this.schedule();
     }, reason => { if (this.owns(member, 'opening')) this.fail(member, errorText(reason)); });
-    return member;
   }
 
   private observe(member: Member) {
@@ -245,8 +247,9 @@ export class RunnerPool {
       return;
     }
     if (state !== 'preparing' && state !== 'pooled' && state !== 'opening') return;
-    const failure = failureReason(member);
-    if (failure) { this.fail(member, failure); return; }
+    const problem = member.finish && session.replacementProblem;
+    const failure = member.finish ? problem?.detail : failureReason(member);
+    if (failure) { this.fail(member, failure, problem); return; }
     if (state === 'opening') return;
     if (state === 'pooled') {
       const assignable = this.assignable(member, true);
@@ -256,14 +259,18 @@ export class RunnerPool {
       else this.armDeadline(member, controlTiming.refreshMs);
       return;
     }
-    const ready = !readinessReason(member) && (!member.finish || session.restartReady);
-    if (!ready && (!this.awaitingSetup(member) || member.finish)) return;
+    if (member.finish) {
+      if (!session.replacementReady) return;
+      member.finish('restarted');
+      member.finish = undefined;
+      member.restartPending = false;
+    }
+    const ready = !readinessReason(member);
+    if (!ready && !this.awaitingSetup(member)) return;
     member.state = 'pooled';
     this.clearDeadline(member);
     if (ready) this.prepared(member);
     else if (!this.catalogOnly(member)) this.event({ operation: 'spare-failed', detail: canonicalReason(session) });
-    member.finish?.('ready');
-    member.finish = undefined;
   }
 
   private prepared(member: Member) {
@@ -287,7 +294,10 @@ export class RunnerPool {
     member.deadline ??= setTimeout(() => {
       member.deadline = undefined;
       if (!this.owns(member)) return;
-      this.fail(member, failureReason(member) || readinessReason(member) || msg('spare.inputUnavailable'));
+      const reason = member.finish
+        ? member.session.control.observationDiagnostic || msg('runtime.entry.freshUnavailable')
+        : readinessReason(member) || msg('spare.inputUnavailable');
+      this.fail(member, reason);
     }, ms);
   }
 
@@ -301,17 +311,22 @@ export class RunnerPool {
     this.retry = undefined;
   }
 
-  private fail(member: Member, reason: HubText) {
+  private fail(member: Member, reason: HubText, problem?: RestartProblem) {
     this.lastFailure = reason;
     if (installationFailure(reason)) this.installationBlock = reason;
     else this.retry ??= setTimeout(() => { this.retry = undefined; this.schedule(); }, retryMs);
     this.event({ operation: 'spare-failed', detail: reason });
-    const result = member.session.replacementProblem ?? { state: 'unconfirmed', detail: reason } as const;
-    void this.clean(member, member.finish ? result : undefined);
+    void this.clean(member, member.finish ? problem ?? { state: 'unconfirmed', detail: reason } : undefined);
   }
 
   private canClean(member: Member) {
-    return member.state !== 'cleaning' && member.state !== 'cleanup-failed' && member.state !== 'restart-failed';
+    return member.state !== 'cleaning' && member.state !== 'cleanup-failed';
+  }
+
+  private retainCleanup(member: Member) {
+    member.state = 'cleanup-failed';
+    this.schedule();
+    return member.session.terminationIssue || msg('restart.cleanupFailed');
   }
 
   private async clean(member: Member, preparationFailure?: RestartProblem, observeOnly = false) {
@@ -321,17 +336,16 @@ export class RunnerPool {
     member.finish = undefined;
     this.schedule();
     const settled = await session.closeTab(observeOnly);
+    if (preparationFailure && this.owns(member, 'cleaning')) await session.presentation.drained();
     if (!this.owns(member, 'cleaning')) { finish?.('removed'); return false; }
-    if (!settled) {
-      member.state = 'cleanup-failed';
-      member.cleanupDetail = session.terminationIssue || msg('restart.cleanupFailed');
-    } else if (preparationFailure) member.state = 'restart-failed';
+    const result = preparationFailure && withOutput(preparationFailure, terminalTail(session.terminal), false);
+    if (!settled) this.retainCleanup(member);
     else {
       this.remove(member);
       if (session.view.id) this.event({ operation: 'runner-shutdown', runner: session.view.name });
       await session.dispose();
     }
-    finish?.(preparationFailure ?? 'removed');
+    finish?.(result ?? 'removed');
     this.schedule();
     return settled;
   }
@@ -365,38 +379,28 @@ export class RunnerPool {
     this.clearDeadline(member);
     this.schedule();
     const settled = await session.closeTab();
+    if (this.owns(member, 'restarting')) await session.presentation.drained();
     if (!this.owns(member, 'restarting')) return 'removed' as const;
+    const original = terminalTail(session.terminal);
     if (!settled) {
-      const detail = session.terminationIssue || msg('restart.cleanupFailed');
-      member.state = 'cleanup-failed';
-      member.cleanupDetail = detail;
+      const detail = this.retainCleanup(member);
       this.event({ operation: 'spare-failed', detail });
-      this.schedule();
-      return session.restartCleanupProblem;
-    }
-    let finish!: NonNullable<Member['finish']>;
-    const prepared = new Promise<PreparationResult>(resolve => { finish = resolve; });
-    const replacement = this.launch(session.installationRoot, session.verifiedInstallation, finish);
-    const result = await prepared;
-    if (!this.owns(member, 'restarting') || result === 'removed') return 'removed' as const;
-    if (typeof result === 'object') {
-      member.state = 'restart-failed';
-      this.schedule();
-      return result;
+      return withOutput({ state: session.restartCleanupProblem.state, detail }, original, true);
     }
     this.remove(member);
-    await session.dispose();
-    if (!this.owns(replacement)) return 'removed' as const;
-    replacement.restartPending = false;
-    this.schedule();
-    return 'restarted' as const;
+    const disposal = session.dispose();
+    const result = await new Promise<PreparationResult>(finish => {
+      this.launch(session.installationRoot, session.verifiedInstallation, finish);
+    });
+    await disposal;
+    return typeof result === 'object' ? withOutput(result, original, true) : result;
   }
 
 
   getFailure(id: string) {
     const member = this.members.get(id);
-    if (member && !member.dismissed && (member.state === 'cleanup-failed' || member.state === 'restart-failed'
-      || member.state === 'cleaning' && !!member.cleanupDetail)) return member.session;
+    if (member && !member.dismissed && member.session.terminationIssue
+      && (member.state === 'cleanup-failed' || member.state === 'cleaning')) return member.session;
   }
 
   get failures() {
@@ -419,10 +423,7 @@ export class RunnerPool {
   dismissFailure(id: string) {
     const member = this.members.get(id);
     if (!member || !this.canDismissFailure(id)) return;
-    if (member.session.terminationSettled && member.state !== 'cleaning') {
-      this.remove(member);
-      void member.session.dispose();
-    } else member.dismissed = true;
+    member.dismissed = true;
     this.schedule();
   }
 

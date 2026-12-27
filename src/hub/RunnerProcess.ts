@@ -14,7 +14,7 @@ export function processExitDetail(event: PtyExit) {
 }
 
 type ProcessEvent = { kind: 'started' } | { kind: 'exit'; exit: PtyExit }
-  | { kind: 'draining' }
+  | { kind: 'draining' } | { kind: 'close-complete' }
   | { kind: 'launch-failed'; detail: HubText };
 
 export class RunnerProcess {
@@ -26,7 +26,6 @@ export class RunnerProcess {
   get canRetryTermination() {
     return !!this.handle && !this.settled && !this.closing && this.state !== 'draining';
   }
-  private nativeFailure?: string;
   private pendingInput: Uint8Array[] = [];
   get pty() { return this.handle; }
   get running() { return this.state === 'open'; }
@@ -34,27 +33,27 @@ export class RunnerProcess {
   get exited() { return this.state === 'settled' || this.state === 'failed'; }
   launchIssue?: Readonly<{ definitive: boolean; detail: HubText }>;
   exit?: PtyExit;
-  terminationIssue?: HubText;
+  private terminationProblem?: RestartProblem;
+  get terminationIssue() { return this.terminationProblem?.detail; }
   private terminationNotice?: object;
 
   presentTerminationIssue(notifications: RunnerStatusNotifications) {
-    if (this.terminationIssue && !this.draining) {
+    if (this.terminationIssue) {
       const source = this.terminationNotice ??= {};
-      const failed = this.terminationFailed;
+      const failed = this.terminationProblem?.state === 'failed';
       notifications.publish(source, { kind: 'termination', text: this.terminationIssue },
         undefined, () => !failed && (source !== this.terminationNotice || !this.terminationIssue));
     }
   }
-  terminationFailed = false;
 
   get restartCleanupProblem(): RestartProblem {
-    return { state: this.terminationFailed ? 'failed' : 'unconfirmed', detail: msg('restart.cleanupFailed') };
+    return { state: this.terminationProblem?.state ?? 'unconfirmed', detail: msg('restart.cleanupFailed') };
   }
 
   get replacementProblem(): RestartProblem | undefined {
     const { launchIssue, exit } = this;
-    if (exit) return { state: exit.settled || this.terminationFailed ? 'failed' : 'unconfirmed',
-      detail: processExitDetail(exit) ?? msg('restart.launchFailed') };
+    if (exit) return { state: exit.settled ? 'failed' : this.terminationProblem?.state ?? 'unconfirmed',
+      detail: this.terminationIssue ?? processExitDetail(exit) ?? msg('restart.launchFailed') };
     if (launchIssue) return { state: launchIssue.definitive ? 'failed' : 'unconfirmed', detail: launchIssue.detail };
   }
 
@@ -88,9 +87,8 @@ export class RunnerProcess {
         this.exit = exit;
         this.exitReceived?.();
         this.state = exit.settled ? 'settled' : 'failed';
-        this.nativeFailure = exit.terminationError;
         this.pendingInput = [];
-        this.terminationIssue = exit.settled ? undefined : this.terminationDiagnostic();
+        this.terminationProblem = exit.settled ? undefined : this.terminationDiagnostic();
         this.terminationNotice = undefined;
         this.event({ kind: 'exit', exit });
       }, this.error, (id, update) => {
@@ -98,10 +96,7 @@ export class RunnerProcess {
         else if (this.handle.id === id) this.control.receive(update);
       }, this.replay, () => {
         this.state = 'draining';
-        if (this.terminationIssue) {
-          this.terminationIssue = this.terminationDiagnostic();
-          this.terminationNotice = undefined;
-        }
+        this.terminationProblem = this.terminationNotice = undefined;
         this.event({ kind: 'draining' });
       });
       this.replaying = false;
@@ -133,41 +128,44 @@ export class RunnerProcess {
   private get draining() { return this.state === 'draining'; }
 
   close(observeOnly = false) {
-    return this.closing ??= this.settleClose(observeOnly).finally(() => { this.closing = undefined; });
+    return this.closing ??= this.settleClose(observeOnly).finally(() => {
+      this.closing = undefined;
+      this.event({ kind: 'close-complete' });
+    });
   }
 
-  private terminationDiagnostic(reason?: unknown) {
-    if (this.state === 'draining') {
-      this.terminationFailed = false;
-      return msg('tabs.states.synchronizing');
-    }
-    const diagnostic = reason ? errorText(reason) : this.nativeFailure;
+  private terminationDiagnostic(reason?: unknown): RestartProblem {
+    const diagnostic = reason ? errorText(reason) : this.exit?.terminationError;
     const code = reason && typeof reason === 'object' && 'code' in reason && typeof reason.code === 'string' ? reason.code : '';
-    this.terminationFailed = !!this.nativeFailure || code === 'termination-failed';
-    if (this.terminationFailed)
-      return msg('lifecycle.terminationFailed', { code: code || 'termination-failed', diagnostic });
-    return diagnostic ? msg('lifecycle.terminationUnknownDetail', { code, diagnostic }) : msg('lifecycle.terminationUnknown');
+    if (this.exit?.terminationError || code === 'termination-failed')
+      return { state: 'failed', detail: msg('lifecycle.terminationFailed', { code: code || 'termination-failed', diagnostic }) };
+    return { state: 'unconfirmed', detail: diagnostic
+      ? msg('lifecycle.terminationUnknownDetail', { code, diagnostic }) : msg('lifecycle.terminationUnknown') };
   }
 
   private async settleClose(observeOnly: boolean) {
     const previousNotice = this.terminationNotice;
+    let rejected = false;
     try {
       await this.opening;
-      if (!this.settled && this.handle) {
-        if (!observeOnly && !this.draining) {
-          if (!this.exited) this.state = 'closing';
-          if (await this.handle.close()) this.state = 'settled';
-        }
-        if (!this.exited) await new Promise<void>(resolve => {
-          const deadline = setTimeout(resolve, 10000);
-          this.exitReceived = () => { clearTimeout(deadline); resolve(); };
-        });
-        this.exitReceived = undefined;
+      if (!this.settled && this.handle && !observeOnly && !this.draining) {
+        if (!this.exited) this.state = 'closing';
+        if (await this.handle.close()) this.state = 'settled';
       }
-      this.terminationIssue = this.settled ? undefined : this.terminationDiagnostic();
     } catch (reason) {
-      if (!this.settled) this.terminationIssue = this.terminationDiagnostic(reason);
+      rejected = true;
+      if (!this.settled && !this.draining) this.terminationProblem = this.terminationDiagnostic(reason);
     }
+    if (!this.exited && this.handle && (!rejected || this.draining)) {
+      await new Promise<void>(resolve => {
+        // Draining confirms containment. Only ordered Exit releases the presentation.
+        const deadline = setTimeout(() => { if (!this.draining) resolve(); }, 10000);
+        this.exitReceived = () => { clearTimeout(deadline); resolve(); };
+      });
+      this.exitReceived = undefined;
+    }
+    if (this.settled) this.terminationProblem = undefined;
+    else this.terminationProblem ??= this.terminationDiagnostic();
     if (this.terminationNotice === previousNotice) this.terminationNotice = undefined;
     return this.settled;
   }
