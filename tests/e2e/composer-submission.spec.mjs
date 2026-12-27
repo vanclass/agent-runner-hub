@@ -80,7 +80,7 @@ for (const single of [false, true]) test('Late published rejection releases only
   await expect.poll(state).toMatchObject({ attachmentLocked: false });
   await expect(page.locator('.runner-output-status')).toHaveCount(0);
   await expect(page.locator('.runner-output-diagnostic')).toHaveCount(0);
-  await expect(page.locator('.attachment-chip').filter({ hasText: 'first.txt' })).toContainText('Registered');
+  await expect(page.locator('.attachment-chip').filter({ hasText: 'first.txt' })).toHaveCount(0);
   expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toHaveLength(1);
 });
 
@@ -118,11 +118,6 @@ test('Late presentation retires only its own repeated Work rejection', async ({ 
   const code = 'TARGET_BINDING_MISMATCH';
   await new HubActions(browser).attachments.dropPaths('runner', ['/fixture/draft.txt']);
   for (const count of [1, 2]) {
-    if (count === 2) {
-      await input.fill(instruction); await input.press('Enter');
-      await expect(cards.filter({ hasText: 'Instruction not sent' })).toHaveCount(1);
-      await page.getByRole('button', { name: 'Include other pending references', exact: true }).click();
-    }
     await input.fill(instruction); await input.press('Enter');
     await publishSubmissionOutcome(page, session, undefined, code, count === 2 ? 'future_value' : undefined);
     await expect(cards.filter({ hasText: code })).toHaveCount(count);
@@ -141,17 +136,14 @@ test('Late presentation retires only its own repeated Work rejection', async ({ 
   await expect(cards.filter({ hasText: code })).toHaveCount(1);
   await publish(1);
   await expect(cards.filter({ hasText: code })).toHaveCount(0);
-  const unsent = cards.filter({ hasText: 'Instruction not sent' });
-  await expect(unsent).toHaveCount(1);
-  await unsent.locator('.runner-status-toggle').click();
-  await expect(unsent.locator('.runner-status-detail')).toBeVisible();
-  await unsent.locator('.runner-status-dismiss').click();
-  await expect(unsent).toHaveCount(0);
+  await expect(cards.filter({ hasText: 'Instruction not sent' })).toHaveCount(0);
+  expect(await page.evaluate(() => window.__nativeFixture.referenceRequests.map(r => r.request.operation)))
+    .toEqual(['references.register']);
   await expect(page.getByRole('button', { name: /Restore failed draft|실패한 초안 복원/ })).toHaveCount(0);
   await expect(input).toHaveValue('');
   await input.press('Control+z');
   await expect(input).toHaveValue(instruction);
-  await expect(page.locator('.attachment-chip')).toContainText('draft.txt');
+  await expect(page.locator('.attachment-chip')).toHaveCount(0);
 });
 
 test('Admitted Task validation failure keeps the work identity without restoring or resending the draft', async ({ page }) => {

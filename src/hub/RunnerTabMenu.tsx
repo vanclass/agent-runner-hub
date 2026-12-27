@@ -206,7 +206,7 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
       && same(origin.authenticated, authenticated) && !!product && product === origin.binding
       && product === session.control.typedRun.currentDesignBinding
       && same(origin.authenticated, session.control.authenticatedConnection)
-      && !session.references.hasRegisteredDraft && !session.references.hasUncertainMutation;
+      && !session.references.hasUncertainMutation;
     if (work.run && authenticated && sameProduct()) workItems.push(item('run', product ? 'tabMenu.productRun' : 'tabMenu.run', () => {
       if (current() && sameProduct()) void runTabWork(session, 'run');
     }));

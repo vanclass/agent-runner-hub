@@ -1,5 +1,5 @@
 import { test, expect, useRunnerTestSettings, transport, configure, createWork } from './runner-test-setup.mjs';
-import { chooseQuick } from './quick-settings-actions.mjs';
+import { chooseQuick, quickField } from './quick-settings-actions.mjs';
 import { mountedRunner } from '../native/webdriver/mounted-runner.mjs';
 import { testBrowser } from './test-browser.mjs';
 import { HubActions } from '../native/webdriver/hub-actions.mjs';
@@ -70,30 +70,30 @@ test('an invalid command cannot overtake a held instruction', async ({ page }) =
   await expect(input).toHaveValue('Later draft');
 });
 
-test('fresh draft cannot register or change destination during inventory', async ({ page }) => {
+test('fresh draft cannot change destination during registration', async ({ page }) => {
   const { send, input, trace, cards, attachments, publish, marker } = await runner(page);
   await attachments.dropPaths('runner', ['/fixture/unsent.txt']);
   await page.evaluate(() => {
     const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
     bridge.invoke = async (command, args) => {
-      if (command === 'runner_reference' && args.request.operation === 'references.list')
-        await new Promise(resolve => { window.releaseInventory = resolve; });
+      if (command === 'runner_reference' && args.request.operation === 'references.register')
+        await new Promise(resolve => { window.releaseRegistration = resolve; });
       return invoke(command, args);
     };
   });
   await send('Unsent fresh draft');
-  await page.waitForFunction(() => !!window.releaseInventory);
+  await page.waitForFunction(() => !!window.releaseRegistration);
   await input.fill('New edit');
   await publish('execution', 'another-task');
   await expect(marker).toHaveAttribute('title', /Executing work/);
-  await page.evaluate(() => window.releaseInventory());
+  await page.evaluate(() => window.releaseRegistration());
   await expect(cards.filter({ hasText: 'ownership changed' })).toHaveCount(1);
   await expect(input).toHaveValue('New edit');
   await input.fill('');
   await expect(page.getByRole('button', { name: /Restore failed draft|실패한 초안 복원/ })).toHaveCount(0);
   await expect(input).toHaveValue('');
   await expect(page.locator('.attachment-chip')).toHaveCount(0);
-  expect(await trace()).toEqual({ work: [], references: ['references.list'], writes: 0 });
+  expect(await trace()).toEqual({ work: [], references: ['references.register'], writes: 0 });
 });
 
 test('inventory refusal retains operation and diagnostic without dispatch', async ({ page }) => {
@@ -111,6 +111,12 @@ test('inventory refusal retains operation and diagnostic without dispatch', asyn
       }
       return result;
     };
+  });
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture;
+    const [id, s] = [...f.sessions][0];
+    s.control.references.results.push({ id: 91, operation: 'references.register', state: 'outcome-unknown' });
+    await f.publish(id);
   });
   await send('Preserve unsent inventory refusal');
   await expect(cards).toHaveCount(1);
@@ -169,21 +175,51 @@ test('admitted Task precedes the next activity observation after ' + prior, asyn
   }
 });
 
-test('Target correction and two explicit attempts during admission', async ({ page }) => {
-  const { send, input, trace, publish, session, cards, marker, attachments } = await runner(page);
-  const goal = 'Target\n- Owner: Project\n- Project: Fixture\n\nGoal\n- Check routing.';
-  const prefixed = 'Before Target\n' + goal;
-  await send(prefixed);
-  await expect.poll(async () => (await trace()).work).toEqual([prefixed]);
-  await page.evaluate(id => {
+async function rejectMissingTarget(page, session, mode) {
+  await page.evaluate(({ id, mode }) => {
     const f = window.__nativeFixture, feature = f.sessions.get(id).feature;
     const work = { ...feature.work, event_id: 2, state: 'rejected', admission: 'rejected', outcome: 'rejected',
       terminal: true, owner: 'input_admission', code: 'TARGET_REQUIRED', presentation_disposition: 'client_required' };
     feature.work = work;
     feature.observations.set(work.observation_id, work);
     f.notify(id, 'work.changed', { change: 'updated', work });
-    feature.mode = 'admitted';
+    feature.mode = mode;
+  }, { id: session, mode });
+}
+
+for (const extra of [false, true]) test('Target correction after image registration, extra file ' + extra, async ({ page }) => {
+  const { send, trace, session, cards, attachments } = await runner(page);
+  await page.evaluate(async id => {
+    const f = window.__nativeFixture;
+    f.sessions.get(id).feature.config.current.target = '';
+    await f.publish(id);
   }, session);
+  await expect(quickField(page, 'Project / Target')).toHaveText('—');
+  await attachments.dropPaths('runner', ['/fixture/image.png']);
+  await send('Describe the image');
+  await expect.poll(async () => (await trace()).work).toEqual(['Describe the image']);
+  await rejectMissingTarget(page, session, 'started');
+  await expect(cards.filter({ hasText: 'TARGET_REQUIRED' })).toHaveCount(1);
+  await expect(page.locator('.attachment-chip')).toHaveCount(0);
+  await chooseQuick(page, 'Project / Target', 'workspace');
+  await expect(quickField(page, 'Project / Target')).toHaveText('workspace');
+  if (extra) await attachments.dropPaths('runner', ['/fixture/added.txt']);
+  await send('Describe the image again');
+  await page.waitForFunction(id => window.__nativeFixture.sessions.get(id).feature.work?.state === 'active', session);
+  const deliveries = await page.evaluate(() => window.__nativeFixture.deliveredSets);
+  expect(deliveries[0].ids).toHaveLength(1);
+  expect(deliveries[1].ids).toEqual([...deliveries[0].ids, ...(extra ? [expect.any(String)] : [])]);
+  expect(new Set(deliveries[1].ids).size).toBe(extra ? 2 : 1);
+  expect((await trace()).references).toEqual(extra ? ['references.register', 'references.register'] : ['references.register']);
+});
+
+test('Target correction and two explicit attempts during admission', async ({ page }) => {
+  const { send, input, trace, publish, session, cards, marker, attachments } = await runner(page);
+  const goal = 'Target\n- Owner: Project\n- Project: Fixture\n\nGoal\n- Check routing.';
+  const prefixed = 'Before Target\n' + goal;
+  await send(prefixed);
+  await expect.poll(async () => (await trace()).work).toEqual([prefixed]);
+  await rejectMissingTarget(page, session, 'admitted');
   await expect(cards.filter({ hasText: 'TARGET_REQUIRED' })).toHaveCount(1);
   await send(goal);
   await expect.poll(() => page.evaluate(id => [...window.__nativeFixture.sessions.get(id).feature.observations.values()]

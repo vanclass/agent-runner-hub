@@ -457,9 +457,7 @@ div.runner-status-toggle { height: 100%; }
 .pending-attachments { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px; margin: 0; list-style: none; }
 /* 첨부 타일 한 변의 길이다. 늘리면 타일이 커져 한 줄에 적게 배치되고, 줄이면 더 많이 배치된다. */
 .pending-attachments { --attachment-tile-size: 112px; }
-.attachment-chip { display: flex; flex-direction: column; gap: 5px; width: var(--attachment-tile-size); max-width: 100%; min-width: 0; font-size: 11px; }
-.attachment-chip > span { overflow-wrap: anywhere; }
-.attachment-chip > [role=status] { color: var(--muted); }
+.attachment-chip { width: var(--attachment-tile-size); max-width: 100%; min-width: 0; font-size: 11px; }
 .attachment-chip button { border: 1px solid var(--border); border-radius: 4px; background: var(--inset); }
 .attachment-tile { position: relative; width: 100%; aspect-ratio: 1; }
 .attachment-tile .attachment-open { position: absolute; inset: 0; display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: 4px; padding: 8px; min-width: 0; border-radius: 14px; background: var(--surface); text-align: center; }

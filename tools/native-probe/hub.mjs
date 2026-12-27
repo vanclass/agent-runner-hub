@@ -164,6 +164,7 @@ export async function runProbe(args, { smoke = false } = {}) {
     taskActivity(values.get('--producer-source'), 'task-duplicate'),
     taskActivity(values.get('--producer-source'), 'task-duplicate-unreadable'),
     taskActivity(values.get('--producer-source'), 'task-instruction-routing'),
+    taskActivity(values.get('--producer-source'), 'task-reference-resubmission'),
     taskActivity(values.get('--producer-source'), 'task-interrupted-recovery'),
     taskActivity(values.get('--producer-source'), 'task-control-fault'),
     taskActivity(values.get('--producer-source'), 'task-live-output'),

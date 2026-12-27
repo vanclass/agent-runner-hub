@@ -65,7 +65,7 @@ export function registerLocalPreviews({ test, expect, ready, paste, requests, dr
       await expect.poll(() => page.evaluate(id => window.__nativeFixture.deliveredSets.filter(x => x.id === id).length, id)).toBe(1);
       expect((await requests(page)).filter(x => x.request.operation === 'references.register').map(x => [x.id,x.request.path]))
         .toEqual([[id,path],[id,expect.stringContaining('/clipboard/session-' + id + '/')],[id,archivePath]]);
-      // Capture releases editor previews. The pending input owns the registered originals.
+      // Capture releases editor previews. Runner owns the registered originals.
       await expect.poll(() => page.evaluate(() => window.__nativeFixture.revokedUrls))
         .toEqual(expect.arrayContaining([selectedURL, pastedURL, cancelURL]));
       await expect(page.locator('.attachment-chip img')).toHaveCount(0);

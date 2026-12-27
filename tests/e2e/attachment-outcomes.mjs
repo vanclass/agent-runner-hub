@@ -1,4 +1,4 @@
-import { quickField, chooseQuick } from './quick-settings-actions.mjs';
+import { chooseQuick } from './quick-settings-actions.mjs';
 import { mountedRunner } from '../native/webdriver/mounted-runner.mjs';
 import { testBrowser } from './test-browser.mjs';
 
@@ -39,7 +39,7 @@ export function registerAttachmentOutcomes({ test, expect, ready, paste, request
     await issueReceipt(page, id, outcome);
     const input = page.locator('textarea[data-instruction]');
     await expect(input).toHaveValue('');
-    await expect(page.locator('.attachment-chip')).toHaveCount(outcome === 'rejected' ? 1 : 0);
+    await expect(page.locator('.attachment-chip')).toHaveCount(0);
     const expected = {
       delivered: { key: 'work.inputDelivered' },
       rejected: { key: 'work.inputRejected', values: { code: 'ISSUE_RUN_DISCUSSION_WAIT_CHANGED' } },
@@ -53,7 +53,7 @@ export function registerAttachmentOutcomes({ test, expect, ready, paste, request
     expect(log.filter(event => event.operation === 'work-outcome')).toEqual([]);
   });
 
-  test('attachment outcomes other pending references require explicit review of complete inventory', async ({ page }) => {
+  test('attachment outcomes Runner uses existing pending references in order without listing them', async ({ page }) => {
     await ready(page);
     await chooseQuick(page, 'Run Mode', 'Issue Run');
     const { session: id } = await mountedRunner(testBrowser(page, expect), 'identity');
@@ -65,18 +65,10 @@ export function registerAttachmentOutcomes({ test, expect, ready, paste, request
       kind: 'file', media_kind: null, image_detail: null }));
       await fixture.publish(id);
     }, id);
-    const instruction = 'Send this exact instruction with the reviewed inventory';
+    const instruction = 'Send this exact instruction with the pending references';
     await drop(page, ['/fixture/image.png']); await send(page, instruction);
-    await expect(page.locator('.runner-output-diagnostic')).toContainText('Review other pending references below');
-    await expect(page.getByRole('button', { name: 'Include other pending references', exact: true })).toBeEnabled();
-    expect(await requests(page)).toEqual([]);
-    await page.getByRole('button', { name: 'Include other pending references', exact: true }).click();
-    await expect(quickField(page, 'Run Mode')).toBeEnabled();
-    const input = page.locator('.runner-composer textarea');
-    await expect(input).toBeEditable();
-    await input.press('Control+z');
-    await input.press('Enter');
     await expect.poll(() => page.evaluate(() => [...window.__nativeFixture.sessions.values()].map(s => s.feature.work).filter(Boolean)), { timeout: 35000 }).toEqual(expect.arrayContaining([expect.objectContaining({ started_event_id: expect.any(Number), work_id: expect.any(Object) })]));
+    expect(await page.evaluate(() => window.__nativeFixture.referenceRequests.map(r => r.request.operation))).toEqual(['references.register']);
     expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([
       { id, instruction, ids: [...[1, 2, 3].map(n => n.toString(16).padStart(32, 'a')), expect.any(String)] },
     ]);
@@ -95,6 +87,33 @@ export function registerAttachmentOutcomes({ test, expect, ready, paste, request
     await expect(page.locator('.attachment-chip')).toHaveCount(0);
     expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
   });
+  test('attachment outcomes ambiguous registration with a pending queue never substitutes another file', async ({ page }) => {
+    await ready(page, { auto: false });
+    const { session: id } = await mountedRunner(testBrowser(page, expect), 'identity');
+    const original = 'b'.repeat(32);
+    await page.evaluate(({ id, original }) => {
+      window.__nativeFixture.sessions.get(id).items.push({ reference_id: original, display_index: 1,
+        display_name: 'image.png', kind: 'file', media_kind: null, image_detail: null });
+    }, { id, original });
+    await drop(page, ['/fixture/image.png']);
+    await send(page, 'original');
+    await expect.poll(async () => (await requests(page)).length).toBe(1);
+    await page.evaluate(() => {
+      const f = window.__nativeFixture, r = f.referenceRequests[0];
+      f.finishReference(r.id, r.requestId, 'outcome-unknown');
+    });
+    await expect(page.locator('.attachment-chip')).toHaveCount(1);
+    await send(page, 'attempt while unconfirmed');
+    await expect(page.locator('.runner-output-diagnostic').filter({ hasText: 'registration is unconfirmed' })).toHaveCount(1);
+    await expect(page.locator('.attachment-chip')).toHaveCount(0);
+    expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
+    await send(page, 'use pending');
+    await expect.poll(() => page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([
+      { id, instruction: 'use pending', ids: [original] },
+    ]);
+    expect(await page.evaluate(() => window.__nativeFixture.referenceRequests.map(r => r.request.operation)))
+      .toEqual(['references.register', 'references.list']);
+  });
   test('attachment outcomes late registration stays on original session and is never replayed', async ({ page }) => {
     await ready(page, { auto: false });
     const { session: id } = await mountedRunner(testBrowser(page, expect), 'identity');
@@ -104,13 +123,18 @@ export function registerAttachmentOutcomes({ test, expect, ready, paste, request
     await expect(page.getByRole('textbox', { name: 'Runner instructions', exact: true })).toBeEnabled();
     await page.getByRole('textbox', { name: 'Runner instructions', exact: true }).press('Control+z');
     await page.getByRole('textbox', { name: 'Runner instructions', exact: true }).press('Enter');
+    await expect(page.locator('.runner-output-diagnostic').filter({ hasText: 'Runner has no pending references' })).toHaveCount(1);
     expect(await requests(page)).toHaveLength(1);
     await page.getByRole('button', { name: 'New Runner', exact: true }).click();
     await page.evaluate(() => { const f = window.__nativeFixture, r = f.referenceRequests.find(r => r.request.operation === 'references.register'); f.finishReference(r.id, r.requestId); });
     await expect(page.locator('.attachment-chip')).toHaveCount(0);
     await page.locator('.runner-row').first().locator('.nav-row').click();
-    await expect(page.locator('.attachment-chip')).toContainText('Registered');
+    await expect(page.locator('.attachment-chip')).toHaveCount(0);
     expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
+    await send(page, 'use the late image');
+    await expect.poll(() => page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([
+      { id, instruction: 'use the late image', ids: ['1'.padStart(32, '0')] },
+    ]);
     expect((await requests(page)).map(r => r.id)).toEqual([id]);
   });
   for (const entry of [false, true]) {
@@ -205,55 +229,6 @@ export function registerAttachmentOutcomes({ test, expect, ready, paste, request
       await expect(input).toHaveValue('Independent next draft');
       await expect(page.locator('.attachment-chip .attachment-open')).toHaveAttribute('title', '/fixture/next.txt');
       expect(await page.evaluate(id => window.__nativeFixture.deliveredSets.filter(d => d.id === id).length, id)).toBe(1);
-    });
-  }
-  for (const mode of ['unknown', 'unsupported']) {
-    test('attachment outcomes ' + mode + ' removal retains original IDs and blocks unsafe replay', async ({ page }) => {
-      await ready(page, { auto: false, legacyRemoval: mode === 'unsupported' });
-      await drop(page, ['/fixture/image.png']);
-      await drop(page, ['/fixture/folder']); await send(page);
-      await expect.poll(async () => (await requests(page)).length).toBe(1);
-      await page.evaluate(() => { const f = window.__nativeFixture, r = f.referenceRequests.find(r => r.request.operation === 'references.register'); f.finishReference(r.id, r.requestId); });
-      await expect.poll(async () => (await requests(page)).length).toBe(2);
-      await page.evaluate(() => { const f = window.__nativeFixture, r = f.referenceRequests.filter(r => r.request.operation === 'references.register')[1]; f.finishReference(r.id, r.requestId, 'rejected'); });
-      await expect(page.getByRole('textbox', { name: 'Runner instructions', exact: true })).toBeEnabled();
-      await page.locator('.attachment-chip').first().getByRole('button', { name: 'Reconcile registration', exact: true }).click();
-      if (mode === 'unknown') {
-        await expect.poll(async () => (await requests(page)).filter(r => r.request.operation === 'references.remove').length).toBe(1);
-        await page.evaluate(() => { const f = window.__nativeFixture, r = f.referenceRequests.find(r => r.request.operation === 'references.remove'); f.finishReference(r.id, r.requestId, 'outcome-unknown'); });
-      }
-      await expect(page.locator('.attachment-chip').first()).toContainText('Outcome unknown');
-      const input = page.getByRole('textbox', { name: 'Runner instructions', exact: true });
-      const channels = () => page.evaluate(() => {
-        const f = window.__nativeFixture, session = f.sessions.get('pty-1');
-        return { raw: f.writes.map(w => w.bytes), work: session.feature.requests.filter(r => r.operation === 'work.submit'),
-          pending: session.items.map(item => item.reference_id), operations: f.referenceRequests.length };
-      });
-      const before = await channels();
-      expect(before.pending).toHaveLength(1);
-      expect(before.work).toEqual([]);
-      await input.press('Enter');
-      expect(await channels()).toEqual(before);
-      await send(page, 'Retry while removal is uncertain');
-      await expect(input).toHaveValue('');
-      await expect(page.locator('.attachment-chip').first()).toContainText('Outcome unknown');
-      expect(await channels()).toEqual(before);
-      await page.evaluate(async () => {
-        const f = window.__nativeFixture;
-        f.sessions.get('pty-1').control.observation.attention.foreground_interaction_active = true;
-        await f.publish('pty-1');
-      });
-      await input.press('Enter');
-      await expect.poll(channels).toEqual({ ...before, raw: [...before.raw,
-        [...new TextEncoder().encode('\x1b[13;0;13;1;0;1_')]] });
-      expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
-      expect((await requests(page)).filter(r => r.request.operation === 'references.remove')).toHaveLength(mode === 'unknown' ? 1 : 0);
-      if (mode === 'unknown') {
-        await page.evaluate(() => { const f = window.__nativeFixture, r = f.referenceRequests.find(r => r.request.operation === 'references.remove'); f.finishReference(r.id, r.requestId); });
-        await expect(page.locator('.attachment-chip').first()).toContainText('Removed');
-        await page.locator('.attachment-chip').first().getByRole('button', { name: 'Reconcile registration', exact: true }).click();
-        await expect(page.locator('.attachment-chip').first().locator('[role=status]')).toHaveCount(0);
-      }
     });
   }
   test('attachment outcomes staging failure precedes all path registrations', async ({ page }) => {

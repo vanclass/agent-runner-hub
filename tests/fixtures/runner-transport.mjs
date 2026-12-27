@@ -495,9 +495,6 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
         const result = { id: requestId, operation: args.request.operation, offset: args.request.offset ?? 0, state: 'queued' };
         session.control.references.results.push(result);
         if (args.request.operation === 'references.list') {
-          session.sampleCount = (session.sampleCount ?? 0) + 1;
-          if (session.changeInventoryAt === session.sampleCount) session.items.push({ reference_id: 'f'.repeat(32),
-            display_index: session.items.length + 1, display_name: 'terminal-added.txt', kind: 'file', image_detail: null, media_kind: null });
           Object.assign(result, { state: 'accepted', inventory: inventory(session.items, args.request.offset) });
         } else if (referenceOptions.auto) finishReference(args.id, requestId);
         return { state: 'admitted', id: requestId };

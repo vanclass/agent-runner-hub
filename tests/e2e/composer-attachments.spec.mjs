@@ -44,15 +44,30 @@ registerLocalPreviews({ test, expect, ready, paste, requests, drop });
 
 registerPreviewViews({ test, expect, ready, drop });
 
+test('composer attachments stage file and folder picker results in order without registering', async ({ page }) => {
+  await ready(page);
+  const paths = await page.evaluate(async () => {
+    const { RunnerReferenceSelection } = await import('/src/hub/referenceSelection.ts');
+    const selection = new RunnerReferenceSelection(undefined, () => {});
+    try {
+      await selection.choose(false);
+      await selection.choose(true);
+      return selection.candidates.map(item => [item.path, !!item.folder]);
+    } finally { selection.dispose(); }
+  });
+  expect(paths).toEqual([['/fixture/image.png', false], ['/fixture/folder', true]]);
+  expect(await requests(page)).toEqual([]);
+});
+
 test('composer attachments report excess paths and clipboard images without registering them', async ({ page }) => {
   await ready(page);
   for (let i = 0; i < 17; i++) await paste(page);
   const items = page.locator('.pending-attachments > li');
   await expect(items).toHaveCount(16);
-  await expect(page.getByRole('alert').filter({ hasText: 'Remove an attachment before pasting another image.' })).toBeVisible();
+  await expect(page.locator('.runner-output-diagnostic').filter({ hasText: 'Remove an attachment before pasting another image.' })).toBeVisible();
   await drop(page, Array.from({ length: 113 }, (_, i) => `C:/fixture/path-${i}.txt`));
   await expect(items).toHaveCount(128);
-  await expect(page.getByRole('alert').filter({ hasText: 'Skipped 1 of the selected paths.' })).toBeVisible();
+  await expect(page.locator('.runner-output-diagnostic').filter({ hasText: 'Skipped 1 of the selected paths.' })).toBeVisible();
   expect(await requests(page)).toEqual([]);
 });
 
@@ -172,13 +187,13 @@ for (const outcome of ['unknown', 'rejected']) test(`IssueRun clears submitted t
   await expect(input).toHaveValue('');
   if (outcome === 'rejected') {
     const mutations = await requests(page);
-    await expect(page.locator('.attachment-chip')).toHaveCount(1);
+    await expect(page.locator('.attachment-chip')).toHaveCount(0);
     await expect(page.getByRole('button', { name: /Restore failed draft|실패한 초안 복원/ })).toHaveCount(0);
     await input.press('Control+z');
     await expect(input).toHaveValue(draft);
     await input.press('Control+y');
     await expect(input).toHaveValue('');
-    await expect(page.locator('.attachment-chip')).toHaveCount(1);
+    await expect(page.locator('.attachment-chip')).toHaveCount(0);
     expect(await requests(page)).toEqual(mutations);
     expect(await page.evaluate(() => window.__nativeFixture.deliveredSets.length)).toBe(1);
     return;
@@ -232,6 +247,11 @@ for (const kind of ['image', 'file', 'mixed']) for (const single of [false, true
   await input.hover(); await page.mouse.wheel(0, 240);
   await expect.poll(() => input.evaluate(n => n.scrollTop)).toBeGreaterThan(100);
   const references = page.locator('.composer-reference-content');
+  if (kind === 'mixed') {
+    await expect(references.locator(':scope > :not(.pending-attachments), .attachment-chip > :not(.attachment-tile)')).toHaveCount(0);
+    expect(await references.locator('.attachment-chip').evaluateAll(chips => chips.every(chip =>
+      chip.offsetHeight === chip.firstElementChild.offsetHeight && chip.offsetWidth === 112))).toBe(true);
+  }
   await references.evaluate(n => { n.scrollTop = 0; });
   await references.hover(); await page.mouse.wheel(0, 240);
   await expect.poll(() => references.evaluate(n => n.scrollTop)).toBeGreaterThan(100);
@@ -377,8 +397,8 @@ for (const fault of ['admissionFailure', 'unknownAdmission', 'staging', 'unsuppo
       const id = origin.match(/pty-\d+/)[0];
       await page.evaluate(({ fault, id }) => { const f = window.__nativeFixture;
         if (fault === 'staging') f.stageFailure(true); else f.sessions.get(id).control.clipboardStaging = false;
+        return f.publish(id);
       }, { fault, id });
-      await page.waitForTimeout(650);
     } else await drop(page, ['/fixture/image.png']);
     await send(page, 'retain original draft');
     const input = page.getByRole('textbox', { name: 'Runner instructions', exact: true });
@@ -395,8 +415,8 @@ for (const fault of ['admissionFailure', 'unknownAdmission', 'staging', 'unsuppo
   });
 }
 
-test('composer attachments partial rejection retains receipts, reconciles exact IDs and never duplicates work', async ({ page }) => {
-  await ready(page, { auto: false, removal: true });
+test('composer attachments partial rejection retains only the failed tile and retries only that path', async ({ page }) => {
+  await ready(page, { auto: false });
   await drop(page, ['/fixture/image.png']);
   await drop(page, ['/fixture/folder']); await send(page);
   await expect.poll(async () => (await requests(page)).length).toBe(1);
@@ -405,11 +425,18 @@ test('composer attachments partial rejection retains receipts, reconciles exact 
   await page.evaluate(() => { const f = window.__nativeFixture, r = f.referenceRequests.filter(r => r.request.operation === 'references.register')[1]; f.finishReference(r.id, r.requestId, 'rejected'); });
   await expect(page.getByRole('textbox', { name: 'Runner instructions', exact: true })).toBeEnabled();
   expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
-  await page.locator('.attachment-chip').first().getByRole('button', { name: 'Reconcile registration', exact: true }).click();
-  await expect.poll(async () => (await requests(page)).filter(r => r.request.operation === 'references.remove').length).toBe(1);
-  await page.evaluate(() => { const f = window.__nativeFixture, r = f.referenceRequests.find(r => r.request.operation === 'references.remove'); f.finishReference(r.id, r.requestId); });
-  await expect(page.locator('.attachment-chip').first().locator('[role=status]')).toHaveCount(0);
-  expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
+  await expect(page.locator('.attachment-name')).toHaveText(['folder']);
+  await expect(page.locator('.attachment-chip > :not(.attachment-tile)')).toHaveCount(0);
+  await send(page, 'corrected');
+  await expect.poll(async () => (await requests(page)).map(r => r.request.path))
+    .toEqual(['/fixture/image.png', '/fixture/folder', '/fixture/folder']);
+  await page.evaluate(() => {
+    const f = window.__nativeFixture, r = f.referenceRequests.at(-1);
+    f.finishReference(r.id, r.requestId);
+  });
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([
+    { id: 'pty-1', instruction: 'corrected', ids: ['1'.padStart(32, '0'), '2'.padStart(32, '0')] },
+  ]);
 });
 
 test('queued attachment registration still expires at the ordinary completion deadline', async ({ page }) => {
@@ -522,17 +549,11 @@ test('rejected full-media attachment never retries as an ordinary file or delive
     const item = f.referenceRequests.find(item => item.request.operation === 'references.register');
     f.finishReference(item.id, item.requestId, 'rejected');
   });
-  await expect(page.locator('.attachment-chip [role=status]')).toContainText('Rejected');
+  await expect(page.locator('.runner-output-diagnostic')).toContainText('REFERENCE_REJECTED');
+  await expect(page.locator('.attachment-name')).toHaveText('video.mp4');
+  await expect(page.locator('.attachment-chip > :not(.attachment-tile)')).toHaveCount(0);
   expect(await requests(page)).toHaveLength(1);
   expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
-});
-
-test('composer attachments inventory mismatch blocks work and keeps final selections', async ({ page }) => {
-  await ready(page); await drop(page, ['/fixture/image.png']);
-  await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-1').changeInventoryAt = 2; });
-  await send(page); await expect(page.getByRole('textbox', { name: 'Runner instructions', exact: true })).toBeEnabled();
-  expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
-  await expect(page.locator('.attachment-chip')).toHaveCount(1);
 });
 
 for (const surface of ['runner', 'single-entry']) test(`composer Paste and Send in ${surface}`, async ({ page }) => {
@@ -553,11 +574,11 @@ for (const surface of ['runner', 'single-entry']) test(`composer Paste and Send 
   await input.fill('start replace end');
   await input.evaluate(node => node.setSelectionRange(6, 13));
   await pasteButton.click();
-  await expect(page.getByRole('alert').filter({ hasText: 'Could not read clipboard text.' })).toBeVisible();
+  await expect(page.locator(surface === 'runner' ? '.runner-output-diagnostic' : '.hub-activity').filter({ hasText: 'Could not read clipboard text.' })).toBeVisible();
   await expect(input).toHaveValue('start replace end');
   await pasteButton.click();
   await expect(input).toHaveValue('start one\ntwo end');
-  await expect(page.getByText('Could not read clipboard text.', { exact: true })).toHaveCount(0);
+  await expect(page.locator('.composer-reference-content p')).toHaveCount(0);
   await input.press('Control+z');
   await expect(input).toHaveValue('start replace end');
   await input.press('Control+y');

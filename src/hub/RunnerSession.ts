@@ -386,6 +386,7 @@ export class RunnerSession {
         this.restoration.observe(this.control, this.tabRecord, this.canConfirmRestoration, this.recoveringCrash,
           tab => { this.tabRecord = tab; }, this.quick.restoration);
         this.captureVerified();
+        this.references.observe();
         this.submission.observe();
         this.geometry.observe();
         this.presentation.pages.observe(this.control);
@@ -436,7 +437,8 @@ export class RunnerSession {
     this.presentation.pages.bind(this.control, record?.lastPage, restored && !!record?.launchOnOpen && !retainedPresentation,
       () => { if (!this.disposed && this.tabRecord && !this.presentationTransferred) this.changed(); });
     this.restoration.initialize(this.control.recovery, record);
-    this.references = new RunnerReferenceSelection(this.control.attachments, () => { if (!this.disposed) this.changed(); });
+    this.references = new RunnerReferenceSelection(this.control.attachments, () => { if (!this.disposed) this.changed(); },
+      detail => this.showDiagnostic(detail));
     this.geometry = new RunnerGeometry(this.presentation, this.control,
       () => ({ disposed: this.disposed, closing: this.view.closing, running: this.view.status === 'running', pty: this.pty }),
       () => this.changed(), reason => this.error(reason));

@@ -2,26 +2,9 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
 import { readText } from '@tauri-apps/plugin-clipboard-manager';
 import type { RunnerReferenceSelection, Candidate } from './referenceSelection';
-import { t, tr } from './i18n';
+import { t, msg } from './i18n';
 import { LocalPreviewViewer } from './LocalPreviewViewer';
 import { attachmentName, isVideoAttachment, previewFormat } from './previewCatalog';
-
-function referenceState(state: Candidate['phase']) {
-  switch (state) {
-    case 'capturing': return t('references.state.capturing');
-    case 'staged': return t('references.state.staged');
-    case 'registering': return t('references.state.registering');
-    case 'removing': return t('references.state.removing');
-    case 'removed': return t('references.state.removed');
-    case 'cancelled': return t('references.state.cancelled');
-    case 'queued': return t('references.state.queued');
-    case 'pending-interaction': return t('references.state.interaction');
-    case 'registered': return t('references.state.registered');
-    case 'rejected': return t('references.state.rejected');
-    case 'failed': return t('references.state.failed');
-    case 'outcome-unknown': return t('references.state.unknown');
-  }
-}
 
 const fileMarks = {
   file: '',
@@ -70,19 +53,15 @@ export function ComposerAttachments({ selection, disabled, chooseFiles, children
   chooseFiles?: boolean;
 }) {
   const [focusedKey, setFocusedKey] = useState<number>();
-  const [clipboardFailure, setClipboardFailure] = useState<RunnerReferenceSelection>();
   async function readClipboardText() {
     try {
-      const text = isTauri() ? await readText() : await navigator.clipboard.readText();
-      setClipboardFailure(failure => failure === selection ? undefined : failure);
-      return text;
+      return isTauri() ? await readText() : await navigator.clipboard.readText();
     } catch {
-      setClipboardFailure(selection);
+      selection.report(msg('composer.pasteFailed'));
     }
   }
   const available = !disabled && selection.available;
-  const items = selection.candidates.filter(item => !item.submitted && selection.state(item) !== 'cancelled'
-    && (selection.state(item) !== 'removed' || !item.cancelRequested));
+  const items = selection.candidates;
   const focused = items.find(item => item.key === focusedKey);
   useEffect(() => { if (!focused) setFocusedKey(undefined); }, [focused]);
   const focusedCategory = focused && !focused.folder ? previewFormat(focused.path)?.category : undefined;
@@ -105,7 +84,7 @@ export function ComposerAttachments({ selection, disabled, chooseFiles, children
     {chooseFiles && <button type="button" className="attachment-pick" disabled={!available}
       onClick={() => void selection.choose(false)}>{t('attachments.chooseFiles')}</button>}
     {!!items.length && <ul className="pending-attachments" aria-label={t('attachments.pending')}>
-      {items.map(item => { const state = selection.state(item), thumbnail = selection.thumbnail(item);
+      {items.map(item => { const thumbnail = selection.thumbnail(item);
         const name = item.image ? t('references.clipboardNumber', { index: item.key }) : attachmentName(item.path);
         return <li className="attachment-chip" key={item.key}>
         <div className="attachment-tile">
@@ -119,22 +98,11 @@ export function ComposerAttachments({ selection, disabled, chooseFiles, children
             : <AttachmentIcon item={item} />}
           <span className="attachment-name" title={name}>{name}</span>
         </button>
-        <button type="button" className="attachment-remove" disabled={!available || !!item.cancelRequested} aria-label={t('attachments.remove', { name: item.path || item.key })}
+        <button type="button" className="attachment-remove" disabled={!available || item.phase === 'outcome-unknown'} aria-label={t('attachments.remove', { name: item.path || item.key })}
           onClick={() => void selection.cancel(item.key)}>×</button>
         </div>
-        {(state !== 'staged' || item.detail) && <span role="status">{referenceState(state)} {item.detail && tr(item.detail)}</span>}
-        {['registered', 'removed', 'failed', 'rejected'].includes(selection.state(item)) && <button type="button" disabled={!available}
-          onClick={() => void selection.reconcile(item.key)}>{t('attachments.reconcile')}</button>}
-        {(item.cancelRequested || state === 'outcome-unknown') && <button type="button" disabled={!available}
-          onClick={() => void selection.refresh()}>{t('references.reconcile')}</button>}
       </li>; })}
     </ul>}
-    {selection.otherPending.length > 0 && <div role="alert">{t('references.otherHelp')}
-      <ul>{selection.otherPending.map(item => <li key={item.reference_id}>{item.display_name}</li>)}</ul>
-      <button type="button" disabled={!available} onClick={() => selection.reviewOtherPending()}>{t('references.includeOthers')}</button>
-    </div>}
-    {selection.error && <p role="alert">{tr(selection.error)}</p>}
-    {clipboardFailure === selection && <p role="alert">{t('composer.pasteFailed')}</p>}
     </div>
     {children(readClipboardText)}
     {focused && <LocalPreviewViewer key={focused.key} name={attachmentName(focused.path) || undefined}

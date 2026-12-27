@@ -17,13 +17,12 @@ export function takeSubmissionDraft(command: boolean, references: RunnerReferenc
 }
 
 export async function withPreparedReferences<T extends SubmissionReceipt | void>(
-  selection: RunnerReferenceSelection, preparation: 'assignment' | 'draft' | 'none',
+  selection: RunnerReferenceSelection, preparation: 'assignment' | 'draft' | 'art' | 'none',
   verify: () => void, deliver: () => Promise<T>,
 ): Promise<T> {
   verify();
   if (preparation !== 'none') {
-    await selection.preflight(preparation === 'assignment', verify);
-    selection.assertReadyForDelivery();
+    await selection.preflight(preparation, verify);
     verify();
   }
   return deliver();
@@ -31,12 +30,12 @@ export async function withPreparedReferences<T extends SubmissionReceipt | void>
 
 export async function submitInstruction(control: Pick<RunnerControl, 'snapshot' | 'language' | 'work' | 'brief'>,
   text: string, brief: boolean, selection: RunnerReferenceSelection, ticket: string) {
-  const lease = selection.deliveryLease;
+  const lease = selection.preparationLease;
   const language = control.snapshot.observation?.run_mode === 'language-run' ? control.language : undefined;
   const receipt = brief ? await control.brief.submit(text, lease, undefined, ticket)
     : language ? await language.consult(checkpoint => control.work.submit(text, lease, ticket, checkpoint))
     : await control.work.submit(text, lease, ticket);
-  if (!selection.ownsPendingReferences) selection.finishSubmission(false);
+  if (!selection.ownsPendingReferences) selection.finishSubmission();
   return receipt;
 }
 

@@ -136,7 +136,7 @@ export class SingleEntry {
     this.defaults = projectSingleEntryDefaults(defaults) ?? {};
     if (this.defaults.runMode === 'language-run' || this.defaults.runMode === 'design-run' || this.defaults.runMode === 'art-run')
       this.defaults = { ...this.defaults, runMode: undefined };
-    this.attachments = new RunnerReferenceSelection(undefined, changed);
+    this.attachments = new RunnerReferenceSelection(undefined, changed, detail => { this.detail = detail; changed(); });
     this.completionUrl = completionUrlSettings?.initial;
   }
 
@@ -534,7 +534,6 @@ export class SingleEntry {
     submission.stage = 'attachments';
     return withPreparedReferences(attachments, 'assignment', verify, () => {
       submission.stage = brief ? 'staging' : 'delivery';
-      input.items = attachments.checkpoint();
       session.presentation.pages.follow();
       if (completionUrl) session.setWorkCompletionUrl(completionUrl);
       return submitInstruction(control, text, brief, attachments, input.ticket);
@@ -546,7 +545,7 @@ export class SingleEntry {
     if (!submission.input) { session?.release(submission.token); return; }
     this.inputs.finish(submission.input);
     const { selection, token } = submission;
-    selection?.finishSubmission(delivered, true);
+    selection?.finishSubmission();
     if (!delivered && selection)
       this.recovery.failed(submission.input, selection, session?.references, session?.view.name, result,
         !submission.input.connection || same(submission.input.connection, session?.control.authenticatedConnection));
@@ -561,12 +560,12 @@ export class SingleEntry {
         sessions.find(session => session.view.id === id)?.control);
       for (const input of rejected) {
         const session = sessions.find(candidate => candidate.view.id === input.tab);
-        this.recovery.restored(input, session?.references, session?.view.name);
+        this.recovery.restored(input, session?.view.name);
       }
       for (const input of invocationFailures) {
         if (!input.brief) continue;
         const session = sessions.find(candidate => candidate.view.id === input.tab);
-        this.recovery.restored(input, session?.references, session?.view.name, true);
+        this.recovery.restored(input, session?.view.name, true);
         session?.showDiagnostic(msg('brief.runRejected'));
       }
       for (const session of sessions) session.restoredAssignment = this.inputs.holds(session.view.id);

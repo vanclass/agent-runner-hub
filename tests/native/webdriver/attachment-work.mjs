@@ -193,16 +193,13 @@ export function attachmentWorkCase(runnerRoot, workRoot) {
         const priorReferences = new Set(before.references.results.map(result => result.id));
         await hub.submit(surface);
 
-        let registration, inventory, submitted, work;
+        let registration, submitted, work;
         await hub.wait(async () => {
           const snapshot = await observe();
           const references = snapshot.references.results.filter(result => !priorReferences.has(result.id));
           registration ??= references.find(result => result.operation === 'references.register'
             && result.state === 'registered' && result.reference?.kind === 'file'
             && /^image-[a-f0-9]{32}\.png$/i.test(result.reference.display_name));
-          inventory ??= registration && references.find(result => result.operation === 'references.list'
-            && result.id > registration.id && result.inventory?.total_count === 1
-            && result.inventory.references[0]?.reference_id === registration.reference.reference_id);
           const attempts = workSubmissions(snapshot).filter(result => !priorWork.has(result.id));
           assert.ok(new Set(attempts.map(result => result.id)).size <= 1, 'Only one Work submission');
           submitted = attempts.at(-1) ?? submitted;
@@ -212,7 +209,9 @@ export function attachmentWorkCase(runnerRoot, workRoot) {
             .find(item => item?.submission_request_id === submitted.id && item.terminal);
           return !!work;
         }, 'Original attachment Work did not reach an authoritative terminal observation', subagentCompletionMs);
-        assert.ok(registration && inventory, 'Authoritative registration and pre-delivery inventory must agree');
+        assert.ok(registration?.reference.reference_id, 'Missing committed registration identity');
+        assert.equal((await observe()).references.results.filter(result => !priorReferences.has(result.id)
+          && result.operation === 'references.register').length, 1);
         assert.ok(work.started_event_id > 0, 'Original Work start must be confirmed');
         assert.equal(work.outcome, 'succeeded');
         await hub.wait(async () => (await hub.instructionState(surface)).value === ''
@@ -221,7 +220,7 @@ export function attachmentWorkCase(runnerRoot, workRoot) {
           'Provider reply did not identify the submitted image color');
         return { tab: connection.tab, session: connection.session, generation: connection.generation,
           registrationId: registration.id, referenceId: registration.reference.reference_id,
-          inventoryId: inventory.id, workId: submitted.id, startedEventId: work.started_event_id,
+          workId: submitted.id, startedEventId: work.started_event_id,
           outcome: work.outcome, providerColor: 'blue' };
       } finally {
         await stopWatching(browser);

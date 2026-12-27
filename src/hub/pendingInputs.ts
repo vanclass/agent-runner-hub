@@ -77,7 +77,8 @@ export class PendingInputs {
   get uncertain() { return this.restored.length > 0; }
   get blocksInstruction() { return this.restored.some(input => !input.designBinding); }
   begin(text: string, selection?: RunnerReferenceSelection) {
-    const input: Input = { text, ticket: crypto.randomUUID(), items: selection?.checkpoint() };
+    // Serialize the remaining selection only when a handoff actually takes place.
+    const input: Input = { text, ticket: crypto.randomUUID(), get items() { return selection?.checkpoint(); } };
     this.active.add(input);
     return input;
   }

@@ -46,7 +46,7 @@ export class EntryRecovery {
     name: string | undefined, failure: FailureStage | SubmissionReceipt, originalConnection: boolean) {
     const stage = typeof failure === 'string' ? failure : failedStage(failure);
     if (!stage) {
-      destination?.retainPendingReferences(selection);
+      destination?.retainUncertain(selection);
       return;
     }
     const parts = selection.detachUnregistered(destination, originalConnection);
@@ -57,7 +57,7 @@ export class EntryRecovery {
     this.drafts.push({ text, ticket, completionUrl, brief, number: input.number ?? ++this.sequence,
       stage, destination, ...parts });
   }
-  restored(input: Input, destination?: RunnerReferenceSelection, name?: string, staged = false) {
+  restored(input: Input, name?: string, staged = false) {
     if (submissionIntent(input.text, !!input.brief).command) return;
     const parts: Parts = { available: [], held: [], missing: [], registered: [], items: [] };
     // An instruction receipt follows reference preflight. Older checkpoints may
@@ -65,9 +65,6 @@ export class EntryRecovery {
     input.items?.forEach((item, i) => {
       if (input.connection || item.sessionId || item.requestId !== undefined) {
         parts.held.push(i + 1);
-        if (destination && item.requestId !== undefined && item.sessionId === destination.control.sessionId
-          && !destination.candidates.some(candidate => candidate.requestId === item.requestId))
-          destination.restore([{ ...item, retryRequired: true }]);
       } else if (item.path || item.imageData) {
         parts.items.push(item);
         parts.available.push(i + 1);

@@ -985,32 +985,7 @@ test('session foreground ownership delivers the answer via PTY without queuing W
   expect(await writes()).toEqual([['pty-1', '\x1b[200~foreground answer\x1b[201~']]);
 });
 
-for (const fault of ['inventory-change', 'other-pending', 'unknown-registration']) {
-  test('session reference safeguards block submission on ' + fault, async ({ page }) => {
-    await open(page);
-    const { session: id } = await mountedRunner(testBrowser(page, expect), 'identity');
-    if (fault === 'inventory-change') {
-      await drop(page, ['/fixture/image.png']);
-      await expect(page.locator('.attachment-chip')).toContainText('image.png');
-    }
-    await page.evaluate(({ fault, id }) => {
-      const s = window.__nativeFixture.sessions.get(id);
-      // An empty preflight reads once. Compare both samples after registration.
-      if (fault === 'inventory-change') s.changeInventoryAt = (s.sampleCount ?? 0) + 3;
-      if (fault === 'other-pending') s.items.push({ reference_id: 'a'.repeat(32), display_name: 'other', kind: 'file' });
-      if (fault === 'unknown-registration') s.control.references.results.push({ id: 999,
-        operation: 'references.register', state: 'outcome-unknown' });
-    }, { fault, id });
-    await composer(page).fill('references unsent'); await send(page);
-    await expect(composer(page)).toBeEnabled();
-    await expect(composer(page)).toHaveValue('');
-    await composer(page).press('Control+z');
-    await expect(composer(page)).toHaveValue('references unsent');
-    expect(await page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.requests.filter(r => r.operation !== 'work.list'), id)).toEqual([]);
-  });
-}
-
-test('session reference preflight still verifies selected inventory before API work', async ({ page }) => {
+test('session registration receipt suffices before API work', async ({ page }) => {
   await open(page, { clipboard: true });
   await drop(page, ['/fixture/image.png']);
   await expect(page.locator('.attachment-chip')).toContainText('image.png');
@@ -1025,6 +1000,6 @@ test('session reference preflight still verifies selected inventory before API w
   expect(registration.receipts[0].registrationStatus).toBe('registered');
   expect(registration.inventory[0].reference_id).toBe(registration.receipts[0].reference.reference_id);
   expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests.filter(r => r.operation === 'work.submit'))).toHaveLength(1);
-  expect(await page.evaluate(() => window.__nativeFixture.referenceRequests.filter(r => r.request.operation === 'references.list').length)).toBeGreaterThan(1);
+  expect(await page.evaluate(() => window.__nativeFixture.referenceRequests.filter(r => r.request.operation === 'references.list').length)).toBe(0);
   expect(await page.evaluate(() => window.__nativeFixture.writes)).toEqual([]);
 });

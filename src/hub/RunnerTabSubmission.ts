@@ -13,7 +13,7 @@ import type { RunnerProcess } from './RunnerProcess';
 import type { RunnerConfigRestoration } from './RunnerConfigRestoration';
 import type { RunnerTerminalPresentation } from './RunnerTerminalPresentation';
 import type { RunnerView } from './model';
-import { awaitingAdmission, presentSubmission, rejectedInstruction, SubmissionQueue, submitInstruction,
+import { awaitingAdmission, presentSubmission, SubmissionQueue, submitInstruction,
   submissionOutcome, takeSubmissionDraft, withPreparedReferences, type SubmissionReceipt } from './runnerSubmission';
 
 import { isDesignMode, productCheckpoint } from './runnerRunContract';
@@ -39,7 +39,7 @@ export class RunnerTabSubmission {
   private workSubmissionsPending = 0;
   private executingProduct: boolean | WorkAttempt = false;
   private readonly receipts = new Map<SubmissionReceipt, { input: ReturnType<PendingInputs['begin']>; selection?: RunnerReferenceSelection;
-    inline?: boolean; revision?: number; detail: RunnerView['detail'] }>();
+    detail: RunnerView['detail'] }>();
   private draftRevision = 0;
   private latestTicket?: string;
 
@@ -121,7 +121,7 @@ export class RunnerTabSubmission {
       else this.presentation.notifications.remove(this.inputs);
     }
     for (const [receipt, submission] of this.receipts) {
-      const { selection, revision } = submission;
+      const { selection } = submission;
       const { state, detail } = submissionOutcome(this.control, receipt, this.host.read().view.name);
       this.presentSubmission(receipt);
       if (state === 'pending' || state === 'unknown') {
@@ -136,15 +136,8 @@ export class RunnerTabSubmission {
       this.inputs.finish(submission.input);
       this.receipts.delete(receipt);
       if (this.latestTicket === submission.input.ticket) this.host.patch({ detail });
-      const run = submission.inline && 'design' in receipt && receipt.design?.ticket === submission.input.ticket
-        && !receipt.design.retired && this.control.typedRun.designRun;
-      const refused = run && run.initiation_status === 'not_started' && !run.user_input_required && !run.outcome_unknown;
-      selection?.finishSubmission(state === 'delivered' && !refused);
-      if (refused || state === 'rejected' || state === 'not-sent') {
-        const eligible = !submission.inline && state !== 'not-sent' && !rejectedInstruction(receipt)
-          && !('brief' in receipt && receipt.staged);
-        this.releaseSelection(selection, eligible ? revision : undefined);
-      } else selection?.dispose();
+      selection?.finishSubmission();
+      selection?.dispose();
     }
   }
 
@@ -154,7 +147,7 @@ export class RunnerTabSubmission {
     if (!disposed && !view.closing && !this.control.tabClosing) {
       if (revision === this.draftRevision && this.references.available && !this.references.hasDraft)
         this.references.takeFrom(selection);
-      else this.references.retainPendingReferences(selection);
+      else this.references.retainUncertain(selection);
     }
     selection.dispose();
   }
@@ -266,9 +259,9 @@ export class RunnerTabSubmission {
         checkpointing = false;
         if (this.host.delivery(!command) !== 'available' || !same(input.connection, this.control.authenticatedConnection))
           throw new HubError(msg('runtime.session.ownershipChanged'));
-        await this.deliverSubmission(intent, destination, captured, selection, revision, input);
+        await this.deliverSubmission(intent, destination, captured, selection, input);
       } catch (reason) {
-        selection?.finishSubmission(false);
+        selection?.finishSubmission();
         this.inputs.finish(input);
         this.releaseSelection(selection, checkpointing || startup || reason instanceof RouteError ? undefined : revision);
         this.submissionBlocked(reason, input);
@@ -287,7 +280,7 @@ export class RunnerTabSubmission {
   private async deliverSubmission(intent: ReturnType<typeof submissionIntent>,
     destination: SubmissionDestination | undefined, captured: InstructionRoute | undefined,
     selection: RunnerReferenceSelection | undefined,
-    revision: number, input: ReturnType<PendingInputs['begin']>) {
+    input: ReturnType<PendingInputs['begin']>) {
     const { control } = this;
     const { text, run: brief } = intent;
     let receipt: SubmissionReceipt;
@@ -318,7 +311,8 @@ export class RunnerTabSubmission {
           || control.tabCommand('/run', undefined, selection.preparationLease).state !== 'available'))
           throw new HubError(msg('runtime.control.finishPending'));
       };
-      const preparation = usesDraftReferences(brief, context) ? 'draft' : 'none';
+      const preparation = !usesDraftReferences(brief, context) ? 'none'
+        : product && context.destination.run_mode === 'art-run' && exactRunArgument(text) ? 'art' : 'draft';
       const result = await withPreparedReferences(selection, preparation, verify, async () => {
         if (!product) return submitInstruction(control, text, brief, selection, input.ticket);
         // Design accepts confirmation references inline. Art only binds references during discussion.
@@ -328,12 +322,12 @@ export class RunnerTabSubmission {
           input.designBinding = undefined;
           await this.host.checkpoint();
           verify();
-          const attempt = await control.work.submit(text, selection.deliveryLease, input.ticket);
-          if (!selection.ownsPendingReferences) selection.finishSubmission(false);
+          const attempt = await control.work.submit(text, selection.preparationLease, input.ticket);
+          if (!selection.ownsPendingReferences) selection.finishSubmission();
           this.executingProduct = attempt;
           this.host.changed();
           if (await this.discussionSucceeded(attempt, context, input)) {
-            selection.finishSubmission(true);
+            selection.finishSubmission();
             selection.dispose();
             this.inputs.finish(input);
             this.executingProduct = true;
@@ -342,14 +336,14 @@ export class RunnerTabSubmission {
           return attempt;
         }
         const run = await control.commands.runTyped(text, input.ticket);
-        if (!selection.ownsPendingReferences) selection.finishSubmission(false);
+        if (!selection.ownsPendingReferences) selection.finishSubmission();
         return run;
       });
       if (!result) return;
       receipt = result;
     }
     const { detail } = submissionOutcome(this.control, receipt, this.host.read().view.name);
-    this.receipts.set(receipt, { input, selection, revision, detail, inline: brief && !!input.designBinding });
+    this.receipts.set(receipt, { input, selection, detail });
     if (this.latestTicket === input.ticket) this.update({ detail });
     this.observe();
     this.host.changed();

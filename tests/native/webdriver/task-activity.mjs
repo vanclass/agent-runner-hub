@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { PNG } from 'pngjs';
 import { defineNativeCase } from '../../../tools/native-probe/case.mjs';
 import { HubActions } from './hub-actions.mjs';
 import { settlementMs } from '../../../tools/native-probe/limits.mjs';
@@ -129,7 +130,8 @@ async function verifyLiveFrames(hub, send, visible) {
 export function taskActivity(source, id = 'task-activity') {
   const supervised = id === 'task-supervision';
   const incident = id === 'task-interrupted-recovery';
-  const routing = incident || id === 'task-instruction-routing';
+  const resubmission = id === 'task-reference-resubmission';
+  const routing = resubmission || incident || id === 'task-instruction-routing';
   let root, producer, host;
   const signal = name => fs.writeFile(path.join(root, 'signals', name), '');
   return defineNativeCase({
@@ -141,6 +143,7 @@ export function taskActivity(source, id = 'task-activity') {
       await signal('activity');
       if (routing) {
         if (incident) await signal('incident');
+        if (resubmission) await signal('resubmission');
         await signal('cold-task');
         await signal('routing');
       }
@@ -301,11 +304,25 @@ export function taskActivity(source, id = 'task-activity') {
           await hub.wait(async () => (await pages()).records.every(row => row[1]), 'Pages did not settle');
           const before = await cursor();
           console.log('Completed pages', before);
+          if (resubmission) {
+            assert.equal(initial.observation.target.binding_state, 'unset');
+            const image = path.join(root, 'signals', 'registration.png');
+            await fs.writeFile(image, PNG.sync.write({ width: 32, height: 32,
+              data: Buffer.alloc(32 * 32 * 4, Buffer.from([0, 0, 255, 255])) }), { flag: 'wx' });
+            assert.ok(await hub.attachments.stageFixturePaths('runner', [image]));
+          }
           await signal('hold-output');
           await submit('Context before Target\n' + goal);
           await hub.wait(async () => (await mountedRunner(browser, 'state')).work?.code === 'TARGET_REQUIRED',
             'Expected the prefixed Target rejection');
           const rejected = (await mountedRunner(browser, 'state')).work;
+          const registrations = (await read()).references.results.filter(r => r.operation === 'references.register');
+          if (resubmission) {
+            assert.equal(registrations.length, 1);
+            assert.equal(registrations[0].state, 'registered');
+            assert.equal(registrations[0].reference.display_name, 'registration.png');
+            assert.equal((await hub.attachments.inventory('runner')).items.length, 0);
+          }
           assert.equal(rejected.started_event_id, 0);
           assert.equal(rejected.admission, 'rejected');
           assert.equal(rejected.presentation_disposition, 'runner_published');
@@ -339,6 +356,33 @@ export function taskActivity(source, id = 'task-activity') {
           await hub.wait(() => visible('TARGET_REQUIRED'), 'Rejection was not rendered after publication');
           assert.equal((await cursor()).selectedKey, before.liveKey);
           await browser.saveScreenshot(path.join(directory, 'published.png'));
+          if (resubmission) {
+            await hub.edit('target', { binding_state: 'bound', owner: 'Workspace', project: '' });
+            await hub.wait(async () => (await read()).observation.target.owner === 'Workspace', 'Target was not applied');
+            await signal('bind');
+            // Runner requires a leading Target even after quick settings bind the session.
+            const instruction = goal;
+            await submit(instruction);
+            await hub.wait(async () => {
+              const { work } = await mountedRunner(browser, 'state');
+              if (await atGate('error') || work?.admission === 'rejected'
+                && work.submission_request_id !== rejected.submission_request_id) return true;
+              return work?.started_event_id > 0 && await atGate('images.json') && await atGate('consumed.json');
+            }, 'Missing provider input', settlementMs);
+            const active = await read();
+            assert.deepEqual(active.references.results.map(r => r.operation), ['references.register']);
+            const evidence = async name => JSON.parse(await fs.readFile(path.join(root, 'signals', name), 'utf8'));
+            if (await atGate('error')) throw Error((await fs.readFile(path.join(root, 'signals/error'), 'utf8')).slice(0, 1800));
+            const consumed = await evidence('consumed.json');
+            assert.deepEqual(consumed, { consumed: [registrations[0].reference.reference_id], remaining: [] });
+            assert.deepEqual((await evidence('images.json')).images, [true]);
+            const trace = await mountedRunner(browser, 'submission-state', { session: connection.session, instruction });
+            assert.deepEqual(trace.work.map(w => w.matchesInstruction), [false, true]);
+            assert.equal(trace.work[1].evidence.admission, 'admitted');
+            assert.ok(trace.work[1].evidence.started_event_id > 0);
+            console.log('Consumed image', consumed);
+            return { rejection: rejected.code, consumed, start: trace.work[1].evidence.started_event_id };
+          }
           if (incident) await signal('stall');
           await submit(goal);
           await hub.wait(() => atGate('binding'), 'No held admission');
@@ -373,7 +417,7 @@ export function taskActivity(source, id = 'task-activity') {
             await hub.wait(() => atGate('stalled'), 'Writer was not held');
             const trace = await mountedRunner(browser, 'submission-state', { session: connection.session, instruction: goal });
             assert.deepEqual(trace.work.map(w => w.matchesInstruction), [false, true]);
-            assert.deepEqual((await read()).references.results.map(r => r.operation), ['references.list', 'references.list']);
+            assert.deepEqual((await read()).references.results.map(r => r.operation), []);
             console.log('Before interrupt', trace.work.map(w => w.requestId), await cursor());
             await submit('/interrupt');
             await hub.wait(async () => await atGate('waiting.json') || await atGate('error'),
@@ -469,7 +513,7 @@ export function taskActivity(source, id = 'task-activity') {
           assert.equal(executing.selectedKey, executing.liveKey);
           assert.notEqual(executing.liveKey, before.liveKey);
           assert.equal(executing.subscriber.epoch, before.subscriber.epoch);
-          assert.deepEqual(active.references.results.map(r => r.operation), ['references.list', 'references.list']);
+          assert.deepEqual(active.references.results.map(r => r.operation), []);
           assert.equal(executing.viewport[0], executing.viewport[1]);
           assert.ok(await browser.execute(draft => document.querySelector('.runner-composer textarea').value === draft, goal));
           await browser.saveScreenshot(path.join(directory, 'executing.png'));

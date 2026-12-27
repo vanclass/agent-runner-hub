@@ -64,7 +64,7 @@ def successor(case, root, session, retained):
     return runner, state, None
 
 
-def availability(case, root, session, *, mixed=False, project=None):
+def availability(case, root, session, *, mixed=False, project=None, unset=False):
     inputs = runner_inputs.make_inputs
     from tests.support import model_fixtures, recovery_scope_fixtures
     catalog_entry = model_fixtures.catalog_entry
@@ -86,8 +86,8 @@ def availability(case, root, session, *, mixed=False, project=None):
     missing = root / "missing-direct-root"
     from tests.support.runner_state_fixtures import build_runner_state
     state = build_runner_state(session_id=session, repo_root=str(root), status="interactive_ready",
-        lifecycle_state="INTERACTIVE_READY", run_mode="task-run", target_binding_state="bound",
-        target={"owner": "Project", "project": project} if project else
+        lifecycle_state="INTERACTIVE_READY", run_mode="task-run", target_binding_state="unset" if unset else "bound",
+        target={} if unset else {"owner": "Project", "project": project} if project else
                {"owner": "Workspace", "project": "agent-workspace"}, codex_profile_name="bailesx",
         codex_home=str(root / "local/profiles/codex/accounts/bailesx"), model="gpt-5.4-mini",
         reasoning_effort="high", service_tier="default")
@@ -200,6 +200,7 @@ def run(args, installation, signals, case):
         design_advisor.install(root)
     probe = (signals / "availability").is_file()
     continuity = probe and (signals / "continuity").is_file()
+    resubmission = (signals / "resubmission").exists()
     create = availability if probe else fresh
     incident = (signals / "incident").exists()
     supervised = (signals / "supervised").exists()
@@ -233,6 +234,8 @@ def run(args, installation, signals, case):
                 return response
 
             case.enterContext(patch.object(SessionConfigAPI, "_apply", unreadable))
+    elif resubmission:
+        runner, state, target = availability(case, root, session, unset=True)
     elif probe and (signals / "mixed").is_file():
         runner, state, target = availability(case, root, session, mixed=args.hub_presentation)
     elif coverage and restart:
@@ -411,6 +414,11 @@ def run(args, installation, signals, case):
             def delayed(peer, **kwargs):
                 nonlocal started
                 if activity_probe:
+                    if resubmission and peer.turn_writes and not (signals / "images.json").exists():
+                        images = [Path(item["path"]) for item in peer.turn_writes[-1]["input"]
+                                  if item["type"] == "localImage"]
+                        save_json(signals / "images.json", dict(
+                            images=[image.read_bytes() == (signals / "registration.png").read_bytes() for image in images]))
                     if getattr(peer, "held_completion", None):
                         if control_fault:
                             close = signals / ("close-" + session)
@@ -495,6 +503,18 @@ def run(args, installation, signals, case):
             case.enterContext(patch.object(preparation, "request_cancellation", interrupt))
         routing = not restart and (signals / "routing").exists()
         pages = routing or (signals / "pages").exists()
+        if resubmission:
+            from runner.references.model import PendingReferences
+            consume = PendingReferences.consume
+
+            def observe_consumption(pending, snapshot):
+                consume(pending, snapshot)
+                if snapshot.references:
+                    save_json(signals / "consumed.json", dict(
+                        consumed=[item.reference_id for item in snapshot.references],
+                        remaining=[item.reference_id for item in pending.references]))
+
+            case.enterContext(patch.object(PendingReferences, "consume", observe_consumption))
         if routing:
             bind_work = runner._bind_fresh_task_workload
 

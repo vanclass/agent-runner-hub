@@ -691,8 +691,7 @@ test('work Single Entry defaults to a promoted spare focuses immediately and sub
   expect(receipt.requests.filter(r => r.operation === 'work.submit')).toHaveLength(1);
   expect(receipt.requests.find(r => r.operation === 'work.submit').instruction).toBe('one instruction\n안녕 🌍');
   expect(receipt.references).toHaveLength(1);
-  // An empty leased inventory needs one scan. Registered references need two matching scans.
-  expect(receipt.inventoryReads).toBe(3);
+  expect(receipt.inventoryReads).toBe(1);
   expect(receipt.deliveries).toEqual([{ id: 'pty-1', instruction: 'one instruction\n안녕 🌍', ids: receipt.references }]);
   expect(receipt.requests.filter(r => r.operation === 'work.observe').every(r => r.observation_id === `api:${receipt.original}`)).toBeTruthy();
   expect(receipt.writes).toEqual([]);
@@ -956,6 +955,31 @@ test('Single Entry leaves uncertain registration on the Runner and recovers unto
     row => row.request.operation === 'references.register'))).toHaveLength(1);
 });
 
+test('Single Entry cancellation preserves the order of unattempted attachments after a registration', async ({ page }) => {
+  await ready(page, { auto: false });
+  await drop(page, ['/fixture/first.txt', '/fixture/cancel.png', '/fixture/third.txt']);
+  await page.locator('textarea[data-instruction]').fill('Cancelled preparation');
+  await assign(page);
+  const registrations = () => page.evaluate(() => window.__nativeFixture.referenceRequests
+    .filter(row => row.request.operation === 'references.register'));
+  await expect.poll(registrations).toHaveLength(1);
+  await page.evaluate(({ id, requestId }) => window.__nativeFixture.finishReference(id, requestId), (await registrations())[0]);
+  await expect.poll(registrations).toHaveLength(2);
+  await page.evaluate(({ id, requestId }) => {
+    const f = window.__nativeFixture, result = f.sessions.get(id).control.references.results.find(r => r.id === requestId);
+    Object.assign(result, { state: 'rejected', code: 'REFERENCE_SELECTION_CANCELLED' });
+    return f.publish(id);
+  }, (await registrations())[1]);
+  await home(page);
+  const row = page.locator('.recovery-row');
+  await expect(row).toContainText('Registered in Runner 1');
+  await expect(row).toContainText('Recoverable attachments 3');
+  await row.getByRole('button', { name: 'Recover draft' }).click();
+  await expect(page.locator('.attachment-name')).toHaveText(['third.txt']);
+  expect(await registrations()).toHaveLength(2);
+  expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
+});
+
 test('Single Entry partial preparation keeps registration with the destination and later edits at home', async ({ page }) => {
   await ready(page, { auto: false });
   const editor = page.locator('textarea[data-instruction]');
@@ -974,7 +998,7 @@ test('Single Entry partial preparation keeps registration with the destination a
   await expect.poll(registrations).toHaveLength(2);
   await finish('rejected');
   await page.locator('.runner-row .nav-row').first().click();
-  await expect(page.locator('.attachment-chip').filter({ hasText: 'one.txt' })).toContainText('Registered');
+  await expect(page.locator('.attachment-chip').filter({ hasText: 'one.txt' })).toHaveCount(0);
   expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
   await home(page);
   await expect(editor).toHaveValue('later');
@@ -1018,7 +1042,7 @@ test('confirmed-unsent Single Entry keeps the registered image on its Runner wit
   await expect(input).toHaveValue('Peer draft');
   await expect(page.locator('.attachment-chip')).toContainText('peer.png');
   await page.locator('.runner-row .nav-row').nth(1).click();
-  await expect(selected).toContainText('Registered');
+  await expect(selected).toHaveCount(0);
   await home(page);
   await input.press('Control+z');
   await expect(input).toHaveValue('Keep the rejected origin');

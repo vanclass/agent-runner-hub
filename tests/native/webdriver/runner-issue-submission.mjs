@@ -300,32 +300,17 @@ export function runnerIssueSubmission(runnerRoot, brief, unbound = false, projec
         const readOrigin = () => mountedRunner(browser, 'submission-state', { session: connection.session, instruction: draft });
         const beforeSubmit = await readOrigin();
         assert.equal(beforeSubmit?.draft, draft);
-        let reviewedReference;
-        let reviewHold;
+        let pendingReference;
         if (references) {
           const admission = await browser.execute((id, path) => window.__TAURI_INTERNALS__.invoke('runner_reference', { epoch: window.__HUB_EPOCH__,
             id, request: { operation: 'references.register', path },
           }), connection.session, attachment);
           if (admission.state !== 'admitted') throw new BlockedPrerequisite('Owned reference registration was unavailable');
           await waitFor(snapshot => {
-            reviewedReference = snapshot.references?.results.find(result => result.id === admission.id
+            pendingReference = snapshot.references?.results.find(result => result.id === admission.id
               && result.operation === 'references.register' && result.state === 'registered')?.reference;
-            return !!reviewedReference;
+            return !!pendingReference;
           }, 'Registered reference was not observed on the owned Runner');
-          await hub.submit('runner');
-          await hub.wait(async () => (await hub.dom.state('.runner-output-diagnostic'))?.text
-            ?.includes('Review other pending references below'), 'Unreviewed reference hold was not visible');
-          reviewHold = (await hub.dom.state('.runner-output-diagnostic')).text;
-          assert.equal((await observe()).features.results.filter(r => !previous.has(r.id) && r.operation === operation).length, 0);
-          const include = await browser.execute(() => {
-            const button = [...document.querySelectorAll('.runner-composer button')]
-              .find(item => item.textContent === 'Include other pending references' && !item.disabled);
-            if (!button) return false;
-            button.click();
-            return true;
-          });
-          assert.equal(include, true);
-          await hub.draft('runner', draft);
         }
         if (recentExport) await browser.execute(async () => {
           const native = window.__TAURI_INTERNALS__;
@@ -408,20 +393,19 @@ export function runnerIssueSubmission(runnerRoot, brief, unbound = false, projec
           throw error;
         });
         assert.deepEqual(evidence.target, exactTarget(initialTarget));
-        if (reviewedReference) {
+        if (pendingReference) {
           const snapshot = await observe();
-          const inventory = snapshot.references.results.findLast(result => result.operation === 'references.list'
-            && result.state === 'accepted' && result.id < evidence.requestId);
-          const expected = [reviewedReference.reference_id];
-          assert.deepEqual(inventory?.inventory?.references.map(reference => reference.reference_id), expected);
-          evidence.referenceReview = { hold: reviewHold, requestId: inventory.id, referenceIds: expected };
+          const registered = snapshot.references.results.filter(result => result.operation === 'references.register'
+            && result.reference?.reference_id === pendingReference.reference_id);
+          assert.equal(registered.length, 1);
+          evidence.pendingReference = { requestId: registered[0].id, referenceId: pendingReference.reference_id };
         }
-        if (reviewedReference && evidence.work?.work_id?.kind === 'issue') {
+        if (pendingReference && evidence.work?.work_id?.kind === 'issue') {
           const id = evidence.work.work_id.id;
           await discussionWait(hub, observe, id);
           const inputs = acceptedInputs(runnerRoot, id, false, '', true);
           assert.deepEqual(inputs[0].bodies, [draft]);
-          assert.deepEqual(inputs[0].referenceIds, [reviewedReference.reference_id]);
+          assert.deepEqual(inputs[0].referenceIds, [pendingReference.reference_id]);
         }
         if (!brief && !unbound) {
           const issue = evidence.work.work_id.id;

@@ -72,7 +72,7 @@ Composer attachment operations target the mounted Single Entry or selected Runne
 composer. Scripted path drops enter the existing Tauri event listener. Simulated
 paste uses event-local text or image bytes and preserves the composer as the draft
 and attachment owner. Ordinary submission still performs authenticated reference
-registration, inventory verification, and Work admission. Generated-image
+registration and Work admission. Single Entry checks assignment isolation before registration. Generated-image
 operations use the existing list/read and viewer paths. Synthetic image fixtures
 establish consumer behavior, while genuine provenance requires an authenticated
 Runner item. Both local and generated previews use the same background viewer
@@ -254,6 +254,8 @@ The Windows `desktop-work-toast-claude` case uses the configured Runner and Clau
 The case enables popups through Settings, submits one read-only instruction, and checks for successful Work settlement and a visible native popup with the originating tab's card. Select it with `--case desktop-work-toast-claude --runner-root <installed-root>`.
 
 The displayed Windows [task-activity case](../../tests/native/webdriver/task-activity.mjs) uses `--case task-activity --producer-source <local-Workspace-repository>`. It stages the producer's committed HEAD. The scripted App Server holds completion while Hub submits Task instructions and interruption and continuation commands. Runner owns interruption, state transitions, detach and observation publication. The probe compares the event feed, native activity and tray, WebView observation serial and sidebar, and records per-transition screenshots under `temp/native-probe`. It also operates a background tab from its context menu while a second Task runs. The companion `--case task-supervision` seeds a validated Task under recovery supervision. An isolated fault after claim release exercises the explicit reconciliation dialog, return to idle and manual recovery. The `--case task-detach-recover` sequence admits a second Task in the released tab and waits for settlement before recovering the original workload by its recorded identity. These cases use disposable workloads and do not contact a live provider.
+
+The isolated `--case task-reference-resubmission` registers a PNG on an unset Target, observes `TARGET_REQUIRED`, selects Workspace and submits a fresh instruction with the required leading Target block. It checks the original reference ID during Runner consumption, the remaining pending set and the bytes passed to the scripted App Server.
 
 The companion `--case task-instruction-routing` uses two completed fixture pages, a prefixed Target rejection and a corrected fresh submission. It delays the retained writer and the WebView parser separately, comparing [native subscriber cursors](../../src-tauri/src/desktop_terminal/stream.rs) with [mounted page and viewport observations](../../tests/native/webdriver/mounted-runner.mjs) and displayed rows. It holds Task binding for two explicit attempts and holds scripted completion to inspect execution. The [simulated bridge](../../tests/e2e/instruction-routing.spec.mjs) also covers replacement during preflight and differing orders of Work and activity updates.
 

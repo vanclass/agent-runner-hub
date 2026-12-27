@@ -1,7 +1,8 @@
 import { sessionInvoke as invoke } from './hubAttachment';
-import { HubError, msg } from './i18n';
+import { errorText, HubError, msg } from './i18n';
 import type { ReferenceAdmission, ReferenceRequest } from './referenceSelection';
-import type { RunnerControlConnection } from './runnerControlTransport';
+import { same } from './runnerConfigContract';
+import { controlTiming, type AuthenticatedRunnerConnection, type RunnerControlConnection } from './runnerControlTransport';
 
 // Matches the native clipboard staging security ceiling, not image discovery capacity.
 export const clipboardMaxBytes = 64 * 1024 * 1024;
@@ -11,14 +12,41 @@ export class RunnerAttachments {
   private attachmentLease?: symbol;
 
   constructor(private readonly connection: Pick<RunnerControlConnection,
-    'sessionId' | 'snapshot' | 'stopped' | 'tabClosing' | 'assignmentLocked' | 'when'>, private readonly changed: () => void) {}
+    'sessionId' | 'authenticated' | 'snapshot' | 'stopped' | 'tabClosing' | 'assignmentLocked' | 'when'>, private readonly changed: () => void) {}
 
   get sessionId() { return this.connection.sessionId; }
   get references() { return this.connection.snapshot.references; }
+  get authenticated() { return this.connection.authenticated; }
+  get results() { return this.references?.results ?? []; }
+  get unresolved() {
+    const lastList = [...this.results].reverse().find(item => item.operation === 'references.list' && item.inventory);
+    return this.results.some(item => item.operation !== 'references.list'
+      && item.state === 'outcome-unknown' && item.id > (lastList?.id ?? 0));
+  }
   get disconnected() { return this.connection.snapshot.state === 'disconnected'; }
-  get assignmentLocked() { return this.connection.assignmentLocked; }
+  async settled(id: number, origin: AuthenticatedRunnerConnection | undefined) {
+    const read = (interactive: boolean) => () => {
+      if (this.disconnected || !origin || !same(origin, this.authenticated)) return false as const;
+      const result = this.results.find(item => item.id === id);
+      if (result && !['sending', 'queued'].includes(result.state)
+        && (interactive || result.state !== 'pending-interaction')) return result;
+    };
+    let result = await this.connection.when(read(true), controlTiming.completionMs);
+    if (result && result.state === 'pending-interaction') result = await this.connection.when(read(false));
+    if (!result) throw new HubError(msg('runtime.references.receiptUnknown'));
+    return result;
+  }
 
-  when<T>(read: () => T | undefined, timeout?: number) { return this.connection.when(read, timeout); }
+  async pendingCount(lease?: symbol) {
+    const origin = this.authenticated;
+    const admission = await this.reference({ operation: 'references.list', offset: 0 }, this.sessionId, lease);
+    if (admission.state !== 'admitted') throw new HubError(admission.detail);
+    const result = await this.settled(admission.id, origin);
+    if (result.state !== 'accepted')
+      throw new HubError([result.operation, result.state, result.code, result.detail, result.diagnostic].filter(Boolean).join(' · '));
+    if (!result.inventory) throw new HubError(msg('runtime.references.inventoryUnverified'));
+    return result.inventory.total_count;
+  }
 
   get locked() { return !!this.attachmentLease; }
   owns(lease?: symbol) { return !!lease && lease === this.attachmentLease; }
@@ -69,10 +97,9 @@ export class RunnerAttachments {
       throw new HubError(msg('runtime.control.entryHolds'));
     if (this.attachmentLease && this.attachmentLease !== lease)
       throw new HubError(msg('runtime.control.attachmentsLocked'));
-    if (request.operation === 'references.remove' && !this.connection.snapshot.references?.removalCapability)
-      return { state: 'failure', detail: msg('runtime.control.manualRemoval') };
     this.referenceAdmissions++; this.changed();
     try { return await invoke<ReferenceAdmission>('runner_reference', { id, request }); }
+    catch (reason) { return { state: 'outcome-unknown', detail: errorText(reason) }; }
     finally { this.referenceAdmissions--; this.changed(); }
   }
 }
