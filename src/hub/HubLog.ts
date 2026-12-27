@@ -93,7 +93,8 @@ export function formatHubRecord(record: HubEvent) {
   }
   if (record.component === 'system' && record.operation.startsWith('desktop-work-popup/')) {
     const operation = record.operation.slice('desktop-work-popup/'.length);
-    if (operation === 'completion-url' && record.code === 'WORK_POPUP_BROWSER_INVOKED') {
+    if (operation === 'completion-url' &&
+        (record.code === 'WORK_POPUP_BROWSER_INVOKED' || record.code === 'WORK_POPUP_BROWSER_OBSERVED')) {
       return { category: t('hubLog.categories.system'), tone: 'normal',
         message: [operation, record.actual, record.code, record.target, runner].filter(Boolean).join(' · ') };
     }
