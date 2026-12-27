@@ -198,7 +198,9 @@ function assertIssuePanel(view, execution) {
     assert.equal(child.associations.turn_id, execution.interpreter.turn_id);
     assert.equal(child.associations.thread_id, execution.interpreter.thread_id);
     assert.ok(child.elapsed?.running && Number.isFinite(child.elapsed.active_seconds));
-    assert.ok(view.rows.some(row => row.kind === 'issue_role' && row.child === 'true'));
+    const row = view.rows.find(r => r.kind === 'issue_role' && r.child === 'true');
+    const ordinal = child.invocation_ordinal;
+    assert.equal(row?.label.split('\n')[0], ordinal > 1 ? 'Interpreter #' + ordinal : 'Interpreter');
   }
   return root;
 }
@@ -528,7 +530,8 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
         const initial = await workResult(browser, connection, {
           operation: 'work.submit', api_version: 1, instruction: 'Discuss the fixture goal.',
         });
-        const first = await waitSample(browser, connection, root, 'Initial live Interpretation', live);
+        const first = await waitSample(browser, connection, root, 'Initial live Interpretation', live,
+          activity ? subagentCompletionMs : startupMs);
         const work = await workResult(browser, connection, { operation: 'work.status', api_version: 1,
           submission_request_id: initial.admission.id });
         assert.equal(work.receipt.reply.work.started_event_id, 0, 'Live Interpreter must precede retrospective Work start');
@@ -612,7 +615,8 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
           await hub.draft('runner', exactReply);
           await hub.submit('runner');
           const resumed = await waitSample(browser, connection, root, 'Live after Hub reply', s =>
-            live(s) && s.execution.issue_run_id === id && s.execution.interpreter.turn_id !== original.turn_id);
+            live(s) && s.execution.issue_run_id === id && s.execution.interpreter.turn_id !== original.turn_id,
+            subagentCompletionMs);
           const resumeMs = performance.now() - submission;
           const continuing = await inspect();
           observed('resumed-panel', { resumeMs, continuing });

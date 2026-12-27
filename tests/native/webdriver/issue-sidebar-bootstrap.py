@@ -62,9 +62,12 @@ def main():
     profile = role_profiles.selected_execution_profile(repository.root)
     SessionPipeline.update_configuration(harness.state, codex_profile_name=profile.name,
                                          codex_home=str(profile.home.resolve()))
+    retained = (installation / "signals/retained").exists()
+    if retained:
+        harness.state.agent.provider_payload.model = "gpt-test"
+        harness.state.agent.provider_payload.reasoning_effort = "medium"
     harness.runner._persist_runner_state(harness.state)
     controller = harness.runner._interactive_controller
-    retained = (installation / "signals/retained").exists()
     if retained:
         import sys
         from runner.interactive.retained_backend import build_retained_interactive_backend

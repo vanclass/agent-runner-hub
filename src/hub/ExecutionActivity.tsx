@@ -15,29 +15,30 @@ function elapsedClock() {
   const labels = new Set<() => void>();
   let timer: number | undefined;
   const tick = () => labels.forEach(update => update());
-  function visibility() {
+  let visible = false;
+  function refresh() {
     window.clearInterval(timer);
-    if (!document.hidden) {
+    if (visible && labels.size) {
       tick();
       timer = window.setInterval(tick, 1000);
     }
   }
-  return (update: () => void) => {
+  function subscribe(update: () => void) {
     labels.add(update);
-    if (labels.size === 1) {
-      document.addEventListener('visibilitychange', visibility);
-      visibility();
-    }
+    if (labels.size === 1) refresh();
     return () => {
       labels.delete(update);
-      if (!labels.size) {
-        window.clearInterval(timer);
-        document.removeEventListener('visibilitychange', visibility);
-      }
+      if (!labels.size) window.clearInterval(timer);
     };
-  };
+  }
+  function setVisible(next: boolean) {
+    if (visible === next) return;
+    visible = next;
+    refresh();
+  }
+  return { subscribe, setVisible };
 }
-const subscribeClock = elapsedClock();
+const clock = elapsedClock();
 // Scroll-clipped rows resume from their receipt basis, without catching up on missed ticks.
 const visibleLabels = new Map<Element, (visible: boolean) => void>();
 const visibilityObserver = new IntersectionObserver(entries => {
@@ -52,7 +53,7 @@ function Duration({ sample }: { sample: ActivitySample }) {
     let stop: (() => void) | undefined;
     visibleLabels.set(element, visible => {
       if (visible && !stop) {
-        stop = subscribeClock(update);
+        stop = clock.subscribe(update);
         update();
       } else if (!visible) {
         stop?.();
@@ -113,7 +114,9 @@ function Row({ branch, depth, expanded, toggle, summary, version }: RowProps) {
   </Tag>;
 }
 
-export const ExecutionActivity = memo(function ExecutionActivity({ activity }: { activity: Source }) {
+export const ExecutionActivity = memo(function ExecutionActivity({ activity, minimized }: {
+  activity: Source; minimized: boolean;
+}) {
   useHubTranslation();
   const snapshot = useSyncExternalStore(activity.subscribe, activity.getSnapshot);
   useLayoutEffect(() => activity.mount(), [activity]);
@@ -142,11 +145,18 @@ export const ExecutionActivity = memo(function ExecutionActivity({ activity }: {
   const visible = !!tree?.primary && snapshot?.presenting !== false;
   useLayoutEffect(() => {
     if (!visible) return;
-    const sync = () => panel.current?.toggleAttribute('data-visible', !document.hidden);
+    const sync = () => {
+      const showing = !minimized && !document.hidden;
+      panel.current?.toggleAttribute('data-visible', showing);
+      clock.setVisible(showing);
+    };
     sync();
     document.addEventListener('visibilitychange', sync);
-    return () => document.removeEventListener('visibilitychange', sync);
-  }, [visible]);
+    return () => {
+      document.removeEventListener('visibilitychange', sync);
+      clock.setVisible(false);
+    };
+  }, [visible, minimized]);
 
   if (!tree?.primary || !snapshot || !visible) return null;
   const version = snapshot.version;

@@ -5,7 +5,8 @@ type Label = Extract<MessageKey, `executionActivity.${string}`>;
 const join = (...parts: string[]) => parts.filter(Boolean).join(' · ');
 
 const roles = new Map(Object.entries({
-  interpreter: 'Interpreter', planner: 'Planner', worker: 'Worker', reviewer: 'Reviewer',
+  interpreter: 'Interpreter', issue_interpreter: 'Interpreter',
+  planner: 'Planner', worker: 'Worker', reviewer: 'Reviewer',
   reviewer_plan: 'Plan Reviewer', plan_reviewer: 'Plan Reviewer', reviewer_revision: 'Revision Reviewer',
   revision_reviewer: 'Revision Reviewer', merge_resolver: 'Merge Resolver', reporter: 'Reporter',
   research: 'Researcher', researcher: 'Researcher', artist: 'Artist', art_director: 'Art Director',

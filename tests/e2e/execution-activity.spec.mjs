@@ -480,6 +480,25 @@ test('One active clock, isolated ticks and independent Runner disclosures', asyn
   await expect.poll(() => clocks(page)).toBe(baseline + 1);
 });
 
+test('Windows minimization pauses the visible document clock and spinner until restored', async ({ page }) => {
+  test.skip(!await page.evaluate(() => navigator.userAgent.includes('Windows')));
+  const resize = (width, height) => page.evaluate(payload =>
+    window.__nativeFixture.nativeEvent('tauri://resize', payload), { width, height });
+  const baseline = await clocks(page);
+  await show(page, 'tree');
+  const icon = page.locator('.execution-activity > button .execution-status');
+  await expect(icon).toHaveCSS('animation-name', 'execution-spin');
+  await expect.poll(() => clocks(page)).toBe(baseline + 1);
+  await resize(0, 0);
+  await expect(icon).toHaveCSS('animation-name', 'none');
+  await expect.poll(() => clocks(page)).toBe(baseline);
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(icon).toHaveCSS('animation-name', 'none');
+  await resize(1280, 800);
+  await expect(icon).toHaveCSS('animation-name', 'execution-spin');
+  await expect.poll(() => clocks(page)).toBe(baseline + 1);
+});
+
 test('Role shapes follow structured subjects and only confirmed live states rotate', async ({ page }) => {
   const panel = page.locator('.execution-activity');
   const roles = ['Interpreter', 'Planner', 'Worker', 'Reviewer', 'research', 'Artist', 'Reporter', 'merge_resolver'];
@@ -494,8 +513,13 @@ test('Role shapes follow structured subjects and only confirmed live states rota
     outlines.add(await svg.locator('path').getAttribute('d'));
   }
   expect(outlines.size).toBe(subjects.length + roles.length);
-  await commit(page, worker('Reviewer'));
   const outline = panel.locator('.execution-icon path');
+  await commit(page, worker('Interpreter'));
+  const interpreter = await outline.getAttribute('d');
+  await commit(page, worker('issue_interpreter'));
+  await expect(panel.locator('.execution-row strong')).toHaveText('Interpreter');
+  await expect(outline).toHaveAttribute('d', interpreter);
+  await commit(page, worker('Reviewer'));
   const reviewer = await outline.getAttribute('d');
   for (const name of ['reviewer_revision', 'reviewer_plan', 'plan_reviewer', 'revision_reviewer']) {
     await commit(page, { ...worker(name), invocation_ordinal: 5 });

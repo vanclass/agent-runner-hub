@@ -57,7 +57,7 @@ export function mountedRunner(browser, operation, argument) {
           const state = store.getSnapshot();
           const rect = selector => document.querySelector(selector)?.getBoundingClientRect();
           const panel = rect('.execution-activity'), quick = rect('.quick-grid button'), composer = rect('.composer');
-          const rows = [...document.querySelectorAll('.execution-tree .execution-row')].map(row => ({
+          const rows = [...document.querySelectorAll('.execution-activity .execution-row')].map(row => ({
             kind: row.querySelector('.execution-icon')?.dataset.kind, child: row.dataset.child,
             time: row.querySelector('.execution-time')?.textContent, label: row.innerText,
           }));

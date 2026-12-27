@@ -1,3 +1,6 @@
+import { useEffect, useState } from 'react';
+import { isTauri } from '@tauri-apps/api/core';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useHubTranslation, t } from './i18n';
 import { releaseForLanguage, releaseNeeded } from './productRun';
 import type { RunnerView } from './model';
@@ -35,6 +38,20 @@ export function Workspace({ returnToProduct, runner, session, ownsLog, installat
   };
 }) {
   useHubTranslation();
+  // WebView2 can keep reporting a visible document when Windows minimizes the Hub.
+  // Track the native client area once across Runner switches, independently of PTY sizing.
+  const [minimized, setMinimized] = useState(false);
+  useEffect(() => {
+    if (!isTauri() || !navigator.userAgent.includes('Windows')) return;
+    let disposed = false;
+    const listener = getCurrentWindow().onResized(({ payload }) => {
+      if (!disposed) setMinimized(payload.width === 0 && payload.height === 0);
+    }).catch(console.error);
+    return () => {
+      disposed = true;
+      void listener.then(stop => stop?.());
+    };
+  }, []);
   const singleEntry = !runner;
   const workspaceKey = runner?.id ?? 'single-entry';
   const retired = session?.retiredTab;
@@ -62,7 +79,7 @@ export function Workspace({ returnToProduct, runner, session, ownsLog, installat
         inline={session.control.snapshot.presentationContent === true} />
     </div>}
     {!singleEntry && session?.supportsActivityPanel &&
-      <ExecutionActivity key={workspaceKey} activity={session.presentation.pages.activity} />}
+      <ExecutionActivity key={workspaceKey} activity={session.presentation.pages.activity} minimized={minimized} />}
     </div>
     {singleEntry ? <SingleEntryQuickSettings entry={entry} onSelectRunner={onSelectRunner} installationRoot={installation?.root} />
       : retired ? <QuickSettings {...retired.display} unavailable onChange={() => {}} />
