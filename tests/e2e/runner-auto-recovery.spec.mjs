@@ -1244,6 +1244,31 @@ test('an independent completed Task survives active Issue recovery and retired T
   expect((await saved(page)).tabs[0].recovery.reference).toEqual(issue);
 });
 
+test('Resume in a recovered IssueRun follows the live page and keeps the prior log readable', async ({ page }) => {
+  const { version, family, ...fields } = reference(1);
+  await seed(page, [restoreRecords[3]], { recoveryContexts: [contexts[3]],
+    workOperations: ['work.list', 'work.submit', 'work.status', 'work.observe', 'work.history'] },
+  [{ lastPage: { run_mode: family, ...fields } }]);
+  const tab = page.locator('.runner-row').first(), nav = page.locator('.work-pages');
+  await tab.locator('.nav-row').click();
+  await expect.poll(() => calls(page)).toMatchObject([{ reference: issue }]);
+  await expect.poll(async () => (await terminal(page)).full).toContain('issue-run second');
+  await nav.getByText('2', { exact: true }).click();
+  await expect(page.locator('.work-page-output')).toContainText('Previous instruction');
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture, c = f.sessions.get('pty-1').control;
+    c.observation.commands.find(command => command.text === '/resume').enabled = true;
+    await f.publish('pty-1');
+  });
+  await tabAction(tab, 'resume');
+  await expect(nav.locator('[aria-current]')).toHaveText('1');
+  await expect(page.locator('.xterm-rows')).toContainText('issue-run second');
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.commands)).toEqual([{ id: 'pty-1', command: '/resume' }]);
+  await nav.getByText('2', { exact: true }).click();
+  await expect(page.locator('.work-page-output')).toContainText('Previous instruction');
+  await expect(page.locator('.work-page-output')).not.toContainText('issue-run second');
+});
+
 test('connected recovery leaves startup mode alone for retired work and mode-only records', async ({ page }) => {
   const closed = { ...contexts[1], disposition: 'discarded', ineligible: true };
   const finished = { ...contexts[2], disposition: 'completed', ineligible: true };

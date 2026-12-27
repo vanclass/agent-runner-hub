@@ -8,7 +8,7 @@ use windows_sys::Win32::{Foundation::*, Security::{SECURITY_ATTRIBUTES, Cryptogr
     Storage::FileSystem::{ReadFile, WriteFile}, System::Pipes::*};
 
 fn error() -> String { format!("Runner control I/O failed ({})", io::Error::last_os_error().raw_os_error().unwrap_or(0)) }
-enum Request { Observe, Command(String), Reference(ReferenceRequest), Image(generated_images::Request, super::ImageCompletion),
+enum Request { Observe, Command(String, Option<String>), Reference(ReferenceRequest), Image(generated_images::Request, super::ImageCompletion),
     Feature(super::features::Request),
     Presentation(super::presentation::Request, u64, super::presentation::Completion),
     Geometry(super::geometry::Request, u64, super::presentation::Completion) }
@@ -152,10 +152,13 @@ impl Client {
     pub fn image_read(&self, id: &str) -> Result<generated_images::Verified, generated_images::Failure> {
         self.images.read(id, |request| self.image_reply(request), || self.image_alive())
     }
-    pub fn command(&self, command: String) -> Result<super::features::Admission, String> {
+    pub fn command(&self, command: String, ticket: Option<String>, connection_generation: Option<u64>) -> Result<super::features::Admission, String> {
         let snapshot = self.snapshot();
         let generation = snapshot.features.generation;
-        Ok(match self.submit(Request::Command(command)) {
+        if connection_generation.is_some_and(|expected| expected != snapshot.presentation_generation) {
+            return Ok(super::features::Admission::NotSent { detail: "Runner control destination changed before delivery".into() });
+        }
+        Ok(match self.submit_at(Request::Command(command, ticket.filter(|s| s.len() == 36)), snapshot.presentation_generation) {
             Ok(id) => super::features::Admission::Submitted { id, generation },
             Err(error) if error.unknown => super::features::Admission::OutcomeUnknown { detail: error.detail },
             Err(error) => super::features::Admission::NotSent { detail: error.detail },
@@ -186,11 +189,14 @@ impl Client {
         }
     }
     fn submit(&self, request: Request) -> Result<u64, SubmitError> {
+        let generation = self.state.lock().unwrap().0.presentation_generation;
+        self.submit_at(request, generation)
+    }
+    fn submit_at(&self, request: Request, generation: u64) -> Result<u64, SubmitError> {
         if self.stopped.load(Ordering::Acquire) || !self.ready() {
             return Err("Runner control is disconnected or still connecting".into());
         }
         let (admitted, admission) = mpsc::channel();
-        let generation = self.state.lock().unwrap().0.presentation_generation;
         let image = matches!(request, Request::Image(..));
         self.send.try_send((request, generation, admitted)).map_err(|_| "Runner control request queue is unavailable")?;
         // The next chunk depends on the preceding reply. Wake the existing
@@ -290,7 +296,7 @@ fn serve(read: &OwnedHandle, write: &OwnedHandle, protocol: &mut Protocol, key: 
                     && protocol.has_unsettled_requests() { break; }
                 let (request, generation, admitted) = deferred.remove(index).unwrap();
                 if generation != protocol.snapshot.presentation_generation && matches!(&request,
-                    Request::Command(_) | Request::Feature(super::features::Request::Work(work::Request::Submit { .. })
+                    Request::Command(..) | Request::Feature(super::features::Request::Work(work::Request::Submit { .. })
                         | super::features::Request::Language(_) | super::features::Request::Brief(_) | super::features::Request::Run(run::Request::Invoke { .. }))) {
                     let _ = admitted.send(Err("Runner control destination changed before delivery".into()));
                     continue;
@@ -304,7 +310,7 @@ fn serve(read: &OwnedHandle, write: &OwnedHandle, protocol: &mut Protocol, key: 
                 let quiet = matches!(request, Request::Image(..) | Request::Presentation(..) | Request::Geometry(..));
                 let result = match request {
                     Request::Observe => protocol.request(None, key),
-                    Request::Command(command) => protocol.request(Some(command), key),
+                    Request::Command(command, ticket) => protocol.command_request(command, ticket, key),
                     Request::Reference(request) => protocol.reference_request(request, key),
                     Request::Image(request, completion) => protocol.image_request(request, completion, key),
                     Request::Feature(request) => protocol.feature_request(request, key),

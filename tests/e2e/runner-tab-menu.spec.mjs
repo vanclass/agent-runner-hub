@@ -1510,6 +1510,149 @@ for (const lostAdmission of [false, true]) test(
   await expect(menu.locator('[data-context-item="interrupt"], [data-context-item="resume"]')).toHaveCount(0);
 });
 
+async function issueControlState(page, { revision, pause, ownership, ...availability }) {
+  await page.evaluate(async ({ revision, pause, ownership, availability }) => {
+    const f = window.__nativeFixture, id = window.__tabMenuTarget, c = f.sessions.get(id).control;
+    for (const [name, enabled] of Object.entries(availability))
+      c.observation.commands.find(command => command.text === '/' + name).enabled = enabled;
+    const binding = { issue_run_id: 'ir-199', state_revision: revision };
+    Object.assign(c.observation, {
+      issue_run_execution: { ...binding, schema_version: 'issue-run-execution-v1', status: 'idle', interpreter: null },
+      issue_run_user_action: { ...binding, schema_version: 'issue-run-user-action-v1', status: 'not_required', requirements: [] },
+      issue_run_execution_ownership: { ...binding, schema_version: 'issue-run-execution-ownership-v1', status: ownership },
+      issue_run_pause_status: pause,
+    });
+    c.observation.execution.owned_execution_alive = ownership === 'present';
+    c.activity = ownership === 'present' ? 'running' : pause === 'paused' ? 'suspended' : 'idle';
+    await f.publish(id);
+  }, { revision, pause, ownership, availability });
+}
+
+test('IssueRun controls reconcile a timed-out pause and an accepted Resume against Runner evidence', async ({ page }) => {
+  const id = await setup(page, 2), target = row(page);
+  await advertiseRun(page);
+  await issueControlState(page, { revision: 1, pause: 'inactive', ownership: 'present', run: true, resume: true, interrupt: true });
+  const menu = await openTabMenu(target);
+  const item = name => menu.locator('[data-context-item="' + name + '"]');
+  await expect(item('run')).toBeVisible();
+  await expect(item('resume')).toBeVisible();
+  await item('interrupt').click();
+  await page.getByRole('dialog', { name: 'Interrupt active work?' }).getByRole('button', { name: 'Yes' }).click();
+  await expect.poll(() => commandLog(page)).toEqual([{ id, command: '/interrupt' }]);
+  const notice = page.locator('.runner-output-diagnostic');
+  await expect(notice).toContainText('Command submitted through authenticated control');
+  await state(page, { receipt: null, result: { state: 'outcome-unknown', phase: 'queued', code: 'CONTROL_COMPLETION_TIMEOUT' } });
+  await expect(notice).toContainText('CONTROL_COMPLETION_TIMEOUT');
+  await issueControlState(page, { revision: 2, pause: 'paused', ownership: 'absent', run: false, resume: true, interrupt: false });
+  await openTabMenu(target);
+  await expect(item('resume')).toHaveCount(0);
+  await expect(notice).toContainText('CONTROL_COMPLETION_TIMEOUT');
+  await page.keyboard.press('Escape');
+  await issueControlState(page, { revision: 2, pause: 'pending', ownership: 'present', resume: false });
+  await state(page, { receipt: 'WAITING_USER_COMMAND', result: { code: null, userPauseStatus: 'pending' } });
+  await expect(notice).toHaveText(/Suspension is pending/);
+  await expect(notice).not.toContainText('CONTROL_COMPLETION_TIMEOUT');
+  await expect(target.locator('.status-dot.running')).toBeVisible();
+  await issueControlState(page, { revision: 3, pause: 'paused', ownership: 'absent', resume: true });
+  await expect(notice).toHaveCount(0);
+  await tabAction(target, 'resume');
+  await expect.poll(() => commandLog(page)).toHaveLength(2);
+  // Make the next observation non-authoritative, even if its command list enables Resume.
+  await issueControlState(page, { revision: 4, pause: 'inactive', ownership: 'unknown', resume: true });
+  await state(page, { receipt: 'SUCCESS', result: { executionCompleted: false } });
+  await expect(notice).toContainText('Execution completion is still pending');
+  await openTabMenu(target);
+  await expect(item('resume')).toHaveCount(0);
+  await issueControlState(page, { revision: 5, pause: 'inactive', ownership: 'present', resume: false, interrupt: true });
+  await expect(item('interrupt')).toBeVisible();
+  await expect(item('resume')).toHaveCount(0);
+  await expect(notice).toHaveCount(0);
+  await issueControlState(page, { revision: 6, pause: 'paused', ownership: 'absent', resume: true, interrupt: false });
+  await expect(item('resume')).toBeVisible();
+  await item('resume').click();
+  await expect.poll(() => commandLog(page)).toEqual([
+    { id, command: '/interrupt' }, { id, command: '/resume' }, { id, command: '/resume' },
+  ]);
+});
+
+test('IssueRun lost admission resolves only on its own ticket and keeps Runner failure output once', async ({ page }) => {
+  const id = await setup(page, 2, { captureHubLog: true }), target = row(page);
+  await advertiseRun(page);
+  await issueControlState(page, { revision: 1, pause: 'paused', ownership: 'absent', run: false, resume: true, interrupt: false });
+  await page.evaluate(() => window.__nativeFixture.failWrite());
+  await tabAction(target, 'resume');
+  const notice = page.locator('.runner-output-diagnostic');
+  await expect(notice).toContainText('Fixture command admission receipt lost');
+  const menu = await openTabMenu(target);
+  const resume = menu.locator('[data-context-item="resume"]');
+  await expect(resume).toHaveCount(0);
+  await page.evaluate(async id => {
+    const f = window.__nativeFixture, c = f.sessions.get(id).control;
+    c.results.push({ ...c.results[0], id: 800, ticket: crypto.randomUUID(), state: 'accepted', phase: 'completed' });
+    await f.publish(id);
+  }, id);
+  await issueControlState(page, { revision: 2, pause: 'paused', ownership: 'absent', resume: true });
+  await expect(resume).toHaveCount(0);
+  await expect(notice).toContainText('Fixture command admission receipt lost');
+  expect(await commandLog(page)).toEqual([{ id, command: '/resume' }]);
+  await issueControlState(page, { revision: 3, pause: 'inactive', ownership: 'present', interrupt: true });
+  await state(page, { receipt: null, result: { state: 'queued', phase: 'queued' } });
+  await expect(notice).toContainText('Command submitted through authenticated control');
+  await expect(menu.locator('[data-context-item="interrupt"]')).toBeVisible();
+  await expect(resume).toHaveCount(0);
+  await state(page, { receipt: null, result: { state: 'outcome-unknown', phase: 'queued', code: 'CONTROL_COMPLETION_TIMEOUT' } });
+  await expect(notice).toContainText('CONTROL_COMPLETION_TIMEOUT');
+  await page.evaluate(id => window.__nativeFixture.emit(id, 'ISSUE_RESUME_FAILED: Work Group could not resume.\r\n'), id);
+  await state(page, { receipt: 'FAILED', result: { state: 'failure', code: 'ISSUE_RESUME_FAILED',
+    presentation_disposition: 'runner_published' } });
+  await expect(resume).toBeVisible();
+  await expect(notice).toHaveCount(0);
+  await expect(page.locator('.xterm-rows').getByText('ISSUE_RESUME_FAILED: Work Group could not resume.', { exact: true })).toHaveCount(1);
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.logRecords
+    .filter(row => row.operation === 'command' && ['CONTROL_COMPLETION_TIMEOUT', 'ISSUE_RESUME_FAILED'].includes(row.code))
+    .map(row => row.code))).toEqual(['CONTROL_COMPLETION_TIMEOUT', 'ISSUE_RESUME_FAILED']);
+  await resume.click();
+  await expect.poll(() => commandLog(page)).toHaveLength(2);
+  await state(page, { receipt: null, result: { state: 'outcome-unknown', phase: null, code: 'CONTROL_COMPLETION_TIMEOUT' } });
+  await expect(notice).toContainText('CONTROL_COMPLETION_TIMEOUT');
+  await page.evaluate(async id => {
+    const f = window.__nativeFixture, c = f.sessions.get(id).control;
+    c.runnerSessionId = 'recovered-issue-session';
+    c.presentationGeneration++;
+    c.results = [];
+    await f.publish(id);
+  }, id);
+  await expect(notice).toHaveCount(0);
+  await openTabMenu(target);
+  await expect(resume).toBeVisible();
+  expect(await commandLog(page)).toHaveLength(2);
+});
+
+test('IssueRun retained native timeout fences its tab while a neighbor remains actionable', async ({ page }) => {
+  const id = await setup(page, 2), target = row(page), neighbor = row(page, 1);
+  await advertiseRun(page);
+  await issueControlState(page, { revision: 1, pause: 'paused', ownership: 'absent', run: true, resume: true, interrupt: false });
+  await page.evaluate(async id => {
+    const f = window.__nativeFixture, c = f.sessions.get(id).control;
+    const [other] = [...f.sessions.keys()].filter(key => key !== id);
+    f.sessions.get(other).control.observation.commands.find(command => command.text === '/resume').enabled = true;
+    c.results.push({ id: 800, command: '/resume', ticket: crypto.randomUUID(),
+      state: 'outcome-unknown', phase: 'queued', code: 'CONTROL_COMPLETION_TIMEOUT' });
+    await f.publish(other);
+    await f.publish(id);
+  }, id);
+  const menu = await openTabMenu(target);
+  await expect(menu.locator('[data-context-item="run"], [data-context-item="resume"]')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  const otherMenu = await openTabMenu(neighbor);
+  await expect(otherMenu.locator('[data-context-item="resume"]')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await state(page, { receipt: 'REJECTED', result: { state: 'rejected', code: 'ISSUE_RESUME_REJECTED' } });
+  await openTabMenu(target);
+  await expect(menu.locator('[data-context-item="run"], [data-context-item="resume"]')).toHaveCount(2);
+  expect(await commandLog(page)).toEqual([]);
+});
+
 test('Runner tab groups follow available commands and skip headings during keyboard navigation', async ({ page }) => {
   const id = await setup(page, 1, { tray: true });
   await advertiseRun(page);

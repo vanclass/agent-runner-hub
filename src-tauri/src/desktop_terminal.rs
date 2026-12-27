@@ -164,9 +164,11 @@ async fn runner_presentation<R: Runtime>(window: Window<R>, state: State<'_, Arc
 }
 
 #[tauri::command]
-async fn runner_command<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>, epoch: u64, id: String, command: String, ticket: Option<String>) -> Result<control::features::Admission, String> {
+async fn runner_command<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>, epoch: u64, id: String,
+    command: String, ticket: Option<String>, connection_generation: Option<u64>) -> Result<control::features::Admission, String> {
     let session = state.attached(window.label(), epoch, &id)?;
-    tauri::async_runtime::spawn_blocking(move || session.control_command(command)
+    let issue_ticket = if connection_generation.is_some() { ticket.clone() } else { None };
+    tauri::async_runtime::spawn_blocking(move || session.control_command(command, issue_ticket, connection_generation)
         .map(|admission| session.record(epoch, ticket, "command", admission))).await.map_err(|e| e.to_string())?
 }
 

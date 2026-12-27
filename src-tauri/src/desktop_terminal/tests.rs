@@ -104,7 +104,7 @@ fn installed_runners_independent_and_owned_shutdown() {
         assert_eq!(first_pty.image_read(&"f".repeat(32)).err().unwrap().state, "unavailable");
     }
     assert!(first_pty.control_snapshot().unwrap().observation.is_some());
-    first_pty.control_command("/status".into()).unwrap();
+    first_pty.control_command("/status".into(), None, None).unwrap();
     harness.pump_for(Duration::from_secs(3));
     let first_control = first_pty.control_snapshot().unwrap();
     assert_eq!(first_control.results.last().unwrap().state, "accepted");
@@ -115,7 +115,7 @@ fn installed_runners_independent_and_owned_shutdown() {
     harness.pump_for(Duration::from_millis(1300));
     assert_eq!(first_pty.control_snapshot().unwrap().observation_serial, serial, "idle Runner must not observe again");
     assert!(second_pty.control_snapshot().unwrap().results.is_empty());
-    first_pty.control_command("/model".into()).unwrap();
+    first_pty.control_command("/model".into(), None, None).unwrap();
     harness.pump_for(Duration::from_secs(2));
     assert_eq!(first_pty.control_snapshot().unwrap().results.last().unwrap().state, "pending-interaction");
     first_pty.write(b"\x1b[27;0;27;1;0;1_").unwrap();
@@ -253,6 +253,7 @@ fn late_admission_reaches_only_the_replacement_attachment() {
     let mut snapshot = control::Snapshot { presentation_generation: 3, ..Default::default() };
     snapshot.features.generation = 4;
     snapshot.results.push(control::CommandResult {
+        ticket: None, user_pause_status: None, execution_completed: None,
         diagnostics: Vec::new(),
         task_operation: None,
         stage: None, availability: None, art: None,

@@ -1436,6 +1436,39 @@ fn task_operation_observations_and_final_command_receipts() {
 }
 
 #[test]
+fn issue_control_acknowledgement_preserves_phase_separately_from_execution() {
+    let mut p = ready();
+    #[cfg(windows)]
+    {
+        let ticket = "00000000-0000-4000-8000-000000000001";
+        let wire = p.command_request("/interrupt".into(), Some(ticket.into()), "private").unwrap();
+        assert!(serde_json::from_slice::<Value>(&wire).unwrap().get("ticket").is_none());
+        assert_eq!(p.snapshot.results[0].ticket.as_deref(), Some(ticket));
+    }
+    #[cfg(not(windows))]
+    p.request(Some("/interrupt".into()), "private").unwrap();
+    let mut pause = packet(2, "accepted", "completed");
+    pause["owner_status"] = json!("WAITING_USER_COMMAND");
+    pause["user_pause_status"] = json!("pending");
+    pause["observation"] = observation();
+    pause["observation"]["issue_run_pause_status"] = json!("pending");
+    p.response(pause).unwrap();
+    let snapshot = serde_json::to_value(&p.snapshot).unwrap();
+    assert_eq!(snapshot["results"][0]["userPauseStatus"], "pending");
+    assert_eq!(snapshot["results"][0]["phase"], "completed");
+    assert_eq!(snapshot["observation"]["issue_run_pause_status"], "pending");
+    p.request(Some("/resume".into()), "private").unwrap();
+    let mut resume = packet(3, "accepted", "completed");
+    resume["owner_status"] = json!("SUCCESS");
+    resume["execution_outcome"] = json!("accepted");
+    resume["execution_completed"] = json!(false);
+    p.response(resume).unwrap();
+    let snapshot = serde_json::to_value(&p.snapshot).unwrap();
+    assert_eq!(snapshot["results"][0]["executionCompleted"], false);
+    assert_eq!(snapshot["results"][0]["phase"], "completed");
+}
+
+#[test]
 fn completion_timeout_preserves_fifo_correlation_and_does_not_replay() {
     let mut p = ready();
     p.request(Some("/resume".into()), "private").unwrap();

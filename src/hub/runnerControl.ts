@@ -50,6 +50,7 @@ export type RunnerObservation = {
   direct_user_action?: DirectUserAction | null;
   issue_run_user_action?: IssueRunUserAction | null;
   issue_run_execution_ownership?: IssueRunExecutionOwnership;
+  issue_run_pause_status?: 'inactive' | 'pending' | 'paused' | 'contained';
   issue_run_activity_groups?: IssueRunActivityGroups;
   subagent_run?: { session_state: string; subagent_run_id: string;
     selection?: { profile: string; model: string; reasoning_effort: string; service_tier: string;
@@ -89,6 +90,9 @@ export type ControlResult = {
   task_operation?: TaskOperation; id: number; command: string; presentation_disposition?: unknown;
   diagnostics?: string[];
   phase?: string | null;
+  ticket?: string;
+  userPauseStatus?: 'pending';
+  executionCompleted?: boolean;
   state: 'sending' | 'queued' | 'pending-interaction' | 'accepted' | 'rejected' | 'failure' | 'not-sent' | 'outcome-unknown'; code?: string;
   ownerStatus?: string | null; changed?: boolean | number | null; settingsChangeCount?: boolean | number | null };
 type TaskTabAction = { settlement?: AuthenticatedRunnerConnection; requestId?: number };

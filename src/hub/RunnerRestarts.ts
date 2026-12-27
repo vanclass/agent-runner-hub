@@ -12,10 +12,10 @@ export function executionActive(observation: RunnerObservation, activity?: Runne
       || activity === 'mixed' && (issue_run_activity_groups?.active ?? 0) > 0);
 }
 
-type IssueOwnership = { status: 'present' | 'unknown' }
-  | { status: 'absent'; issue_run_id: string; state_revision: number };
+type IssueOwnership = { status: 'unknown' }
+  | { status: 'present' | 'absent'; issue_run_id: string; state_revision: number };
 
-function issueOwnershipForRestart(observation: RunnerObservation): IssueOwnership | undefined {
+export function observedIssueOwnership(observation: RunnerObservation): IssueOwnership | undefined {
   if (observation.run_mode !== 'issue-run') return;
   const { issue_run_execution_ownership: owner, issue_run_execution: interpreter,
     issue_run_user_action: action } = observation;
@@ -26,7 +26,8 @@ function issueOwnershipForRestart(observation: RunnerObservation): IssueOwnershi
     || typeof owner.issue_run_id !== 'string' || !owner.issue_run_id.trim()
     || owner.state_revision === null || !Number.isSafeInteger(owner.state_revision) || owner.state_revision <= 0)
     return { status: 'unknown' };
-  if (owner.status === 'present') return { status: 'present' };
+  if (owner.status === 'present') return { status: 'present', issue_run_id: owner.issue_run_id,
+    state_revision: owner.state_revision };
   if (owner.status !== 'absent' || interpreter?.schema_version !== 'issue-run-execution-v1'
     || interpreter.issue_run_id !== owner.issue_run_id || interpreter.state_revision !== owner.state_revision
     || !['idle', 'unsupported'].includes(interpreter.status) || interpreter.interpreter !== null
@@ -47,7 +48,7 @@ export function restartDecision(control: Pick<RunnerSession['control'],
   if (control.operations.observedPending || control.activityCurrent && activity === 'running') return 'deferred';
   if (!observation) return control.work.restartEvidence === 'running' ? 'deferred' : 'unverified';
   const { execution } = observation;
-  const ownership = issueOwnershipForRestart(observation);
+  const ownership = observedIssueOwnership(observation);
   const issueBusy = observation.run_mode === 'issue-run' && (ownership?.status === 'present' || activity === 'mixed'
     || execution.work_blocker === 'execution' || execution.work_disposition === 'executing');
   const restart = observation.commands.find(command => command.id === 'restart' || command.text === '/restart');

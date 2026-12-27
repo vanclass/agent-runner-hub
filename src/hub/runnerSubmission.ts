@@ -137,7 +137,12 @@ export function submissionOutcome(control: RunnerControl, receipt: SubmissionRec
         : msg('work.retained', { state: state === 'unknown' ? state : receipt.work?.state || 'pending' }) };
   }
   if ('state' in receipt) {
-    if (receipt.retired) return { state: 'delivered' as const, detail: '' };
+    if (receipt.retired) return { state: receipt.issue ? 'retired' as const : 'delivered' as const, detail: '' };
+    if (receipt.issue && receipt.state === 'completed' && receipt.issue.acknowledgedAt !== undefined) {
+      return { state: receipt.issue.observed ? 'delivered' as const : 'pending' as const,
+        detail: receipt.issue.observed ? ''
+          : msg(receipt.result?.userPauseStatus === 'pending' ? 'interaction.issuePausePending' : 'interaction.issueResumeAccepted') };
+    }
     const rejected = receipt.state === 'completed' && (receipt.result?.state !== 'accepted'
       || operationFailed(receipt.result.task_operation));
     const task = receipt.result?.task_operation?.task_number ?? receipt.taskNumber;
@@ -200,8 +205,10 @@ export function presentSubmission(notifications: RunnerStatusNotifications, cont
   receipt: SubmissionReceipt, name: string) {
   const { state, detail } = submissionOutcome(control, receipt, name);
   const command = 'state' in receipt && receipt.state === 'completed' && receipt.result?.command.trim().split(/\s+/)[0];
-  const target = command && 'taskNumber' in receipt && receipt.taskNumber && control.authenticatedConnection
-    ? JSON.stringify([control.authenticatedConnection, receipt.taskNumber]) : undefined;
+  const target = 'state' in receipt && receipt.issue?.issueId
+    ? JSON.stringify([receipt.issue.connection, receipt.issue.issueId])
+    : command && 'taskNumber' in receipt && receipt.taskNumber && control.authenticatedConnection
+      ? JSON.stringify([control.authenticatedConnection, receipt.taskNumber]) : undefined;
   if (target && (command === '/resume' || command === '/finalize')) notifications.supersedeResume(target);
   if ('brief' in receipt && typeof detail === 'object' && detail.key === 'brief.pending') {
     notifications.remove(receipt);
@@ -219,6 +226,8 @@ export function presentSubmission(notifications: RunnerStatusNotifications, cont
     const reason = 'notSent' in receipt ? featureDetail(receipt.submission) || msg('runtime.session.inputUnavailable') : detail;
     notifications.publish(receipt, { text: 'notSent' in receipt
       ? msg('lifecycle.submissionBlocked', { reason }) : msg('lifecycle.submissionResult', { detail }) });
+  } else if (state === 'pending' && 'state' in receipt && receipt.issue) {
+    notifications.publish(receipt, { text: detail }, true, () => control.snapshot.state === 'disconnected');
   } else if (state === 'unknown') {
     const code = 'notSent' in receipt ? [...new Set([
       !runnerOwnsPresentation(submissionDisposition(control, receipt)) && receipt.work?.code,
@@ -228,7 +237,7 @@ export function presentSubmission(notifications: RunnerStatusNotifications, cont
       text: 'notSent' in receipt ? msg('lifecycle.submissionUnverified') : msg('lifecycle.submissionResult', { detail }),
       status: code || undefined,
       tone: 'warning',
-    }, true);
+    }, true, 'state' in receipt && receipt.issue ? () => control.snapshot.state === 'disconnected' : undefined);
   } else notifications.remove(receipt);
 }
 

@@ -7,12 +7,22 @@ import type { RunnerTypedRun } from './RunnerTypedRun';
 import { controlTiming } from './runnerControlTransport';
 import type { RunnerControl, ControlResult, ControlSnapshot, RunnerCommand } from './runnerControl';
 import type { RunnerControlConnection } from './runnerControlTransport';
+import { observedIssueOwnership } from './RunnerRestarts';
 
 import { isWorkDeliveryCommand, runnerCommandName, runnerWhitespace, typedRunArguments } from './instructionInput';
 
 export type CommandAttempt = { admission: FeatureAdmission; result?: ControlResult; workDelivery: boolean;
   designEpoch?: number; retired?: boolean; taskNumber?: string;
+  issue?: IssueCommand;
   state: 'pending' | 'completed' | 'not-sent' | 'unknown' };
+
+type IssueCommand = {
+  text: string; name: string; ticket: string; connection: string; issueId?: string;
+  revision?: number | null;
+  acknowledgedAt?: number; observed?: boolean;
+};
+
+const issueWorkCommand = (name: string) => name === '/run' || name === '/interrupt' || name === '/resume';
 
 export function flattenCommands(commands: RunnerCommand[]): RunnerCommand[] {
   return commands.flatMap(command => [command, ...flattenCommands(command.children)]);
@@ -88,7 +98,7 @@ export class RunnerCommands {
   stopSending() { this.dispatching = false; }
   private readonly commandAdmissions = new SubmissionQueue();
   private commandAttempt?: CommandAttempt;
-  private readonly commandAttempts = new Map<number, CommandAttempt>();
+  private readonly commandAttempts = new Map<number | string, CommandAttempt>();
   private unidentifiedCommand = false;
   private unidentifiedWorkCommand = false;
   private workCommandsSending = 0;
@@ -99,6 +109,7 @@ export class RunnerCommands {
 
   get diagnostic(): HubText | undefined {
     const command = this.commandAttempt;
+    if (command?.retired || command?.issue && command.issue.connection !== this.issueConnection()) return;
     if (command?.admission.state === 'not-sent') return command.admission.detail;
     if (command?.state === 'unknown') return msg('runtime.session.deliveryFailure', {
       diagnostic: deliveryDiagnostic(command.result) || (command.admission.state === 'outcome-unknown' ? command.admission.detail : ''),
@@ -129,15 +140,26 @@ export class RunnerCommands {
       && (tabCommand === '/resume' || tabCommand === '/subject' || tabCommand === '/settings' || tabCommand === '/clear'))
       return this.unidentifiedCommand || [...this.commandAttempts.values()].some(item =>
         item.designEpoch === undefined || item.state !== 'unknown');
-    return tabCommand === undefined ? this.unresolved
-      : this.unidentifiedCommand || [...this.commandAttempts.values()].some(({ state, result }) => {
-        if (!result || result.command === tabCommand) return true;
-        // The native deadline retains the acknowledgement phase while final completion is unknown.
-        const acknowledged = state === 'pending' && result.state === 'queued'
-          || state === 'unknown' && result.state === 'outcome-unknown'
-            && result.phase === 'queued' && result.code === 'CONTROL_COMPLETION_TIMEOUT';
-        return !acknowledged;
-      });
+    const retained = this.connection.snapshot.results.filter(result => result.ticket
+      && !this.commandAttempts.has(result.ticket)
+      && ['sending', 'queued', 'pending-interaction', 'outcome-unknown'].includes(result.state));
+    if (tabCommand === undefined) return this.unresolved || retained.length > 0;
+    return this.unidentifiedCommand || [...this.commandAttempts.values()].some(({ state, result, issue }) =>
+      this.blocksCommand(tabCommand, state, result, issue?.name, issue?.acknowledgedAt !== undefined))
+      || retained.some(result => this.blocksCommand(tabCommand, result.state === 'outcome-unknown' ? 'unknown' : 'pending',
+        result, runnerCommandName(result.command)));
+  }
+
+  private blocksCommand(tabCommand: string, state: CommandAttempt['state'], result?: ControlResult,
+    issueCommand?: string, issueAcknowledged = false) {
+    const name = runnerCommandName(tabCommand);
+    if (issueCommand && issueWorkCommand(name)
+      && (name === issueCommand || name === '/run' || issueCommand === '/run'
+        || issueCommand === '/interrupt' && name === '/resume')) return true;
+    if (!result || result.command === tabCommand) return true;
+    // A queue acknowledgement can survive the native deadline.
+    return !issueAcknowledged && !(state === 'pending' && result.state === 'queued'
+      || state === 'unknown' && result.phase === 'queued' && result.code === 'CONTROL_COMPLETION_TIMEOUT');
   }
 
   tabCommand(text: string) {
@@ -192,6 +214,8 @@ export class RunnerCommands {
     const features = this.connection.snapshot.features;
     if (!features || !this.canRunTyped)
       throw new HubError(msg('runtime.control.unavailable'));
+    if (this.connection.snapshot.observation?.run_mode === 'issue-run' && (this.sending || this.blocks('/run')))
+      throw new HubError(msg('runtime.control.finishPending'));
     if (isDesignMode(this.connection.snapshot.observation?.run_mode)) this.resumeAttempt = this.designRequest = undefined;
     return this.typedRun.submit({ session, generation: features.generation }, text, ticket);
   }
@@ -251,46 +275,85 @@ export class RunnerCommands {
     });
   }
   private async admitCommand(id: string, generation: number | undefined, text: string, ticket?: string, designEpoch?: number) {
+    const name = runnerCommandName(text);
+    const { observation, presentationGeneration } = this.connection.snapshot;
+    const connection = this.issueConnection();
+    const binding = observation?.issue_run_execution_ownership ?? observation?.issue_run_execution;
+    const issue: IssueCommand | undefined = observation?.run_mode === 'issue-run' && issueWorkCommand(name) && connection
+      ? { text, name, ticket: ticket ?? crypto.randomUUID(), connection,
+        issueId: binding?.issue_run_id || undefined, revision: binding?.state_revision } : undefined;
+    if (issue && (this.blocks(name) || name !== '/interrupt' && (this.typedRun.pending || this.typedRun.deliveryBlocked)))
+      throw new HubError(msg('runtime.control.finishPending'));
     const workDelivery = isWorkDeliveryCommand(text);
     const taskNumber = ['/resume', '/finalize'].includes(runnerCommandName(text)) ? this.taskNumber() : undefined;
     if (workDelivery) this.workCommandsSending++;
     this.dispatching = true; this.changed();
     try {
-      const admission = await invoke<FeatureAdmission>('runner_command', { id, command: text, ticket });
-      const attempt: CommandAttempt = { admission, workDelivery, designEpoch, taskNumber, state: admission.state === 'submitted' ? 'pending'
+      const admission = await invoke<FeatureAdmission>('runner_command', { id, command: text, ticket: issue?.ticket ?? ticket,
+        connectionGeneration: issue ? presentationGeneration : undefined })
+        .catch((reason): FeatureAdmission => ({ state: 'outcome-unknown', detail: transportDetail('command', reason) }));
+      const attempt: CommandAttempt = { admission, workDelivery, designEpoch, taskNumber, issue, state: admission.state === 'submitted' ? 'pending'
         : admission.state === 'not-sent' ? 'not-sent' : 'unknown' };
+      if (issue && this.issueConnection() && this.issueConnection() !== issue.connection) {
+        attempt.retired = true;
+        return attempt;
+      }
       if (designEpoch !== undefined && designEpoch !== this.designEpoch && workDelivery) {
         attempt.state = 'unknown';
         attempt.retired = true;
         return attempt;
       }
       this.commandAttempt = attempt;
-      if (admission.state === 'submitted') {
+      if (issue) {
+        if (attempt.state !== 'not-sent') this.commandAttempts.set(issue.ticket, attempt);
+      } else if (admission.state === 'submitted') {
         if (this.connection.sessionId === id && generation === admission.generation && generation === this.connection.snapshot.features?.generation)
           this.commandAttempts.set(admission.id, attempt);
         else attempt.state = 'unknown';
       }
-      if (attempt.state === 'unknown' && designEpoch === undefined && runnerCommandName(text) !== '/subject') {
+      if (attempt.state === 'unknown' && !issue && designEpoch === undefined && name !== '/subject') {
         this.unidentifiedCommand = true;
         this.unidentifiedWorkCommand ||= workDelivery;
       }
       this.observe();
       return attempt;
     }
-    catch (reason) {
-      const attempt: CommandAttempt = { admission: { state: 'outcome-unknown', detail: transportDetail('command', reason) },
-        workDelivery, state: 'unknown', designEpoch };
-      this.commandAttempt = attempt;
-      if (designEpoch === undefined && runnerCommandName(text) !== '/subject') {
-        this.unidentifiedCommand = true;
-        this.unidentifiedWorkCommand ||= workDelivery;
-      }
-      return attempt;
-    } finally {
+    finally {
       this.dispatching = false;
       if (workDelivery) this.workCommandsSending--;
       this.changed();
     }
+  }
+
+  private issueConnection() {
+    const { runnerSessionId, features, presentationGeneration } = this.connection.snapshot;
+    if (runnerSessionId && features && presentationGeneration !== undefined)
+      return JSON.stringify([this.connection.sessionId, runnerSessionId, features.generation, presentationGeneration]);
+  }
+
+  private observeIssueAcknowledgement(issue: IssueCommand) {
+    const { observation, observationCurrent, observationSerial = 0, coverage, deliveryIncomplete,
+      observationFailure, state } = this.connection.snapshot;
+    if (issue.acknowledgedAt === undefined) {
+      issue.acknowledgedAt = observationSerial;
+      queueMicrotask(() => {
+        if (this.issueConnection() === issue.connection && this.connection.snapshot.state === 'ready')
+          void this.fresh().catch(() => {});
+      });
+      return false;
+    }
+    if (state !== 'ready' || !observationCurrent || deliveryIncomplete || observationFailure
+      || !coverage?.includes('runner.observation.changed') || !coverage.includes('work.changed')
+      || observationSerial <= issue.acknowledgedAt || !observation) return false;
+    const owner = observedIssueOwnership(observation);
+    const interpreter = observation.issue_run_execution;
+    const action = observation.issue_run_user_action;
+    return !!owner && owner.status !== 'unknown' && (!issue.issueId || owner.issue_run_id === issue.issueId)
+      && owner.state_revision >= (issue.revision ?? 0)
+      && (owner.status !== 'absent' || observation.execution.owned_execution_alive === false)
+      && interpreter?.issue_run_id === owner.issue_run_id && interpreter.state_revision === owner.state_revision
+      && action?.issue_run_id === owner.issue_run_id && action.state_revision === owner.state_revision
+      && (issue.name !== '/interrupt' || ['paused', 'inactive', 'contained'].includes(observation.issue_run_pause_status ?? ''));
   }
   private settleResume() {
     const result = this.resumeResult;
@@ -324,19 +387,32 @@ export class RunnerCommands {
       this.resumeAttempt = this.designRequest = undefined;
     }
     for (const [id, attempt] of this.commandAttempts) {
+      const { issue, admission } = attempt;
+      if (issue) {
+        const current = this.issueConnection();
+        if (current && current !== issue.connection) {
+          attempt.retired = true;
+          this.commandAttempts.delete(id);
+          continue;
+        }
+        if (current !== issue.connection) continue;
+      }
       if (attempt.designEpoch !== undefined && attempt.workDelivery && attempt.designEpoch !== this.designEpoch) {
         attempt.state = 'unknown';
         attempt.retired = true;
         this.commandAttempts.delete(id);
         continue;
       }
-      if (attempt.admission.state !== 'submitted' || attempt.admission.generation !== this.connection.snapshot.features?.generation) {
+      if (!issue && (admission.state !== 'submitted' || admission.generation !== features?.generation)) {
         attempt.state = 'unknown';
         this.unidentifiedWorkCommand ||= attempt.workDelivery;
         this.commandAttempts.delete(id);
         continue;
       }
-      const result = this.connection.snapshot.results.find(result => result.id === id);
+      const result = this.connection.snapshot.results.find(result => issue
+        ? result.command === issue.text && (admission.state === 'submitted' && admission.generation === features?.generation
+          ? result.id === admission.id : result.ticket === issue.ticket)
+        : result.id === id) ?? (issue ? attempt.result : undefined);
       if (result) attempt.result = result;
       if (result?.state === 'not-sent') {
         attempt.state = 'not-sent';
@@ -344,10 +420,16 @@ export class RunnerCommands {
       } else if (result && (['rejected', 'failure'].includes(result.state)
         || result.state === 'accepted' && result.phase === 'completed')) {
         attempt.state = 'completed';
+        if (issue && result.state === 'accepted' && (result.userPauseStatus === 'pending' || result.executionCompleted === false)) {
+          issue.observed = this.observeIssueAcknowledgement(issue);
+          if (!issue.observed) continue;
+        }
         this.commandAttempts.delete(id);
       } else if (result?.state === 'outcome-unknown' || this.connection.snapshot.state === 'disconnected') {
         attempt.state = 'unknown';
         if (result && runnerCommandName(result.command) === '/subject') this.commandAttempts.delete(id);
+      } else if (issue && (result?.state === 'queued' || result?.state === 'pending-interaction')) {
+        attempt.state = 'pending';
       }
     }
     this.settleResume();

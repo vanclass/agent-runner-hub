@@ -220,6 +220,15 @@ export async function runTabWork(session: RunnerSession, action: Exclude<TabWork
       return quick.feedback.showCommandDetail('');
     }
     const attempt = await control.commands.command(commands[action], () => !!session.actions.work?.[action]);
+    if (attempt.issue) {
+      // Reuse the same notice for the queue, timeout, acknowledgement and late receipt.
+      void control.when(() => {
+        session.presentSubmission(attempt);
+        const { state } = submissionOutcome(control, attempt, session.view.name);
+        if (state !== 'pending' && state !== 'unknown') return true;
+      });
+      return quick.feedback.showCommandDetail('');
+    }
     if (attempt.state === 'pending') {
       await control.when(() => attempt.state !== 'pending' || undefined, controlTiming.completionMs);
     }

@@ -124,14 +124,15 @@ impl Session {
         { Err("Runner control is supported only on Windows".into()) }
     }
 
-    pub fn control_command(&self, command: String) -> Result<control::features::Admission, String> {
+    pub fn control_command(&self, command: String, ticket: Option<String>, connection_generation: Option<u64>)
+        -> Result<control::features::Admission, String> {
         #[cfg(windows)]
         {
             let client = self.control.lock().unwrap().clone().ok_or("Runner control is unavailable")?;
-            return client.command(command);
+            return client.command(command, ticket, connection_generation);
         }
         #[cfg(not(windows))]
-        { let _ = command; Err("Runner control is supported only on Windows".into()) }
+        { let _ = (command, ticket, connection_generation); Err("Runner control is supported only on Windows".into()) }
     }
 
     pub fn control_reference(&self, request: control::references::ReferenceRequest) -> Result<control::references::ReferenceAdmission, String> {

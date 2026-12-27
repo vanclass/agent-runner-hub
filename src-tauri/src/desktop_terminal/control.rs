@@ -230,6 +230,8 @@ pub struct Observation {
     pub issue_run_execution: Option<IssueRunExecution>,
     #[serde(default, deserialize_with = "issue_ownership", skip_serializing_if = "Option::is_none")]
     pub issue_run_execution_ownership: Option<IssueRunExecutionOwnership>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue_run_pause_status: Option<String>,
     #[serde(default, deserialize_with = "activity_groups", skip_serializing_if = "Option::is_none")]
     pub issue_run_activity_groups: Option<IssueRunActivityGroups>,
     #[serde(default, deserialize_with = "subagent_workload", skip_serializing_if = "Option::is_none")]
@@ -278,6 +280,12 @@ pub struct DesignSubject {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ticket: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_pause_status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub execution_completed: Option<bool>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub diagnostics: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub stage: Option<String>,
@@ -459,6 +467,7 @@ impl Protocol {
         self.snapshot.observation = None;
         self.snapshot.activity = Activity::Unknown;
         self.snapshot.observation_failure = None;
+        self.snapshot.results.clear();
         self.snapshot.unavailable_operations = None;
         self.snapshot.control_failure = None;
         self.observed_at = None;
@@ -491,6 +500,13 @@ impl Protocol {
     fn request_inner(&mut self, command: Option<String>, reference: Option<ReferenceRequest>, key: &str) -> Result<Vec<u8>, &'static str> {
         self.request_fields(command, reference, None, key)
     }
+    #[cfg(windows)]
+    fn command_request(&mut self, command: String, ticket: Option<String>, key: &str) -> Result<Vec<u8>, &'static str> {
+        let bytes = self.request(Some(command), key)?;
+        // Correlate renderer admission loss without changing Runner's authenticated wire message.
+        if let Some(result) = self.snapshot.results.last_mut() { result.ticket = ticket; }
+        Ok(bytes)
+    }
     fn request_fields(&mut self, command: Option<String>, reference: Option<ReferenceRequest>, fields: Option<Value>, key: &str) -> Result<Vec<u8>, &'static str> {
         if self.connection.is_none() || self.pending.len() >= 32 { return Err("Control is not ready"); }
         let next = self.next.checked_add(1).ok_or("Control request sequence exhausted")?;
@@ -507,7 +523,8 @@ impl Protocol {
         self.next = next;
         if let Some(text) = &command {
             self.snapshot.results.retain(|r| !matches!(r.state.as_str(), "accepted" | "rejected" | "failure"));
-            self.snapshot.results.push(CommandResult { diagnostics: Vec::new(), task_operation: None, id: self.next, command: text.clone(), state: "sending".into(), code: None, phase: None,
+            self.snapshot.results.push(CommandResult { ticket: None, user_pause_status: None, execution_completed: None,
+                diagnostics: Vec::new(), task_operation: None, id: self.next, command: text.clone(), state: "sending".into(), code: None, phase: None,
                 stage: None, availability: None, art: None,
                 domains: None, concepts: None, subjects: None, publication_revision: None, outcome: None, user_input_required: None,
                 owner_status: None, changed: None, settings_change_count: None, presentation_disposition: None });
@@ -724,6 +741,10 @@ impl Protocol {
             result.state = state.into();
             result.phase = phase.map(str::to_owned);
             if finished {
+                result.user_pause_status = (packet["user_pause_status"] == "pending").then(|| "pending".into());
+                result.execution_completed = if packet["execution_outcome"] == "accepted" {
+                    packet["execution_completed"].as_bool()
+                } else { None };
                 result.task_operation = work::TaskOperation::read(&packet["task_operation"]);
                 result.presentation_disposition = packet.get("presentation_disposition").cloned();
                 result.owner_status = packet["owner_status"].as_str().filter(|status|

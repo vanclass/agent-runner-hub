@@ -395,7 +395,8 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
       if (command === 'runner_command') {
         commands.push({ id: args.id, command: args.command });
         const control = sessions.get(args.id).control;
-        control.results = [{ id: commands.length, command: args.command, state: 'queued', changed: true }];
+        control.results = [{ id: commands.length, command: args.command,
+          ...(args.connectionGeneration !== undefined && { ticket: args.ticket }), state: 'queued', changed: true }];
         sessions.get(args.id).design?.command(control.results[0]);
         if (referenceOptions?.roles && args.command.startsWith('/subject ')) {
           Object.assign(control.results[0], { state: 'rejected', phase: 'completed', ownerStatus: 'REJECTED',

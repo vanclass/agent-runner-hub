@@ -61,7 +61,7 @@ fn check_art_selection(harness: &mut Harness, session: &Arc<Session>) {
 }
 
 fn art_command(harness: &mut Harness, session: &Arc<Session>, command: &str) -> control::CommandResult {
-    let admission = session.control_command(command.into()).unwrap();
+    let admission = session.control_command(command.into(), None, None).unwrap();
     let features::Admission::Submitted { id, .. } = admission else { panic!("No command admission") };
     let deadline = Instant::now() + Duration::from_secs(45);
     loop {
@@ -487,7 +487,7 @@ fn installed_session_config_two_sessions_and_authoritative_receipts() {
         assert_eq!(call(&mut harness, &first, apply_request(&planned)).state, "accepted");
         assert_eq!(inspect(&mut harness, &first).current.run_mode, mode);
     }
-    first.control_command("/status".into()).unwrap(); harness.pump_for(Duration::from_secs(2));
+    first.control_command("/status".into(), None, None).unwrap(); harness.pump_for(Duration::from_secs(2));
     assert_eq!(first.control_snapshot().unwrap().results.last().unwrap().state, "accepted");
     assert!(first.control_snapshot().unwrap().references.capability.is_some());
     assert!(first.images_list().unwrap().images.is_empty());

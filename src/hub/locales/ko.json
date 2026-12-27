@@ -997,6 +997,8 @@
   },
   "interaction": {
     "commandSubmitted": "인증된 제어로 명령을 제출했습니다. 최종 응답을 확인하세요.",
+    "issuePausePending": "Runner가 일시 중지 요청을 수락했습니다. 중지가 완료될 때까지 기다리세요.",
+    "issueResumeAccepted": "Runner가 재개 요청을 수락했습니다. 실행 완료는 아직 확인되지 않았습니다.",
     "runDelivered": "Runner가 실행 요청을 수락했습니다."
   },
   "shortcuts": {

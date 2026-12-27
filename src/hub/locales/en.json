@@ -997,6 +997,8 @@
   },
   "interaction": {
     "commandSubmitted": "Command submitted through authenticated control. Check its final receipt.",
+    "issuePausePending": "Runner accepted the pause request. Suspension is pending.",
+    "issueResumeAccepted": "Runner accepted Resume. Execution completion is still pending.",
     "runDelivered": "Runner accepted the Run request."
   },
   "shortcuts": {

@@ -309,7 +309,7 @@ fn installed_process_snapshot() {
     }
     println!("Sampling owned PIDs: {:?}", seen);
     let first_session = sessions.owned(&first, "main").unwrap();
-    first_session.control_command("/help".into()).unwrap();
+    first_session.control_command("/help".into(), None, None).unwrap();
     sessions.promote("main", 1, &spare, "spare".into(), "three".into()).unwrap();
     std::thread::sleep(Duration::from_millis(300));
     for (before, mut process) in samples {

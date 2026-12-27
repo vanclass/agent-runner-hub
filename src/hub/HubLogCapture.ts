@@ -119,7 +119,8 @@ export function createHubLogCapture(log: HubLog) {
         if (!['failure', 'rejected', 'outcome-unknown', 'not-sent'].includes(result.state)) return;
         if (snapshot.state === 'disconnected' && !result.code) return;
         const cause = diagnosticCode(result.code) || 'CONTROL_' + result.state.toUpperCase().replaceAll('-', '_');
-        once(receiptKey(result.id), controlEvent(operation, failureStage(cause), result.state,
+        const key = receiptKey(result.id) + (operation === 'command' && result.state === 'outcome-unknown' ? ':' + cause : '');
+        once(key, controlEvent(operation, failureStage(cause), result.state,
           cause, result.state === 'outcome-unknown' ? 'verify-without-replay' : 'inspect-operation-status'));
       };
       for (const result of snapshot.results) receiptFailure(result, 'command');
