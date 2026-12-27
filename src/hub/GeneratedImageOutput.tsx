@@ -1,37 +1,59 @@
-import { useContext, useEffect } from 'react';
+import { useContext, useLayoutEffect, useReducer, useRef } from 'react';
 import type { Content } from './runnerContent';
 import { t, tr, useHubTranslation } from './i18n';
-import { ImageButton, OutputImages } from './RunnerImagePreviews';
-import { retainedPreview } from './runnerImages';
+import { ImageButton, imageWidth, OutputImages } from './RunnerImagePreviews';
+import { imagePlacement } from './runnerImages';
 
 export function GeneratedImageOutput({ content, inline }: { content: Pick<Content, 'contentId'>; inline?: boolean }) {
   useHubTranslation();
-  const images = useContext(OutputImages)?.images;
+  const images = useContext(OutputImages);
   const id = content.contentId;
-  const retained = retainedPreview(content);
-  useEffect(() => retained ? undefined : images?.show(id), [images, id, retained]);
-  if (!images) return null;
-  const item = retained ?? images.resource(id);
-  if (item?.url) {
-    const { image, url } = item;
-    const button = <ImageButton key={url} inline images={images} image={image} url={url} />;
-    if (inline) return <span className="output-image">{button}</span>;
-    return <figure className="output-image">
-      {button}
-      <figcaption>{image.width} × {image.height} · {image.mimeType.slice(6).toUpperCase()} · {image.byteLength.toLocaleString()} B</figcaption>
-    </figure>;
-  }
+  const placement = imagePlacement(content);
+  const retired = placement?.retired;
+  const item = retired ? placement.resource : images?.resource(id);
+  const node = useRef<HTMLElement>(null);
+  const [, redraw] = useReducer(value => value + 1, 0);
+  useLayoutEffect(() => {
+    if (!placement) return;
+    placement.listeners.add(redraw);
+    return () => { placement.listeners.delete(redraw); };
+  }, [placement]);
+  useLayoutEffect(() => {
+    if (!images || !placement || !node.current) return;
+    let hide: (() => void) | undefined;
+    let disposed = false;
+    const observer = new IntersectionObserver(entries => {
+      if (disposed) return;
+      const entry = entries[entries.length - 1];
+      if (entry.isIntersecting) {
+        hide ??= images.show(id, placement);
+      } else {
+        hide?.();
+        hide = undefined;
+      }
+    });
+    observer.observe(node.current);
+    return () => { disposed = true; observer.disconnect(); hide?.(); };
+  }, [images, placement, id]);
+  if (!images || !placement) return null;
+  const Status = inline ? 'span' : 'figure';
 
-  const retry = item ? ['failed', 'unavailable', 'evicted'].includes(item.state) : !images.discovering;
-  const message = item?.state === 'evicted' ? t('images.evicted')
+  const retry = item ? ['failed', 'unavailable'].includes(item.state) : !images.discovering;
+  const message = retired && item?.state === 'evicted' ? t('images.evicted') + ' · ' + t('runtime.images.ownerEnded')
+    : retired && !item ? t('runtime.images.connectionUnavailable')
     : item?.detail ? tr(item.detail)
     : item ? t('runtime.images.verifying')
     : images.state === 'failed' || images.state === 'unsupported' || images.state === 'unavailable'
       ? tr(images.detail) : inline && !images.discovering ? t('images.missing') : t('images.waiting');
-  const Status = inline ? 'span' : 'div';
-  return <Status className="output-image" role="status">
-    {message}
-    {!retained && retry && (item || images.canRefresh) &&
-      <button type="button" onClick={() => images.retry(id)}>{t('images.retry')}</button>}
+  const image = item?.image;
+  return <Status ref={node} className="output-image">
+    {item?.url ? <ImageButton key={item.url} inline item={item} url={item.url} /> :
+      <span role="status" className={image && !retry && !retired ? 'output-image-pending' : undefined}
+        style={image && !retry && !retired ? { width: imageWidth(image), aspectRatio: image.width + '/' + image.height } : undefined}>
+        {message}
+        {!retired && retry && (item || images.canRefresh) &&
+          <button type="button" onClick={() => images.retry(id)}>{t('images.retry')}</button>}
+      </span>}
+    {!inline && image && <figcaption>{image.width} × {image.height} · {image.mimeType.slice(6).toUpperCase()} · {image.byteLength.toLocaleString()} B</figcaption>}
   </Status>;
 }

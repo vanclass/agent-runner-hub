@@ -454,9 +454,12 @@ export class RunnerControl {
     const workCovered = !snapshot.deliveryIncomplete && this.covers('work.changed');
     if (rotated || subscriptionChanged || workCovered !== (!previous.deliveryIncomplete && !!previous.coverage?.includes('work.changed')))
       this.work.coverageChanged(workCovered);
-    if (subscriptionChanged || snapshot.runnerSessionId !== previous.runnerSessionId ||
+    const disconnected = snapshot.state === 'disconnected' && previous.state !== 'disconnected';
+    const replaced = !!previous.runnerSessionId && snapshot.runnerSessionId !== previous.runnerSessionId ||
+      !!previous.presentationGeneration && snapshot.presentationGeneration !== previous.presentationGeneration;
+    if (disconnected || subscriptionChanged || snapshot.runnerSessionId !== previous.runnerSessionId ||
       snapshot.presentationGeneration !== previous.presentationGeneration) {
-      this.images.invalidate(this.tabClosing);
+      this.images.invalidate(this.tabClosing || disconnected || replaced);
     }
     this.language.observe();
     this.commands.observe();

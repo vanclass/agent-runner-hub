@@ -1,26 +1,33 @@
 import { msg, errorText, type HubText } from './i18n';
 import { invoke } from '@tauri-apps/api/core';
 import type { Content } from './runnerContent';
+import { Preview, trimPreviews, type PreviewUse } from './runnerImageCache';
 
 export type GeneratedImage = { imageId: string; sourceSequence: number; outputIndex: number;
   source: string; mimeType: string; byteLength: number; sha256: string; width: number; height: number };
 type Verified = { image: GeneratedImage; bytes: number[] };
 type Inventory = { images: GeneratedImage[]; incomplete: { detail: string } | null };
 type State = 'loading' | 'available' | 'empty' | 'unsupported' | 'unavailable' | 'failed';
-type Resource = {
+export type Resource = {
   image: GeneratedImage;
   state: 'idle' | 'reading' | 'ready' | 'evicted' | 'failed' | 'unavailable';
   detail?: HubText;
-  url?: string;
-  enlarged?: number;
+  readonly url?: string;
+  preview: Preview;
   changed: () => void;
 };
-const previews = new Set<Resource>();
-type Placement = { resource?: Resource; changed: () => void; release: () => void };
+type View = { unpin?: () => void };
+type Placement = {
+  retired?: boolean;
+  resource?: Resource;
+  listeners: Set<() => void>;
+  release: () => void;
+};
 const placementsByContent = new WeakMap<object, Placement>();
+export function imagePlacement(content: object) { return placementsByContent.get(content); }
 
-export function retainedPreview(content: object) {
-  return placementsByContent.get(content)?.resource;
+function notify(placements?: Set<Placement>) {
+  placements?.forEach(p => p.listeners.forEach(listener => listener()));
 }
 
 function releasePlacement(content: object, placement: Placement) {
@@ -31,37 +38,38 @@ function releasePlacement(content: object, placement: Placement) {
 }
 const waitingForRead = new Set<() => void>();
 let reads = 0;
-// Bound Blob memory and IPC reads across tabs.
-const imagePolicy = Object.freeze({ cacheBytes: 64 * 1024 * 1024, cacheEntries: 8,
-  concurrentReads: 2 });
+const concurrentReads = 2;
 const same = (a: GeneratedImage, b: GeneratedImage) => a.imageId === b.imageId && a.sha256 === b.sha256
   && a.byteLength === b.byteLength && a.width === b.width && a.height === b.height
   && a.sourceSequence === b.sourceSequence && a.outputIndex === b.outputIndex && a.source === b.source && a.mimeType === b.mimeType;
-function release(item: Resource) {
-  if (item.url) URL.revokeObjectURL(item.url);
-  item.url = undefined;
-  previews.delete(item);
+
+function createResource(image: GeneratedImage, use: () => PreviewUse, changed: () => void): Resource {
+  const item: Resource = {
+    image, state: 'idle', changed,
+    get url() { return this.preview.url; },
+    preview: new Preview(use, () => {
+      if (item.state === 'ready') item.state = 'evicted';
+      item.changed();
+    }),
+  };
+  return item;
 }
-function retain(item: Resource, url: string) {
-  release(item);
-  while (previews.size >= imagePolicy.cacheEntries ||
-    [...previews].reduce((sum, entry) => sum + entry.image.byteLength, item.image.byteLength) > imagePolicy.cacheBytes) {
-    const oldest = [...previews].find(entry => !entry.enlarged) ?? previews.values().next().value!;
-    release(oldest);
-    oldest.state = 'evicted';
-    oldest.changed();
-  }
-  item.url = url;
-  item.state = 'ready';
-  previews.add(item);
+
+export function rejectRendering(item: Resource, url: string) {
+  if (item.url !== url) return;
+  item.preview.release();
+  item.state = 'failed';
+  item.detail = msg('runtime.images.renderFailed');
+  item.changed();
 }
+
 export class RunnerImages {
   private discovery: State = 'loading';
   private diagnostic: HubText = msg('runtime.images.waiting');
   warning?: HubText;
   private readonly resources = new Map<string, Resource>();
   private readonly placements = new Map<string, Set<Placement>>();
-  private readonly visible = new Map<string, number>();
+  private readonly visible = new Map<string, Set<View>>();
   private scheduled = false;
   selectedId?: string;
   private id?: string;
@@ -78,31 +86,57 @@ export class RunnerImages {
 
   private clear(retainPlaced = false) {
     waitingForRead.delete(this.tick);
-    for (const item of this.resources.values()) {
-      const placements = this.placements.get(item.image.imageId);
-      if (!retainPlaced || !item.url || !placements?.size) release(item);
-      else {
-        // The verified Blob stays in the same bounded preview cache. It
-        // cannot be read through a successor session's inventory by ID.
-        item.changed = () => placements.forEach(placement => placement.changed());
-        for (const placement of placements) {
-          placement.resource = item;
-          placement.release = () => {
-            placements.delete(placement);
-            if (!placements.size) release(item);
-          };
-        }
-        this.placements.delete(item.image.imageId);
-      }
+    for (const [id, item] of this.resources) {
+      const placements = this.placements.get(id);
+      if (retainPlaced && placements?.size) this.detach(item, placements);
+      else item.preview.release();
+    }
+    if (retainPlaced) {
+      for (const placements of this.placements.values()) this.detach(undefined, placements);
+      this.placements.clear();
+      this.visible.clear();
     }
     this.resources.clear();
+    this.options = undefined;
     this.warning = this.selectedId = undefined;
+    trimPreviews();
+  }
+
+  private detach(item: Resource | undefined, placements: Set<Placement>) {
+    if (item) {
+      this.placements.delete(item.image.imageId);
+      item.preview.live = undefined;
+      item.changed = () => notify(placements);
+      if (item.preview.size) {
+        if (!item.url) item.preview.touch();
+        // Transfer already-intersecting occurrences before trimming. Hidden
+        // retained pages must not keep their old connection alive.
+        if (this.active) this.visible.get(item.image.imageId)?.forEach(view => {
+          view.unpin = item.preview.pin();
+        });
+        item.state = 'ready';
+        item.detail = undefined;
+      } else {
+        item.state = 'unavailable';
+        item.detail = msg('runtime.images.connectionUnavailable');
+      }
+    }
+    for (const placement of placements) {
+      placement.retired = true;
+      placement.resource = item;
+      placement.release = () => {
+        placements.delete(placement);
+        if (!placements.size) item?.preview.release();
+      };
+    }
+    notify(placements);
   }
 
   invalidate(retainPlaced = false) {
     this.cancelListing();
     this.dirty = true;
     this.clear(retainPlaced);
+    this.placements.forEach(notify);
   }
 
   private cancelListing() {
@@ -117,8 +151,10 @@ export class RunnerImages {
     this.tick();
   }
 
+  private options?: GeneratedImage[];
   get items() {
-    return [...this.resources.values()].map(item => item.image).filter(image => !this.placements.has(image.imageId));
+    return this.options ??= [...this.resources.values()].map(item => item.image)
+      .filter(image => !this.placements.has(image.imageId));
   }
   get discovering() { return !!this.listing; }
   get placed() { return this.placements.size > 0; }
@@ -131,30 +167,29 @@ export class RunnerImages {
     if (this.discovery !== 'available' || !item) return this.discovery;
     if (item.state === 'failed' || item.state === 'unavailable') return item.state;
     if (item.state === 'reading') return 'loading';
-    if (item.state === 'evicted') return 'unavailable';
     return item.url ? 'available' : 'loading';
   }
   get detail() {
-    if (this.selected?.state === 'evicted') return msg('images.evicted');
     if (this.discovery !== 'available') return this.diagnostic;
     return this.selected?.detail ?? msg(this.preview ? 'runtime.images.verified' : 'runtime.images.waitingRead');
   }
 
-  place(content: Content, changed: () => void) {
-    if (content.kind === 'generated_image') return this.register(content, changed);
+  place(content: Content) {
+    if (content.kind === 'generated_image') return this.register(content);
     if (!content.images) return;
-    const releases = Array.from(content.images.values(), image => this.register(image, changed));
+    const releases = Array.from(content.images.values(), image => this.register(image));
     return () => releases.forEach(drop => drop());
   }
 
-  private register(content: { contentId: string }, changed: () => void) {
+  private register(content: { contentId: string }) {
     const id = content.contentId;
     const placements = this.placements.get(id) ?? new Set<Placement>();
-    const placement: Placement = { changed, release: () => {
+    const placement: Placement = { listeners: new Set(), release: () => {
       placements.delete(placement);
       if (!placements.size) {
         this.placements.delete(id);
-        this.retire(id);
+        this.options = undefined;
+        this.resource(id)?.preview.revoke();
         this.selectedId ??= this.items[0]?.imageId;
       }
       this.schedule();
@@ -162,6 +197,12 @@ export class RunnerImages {
     placementsByContent.set(content, placement);
     placements.add(placement);
     this.placements.set(id, placements);
+    if (this.stopped) {
+      this.placements.delete(id);
+      this.detach(undefined, placements);
+      return releasePlacement(content, placement);
+    }
+    this.options = undefined;
     if (this.selectedId === id) this.selectedId = this.items[0]?.imageId;
     this.schedule();
     return releasePlacement(content, placement);
@@ -173,42 +214,45 @@ export class RunnerImages {
     this.scheduled = true;
     queueMicrotask(() => {
       this.scheduled = false;
-      if (!this.stopped) { this.tick(); this.changed(); }
+      if (!this.stopped) { trimPreviews(); this.tick(); this.changed(); }
     });
   }
 
-  private retire(id: string) {
-    const item = this.resources.get(id);
-    if (!item) return;
-    release(item);
-    this.resources.set(id, { image: item.image, state: 'idle', changed: this.changed });
-  }
-
-  focus(id: string, url: string) {
-    const item = [...previews].find(entry => entry.url === url && entry.image.imageId === id);
-    if (!item) return;
-    item.enlarged = (item.enlarged ?? 0) + 1;
-    return () => { item.enlarged = (item.enlarged ?? 1) - 1; };
+  private create(image: GeneratedImage): Resource {
+    const id = image.imageId;
+    return createResource(image, () => {
+      if (!this.active) return 'inactive';
+      return this.selectedId === id || this.visible.has(id) ? 'required' : 'offscreen';
+    }, () => {
+      notify(this.placements.get(id));
+      if (this.active && this.selectedId === id) this.changed();
+    });
   }
 
   resource(id: string) { return this.resources.get(id); }
-  show(id: string) {
-    this.visible.set(id, (this.visible.get(id) ?? 0) + 1);
+  show(id: string, placement?: Placement) {
+    if (placement?.retired) return placement.resource?.preview.pin();
+    const views = this.visible.get(id) ?? new Set<View>();
+    const view: View = {};
+    views.add(view);
+    this.visible.set(id, views);
     const item = this.resource(id);
-    if (item?.state === 'evicted') item.state = 'idle';
+    if (item?.preview.touch()) item.changed();
     this.tick();
     return () => {
-      const count = this.visible.get(id)!;
-      if (count === 1) this.visible.delete(id);
-      else this.visible.set(id, count - 1);
+      views.delete(view);
+      if (!views.size && this.visible.get(id) === views) this.visible.delete(id);
+      if (view.unpin) view.unpin();
+      else trimPreviews();
     };
   }
   mount() {
     this.active = true;
-    if (this.selected?.state === 'evicted') this.selected.state = 'idle';
+    if (this.selected?.preview.touch()) this.changed();
     this.tick();
     return () => {
       this.active = false;
+      trimPreviews();
       waitingForRead.delete(this.tick);
       if (this.operation !== 'list') this.cancelListing();
     };
@@ -217,8 +261,11 @@ export class RunnerImages {
     this.supported = supported; this.ready = ready; this.blocked = blocked;
     if (!ready || !supported) {
       if (this.resources.size || !this.dirty) this.invalidate();
-      this.discovery = !ready ? 'unavailable' : 'unsupported';
+      const state = !ready ? 'unavailable' : 'unsupported';
+      if (this.discovery === state) return;
+      this.discovery = state;
       this.diagnostic = !ready ? msg('runtime.images.connectionUnavailable') : msg('runtime.images.unsupported');
+      this.placements.forEach(notify);
       return;
     }
     this.tick();
@@ -235,8 +282,12 @@ export class RunnerImages {
     for (const id of [this.selectedId, ...this.visible.keys()]) {
       if (!id || id !== this.selectedId && !this.placements.has(id)) continue;
       const item = this.resources.get(id);
-      if (item?.state !== 'idle') continue;
-      if (reads >= imagePolicy.concurrentReads) {
+      if (item?.state === 'ready' && !item.url) {
+        item.preview.touch();
+        item.changed();
+      }
+      if (item?.state !== 'idle' && item?.state !== 'evicted') continue;
+      if (reads >= concurrentReads) {
         waitingForRead.add(this.tick);
         return;
       }
@@ -253,19 +304,22 @@ export class RunnerImages {
     if (read) {
       reads--;
       for (const resume of [...waitingForRead]) {
-        if (reads >= imagePolicy.concurrentReads) break;
+        if (reads >= concurrentReads) break;
         resume();
       }
     }
     this.tick();
-    if (!this.stopped) this.changed();
+    if (!this.stopped && (!read || !this.operation)) this.changed();
   };
 
   select(id: string) {
     if (id === this.selectedId || !this.items.some(image => image.imageId === id)) return;
-    if (this.selectedId) this.retire(this.selectedId);
+    this.selected?.preview.revoke();
     this.selectedId = id;
-    this.retry(id);
+    this.selected?.preview.touch();
+    trimPreviews();
+    this.tick();
+    this.changed();
   }
   retry(id: string) {
     const item = this.resource(id);
@@ -274,6 +328,7 @@ export class RunnerImages {
       if (!this.discovering) this.discovery = 'available';
       item.state = 'idle';
       item.detail = undefined;
+      item.changed();
       this.tick();
       this.changed();
     }
@@ -308,7 +363,10 @@ export class RunnerImages {
         this.diagnostic = this.failureDetail(reason);
       }
     } finally {
-      if (this.listing === request) this.cancelListing();
+      if (this.listing === request) {
+        this.cancelListing();
+        this.placements.forEach(notify);
+      }
     }
   }
   private applyInventory(inventory: Inventory) {
@@ -316,8 +374,10 @@ export class RunnerImages {
     const items = inventory.images;
     this.warning = inventory.incomplete ? msg('runtime.images.incomplete', { diagnostic: inventory.incomplete.detail }) : undefined;
     const previous = this.selectedId;
+    const enlarged = this.selected?.preview.pinned;
     const hadItems = !!this.resources.size;
     const old = new Map(this.resources);
+    this.options = undefined;
     this.resources.clear();
     for (const image of items) {
       const item = old.get(image.imageId);
@@ -325,15 +385,18 @@ export class RunnerImages {
         this.resources.set(image.imageId, item);
         old.delete(image.imageId);
       } else {
-        this.resources.set(image.imageId, { image, state: 'idle', changed: this.changed });
-        if (hadItems && !this.placements.has(image.imageId)) this.selectedId = image.imageId;
+        this.resources.set(image.imageId, this.create(image));
+        if (hadItems && !enlarged && !this.placements.has(image.imageId)) this.selectedId = image.imageId;
       }
     }
-    for (const item of old.values()) release(item);
+    for (const item of old.values()) item.preview.release();
     if (!this.selected) this.selectedId = this.items[0]?.imageId;
-    if (previous && previous !== this.selectedId) this.retire(previous);
+    if (previous && previous !== this.selectedId) this.resource(previous)?.preview.revoke();
+    if (this.active && previous !== this.selectedId) this.selected?.preview.touch();
+    trimPreviews();
     this.discovery = items.length ? 'available' : inventory.incomplete ? 'unavailable' : 'empty';
     this.diagnostic = msg(items.length ? 'runtime.images.previews' : 'runtime.images.empty');
+    if (!this.listing) this.placements.forEach(notify);
   }
 
   private async load(id: string, item: Resource) {
@@ -346,15 +409,20 @@ export class RunnerImages {
       if (!same(verified.image, selected) || verified.bytes.length !== selected.byteLength
         || !['image/png', 'image/gif'].includes(selected.mimeType))
         throw { state: 'failed', detail: msg('runtime.images.mismatch') };
-      const url = URL.createObjectURL(new Blob([new Uint8Array(verified.bytes)], { type: selected.mimeType }));
-      retain(item, url);
       item.detail = undefined;
+      if (!item.preview.pinned || !item.url)
+        item.preview.publish(new Blob([new Uint8Array(verified.bytes)], { type: selected.mimeType }));
+      item.state = item.url ? 'ready' : 'evicted';
+      if (this.selectedId !== selected.imageId && !this.placements.has(selected.imageId))
+        item.preview.revoke();
     } catch (reason) {
       if (this.resource(selected.imageId) === item && item.state === 'reading') {
-        if ((reason as { code?: string })?.code === 'GENERATED_IMAGE_UNAVAILABLE') release(item);
+        if ((reason as { code?: string })?.code === 'GENERATED_IMAGE_UNAVAILABLE') item.preview.release();
         item.state = (reason as { state?: string })?.state === 'unavailable' ? 'unavailable' : 'failed';
         item.detail = this.failureDetail(reason);
       }
+    } finally {
+      if (this.resource(selected.imageId) === item) item.changed();
     }
   }
 
@@ -363,23 +431,8 @@ export class RunnerImages {
       msg('runtime.images.failedWithDiagnostic', { diagnostic: errorText(reason) });
   }
 
-  rejectRendering(id: string, url: string) {
-    const item = [...previews].find(entry => entry.url === url && entry.image.imageId === id);
-    if (!item) return;
-    release(item);
-    item.state = 'failed';
-    item.detail = msg('runtime.images.renderFailed');
-    item.changed();
-  }
-
   stop(ownerEnded = false) {
     this.invalidate(true);
-    // Verified resources transferred to their placements in clear(). An
-    // unresolved placement may outlive this session, but owns no resource.
-    for (const entries of this.placements.values()) {
-      for (const placement of entries) placement.release = () => {};
-    }
-    this.placements.clear();
     this.stopped = true; this.ready = false; this.active = false;
     this.discovery = 'unavailable';
     this.diagnostic = msg(ownerEnded ? 'runtime.images.ownerEnded' : 'runtime.images.connectionUnavailable');

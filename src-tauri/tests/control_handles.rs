@@ -47,6 +47,7 @@ run=None
 interaction_cap=dict(version=1,operations=['interaction.observe','interaction.respond'],dispatch_boundary='foreground_input',automatic_replay=False,lifetime='current_owner')
 config_cap=dict(version=1,operations=['session_config.inspect'],options_page_size=32,options_revision=True,test_account_selection=True,test_account_providers=['codex'],interaction_owner='runner_terminal',automatic_retry=False)
 foreground=None
+confirmed_foreground=False
 initiating=None
 staged=0
 buffer=b''
@@ -202,8 +203,10 @@ while True:
             reject_observation=True
             continue
         break
-    if packet['operation']=='observe':
-        assert foreground is None, 'observation event must not trigger a follow-up observe'
+    if packet['operation']=='observe' and foreground is not None:
+        # A conflict with the preceding reply permits one confirmation.
+        assert not confirmed_foreground, 'repeated foreground observation'
+        confirmed_foreground=True
     if reject_observation and packet['operation']=='observe':
         send(request_id=request_id,status='failure',phase='completed',failure_code='DISPATCH_FAILED',message='private fixture diagnostic')
         continue
@@ -421,6 +424,7 @@ fn authenticated_roundtrip(observation_failure: bool) {
     let image = client.image_read(&images[0].image_id).unwrap();
     assert_eq!((image.image.width, image.image.height), (2, 1));
     assert!(image.bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert_eq!(client.image_read(&images[0].image_id).unwrap().bytes, image.bytes);
     assert_eq!(client.image_read(&images[1].image_id).err().unwrap().state, "failed");
     assert_eq!(client.image_read(&"c".repeat(32)).err().unwrap().state, "unavailable");
     for (body, expected) in [("  한글 🌍\n    second\t \n\n", "accepted"), ("reject", "rejected"), ("unknown", "outcome-unknown")] {
@@ -496,6 +500,7 @@ fn authenticated_roundtrip(observation_failure: bool) {
     assert!(matches!(client.command("/status".into()).unwrap(), control::features::Admission::NotSent { .. }));
     assert!(matches!(client.feature(stage()), control::features::Admission::NotSent { .. }));
     client.close(); job.terminate().unwrap(); child.wait().unwrap(); drop(pair.master);
+    assert_eq!(client.image_read(&images[0].image_id).err().unwrap().state, "unavailable");
     let terminal = String::from_utf8_lossy(&output.join().unwrap()).into_owned();
     assert!(!terminal.contains(&private_key), "Private launch key reached terminal output");
     assert!(!terminal.contains("Traceback"), "{terminal}");

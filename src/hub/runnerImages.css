@@ -11,14 +11,18 @@
 .output-image figcaption {
   margin-top: 4px; opacity: .74; white-space: nowrap; overflow-x: auto;
 }
-.output-image > button:not(.output-image-open) {
+span.output-image { display: block; }
+.output-image [role=status] > button {
   margin-inline-start: 8px; border: 1px solid var(--border); border-radius: 5px;
   background: var(--surface); color: var(--text); padding: 4px 8px;
 }
-.hub .output-image-open {
+.hub .output-image-pending, .hub .output-image-open {
   /* 원본보다 크게 표시하지 않으며, 값을 높이면 큰 이미지가 더 커지고 낮추면 더 작아집니다. */
   --image-limit: 480px;
   display: block; position: relative; max-width: min(100%, var(--image-limit));
+}
+.hub .output-image-pending { min-height: 1lh; white-space: nowrap; }
+.hub .output-image-open {
   padding: 0; border: 0; background: transparent; cursor: zoom-in;
 }
 .output-image-open img {

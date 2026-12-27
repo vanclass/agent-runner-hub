@@ -165,11 +165,6 @@ export class PageContent {
     }
   }
 
-  imagesChanged(content: Content) {
-    this.forgetMarkdown(content);
-    this.confirmed = undefined;
-  }
-
   disconnect() {
     this.partial = undefined;
     for (const item of this.receipts.values()) {

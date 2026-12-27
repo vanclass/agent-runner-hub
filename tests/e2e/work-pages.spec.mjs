@@ -495,9 +495,9 @@ test('a rejected batch between valid starts only marks its own occurrence', asyn
 const producer = JSON.parse(readFileSync(new URL('./runner-content.json', import.meta.url), 'utf8'));
 
 async function imagePage(page, order, { delayed = false, invalid = false, fail = false, markdown = '# Result',
-  references, split, characters, art = false, issue = false } = {}) {
+  references, split, characters, art = false, issue = false, direct = false, inventorySize } = {}) {
   const fixture = generatedFixture();
-  const count = characters?.length ?? order.filter(Number.isInteger).length;
+  const count = inventorySize ?? characters?.length ?? order.filter(Number.isInteger).length;
   fixture.generatedImages = Array.from({ length: count }, (_, i) => ({
     ...fixture.generatedImages[0], sourceSequence: i + 1,
   }));
@@ -513,7 +513,7 @@ async function imagePage(page, order, { delayed = false, invalid = false, fail =
   await setup(page, true, false, false, true, fixture);
   const pty = await activePty(page);
   if (count) await expect(page.locator('.generated-image-preview img')).toBeVisible();
-  return page.evaluate(async ({ pty, large, order, delayed, invalid, fail, markdown, references, split, portraits, art, issue }) => {
+  return page.evaluate(async ({ pty, large, order, delayed, invalid, fail, markdown, references, split, portraits, art, issue, direct }) => {
     const session = window.__nativeFixture.sessions.get(pty);
     const { stream, events, send, bind, packet, frame } = window.pagesTest;
     const original = document.querySelector('.generated-image-preview img')?.src;
@@ -535,13 +535,15 @@ async function imagePage(page, order, { delayed = false, invalid = false, fail =
       return result;
     };
     const design = images[0]?.source === 'design-run.mockup';
-    const owner = issue ? { run_mode: 'issue-run' }
+    const owner = direct ? { run_mode: 'direct-run', session_id: 's', direct_generation_id: 'g' }
+      : issue ? { run_mode: 'issue-run' }
       : art ? { run_mode: 'art-run', role_id: 'art_surveyor',
       workload_name: 'inspection', subagent_run_id: 'run', original_session_id: 'session' }
       : design ? { run_mode: 'subagent-run', role_id: 'design_advisor',
       workload_name: 'design-1', subagent_run_id: 'run', original_session_id: 'session' }
       : { run_mode: 'task-run', repository_namespace: 'repo', task_number: '1' };
-    const binding = issue ? { issue_run_id: 'ir-1' }
+    const binding = direct ? { direct_turn_id: 't' }
+      : issue ? { issue_run_id: 'ir-1' }
       : design || art ? { invocation_id: '1' } : { task_workload_id: '1' };
     let data = bind(1, 'one', { ...owner, ...binding }) + packet('one', 'begin', { end: false });
     const publications = [];
@@ -596,7 +598,7 @@ async function imagePage(page, order, { delayed = false, invalid = false, fail =
     await send(data + 'end\r\n' + (delayed ? '' : window.pagesTest.publishImages()));
     return { pty, original, second: images[1]?.imageId, size: large.length };
   }, { pty, large: [...large], order, delayed, invalid, fail, markdown, references, split,
-    portraits: characters?.map(image => [...image.bytes]), art, issue });
+    portraits: characters?.map(image => [...image.bytes]), art, issue, direct });
 }
 
 const cards = { kind: 'cards', split: true, data: { title: 'Candidates', items: [
@@ -1025,6 +1027,12 @@ test('Agent images follow exact fragmented Unicode spans and share completion pr
   await imagePage(page, [2, null, 0, 1], { markdown, references, split: references.at(-2)[0] + 4,
     characters: [0, 1, 2].map(portrait) });
   const article = page.locator('.output-message');
+  const placements = article.locator('.output-image');
+  await expect(placements).toHaveCount(4);
+  for (const placement of await placements.all()) {
+    await placement.scrollIntoViewIfNeeded();
+    await expect(placement.locator('img')).toBeVisible();
+  }
   await expect(article.locator('img')).toHaveCount(4);
   await expect.poll(() => article.locator('h2 + p img').evaluateAll(nodes =>
     nodes.map(img => img.getBoundingClientRect().width))).toEqual([240, 272, 304]);
@@ -1081,8 +1089,8 @@ test('Agent images keep a visible sibling when a placement leaves before invento
     const image = window.__nativeFixture.sessions.get(id).images[0];
     const contentId = image.imageId;
     owner.start(id);
-    const leave = owner.place({ kind: 'generated_image', contentId }, () => {});
-    const drop = owner.place({ images: new Map([[0, { contentId }]]) }, () => {});
+    const leave = owner.place({ kind: 'generated_image', contentId });
+    const drop = owner.place({ images: new Map([[0, { contentId }]]) });
     const unmount = owner.mount();
     const hide = owner.show(contentId);
     const last = owner.show(contentId);
@@ -1462,15 +1470,288 @@ for (const search of ['closed', 'empty', 'no match']) test(`mixed output keeps f
   expect(await mixed.evaluate(node => node.scrollTop)).toBe(0);
 });
 
-test('WG5 bounds reads and cache, follows output and discards retired URLs', async ({ page }) => {
+test('WG2 scroll restores verified Markdown under shared encoded pressure', async ({ page }) => {
+  const expressions = Array.from({ length: 26 }, (_, i) => `![result ${i}](C:/result-${i}.png)`);
+  const markdown = expressions.join('\n\n');
+  const references = expressions.flatMap((expr, i) => occurrences(markdown, expr, i));
+  const { pty } = await imagePage(page, [null], { markdown, references, delayed: true, inventorySize: expressions.length + 1 });
+  const slots = page.locator('.output-message .output-image');
+  const bytes = await page.evaluate(async id => {
+    // Generate one high-entropy PNG locally. Each verified inventory identity
+    // requires its own Blob even though the fixture reuses the transport buffer.
+    const canvas = document.createElement('canvas');
+    const side = canvas.width = canvas.height = 1792;
+    const ctx = canvas.getContext('2d');
+    const pixels = ctx.createImageData(side, side);
+    for (let i = 0; i < pixels.data.length; i += 65536)
+      crypto.getRandomValues(pixels.data.subarray(i, i + 65536));
+    ctx.putImageData(pixels, 0, 0);
+    const png = await new Promise(resolve => canvas.toBlob(resolve));
+    const data = new Uint8Array(await png.arrayBuffer());
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', data));
+    const sha256 = Array.from(digest, b => b.toString(16).padStart(2, '0')).join('');
+    const fixture = window.__nativeFixture, session = fixture.sessions.get(id);
+    const images = session.images.map(image => ({ ...image, width: side, height: side, sha256, byteLength: data.length }));
+    const live = new Map(), reads = [], times = [];
+    const create = URL.createObjectURL.bind(URL), revoke = URL.revokeObjectURL.bind(URL);
+    URL.createObjectURL = blob => {
+      const url = create(blob);
+      if (blob.size === data.length) live.set(url, blob.size);
+      return url;
+    };
+    URL.revokeObjectURL = url => { live.delete(url); revoke(url); };
+    const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    bridge.invoke = async (name, args) => {
+      if (name !== 'runner_image_read' || args.id !== id) return invoke(name, args);
+      reads.push(args.imageId);
+      times.push(performance.now());
+      const image = images.find(i => i.imageId === args.imageId);
+      return { image, bytes: data };
+    };
+    window.pressure = { live, reads, times, images };
+    session.images = images;
+    fixture.notify(id, 'generated_images.changed', { images, incomplete: null });
+    return data.length;
+  }, pty);
+  expect(bytes).toBeLessThanOrEqual(16 * 1024 ** 2);
+  const selected = page.locator('.generated-image-preview img');
+  await expect(selected).toHaveJSProperty('naturalWidth', 1792);
+  const pinned = await selected.getAttribute('src');
+  await page.evaluate(() => window.pagesTest.send(window.pagesTest.publishImages()));
+  await expect(slots).toHaveCount(expressions.length);
+  const inspect = async index => {
+    const slot = slots.nth(index);
+    await slot.evaluate(node => node.scrollIntoView({ block: 'center' }));
+    await expect(slot.locator('img')).toHaveJSProperty('naturalWidth', 1792);
+    return slot.locator('img').getAttribute('src');
+  };
+  const usage = () => page.evaluate(() => {
+    const { live, reads } = window.pressure;
+    return { count: live.size, bytes: [...live.values()].reduce((a, b) => a + b, 0),
+      reads: reads.length, heap: performance.memory?.usedJSHeapSize };
+  });
+  const first = await inspect(0);
+  for (let i = 1; i < 10; i++) await inspect(i);
+  const warm = await usage();
+  expect(warm.count).toBeGreaterThan(8);
+  expect(warm.bytes).toBeGreaterThan(64 * 1024 ** 2);
+  expect(warm.bytes).toBeLessThan(256 * 1024 ** 2);
+  expect(warm.reads).toBe(warm.count);
+  expect(await page.evaluate(url => window.pressure.live.has(url), first)).toBe(true);
+  for (let i = 10; i < expressions.length; i++) await inspect(i);
+  const full = await usage();
+  expect(full.reads * bytes).toBeGreaterThan(256 * 1024 ** 2);
+  expect(full.bytes).toBeLessThanOrEqual(256 * 1024 ** 2);
+  expect(full.bytes + bytes).toBeGreaterThan(256 * 1024 ** 2);
+  expect(await page.evaluate(url => window.pressure.live.has(url), first)).toBe(false);
+  await expect(selected).toHaveAttribute('src', pinned);
+  const restored = await inspect(0);
+  expect(restored).not.toBe(first);
+  const evidence = await page.evaluate(() => {
+    const { reads, times, images } = window.pressure;
+    const id = images[0].imageId;
+    return { unique: new Set(reads).size, firstReads: reads.filter(key => key === id).length,
+      restoreMs: performance.now() - times[reads.lastIndexOf(id)] };
+  });
+  console.log('WG2 encoded', { bytes, warm, full, evidence });
+  expect(evidence.firstReads).toBe(2);
+  expect(evidence.unique).toBe(expressions.length + 1);
+  await expect(slots).toHaveCount(expressions.length);
+  await slots.first().locator('button').click();
+  await expect(page.locator('.focused-image-viewport img')).toHaveAttribute('src', restored);
+  await page.evaluate(() => document.querySelector('.mixed-output').scrollTop = 1e7);
+  await expect(slots.last().locator('img')).toHaveJSProperty('naturalWidth', 1792);
+  await expect(page.locator('.focused-image-viewport img')).toHaveAttribute('src', restored);
+  await page.keyboard.press('Escape');
+  await create(page);
+  await expect(page.locator('.generated-images option')).toHaveCount(expressions.length + 1);
+  await page.locator('.runner-row .nav-row').first().click();
+  await expect(selected).toHaveAttribute('src', pinned);
+  await expect(slots).toHaveCount(expressions.length);
+  await inspect(0);
+  await page.evaluate(() => {
+    const { send, bind, packet } = window.pagesTest;
+    return send(bind(2, 'two') + packet('two', 'second'));
+  });
+  for (let i = 0; i < 2; i++) {
+    await page.locator('.work-pages').getByText('2', { exact: true }).click();
+    await expect(slots).toHaveCount(expressions.length);
+    await inspect(0);
+    await inspect(25);
+    if (!i) await page.locator('.work-pages').getByText('1', { exact: true }).click();
+  }
+  await inspect(0);
+  const settled = await usage();
+  await inspect(0);
+  expect((await usage()).reads).toBe(settled.reads);
+  await page.evaluate(id => window.__nativeFixture.notify(id, 'generated_images.changed',
+    { images: [], incomplete: null }), pty);
+  await expect.poll(async () => (await usage()).bytes).toBe(0);
+});
+
+for (const mode of ['direct', 'issue']) test('WG2 ' + mode + ' placements share one verified resource through exit', async ({ page }) => {
+  const expression = '![shared](C:/shared.png)';
+  const markdown = expression + '\n\n' + expression;
+  const { pty, original } = await imagePage(page, [null, 0], {
+    [mode]: true, markdown, references: occurrences(markdown, expression, 0),
+  });
+  const urls = () => page.locator('.mixed-output img').evaluateAll(nodes => nodes.map(node => node.src));
+  await expect.poll(urls).toEqual([original, original, original]);
+  await page.evaluate(({ pty, interrupted }) => {
+    const fixture = window.__nativeFixture;
+    fixture.sessions.get(pty).control.state = 'disconnected';
+    fixture.publish(pty);
+    fixture.exit(pty, interrupted ? 23 : 0);
+  }, { pty, interrupted: mode === 'issue' });
+  await expect.poll(urls).toEqual([original, original, original]);
+  await page.locator('figure button').click();
+  await expect(page.locator('.focused-image-viewport img')).toHaveAttribute('src', original);
+  await page.keyboard.press('Escape');
+  expect(await page.evaluate(() => window.pagesTest.reads.length)).toBe(0);
+});
+
+test('WG2 live owners share capacity, release overflow and preserve a stopped last copy', async ({ page }) => {
+  await setup(page);
+  const result = await page.evaluate(async () => {
+    const { RunnerImages, imagePlacement } = await import('/src/hub/runnerImages.ts');
+    const { Preview } = await import('/src/hub/runnerImageCache.ts');
+    const MiB = 1024 ** 2;
+    const bytes = new Uint8Array(16 * MiB);
+    const images = Array.from({ length: 10 }, (_, i) => ({
+      imageId: String(i).padStart(32, '0'), sourceSequence: i, source: 'codex.imageGeneration', outputIndex: 0,
+      byteLength: bytes.length, width: 2, height: 1, sha256: 'a'.repeat(64), mimeType: 'image/png',
+    }));
+    const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    const reads = [];
+    // Synthetic maximum-size transfers exercise accounting only. No decoding.
+    bridge.invoke = async (name, args) => {
+      if (name !== 'runner_image_read') return invoke(name, args);
+      reads.push([args.id, args.imageId]);
+      return { image: images.find(image => image.imageId === args.imageId), bytes };
+    };
+    const open = id => {
+      const owner = new RunnerImages(() => {});
+      owner.start(id);
+      owner.observe(true, true, false);
+      owner.receive({ images, incomplete: null });
+      const contents = images.map(image => ({ kind: 'generated_image', contentId: image.imageId }));
+      const drops = contents.map(content => owner.place(content));
+      const leave = owner.mount();
+      const hides = images.map(image => owner.show(image.imageId));
+      return { owner, contents, drops, leave, hides, count: () => images.filter(image => owner.resource(image.imageId)?.url).length };
+    };
+    const drain = async (...tabs) => {
+      for (let i = 0; i < 100 && tabs.some(tab => tab.owner.busy); i++) await Promise.resolve();
+      if (tabs.some(tab => tab.owner.busy)) throw Error('read loop');
+    };
+    const a = open('a'), b = open('b');
+    await drain(a, b);
+    const overflow = [a.count(), b.count(), reads.length];
+    const sameId = images[0].imageId;
+    const original = a.owner.resource(sameId).url;
+    const isolated = original !== b.owner.resource(sameId).url;
+    const unpin = a.owner.resource(sameId).preview.pin();
+    a.leave();
+    const reduced = [a.count(), b.count(), a.owner.resource(sameId).url === original];
+    unpin();
+    a.owner.stop();
+    const last = imagePlacement(a.contents[0]).resource;
+    const c = open('c');
+    await drain(b, c);
+    const retained = last.url === original;
+    for (const tab of [a, b, c]) {
+      tab.hides.forEach(hide => hide());
+      tab.drops.forEach(drop => drop());
+      tab.owner.stop();
+    }
+    const released = !last.url;
+    const big = new Preview(() => 'required', () => {});
+    const part = new Blob([bytes]);
+    big.publish(new Blob(Array(17).fill(part)));
+    const oversized = big.size / MiB;
+    big.live = () => 'offscreen';
+    const hide = big.pin();
+    hide();
+    return { overflow, isolated, reduced, retained, released, oversized, after: big.size, reads: reads.length };
+  });
+  expect(result).toEqual({ overflow: [10, 10, 20], isolated: true, reduced: [6, 10, true],
+    retained: true, released: true, oversized: 272, after: 0, reads: 30 });
+});
+
+test('WG2 empty sessions do not create preview work', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.emptyImages = { reads: 0, observers: 0, urls: 0 };
+    const observe = IntersectionObserver.prototype.observe;
+    IntersectionObserver.prototype.observe = function (node) {
+      if (node.matches('.output-image')) window.emptyImages.observers++;
+      return observe.call(this, node);
+    };
+    const create = URL.createObjectURL.bind(URL);
+    URL.createObjectURL = blob => {
+      if (blob.type?.startsWith('image/')) window.emptyImages.urls++;
+      return create(blob);
+    };
+  });
+  await imagePage(page, [null], { markdown: '# Plain message\n\nNo images.' });
+  await expect(page.locator('.output-message h1')).toHaveText('Plain message');
+  await page.evaluate(() => window.pagesTest.send('normal output\r\n'.repeat(40)));
+  await expect(page.locator('.mixed-output')).toContainText('normal output');
+  expect(await page.evaluate(() => ({ ...window.emptyImages, reads: window.pagesTest.reads.length })))
+    .toEqual({ reads: 0, observers: 0, urls: 0 });
+});
+
+test('WG2 selection reuses bytes across tabs while renewing presentation URLs', async ({ page }) => {
+  const fixture = generatedFixture();
+  fixture.generatedImages = Array.from({ length: 10 }, (_, index) =>
+    ({ ...fixture.generatedImages[0], sourceSequence: index + 1 }));
+  await transport(page, undefined, fixture);
+  await configure(page);
+  await page.evaluate(() => {
+    const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    window.tabReads = [];
+    bridge.invoke = (name, args) => {
+      if (name === 'runner_image_read') window.tabReads.push([args.id, args.imageId]);
+      return invoke(name, args);
+    };
+  });
+  const preview = page.locator('.generated-image-preview img');
+  const select = page.locator('.generated-images select');
+  const selected = [];
+  for (let i = 0; i < 2; i++) {
+    await create(page);
+    await expect(select.locator('option')).toHaveCount(10);
+    for (let index = 0; index < 10; index++) {
+      await select.selectOption({ index });
+      await expect(preview).toHaveJSProperty('naturalWidth', 2);
+    }
+    selected.push(await select.inputValue());
+  }
+  for (let i = 0; i < 4; i++) {
+    await page.locator('.runner-row .nav-row').nth(i % 2).click();
+    await expect(select).toHaveValue(selected[i % 2]);
+    await select.selectOption({ index: 0 });
+    await expect(preview).toHaveJSProperty('naturalWidth', 2);
+    await select.selectOption({ index: 9 });
+    await expect(preview).toHaveJSProperty('naturalWidth', 2);
+  }
+  const reads = await page.evaluate(() => window.tabReads);
+  expect(reads.length).toBe(20);
+  expect(new Set(reads.map(([tab]) => tab)).size).toBe(2);
+});
+
+test('WG2 keeps ten previews, follows output and discards retired URLs', async ({ page }) => {
   await trackRevocations(page);
   const { pty, original } = await imagePage(page, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
   const mixed = page.locator('.mixed-output');
-  await expect(mixed.locator('img')).toHaveCount(8);
-  await expect(mixed.getByText('Image released from memory', { exact: false })).toHaveCount(2);
+  await expect(mixed.locator('figure')).toHaveCount(10);
+  await mixed.press('Home');
+  await expect(mixed.locator('figure img').first()).toHaveAttribute('src', original);
+  await mixed.press('End');
+  await expect(mixed.locator('img')).toHaveCount(10);
+  await expect(mixed).not.toContainText('Image released from memory');
   expect(await page.evaluate(() => window.pagesTest.reads.length)).toBe(9);
   expect(await page.evaluate(() => window.pagesTest.peak)).toBe(1);
-  expect(await page.evaluate(url => window.revoked.includes(url), original)).toBe(true);
+  expect(await page.evaluate(url => window.revoked.includes(url), original)).toBe(false);
   const urls = await mixed.locator('img').evaluateAll(imgs => imgs.map(img => img.src));
   const bottom = () => mixed.evaluate(node => node.scrollHeight - node.scrollTop - node.clientHeight);
   await expect.poll(bottom).toBeLessThan(2);
@@ -3133,6 +3414,7 @@ test('bounded page inventory, protected work and browsing while output advances'
 test('Activity height preserves mixed page, Markdown, images and scroll anchor', async ({ page }) => {
   await imagePage(page, [1, null, 0], { markdown: '# Result\n\n' + 'Body paragraph.\n\n'.repeat(65) });
   const mixed = page.locator('.mixed-output');
+  await mixed.locator('figure').first().scrollIntoViewIfNeeded();
   await expect(mixed.locator('h1')).toHaveText('Result');
   await expect(mixed.locator('figure img')).toHaveCount(2);
   await page.evaluate(() => {

@@ -1,5 +1,29 @@
 use super::*;
 use std::{io::{BufRead, Write}, sync::mpsc, time::Duration};
+
+#[cfg(windows)]
+#[test]
+fn control_backlog_returns_loss_for_both_snapshot_and_notification() {
+    use super::{control::{events, Snapshot, Update}, stream::Stream};
+    use serde_json::json;
+    let stream = Stream::new("test".into());
+    let (tx, rx) = std::sync::mpsc::channel();
+    stream.subscribe(1, std::sync::Arc::new(move |_| tx.send(()).map_err(|_| "closed".into())),
+        || Some(Snapshot::default()), false);
+    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    for notification in [true, false] {
+        let mut lost = false;
+        for _ in 0..=16 {
+            let update = if notification {
+                Update::Notification { notification: events::Notification {
+                    topic: "work.operation.changed".into(), payload: json!({}) } }
+            } else { Update::Snapshot { snapshot: Snapshot::default() } };
+            if stream.control(update) { lost = true; break; }
+        }
+        assert!(lost);
+    }
+}
+
 #[cfg(windows)]
 #[path = "clipboard_acceptance.rs"] mod clipboard_acceptance;
 #[cfg(windows)]

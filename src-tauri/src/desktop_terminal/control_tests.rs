@@ -131,27 +131,6 @@ fn next_retry(p: &mut Protocol) -> Value {
 }
 
 #[test]
-fn control_backlog_returns_loss_for_both_snapshot_and_notification() {
-    use super::super::stream::Stream;
-    let stream = Stream::new("test".into());
-    let (tx, rx) = std::sync::mpsc::channel();
-    stream.subscribe(1, std::sync::Arc::new(move |_| tx.send(()).map_err(|_| "closed".into())),
-        || Some(Snapshot::default()), false);
-    rx.recv_timeout(Duration::from_secs(5)).unwrap();
-    for notification in [true, false] {
-        let mut lost = false;
-        for _ in 0..=16 {
-            let update = if notification {
-                Update::Notification { notification: events::Notification {
-                    topic: "work.operation.changed".into(), payload: json!({}) } }
-            } else { Update::Snapshot { snapshot: Snapshot::default() } };
-            if stream.control(update) { lost = true; break; }
-        }
-        assert!(lost);
-    }
-}
-
-#[test]
 fn issue_ownership_replaces_at_equal_revision_but_regression_and_concurrent_replies_need_confirmation() {
     let mut p = event_control();
     let subscribe = next_retry(&mut p);

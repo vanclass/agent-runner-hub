@@ -568,13 +568,7 @@ export class RunnerPages {
     if (reader) for (const page of this.records) {
       if (page.incomplete) page.content?.clear(reader, true);
       else page.content?.resolve(reader, page.links, content =>
-        this.owner?.images.place(content, () => {
-          page.content?.imagesChanged(content);
-          if (this.selected === page) {
-            this.refresh();
-            this.notify();
-          }
-        }));
+        this.owner?.images.place(content));
     }
     this.settle();
     this.publish();
