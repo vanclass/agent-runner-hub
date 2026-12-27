@@ -293,6 +293,7 @@ export function ApplicationMenu({ workspace, projectStatus, videoDrop, onRestart
     project: () => <>
       {([
         ['project-management', 'project.title', 'management'],
+        ['project-godot', 'godot.title', 'godot'],
         ['project-new', 'project.newProject', 'new'],
         ['project-link', 'project.linkProject', 'link'],
         ['project-unlink', 'project.unlinkProject', 'unlink'],

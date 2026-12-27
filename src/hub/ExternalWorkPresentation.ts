@@ -28,6 +28,8 @@ type Observation = ExternalUsage & { jobs: ActiveExternalJob[]; terminal: Termin
 
 const projectLabels: Record<string, MessageKey> = {
   'projects.list': 'operations.projectList',
+  'godot.manage': 'godot.title',
+  'godot.product': 'godot.choose',
   'projects.order.capture': 'operations.projectOrder',
   'projects.order.apply': 'operations.projectOrder',
   'registration.capabilities': 'operations.projectCatalog',

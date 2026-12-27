@@ -1,6 +1,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MutableRefObject } from 'react';
 import { useHubTranslation } from './i18n';
+import { ProductEngine } from './GodotManagement';
 import { draftKey, type Json, type PathSelection, type SettingsEntry, type SettingsView, type UserAction } from './projectManagement';
 import { DiagnosticDetails, distinctDiagnostics, PresentationDiagnostics, ResultEvidence, Review, settingsReview } from './ProjectDiagnostic';
 import { useNativePathPicker } from './useNativePathPicker';
@@ -375,6 +376,11 @@ export function ProjectSettingsView({ view, projectName, active, windowGeneratio
     {view.guidance && actionableValidation(view.validation) && <p role="status">{view.guidance}</p>}
     {view.unchanged && <p role="status">{t('project.unchanged')}</p>}
     <SettingsDiagnostics view={view} openLog={openLog} />
+    <ProductEngine view={view} disabled={locked} active={active} selected={ids => setStaged(previous => {
+      const remaining = { ...previous };
+      for (const entry of view.entries) if (ids.includes(entry.id)) delete remaining[fieldKey(entry)];
+      return remaining;
+    })} />
     {view.recovery && <details className="management-review">
       <summary>{t('project.recovery')}</summary>
       <ResultEvidence value={view.recovery} />

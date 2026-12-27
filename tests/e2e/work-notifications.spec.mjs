@@ -753,14 +753,14 @@ for (const choice of ['numbered', 'overwrite', 'backdrop', 'Escape']) {
   });
 }
 
-test('the normal and compact Project menus have the same four destinations in order', async ({ page }) => {
+test('the normal and compact Project menus have the same destinations in order', async ({ page }) => {
   await transport(page, undefined, { work: true, auto: true });
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'userAgent', { value: 'Windows desktop fixture' });
   });
   await configure(page);
   const entries = page.locator('[data-menu-item^="project-"]:visible');
-  const labels = ['Project Management', 'New Project', 'Link Existing Project', 'Unlink Project'];
+  const labels = ['Project Management', 'Godot Engine Management', 'New Project', 'Link Existing Project', 'Unlink Project'];
   await openAppMenu(page, 'project');
   await expect(entries).toHaveText(labels);
   await page.keyboard.press('Escape');

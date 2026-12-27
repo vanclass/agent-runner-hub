@@ -8,7 +8,7 @@ export const managementWindow = 'project-management';
 export const managementAppearanceEvent = 'project-management-appearance';
 export const managementDestinationEvent = 'project-management-destination';
 export type ProjectScreen = 'management' | RegistrationKind;
-export type ManagementDestination = { page: ProjectScreen } |
+export type ManagementDestination = { page: ProjectScreen | 'godot' } |
   { page: 'operations'; operationId?: string; completedAt?: string } | { page: 'diagnostic'; requestNoticeId: string };
 export const projectManagementAvailable = () => isTauri() && navigator.userAgent.includes('Windows') &&
   typeof (window as Window & { __TAURI_INTERNALS__?: { transformCallback?: unknown } })

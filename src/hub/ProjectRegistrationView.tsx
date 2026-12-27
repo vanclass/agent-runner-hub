@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type CSSProperties } from 'react';
 import { useHubTranslation, type MessageKey } from './i18n';
+import { ProductEngine } from './GodotManagement';
 import type { RegistrationView, SettingsEntry } from './projectManagement';
 import { ChoiceInput, hierarchyDepth, InputAction, ScalarInput, SettingDependencies } from './ProjectSettingsView';
 import { DiagnosticDetails, distinctDiagnostics, PresentationDiagnostics, ResultEvidence, Review } from './ProjectDiagnostic';
@@ -207,7 +208,8 @@ export function ProjectRegistrationView({ view: page, entryPoint, attempt, title
   const parent = view.review != null || (view.navigation
     ? view.navigation.phases.some(phase => phase.id === view.screen)
     : view.screen === view.phase && view.recovery == null);
-  const contextualBack = (view.screen === 'registration_recovery' || !!action || (!parent && !view.closed) ||
+  const productPage = view.entries.some(entry => entry.id === 'product:information');
+  const contextualBack = (productPage || view.screen === 'registration_recovery' || !!action || (!parent && !view.closed) ||
     (!!view.directory && !information.fields.length)) &&
     !view.entries.some(entry => entry.kind === 'back' && entry.enabled);
   const visibleEntries = pathPage?.entries ?? information.visibleEntries;
@@ -244,6 +246,8 @@ export function ProjectRegistrationView({ view: page, entryPoint, attempt, title
     <div className="registration-scroll">
     <h2 tabIndex={-1}>{title ?? t(entryPoint === 'unlink' ? 'project.eligibleProjects' : 'project.registration')}</h2>
     {children}
+    <ProductEngine view={view} disabled={locked || information.pendingInline} active={active && !pathPage}
+      selected={information.clearEdits} />
     {entryPoint === 'unlink' && !view.closed && !action && view.selection_executes &&
       <p role="note">{t('project.unlinkSelection')}</p>}
     {entryPoint === 'unlink' && !view.closed && (view.project_id || view.project_folder) &&
@@ -297,7 +301,8 @@ export function ProjectRegistrationView({ view: page, entryPoint, attempt, title
     <footer className="registration-commands">
       {view.back_available && contextualBack && entryPoint !== 'unlink' &&
         <button className="registration-back" disabled={locked}
-          onClick={() => void editAndRestore('registration.back')}>{t('menu.back')}</button>}
+          onClick={() => productPage && !action ? applyEntry('registration.back', {}) :
+            void editAndRestore('registration.back')}>{t('menu.back')}</button>}
       {!!commands.length && <ul>{commands.map(renderEntry)}</ul>}
       {action?.kind === 'input' && !information.pendingInline &&
         <button type="submit" form={inputId + '-scalar'} disabled={locked}>{t('project.submit')}</button>}
@@ -325,9 +330,11 @@ export function ProjectRegistrationView({ view: page, entryPoint, attempt, title
       const invoke = () => {
         if (set && entry.choice != null) { set(entry.choice); return; }
         const params = { action_id: entry.id };
-        if (entry.selected != null) applyEntry('registration.invoke', params);
+        if (entry.selected != null || entry.kind === 'product' || entry.kind === 'product_new' ||
+            entry.kind === 'draft_product') applyEntry('registration.invoke', params);
         else void editAndRestore('registration.invoke', params);
       };
+      const needsTypes = entry.id === 'product:type' && !visibleEntries.some(child => child.parent_id === entry.id);
       const depth = hierarchyDepth(entry, visibleEntries);
       const id = scalar?.id ?? entry.id;
       const rowDisabled = locked || information.pendingInline || !entry.enabled ||
@@ -354,8 +361,14 @@ export function ProjectRegistrationView({ view: page, entryPoint, attempt, title
           browse={supportsRegistrationPath(selection) ? () => void browse(selection, id, true) : undefined}
           onSubmit={() => void submitField(id)}
           onChange={value => { picker.invalidate(); information.change(id, value); }} />
-          : disclosure(entry) ? <ProjectDisclosure entry={entry} open={presentation.opened(entry)}
-            disabled={rowDisabled} toggle={() => presentation.toggle(entry, acquire)} acquire={acquire} />
+          : disclosure(entry) ? <ProjectDisclosure entry={entry} open={!needsTypes && presentation.opened(entry)}
+            disabled={rowDisabled} toggle={() => {
+              if (needsTypes) {
+                applyEntry('registration.invoke', { action_id: entry.id });
+                if (presentation.opened(entry)) return;
+              }
+              presentation.toggle(entry, acquire);
+            }} acquire={acquire} />
           : <RegistrationEntry entry={entry}
             disabled={rowDisabled || (!!selection && (picker.pending || !supportsRegistrationPath(selection)))}
             set={set} invoke={selection ? () => void browse(selection, id) : invoke}

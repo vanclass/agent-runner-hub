@@ -1187,6 +1187,7 @@ export function projectManagementCase(installed, isolated = true, partial = fals
     id: updates ? 'project-update-notifications'
       : notifications ? 'project-management-notifications' : inputOnly ? 'project-registration-input'
       : flowsOnly ? 'project-registration-flows' : recoveryOnly ? 'project-registration-recovery'
+      : registrationScope === 'godot' ? 'project-godot'
       : registrationScope === 'managed' ? 'project-management-managed'
       : registrationScope === 'multi' ? 'project-management-multi'
       : registrationScope === 'repository' ? 'project-management-repository'
@@ -1255,23 +1256,28 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         return;
       }
       await readyHub(browser);
-      installation = isolated ? await disposableInstallation(installed, profile, { managed: registrationScope === 'managed' })
-        : { root: installed };
+      const godot = registrationScope === 'godot';
+      installation = isolated ? await disposableInstallation(installed, profile, {
+        managed: registrationScope === 'managed', configureProject: !godot,
+      }) : { root: installed };
       if (!installation.root) throw new BlockedPrerequisite('Pass --runner-root for the installed read-only case.');
       if (registrationScope === 'repository')
         await exec(installation.python, ['-B', '-I', fixture, 'repository', installation.root], { ...options, cwd: installation.root });
       if (flowsOnly) await exec(installation.python, ['-B', '-I', fixture, 'seed-new-reuse', installation.root],
         { ...options, cwd: installation.root });
-      if (workspaceApply) {
+      if (godot) await exec(installation.python, ['-B', '-I', fixture, 'register-godot', installation.root, installed],
+        { ...options, cwd: installation.root });
+      if (workspaceApply || godot) {
         const git = async (root, ...args) => (await exec('git', ['-C', root, ...args], options)).stdout.trim();
         const revision = await git(installed, 'rev-parse', 'HEAD');
         const trees = ['src/runner/commands/project', 'src/runner/project_management'];
+        if (godot) trees.push('src/runner/godot');
         const source = await git(installed, 'ls-tree', revision, ...trees);
         assert.equal(source.split('\n').length, trees.length);
         assert.equal(await git(installation.root, 'ls-tree', 'HEAD', ...trees), source,
           'Disposable management source differs from installed Runner');
         installation.runner = { revision, source };
-        await fs.writeFile(path.join(installation.root, 'temp', 'workspace-probe'), '', { flag: 'wx' });
+        if (workspaceApply) await fs.writeFile(path.join(installation.root, 'temp', 'workspace-probe'), '', { flag: 'wx' });
       }
       if (buildWeave) await fs.writeFile(path.join(installation.root, 'temp', 'buildweave-probe'), '', { flag: 'wx' });
       if (recoveryOnly || settingsRecovery || registrationScope === 'multi')
@@ -1326,7 +1332,7 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         await hub.wait(() => hub.dom.state(selector), 'Project result card did not become visible');
         return selector;
       }
-      const pages = ['management', 'new', 'link', 'unlink'];
+      const pages = ['management', 'godot', 'new', 'link', 'unlink'];
       const open = async (page = 'management', compact = false) => {
         await browser.switchToWindow('main');
         if (compact) {
@@ -1344,7 +1350,8 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         await watchProjectRequests(browser);
         await waitForSettings(browser, () => browser.execute(page => {
           const main = document.querySelector('[data-project-screen="' + page + '"]');
-          return !!(main && (main.querySelector(page === 'management' ? '.management-projects button:not(:disabled)' :
+          return !!(main && (main.querySelector(page === 'godot' ? '[data-engine-refresh]:enabled' :
+            page === 'management' ? '.management-projects button:not(:disabled)' :
             ':is(.project-wizard, .project-connection-screen):not([hidden]) [data-registration-draft]:not([aria-busy="true"])') ||
             main.querySelector('.management-feedback [role="alert"]')));
         }, page), 'Project destination did not render: ' + page, startupMs);
@@ -1361,6 +1368,10 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       }));
 
       const before = await hubIdentity();
+      if (registrationScope === 'godot') {
+        const { exerciseGodot } = await import('./project-godot.mjs');
+        return exerciseGodot(browser, hub, installation, open, request);
+      }
       await open();
       const list = (await request(browser, 'projects.list')).result.projects;
       const { result: capabilities } = await request(browser, 'registration.capabilities');
@@ -1371,7 +1382,7 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       assert.deepEqual(await rendered(), list.map(key));
       if (!isolated) {
         const layouts = [];
-        const supported = pages.filter(page => page === 'management' || capabilities.kinds.includes(page));
+        const supported = pages.filter(page => page === 'management' || page === 'godot' || capabilities.kinds.includes(page));
         async function observe(page, theme) {
           await browser.waitUntil(() => browser.execute(theme =>
             document.querySelector('[data-project-screen]')?.dataset.theme === theme, theme),

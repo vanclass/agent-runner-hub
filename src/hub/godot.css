@@ -1,0 +1,28 @@
+.engine-management, .engine-product, .engine-review { overflow-wrap: anywhere; }
+.engine-management fieldset, .engine-picker fieldset { min-width: 0; border: 0; margin: 0; padding: 0; }
+.engine-actions { display: flex; align-items: center; gap: .6em; flex-wrap: wrap; margin-block: .6em; }
+.engine-actions input { min-width: 10em; flex: 1; }
+.engine-actions select { max-width: 100%; }
+.engine-actions :is(input, select) {
+  color: var(--text); background: var(--surface); padding: .5em; border: 1px solid var(--border); border-radius: .4em;
+}
+.engine-default { padding-block: .7em; border-block: 1px solid var(--border); }
+.engine-default button { margin-inline-start: auto; }
+.engine-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1em; margin-top: 1em; }
+.engine-details { padding: 1em; border-radius: .6em; background: var(--sidebar); }
+.engine-details p { user-select: text; }
+.engine-add { margin-top: 1em; border-top: 1px solid var(--border); }
+.engine-add h3 { margin: 1em 0 .5em; }
+.engine-product { margin-block: .75em; }
+.project-management .engine-item {
+  display: grid; width: 100%; text-align: start; white-space: normal; margin-block: .4em; padding: .8em; gap: .25em;
+}
+.project-management .engine-primary, .project-management .engine-item[aria-pressed=true],
+.project-management [data-engine-confirm] { background: var(--selected); color: var(--selected-text); border-color: var(--accent); }
+.project-management .engine-remove:enabled { color: var(--termination); }
+.engine-progress { padding: .6em; background: var(--selected); color: var(--selected-text); font-weight: bold; }
+.engine-log { color: var(--muted); margin-block: .4em; }
+.engine-log summary { cursor: pointer; }
+.engine-log pre { white-space: pre-wrap; max-height: 8em; overflow: auto; user-select: text; }
+.engine-review .engine-actions, .engine-picker fieldset > .engine-actions { justify-content: end; }
+.engine-review h2, .engine-picker h2 { margin-top: 0; }

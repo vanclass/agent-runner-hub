@@ -72,7 +72,8 @@ export function useRegistrationInformation(view: RegistrationView, edit: Registr
   const next = entries.find(entry => entry.id === 'continue');
   const product = fields.find(entry => entry.id === productId);
   const rawProduct = product?.field?.value;
-  const mirrorsName = phase === newInformation && !view.restoredEntry && !editedProduct.current &&
+  const mirrorsName = phase === newInformation && fields.some(entry => entry.id === '__project_id__') &&
+    !view.restoredEntry && !editedProduct.current &&
     (!rawProduct || rawProduct === automaticProduct.current);
   const productDefault = draft.__project_id__ ?? presentation.project_id ?? '';
   const staged = mirrorsName && productDefault !== (rawProduct ?? '')
@@ -175,7 +176,9 @@ export function useRegistrationInformation(view: RegistrationView, edit: Registr
       } else if (after && !current.closed && (current.phase ?? current.screen) === phase && !current.user_action) {
         const id = after.params?.action_id;
         const entry = current.entries.find(row => row.id === id && row.enabled);
-        if (entry && (after.method !== 'registration.set' ||
+        if (after.method === 'registration.back' && current.back_available) {
+          await run(current, after.method);
+        } else if (entry && (after.method !== 'registration.set' ||
             (entry.field?.editable === true && entry.field.continuation === after.method))) {
           await run(current, after.method, after.params);
         }
@@ -232,5 +235,13 @@ export function useRegistrationInformation(view: RegistrationView, edit: Registr
       : !!next?.enabled || hasEdits || pendingInline),
     continueLabel: next?.label, advanceIssue, destinationUnavailable: unavailableInteraction === view.interaction_id,
     hasEdits, pendingId, change, submitInformation,
+    clearEdits(ids: string[]) {
+      setDraft(previous => {
+        const remaining = { ...previous };
+        for (const id of ids) delete remaining[id];
+        return remaining;
+      });
+      setIssue(current => current && ids.includes(current.id) ? undefined : current);
+    },
   };
 }

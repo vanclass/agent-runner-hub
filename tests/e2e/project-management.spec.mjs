@@ -34,6 +34,7 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
         : props.kind === 'expand' ? 'disclosure' : 'action', ...props,
     });
     const settingsFixture = interactive === 'settings-controls';
+    if (nested === 'godot') qualified.push('project.godot.product');
     if (interactive === 'multi') qualified.push(...[
       'repositories.open', 'repositories.review', 'repositories.apply', 'repositories.discard',
       'settings.migration_accounts',
@@ -257,7 +258,7 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
           state: 'completed', outcome, result, completion } } });
     }
     window.isTauri = true;
-    let destination;
+    let destination = interactive === 'godot' ? { page: 'godot' } : undefined;
     const dialogs = [];
     let resolveDialog;
     window.managementFixture = { requests, assignments, emit, terminal, dialogs,
@@ -309,9 +310,26 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
     };
     async function rpc(method, params) {
         requests.push([method, params]);
+        if (interactive === 'godot' && method === 'godot.manage') {
+          return response({ operation: params.operation, root: 'D:/Godot', status: 'success',
+            engines: window.managementFixture.editors ?? [], editions: { standard: 'Standard' } });
+        }
         if (interactive === 'multi') {
           const answer = window.multiRequest(method, params, { workspace, original, other, response, row });
           if (answer) return answer;
+        }
+        if (nested === 'godot' && ['settings.open', 'godot.product'].includes(method)) {
+          const prefix = 'component.Godot.Engine.Requirement.option.';
+          const installed = { tag: '4.5.1-stable', edition: 'standard', key: 'local' };
+          values[prefix + 'version'] = installed.tag;
+          values[prefix + 'edition'] = installed.edition;
+          const page = { ...projected(), entries: [field('name', 'string', 'Name'),
+            field(prefix + 'version', 'string', 'Version'), field(prefix + 'edition', 'string', 'Edition')] };
+          if (method === 'settings.open') return response(page);
+          const cancelled = params.operation === 'cancel';
+          return response({ operation: params.operation, status: cancelled ? 'cancelled' : 'success', view: page,
+            selected: params.operation === 'select' && params.key === installed.key,
+            engine: { ...installed, status: 'installed', choices: [installed] } });
         }
         if (settingsFixture && method.startsWith('settings.')) {
           if (params.language) settingsLocale = params.language;
@@ -745,6 +763,7 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
   }, { interactive, eventOnly, requestFailure, activity, renamed, nested });
   await page.goto('/?project-management');
+  if (interactive === 'godot') return;
   await expect(page.getByRole('button', { name: renamed ? 'Renamed' : 'Game', exact: true })).toBeEnabled();
 }
 
@@ -753,8 +772,65 @@ const show = (page, destination) =>
 
 const projectedResults = page => page.evaluate(() => window.managementFixture.updates.at(-1)?.results);
 
+test('Godot inventory opens and refreshes without reading projects or releases', async ({ page }) => {
+  await openManagement(page, 'godot');
+  const root = page.locator('#engine-root');
+  await expect(root).toHaveValue('D:/Godot');
+  await root.fill('unsaved');
+  await page.locator('[data-engine-refresh]').click();
+  await expect(root).toHaveValue('D:/Godot');
+  await expect(page.locator('[data-engine-refresh]')).toBeEnabled();
+  expect(await page.evaluate(() => window.managementFixture.requests.map(([method, params]) =>
+    [method, params.operation]))).toEqual([['godot.manage', 'view'], ['godot.manage', 'view']]);
+  await show(page, 'management');
+  await expect(page.getByRole('button', { name: 'Game', exact: true })).toBeEnabled();
+});
+
 import { multiCases } from './project-multi.mjs';
 multiCases(openManagement);
+
+test('Godot layout keeps path and default above the list and selected details', async ({ page }) => {
+  await openManagement(page, 'godot');
+  await expect(page.locator('#engine-root')).toHaveValue('D:/Godot');
+  await page.evaluate(() => {
+    window.managementFixture.editors = ['4.4-stable', '4.5-stable'].map(tag => ({
+      key: tag, tag, edition: 'standard', removal: 'remove', templates: { status: 'missing' },
+      executable: 'D:/Godot/' + tag + '/Godot.exe', actions: ['remove'],
+    }));
+  });
+  await page.locator('[data-engine-refresh]').click();
+  await page.locator('.engine-item').last().click();
+  await expect(page.locator('.engine-details')).toContainText('D:/Godot/4.5-stable/Godot.exe');
+  for (const width of [1040, 535]) {
+    await page.setViewportSize({ width, height: 520 });
+    const [root, current, item, add, remove, details] = await Promise.all([
+      '#engine-root', '.engine-default', '.engine-item', '.engine-add', '.engine-remove', '.engine-details',
+    ].map(selector => page.locator(selector).first().boundingBox()));
+    expect(root.y).toBeLessThan(current.y);
+    expect(current.y + current.height).toBeLessThanOrEqual(item.y);
+    for (const control of [item, add, remove]) expect(control.x + control.width).toBeLessThan(details.x);
+    expect(await page.locator('.engine-management').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  }
+});
+
+test('Godot choice uses the draft worker and replaces only the selected fields', async ({ page }) => {
+  await openManagement(page, 'settings-controls', false, undefined, [], false, 'godot');
+  await page.getByRole('button', { name: 'Game', exact: true }).click();
+  const name = page.locator('[data-entry-id="name"] input');
+  const version = page.locator('[data-entry-id$=".version"] input');
+  await name.fill('In progress');
+  await version.fill('staged');
+  await page.locator('[data-engine-choose]').click();
+  await page.locator('[data-engine-cancel]').click();
+  await expect(version).toHaveValue('staged');
+  await page.locator('[data-engine-choose]').click();
+  await page.locator('.engine-picker .engine-item').click();
+  await expect(version).toHaveValue('4.5.1-stable');
+  await expect(name).toHaveValue('In progress');
+  const calls = await page.evaluate(() => window.managementFixture.assignments.filter(row => row.method === 'godot.product'));
+  expect(calls.map(row => row.params.operation)).toEqual(['view', 'cancel', 'view', 'select']);
+  for (const call of calls) expect(call).toMatchObject({ workerId: 2, params: { draft_id: 'settings', interaction_id: 'exact' } });
+});
 
 test('projects Settings Apply failure with the exact admitted operation', async ({ page }) => {
   await openManagement(page, 'settings-controls', false, 'live-apply-failed');

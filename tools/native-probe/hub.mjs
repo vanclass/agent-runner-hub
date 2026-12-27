@@ -96,6 +96,7 @@ export async function runProbe(args, { smoke = false } = {}) {
       workloadActionsCase(runnerRoot, 'issue-tab-detach'),
       workloadActionsCase(runnerRoot, 'recovered-direct-run-tab-zip', verifyRecoveredDirectZip),
       projectManagementCase(runnerRoot), projectManagementCase(runnerRoot, false),
+      projectManagementCase(runnerRoot, true, false, false, { registration: 'godot' }),
       projectManagementCase(runnerRoot, true, false, false, { notifications: true }),
       projectManagementCase(runnerRoot, true, false, false, { updates: true }),
       projectManagementCase(runnerRoot, true, false, false, { registration: 'multi' }),

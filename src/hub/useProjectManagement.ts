@@ -16,6 +16,7 @@ import { ProjectOperationObservation } from './ProjectOperationObservation';
 import { asRecord, projectCancelEvent, registrationEffect, removedProject, type ProjectEffect, type ProjectJobRow } from './projectManagementResults';
 import { diagnosticText } from './ProjectDiagnostic';
 import { useRepositorySettings } from './RepositorySettings';
+import { useGodot } from './useGodot';
 
 import { moveProject, type ProjectList } from './ProjectInventory';
 type OrderCapture = ProjectList & { order_id: string };
@@ -39,6 +40,14 @@ function settingsRename(item: Operation, draftId: string, workerId: number): Set
 export function useProjectManagement() {
   const [appearance, setAppearance] = useState<Appearance>({ theme: 'light', language: 'en' });
   const registration = useProjectRegistration(appearance.language);
+  const [ready, setReady] = useState(false);
+  const godot = useGodot((origin, next) => {
+    if ('intent' in origin && 'intent' in next) {
+      registration.projectView(origin.intent, origin, next);
+    } else if (!('intent' in origin) && !('intent' in next)) {
+      keepView(next, undefined, origin);
+    }
+  });
   const scm = useRepositorySettings(act, feedback, async result => {
     if (!repositories.some(item => item.repository_id === result.repository_id)) {
       await refreshProjects();
@@ -150,6 +159,7 @@ export function useProjectManagement() {
   };
 
   function receive(workerId: number, event: ManagementEvent) {
+    if (event.event === 'godot_progress') return godot.progress(workerId, event);
     const registrationEvent = !!registration.entryForDraft(event.draft_id, workerId) ||
       !!event.operation_id && event.interaction_id === event.operation_id && !event.action?.startsWith('settings.');
     if (event.operation_id) observer.receive(workerId, event, registrationEvent, live.intent);
@@ -171,6 +181,7 @@ export function useProjectManagement() {
 
   function disconnect(workerId: number, reason: unknown) {
     live.lost.add(workerId);
+    godot.disconnect(workerId);
     registration.disconnect(workerId);
     scm.disconnect(workerId);
     observer.disconnect(workerId, { failure_code: 'PROJECT_MANAGEMENT_CONNECTION_LOST' });
@@ -242,7 +253,7 @@ export function useProjectManagement() {
     void Promise.all(subscriptions).then(async () => {
       const value = await readManagementAppearance();
       applyAppearance(value);
-      if (!disposed) await connect();
+      if (!disposed) setReady(true);
     }).catch(error => { if (!disposed) setConnectionIssue(errorText(error)); });
     return () => {
       disposed = true;
@@ -749,7 +760,8 @@ export function useProjectManagement() {
     setDiagnostic(undefined);
     setOutcome(undefined);
   }
-  return { appearance, methods, projects, repositories, selected, view, pending, connectionIssue, issue, diagnostic, outcome, observer,
+  return { appearance, methods, projects, repositories, selected, view, pending: pending || !!godot.busy,
+    ready, godot, connectionIssue, issue, diagnostic, outcome, observer,
       registrations: registration.views, registrationRequests: registration.requests,
       registrationEntryForDraft: registration.entryForDraft,
     openRegistration, editRegistration, canRegister,

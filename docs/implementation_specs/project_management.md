@@ -3,7 +3,7 @@
 
 ## Process and window ownership
 
-The normal and compact Project menus open four destinations in order of Project Management, New Project, Link Existing Project, and Unlink Project. Each destination has its own title and content inside the same decorated Windows window. Closing the window hides the WebView and preserves its active destination, Settings drafts, registration drafts, and operation observations. The main Hub can receive input, allocate Runners, and hide to the tray independently.
+The normal and compact Project menus open Project Management, Godot Engine Management, New Project, Link Existing Project, and Unlink Project in that order. Each destination has its own title and content inside the same decorated Windows window. Closing the window hides the WebView and preserves its active destination, Settings drafts, registration drafts, and operation observations. The main Hub can receive input, allocate Runners, and hide to the tray independently.
 
 [Project Management](../../src-tauri/src/project_management.rs) owns window presentation. Its [native adapter](../../src-tauri/src/project_management/requests.rs) sends new catalog, order, Settings, and registration requests through the [shared external FIFO](workload_management.md#shared-external-execution). Order captures, drafts, Reviews and interactions remain on their originating Worker. Draft ownership ends when Runner closes the draft or the originating connection is lost. Hiding the window and unrelated assignments leave drafts available.
 
@@ -34,6 +34,14 @@ When Runner reports unavailable Component comparison, the current view shows the
 [Settings requests](../../src/hub/useProjectManagement.ts) retain a successful closed Apply without an operation ID as a saved result, including Workspace Report changes. Reopen Settings starts a fresh draft. Discard and failure do not confirm a save.
 
 For accepted Apply, the [native adapter](../../src-tauri/src/project_management/requests.rs) binds the originating Worker and draft to separate interaction and operation IDs. The [observer](../../src/hub/ProjectOperationObservation.ts) consumes the durable receipt for both `settings_apply` and `workspace_components`. After partial completion or cancellation the matching settled view supplies the remaining Review and its new ID. Hub never reconstructs the outstanding work or retries it automatically.
+
+## Godot engines
+
+The [engine screen and picker](../../src/hub/GodotManagement.tsx) share a [window session](../../src/hub/useGodot.ts) and the native Project queue. Opening management directly needs only `project.godot.manage`. It does not enumerate Projects for usage. Runner supplies inventory, actions, path ownership, catalog and confirmation data. A managed install returns to the Worker that supplied the tags. Inventory refresh is explicit after outside changes. The activity display uses Runner progress events and synchronous results. These requests have no durable Apply receipt.
+
+A draft offering both engine fields can use `project.godot.product` on its originating Worker. The interaction and exact Runner confirmation travel with the request. Only a selected result updates the corresponding Settings or registration view. A local installation can survive an unsuccessful selection. Review, Apply and Discard remain with the draft owner.
+
+See [Windows instructions](../godot_engines.md) and the [isolated native case](../../tests/native/webdriver/project-godot.mjs).
 
 ## Repository membership and conversion
 

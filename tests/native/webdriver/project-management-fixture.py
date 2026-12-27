@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 root = Path(sys.argv[2]).resolve()
-if sys.argv[1] == "register":
+if sys.argv[1] in {"register", "register-godot"}:
     import subprocess
     from tests.support import composition, project_fixtures
 
@@ -16,6 +16,11 @@ if sys.argv[1] == "register":
     project_fixtures._init_git_project(None, source)
     subprocess.run(["git", "-C", str(source), "remote", "add", "origin",
                     "https://github.com/example/source.git"], check=True)
+    if sys.argv[1] == "register-godot":
+        (source / "project.godot").write_bytes(b"[application]\n")
+        subprocess.run(["git", "add", "project.godot"], cwd=source, check=True)
+        subprocess.run(["git", "commit", "-qm", "Godot source"], cwd=source, check=True)
+        sys.exit(0)
     from tests.support.project_setup_scm import native_git_setup_environment
 
     transport = root / "temp" / "external-fixture"

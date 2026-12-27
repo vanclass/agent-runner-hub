@@ -221,6 +221,6 @@ export function useProjectRegistration(language: HubLanguage) {
   }
 
   return { views, requests, requestActivity, requestFailed, disconnect, open, send, settle, refreshRejected, refresh, refreshing, entryForDraft, localize,
-    leaveClosedSelector, unlinkRefreshDeferred: () => unlinkRefreshDeferred.current,
+    projectView, leaveClosedSelector, unlinkRefreshDeferred: () => unlinkRefreshDeferred.current,
     currentView: (kind: RegistrationEntryPoint) => current.current[kind] };
 }

@@ -18,13 +18,19 @@ import { projectFailure, projectResultText, projectUpdate, projectUpdateEvent, r
 import './hub.css';
 import './projectManagement.css';
 import './projectScreens.css';
+import { GodotContext } from './useGodot';
+import { GodotManagement } from './GodotManagement';
 
 const registrationEntries: RegistrationEntryPoint[] = ['new', 'link', 'unlink'];
 
 export function ProjectManagement() {
   const { t, tr } = useHubTranslation();
   const model = useProjectManagement();
-  const [page, setPage] = useState<ProjectScreen>('management');
+  const [page, setPage] = useState<ProjectScreen | 'godot'>('management');
+  const [needsProjects, setNeedsProjects] = useState(false);
+  useEffect(() => {
+    if (model.ready && needsProjects) void model.connect();
+  }, [model.ready, needsProjects]);
   const [destination, setDestination] = useState<ManagementDestination>();
   const [diagnosticId, setDiagnosticId] = useState<string>();
   const [operationId, setOperationId] = useState<string>();
@@ -35,14 +41,15 @@ export function ProjectManagement() {
   const diagnostics = useRef<HTMLElement>(null);
   const windowGeneration = useRef(0);
   const connected = model.methods.includes('projects.list');
-  const canRegister = page !== 'management' && model.canRegister(page);
-  const title = t(page === 'management' ? 'project.title' : registrationLabels[page]);
+  const wizard = page !== 'management' && page !== 'godot';
+  const canRegister = wizard && model.canRegister(page);
+  const title = t(wizard ? registrationLabels[page] : page === 'godot' ? 'godot.title' : 'project.title');
   const requestIssue = diagnosticId ? model.observer.requestIssues.get(diagnosticId) : undefined;
   const detail = operationId ? settlement ? model.observer.settlement(operationId, settlement.completedAt)
     : model.observer.attempts.get(operationId) : undefined;
   const operations = [...model.observer.attempts.values()];
-  const registration = page === 'management' ? undefined : model.registrations[page];
-  const registrationRefreshing = page !== 'management' && model.registrationRefreshing[page];
+  const registration = wizard ? model.registrations[page] : undefined;
+  const registrationRefreshing = wizard && model.registrationRefreshing[page];
   const currentDraft = page === 'management' ? model.view : registration;
   const language = model.appearance.language;
   useEffect(() => {
@@ -50,14 +57,14 @@ export function ProjectManagement() {
         currentDraft.busy || currentDraft.closed || (currentDraft.language ?? 'en') === language) return;
     const request = page === 'management' && model.view
       ? model.localizeSettings(model.view, language)
-      : page !== 'management' && model.registrations[page]
+      : wizard && model.registrations[page]
         ? model.localizeRegistration(page, model.registrations[page]!, language) : undefined;
     void request?.catch(() => {});
   }, [connected, operationId, model.pending, registrationRefreshing, page, currentDraft, language]);
   const interrupted = !currentDraft && page !== 'management' ? [...operations].reverse().find(attempt =>
     attempt.binding?.entryPoint === page && attempt.operation.outcome === 'unverified') : undefined;
   const registrationOperation = registration && model.observer.registrationAttempt(registration);
-  const request = page === 'management' ? undefined : model.registrationRequests[page];
+  const request = wizard ? model.registrationRequests[page] : undefined;
   const notice = request?.noticeId ? model.observer.requestIssues.get(request.noticeId) : undefined;
   const registrationRequest = request?.noticeId ? (notice && { ...request, diagnostic: notice.diagnostic }) : request;
   const [requestDetails, setRequestDetails] = useState<string>();
@@ -91,7 +98,9 @@ export function ProjectManagement() {
     async function read() {
       if (disposed) return;
       const next = await readManagementDestination();
-      if (next && !disposed) setDestination(next);
+      if (disposed) return;
+      if (next) setDestination(next);
+      if (next?.page !== 'godot' && (next || !windowGeneration.current)) setNeedsProjects(true);
     }
     const subscription = listen(managementDestinationEvent, () => {
       ++windowGeneration.current;
@@ -123,7 +132,9 @@ export function ProjectManagement() {
       }
     }
 
-    if (destination.page === 'diagnostic') {
+    if (destination.page === 'godot') {
+      setPage('godot');
+    } else if (destination.page === 'diagnostic') {
       const issue = model.observer.requestIssues.get(destination.requestNoticeId);
       showDraft(issue?.draftId, issue?.workerId);
       if (issue) setDiagnosticId(issue.identity);
@@ -183,6 +194,8 @@ export function ProjectManagement() {
       {model.connectionIssue &&
         <button onClick={model.connect} disabled={model.pending}>{t('project.reconnect')}</button>}
     </div>}
+    {page === 'godot' && model.ready && <GodotManagement godot={model.godot} />}
+    <GodotContext.Provider value={model.methods.includes('godot.product') ? model.godot : undefined}>
     <ProjectSettingsScreen model={model} active={page === 'management' && !operationId}
       windowGeneration={windowGeneration} openDetails={openDetails} />
     {registrationEntries.map(kind => {
@@ -203,7 +216,8 @@ export function ProjectManagement() {
           }
         }} />;
     })}
-    {page !== 'management' && !model.registrations[page] && !operationId && !showingRequest && <section className="management-content">
+    </GodotContext.Provider>
+    {wizard && !model.registrations[page] && !operationId && !showingRequest && <section className="management-content">
       {!model.pending && (canRegister
         ? <button onClick={() => model.openRegistration(page)}>{t(registrationLabels[page])}</button>
         : connected && <p role="status">{t('project.registrationUnavailable')}</p>)}
@@ -232,7 +246,7 @@ export function ProjectManagement() {
       {registrationRequest.issue && <p role="alert">{tr(registrationRequest.issue)}</p>}
       {registrationRequest.diagnostic && <DiagnosticDetails diagnostic={registrationRequest.diagnostic} />}
     </section>}
-    {page !== 'management' && !operationId && !showingRequest && !requestIssue && <ProjectRegistrationActivity
+    {wizard && !operationId && !showingRequest && !requestIssue && <ProjectRegistrationActivity
       operation={registrationActivity?.operation}
       request={registrationRequest}
       processing={!!registration?.busy || model.pending || !!registrationRefreshing}
@@ -244,7 +258,7 @@ export function ProjectManagement() {
       openLog={registrationActivity ? () => setLogShown(true) : undefined}
       cancel={registrationActivity && model.canInspect(registrationActivity.key)
         ? () => void model.cancel(registrationActivity.key) : undefined} />}
-    <ProjectManagementLog visible={page !== 'management' || !!operationId || !!logRow}
+    <ProjectManagementLog visible={wizard || !!operationId || !!logRow}
       row={logRow} shown={logShown} onShow={setLogShown} />
   </main>;
 }

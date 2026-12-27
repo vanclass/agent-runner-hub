@@ -21,7 +21,8 @@ fn lease_field(method: &str) -> Result<Option<&'static str>, Failure> {
     match method {
         "projects.list" | "projects.order.capture" | "settings.open" | "registration.open"
         | "registration.capabilities" | "registration.recovery" | "operations.list" | "operations.get" => Ok(None),
-        "repositories.open" | "settings.migration_accounts" => Ok(None),
+        "repositories.open" | "settings.migration_accounts" | "godot.manage" => Ok(None),
+        "godot.product" => Ok(Some("draft_id")),
         "repositories.review" | "repositories.apply" | "repositories.discard" => Ok(Some("draft_id")),
         "projects.order.apply" => Ok(Some("order_id")),
         "settings.view" | "settings.set" | "settings.invoke" | "settings.submit" | "settings.back"
@@ -39,7 +40,10 @@ pub(crate) async fn project_management_submit<R: Runtime>(window: Window<R>, job
     let key = key(&window, job_id)?;
     let field = lease_field(&method)?;
     let lease = field.and_then(|field| identity(&params[field]).map(|id| local_handle(field, id)));
-    if !params.is_object() || field.is_some() != lease.is_some() || lease.is_some() != worker_id.is_some() {
+    // Install consumes the tag catalog held by the Worker that returned it.
+    let catalog_install = method == "godot.manage" && params["operation"] == "install";
+    if !params.is_object() || field.is_some() != lease.is_some()
+        || (lease.is_some() || catalog_install) != worker_id.is_some() {
         return Err(unavailable("Expected the exact originating Worker and connection-local handle"));
     }
     let (reply, mut result) = tauri::async_runtime::channel(1);
