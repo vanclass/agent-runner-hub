@@ -272,7 +272,7 @@ export class RunnerControl {
       observation: id => this.typedRun.observation(id),
       when: (read, timeout) => this.when(read, timeout),
     }, changed);
-    this.images = new RunnerImages(changed);
+    this.images = new RunnerImages(() => this.scheduleViews());
     this.config = new RunnerConfigService({
       connection: () => JSON.stringify([this.snapshot.runnerSessionId, this.snapshot.presentationGeneration]),
       identity: () => this.id && this.snapshot.features

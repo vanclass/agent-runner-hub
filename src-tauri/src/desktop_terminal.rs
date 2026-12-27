@@ -229,10 +229,11 @@ async fn runner_images_list<R: Runtime>(window: Window<R>, state: State<'_, Arc<
 
 #[cfg(windows)]
 #[tauri::command]
-async fn runner_image_read<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>, id: String, image_id: String)
-    -> Result<control::generated_images::Verified, control::generated_images::Failure> {
+async fn runner_image_read<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>, id: String, image_id: String,
+    expected: Option<serde_json::Value>)
+    -> Result<tauri::ipc::InvokeResponseBody, control::generated_images::Failure> {
     let session = state.owned(&id, window.label()).map_err(|_| control::generated_images::Failure::unavailable())?;
-    tauri::async_runtime::spawn_blocking(move || session.image_read(&image_id)).await
+    tauri::async_runtime::spawn_blocking(move || session.image_read(&image_id)?.into_response(expected)).await
         .map_err(|_| control::generated_images::Failure::failed("Image retrieval failed"))?
 }
 

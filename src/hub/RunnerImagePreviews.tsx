@@ -1,5 +1,5 @@
 import { i18n, useHubTranslation, t, tr } from './i18n';
-import { createContext, useLayoutEffect, useMemo, useState } from 'react';
+import { createContext, useLayoutEffect, useMemo, useReducer, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { FocusedViewer } from './FocusedViewer';
 import { ImageViewport } from './ImageViewport';
@@ -9,7 +9,9 @@ import './runnerImages.css';
 export function RunnerImagePreviews({ images, inline }: { images: RunnerImages; inline: boolean }) {
   useHubTranslation();
   const preview = images.preview;
-  useLayoutEffect(() => images.mount(), [images]);
+  const [, redraw] = useReducer(value => value + 1, 0);
+  useLayoutEffect(() => images.mount(redraw), [images]);
+  const pending = !preview && images.state === 'loading' ? images.selected?.image : undefined;
   const items = images.items;
   const options = useMemo(() => items.map((image, index) =>
     <option key={image.imageId} value={image.imageId}>{t('images.number', { index: index + 1 })} · {image.width} × {image.height}</option>
@@ -29,6 +31,9 @@ export function RunnerImagePreviews({ images, inline }: { images: RunnerImages; 
         onClick={() => void images.refresh(true)}>{t('images.refresh')}</button>
     </div>
     {images.warning && <p role="status" className="generated-image-warning">{tr(images.warning)}</p>}
+    {pending && <div className="generated-image-space" aria-hidden="true">
+      <span style={{ width: pending.width, aspectRatio: pending.width + '/' + pending.height }} />
+    </div>}
     {preview?.url && <ImageButton key={preview.url} item={preview} url={preview.url} />}
   </section>;
 }

@@ -63,7 +63,8 @@ fn hex(value: &str, length: usize) -> bool {
 }
 impl Metadata {
     fn read(value: &Value, cap: &Capability) -> Result<Self> {
-        let item: Self = serde_json::from_value(value.clone()).map_err(|_| Failure::failed("Malformed image metadata"))?;
+        // Borrow the packet so deserializing metadata never clones data_base64.
+        let item = Self::deserialize(value).map_err(|_| Failure::failed("Malformed image metadata"))?;
         match item.source.as_str() {
             "codex.imageGeneration" => {}
             "design-run.mockup" if item.mime_type == "image/png" => {}
@@ -151,6 +152,20 @@ pub fn response(request: &Request, cap: &Capability, packet: &Value, state: &str
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Verified { pub image: Metadata, pub bytes: Vec<u8> }
+impl Verified {
+    pub fn into_response(self, expected: Option<Value>) -> Result<tauri::ipc::InvokeResponseBody> {
+        use tauri::ipc::{InvokeResponseBody, IpcResponse};
+        // ID-only callers still need the verified metadata. A caller that supplied
+        // the full inventory identity can receive just the original bytes.
+        match expected {
+            // Compare the exact camelCase projection sent to the view. Metadata
+            // deserialization belongs to Runner's snake_case wire format.
+            Some(image) if json!(self.image) == image => Ok(InvokeResponseBody::Raw(self.bytes)),
+            Some(_) => Err(Failure::failed("Image identity changed during retrieval")),
+            None => self.body().map_err(|_| Failure::failed("Image response encoding failed")),
+        }
+    }
+}
 #[derive(Clone, Serialize)]
 pub struct Inventory { pub images: Vec<Metadata>, pub incomplete: Option<Failure> }
 
@@ -229,6 +244,8 @@ impl Images {
         let image = self.catalog.lock().unwrap().inventory.as_ref()
             .and_then(|inventory| inventory.images.iter().find(|image| image.image_id == id))
             .cloned().ok_or_else(Failure::unavailable)?;
+        let current = || self.catalog.lock().unwrap().inventory.as_ref()
+            .is_some_and(|inventory| inventory.images.contains(&image));
         let mut bytes = Vec::with_capacity(image.byte_length as usize);
         let mut offset = 0;
         loop {
@@ -236,17 +253,17 @@ impl Images {
             let Reply::Chunk { bytes: chunk, next } = send(Request::Read { image: image.clone(), offset, length: image.byte_length - offset })? else {
                 return Err(Failure::failed("Unexpected image read result"));
             };
-            bytes.extend(chunk);
-            if bytes.len() as u64 > image.byte_length { return Err(Failure::failed("Image exceeded its declared size")); }
+            // A pushed replacement can retire the original while a chunk is in flight.
+            if !current() { return Err(Failure::unavailable()); }
+            if chunk.len() > image.byte_length as usize - bytes.len() {
+                return Err(Failure::failed("Image exceeded its declared size"));
+            }
+            bytes.extend_from_slice(&chunk);
             match next { Some(next) if next == bytes.len() as u64 && next > offset => offset = next,
                 Some(_) => return Err(Failure::failed("Nonconsecutive image read")), None => break }
         }
         verify(&image, &bytes)?;
-        if !alive() { return Err(Failure::unavailable()); }
-        let catalog = self.catalog.lock().unwrap();
-        if !catalog.inventory.as_ref().is_some_and(|inventory| inventory.images.contains(&image)) {
-            return Err(Failure::unavailable());
-        }
+        if !alive() || !current() { return Err(Failure::unavailable()); }
         Ok(Verified { image, bytes })
     }
 }

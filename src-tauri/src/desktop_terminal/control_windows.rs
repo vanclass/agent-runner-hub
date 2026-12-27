@@ -191,7 +191,13 @@ impl Client {
         }
         let (admitted, admission) = mpsc::channel();
         let generation = self.state.lock().unwrap().0.presentation_generation;
+        let image = matches!(request, Request::Image(..));
         self.send.try_send((request, generation, admitted)).map_err(|_| "Runner control request queue is unavailable")?;
+        // The next chunk depends on the preceding reply. Wake the existing
+        // worker on submission without shortening the idle polling interval.
+        if image {
+            if let Some(worker) = self.worker.lock().unwrap().as_ref() { worker.thread().unpark(); }
+        }
         admission.recv().map_err(|_| SubmitError { unknown: true,
             detail: "Control admission outcome unknown; do not repeat registration".into() })?
             .map_err(|detail| SubmitError { detail, unknown: false })
@@ -224,11 +230,15 @@ fn serve(read: &OwnedHandle, write: &OwnedHandle, protocol: &mut Protocol, key: 
             return Err("Runner control pipe disconnected".into());
         }
         if available > 0 {
-            let mut bytes = [0u8; 8192];
+            // A full image reply spans about 44 KiB. Drain the available frame
+            // in one pass instead of sleeping between fragments already in the pipe.
+            let start = incoming.len();
+            let length = available.min(super::FRAME_BYTES as u32);
+            incoming.resize(start + length as usize, 0);
             let mut count = 0;
-            if unsafe { ReadFile(read.as_raw_handle(), bytes.as_mut_ptr(), available.min(bytes.len() as u32),
+            if unsafe { ReadFile(read.as_raw_handle(), incoming[start..].as_mut_ptr(), length,
                 &mut count, std::ptr::null_mut()) } == 0 || count == 0 { return Err("Runner control read failed".into()); }
-            incoming.extend_from_slice(&bytes[..count as usize]);
+            incoming.truncate(start + count as usize);
             while let Some(end) = incoming.iter().position(|b| *b == b'\n') {
                 if end >= super::FRAME_BYTES { return Err("Runner control frame exceeded v1 limit".into()); }
                 let packet: serde_json::Value = serde_json::from_slice(&incoming[..end]).map_err(|error|
@@ -326,7 +336,7 @@ fn serve(read: &OwnedHandle, write: &OwnedHandle, protocol: &mut Protocol, key: 
         }
         protocol.expire_presentations();
         if protocol.expire_completion() { snapshot(protocol); }
-        thread::sleep(Duration::from_millis(10));
+        thread::park_timeout(Duration::from_millis(10));
     }
     Ok(())
 }

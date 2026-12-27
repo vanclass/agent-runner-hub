@@ -5,7 +5,11 @@
 .generated-images button, .generated-images select { font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--border); border-radius: 5px; padding: 4px 8px; }
 .generated-images button:disabled { opacity: .55; }
 .generated-image-preview { display: flex; align-items: center; gap: 12px; margin-top: 8px; cursor: zoom-in; max-width: 100%; }
-.generated-image-preview img { display: block; max-height: 104px; max-width: min(50vw, 240px); object-fit: contain; }
+.generated-image-space { margin-top: 8px; padding: 4px 8px; border: 1px solid transparent; }
+.generated-image-space span { min-height: 1lh; font-size: 11px; }
+.generated-image-preview img, .generated-image-space span {
+  display: block; max-height: 104px; max-width: min(50vw, 240px); object-fit: contain;
+}
 .generated-image-preview span { color: var(--muted); font-size: 11px; }
 .output-image { margin: 10px 0; text-align: left; font: 12px/1.5 system-ui, sans-serif; }
 .output-image figcaption {

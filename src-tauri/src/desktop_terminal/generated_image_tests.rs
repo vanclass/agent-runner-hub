@@ -315,6 +315,39 @@ fn live_list_failure_preserves_catalog_but_replacement_fences_a_read() {
 }
 
 #[test]
+fn binary_response_requires_the_verified_identity_and_keeps_id_only_delivery() {
+    use tauri::ipc::InvokeResponseBody;
+    let (image, bytes) = fixture();
+    let verified = || Verified { image: image.clone(), bytes: bytes.clone() };
+    let inventory = json!(Inventory { images: vec![image.clone()], incomplete: None });
+    let expected = inventory["images"][0].clone();
+    assert_eq!(expected["imageId"], image.image_id);
+    let mut changed = expected.clone();
+    changed["sourceSequence"] = json!(image.source_sequence + 1);
+    assert!(verified().into_response(Some(changed)).is_err());
+    assert!(verified().into_response(Some(wire(&image))).is_err());
+    let InvokeResponseBody::Raw(raw) = verified().into_response(Some(expected)).unwrap() else { panic!() };
+    assert_eq!(raw, bytes);
+    let InvokeResponseBody::Json(data) = verified().into_response(None).unwrap() else { panic!() };
+    assert_eq!(serde_json::from_str::<Value>(&data).unwrap(), json!(verified()));
+}
+
+#[test]
+fn revoked_inventory_stops_before_the_next_chunk() {
+    let (image, bytes) = fixture();
+    let images = Images::default();
+    catalog(&images, &image);
+    let mut calls = 0;
+    assert!(images.read(&image.image_id, |_| {
+        calls += 1;
+        assert_eq!(calls, 1);
+        images.clear();
+        Ok(Reply::Chunk { bytes: bytes[..17].to_vec(), next: Some(17) })
+    }, || true).is_err());
+    assert_eq!(calls, 1);
+}
+
+#[test]
 fn corrupt_png_is_rejected_even_when_transport_digest_matches() {
     let (mut image, mut bytes) = fixture();
     bytes[29] ^= 1; // IHDR checksum, independently of transport SHA-256.

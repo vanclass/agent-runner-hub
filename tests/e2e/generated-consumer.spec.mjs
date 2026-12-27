@@ -8,6 +8,30 @@ import { imageGestures } from './preview-views.mjs';
 
 useRunnerTestSettings();
 
+test('generated consumer binds binary reads to inventory and retries a truncated response', async ({ page }) => {
+  const fixture = generatedFixture();
+  await transport(page, undefined, { auto: true, work: true, ...fixture });
+  await configure(page);
+  await page.evaluate(() => {
+    const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    window.binaryRequests = [];
+    bridge.invoke = async (command, args) => {
+      const result = await invoke(command, args);
+      if (command !== 'runner_image_read') return result;
+      window.binaryRequests.push(args.expected);
+      const data = new Uint8Array(result.bytes);
+      return window.binaryRequests.length === 1 ? data.buffer.slice(1) : data.buffer;
+    };
+  });
+  await page.locator('.add-runner').click();
+  await expect(page.locator('.generated-images')).toHaveAttribute('data-state', 'failed');
+  await expect(page.locator('.generated-image-preview img')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Refresh images' }).click();
+  await expect(page.locator('.generated-image-preview img')).toHaveJSProperty('naturalWidth', 2);
+  const expected = { ...fixture.generatedImages[0], imageId: await page.locator('.generated-images select').inputValue() };
+  expect(await page.evaluate(() => window.binaryRequests)).toEqual([expected, expected]);
+});
+
 test('generated consumer resumes a waiting tab when another Runner releases read capacity', async ({ page }) => {
   await transport(page, undefined, { auto: true, work: true, ...generatedFixture() }); await configure(page);
   await page.evaluate(() => {

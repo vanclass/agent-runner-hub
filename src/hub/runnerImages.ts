@@ -81,7 +81,9 @@ export class RunnerImages {
   private operation?: 'list' | Resource;
   private listing?: { promise: Promise<void>; finish: () => void; manual: boolean };
   private dirty = true;
-  constructor(private readonly changed: () => void) {}
+  private redraw?: () => void;
+  constructor(private readonly released: () => void) {}
+  private changed() { this.redraw?.(); }
   start(id: string) { this.id = id; }
 
   private clear(retainPlaced = false) {
@@ -246,12 +248,14 @@ export class RunnerImages {
       else trimPreviews();
     };
   }
-  mount() {
+  mount(redraw?: () => void) {
+    this.redraw = redraw;
     this.active = true;
     if (this.selected?.preview.touch()) this.changed();
     this.tick();
     return () => {
       this.active = false;
+      this.redraw = undefined;
       trimPreviews();
       waitingForRead.delete(this.tick);
       if (this.operation !== 'list') this.cancelListing();
@@ -309,7 +313,9 @@ export class RunnerImages {
       }
     }
     this.tick();
-    if (!this.stopped && (!read || !this.operation)) this.changed();
+    if (!this.stopped && !read) this.changed();
+    // Only availability matters to deferred work and configuration requests.
+    if (!this.stopped && !this.operation) this.released();
   };
 
   select(id: string) {
@@ -404,14 +410,22 @@ export class RunnerImages {
     item.state = 'reading';
     item.detail = msg('runtime.images.retrieving');
     try {
-      const verified = await invoke<Verified>('runner_image_read', { id, imageId: selected.imageId });
+      const verified = await invoke<ArrayBuffer | Verified>('runner_image_read', {
+        id, imageId: selected.imageId, expected: selected,
+      });
       if (this.resource(selected.imageId) !== item || this.id !== id || item.state !== 'reading') return;
-      if (!same(verified.image, selected) || verified.bytes.length !== selected.byteLength
-        || !['image/png', 'image/gif'].includes(selected.mimeType))
+      // Native binary delivery compares the full identity before returning bytes.
+      // A structured reply still carries its own metadata for us to compare.
+      const matches = verified instanceof ArrayBuffer
+        ? verified.byteLength === selected.byteLength
+        : same(verified.image, selected) && verified.bytes.length === selected.byteLength;
+      if (!matches || !['image/png', 'image/gif'].includes(selected.mimeType))
         throw { state: 'failed', detail: msg('runtime.images.mismatch') };
       item.detail = undefined;
-      if (!item.preview.pinned || !item.url)
-        item.preview.publish(new Blob([new Uint8Array(verified.bytes)], { type: selected.mimeType }));
+      if (!item.preview.pinned || !item.url) {
+        const bytes = verified instanceof ArrayBuffer ? verified : new Uint8Array(verified.bytes);
+        item.preview.publish(new Blob([bytes], { type: selected.mimeType }));
+      }
       item.state = item.url ? 'ready' : 'evicted';
       if (this.selectedId !== selected.imageId && !this.placements.has(selected.imageId))
         item.preview.revoke();
