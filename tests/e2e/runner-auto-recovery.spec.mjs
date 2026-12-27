@@ -85,25 +85,118 @@ test('Issue Run publication evidence churn leaves no recovery banners after fina
       for (let observation = 0; observation < 2; observation++) {
         s.currentStatus = 'unverified';
         s.currentCode = 'RECOVERY_EVIDENCE_CHANGED';
-        f.notify('pty-1', 'recovery.changed', f.connectedRecovery(s));
+        const reply = f.connectedRecovery(s);
+        if (observation === 1) reply.run_mode = null;
+        f.notify('pty-1', 'recovery.changed', reply);
         s.currentStatus = 'present';
         verified('in_use', false);
       }
     }
-    s.control.activity = 'idle';
-    s.control.observation.issue_run_execution.status = 'idle';
-    verified('completed', true);
-    await f.publish('pty-1');
+    s.currentStatus = 'unverified';
+    f.notify('pty-1', 'recovery.changed', { ...f.connectedRecovery(s), run_mode: null });
   }, contexts[3]);
+  const cards = page.locator('.runner-status-incident');
+  const counts = async () => [await cards.count(), (await saved(page)).tabs[0].incidents.length];
+  const running = await counts();
+  console.log('Issue Run running [rendered, retained]', running);
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture, s = f.sessions.get('pty-1');
+    s.currentStatus = 'present';
+    s.control.observation.issue_run_execution.status = 'idle';
+    s.control.activity = 'idle';
+    const reply = f.connectedRecovery(s);
+    Object.assign(reply.lifecycle, { disposition: 'completed', terminal: true, ownership: 'available' });
+    f.notify('pty-1', 'recovery.changed', reply);
+    await f.publish('pty-1');
+  });
   const incidents = page.locator('.runner-status-incident').filter({ hasText: 'RECOVERY_EVIDENCE_CHANGED' });
   const retained = (await saved(page)).tabs[0].incidents.filter(entry =>
     entry.text?.values?.code === 'RECOVERY_EVIDENCE_CHANGED');
   console.log('Issue Run finalized: %d visible recovery cards, %d retained recovery incidents',
     await incidents.count(), retained.length);
+  expect(running).toEqual([0, 0]);
+  expect(await counts()).toEqual([0, 0]);
   await expect(incidents).toHaveCount(0);
   expect(retained).toHaveLength(0);
   expect((await saved(page)).tabs[0].recovery).toEqual(restoreRecords[3]);
   expect(await calls(page)).toEqual([]);
+});
+
+test('Issue settlement accepts a mode-less current reply and distinguishes same-code conflict', async ({ page }) => {
+  await seed(page, [undefined], { recoveryContexts: contexts });
+  await page.locator('.runner-row .nav-row').click();
+  await expect.poll(() => operations(page)).toContain('recovery.current');
+  const currentCount = async () => (await operations(page)).filter(op => op === 'recovery.current').length;
+  const cards = page.locator('.runner-status-incident');
+  const code = 'RECOVERY_EVIDENCE_CHANGED';
+  await page.evaluate(async ({ context, code }) => {
+    const f = window.__nativeFixture, s = f.sessions.get('pty-1');
+    s.feature.config.current.run_mode = s.control.observation.run_mode = context.runMode;
+    s.connectedRecovery = context;
+    s.currentStatus = 'present';
+    await f.publish('pty-1');
+    const verified = f.connectedRecovery(s);
+    verified.lifecycle.terminal = false;
+    f.notify('pty-1', 'recovery.changed', verified);
+    s.currentReply = { connected_version: 1, reference_status: 'unverified', code,
+      run_mode: null, reference: null, lifecycle: null };
+  }, { context: contexts[3], code });
+  await expect.poll(async () => (await saved(page)).tabs[0].recovery).toEqual(restoreRecords[3]);
+  const before = await currentCount();
+  const deliver = stage => page.evaluate(stage => {
+    const f = window.__nativeFixture, s = f.sessions.get('pty-1');
+    const reply = { status: 'accepted', ...s.currentReply };
+    if (stage === 'verified') Object.assign(reply, f.connectedRecovery(s));
+    if (reply.lifecycle) reply.lifecycle.terminal = false;
+    if (stage === 'qualified') reply.run_mode = 'issue-run';
+    if (stage === 'conflict') reply.reference_status = 'identity_conflict';
+    f.notify('pty-1', 'recovery.changed', reply);
+  }, stage);
+  await deliver('qualified');
+  await expect(cards).toHaveCount(1);
+  await expect(cards).toContainText('Recovery evidence unverified');
+  await deliver('unknown');
+  await deliver('qualified');
+  await expect(cards).toHaveCount(1);
+  expect((await saved(page)).tabs[0].incidents).toHaveLength(0);
+  expect(await currentCount()).toBe(before + 1);
+  await cards.locator('.runner-status-toggle').click();
+  await expect(cards.locator('.runner-status-detail')).toContainText(code);
+  await cards.locator('.runner-status-dismiss').click();
+  await deliver('unknown');
+  await deliver('qualified');
+  await expect(cards).toHaveCount(0);
+  expect(await currentCount()).toBe(before + 1);
+  await deliver('verified');
+  expect((await mounted(page, 'history-status')).recovery).toBe(true);
+  const execution = active => page.evaluate(async active => {
+    const f = window.__nativeFixture, s = f.sessions.get('pty-1');
+    s.control.activity = active ? 'running' : 'idle';
+    s.control.observation.issue_run_execution = { status: s.control.activity,
+      issue_run_id: s.connectedRecovery.reference.issue_run_id };
+    await f.publish('pty-1');
+  }, active);
+  await execution(true);
+  await deliver('unknown');
+  expect((await mounted(page, 'history-status')).recovery).toBe(false);
+  expect((await saved(page)).tabs[0].recovery).toEqual(restoreRecords[3]);
+  await expect(cards).toHaveCount(0);
+  expect(await currentCount()).toBe(before + 1);
+  await execution(false);
+  await expect(cards).toHaveCount(1);
+  await expect(cards).toContainText('Recovery evidence unverified');
+  expect((await saved(page)).tabs[0].incidents).toHaveLength(0);
+  expect(await currentCount()).toBe(before + 2);
+  await deliver('verified');
+  await expect(cards).toHaveCount(0);
+  await deliver('conflict');
+  await expect(cards).toHaveCount(1);
+  await cards.locator('.runner-status-toggle').click();
+  await expect(cards.locator('.runner-status-detail')).toContainText(code);
+  await expect.poll(async () => (await saved(page)).tabs[0].incidents).toMatchObject([
+    { text: { values: { code, cause: { key: 'lifecycle.recoveryOutcome.identity_conflict' } } } },
+  ]);
+  expect((await saved(page)).tabs[0].recovery).toEqual(restoreRecords[3]);
 });
 
 test('Task recovery evidence rechecks at settlement and keeps dismissal scoped to the incident', async ({ page }) => {

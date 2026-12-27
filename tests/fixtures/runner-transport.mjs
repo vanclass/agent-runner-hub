@@ -422,7 +422,7 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
               ?? (exact?.ineligible || !exact ? 'absent' : 'recovered');
             let reply, state = 'accepted';
             if (request.operation === 'recovery.current') {
-              reply = connectedRecovery(session);
+              reply = session.currentReply ?? connectedRecovery(session);
             } else if (exact && request.operation === 'recovery.observe') {
               reply = { ...recoveryLifecycle(exact), ...exact.observation };
             }

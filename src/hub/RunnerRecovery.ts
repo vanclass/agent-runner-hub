@@ -13,7 +13,7 @@ const unsupportedMode = 'RECOVERY_MODE_UNSUPPORTED';
 const continuationCode = 'DIRECT_CONTINUATION_UNVERIFIED';
 const evidenceChangedCode = 'RECOVERY_EVIDENCE_CHANGED';
 type ObservationNotice = { code: typeof continuationCode | typeof evidenceChangedCode;
-  mode: ConnectedRunMode; target?: string; recheck: 'waiting' | 'due' | 'used' };
+  mode: ConnectedRunMode | null; target?: string; recheck: 'waiting' | 'due' | 'used' };
 
 function obsoleteObservation(incident: StatusIncident, code: ObservationNotice['code']) {
   const { text } = incident;
@@ -189,7 +189,8 @@ export class RunnerRecovery {
       || (captured || pending?.code === evidenceChangedCode) && obsoleteObservation(incident, evidenceChangedCode)
       || !!restored && incident.recoveryTarget === restored && incident.id === this.failureIncident);
     const checking = pending?.code === evidenceChangedCode && (pending.recheck === 'waiting' || !!this.capturing);
-    if (pending && connected && pending.mode !== executingMode && !checking) {
+    const executing = executingMode && (pending?.mode === null || pending?.mode === executingMode);
+    if (pending && connected && !executing && !checking) {
       notifications.publish(pending, {
         text: msg(pending.code === continuationCode ? 'lifecycle.continuationUnverified'
           : 'lifecycle.recoveryEvidenceUnverified', { code: pending.code }), tone: 'warning',
@@ -387,7 +388,7 @@ export class RunnerRecovery {
       this.applyConnected(unmatched);
     const pending = this.observationNotice;
     const recheck = pending?.code === evidenceChangedCode && pending.recheck !== 'used'
-      && deliveryComplete && runMode === pending.mode && executingMode !== runMode;
+      && deliveryComplete && !executingMode && (pending.mode === null || runMode === pending.mode);
     if (available && this.supportsCurrent(snapshot) && (this.dirty || recheck)) {
       if (recheck) pending.recheck = 'used';
       void this.refreshConnected();
@@ -684,15 +685,20 @@ export class RunnerRecovery {
       }
     }
     if (!context) {
-      if (reply?.connected_version === 1 && isConnectedMode(reply.run_mode)
+      const mode = reply?.run_mode;
+      if (reply?.connected_version === 1
         && reply.reference_status === 'unverified'
-        && (reply.code === continuationCode && reply.run_mode === 'pure-direct-run'
-          || reply.code === evidenceChangedCode && (!this.currentMode || reply.run_mode === this.currentMode))
+        && (reply.code === continuationCode && mode === 'pure-direct-run'
+          || reply.code === evidenceChangedCode && (mode == null
+            || isConnectedMode(mode) && (!this.currentMode || mode === this.currentMode)))
         && reply.reference == null && reply.lifecycle == null) {
         const pending = this.observationNotice;
         const target = referenceKey(retained);
-        if (pending?.code !== reply.code || pending.mode !== reply.run_mode || pending.target !== target)
-          this.observationNotice = { code: reply.code, mode: reply.run_mode, target, recheck: 'waiting' };
+        // A missing qualifier must not reset dismissal or the settlement recheck.
+        if (pending?.code !== reply.code || pending.target !== target
+          || pending.mode && mode && pending.mode !== mode)
+          this.observationNotice = { code: reply.code, mode: mode ?? null, target, recheck: 'waiting' };
+        else pending.mode = mode ?? null;
         this.changed();
         return;
       }
