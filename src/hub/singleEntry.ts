@@ -380,7 +380,7 @@ export class SingleEntry {
       this.settle(submission, session, false, submission.stage ?? 'delivery');
       const stage = submission.stage ?? 'delivery';
       const detail = submission.selection ? msg('recovery.failure', {
-        stage: msg(stageLabels[stage]), reason: reason instanceof HubError ? reason.text : '',
+        stage: msg(stageLabels[stage]), reason: errorText(reason),
       }) : errorText(reason);
       this.detail = msg('runtime.entry.unsent', { reason: detail });
       session?.showDiagnostic(msg('lifecycle.submissionBlocked', { reason: detail }));
@@ -525,7 +525,8 @@ export class SingleEntry {
       verifyRoute(instructionRoute(control), destination);
       if (!session.ownsAssignment(token, attachments.preparationLease) || session.foregroundInteraction
         || !same(connection, control.authenticatedConnection)
-        || session.actions.freshWork.state !== 'available'
+        // Configuration guidance belongs to Runner. Never attach to a continuation or unverified workload.
+        || session.actions.freshWork.state !== 'available' && control.snapshot.observation?.execution.work_disposition !== 'configuration'
         || control.config.providerRevision !== providerRevision)
         throw new HubError(msg('runtime.session.ownershipChanged'));
       this.verifyRole(submission, session);

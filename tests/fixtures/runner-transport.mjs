@@ -187,6 +187,7 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
           sessions.get(id).control.features = fixture.features;
           fixture.changed = () => { void publish(id); };
           fixture.push = (work, change) => notify(id, 'work.changed', { work, change });
+          if (referenceOptions.unboundIssue) fixture.config.current.target = '';
           const startup = referenceOptions.startupConfig?.[id];
           const modes = startup?.modes ?? referenceOptions.modes;
           if (modes) {
@@ -348,6 +349,9 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
               : { binding_state: 'unavailable', owner: '', project: '' };
           Object.assign(session.control.observation, { run_mode: current.run_mode, target,
             session_config: session.feature.config.configuration() });
+          if (referenceOptions.unboundIssue && current.run_mode === 'issue-run' && target.binding_state === 'unset')
+            Object.assign(session.control.observation.execution, { fresh_work_eligible: false,
+              work_disposition: 'configuration', work_blocker: 'target', work_next_command: '/target' });
           const execution = session.feature.config.executionModel;
           Object.assign(session.control.observation.selection, { agent_id: current.account.agent_id, account: current.account.profile_name,
             ...(referenceOptions.latest && { model_selection: { agent_id: current.account.agent_id, ...current.model } }),

@@ -939,7 +939,8 @@ fn mask_diagnostic(text: &mut String) {
 }
 
 const DIAGNOSTIC_FIELDS: &[&str] = &["messages", "message", "failure_detail", "actual_result",
-    "expected_result", "recommended_next_action", "diagnostics", "codes", "operation", "step", "failed_step"];
+    "expected_result", "recommended_next_action", "work_blocker", "work_next_command",
+    "diagnostics", "codes", "operation", "step", "failed_step"];
 
 // Mask before the same fields reach both the ordered causes and typed feature replies.
 fn mask_diagnostic_fields(packet: &mut Value) {

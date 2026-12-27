@@ -400,25 +400,53 @@ export function taskActivity(source, id = 'task-activity') {
           assert.equal(await browser.execute(() => document.querySelector('.runner-output-status') === null
             && !document.querySelector('.hub-activity')?.innerText.includes('Preparing work')), true);
           await browser.saveScreenshot(path.join(directory, 'preparing.png'));
-          for (const count of [1, 2]) {
-            await submit(goal);
-            await hub.wait(() => browser.execute((n, draft) => {
-              const notices = [...document.querySelectorAll('.runner-output-diagnostic')];
-              return notices.filter(el => el.checkVisibility() && el.innerText.includes('awaiting admission')).length === n
-                && document.querySelector('.runner-composer textarea').value === draft;
-            }, count, goal), 'Missing retained draft or admission notice ' + count);
+          const unrelated = path.join(root, 'signals', 'draft.txt');
+          await fs.writeFile(unrelated, 'Independent draft');
+          assert.ok(await hub.attachments.stageFixturePaths('runner', [unrelated]));
+          const additional = ['First additional instruction', 'Second additional instruction'];
+          const attempts = instruction => mountedRunner(browser, 'submission-state', { session: connection.session, instruction });
+          for (const [index, text] of additional.entries()) {
+            await submit(text);
+            assert.equal((await hub.instructionState('runner')).value, '');
+            await hub.wait(async () => (await attempts(text)).work[index + 2]?.requestId,
+              'Missing ordered dispatch ' + text).catch(async error => {
+              error.message += JSON.stringify(await attempts(text));
+              throw error;
+            });
+            assert.equal((await attempts(text)).work[index + 2].matchesInstruction, true);
+            assert.equal((await hub.attachments.inventory('runner')).items.length, 1);
           }
-          await browser.saveScreenshot(path.join(directory, 'blocked.png'));
+          const dispatched = (await attempts(goal)).work;
+          console.log('Held dispatch', dispatched.map(w => [w.requestId, w.evidence?.state, w.evidence?.code]));
+          assert.equal(new Set(dispatched.map(w => w.requestId)).size, 4);
           await signal('bind');
+          const outcomes = async () => {
+            const trace = await attempts(goal);
+            for (const { requestId, evidence, uncertain } of trace.work.slice(2)) {
+              console.log('Additional input', requestId, evidence);
+              assert.equal(uncertain, false);
+              assert.equal(evidence.submission_request_id, requestId);
+              assert.equal(evidence.terminal, true);
+              assert.equal(evidence.started_event_id, 0);
+              assert.equal(evidence.admission, 'rejected');
+              assert.ok(evidence.code);
+            }
+            assert.equal(await browser.execute(() => [...document.querySelectorAll('.runner-status-header')]
+              .some(node => node.innerText.includes('awaiting admission'))), false);
+            assert.deepEqual(trace.work.map(w => w.requestId), dispatched.map(w => w.requestId));
+            assert.deepEqual(trace.work.map(w => w.matchesInstruction), [false, true, false, false]);
+            assert.deepEqual((await read()).references.results.map(r => r.operation), []);
+            assert.equal((await hub.instructionState('runner')).value, '');
+            assert.equal((await hub.attachments.inventory('runner')).items[0]?.path, unrelated);
+            return trace.work.slice(2).map(w => w.evidence);
+          };
           if (incident) {
             await hub.wait(async () => await atGate('prepared') || await atGate('error') || await atGate('waiting.json'),
               'No preparation gate', settlementMs);
             assert.ok(await atGate('prepared'), 'Expected a materialized Task awaiting delivery');
             await hub.wait(() => atGate('stalled'), 'Writer was not held');
-            const trace = await mountedRunner(browser, 'submission-state', { session: connection.session, instruction: goal });
-            assert.deepEqual(trace.work.map(w => w.matchesInstruction), [false, true]);
-            assert.deepEqual((await read()).references.results.map(r => r.operation), []);
-            console.log('Before interrupt', trace.work.map(w => w.requestId), await cursor());
+            const results = await outcomes();
+            console.log('Before interrupt', await cursor());
             await submit('/interrupt');
             await hub.wait(async () => await atGate('waiting.json') || await atGate('error'),
               'Missing suspended state');
@@ -478,16 +506,11 @@ export function taskActivity(source, id = 'task-activity') {
             assert.equal(final.recovered, 'recovered');
             assert.equal(final.replay, 'empty');
             assert.equal(final.target.task_workload_id, paused.workload);
-            const attempts = () => browser.execute(() => [...document.querySelectorAll('.runner-status-header')]
-              .filter(node => node.innerText.includes('awaiting admission')).length);
-            assert.equal(await attempts(), 2);
+            assert.equal(await browser.execute(() => [...document.querySelectorAll('.runner-status-header')]
+              .some(node => node.innerText.includes('awaiting admission'))), false);
             await browser.saveScreenshot(path.join(directory, 'recovered.png'));
-            const retry = '.runner-output-diagnostic .runner-status-toggle[aria-label*="awaiting admission"]';
-            await hub.dom.click(retry);
-            await hub.dom.click('.runner-output-diagnostic .runner-status-dismiss');
-            await hub.wait(async () => await attempts() === 1, 'Independent retry was removed');
             assert.equal((await hub.instructionState('runner')).value, goal);
-            return { directory, paused, recovered, admission, final };
+            return { directory, paused, recovered, admission, results, final };
           }
           await hub.wait(async () => {
             const current = await mountedRunner(browser, 'state');
@@ -515,16 +538,15 @@ export function taskActivity(source, id = 'task-activity') {
           assert.equal(executing.subscriber.epoch, before.subscriber.epoch);
           assert.deepEqual(active.references.results.map(r => r.operation), []);
           assert.equal(executing.viewport[0], executing.viewport[1]);
-          assert.ok(await browser.execute(draft => document.querySelector('.runner-composer textarea').value === draft, goal));
+          const results = await outcomes();
           await browser.saveScreenshot(path.join(directory, 'executing.png'));
           const trace = await mountedRunner(browser, 'submission-state', { session: connection.session, instruction: goal });
-          assert.deepEqual(trace.work.map(w => w.matchesInstruction), [false, true]);
           assert.equal(trace.work[1].evidence.admission, 'admitted');
           assert.ok(trace.work[1].evidence.started_event_id > 0);
           const tooltip = await browser.execute(() => document.querySelector('.runner-row.active .status-dot').title);
           assert.match(tooltip, /Executing work/);
-          assert.equal(new Set(trace.work.map(w => w.requestId)).size, 2);
-          return { directory, tooltip, before, delayed, parsing, admission, executing,
+          assert.equal(new Set(trace.work.map(w => w.requestId)).size, 4);
+          return { directory, tooltip, before, delayed, parsing, admission, executing, results,
             requests: trace.work.map(w => w.requestId), rejection: rejected.code,
             references: active.references.results.map(r => [r.operation, r.state]), start: trace.work[1].evidence.started_event_id };
         }

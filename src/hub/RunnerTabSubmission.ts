@@ -172,12 +172,11 @@ export class RunnerTabSubmission {
       this.submissionBlocked(new HubError(msg('language.input')));
       return;
     }
-    if (!foreground && this.executingProduct) return;
     if (!briefRun && !foreground && empty && this.references.hasUncertainMutation) {
       this.submissionBlocked(new HubError(msg('runtime.references.unresolved')));
       return;
     }
-    if (!foreground && empty && (this.control.typedRun.pending || this.uncertain
+    if (!foreground && empty && (this.executingProduct || this.control.typedRun.pending || this.uncertain
       || this.control.snapshot.state === 'disconnected')) return;
     if (!briefRun && (foreground || empty)) {
       try {

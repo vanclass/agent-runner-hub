@@ -290,6 +290,29 @@ for (const mode of ['design-run', 'art-run']) {
     });
   }
 
+  test(mode + ' queues explicit input during Product confirmation', async ({ page }) => {
+    await setup(page);
+    const id = await open(page, mode);
+    await page.evaluate(id => { window.__nativeFixture.sessions.get(id).feature.holdDiscussion = true; }, id);
+    await input(page).fill(padded);
+    await input(page).press('Control+Enter');
+    await expect.poll(() => deliveries(page, id)).toEqual({ work: [[padded, 0]], runs: [], brief: [] });
+    const commands = () => page.evaluate(() => window.__nativeFixture.commands.map(c => c.command));
+    const before = await commands();
+    for (const text of ['/status', 'Another question']) {
+      await input(page).fill(text);
+      await input(page).press('Enter');
+      await expect(input(page)).toHaveValue('');
+    }
+    expect(await commands()).toEqual(before);
+    expect(await deliveries(page, id)).toEqual({ work: [[padded, 0]], runs: [], brief: [] });
+    await page.evaluate(id => { window.__nativeFixture.sessions.get(id).feature.holdDiscussion = false; }, id);
+    await settleDiscussion(page, id, 'incorporated');
+    await expect.poll(commands).toEqual([...before, '/status']);
+    await expect.poll(() => deliveries(page, id)).toEqual({ work: [[padded, 0], ['Another question', 0]],
+      runs: [bare], brief: [] });
+  });
+
   test(mode + ' inline and repeated Ctrl+Enter', async ({ page }) => {
     await setup(page);
     const id = await open(page, mode);

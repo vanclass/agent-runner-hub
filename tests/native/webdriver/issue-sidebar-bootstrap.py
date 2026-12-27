@@ -37,13 +37,14 @@ def main():
     signals = root / "signals"
     signals.mkdir(parents=True)
     print("Hub fixture " + args.session_id, flush=True)
-    if (installation / "signals/settings").exists():
+    unbound = (installation / "signals/unbound").exists()
+    if unbound or (installation / "signals/settings").exists():
         from tests.support.issue_run.system_acceptance import registered_target_repositories
         repository, _ = registered_target_repositories(root, local=True)
     else:
         repository = SystemAcceptanceRepository.create(root)
     harness = InteractiveDiscussionHarness(
-        repository.root, target={"owner": "Workspace", "project": "agent-workspace"},
+        repository.root, target=None if unbound else {"owner": "Workspace", "project": "agent-workspace"},
         semantic_outputs=SystemAcceptanceRoleProcess(), session_id=args.session_id)
     if toolchain.get("completion"):
         from runner.configuration.issue_run_review import capture_plan_reviewer, persist_plan_reviewer
@@ -105,7 +106,7 @@ def main():
     execute = harness.process.adapter.execute
 
     def hold(request):
-        if "IssueRun Issue Interpreter discussion Turn." in request.instruction_text:
+        if not unbound and "IssueRun Issue Interpreter discussion Turn." in request.instruction_text:
             release.unlink(missing_ok=True)
             request = replace(request, turn_timeout_seconds=harness.watchdog_seconds)
         return execute(request)
@@ -123,6 +124,19 @@ def main():
 
     with local_control_launch(args) as channel, patch.object(harness.process.adapter, "execute", side_effect=hold):
         assert channel is not None
+        if unbound:
+            from runner.references.model import PendingReferences
+            original_consume = PendingReferences.consume
+            batches = []
+
+            def observe_consumption(pending, snapshot):
+                original_consume(pending, snapshot)
+                batches.append([item.reference_id for item in snapshot.references])
+                save_json(signals / "consumed.json", dict(
+                    batches=batches, remaining=[item.reference_id for item in pending.references]))
+
+            observer = patch.object(PendingReferences, "consume", observe_consumption)
+            observer.start()
         harness.runner.attach_local_control(channel)
         worker = threading.Thread(target=consume)
         worker.start()
@@ -159,6 +173,8 @@ def main():
                 controller.backend.retire_active_operation(operation)
             worker.join(5)
             harness.close()
+            if unbound:
+                observer.stop()
             if retained:
                 resources.close()
             worker.join(10)

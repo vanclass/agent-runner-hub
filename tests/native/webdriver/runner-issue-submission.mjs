@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { PNG } from 'pngjs';
 import { BlockedPrerequisite, defineNativeCase, UnverifiedObservation } from '../../../tools/native-probe/case.mjs';
-import { subagentCompletionMs } from '../../../tools/native-probe/limits.mjs';
+import { settlementMs, subagentCompletionMs } from '../../../tools/native-probe/limits.mjs';
 import { HubActions } from './hub-actions.mjs';
 import { readyInstalledHub, stopWatching, visibleConnection } from './runner-flow.mjs';
 import { executionReleased, workObservations, workSubmissions } from './runner-observations.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
 import { acceptedInputs } from './single-entry-issue.mjs';
+import { stageProducer } from './issue-sidebar-lifecycle.mjs';
 
 async function discussionWait(hub, observe, issue, afterRevision = -1) {
   let wait;
@@ -224,6 +226,159 @@ async function verifyActiveIssueExport(browser, hub, connection, observe) {
     originalRunnerObservedAfterExport: true, operationPanel: 'registered, opened, and settled', workspaceAndTerminal: baseline };
 }
 
+export function issueResubmission(source, suffix) {
+  let installation, producer;
+  const brief = suffix === '-brief';
+  return defineNativeCase({
+    id: 'runner-issue-unbound' + suffix, presentation: 'background',
+    async ready(browser, { profile }) {
+      installation = path.join(profile, 'issue-retry');
+      producer = await stageProducer(source, installation, true);
+      await fs.writeFile(path.join(installation, 'signals/unbound'), '', { flag: 'wx' });
+      await readyInstalledHub(browser, installation);
+    },
+    async run(browser) {
+      const hub = new HubActions(browser);
+      try {
+        await hub.addRunner();
+        let fixture;
+        await hub.wait(async () => {
+          fixture = /Hub fixture ([a-f0-9]{32})/.exec((await hub.terminal.buffer()).full)?.[1];
+          return !!fixture;
+        }, 'Fixture identity missing from the active Runner');
+        const child = path.join(installation, 'children', fixture);
+        const read = async file => JSON.parse(await fs.readFile(path.join(child, 'signals', file + '.json')));
+        let ready;
+        await hub.wait(async () => {
+          const optional = error => { if (error.code !== 'ENOENT') throw error; };
+          const failure = await read('failure').catch(optional);
+          if (failure) throw new Error(failure.error);
+          ready = await read('ready').catch(optional);
+          return !!ready;
+        }, 'Isolated Project repositories were not prepared', settlementMs);
+        const connection = await visibleConnection(browser, installation);
+        const observe = () => hub.observations.snapshot(connection);
+        const { generation, session, tab, snapshot } = connection;
+        assert.equal(snapshot.observation.run_mode, 'issue-run');
+        assert.equal(snapshot.observation.target.binding_state, 'unset');
+        assert.equal(await fs.realpath(ready.root), await fs.realpath(path.join(child, 'owner')));
+        assert.equal(ready.runnerSession, snapshot.runnerSessionId);
+        const images = [];
+        const attach = async color => {
+          const file = path.join(installation, color + '.png');
+          const pixel = color === 'blue' ? [0, 0, 255, 255] : [255, 0, 0, 255];
+          const bytes = PNG.sync.write({ width: 32, height: 32, data: Buffer.alloc(32 * 32 * 4, Buffer.from(pixel)) });
+          images.push(createHash('sha256').update(bytes).digest('hex'));
+          await fs.writeFile(file, bytes, { flag: 'wx' });
+          assert.ok(await hub.attachments.stageFixturePaths('runner', [file]));
+          assert.equal((await hub.attachments.inventory('runner')).items.length, 1);
+        };
+        const state = instruction => mountedRunner(browser, 'submission-state', { session, instruction });
+        const first = 'Discuss this before choosing a project.';
+        if (suffix) await attach('blue');
+        await hub.draft('runner', first);
+        await hub.submit('runner');
+        let rejected;
+        await hub.wait(async () => {
+          const origin = await state(first);
+          rejected = origin.work[0];
+          return !origin.submitting && rejected?.evidence?.admission === 'rejected';
+        }, 'Expected initial unbound Issue rejection').catch(async error => {
+          error.message += JSON.stringify(await state(first));
+          throw error;
+        });
+        console.log('Unbound Issue', rejected);
+        assert.equal(rejected.matchesInstruction, true);
+        assert.equal(rejected.evidence.started_event_id, 0);
+        assert.equal(snapshot.observation.execution.work_blocker, 'target');
+        assert.equal(snapshot.observation.execution.work_next_command, '/target');
+        assert.equal(rejected.evidence.code, 'RUNNER_NOT_IDLE');
+        assert.equal(rejected.uncertain, false);
+        if (rejected.evidence.presentation_disposition === 'runner_published')
+          assert.ok(!await hub.dom.state('.runner-output-diagnostic'));
+        const registered = async () => {
+          const { references } = await observe();
+          return references.results.map(r => {
+            assert.equal(r.operation, 'references.register');
+            assert.equal(r.state, 'registered');
+            return r.reference.reference_id;
+          });
+        };
+        const original = await registered();
+        assert.equal(original.length, suffix ? 1 : 0);
+        const settled = async text => {
+          const origin = await state(text);
+          assert.equal(origin.draft, '');
+          assert.equal(origin.attachmentLocked, false);
+          assert.equal((await hub.attachments.inventory('runner')).items.length, 0);
+        };
+        await settled(first);
+        await chooseQuick(browser, hub, 7, 'alpha');
+        await hub.wait(async () => {
+          const { target } = (await observe()).observation;
+          return target.binding_state === 'bound' && target.owner === 'Project' && target.project === 'alpha';
+        }, 'Target alpha was not selected');
+        const target = (await observe()).observation.target;
+        if (suffix === '-additional') await attach('red');
+        const text = 'Discuss the fixture goal.';
+        await hub.draft('runner', text);
+        assert.equal((await state(text)).work.length, 1);
+        await hub.submit('runner', { brief });
+        let accepted;
+        await hub.wait(async () => {
+          const origin = await state(text);
+          accepted = brief ? origin.run : origin.work[1]?.evidence;
+          if (accepted?.admission === 'rejected' || accepted?.initiation_status === 'not_started'
+            || accepted?.terminal && !accepted.started_event_id)
+            throw new Error('Failed after Target selection ' + JSON.stringify(accepted));
+          return !origin.submitting && (brief ? accepted?.initiation_status === 'started' : accepted?.started_event_id > 0);
+        }, 'Missing corrected Issue initiation', subagentCompletionMs).catch(async error => {
+          error.message += JSON.stringify(await state(text));
+          throw error;
+        });
+        const issue = brief ? accepted.issue_run_id : accepted.work_id.id;
+        if (!brief) await discussionWait(hub, observe, issue);
+        await settled(text);
+        const ids = await registered();
+        assert.equal(ids.length, suffix === '-additional' ? 2 : original.length);
+        assert.equal(new Set(ids).size, ids.length);
+        assert.deepEqual(ids.slice(0, original.length), original);
+        const deliveries = acceptedInputs(installation, issue, brief, accepted.authority_digest, !brief, ready.root);
+        assert.deepEqual(deliveries.map(input => input.bodies), [[text]]);
+        assert.deepEqual(deliveries[0].referenceIds, ids);
+        const consumption = ids.length ? await read('consumed') : null;
+        if (consumption) assert.deepEqual(consumption, { batches: [ids], remaining: [] });
+        let peer;
+        if (!brief) {
+          const log = await fs.readFile(path.join(ready.profile, 'fixture-reference-images.jsonl'), 'utf8')
+            .catch(error => { if (error.code !== 'ENOENT') throw error; });
+          peer = log ? log.trim().split(/\r?\n/).map(line => JSON.parse(line)) : [];
+          // Runner gives the source selector and the Discussion Turn the same committed input.
+          // Match both to this action and reject repeated, missing or unrelated provider deliveries.
+          const { actionId } = deliveries[0];
+          assert.deepEqual(peer.map(turn => [turn.invocation_id, turn.images.map(image => image.sha256)]),
+            images.length ? [[actionId + '-investigation-selection', images], [actionId, images]] : []);
+        }
+        const final = await observe();
+        assert.equal(final.runnerSessionId, ready.runnerSession);
+        assert.equal(final.features.generation, generation);
+        const requests = final.features.results.filter(r => ['work.submit', 'brief.stage', 'run.invoke'].includes(r.operation));
+        assert.deepEqual(requests.map(r => r.operation), brief
+          ? ['work.submit', 'brief.stage', 'run.invoke'] : ['work.submit', 'work.submit']);
+        assert.equal(requests[0].id, rejected.requestId);
+        const { diagnostics } = requests[0];
+        assert.ok(diagnostics?.includes('target') && diagnostics.includes('/target'), JSON.stringify(requests[0]));
+        assert.equal(requests.at(-1).id, brief ? accepted.invocation_request_id : accepted.submission_request_id);
+        assert.equal(await hub.activeRunner(), tab);
+        return { revision: producer.revision, session, tab, generation, rejected, original, target, accepted,
+          ids, consumption, deliveries, peer, diagnostics };
+      } finally {
+        await stopWatching(browser);
+      }
+    },
+  });
+}
+
 export function runnerIssueSubmission(runnerRoot, brief, unbound = false, project, recentExport = false) {
   let attachment;
   const task = unbound === 'task-run';
@@ -300,17 +455,9 @@ export function runnerIssueSubmission(runnerRoot, brief, unbound = false, projec
         const readOrigin = () => mountedRunner(browser, 'submission-state', { session: connection.session, instruction: draft });
         const beforeSubmit = await readOrigin();
         assert.equal(beforeSubmit?.draft, draft);
-        let pendingReference;
         if (references) {
-          const admission = await browser.execute((id, path) => window.__TAURI_INTERNALS__.invoke('runner_reference', { epoch: window.__HUB_EPOCH__,
-            id, request: { operation: 'references.register', path },
-          }), connection.session, attachment);
-          if (admission.state !== 'admitted') throw new BlockedPrerequisite('Owned reference registration was unavailable');
-          await waitFor(snapshot => {
-            pendingReference = snapshot.references?.results.find(result => result.id === admission.id
-              && result.operation === 'references.register' && result.state === 'registered')?.reference;
-            return !!pendingReference;
-          }, 'Registered reference was not observed on the owned Runner');
+          assert.ok(await hub.attachments.stageFixturePaths('runner', [attachment]));
+          assert.equal((await hub.attachments.inventory('runner')).items.length, 1);
         }
         if (recentExport) await browser.execute(async () => {
           const native = window.__TAURI_INTERNALS__;
@@ -334,7 +481,7 @@ export function runnerIssueSubmission(runnerRoot, brief, unbound = false, projec
           const work = attempt?.evidence ?? (result && workObservations(snapshot).find(w => w.submission_request_id === result.id));
           const live = snapshot.observation.issue_run_execution;
           const draftRetired = origin?.draft === '';
-          const attachmentRetired = !brief && !unbound
+          const attachmentRetired = !brief && (!unbound || references)
             && (await hub.attachments.inventory('runner'))?.items.length === 0;
           evidence = { commands: commandAvailability, target: exactTarget(snapshot.observation.target), modeResult,
             requestId: result?.id, state: result?.state, code: result?.code,
@@ -369,14 +516,8 @@ export function runnerIssueSubmission(runnerRoot, brief, unbound = false, projec
             assert.equal(draftRetired, true);
             return true;
           }
-          if (unbound && result?.state === 'accepted' && work?.started_event_id > 0) {
-            assert.equal(attempt?.matchesInstruction, true);
-            assert.equal(attempt?.identity.session, connection.session);
-            assert.equal(attempt?.identity.generation, connection.generation);
-            const active = await hub.observations.active();
-            return draftRetired && active.identity.tab === connection.tab
-              && active.work?.started_event_id === work.started_event_id;
-          }
+          if (unbound && result?.state === 'accepted' && work?.started_event_id > 0)
+            throw new Error('Work started without the required Target');
           if (result?.state === 'rejected') throw new Error('Original submission rejected');
           if (!result && origin?.detail && !origin.submitting
             && JSON.stringify(origin.detail) !== JSON.stringify(beforeSubmit.detail))
@@ -393,19 +534,13 @@ export function runnerIssueSubmission(runnerRoot, brief, unbound = false, projec
           throw error;
         });
         assert.deepEqual(evidence.target, exactTarget(initialTarget));
-        if (pendingReference) {
-          const snapshot = await observe();
-          const registered = snapshot.references.results.filter(result => result.operation === 'references.register'
-            && result.reference?.reference_id === pendingReference.reference_id);
+        if (references) {
+          const registered = (await observe()).references.results.filter(r => r.operation === 'references.register');
           assert.equal(registered.length, 1);
-          evidence.pendingReference = { requestId: registered[0].id, referenceId: pendingReference.reference_id };
-        }
-        if (pendingReference && evidence.work?.work_id?.kind === 'issue') {
-          const id = evidence.work.work_id.id;
-          await discussionWait(hub, observe, id);
-          const inputs = acceptedInputs(runnerRoot, id, false, '', true);
-          assert.deepEqual(inputs[0].bodies, [draft]);
-          assert.deepEqual(inputs[0].referenceIds, [pendingReference.reference_id]);
+          assert.equal(registered[0].state, 'registered');
+          assert.equal(registered[0].reference.display_name, path.basename(attachment));
+          assert.equal(evidence.attachmentRetired, true);
+          evidence.pendingReference = { requestId: registered[0].id, referenceId: registered[0].reference.reference_id };
         }
         if (!brief && !unbound) {
           const issue = evidence.work.work_id.id;

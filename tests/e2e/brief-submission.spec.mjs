@@ -194,6 +194,7 @@ test('Brief Run Single Entry retains staging when invocation is not sent', async
   await input(page).press('Control+Enter');
   await feedback(page, false, 'recovery.staged');
   await expect(page.locator('.hub-activity')).toContainText('Brief staged. Run was not sent');
+  await expect(page.locator('.hub-activity')).toContainText('fixture blocked invocation');
   await expect(page.locator('.entry-recovery')).toHaveCount(0);
   await expect(input(page)).toHaveValue('');
   expect(await page.evaluate(() => {

@@ -470,12 +470,12 @@ export class RunnerWork {
     return work.admission === 'admitted' && !isInputAttempt(attempt) ? 'running' : 'unverified';
   }
   get awaitingTaskBinding() {
-    const attempt = this.current;
-    const work = attempt?.work;
-    return !!attempt && !attempt.notSent && !attempt.uncertain && same(attempt.identity, this.identity)
-      && work?.run_mode === 'task-run' && work.origin === 'api' && work.submission_request_id === attempt.submissionId
+    // A later request can settle before the original admission binds its workload.
+    return this.attempts.some(({ work, notSent, uncertain, identity, submissionId }) =>
+      !notSent && !uncertain && same(identity, this.identity)
+      && work?.run_mode === 'task-run' && work.origin === 'api' && work.submission_request_id === submissionId
       && work.owner === 'input_admission' && work.state === 'instruction_admitted' && work.admission === 'admitted'
-      && !work.terminal && !work.work_id && !work.started_event_id;
+      && !work.terminal && !work.work_id && !work.started_event_id);
   }
   instructionOwner(mode: string) {
     const attempt = this.latest(this.attempts.filter(a => a.work?.run_mode === mode && allocatedWork(a.work)

@@ -236,7 +236,7 @@ export class RunnerReferenceSelection {
         item.requestId = admission.id;
         try {
           const result = await this.control.settled(admission.id, item.connection);
-          diagnostic = result.code || result.detail || '';
+          diagnostic = [result.code, result.detail, result.diagnostic].filter(Boolean).join(' · ');
         } catch (reason) { diagnostic = errorText(reason); }
       } else {
         diagnostic = admission.detail;

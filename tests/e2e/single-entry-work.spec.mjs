@@ -94,6 +94,23 @@ test('A reference-free unknown assignment holds settings through idle until the 
   await expect.poll(() => page.evaluate(() => window.__nativeFixture.deliveredSets.length)).toBe(2);
 });
 
+test('assigned Issue Run forwards an unbound instruction for Runner Target guidance', async ({ page }) => {
+  await ready(page, { workMode: 'rejected-before-work', unboundIssue: true });
+  await chooseQuick(page, 'Run Mode', 'Issue Run');
+  const text = 'Discuss this exact image';
+  await drop(page, ['/fixture/discussion.png']);
+  await page.locator('textarea[data-instruction]').fill(text);
+  await assign(page);
+  await expect(page.locator('.runner-output-diagnostic')).toContainText('FIXTURE_TARGET_REQUIRED');
+  const deliveries = await page.evaluate(() => window.__nativeFixture.deliveredSets);
+  expect(deliveries).toEqual([{ id: expect.any(String), instruction: text, ids: [expect.any(String)] }]);
+  const observation = await page.evaluate(id => window.__nativeFixture.sessions.get(id).control.observation, deliveries[0].id);
+  expect(observation).toMatchObject({ run_mode: 'issue-run', target: { binding_state: 'unset' },
+    execution: { fresh_work_eligible: false, work_blocker: 'target' } });
+  await home(page);
+  await expect(page.locator('.attachment-chip')).toHaveCount(0);
+});
+
 test('Rejected admission failure releases the exact Single Entry reservation for Quick Settings', async ({ page }) => {
   await ready(page, { quick: true, workMode: 'invalid-work-request' });
   await page.evaluate(() => {

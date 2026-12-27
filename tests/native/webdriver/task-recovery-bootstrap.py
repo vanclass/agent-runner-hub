@@ -472,6 +472,18 @@ def run(args, installation, signals, case):
             if kernel.GetConsoleMode(output, ctypes.byref(flags)):
                 kernel.SetConsoleMode(output, flags.value | 4)
             print("\033[?2004hControlled Runner ready", flush=True)
+        def hold_with_control(entered, release):
+            (signals / entered).touch()
+            deadline = time.monotonic() + 60
+            while not (signals / release).exists():
+                if time.monotonic() > deadline or channel.closed:
+                    raise TimeoutError(release)
+                try:
+                    request = requests.get(timeout=0.05)
+                except Empty:
+                    continue
+                controller._consume_live_input_request(request)
+
         if incident and not restart:
             preparation = runner._task_preparation_coordinator
             checkpoint = preparation.checkpoint
@@ -487,16 +499,7 @@ def run(args, installation, signals, case):
                 # Discovery requires a materialized Task worktree. Stop before any model delivery.
                 if stage != "after_context_manifest":
                     return checkpoint(attempt, stage, **kwargs)
-                (signals / "prepared").touch()
-                deadline = time.monotonic() + 60
-                while not (signals / "cancelled").exists():
-                    if time.monotonic() > deadline or channel.closed:
-                        raise TimeoutError("pre-delivery interruption")
-                    try:
-                        request = requests.get(timeout=0.05)
-                    except Empty:
-                        continue
-                    controller._consume_live_input_request(request)
+                hold_with_control("prepared", "cancelled")
                 return checkpoint(attempt, stage, **kwargs)
 
             case.enterContext(patch.object(preparation, "checkpoint", held_checkpoint))
@@ -519,7 +522,7 @@ def run(args, installation, signals, case):
             bind_work = runner._bind_fresh_task_workload
 
             def held_binding(*args, **kwargs):
-                wait_for_signal(signals, "binding", "bind")
+                hold_with_control("binding", "bind")
                 return bind_work(*args, **kwargs)
 
             case.enterContext(patch.object(runner, "_bind_fresh_task_workload", held_binding))

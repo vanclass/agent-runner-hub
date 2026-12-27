@@ -149,7 +149,7 @@ test('admitted suspension before execution never reports Discussion start', asyn
 
 for (const prior of ['idle', 'input'])
 test('admitted Task precedes the next activity observation after ' + prior, async ({ page }) => {
-  const { send, input, trace, session, cards } = await runner(page);
+  const { send, input, trace, session, cards, attachments } = await runner(page);
   await send('Fresh work');
   if (prior === 'input') await page.evaluate(async id => {
     const f = window.__nativeFixture;
@@ -167,11 +167,24 @@ test('admitted Task precedes the next activity observation after ' + prior, asyn
     feature.observations.set(work.observation_id, work);
     f.notify(id, 'work.changed', { change: 'updated', work });
   }, session);
+  await attachments.dropPaths('runner', ['/fixture/independent.txt']);
   const before = await trace();
   for (const n of [1, 2]) {
     await send('Retry');
     await expect(input).toHaveValue('');
     await expect.poll(async () => (await trace()).work).toEqual([...before.work, ...Array(n).fill('Retry')]);
+    await expect(page.locator('.attachment-chip')).toHaveCount(1);
+    expect((await trace()).references).toEqual(before.references);
+    if (n === 1) {
+      await page.evaluate(id => {
+        const f = window.__nativeFixture, feature = f.sessions.get(id).feature;
+        const work = { ...feature.work, state: 'rejected', admission: 'rejected', terminal: true,
+          outcome: 'rejected', code: 'RUNNER_NOT_IDLE', event_id: 5, presentation_disposition: 'client_required' };
+        feature.observations.set(work.observation_id, work);
+        f.notify(id, 'work.changed', { change: 'updated', work });
+      }, session);
+      await expect(cards.filter({ hasText: 'RUNNER_NOT_IDLE' })).toHaveCount(1);
+    }
   }
 });
 
@@ -229,12 +242,17 @@ test('Target correction and two explicit attempts during admission', async ({ pa
   await attachments.dropPaths('runner', ['/fixture/draft.txt']);
   const before = await trace();
   expect(before.work).toEqual([prefixed, goal]);
-  for (const count of [1, 2]) {
-    await send(goal);
+  const additional = ['First additional instruction', 'Second additional instruction'];
+  for (const [index, text] of additional.entries()) {
+    await send(text);
     await expect(input).toHaveValue('');
     await expect(page.locator('.attachment-chip')).toHaveCount(1);
-    await expect.poll(async () => (await trace()).work).toEqual([...before.work, ...Array(count).fill(goal)]);
+    await expect.poll(async () => (await trace()).work).toEqual([...before.work, ...additional.slice(0, index + 1)]);
   }
+  const ids = await page.evaluate(id => [...window.__nativeFixture.sessions.get(id).feature.observations.values()]
+    .map(work => work.submission_request_id), session);
+  expect(new Set(ids).size).toBe(4);
+  await expect(cards.filter({ hasText: 'awaiting admission' })).toHaveCount(0);
   await publish('execution');
   await expect(marker).toHaveAttribute('title', /Executing work/);
   expect((await trace()).references).toEqual(before.references);

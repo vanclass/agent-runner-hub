@@ -101,7 +101,8 @@ export function submissionOutcome(control: RunnerControl, receipt: SubmissionRec
   if ('brief' in receipt) {
     const admission = receipt.runRequest ?? receipt.stagingRequest;
     if (receipt.staged && (admission?.state === 'not-sent' || !receipt.runRequest && receipt.status === 'rejected'))
-      return { state: 'rejected' as const, detail: msg('recovery.staged') };
+      return { state: 'rejected' as const, detail: admission?.state === 'not-sent'
+        ? msg('quick.outcome', { status: msg('recovery.staged'), code: admission.detail }) : msg('recovery.staged') };
     if (admission?.state === 'not-sent') return {
       state: 'not-sent' as const, detail: msg('runtime.entry.unsent', { reason: admission.detail }),
     };
@@ -117,16 +118,18 @@ export function submissionOutcome(control: RunnerControl, receipt: SubmissionRec
     const state = control.work.delivery(receipt, observation);
     if (state === 'delivered' && receipt.work?.outcome === 'failed')
       return { state, detail: admittedFailure(control, receipt.work) };
-    if (state === 'rejected' && failedBeforeExecution(receipt.work))
-      return { state, detail: msg('work.failedBeforeExecution', { code: receipt.work?.code }) };
+    if (state === 'rejected' && receipt.work && failedBeforeExecution(receipt.work))
+      return { state, detail: admittedFailure(control, receipt.work) };
+    const result = receipt.work?.result;
+    const reason = record(result) && typeof result.reason === 'string' ? result.reason : '';
+    const code = state === 'rejected' ? [...new Set([
+      featureDetail(receipt.submission), workloadDetail({ code: receipt.work?.code, reply: result }), reason,
+    ].filter(Boolean))].join('\n') : '';
     if (isInputDelivery(receipt.work) && (state === 'delivered' || state === 'rejected')) {
-      const result = receipt.work?.result;
-      const reason = result && typeof result === 'object' && 'reason' in result && typeof result.reason === 'string' ? result.reason : '';
-      const code = reason || (receipt.work?.work_id?.kind === 'issue_input' ? receipt.work.code : '');
       return { state, detail: state === 'delivered' ? msg('work.inputDelivered') : msg('work.inputRejected', { code }) };
     }
     return { state, detail: state === 'rejected'
-      ? msg('work.rejected', { code: featureDetail(receipt.submission) || receipt.work?.code || '' })
+      ? msg('work.rejected', { code })
       : state === 'delivered' ? receipt.work?.started_event_id
         ? msg('work.started', { name, event: receipt.work.started_event_id })
         : observation && control.work.hasLiveIssueStart(receipt, observation) ? msg('work.liveStarted', { name })

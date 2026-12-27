@@ -38,7 +38,7 @@ import { usageOrderCase } from '../../tests/native/webdriver/account-usage-order
 import { menuPresentation } from '../../tests/native/webdriver/menu-presentation.mjs';
 import { videoEditorDuringCommand, videoEditorDuringProviderWork } from '../../tests/native/webdriver/video-editor.mjs';
 import { quickSettings, reasoningFit } from '../../tests/native/webdriver/quick-settings.mjs';
-import { runnerIssueSubmission, taskTargetRelease } from '../../tests/native/webdriver/runner-issue-submission.mjs';
+import { runnerIssueSubmission, issueResubmission, taskTargetRelease } from '../../tests/native/webdriver/runner-issue-submission.mjs';
 import { taskDeferredRestart } from '../../tests/native/webdriver/task-deferred-restart.mjs';
 import { taskAvailability } from '../../tests/native/webdriver/task-availability.mjs';
 import { accountConsent } from '../../tests/native/webdriver/account-consent.mjs';
@@ -189,8 +189,9 @@ export async function runProbe(args, { smoke = false } = {}) {
   cases.push(runnerIssueSubmission(runnerRoot, false, false, values.get('--issue-target')),
     runnerIssueSubmission(runnerRoot, true, false, values.get('--issue-target')),
     runnerIssueSubmission(runnerRoot, false, false, values.get('--issue-target'), true),
-    runnerIssueSubmission(runnerRoot, false, true),
-    runnerIssueSubmission(runnerRoot, false, 'references'),
+    ...(values.has('--producer-source')
+      ? ['', '-references', '-additional', '-brief'].map(suffix => issueResubmission(values.get('--producer-source'), suffix))
+      : [runnerIssueSubmission(runnerRoot, false, true), runnerIssueSubmission(runnerRoot, false, 'references')]),
     runnerIssueSubmission(runnerRoot, false, 'task-run'));
   cases.push(semanticWorkCase(runnerRoot, root, 'runner-quick'));
   cases.push(replacementCase(values.get('--producer-source')));

@@ -422,7 +422,14 @@ test('composer attachments partial rejection retains only the failed tile and re
   await expect.poll(async () => (await requests(page)).length).toBe(1);
   await page.evaluate(() => { const f = window.__nativeFixture, r = f.referenceRequests.find(r => r.request.operation === 'references.register'); f.finishReference(r.id, r.requestId); });
   await expect.poll(async () => (await requests(page)).length).toBe(2);
-  await page.evaluate(() => { const f = window.__nativeFixture, r = f.referenceRequests.filter(r => r.request.operation === 'references.register')[1]; f.finishReference(r.id, r.requestId, 'rejected'); });
+  await page.evaluate(() => {
+    const f = window.__nativeFixture;
+    const r = f.referenceRequests.filter(r => r.request.operation === 'references.register')[1];
+    Object.assign(f.sessions.get(r.id).control.references.results.find(item => item.id === r.requestId),
+      { detail: 'Folder unavailable', diagnostic: 'Check the source path' });
+    f.finishReference(r.id, r.requestId, 'rejected');
+  });
+  await expect(page.locator('.runner-output-diagnostic')).toContainText('REFERENCE_REJECTED · Folder unavailable · Check the source path');
   await expect(page.getByRole('textbox', { name: 'Runner instructions', exact: true })).toBeEnabled();
   expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
   await expect(page.locator('.attachment-name')).toHaveText(['folder']);

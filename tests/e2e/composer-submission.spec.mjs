@@ -266,6 +266,25 @@ test('Terminal not_started retires uncertainty and the same composer sends again
     .toEqual(['First instruction', 'Second instruction']);
 });
 
+test('Work rejection preserves distinct Runner failure details and next action', async ({ page }) => {
+  await transport(page, undefined, { work: true, auto: true, workMode: 'dispatch' });
+  await configure(page); await create(page);
+  const { session } = await mountedRunner(testBrowser(page, expect), 'identity');
+  const input = page.locator('.runner-composer textarea');
+  await input.fill('Review the project'); await input.press('Enter');
+  await page.waitForFunction(id => window.__nativeFixture.sessions.get(id).feature.work?.state === 'dispatching', session);
+  const work = await page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.work, session);
+  await publishSubmissionOutcome(page, session, { ...work, event_id: work.event_id + 1,
+    admission: 'rejected', state: 'rejected', outcome: 'rejected', terminal: true, owner: 'input_admission',
+    code: 'TARGET_REQUIRED', presentation_disposition: 'client_required', result: {
+      failed_step: 'admit_instruction', actual_result: 'Target is unset', recommended_next_action: 'Choose a project',
+      secondary_diagnostics: [{ failure_code: 'PROJECT_UNAVAILABLE', child_reason: 'Missing checkout' }],
+    } });
+  const card = page.locator('.runner-output-diagnostic');
+  for (const detail of ['TARGET_REQUIRED', 'admit_instruction', 'Target is unset', 'Choose a project',
+    'PROJECT_UNAVAILABLE', 'Missing checkout']) await expect(card).toContainText(detail);
+});
+
 for (const disposition of ['runner_published', 'silent', 'client_required', 'unavailable', null]) {
   test(`Work rejection honors ${disposition} receipt evidence`, async ({ page }) => {
     await transport(page, undefined, { work: true, auto: true, workMode: 'dispatch' });
