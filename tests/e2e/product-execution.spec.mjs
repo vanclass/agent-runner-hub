@@ -293,6 +293,12 @@ for (const mode of ['design-run', 'art-run']) {
   test(mode + ' inline and repeated Ctrl+Enter', async ({ page }) => {
     await setup(page);
     const id = await open(page, mode);
+    const blank = ' \n\t ';
+    await input(page).fill(blank);
+    await input(page).press('Control+Enter');
+    await expect(input(page)).toHaveValue(blank);
+    expect(await deliveries(page, id)).toEqual({ work: [], runs: [], brief: [] });
+    await input(page).fill(note);
     await input(page).press('Control+Enter');
     await input(page).press('Control+Enter');
     await expect.poll(() => deliveries(page, id)).toEqual({ work: [], runs: [{ ...bare, text: note }], brief: [] });

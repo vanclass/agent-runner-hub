@@ -1,11 +1,8 @@
 import type { KeyboardEvent } from 'react';
 
-export function instructionKey(event: KeyboardEvent<HTMLTextAreaElement>, submit: (briefRun: boolean) => void,
+export function instructionKey(event: KeyboardEvent<HTMLTextAreaElement>, submit: (run: boolean) => void,
   moveHistory: (action: 'undo' | 'redo') => void) {
-  if (event.altKey || event.metaKey || event.nativeEvent.isComposing
-    || event.nativeEvent.keyCode === 229 || event.currentTarget !== document.activeElement
-    || event.currentTarget.disabled || document.querySelector('dialog[open]')) return;
-  if (event.shiftKey) return;
+  if (event.altKey || event.metaKey || event.shiftKey) return;
   const key = event.key.toLowerCase();
   if (event.ctrlKey && (key === 'z' || key === 'y')) {
     event.preventDefault();

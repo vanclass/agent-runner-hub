@@ -13,6 +13,11 @@ export class InstructionHistory {
     if (composition && value !== undefined) this.record(composition.previous, value);
   }
 
+  recordSubmission(text: string) {
+    this.finishComposition(text);
+    this.record(text, '');
+  }
+
   record(previous: string, next: string) {
     if (this.composition) {
       this.composition.current = next;

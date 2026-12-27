@@ -8,35 +8,7 @@ import { controlTiming } from './runnerControlTransport';
 import type { RunnerControl, ControlResult, ControlSnapshot, RunnerCommand } from './runnerControl';
 import type { RunnerControlConnection } from './runnerControlTransport';
 
-// Python str.isspace(), including its extra information separators and excluding BOM.
-const runnerWhitespace = /[\t-\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/;
-function runnerCommandCandidate(text: string) {
-  let start = 0;
-  while (start < text.length && runnerWhitespace.test(text[start])) start++;
-  return text.slice(start);
-}
-export function isRunnerCommand(text: string) { return runnerCommandCandidate(text).startsWith('/'); }
-
-// Product slash dispatch strips the argument before forwarding it.
-export function exactRunArgument(text: string) {
-  return !!text && !runnerWhitespace.test(text[0]) && !runnerWhitespace.test(text[text.length - 1]);
-}
-function typedRunArguments(text: string) {
-  const candidate = runnerCommandCandidate(text);
-  // Match the canonical slash parser: consume one separator, preserve the full argument.
-  if (candidate === '/run') return '';
-  if (candidate.length > 4 && candidate.startsWith('/run') && runnerWhitespace.test(candidate[4])) return candidate.slice(5);
-}
-export function runnerCommandName(text: string) {
-  const candidate = runnerCommandCandidate(text);
-  const separator = candidate.search(runnerWhitespace);
-  return separator < 0 ? candidate : candidate.slice(0, separator);
-}
-
-export function isWorkDeliveryCommand(text: string) {
-  const command = runnerCommandName(text);
-  return command === '/run' || command === '/resume' || command === '/recover' || command === '/reissue';
-}
+import { isWorkDeliveryCommand, runnerCommandName, runnerWhitespace, typedRunArguments } from './instructionInput';
 
 export type CommandAttempt = { admission: FeatureAdmission; result?: ControlResult; workDelivery: boolean;
   designEpoch?: number; retired?: boolean; taskNumber?: string;

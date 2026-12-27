@@ -6,9 +6,10 @@ import { msg, errorText, HubError, type HubText } from './i18n';
 import { projectSingleEntryDefaults } from './preferences';
 import type { RunnerSession } from './RunnerSession';
 import type { RunnerObservation } from './runnerControl';
-import { commandNamed, isRunnerCommand, isWorkDeliveryCommand, runnerCommandName } from './RunnerCommands';
+import { commandNamed } from './RunnerCommands';
+import { submissionIntent } from './instructionInput';
 import { instructionRoute, submissionDestination, verifyRoute } from './instructionRoute';
-import { awaitingAdmission, SubmissionQueue, submitInstruction,
+import { awaitingAdmission, SubmissionQueue, submitInstruction, takeSubmissionDraft, withPreparedReferences,
   submissionOutcome, type SubmissionReceipt } from './runnerSubmission';
 import { copy, isSessionProvider, same, sameInstallation, type ConfigAccount, type SessionProvider } from './runnerConfigContract';
 import { modelCapabilities, type EntryCatalog } from './RunnerOptionCatalogs';
@@ -35,12 +36,12 @@ export type SingleEntryDefaults = Pick<EntryDefaults, 'allocationPolicy' | 'runM
 
 const emptyCatalog: EntryCatalog = { providers: [], accounts: [], models: [], modes: [], targets: [] };
 
-type EntrySubmission = {
+type EntrySubmission = ReturnType<typeof submissionIntent> & {
   stage?: FailureStage;
   input?: ReturnType<PendingInputs['begin']>;
   roleId?: string;
   retainedRun?: string;
-  text: string; defaults: SingleEntryDefaults; brief: boolean; command: boolean;
+  defaults: SingleEntryDefaults;
   selection?: RunnerReferenceSelection; revision: number; token: symbol;
   completionUrl?: WorkCompletionUrl;
 };
@@ -142,11 +143,11 @@ export class SingleEntry {
   private async allocate(submission: EntrySubmission, location?: string) {
     const { defaults, command, token } = submission;
     const provider = command ? undefined : providerFor(defaults);
-    const mode = command ? undefined : entryMode(defaults, submission.brief);
+    const mode = command ? undefined : entryMode(defaults, submission.run);
     const policy = defaults.allocationPolicy ?? 'always-new';
     const compatible = submission.roleId ? (session: RunnerSession) => this.compatibleRole(submission, session) : undefined;
     const { session, blocked } = policy === 'always-new' ? {} : await reserveVisibleEntry(this.list(), {
-      defaults, command, token, provider, mode, location, compatible, brief: submission.brief, roleId: submission.roleId,
+      defaults, command, token, provider, mode, location, compatible, brief: submission.run, roleId: submission.roleId,
     }, this.affiliation);
     if (session) {
       if (submission.roleId) submission.retainedRun = session.roles.live?.subagent_run_id ?? '';
@@ -159,7 +160,7 @@ export class SingleEntry {
   private compatibleRole(submission: EntrySubmission, session: RunnerSession) {
     const live = session.roles.live;
     if (!live?.role_id) return !live?.selection && !live?.subagent_run_id && !live?.invocation_id
-      && !submission.retainedRun && (entrySettings(submission.defaults, submission.brief).execution.target !== null
+      && !submission.retainedRun && (entrySettings(submission.defaults, submission.run).execution.target !== null
         || session.control.config.settings?.target === '');
     if (live.role_id !== submission.roleId || !live.input_ready || live.active
       || submission.retainedRun !== undefined && submission.retainedRun !== live.subagent_run_id) return false;
@@ -175,8 +176,7 @@ export class SingleEntry {
   }
 
   private clearSubmittedDraft(text: string) {
-    this.instructionHistory.finishComposition(text);
-    this.instructionHistory.record(text, '');
+    this.instructionHistory.recordSubmission(text);
     this.composerCompact = true;
     this.draft = '';
     this.draftRevision++;
@@ -261,16 +261,17 @@ export class SingleEntry {
     if (!this.role?.handoff || this.role.enabled === false) return;
     const defaults = copy(this.defaults);
     const submission: EntrySubmission = {
-      text: '', defaults, roleId: defaults.roleId, brief: false, command: false,
+      ...submissionIntent('', false), defaults, roleId: defaults.roleId,
       revision: this.draftRevision, token: Symbol('Single Entry handoff'),
     };
     await this.submissions.enqueue(() => this.deliver(submission, location, focus));
   }
 
   async submit(location?: string, focus: (id: string) => void = () => {}, brief = false) {
-    const text = this.draft;
-    if (!text) return;
-    const defaults = copy(this.defaults), command = !brief && isRunnerCommand(text);
+    const intent = submissionIntent(this.draft, brief);
+    if (intent.kind === 'empty') return;
+    const { text, command } = intent;
+    const defaults = copy(this.defaults);
     if (!command && !brief && defaults.runMode != null && !supportsRunMode(defaults.runMode)) {
       this.detail = msg('quick.unsupportedMode'); this.changed(); return;
     }
@@ -280,7 +281,7 @@ export class SingleEntry {
     }
     let selection: RunnerReferenceSelection | undefined;
     try {
-      if (!command) selection = this.attachments.takeDraft();
+      selection = takeSubmissionDraft(command, this.attachments);
     } catch (reason) {
       this.detail = errorText(reason); this.changed(); return;
     }
@@ -293,7 +294,7 @@ export class SingleEntry {
     }
     const submission: EntrySubmission = {
       input: this.inputs.begin(text, selection),
-      text, defaults, roleId, selection, brief, command, completionUrl,
+      ...intent, defaults, roleId, selection, completionUrl,
       revision: this.draftRevision, token: Symbol('Single Entry submission'),
     };
     if (!command) this.recovery.capture(submission.input!, brief, completionUrl);
@@ -390,7 +391,7 @@ export class SingleEntry {
   }
 
   private async configureAssignment(submission: EntrySubmission, session: RunnerSession) {
-    const { defaults, token, brief } = submission;
+    const { defaults, token, run: brief } = submission;
     const { control, quick } = session, { config } = control;
     const provider = providerFor(defaults);
     const mismatch = () => new HubError(msg('runtime.entry.selectionMismatch'));
@@ -446,7 +447,7 @@ export class SingleEntry {
     return !!latest?.effective_id && latest.effective_id === pinned.model;
   }
 
-  private assertSettings({ defaults, brief, roleId }: EntrySubmission, session: RunnerSession) {
+  private assertSettings({ defaults, run: brief, roleId }: EntrySubmission, session: RunnerSession) {
     const { config, snapshot } = session.control;
     const settings = config.settings;
     const { mode, provider, execution, selected } = entrySettings(defaults, brief, settings?.run_mode);
@@ -487,13 +488,13 @@ export class SingleEntry {
   }
 
   private async dispatch(submission: EntrySubmission, session: RunnerSession, reused: boolean) {
-    const { text, command, brief, token, selection, completionUrl } = submission;
+    const { text, command, run: brief, token, selection, completionUrl } = submission;
     const { control } = session;
     const input = submission.input!;
     const { connection } = input;
-    const workCommand = command && isWorkDeliveryCommand(text);
+    const workCommand = command && submission.workCommand;
     const observation = control.snapshot.observation;
-    if (command && runnerCommandName(text) === '/run') input.designBinding = control.typedRun.currentDesignBinding;
+    if (command && submission.name === '/run') input.designBinding = control.typedRun.currentDesignBinding;
     const commandTarget = workCommand && observation ? copy(submissionDestination(observation)) : undefined;
     const destination = command ? undefined : verifyRoute(instructionRoute(control));
     const providerRevision = control.config.providerRevision;
@@ -502,15 +503,16 @@ export class SingleEntry {
       this.changed();
     }
     await this.checkpoint();
-    if (session.foregroundInteraction || !session.ownsAssignment(token)
-      || !connection || !same(connection, control.authenticatedConnection))
-      throw new HubError(msg('runtime.entry.inputUnsettled'));
+    const ownsAssignment = () => !session.foregroundInteraction && session.ownsAssignment(token)
+      && !!connection && same(connection, control.authenticatedConnection);
+    if (!ownsAssignment()) throw new HubError(msg('runtime.entry.inputUnsettled'));
     if (command) {
-      if (reused && workCommand) await session.references.verifyAssignment();
+      if (reused && workCommand) {
+        await session.references.verifyAssignment();
+        if (!ownsAssignment()) throw new HubError(msg('runtime.entry.inputUnsettled'));
+      }
       const current = control.snapshot.observation;
-      if (!session.ownsAssignment(token) || session.foregroundInteraction
-        || commandTarget && (!current || !same(commandTarget, submissionDestination(current)))
-        || !same(connection, control.authenticatedConnection))
+      if (commandTarget && (!current || !same(commandTarget, submissionDestination(current))))
         throw new HubError(msg('runtime.entry.inputUnsettled'));
       if (completionUrl) session.setWorkCompletionUrl(completionUrl);
       session.quick.restoration.finish();
@@ -530,14 +532,13 @@ export class SingleEntry {
     };
     control.assignmentLocked = false;
     submission.stage = 'attachments';
-    return submitInstruction(control, text, brief, attachments, true, verify, {
-      beforeDelivery: () => {
-        submission.stage = brief ? 'staging' : 'delivery';
-        input.items = attachments.checkpoint();
-        session.presentation.pages.follow();
-        if (completionUrl) session.setWorkCompletionUrl(completionUrl);
-      },
-    }, input.ticket);
+    return withPreparedReferences(attachments, 'assignment', verify, () => {
+      submission.stage = brief ? 'staging' : 'delivery';
+      input.items = attachments.checkpoint();
+      session.presentation.pages.follow();
+      if (completionUrl) session.setWorkCompletionUrl(completionUrl);
+      return submitInstruction(control, text, brief, attachments, input.ticket);
+    });
   }
 
   private settle(submission: EntrySubmission, session: RunnerSession | undefined, delivered: boolean,

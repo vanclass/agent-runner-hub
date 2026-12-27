@@ -12,16 +12,25 @@ import { featureDetail, record, same, workloadDetail, type FeatureResult } from 
 export type SubmissionReceipt = WorkAttempt | BriefResult | CommandAttempt
   | Awaited<ReturnType<RunnerTypedRun['submit']>>;
 
-export async function submitInstruction(control: RunnerControl, text: string, brief: boolean,
-  selection: RunnerReferenceSelection, prepare: boolean, assertDestination: () => void,
-  assignment?: { beforeDelivery: () => void }, ticket?: string) {
-  assertDestination();
-  if (prepare) {
-    await selection.preflight(!!assignment, assertDestination);
+export function takeSubmissionDraft(command: boolean, references: RunnerReferenceSelection) {
+  return command ? undefined : references.takeDraft();
+}
+
+export async function withPreparedReferences<T extends SubmissionReceipt | void>(
+  selection: RunnerReferenceSelection, preparation: 'assignment' | 'draft' | 'none',
+  verify: () => void, deliver: () => Promise<T>,
+): Promise<T> {
+  verify();
+  if (preparation !== 'none') {
+    await selection.preflight(preparation === 'assignment', verify);
     selection.assertReadyForDelivery();
-    assertDestination();
+    verify();
   }
-  assignment?.beforeDelivery();
+  return deliver();
+}
+
+export async function submitInstruction(control: Pick<RunnerControl, 'snapshot' | 'language' | 'work' | 'brief'>,
+  text: string, brief: boolean, selection: RunnerReferenceSelection, ticket: string) {
   const lease = selection.deliveryLease;
   const language = control.snapshot.observation?.run_mode === 'language-run' ? control.language : undefined;
   const receipt = brief ? await control.brief.submit(text, lease, undefined, ticket)

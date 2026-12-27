@@ -56,6 +56,34 @@ test('composer attachments report excess paths and clipboard images without regi
   expect(await requests(page)).toEqual([]);
 });
 
+for (const surface of ['runner', 'single-entry']) {
+  test(`${surface} keeps attachments on empty Enter and sends whitespace verbatim with Send`, async ({ page }) => {
+    await ready(page);
+    const hub = actions(page);
+    if (surface === 'single-entry') {
+      await hub.selectSingleEntry();
+      await chooseQuick(page, 'Run Mode', 'Task Run');
+    }
+    await hub.attachments.dropPaths(surface, ['/fixture/one.txt']);
+    await expect(page.locator('.attachment-chip')).toHaveCount(1);
+    const input = page.locator('textarea[data-instruction]');
+    await input.press('Enter');
+    await page.locator('.instruction-send').click();
+    await expect(page.locator('.attachment-chip')).toHaveCount(1);
+    expect(await requests(page)).toEqual([]);
+    const text = '  \n\t ';
+    await input.fill(text);
+    await page.locator('.instruction-send').click();
+    await expect.poll(() => page.evaluate(() => window.__nativeFixture.deliveredSets
+      .map(item => [item.instruction, item.ids.length]))).toEqual([[text, 1]]);
+    const owner = surface === 'runner' ? 'pty-1' : 'pty-2';
+    expect((await requests(page)).map(item => item.id)).toEqual([owner]);
+    expect(await page.evaluate(() => [...window.__nativeFixture.sessions].flatMap(([id, session]) =>
+      session.feature.requests.filter(r => r.operation === 'work.submit').map(r => [id, r.instruction]))))
+      .toEqual([[owner, text]]);
+  });
+}
+
 test('both composers preserve staged files across slash commands', async ({ page }) => {
   await ready(page);
   const hub = actions(page);

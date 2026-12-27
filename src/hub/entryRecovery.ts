@@ -1,7 +1,7 @@
 import type { Input } from './pendingInputs';
 import type { RunnerReferenceSelection } from './referenceSelection';
 import { rejectedInstruction, type SubmissionReceipt } from './runnerSubmission';
-import { isRunnerCommand } from './RunnerCommands';
+import { submissionIntent } from './instructionInput';
 import type { WorkCompletionUrl } from './workCompletionUrl';
 
 export const stageLabels = {
@@ -58,7 +58,7 @@ export class EntryRecovery {
       stage, destination, ...parts });
   }
   restored(input: Input, destination?: RunnerReferenceSelection, name?: string, staged = false) {
-    if (!input.brief && isRunnerCommand(input.text)) return;
+    if (submissionIntent(input.text, !!input.brief).command) return;
     const parts: Parts = { available: [], held: [], missing: [], registered: [], items: [] };
     // An instruction receipt follows reference preflight. Older checkpoints may
     // still contain the initial unbound selection, never a license to register it again.

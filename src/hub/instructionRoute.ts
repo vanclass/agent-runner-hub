@@ -61,6 +61,10 @@ export function instructionRoute(control: Evidence) {
 
 export type InstructionRoute = NonNullable<ReturnType<typeof instructionRoute>>;
 
+export function usesDraftReferences(run: boolean, route?: InstructionRoute) {
+  return run || !route?.followup && route?.phase !== 'admission';
+}
+
 export class RouteError extends HubError {}
 
 export function verifyRoute(current: InstructionRoute | undefined, captured?: InstructionRoute) {

@@ -682,18 +682,22 @@ export class RunnerSession {
   setDraft(draft: string) { this.submission.setDraft(draft); }
   presentSubmission(receipt: SubmissionReceipt) { this.submission.presentSubmission(receipt); }
   submit(briefRun = false) {
-    if (this.initializingMode && !this.foregroundInteraction) {
+    const foreground = this.foregroundInteraction;
+    if (this.initializingMode && !foreground) {
       this.quick.retryMode();
       return Promise.resolve();
     }
-    if (this.foregroundInteraction && briefRun) return Promise.resolve();
-    if (!this.foregroundInteraction && (this.roles.pending || this.quick.confirmation.handoffPending)) {
+    if (foreground && briefRun) return Promise.resolve();
+    if (!foreground && (this.roles.pending || this.quick.confirmation.handoffPending)) {
       this.quick.feedback.showCommandDetail(msg('runtime.control.finishPending'));
       return Promise.resolve();
     }
-    if (briefRun && !this.actions.brief && !(this.actions.compose && this.control.commands.productReady
-      && this.actions.work?.run && !this.submission.uncertain)) return Promise.resolve();
-    return this.submission.submit(briefRun);
+    if (briefRun) {
+      const actions = this.actions;
+      if (!actions.brief && !(actions.compose && this.control.commands.productReady
+        && actions.work?.run && !this.submission.uncertain)) return Promise.resolve();
+    }
+    return this.submission.submit(briefRun, foreground);
   }
 
   showDiagnostic(text: HubText) {

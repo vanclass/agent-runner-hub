@@ -7,7 +7,7 @@ type Props = Omit<ComponentPropsWithoutRef<'textarea'>, 'value' | 'onChange'> & 
   value: string;
   history: InstructionHistory;
   edit: (value: string) => void;
-  submit: (briefRun: boolean) => void;
+  submit: (run: boolean) => void;
   readClipboardText: () => Promise<string | undefined>;
   terminalKey?: (event: KeyboardEvent) => boolean;
 };
@@ -47,14 +47,14 @@ export function InstructionTextarea({ history, value, edit, submit, readClipboar
       }}
       onBlur={() => history.finishComposition()}
       onKeyDown={event => {
-        if (props.readOnly || history.composing || event.defaultPrevented
-          || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+        if (unavailable || history.composing || event.defaultPrevented
+          || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229
+          || event.currentTarget !== document.activeElement || document.querySelector('dialog[open]')) return;
         instructionKey(event, submit, action => {
           const next = history.move(action, value);
           if (next !== undefined) edit(next);
         });
-        if (!event.defaultPrevented && event.currentTarget === document.activeElement
-          && !document.querySelector('dialog[open]') && terminalKey?.(event.nativeEvent))
+        if (!event.defaultPrevented && terminalKey?.(event.nativeEvent))
           event.preventDefault();
       }} />
     <div className="instruction-actions" onMouseDown={event => {
