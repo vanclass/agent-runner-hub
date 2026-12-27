@@ -125,11 +125,12 @@ export function presentTabSettlement({ presentation, quick }: RunnerSession, sou
 }
 
 async function finalizeReceipt(control: RunnerSession['control'], connection: AuthenticatedRunnerConnection,
-  request: FinalizeRequest) {
+  request: FinalizeRequest, admitted?: () => void) {
   // The control stream is already subscribed. Its retained results include responses
   // that reached the renderer before the native admission promise resolved.
   const admission = await submitRunnerFeature(connection.id, 'workload_actions', request);
   if (admission.state !== 'submitted' || admission.generation !== connection.generation) return;
+  if (same(connection, control.authenticatedConnection)) admitted?.();
   return control.when(() => {
     if (!same(connection, control.authenticatedConnection)) return false;
     const result = control.snapshot.features?.results.find(r => r.id === admission.id
@@ -168,7 +169,11 @@ export async function runTabFinalize(session: RunnerSession, connection: Authent
       || session.actions.command(commands.finalize).state !== 'available') return fail('FINALIZE_SELECTION_CHANGED');
     const result = await finalizeReceipt(control, connection, { ...fields, operation: 'workload.finalize',
       approved: true, selection: { session_id: selection.session_id, task_number: selection.task_number,
-        task_workload_id: selection.task_workload_id, evidence: selection.evidence } });
+        task_workload_id: selection.task_workload_id, evidence: selection.evidence } }, () => {
+        if (!current()) return;
+        session.presentation.notifications.supersedeResume(JSON.stringify([control.authenticatedConnection, reference.task_number]));
+        feedback.showCommandDetail('');
+      });
     if (!current()) return;
     if (!result || result.state === 'outcome-unknown') {
       // A local timeout can precede both publication and the final receipt. Keep

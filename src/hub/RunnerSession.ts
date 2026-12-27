@@ -162,14 +162,16 @@ export class RunnerSession {
     const communication = this.view.status === 'running' && !this.view.closing && (!connection || timeout)
       && (connection?.text ?? this.control.observationDiagnostic);
     const { features, observationFailure } = this.control.snapshot;
-    const key = timeout && communication ? JSON.stringify([features?.generation, observationFailure?.requestId]) : undefined;
+    const key = timeout && communication ? JSON.stringify([this.control.snapshot.presentationGeneration,
+      this.control.snapshot.runnerSessionId, features?.generation, observationFailure?.requestId]) : undefined;
     if (this.observationTimeout && this.observationTimeout.key !== key) {
       notifications.remove(this.observationTimeout);
       this.observationTimeout = undefined;
     }
     if (communication && !timeout) notifications.publish(this.communicationNotice, { text: communication }, true);
     else notifications.remove(this.communicationNotice);
-    if (communication && key) notifications.publish(this.observationTimeout ??= { key }, { text: communication }, true);
+    if (communication && key) notifications.publish(this.observationTimeout ??= { key },
+      { text: communication, tone: 'warning' }, true);
     this.control.typedRun.presentInitiations(notifications);
     this.control.recovery.presentNotices(notifications, this.connected && !this.view.closing,
       this.control.recoveryExecutingMode);
@@ -290,14 +292,16 @@ export class RunnerSession {
     if (this.disposed || this.recoveringCrash || this.view.closing && !this.terminationIssue) return 'unavailable';
     if (this.terminationSettled) return 'available';
     const decision = restartDecision(this.control, reserved);
-    if (decision === 'deferred' && this.control.snapshot.observation?.run_mode === 'issue-run') return decision;
+    if (decision === 'deferred') return decision;
     return this.control.detachments.unsettled ? 'unverified' : decision;
   }
   get restartReady() { return this.actions.restart === 'available'; }
   get restartObservation() {
     const { snapshot, work } = this.control;
     return JSON.stringify([this.actions.reservedRestart, snapshot.subscription, snapshot.runnerSessionId,
-      snapshot.observation?.execution, snapshot.observation?.issue_run_execution_ownership, work.restartEvidence]);
+      snapshot.observation?.execution, snapshot.observation?.issue_run_execution_ownership, work.restartEvidence,
+      this.control.operations.pendingOperations, this.control.activityCurrent, snapshot.activity,
+      snapshot.observation?.commands.find(command => command.id === 'restart')]);
   }
   private get restartConfigurationUnsettled() {
     const { config } = this.control;
@@ -551,7 +555,7 @@ export class RunnerSession {
       || this.control.recovery.busy) activity = 'starting';
     else if (settlementActivity === 'attention') activity = 'attention';
     else if (observedActivity === 'idle' && settlementActivity) activity = 'starting';
-    else if (stoppedTaskRecovery(this.control.snapshot)) activity = 'recovery';
+    else if (observedActivity === 'suspended' && stoppedTaskRecovery(this.control.snapshot)) activity = 'recovery';
     else activity = observedActivity ?? 'unknown';
     const groups = activity === 'mixed' ? observation?.issue_run_activity_groups : undefined;
     const issueRunActivityGroups = groups && Number.isSafeInteger(groups.active) && groups.active > 0

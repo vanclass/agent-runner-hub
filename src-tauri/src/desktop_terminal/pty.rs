@@ -530,7 +530,7 @@ impl Sessions {
                         if let (Some(tray), control::Update::Snapshot { .. }) = (&tray, &update) {
                             let _ = tray.try_send(());
                         }
-                        if let Some(session) = weak.upgrade() { session.stream.control(update); }
+                        weak.upgrade().is_some_and(|session| session.stream.control(update))
                     }));
             } else {
                 startup_error = Some("Runner process identity is unavailable".to_string());

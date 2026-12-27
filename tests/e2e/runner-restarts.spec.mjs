@@ -408,7 +408,7 @@ test('Issue absence cannot survive lost coverage or a changed wait in a repeated
     return states;
   });
   for (const [key, states] of Object.entries(results))
-    expect(states, key).toEqual([key === 'unavailable' ? 'unverified' : 'deferred', 'deferred', undefined, 'available']);
+    expect(states, key).toEqual(['deferred', 'deferred', undefined, 'available']);
   await cleanup(page);
 });
 
@@ -1054,6 +1054,122 @@ async function answerWarning(page, accepted) {
   await expect.poll(() => page.evaluate(() => !!window.__restartOwner.restarts.warning)).toBe(true);
   await page.evaluate(accepted => window.__restartOwner.restarts.warning.answer(accepted), accepted);
 }
+
+for (const kind of ['finalize', 'settle']) {
+  test(`global restart waits for ${kind} through partial observation, publication and coverage repair`, async ({ page }) => {
+    await owner(page);
+    const sample = phase => page.evaluate(async ({ kind, phase }) => {
+      const f = window.__nativeFixture, native = f.sessions.get('pty-1'), c = native.control;
+      const s = window.__originals[0];
+      const op = { operation_id: kind + '-1', kind, outcome: 'pending' };
+      if (phase === 'start') {
+        window.__full = c.observation;
+        c.observation = null;
+        c.activity = 'running';
+        c.task_operations = [op];
+      } else {
+        c.activity = 'idle';
+        c.observation = window.__full;
+        c.observation.task_operations = phase === 'restored' ? [] : [phase === 'publication'
+          ? { ...op, published_revision: 'rev', delegated_settlement: kind === 'finalize' } : op];
+        native.incomplete = phase === 'gap';
+        native.subscription = native.incomplete ? null : phase === 'restored' ? 2 : 1;
+      }
+      await f.publish('pty-1');
+      if (phase === 'start') window.__restartOwner.restarts.restartAll();
+      return s.actions.restart;
+    }, { kind, phase });
+    for (const phase of ['start', 'between', 'publication', 'gap']) {
+      expect(await sample(phase)).toBe('deferred');
+      expect((await snapshot(page)).pending).toBe(1);
+      expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual([]);
+    }
+    await sample('restored');
+    await expect.poll(async () => (await snapshot(page)).restarted).toBe(1);
+    expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-1']);
+    await cleanup(page);
+  });
+}
+
+test('restart distinguishes command reasons, receipts, and authoritative operation events', async ({ page }) => {
+  await owner(page);
+  expect(await page.evaluate(async () => {
+    const [s] = window.__originals, f = window.__nativeFixture, id = s.control.sessionId;
+    const c = f.sessions.get(id).control;
+    c.results.push({ id: 120, command: '/settle', state: 'queued', phase: 'queued' });
+    const command = { id: 'restart', text: '/restart', aliases: [], children: [], visible: true,
+      enabled: false, disabled_reason: 'Requires launch owner' };
+    c.observation.commands = [command];
+    await f.publish(id);
+    const queued = s.actions.restart;
+    command.disabled_reason = '/restart requires no live Runner-owned execution';
+    await f.publish(id);
+    const alive = s.actions.restart;
+    command.enabled = true;
+    c.activity = 'attention';
+    c.observation.attention.foreground_interaction_active = true;
+    await f.publish(id);
+    const operation = { kind: 'settle', operation_id: 'independent', outcome: 'pending' };
+    f.notify(id, 'work.operation.changed', { operation });
+    const selecting = s.tabView.activity;
+    f.notify(id, 'work.operation.changed', { operation: { ...operation, outcome: 'cancelled' } });
+    c.activity = 'idle';
+    c.observation.attention.foreground_interaction_active = false;
+    c.results[0] = { id: 120, command: '/settle', state: 'accepted', phase: 'completed' };
+    await f.publish(id);
+    const cancelled = s.actions.restart;
+    f.notify(id, 'work.operation.changed', { operation: { ...operation, operation_id: 'new', published_revision: 'rev' } });
+    const published = [s.actions.restart, s.tabView.activity];
+    f.notify(id, 'work.operation.changed', { operation: { ...operation, operation_id: 'new', outcome: 'succeeded' } });
+    return [queued, alive, selecting, cancelled, published, s.actions.restart];
+  })).toEqual(['available', 'deferred', 'attention', 'available', ['deferred', 'running'], 'available']);
+  await cleanup(page);
+});
+
+test('active Work protects a partial unknown view through detach uncertainty and stale IPC', async ({ page }) => {
+  await owner(page);
+  expect(await page.evaluate(async () => {
+    const { terminalWork } = await import('/tests/fixtures/work.ts');
+    const [s] = window.__originals, f = window.__nativeFixture, id = s.control.sessionId;
+    const before = structuredClone(s.control.snapshot);
+    const current = { ...before, activity: 'unknown', observation: undefined, observationCurrent: false,
+      deliverySerial: 20, observationSerial: before.observationSerial + 1 };
+    s.control.receive({ kind: 'snapshot', snapshot: current });
+    s.control.receive({ kind: 'snapshot', snapshot: { ...before, deliverySerial: 19,
+      observationSerial: current.observationSerial } });
+    const activity = s.tabView.activity;
+    s.control.detachments.detachPending = true;
+    const work = terminalWork(1, 4);
+    f.sessions.get(id).feature.observations.set(work.observation_id, work);
+    f.notify(id, 'work.changed', { change: 'created', work });
+    const decision = s.actions.restart;
+    window.__restartOwner.restarts.restart(s.view.id);
+    return [activity, decision];
+  })).toEqual(['unknown', 'deferred']);
+  await expect.poll(() => snapshot(page)).toMatchObject({ running: 0, pending: 1 });
+  expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual([]);
+  await cleanup(page);
+});
+
+test('warning confirmation cannot interrupt newly covered partial activity', async ({ page }) => {
+  await owner(page);
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture;
+    f.sessions.get('pty-1').control.unverified = true;
+    await f.publish('pty-1');
+    window.__restartOwner.restarts.restartAll();
+  });
+  await expect.poll(() => page.evaluate(() => !!window.__restartOwner.restarts.warning)).toBe(true);
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture;
+    Object.assign(f.sessions.get('pty-1').control, { observation: null, activity: 'running' });
+    await f.publish('pty-1');
+  });
+  await answerWarning(page, true);
+  await expect.poll(() => snapshot(page)).toMatchObject({ running: 0, pending: 1 });
+  expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual([]);
+  await cleanup(page);
+});
 
 test('global restart warns on missing observation coverage and respects cancellation', async ({ page }) => {
   await owner(page);

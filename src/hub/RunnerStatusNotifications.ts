@@ -9,6 +9,8 @@ type Notice = {
   output?: string;
   recoveryTarget?: string;
   historyTarget?: string;
+  resumeTarget?: string;
+  superseded?: boolean;
 };
 
 export type StatusIncident = Notice & { id: string };
@@ -37,6 +39,8 @@ export function statusIncidents(value: unknown): StatusIncident[] | undefined {
       ...(kind === 'termination' && typeof output === 'string' ? { output: output.slice(-64 * 1024) } : {}),
       ...(kind === 'recovery' && typeof recoveryTarget === 'string' ? { recoveryTarget } : {}),
       ...(typeof candidate.historyTarget === 'string' ? { historyTarget: candidate.historyTarget } : {}),
+      ...(typeof candidate.resumeTarget === 'string' ? { resumeTarget: candidate.resumeTarget,
+        superseded: candidate.superseded === true } : {}),
     });
   }
   return [...incidents.values()];
@@ -49,9 +53,10 @@ export class RunnerStatusNotifications {
   private dismissing?: string;
   private saveDismissal?: (incident: StatusIncident) => boolean;
 
-  get entries() { return [...this.incidents.values()].filter(entry => entry.id !== this.dismissing); }
+  get entries() { return [...this.incidents.values()].filter(entry => entry.id !== this.dismissing && !entry.superseded); }
   get retained(): StatusIncident[] {
-    return this.entries.filter(entry => !entry.transient).map(({ expanded, transient, redundant, ...incident }) => incident);
+    return [...this.incidents.values()].filter(entry => !entry.transient && entry.id !== this.dismissing)
+      .map(({ expanded, transient, redundant, ...incident }) => incident);
   }
 
   restore(incidents: readonly StatusIncident[]) {
@@ -73,6 +78,11 @@ export class RunnerStatusNotifications {
 
   update(id: string, notice: Notice, transient?: true, redundant?: () => boolean) {
     this.incidents.set(id, { ...notice, id, expanded: this.incidents.get(id)?.expanded ?? false, transient, redundant });
+  }
+
+  supersedeResume(target: string) {
+    for (const entry of this.incidents.values())
+      if (entry.resumeTarget === target) entry.superseded = true;
   }
 
   reconcilePresentation(resolved?: (incident: StatusIncident) => boolean) {

@@ -130,6 +130,63 @@ fn next_retry(p: &mut Protocol) -> Value {
     follow_up(p, Instant::now() + Duration::from_secs(9)).unwrap()
 }
 
+#[test]
+fn control_backlog_returns_loss_for_both_snapshot_and_notification() {
+    use super::super::stream::Stream;
+    let stream = Stream::new("test".into());
+    let (tx, rx) = std::sync::mpsc::channel();
+    stream.subscribe(1, std::sync::Arc::new(move |_| tx.send(()).map_err(|_| "closed".into())),
+        || Some(Snapshot::default()), false);
+    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    for notification in [true, false] {
+        let mut lost = false;
+        for _ in 0..=16 {
+            let update = if notification {
+                Update::Notification { notification: events::Notification {
+                    topic: "work.operation.changed".into(), payload: json!({}) } }
+            } else { Update::Snapshot { snapshot: Snapshot::default() } };
+            if stream.control(update) { lost = true; break; }
+        }
+        assert!(lost);
+    }
+}
+
+#[test]
+fn issue_ownership_replaces_at_equal_revision_but_regression_and_concurrent_replies_need_confirmation() {
+    let mut p = event_control();
+    let subscribe = next_retry(&mut p);
+    p.response(subscription_accepted(&subscribe)).unwrap();
+    next_retry(&mut p);
+    let issue = |id, revision, status| {
+        let mut reply = ordered(id, 2, 0, "idle");
+        reply["observation"]["run_mode"] = json!("issue-run");
+        reply["observation"]["issue_run_execution_ownership"] = json!({
+            "schema_version":"issue-run-execution-ownership-v1", "issue_run_id":"ir-197",
+            "state_revision":revision, "status":status
+        });
+        reply
+    };
+    p.response(issue(p.next, 33, "absent")).unwrap();
+    p.request(None, "private").unwrap();
+    p.response(issue(p.next, 33, "present")).unwrap();
+    let serial = p.snapshot.observation_serial;
+    p.request(None, "private").unwrap();
+    p.response(issue(p.next, 32, "absent")).unwrap();
+    assert_eq!(p.snapshot.observation_serial, serial);
+    assert_eq!(p.snapshot.observation.as_ref().unwrap().issue_run_execution_ownership.as_ref().unwrap().status, "present");
+    next_retry(&mut p);
+    p.request(Some("/status".into()), "private").unwrap();
+    p.written_bytes = p.queued_bytes;
+    p.response(issue(p.next - 1, 34, "absent")).unwrap();
+    p.response(issue(p.next, 34, "present")).unwrap();
+    assert!(!p.snapshot.observation_current);
+    assert_eq!(p.snapshot.observation_serial, serial + 1);
+    next_retry(&mut p);
+    p.response(issue(p.next, 34, "present")).unwrap();
+    assert!(p.snapshot.observation_current);
+    assert_eq!(p.snapshot.observation_serial, serial + 2);
+}
+
 fn event_control() -> Protocol {
     let mut p = Protocol::new(42, "expected".into());
     p.hello(&hello()).unwrap();
@@ -153,6 +210,84 @@ fn subscription_accepted(request: &Value) -> Value {
     reply["subscription_id"] = json!(id);
     reply["event_types"] = request["event_types"].clone();
     reply
+}
+
+fn ordered(id: u64, subscription: u64, sequence: u64, activity: &str) -> Value {
+    let mut reply = observed(id, activity);
+    reply["observation_cursor"] = json!({"subscription_id":subscription,"sequence":sequence});
+    reply
+}
+
+#[test]
+fn reply_cursor_consumes_only_prior_observations_and_recovers_after_loss() {
+    let mut p = event_control();
+    let subscribe = next_retry(&mut p);
+    p.response(subscription_accepted(&subscribe)).unwrap();
+    let id = subscribe["request_id"].as_u64().unwrap();
+    next_retry(&mut p);
+    p.response(ordered(p.next, id, 2, "running")).unwrap();
+    let serial = p.snapshot.observation_serial;
+    let mut event = hello();
+    event["subscription_id"] = json!(id);
+    event["sequence"] = json!(1);
+    event["source"] = json!({"kind":"runner","owner":"work"});
+    event["event_type"] = json!("work.operation.changed");
+    event["payload"]["operation"] = json!({"operation_id":"one","kind":"finalize","outcome":"pending"});
+    assert!(p.notification(event.clone()).unwrap().is_some());
+    event["sequence"] = json!(2);
+    event["source"]["owner"] = json!("observation");
+    event["event_type"] = json!("runner.observation.changed");
+    event["payload"] = json!({"observation":observed(1,"suspended")["observation"]});
+    p.notification(event.clone()).unwrap();
+    assert_eq!(p.snapshot.observation_serial, serial);
+    assert_eq!(p.snapshot.activity, Activity::Running);
+    p.request(None, "private").unwrap();
+    p.written_bytes = p.queued_bytes;
+    event["sequence"] = json!(3);
+    p.notification(event).unwrap();
+    assert_eq!(p.snapshot.activity, Activity::Suspended);
+    p.response(ordered(p.next, id, 3, "running")).unwrap();
+    assert_eq!(p.snapshot.activity, Activity::Running);
+    p.request(None, "private").unwrap();
+    p.pending.get_mut(&p.next).unwrap().started = Instant::now() - COMPLETION_TIMEOUT;
+    assert!(p.expire_completion());
+    assert!(p.snapshot.activity_current && !p.snapshot.observation_current);
+    p.request(Some("/status".into()), "private").unwrap();
+    p.response(ordered(p.next, id, 3, "running")).unwrap();
+    assert!(p.snapshot.observation_current && p.snapshot.observation_failure.is_none());
+
+    p.delivery_lost();
+    assert!(p.snapshot.delivery_incomplete && !p.snapshot.activity_current && p.snapshot.coverage.is_empty());
+    let renewed = next_retry(&mut p);
+    p.response(subscription_accepted(&renewed)).unwrap();
+    assert!(p.snapshot.delivery_incomplete);
+    next_retry(&mut p);
+    p.response(observed(p.next, "idle")).unwrap();
+    assert!(p.snapshot.activity_current && p.snapshot.observation_current && !p.snapshot.delivery_incomplete);
+}
+
+#[test]
+fn discovery_failure_has_one_retry_and_partial_activity_gets_one_repair() {
+    let mut p = Protocol::new(42, "expected".into());
+    p.hello(&hello()).unwrap();
+    p.request(None, "private").unwrap();
+    p.response(packet(p.next, "failure", "completed")).unwrap();
+    next_retry(&mut p);
+    p.response(packet(p.next, "failure", "completed")).unwrap();
+    assert!(follow_up(&mut p, Instant::now() + Duration::from_secs(9)).is_none());
+    let mut p = event_control();
+    let subscribe = next_retry(&mut p);
+    p.response(subscription_accepted(&subscribe)).unwrap();
+    next_retry(&mut p);
+    p.response(observed(p.next, "idle")).unwrap();
+    p.request(None, "private").unwrap();
+    let mut partial = observed(p.next, "running");
+    partial["observation_unavailable"] = json!(true);
+    p.response(partial).unwrap();
+    assert!(p.snapshot.activity_current && !p.snapshot.observation_current);
+    next_retry(&mut p);
+    p.response(observed(p.next, "running")).unwrap();
+    assert!(p.snapshot.observation_current);
 }
 
 fn observed(id: u64, activity: &str) -> Value {
@@ -641,7 +776,7 @@ fn queued_resume_waits_for_activity_and_late_receipt_cannot_restore_suspension()
     let subscribe = follow_up(&mut p, Instant::now()).unwrap();
     p.response(subscription_accepted(&subscribe)).unwrap();
     let baseline = follow_up(&mut p, Instant::now()).unwrap();
-    p.response(observed(baseline["request_id"].as_u64().unwrap(), "suspended")).unwrap();
+    p.response(ordered(baseline["request_id"].as_u64().unwrap(), 2, 0, "suspended")).unwrap();
     p.request(Some("/resume".into()), "private-key").unwrap();
     let resume = p.next;
     p.written_bytes = p.queued_bytes;
@@ -695,7 +830,7 @@ fn foreground_push_is_visible_before_the_blocked_observe_can_finish() {
     let subscribe = follow_up(&mut p, Instant::now()).unwrap();
     p.response(subscription_accepted(&subscribe)).unwrap();
     let baseline = follow_up(&mut p, Instant::now()).unwrap();
-    p.response(observed(baseline["request_id"].as_u64().unwrap(), "suspended")).unwrap();
+    p.response(ordered(baseline["request_id"].as_u64().unwrap(), 2, 0, "suspended")).unwrap();
     let mut event = hello();
     event["subscription_id"] = subscribe["request_id"].clone();
     event["source"] = json!({"kind":"runner","owner":"observation"});
@@ -705,12 +840,13 @@ fn foreground_push_is_visible_before_the_blocked_observe_can_finish() {
     event["sequence"] = json!(1);
     p.notification(event.clone()).unwrap();
     assert_eq!(p.snapshot.activity, Activity::Attention);
-    let read = follow_up(&mut p, Instant::now()).unwrap();
+    p.request(None, "private").unwrap();
+    let read = p.next;
     p.written_bytes = p.queued_bytes;
     event["payload"]["observation"]["activity"] = json!("running");
     event["sequence"] = json!(2);
     p.notification(event).unwrap();
-    p.response(observed(read["request_id"].as_u64().unwrap(), "suspended")).unwrap();
+    p.response(observed(read, "suspended")).unwrap();
     assert_eq!(p.snapshot.activity, Activity::Running);
 }
 

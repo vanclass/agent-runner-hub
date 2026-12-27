@@ -62,7 +62,7 @@ impl Launch {
         Ok(Self { read, write, children: vec![input, output], session, key, runner_root })
     }
     pub fn bind_with_updates(mut self, pid: u32, clipboard: bool,
-        notify: impl Fn(Update) + Send + 'static) -> Arc<Client> {
+        notify: impl Fn(Update) -> bool + Send + 'static) -> Arc<Client> {
         // Release redundant child endpoints immediately after CreateProcessW, before any hello wait.
         self.children.clear();
         let state = Arc::new(Mutex::new((Snapshot::default(), None)));
@@ -76,15 +76,22 @@ impl Launch {
             let mut protocol = Protocol::new(pid, self.session);
             protocol.images = worker_images;
             protocol.snapshot.features.runner_root = self.runner_root;
-            let snapshot = |protocol: &Protocol| {
+            let send_snapshot = |protocol: &mut Protocol| {
+                protocol.snapshot.delivery_serial += 1;
                 let mut snapshot = publish(&worker_state, protocol);
                 snapshot.clipboard_staging = clipboard && snapshot.state == "ready"
                     && snapshot.references.capability.is_some();
-                notify(Update::Snapshot { snapshot });
+                notify(Update::Snapshot { snapshot })
+            };
+            let snapshot = |protocol: &mut Protocol| {
+                if send_snapshot(protocol) {
+                    protocol.delivery_lost();
+                    send_snapshot(protocol);
+                }
             };
             let result = serve(&self.read, &self.write, &mut protocol, &self.key, receive, &worker_stop, &snapshot, &notify);
             protocol.disconnect(result.err().as_deref().unwrap_or("Runner control closed"));
-            snapshot(&protocol);
+            snapshot(&mut protocol);
             // The key is retained only by this native worker for authenticated requests.
             unsafe { self.key.as_bytes_mut().fill(0); }
         });
@@ -206,7 +213,7 @@ fn publish(state: &Mutex<Published>, protocol: &Protocol) -> Snapshot {
 
 fn serve(read: &OwnedHandle, write: &OwnedHandle, protocol: &mut Protocol, key: &str,
     receive: mpsc::Receiver<QueuedRequest>, stopped: &AtomicBool,
-    snapshot: &impl Fn(&Protocol), notify: &impl Fn(Update)) -> Result<(), String> {
+    snapshot: &impl Fn(&mut Protocol), notify: &impl Fn(Update) -> bool) -> Result<(), String> {
     let mut incoming = Vec::<u8>::new();
     let mut outgoing = Vec::<u8>::new();
     let mut deferred = std::collections::VecDeque::new();
@@ -238,12 +245,19 @@ fn serve(read: &OwnedHandle, write: &OwnedHandle, protocol: &mut Protocol, key: 
                     if let Some(update) = protocol.activity_changed(&packet) { notify(update); }
                 } else if packet["event"] == "notification" {
                     let serial = protocol.snapshot.observation_serial;
+                    let current = protocol.snapshot.observation_current;
                     let subscription = protocol.snapshot.subscription;
                     let event = protocol.notification(packet)?;
-                    if protocol.snapshot.observation_serial != serial || protocol.snapshot.subscription != subscription {
+                    if protocol.snapshot.observation_serial != serial || protocol.snapshot.subscription != subscription
+                        || current != protocol.snapshot.observation_current {
                         snapshot(protocol);
                     }
-                    if let Some(notification) = event { notify(Update::Notification { notification }); }
+                    if let Some(notification) = event {
+                        if notify(Update::Notification { notification }) {
+                            protocol.delivery_lost();
+                            snapshot(protocol);
+                        }
+                    }
                 } else {
                     let quiet = packet["request_id"].as_u64().and_then(|id| protocol.pending.get(&id))
                         .is_some_and(|p| matches!(p.kind, super::RequestKind::Image | super::RequestKind::Presentation | super::RequestKind::Geometry));

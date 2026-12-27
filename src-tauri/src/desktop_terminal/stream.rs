@@ -241,26 +241,28 @@ impl Stream {
         }
     }
 
-    pub fn control(&self, mut update: control::Update) {
+    // Return loss synchronously to the control owner so it can retire coverage
+    // before publishing any further snapshots, including attachment seeds.
+    pub fn control(&self, update: control::Update) -> bool {
         let mut state = self.history.lock().unwrap();
         if let control::Update::Snapshot { snapshot } = &update {
             for receipt in state.receipts.iter_mut().filter(|r| r.outcome.is_none()) { receipt.observe(snapshot); }
         }
-        let Some(sub) = state.subscriber.as_mut() else { return; };
+        let Some(sub) = state.subscriber.as_mut() else { return false; };
         // Advisory wakeups cannot displace control observations or command receipts.
         if matches!(update, control::Update::ActivityChanged { .. }) {
             sub.activity = Some(update);
             self.signal();
-            return;
+            return false;
         }
         if sub.updates.len() == CONTROL_BACKLOG {
-            sub.updates.pop_front();
-            if let control::Update::Snapshot { snapshot } = &mut update {
-                snapshot.delivery_incomplete = true;
-            }
+            sub.updates.clear();
+            sub.include_admissions = true;
+            return true;
         }
         sub.updates.push_back(update);
         self.signal();
+        false
     }
 
     pub fn failed(&self) -> bool {

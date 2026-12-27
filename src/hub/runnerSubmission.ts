@@ -188,6 +188,10 @@ function workOutcome(work: WorkAttempt['work']) {
 export function presentSubmission(notifications: RunnerStatusNotifications, control: RunnerControl,
   receipt: SubmissionReceipt, name: string) {
   const { state, detail } = submissionOutcome(control, receipt, name);
+  const command = 'state' in receipt && receipt.state === 'completed' && receipt.result?.command.trim().split(/\s+/)[0];
+  const target = command && 'taskNumber' in receipt && receipt.taskNumber && control.authenticatedConnection
+    ? JSON.stringify([control.authenticatedConnection, receipt.taskNumber]) : undefined;
+  if (target && (command === '/resume' || command === '/finalize')) notifications.supersedeResume(target);
   if ('brief' in receipt && typeof detail === 'object' && detail.key === 'brief.pending') {
     notifications.remove(receipt);
   } else if (state === 'rejected') {
@@ -196,6 +200,7 @@ export function presentSubmission(notifications: RunnerStatusNotifications, cont
       && runnerOwnsPresentation(submissionDisposition(control, receipt));
     if (redundant()) notifications.remove(receipt);
     else notifications.publish(receipt, {
+      resumeTarget: command === '/resume' ? target : undefined,
       text: 'notSent' in receipt && typeof detail === 'object' && detail.key === 'work.rejected'
         ? msg('lifecycle.submissionRejected', { code: detail.values?.code }) : msg('lifecycle.submissionResult', { detail }),
     }, undefined, redundant);

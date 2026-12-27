@@ -584,6 +584,48 @@ test('Runner tab menu Finalize approves once and preserves the suspended Runner 
   await expect(page.locator('.pending-attachments')).toContainText('keep.txt');
 });
 
+test('7374 resume failure yields to approved Finalize and cleanup survives observation delay', async ({ page }) => {
+  const id = await setup(page);
+  await installDetach(page, 'task-run');
+  await advertiseTaskActions(page, true);
+  await approveFixture(page);
+  await state(page, { resume: true });
+  await tabAction(row(page), 'resume');
+  await expect.poll(() => commandLog(page)).toEqual([{ id, command: '/resume' }]);
+  const code = 'COMPLETION_ACCEPTANCE_VALIDATOR_NOT_CURRENT';
+  await state(page, { command: '/resume', receipt: 'FAILURE', result: { state: 'failure', code } });
+  const card = text => page.locator('.runner-output-diagnostic').filter({ hasText: text });
+  await expect(card(code)).toBeVisible();
+  await tabAction(row(page), 'finalize');
+  await confirmFinalize(page);
+  await expect.poll(() => page.evaluate(() => window.finalizeCalls.length)).toBe(2);
+  await expect(card(code)).toHaveCount(0);
+  const marker = row(page).locator('.status-dot');
+  const transition = phase => page.evaluate(async ({ id, phase }) => {
+    const f = window.__nativeFixture, c = f.sessions.get(id).control;
+    c.activity = phase === 'resolver' ? 'running' : 'idle';
+    c.activityCurrent = true;
+    c.unverified = phase === 'timeout';
+    c.observationFailure = c.unverified
+      ? { requestId: 216, status: 'timeout', code: 'CONTROL_COMPLETION_TIMEOUT' } : null;
+    c.observation.task_operations = [{ kind: 'finalize', operation_id: 'original', task_number: '7',
+      task_workload_id: 'workload-1', outcome: phase === 'done' ? 'succeeded' : 'pending',
+      ...(phase === 'publication' && { published_revision: 'abc', delegated_settlement: true }) }];
+    await f.publish(id);
+  }, { id, phase });
+  for (const phase of ['resolver', 'timeout', 'gap', 'publication']) {
+    await transition(phase);
+    await expect(marker).toHaveAccessibleName('Running');
+    await expect(card('CONTROL_COMPLETION_TIMEOUT')).toHaveCount(phase === 'timeout' ? 1 : 0);
+  }
+  const menu = await openTabMenu(row(page));
+  await expect(menu.getByRole('menuitem', { name: 'Schedule Restart', exact: true })).toBeVisible();
+  await transition('done');
+  await expect(marker).toHaveAccessibleName('Verified idle');
+  await expect(menu.getByRole('menuitem', { name: 'Restart', exact: true })).toBeVisible();
+  await expect(card(code)).toHaveCount(0);
+});
+
 test('Separate Finalize failures retain each release diagnostic once', async ({ page }) => {
   const id = await setup(page, 1, { captureHubLog: true });
   await installDetach(page, 'task-run');

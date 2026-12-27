@@ -274,6 +274,7 @@ fn authenticated_roundtrip(observation_failure: bool) {
         if let control::Update::Notification { notification } = update {
             if notification.topic == "account.usage.changed" { let _ = usage_tx.send(notification.payload); }
         }
+        false
     });
     drop(pair.slave);
     let deadline = Instant::now() + Duration::from_secs(10);

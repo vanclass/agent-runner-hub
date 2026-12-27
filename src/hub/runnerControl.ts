@@ -96,6 +96,7 @@ export type RunnerActivity = 'idle' | 'running' | 'attention' | 'suspended' | 'm
 
 export type ControlSnapshot = { task_operations?: TaskOperation[]; state: 'connecting' | 'ready' | 'disconnected';
   activity?: RunnerActivity;
+  activityCurrent?: boolean; deliverySerial?: number;
   observation?: RunnerObservation; results: ControlResult[]; detail?: HubText;
   runnerSessionId?: string | null;
   observationFailure?: { decodeError?: string; requestId: number; status: string; phase: string | null; code: string | null } | null;
@@ -116,17 +117,29 @@ export class RunnerControl {
   readonly typedRun: RunnerTypedRun;
   readonly recovery: RunnerRecovery;
   snapshot: ControlSnapshot = { state: 'connecting', results: [] };
-  // Presentation only. Admission always reads the current authenticated snapshot.
-  private retainedActivity?: Pick<ControlSnapshot, 'activity' | 'observation'>;
+  get activityCurrent() {
+    const s = this.snapshot;
+    return s.state === 'ready' && !s.deliveryIncomplete && this.covers('runner.observation.changed')
+      && (s.activityCurrent ?? (s.observationCurrent || !s.observation));
+  }
   get activityPresentation() {
-    const presentation = this.retainedActivity ?? this.snapshot;
-    // A covered partial observation can publish activity without a command catalog.
-    const currentPartial = this.snapshot.state === 'ready' && !this.snapshot.observation
-      && this.snapshot.activity === 'running' && !this.snapshot.observationFailure
-      && this.covers('runner.observation.changed');
-    if (presentation.activity === 'running' && (this.snapshot.deliveryIncomplete || !this.observationFresh && !currentPartial))
+    const { activity, observation } = this.snapshot;
+    if (!this.activityCurrent) return { activity: 'unknown' as const, observation: undefined };
+    if (activity !== 'attention' && activity !== 'mixed' && this.operations.executing)
+      return { activity: 'running' as const, observation };
+    if (observation?.run_mode === 'issue-run') {
+      const { issue_run_user_action: action, issue_run_execution: interpreter,
+        issue_run_execution_ownership: owner } = observation;
+      const signals = [action, interpreter, owner].filter(signal => signal?.issue_run_id);
+      if (signals.some(signal => signal?.issue_run_id !== signals[0]?.issue_run_id
+        || signal?.state_revision != null && signals[0]?.state_revision != null
+          && signal.state_revision !== signals[0].state_revision))
+        return { activity: 'unknown' as const, observation: undefined };
+    }
+    if (activity === 'idle' && observation && (executionActive(observation)
+      || observation.run_mode === 'issue-run' && observation.issue_run_execution_ownership?.status === 'present'))
       return { activity: 'unknown' as const, observation: undefined };
-    return presentation;
+    return { activity, observation };
   }
   private assignment = false;
   private closing = false;
@@ -299,15 +312,20 @@ export class RunnerControl {
     const available = () => this.snapshot.state === 'ready' && !this.work.busy && !this.config.busy;
     if (reuseCurrent && this.observationFresh && available()) return this.snapshot;
     const after = this.snapshot.observationSerial ?? 0, failed = this.snapshot.observationFailure?.requestId;
+    const binding = this.authenticatedConnection;
+    const current = () => same(binding, this.authenticatedConnection);
+    const recovered = () => this.snapshot.observationCurrent && (this.snapshot.observationSerial ?? 0) > after;
     if (this.snapshot.state === 'ready' && this.id) {
       try { await invoke('runner_refresh_observation', { id: this.id }); }
-      catch (reason) { this.refreshDiagnostic = String(reason); this.changed(); throw reason; }
-      const snapshot = await this.when(() => this.snapshot.state === 'disconnected'
+      catch (reason) {
+        if (current() && !recovered()) { this.refreshDiagnostic = String(reason); this.changed(); }
+        throw reason;
+      }
+      const snapshot = await this.when(() => !current() || this.snapshot.state === 'disconnected'
         || this.snapshot.observationFailure && this.snapshot.observationFailure.requestId !== failed
-        ? false : available() && this.snapshot.observationCurrent
-          && (this.snapshot.observationSerial ?? 0) > after ? this.snapshot : undefined, timeout);
+        ? false : available() && recovered() ? this.snapshot : undefined, timeout);
       if (snapshot) return snapshot;
-      if (snapshot === undefined) {
+      if (snapshot === undefined && current() && !recovered()) {
         this.refreshDiagnostic = msg('runtime.control.freshUnavailable');
         this.changed();
       }
@@ -315,7 +333,7 @@ export class RunnerControl {
     throw new HubError(this.snapshot.detail || this.observationDiagnostic || msg('runtime.control.freshUnavailable'));
   }
   get observationFresh() {
-    return this.snapshot.state === 'ready' && this.snapshot.observationCurrent === true
+    return this.snapshot.state === 'ready' && !this.snapshot.deliveryIncomplete && this.snapshot.observationCurrent === true
       && this.covers('runner.observation.changed');
   }
   get recoveryExecutingMode() {
@@ -374,21 +392,19 @@ export class RunnerControl {
     }
     const { snapshot } = update;
     const previous = this.snapshot;
-    const previousPresentation = this.activityPresentation;
     // A successor hello rotates presentationGeneration even when feature
     // receipts survive. Equal serials still carry independent control updates.
     const generation = snapshot.presentationGeneration ?? 0;
     const current = previous.presentationGeneration ?? 0;
     if (generation < current || generation === current && (
+      snapshot.deliverySerial !== undefined && previous.deliverySerial !== undefined
+        && snapshot.deliverySerial < previous.deliverySerial ||
       snapshot.runnerSessionId && previous.runnerSessionId && snapshot.runnerSessionId !== previous.runnerSessionId
       || (snapshot.observationSerial ?? 0) < (previous.observationSerial ?? 0)
     )) return;
     const lost = snapshot.state === 'disconnected';
-    if (generation !== current || previous.runnerSessionId !== snapshot.runnerSessionId && !lost) {
-      this.retainedActivity = undefined;
-    } else if (lost || snapshot.activity === 'unknown' && (snapshot.deliveryIncomplete || snapshot.observationFailure)) {
-      if (previous.activity && previous.activity !== 'unknown') this.retainedActivity ??= previous;
-    } else this.retainedActivity = undefined;
+    const rotated = generation !== current || previous.runnerSessionId !== snapshot.runnerSessionId;
+    if (rotated) this.refreshDiagnostic = '';
     if (lost) {
       this.stop(snapshot.detail ?? msg('runtime.control.unavailable'), snapshot);
       return;
@@ -415,24 +431,28 @@ export class RunnerControl {
         || !same(previous.observation?.issue_run_execution_ownership, ownership)
       )
     )) snapshot.observation = { ...snapshot.observation, issue_run_execution_ownership: undefined };
-    if (regressedWait && snapshot.observation) {
-      snapshot.observation = { ...snapshot.observation, issue_run_user_action: before };
+    if (regressedWait) {
+      // Retain the accepted sample as a unit. Never splice old actions into new ownership.
+      snapshot.observation = previous.observation?.issue_run_execution_ownership?.status === 'absent'
+        ? { ...previous.observation, issue_run_execution_ownership: undefined } : previous.observation;
       snapshot.activity = previous.activity;
-      // Mixed counts belong to the accepted revision. Keep them out of command and restart decisions.
-      if (previous.activity === 'mixed') this.retainedActivity = previousPresentation;
+      snapshot.activityCurrent = this.activityCurrent && snapshot.subscription === previous.subscription
+        && snapshot.features?.generation === previous.features?.generation;
+      snapshot.observationCurrent = false;
     }
     this.snapshot = snapshot;
     if (this.taskTabAction?.settlement && !same(this.taskTabAction.settlement, this.authenticatedConnection))
       this.taskTabAction = undefined;
     this.operations.observe(this.id, snapshot);
-    if (snapshot.observationSerial !== previous.observationSerial) this.refreshDiagnostic = '';
+    if (this.observationFresh && snapshot.observationSerial !== previous.observationSerial)
+      this.refreshDiagnostic = '';
     const subscriptionChanged = (snapshot.subscription ?? null) !== (previous.subscription ?? null);
     if (subscriptionChanged || this.covers('recovery.changed') !== !!previous.coverage?.includes('recovery.changed')
       || snapshot.features?.generation !== previous.features?.generation
       || snapshot.presentationGeneration !== previous.presentationGeneration
       || snapshot.runnerSessionId !== previous.runnerSessionId) this.recovery.invalidate();
-    const workCovered = this.covers('work.changed');
-    if (subscriptionChanged || workCovered !== !!previous.coverage?.includes('work.changed'))
+    const workCovered = !snapshot.deliveryIncomplete && this.covers('work.changed');
+    if (rotated || subscriptionChanged || workCovered !== (!previous.deliveryIncomplete && !!previous.coverage?.includes('work.changed')))
       this.work.coverageChanged(workCovered);
     if (subscriptionChanged || snapshot.runnerSessionId !== previous.runnerSessionId ||
       snapshot.presentationGeneration !== previous.presentationGeneration) {
@@ -469,7 +489,7 @@ export class RunnerControl {
     this.config.prepareOptions();
   }
   private receiveEvent({ topic, payload }: RunnerNotification) {
-    if (!this.covers(topic)) return;
+    if (this.snapshot.deliveryIncomplete || !this.covers(topic)) return;
     switch (topic) {
       case 'account.usage.changed': this.accountUsage.receive(payload); return;
       case 'work.changed': this.work.receive(payload); break;

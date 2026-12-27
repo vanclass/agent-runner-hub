@@ -195,6 +195,34 @@ test('Issue roots, repeated roles, frozen caller and exact retirement', async ({
   await expect(panel).toHaveCount(0);
 });
 
+test('ir-197 preparation keeps parent progress without inventing a child execution', async ({ page }) => {
+  const issue = activity('i', 'issue', 'issue_run', { run_id: 'ir-197' }, 'Work Group preparation');
+  await install(page, [issue]);
+  const panel = page.locator('.execution-activity'), marker = page.locator('.runner-row .status-dot');
+  const sample = status => page.evaluate(async status => {
+    const f = window.__nativeFixture, s = window.visibleSession, id = s.control.sessionId;
+    const { control, feature } = f.sessions.get(id);
+    feature.config.current.run_mode = 'issue-run';
+    const binding = { issue_run_id: 'ir-197', state_revision: 33 };
+    control.activity = status === 'present' ? 'running' : 'idle';
+    Object.assign(control.observation, {
+      issue_run_user_action: { ...binding, schema_version: 'issue-run-user-action-v1', status: 'not_required', requirements: [] },
+      issue_run_execution: { ...binding, schema_version: 'issue-run-execution-v1', status: 'idle', interpreter: null },
+      issue_run_execution_ownership: { ...binding, schema_version: 'issue-run-execution-ownership-v1', status },
+    });
+    await f.publish(id);
+    return s.actions.restart;
+  }, status);
+  expect(await sample('absent')).toBe('available');
+  expect(await sample('present')).toBe('deferred');
+  await expect(marker).toHaveAccessibleName('Running');
+  await expect(panel.locator('.execution-row')).toHaveCount(1);
+  await expect(panel).toContainText('Work Group preparation');
+  await expect(panel).not.toContainText('Interpreter');
+  expect(await sample('absent')).toBe('available');
+  await expect(marker).toHaveAccessibleName('Verified idle');
+});
+
 test('Issue ir-197, independent group generations and recovery wording', async ({ page }, info) => {
   const panel = page.locator('.execution-activity'), primary = panel.locator(':scope > button');
   const issue = activity('i', 'issue', 'issue_run', { run_id: 'ir-197' },

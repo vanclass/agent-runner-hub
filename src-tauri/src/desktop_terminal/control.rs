@@ -329,6 +329,8 @@ pub struct Snapshot {
     pub unavailable_operations: Option<Vec<work::TaskOperation>>,
     pub runner_session_id: Option<String>,
     pub activity: Activity,
+    pub activity_current: bool,
+    pub delivery_serial: u64,
     pub observation_serial: u64, pub observation_age_ms: Option<u64>,
     pub observation_current: bool, pub coverage: Vec<String>, pub subscription: Option<u64>,
     pub delivery_incomplete: bool, pub control_failure: Option<String>,
@@ -349,6 +351,7 @@ pub struct Snapshot {
 impl Default for Snapshot {
     fn default() -> Self {
         Self { state: "connecting".into(), observation: None, unavailable_operations: None, runner_session_id: None, activity: Activity::Unknown, observation_serial: 0,
+            activity_current: false, delivery_serial: 0,
             observation_age_ms: None, results: Vec::new(), detail: None, observation_failure: None,
             observation_current: false, coverage: Vec::new(), subscription: None,
             delivery_incomplete: false, control_failure: None,
@@ -455,6 +458,9 @@ impl Protocol {
         self.snapshot.state = "connecting".into();
         self.snapshot.observation = None;
         self.snapshot.activity = Activity::Unknown;
+        self.snapshot.observation_failure = None;
+        self.snapshot.unavailable_operations = None;
+        self.snapshot.control_failure = None;
         self.observed_at = None;
         self.close_event_delivery();
         #[cfg(windows)]
@@ -650,7 +656,14 @@ impl Protocol {
         if pending.kind == RequestKind::Subscribe && state == "pending-interaction" {
             return Err("Unexpected Runner event subscription interaction");
         }
-        let superseded = id <= self.observation_request_cutoff || self.awaiting_event_coverage();
+        let cursor = self.observation_cursor(&packet);
+        let sample = finished && state == "accepted" && (observing || pending.command.is_some()
+            || pending.reference.is_some()) && (!packet["observation"].is_null() || packet["observation_unavailable"] == true);
+        let ambiguous = sample && !self.awaiting_event_coverage()
+            && (self.concurrent_sample(id, cursor)
+                || id > self.observation_request_cutoff && self.older_issue_sample(&packet["observation"]));
+        let superseded = ambiguous || id <= self.observation_request_cutoff || self.awaiting_event_coverage()
+            || self.fenced_by_event(id, cursor);
         let operation_observation = finished && !superseded && state == "accepted"
             && (pending.command.is_some() || pending.reference.is_some())
             && (!packet["observation"].is_null() || packet["observation_unavailable"] == true);
@@ -665,7 +678,7 @@ impl Protocol {
                 }
             }
             if observed {
-                self.snapshot.observation_failure = None;
+                if self.snapshot.observation.is_some() { self.snapshot.observation_failure = None; }
                 self.snapshot.observation_serial += 1;
                 self.observation_request_cutoff = id;
                 if self.snapshot.observation.is_none() { self.snapshot.observation_current = false; }
@@ -761,16 +774,18 @@ impl Protocol {
             }
         }
         if observed && ((observing && finished && !superseded) || operation_observation) {
-            self.accepted_reply();
+            self.accepted_reply(cursor);
         }
         if observing && finished {
             self.observation_finished(id, observed, superseded);
-            if observed && !(pending_expired && superseded) {
+            if observed && !superseded && self.snapshot.observation.is_some() {
                 self.discover_capabilities(&packet["capabilities"]);
                 self.discover_events(&packet["capabilities"]);
             }
         }
-        if operation_observation && observed { self.refresh_unknown_observation(); }
+        if operation_observation && observed { self.complete_observation(); }
+        if ambiguous { self.confirm_observation(); }
+        if observing && finished && self.snapshot.observation.is_none() { self.retry_discovery(); }
         self.cancel_unknown_refresh();
         Ok(())
     }
@@ -834,7 +849,9 @@ impl Protocol {
         if !self.expired() { return false; }
         let (id, pending) = self.completion_head().unwrap();
         const CODE: &str = "CONTROL_COMPLETION_TIMEOUT";
-        if pending.kind == RequestKind::Observe && id > self.observation_request_cutoff {
+        if pending.kind == RequestKind::Observe && id > self.observation_request_cutoff
+            && !self.fenced_by_event(id, None) {
+            self.retry_discovery();
             self.snapshot.observation_current = false;
             self.snapshot.observation_failure = Some(ObservationFailure {
                 decode_error: None, request_id: id, status: "timeout".into(), phase: None, code: Some(CODE.into()),

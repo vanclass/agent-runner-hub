@@ -38,14 +38,26 @@ function issueOwnershipForRestart(observation: RunnerObservation): IssueOwnershi
 export type RestartDecision = 'available' | 'deferred' | 'unverified' | 'blocked' | 'unavailable';
 
 export function restartDecision(control: Pick<RunnerSession['control'],
-  'snapshot' | 'authenticatedConnection' | 'observationFresh' | 'work'>, reserved: boolean): RestartDecision {
+  'snapshot' | 'authenticatedConnection' | 'observationFresh' | 'activityCurrent' | 'work' | 'operations'>,
+  reserved: boolean): RestartDecision {
   const { observation, deliveryIncomplete, activity } = control.snapshot;
-  if (!control.authenticatedConnection || !observation) return 'unverified';
+  if (!control.authenticatedConnection) return 'unverified';
+  // An authenticated operation is open across Resolver gaps and cleanup.
+  // A submitted request alone never enters this inventory.
+  if (control.operations.observedPending || control.activityCurrent && activity === 'running') return 'deferred';
+  if (!observation) return control.work.restartEvidence === 'running' ? 'deferred' : 'unverified';
   const { execution } = observation;
   const ownership = issueOwnershipForRestart(observation);
   const issueBusy = observation.run_mode === 'issue-run' && (ownership?.status === 'present' || activity === 'mixed'
     || execution.work_blocker === 'execution' || execution.work_disposition === 'executing');
-  if (control.observationFresh && (issueBusy || executionActive(observation, activity))) return 'deferred';
+  const restart = observation.commands.find(command => command.id === 'restart' || command.text === '/restart');
+  // Runner projects localized availability text. Only this denial explicitly
+  // asserts a live owner. Launch support and settled-control denials do not.
+  const liveOwner = restart?.enabled === false && [
+    '/restart requires no live Runner-owned execution',
+    '/restart를 사용하려면 Runner 소유 실행이 모두 종료되어야 합니다',
+  ].includes(restart.disabled_reason);
+  if (control.activityCurrent && (liveOwner || issueBusy || executionActive(observation, activity))) return 'deferred';
   const current = control.observationFresh && !deliveryIncomplete && execution.lifecycle_state !== 'UNKNOWN';
   const settling = execution.work_blocker === 'release' || execution.work_blocker === 'post_run_action';
   // An existing reservation still requires whole-Work settlement.
@@ -53,7 +65,8 @@ export function restartDecision(control: Pick<RunnerSession['control'],
     && execution.owned_execution_alive === false && execution.lifecycle_state
     ? control.work.restartEvidenceFor(ownership) : control.work.restartEvidence;
   if (evidence === 'running') return 'deferred';
-  if (!current || evidence === 'unverified' || ownership?.status === 'unknown') return 'unverified';
+  if (!current || evidence === 'unverified' || ownership?.status === 'unknown' || activity === 'unknown')
+    return 'unverified';
   if (reserved && settling) return 'deferred';
   return 'available';
 }

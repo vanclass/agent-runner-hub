@@ -36,9 +36,10 @@ export function operationFailed(operation: unknown) {
 export class TaskOperations {
   private scope?: string;
   private subscription?: number | null;
+  private needsBaseline = true;
+  private observationSerial?: number;
   private connected = false;
-  private readonly observed = new Map<string, TaskOperation>();
-  private generation?: number;
+  private readonly observed = new Map<string, TaskOperation & { executing?: boolean }>();
   private publicationSupported = false;
   private readonly returned: { key: string; item: TaskOperation; completion: boolean }[] = [];
   private readonly outstanding = new Set<number>();
@@ -49,22 +50,20 @@ export class TaskOperations {
       this.connected = false;
       return;
     }
-    const scope = JSON.stringify([session, runnerSessionId]);
+    const scope = JSON.stringify([session, runnerSessionId, snapshot.presentationGeneration, features.generation]);
     this.publicationSupported = features.work?.pending_publication_revision === true;
     if (scope !== this.scope) {
       this.scope = scope;
       this.connected = false;
       this.observed.clear();
+      this.observationSerial = undefined;
       this.returned.length = 0;
-      this.generation = undefined;
-    }
-    if (features.generation !== this.generation) {
-      this.generation = features.generation;
-      this.connected = false;
       this.outstanding.clear();
     }
     const baseline = !this.connected || this.subscription !== subscription;
-    this.connected = !snapshot.deliveryIncomplete && (!!snapshot.observationCurrent || !!snapshot.task_operations);
+    this.needsBaseline ||= baseline || !!snapshot.deliveryIncomplete;
+    this.connected = !snapshot.deliveryIncomplete && !!snapshot.coverage?.includes('work.operation.changed');
+    if (baseline && this.connected) this.outstanding.clear();
     this.subscription = subscription;
     for (const result of snapshot.results) {
       const command = result.command.trim().split(/\s+/)[0];
@@ -76,8 +75,31 @@ export class TaskOperations {
         && (result.operation === 'workload.settle' || result.operation === 'workload.finalize'))
         this.receipt(result, result.operation.slice('workload.'.length),
           record(result.reply) ? result.reply.task_operation : undefined, baseline);
-    if (this.connected) {
-      for (const item of observation?.task_operations ?? snapshot.task_operations ?? []) this.receive(item, baseline);
+    const rows = observation?.task_operations ?? snapshot.task_operations;
+    const complete = snapshot.observationCurrent && snapshot.coverage?.includes('runner.observation.changed');
+    if (!snapshot.deliveryIncomplete && rows && (complete || !observation)
+      && (baseline || snapshot.observationSerial !== this.observationSerial || snapshot.observationSerial === undefined)) {
+      this.observationSerial = snapshot.observationSerial;
+      if (this.needsBaseline && complete) {
+        // The restored inventory includes every open operation, but only the
+        // latest terminal receipt per kind. Earlier completions can be lost.
+        const inventory = new Set(rows.map(row => row.operation_id));
+        for (const [id, item] of this.observed) {
+          // Omission proves release, never success. Preserve the ID against
+          // delayed pending receipts, and accept a later definitive outcome.
+          if (item.outcome === 'pending' && !inventory.has(id)) item.outcome = 'unknown';
+        }
+        this.needsBaseline = false;
+      }
+      const restart = observation?.commands.find(c => c.id === 'restart' || c.text === '/restart');
+      const settledControlRequired = restart?.enabled === false && [
+        '/restart requires all control transitions and automatic continuation to be settled',
+        '/restart를 사용하려면 제어 전환과 자동 계속 실행이 모두 정리되어야 합니다',
+      ].includes(restart.disabled_reason);
+      for (const item of rows) {
+        this.receive(item, baseline, snapshot.activity === 'running'
+          || settledControlRequired && !observation?.attention.foreground_interaction_active);
+      }
     }
   }
 
@@ -95,8 +117,15 @@ export class TaskOperations {
   }
   get observedPending() { return [...this.observed.values()].some(item => item.outcome === 'pending'); }
   get processing() { return this.outstanding.size > 0 || this.observedPending; }
+  get pendingOperations() {
+    return [...this.observed.values()].filter(item => item.outcome === 'pending');
+  }
+  get executing() {
+    return this.connected && this.pendingOperations.some(item =>
+      item.executing || item.published_revision || item.delegated_settlement);
+  }
 
-  receive(value: unknown, historical = false) {
+  receive(value: unknown, historical = false, executing = false) {
     if (!this.scope || !record(value) || typeof value.operation_id !== 'string' || !value.operation_id.trim()
       || value.kind !== 'finalize' && value.kind !== 'settle'
       || !['pending', 'succeeded', 'failed', 'retained', 'rejected', 'cancelled', 'unknown'].includes(String(value.outcome))) return;
@@ -105,12 +134,13 @@ export class TaskOperations {
     if (prior && (prior.kind !== item.kind
       || prior.task_number && item.task_number && prior.task_number !== item.task_number
       || prior.task_workload_id && item.task_workload_id && prior.task_workload_id !== item.task_workload_id)) return;
-    const terminal = prior && prior.outcome !== 'pending';
+    const terminal = prior && prior.outcome !== 'pending'
+      && (prior.outcome !== 'unknown' || item.outcome === 'pending' || item.outcome === 'unknown');
     const revision = prior?.published_revision || (typeof item.published_revision === 'string'
       && item.published_revision.trim() ? item.published_revision : undefined);
     const merged = terminal ? { ...item, ...prior, published_revision: revision }
       : { ...prior, ...item, published_revision: revision };
-    this.observed.set(item.operation_id, merged);
+    this.observed.set(item.operation_id, { ...merged, executing: executing || prior?.executing });
     if (historical && prior?.outcome !== 'pending') return;
 
     const key = JSON.stringify(['operation', this.scope, item.operation_id]);

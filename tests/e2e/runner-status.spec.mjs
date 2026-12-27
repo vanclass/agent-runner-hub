@@ -95,7 +95,7 @@ test('runner sidebar follows reported activity through preparation, execution, s
   await set('attention', { partial: true, failure: true });
   await expect(marker).toHaveAccessibleName('Needs attention');
   await set('unknown', { partial: true, failure: true, incomplete: true });
-  await expect(marker).toHaveAccessibleName('Needs attention');
+  await expect(marker).toHaveAccessibleName('Synchronizing status');
   await set('running', { partial: true, incomplete: true });
   await expect(marker).toHaveAccessibleName('Synchronizing status');
   await set('running', { partial: true });
@@ -121,7 +121,7 @@ test('runner sidebar follows reported activity through preparation, execution, s
   await set('mixed', { groups: { active: 1, suspended: 2 } });
   await expect(marker).toHaveAccessibleName('Mixed · Running 1 · Suspended 2');
   await set('unknown', { groups: { active: 1, suspended: 2 }, incomplete: true });
-  await expect(marker).toHaveAccessibleName('Mixed · Running 1 · Suspended 2');
+  await expect(marker).toHaveAccessibleName('Synchronizing status');
   await set('suspended');
   await expect(marker).toHaveAccessibleName('Suspended');
   await set('idle', { groups: { active: 2, suspended: 1 } });
@@ -161,10 +161,10 @@ test('IssueRun keeps mixed counts with the accepted activity when an older revis
   await publish(12, 'mixed', { active: 2, suspended: 1 });
   await expect(marker).toHaveAccessibleName('Mixed · Running 2 · Suspended 1');
   await publish(11, 'running');
-  await expect(marker).toHaveAttribute('aria-description', 'sample 11');
+  await expect(marker).not.toHaveAttribute('aria-description', 'sample 11');
   await expect(marker).toHaveAccessibleName('Mixed · Running 2 · Suspended 1');
   await publish(10, 'mixed', { active: 1, suspended: 3 });
-  await expect(marker).toHaveAttribute('aria-description', 'sample 10');
+  await expect(marker).not.toHaveAttribute('aria-description', 'sample 10');
   await expect(marker).toHaveAccessibleName('Mixed · Running 2 · Suspended 1');
   await publish(13, 'running');
   await expect(marker).toHaveAccessibleName('Running');
@@ -177,13 +177,43 @@ test('IssueRun keeps mixed counts with the accepted activity when an older revis
     control.observation.execution.lifecycle_state = 'INTERACTIVE_READY';
   });
   await publish(59, 'idle');
-  await expect(marker).toHaveAttribute('aria-description', 'sample 59');
+  await expect(marker).not.toHaveAttribute('aria-description', 'sample 59');
   await expect(marker).toHaveAccessibleName('Suspended');
   await publish(61, 'idle');
   await expect(marker).toHaveAccessibleName('Verified idle');
   await expect(page.locator('.unread-completion')).toHaveCount(0);
   await publish(62, 'running');
   await expect(marker).toHaveAccessibleName('Running');
+});
+
+test('conflicting Issue evidence and disconnection cannot display verified idle or running', async ({ page }) => {
+  await transport(page, undefined, { auto: true, work: true });
+  await configure(page); await create(page);
+  const marker = page.locator('.runner-row .status-dot');
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture, { control, feature } = f.sessions.get('pty-1');
+    feature.config.current.run_mode = 'issue-run';
+    control.activity = 'running';
+    control.observation.issue_run_execution_ownership = { schema_version: 'issue-run-execution-ownership-v1',
+      issue_run_id: 'other', status: 'present', state_revision: 5 };
+    control.observation.issue_run_user_action = { schema_version: 'issue-run-user-action-v1',
+      issue_run_id: 'current', status: 'not_required', state_revision: 5, requirements: [] };
+    await f.publish('pty-1');
+  });
+  await expect(marker).toHaveAccessibleName('Status unknown');
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture, { control } = f.sessions.get('pty-1');
+    delete control.observation.issue_run_execution_ownership;
+    control.activity = 'idle';
+    await f.publish('pty-1');
+  });
+  await expect(marker).toHaveAccessibleName('Verified idle');
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture;
+    f.sessions.get('pty-1').control.state = 'disconnected';
+    await f.publish('pty-1');
+  });
+  await expect(marker).toHaveAccessibleName('Status unknown');
 });
 
 test('IssueRun independently sampled revisions retain identity and freshness checks', async ({ page }) => {
