@@ -214,7 +214,9 @@ test('closing an idle tab leaves automatic standby replenishment independent', a
   await page.evaluate(() => window.__spares.dispose());
 });
 
-test('failed close retains the exact Runner for retry while standby remains assignable', async ({ page }) => {
+for (const dismiss of [false, true]) test(dismiss
+  ? 'dismissal during retry preserves the removal checkpoint and recent work until late settlement'
+  : 'failed close retains the exact Runner for retry while standby remains assignable', async ({ page }) => {
   await transport(page, undefined, { auto: true, work: true }); await spareOwner(page); await prepareSpare(page);
   await expect.poll(() => page.evaluate(() => window.__spares.poolSnapshot.state)).toBe('ready');
   const closedTab = await page.evaluate(async () => {
@@ -242,17 +244,41 @@ test('failed close retains the exact Runner for retry while standby remains assi
       window.__spares.recentWork.eligible(id).selection.selector.workload.identity];
   }, closedTab)).toEqual([0, 'ir-885', 'ir-885']);
   expect(await page.evaluate(() => window.__spares.allocation.allocate('/fixture/install').session.control.sessionId)).toBe('pty-1');
-  await page.evaluate(id => {
+  await page.evaluate(({ id, dismiss }) => {
     window.__allowTermination();
+    if (dismiss) {
+      const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+      window.retryCount = 0;
+      native.invoke = (command, args) => {
+        if (command !== 'pty_close' || args.id !== 'pty-2') return invoke(command, args);
+        window.retryCount++;
+        return new Promise((_, reject) => { window.rejectClose = () => reject(new Error('still owned')); });
+      };
+    }
     window.__spares.retryFailure(id);
     window.__spares.retryFailure(id);
-  }, closedTab);
+    if (dismiss) window.__spares.dismissFailure(id, window.__failedClose);
+  }, { id: closedTab, dismiss });
   await expect.poll(() => page.evaluate(() => window.__spares.failures.length)).toBe(0);
+  if (dismiss) {
+    await page.evaluate(() => window.rejectClose());
+    await expect.poll(() => page.evaluate(() => window.__failedClose.canRetryTermination)).toBe(true);
+    expect(await page.evaluate(async id => {
+      const owner = window.__spares;
+      const { retained } = await import('/src/hub/hubAttachment.ts');
+      owner.retryFailure(id);
+      return [owner.failures.length, retained('tab:' + id)?.dismissed, !!owner.recentWork.eligible(id),
+        !!window.__failedClose.retiredTab, window.__failedClose.terminationSettled, window.retryCount];
+    }, closedTab)).toEqual([0, true, true, true, false, 1]);
+    await page.evaluate(() => window.__nativeFixture.exit('pty-2', 0));
+    await expect.poll(() => page.evaluate(() => !!window.__failedClose.retiredTab)).toBe(false);
+    expect(await page.evaluate(() => window.retryCount)).toBe(1);
+  }
   expect(await page.evaluate(async id => {
     const { retained } = await import('/src/hub/hubAttachment.ts');
     return !retained('tab:' + id) && !window.__spares.recentWork.eligible(id) && !window.__failedClose.retiredTab;
   }, closedTab)).toBe(true);
-  expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-2']);
+  expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual(dismiss ? [] : ['pty-2']);
   await page.evaluate(() => window.__spares.dispose());
 });
 

@@ -1,7 +1,7 @@
 import { test, expect, configure, createPrepared, transport, useRunnerTestSettings } from './runner-test-setup.mjs';
 import { appItem, chooseAppPreference, openAppEntry, openAppMenu } from './application-menu.mjs';
 
-import { tabAction } from './runner-tab-actions.mjs';
+import { openTabMenu, tabAction } from './runner-tab-actions.mjs';
 
 useRunnerTestSettings();
 
@@ -102,6 +102,71 @@ for (const [language, theme] of [['ko', 'black'], ['en', 'light']]) {
   });
 }
 
+for (const outcome of ['retry', 'late exit', 'dismissal']) test('standby termination menu and ' + outcome, async ({ page }) => {
+  await setup(page);
+  await chooseAppPreference(page, 'settings', 'desktop-notification-settings', 'work-completion-url');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.work-url-bookmark')).toBeVisible();
+  await page.evaluate(() => {
+    const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+    window.standbyAttempts = [];
+    window.__nativeFixture.emit('pty-1', '\r\nPRIVATE_STANDBY_OUTPUT\r\n');
+    native.invoke = async (cmd, args) => {
+      if (cmd === 'pty_close' && args.id === 'pty-1') {
+        window.standbyAttempts.push(args.id);
+        if (window.standbyAttempts.length === 1) throw { code: 'termination-failed', detail: 'standby close denied' };
+      }
+      return invoke(cmd, args);
+    };
+  });
+  await command(page);
+  await resolve(page, 0, []);
+  const row = page.locator('.termination-failures'), button = row.locator('.nav-row');
+  await expect(button).toHaveText(/^Standby Runner · [a-f0-9-]{36}$/);
+  await button.click();
+  await expect(page.locator('.xterm-rows')).toContainText('PRIVATE_STANDBY_OUTPUT');
+  await expect(page.locator('.runner-output-diagnostic').last()).toContainText('standby close denied');
+  await expect(page.locator('.work-url-bookmark, .runner-terminal .tab-close-actions')).toHaveCount(0);
+  const menu = await openTabMenu(row);
+  await expect(menu.locator('.hub-context-menu-heading')).toHaveText(['Runner Management']);
+  await expect(menu.getByRole('menuitem')).toHaveText([
+    'Copy Termination Problem Information', 'Retry Runner Termination', 'Close Tab',
+  ]);
+  await expect(menu.getByRole('separator')).toHaveCount(1);
+  await expect(menu.locator('.hub-context-menu-icon svg')).toHaveCount(3);
+  await page.keyboard.press('Escape');
+  await expect(button).toBeFocused();
+  await button.press('ContextMenu');
+  await expect(menu.getByRole('menuitem').first()).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect.poll(() => page.evaluate(() => window.copied)).toBe(
+    (await button.textContent()) + '\npty-1\nRunner termination failed.\ntermination-failed\nstandby close denied');
+  await button.press('Shift+F10');
+  if (outcome === 'retry') await menu.locator('[data-context-item="retryTermination"]').click();
+  else {
+    await menu.getByRole('menuitem', { name: 'Close Tab' }).click();
+    const confirmation = page.getByRole('dialog', { name: 'Close Tab' });
+    await expect(confirmation).toContainText('Standby Runner');
+    const standby = (await button.textContent()).split(' · ')[1];
+    const checkpoint = () => page.evaluate(async id => {
+      const { retained } = await import('/src/hub/hubAttachment.ts');
+      return retained('tab:' + id)?.dismissed;
+    }, standby);
+    if (outcome === 'dismissal') {
+      await confirmation.getByRole('button', { name: 'Close Tab' }).click();
+      await expect(row).toHaveCount(0);
+      expect(await checkpoint()).toBe(true);
+      expect(await page.evaluate(() => window.standbyAttempts)).toEqual(['pty-1']);
+    }
+    await page.evaluate(() => window.__nativeFixture.exit('pty-1', 0));
+    await expect.poll(checkpoint).toBeUndefined();
+  }
+  await expect(row).toHaveCount(0);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  expect(await page.evaluate(() => window.standbyAttempts)).toEqual(outcome === 'retry' ? ['pty-1', 'pty-1'] : ['pty-1']);
+  await expect(page.locator('.hub-log-viewport .work-url-bookmark')).toBeVisible();
+});
+
 test('two Workers succeed while standby lacks authenticated observation and replenishes independently', async ({ page }, info) => {
   await setup(page, true, { pendingStartups: ['pty-2'] });
   await page.clock.install();
@@ -136,6 +201,8 @@ test('two Workers succeed while standby lacks authenticated observation and repl
   await expect(workers.locator('.operation-target')).toHaveText(['#7 → #9', '#8 → #10']);
   await expect(workers.locator('.operation-outcome')).toHaveText(['Restart complete', 'Restart complete']);
   const standby = group.locator('.operation-children > [data-status="problem"]');
+  await expect(standby.locator('.operation-name')).toHaveText('Standby Runner');
+  await expect(standby.locator('.operation-target')).toHaveText(/^[a-f0-9-]{36}$/);
   await expect(standby.locator('.operation-outcome')).toHaveText('Restart unconfirmed');
   await standby.locator('.operation-row').click();
   const detail = standby.locator('pre');

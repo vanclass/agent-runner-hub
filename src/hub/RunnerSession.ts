@@ -1,4 +1,4 @@
-import { t, msg, errorText, HubError, type HubText } from './i18n';
+import { t, tr, msg, errorText, HubError, type HubText } from './i18n';
 import { RunnerTerminalPresentation } from './RunnerTerminalPresentation';
 import type { PtyExit } from '../../.project-config/managed/web-app-desktop/terminal/bridge';
 import { RunnerProcess, processExitDetail } from './RunnerProcess';
@@ -85,6 +85,12 @@ export class RunnerSession {
   recoveringCrash = false;
   private reservation?: symbol;
   get terminationIssue() { return this.process.terminationIssue; }
+  terminationInformation(id: string, name: string) {
+    const diagnostic = tr(this.terminationIssue);
+    const url = this.workCompletionUrl?.url;
+    const detail = url ? diagnostic.replaceAll(url, '…') : diagnostic;
+    return [name, this.retiredTab && id, this.pty?.id, detail].filter(Boolean).join('\n');
+  }
   get restartCleanupProblem() { return this.process.restartCleanupProblem; }
   get replacementProblem(): RestartProblem | undefined {
     const problem = this.process.replacementProblem;
@@ -144,8 +150,9 @@ export class RunnerSession {
     return this.control.connectionNotice(this.view.status === 'running' && !this.view.closing, this.installationRoot);
   }
   private refreshNotifications() {
-    if (!this.view.id || this.presentationTransferred) return;
+    if (this.presentationTransferred) return;
     const notifications = this.presentation.notifications;
+    if (!this.view.id) return this.process.presentTerminationIssue(notifications);
     const connection = this.connectionDiagnostic;
     const timeout = this.control.snapshot.state === 'ready'
       && this.control.snapshot.observationFailure?.code === 'CONTROL_COMPLETION_TIMEOUT';
@@ -208,6 +215,7 @@ export class RunnerSession {
   get submissionUncertain() { return this.restoredAssignment || this.submission.uncertain; }
   view: RunnerView;
   private tabRecord?: RunnerTabRecord;
+  get hasWorkspaceTab() { return !!this.tabRecord; }
   retiredTab?: ReturnType<typeof import('./RunnerSelectionCopy').captureRetiredTab>;
   get workCompletionUrl() { return this.tabRecord?.workCompletionUrl ?? this.retiredTab?.workCompletionUrl; }
   setWorkCompletionUrl(workCompletionUrl: WorkCompletionUrl) {

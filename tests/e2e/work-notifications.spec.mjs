@@ -311,16 +311,21 @@ test('retained menu exports the invoking workload with localized actions and res
   const menu = await openTabMenu(retained);
   expect(await page.evaluate(() => window.prevented)).toBe(true);
   await expect(menu.locator('.hub-context-menu-heading')).toHaveText(['워크로드', '러너 관리', '탭 관리']);
-  await expect(menu.getByRole('menuitem')).toHaveText([/최근 워크로드 내보내기/, '종료 다시 시도', '러너탭 복사']);
+  await expect(menu.getByRole('menuitem')).toHaveText([
+    /최근 워크로드 내보내기/, '종료 문제 정보 복사', '러너 종료 다시 시도', '러너탭 복사', '탭 닫기',
+  ]);
   await expect(menu.locator('.hub-context-menu-detail')).toHaveText('ir-889');
-  await expect(menu.locator('.hub-context-menu-icon svg')).toHaveCount(3);
-  await expect(menu.getByRole('separator')).toHaveCount(2);
+  await expect(menu.locator('.hub-context-menu-icon svg')).toHaveCount(5);
+  await expect(menu.getByRole('separator')).toHaveCount(3);
   await page.keyboard.press('Escape');
   await expect(retained.locator('.nav-row')).toBeFocused();
   await page.keyboard.press('Shift+F10');
   await expect(menu.getByRole('menuitem').first()).toBeFocused();
   await page.keyboard.press('ArrowDown');
+  await expect(menu.locator('[data-context-item="copyTermination"]')).toBeFocused();
+  await page.keyboard.press('ArrowDown');
   await expect(menu.locator('[data-context-item="retryTermination"]')).toBeFocused();
+  await page.keyboard.press('ArrowUp');
   await page.keyboard.press('ArrowUp');
   await expect(menu.locator('[data-context-item="export"]')).toBeFocused();
   await page.keyboard.press('Enter');
@@ -329,7 +334,9 @@ test('retained menu exports the invoking workload with localized actions and res
   expect(await activeFixtureSession(page)).toBe(other);
 });
 
-test('retained menu restores its checkpoint without a live recent-work record and follows draining', async ({ page }) => {
+for (const dismissed of [false, true]) test(dismissed
+  ? 'dismissed removal reattaches only for late settlement without another close'
+  : 'retained menu restores its checkpoint without a live recent-work record and follows draining', async ({ page }) => {
   await exportTransport(page, transport);
   await configure(page);
   await create(page);
@@ -346,6 +353,11 @@ test('retained menu restores its checkpoint without a live recent-work record an
   await page.locator('.tab-close-confirm').click();
   const row = page.locator('.termination-failures');
   await expect(row).toBeVisible();
+  if (dismissed) {
+    await tabAction(row, 'close');
+    await page.getByRole('dialog', { name: 'Close Tab' }).getByRole('button', { name: 'Close Tab' }).click();
+    await expect(row).toHaveCount(0);
+  }
   const checkpoint = await page.evaluate(async tab => {
     const { retained } = await import('/src/hub/hubAttachment.ts');
     return retained('tab:' + tab);
@@ -353,6 +365,7 @@ test('retained menu restores its checkpoint without a live recent-work record an
   await page.addInitScript(({ tab, checkpoint }) => {
     const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
     const id = 'retained-pty';
+    window.reattachedCloses = 0;
     native.invoke = async (command, args) => {
       if (command === 'hub_attach') return { epoch: 2, sessions: [
         { id, binding: { root: '/fixture/install', tab }, state: 'live', high: 0 },
@@ -362,13 +375,30 @@ test('retained menu restores its checkpoint without a live recent-work record an
         window.retainedEvent({ type: 'caughtUp', cols: 90, rows: 28 });
         return;
       }
-      if (command === 'pty_close' && args.id === id)
+      if (command === 'pty_close' && args.id === id) {
+        window.reattachedCloses++;
         throw { code: 'termination-failed', detail: 'fixture refusal' };
+      }
       return invoke(command, args);
     };
   }, { tab, checkpoint });
   await page.reload();
   await expect(page.locator('.runner-row')).toHaveCount(0);
+  if (dismissed) {
+    await expect(page.getByRole('button', { name: 'New Runner', exact: true })).toBeEnabled();
+    const pending = () => page.evaluate(async tab => {
+      const { retained } = await import('/src/hub/hubAttachment.ts');
+      return retained('tab:' + tab)?.dismissed;
+    }, tab);
+    expect(await pending()).toBe(true);
+    await expect(row).toHaveCount(0);
+    expect(await page.evaluate(() => window.reattachedCloses)).toBe(0);
+    await page.evaluate(() => window.retainedEvent({ type: 'exit', settled: true, code: 0 }));
+    await expect.poll(pending).toBeUndefined();
+    expect(await page.evaluate(() => window.reattachedCloses)).toBe(0);
+    await expect(page.locator('.runner-row, .termination-failures')).toHaveCount(0);
+    return;
+  }
   const menu = await openTabMenu(row);
   await expect(menu.locator('.hub-context-menu-detail')).toHaveText('original-session');
   await expect(menu.locator('[data-context-item="retryTermination"]')).toBeVisible();

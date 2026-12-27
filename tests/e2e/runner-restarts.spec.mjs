@@ -1810,6 +1810,10 @@ test('global restart result removal preserves the snapshot, session output, and 
   const detailImage = info.outputPath('restart-log-detail.png');
   await detail.screenshot({ path: detailImage });
   await info.attach('restart-log-detail', { path: detailImage, contentType: 'image/png' });
+  await detail.getByRole('button', { name: 'Close log' }).click();
+  await expect(detail).toHaveCount(0);
+  await panel.locator('.operation-children > [data-status="problem"] > .operation-row').click();
+  await expect(diagnostic).toHaveText(await page.evaluate(() => window.__copiedRestartLog));
   const retained = () => page.evaluate(() => {
     const [session] = window.__originals, buffer = session.terminal.buffer.active;
     return { owned: window.__restartOwner.get(session.view.id) === session,

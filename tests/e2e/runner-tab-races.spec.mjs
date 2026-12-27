@@ -300,10 +300,11 @@ test('lost launch reply stays unconfirmed without a PTY handle', async ({ page }
     const session = owner.getFailure(id);
     const result = { settled: session.terminationSettled, retryable: session.canRetryTermination,
       detail: session.presentation.notifications.entries.map(message => message.text) };
-    owner.dismissFailure(id);
-    return { ...result, retained: owner.getFailure(id) === session };
+    const retained = owner.getFailure(id) === session;
+    owner.dismissFailure(id, session);
+    return { ...result, retained, hidden: !owner.getFailure(id), stillUnsettled: !session.terminationSettled };
   });
-  expect(diagnostic).toMatchObject({ settled: false, retryable: false, retained: true });
+  expect(diagnostic).toMatchObject({ settled: false, retryable: false, retained: true, hidden: true, stillUnsettled: true });
   expect(JSON.stringify(diagnostic.detail)).toContain('fixture launch response lost');
   expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual([]);
 });
@@ -359,7 +360,7 @@ for (const mode of ['failed', 'unconfirmed']) {
     });
     await expect(page.locator('.xterm-rows')).toContainText('ORIGINAL_SCROLLBACK');
     expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(before);
-    await expect(page.getByRole('button', { name: /Dismiss retained log|Retry termination/ })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /Dismiss retained log|Retry (Runner )?termination/i })).toHaveCount(0);
     const incident = page.locator('.runner-output-diagnostic').last();
     if (mode === 'failed') {
       await incident.locator('.runner-status-toggle').click();
@@ -378,7 +379,12 @@ for (const mode of ['failed', 'unconfirmed']) {
     await expect(page.locator('.terminal-host .xterm-screen')).toBeVisible();
     await retained.press('Shift+F10');
     const menu = page.locator('.hub-context-menu');
-    await expect(menu.getByRole('menuitem')).toHaveText(['Duplicate Runner tab', 'Retry termination']);
+    await expect(menu.locator('.hub-context-menu-heading')).toHaveText(['Runner Management', 'Tab Management']);
+    await expect(menu.getByRole('menuitem')).toHaveText([
+      'Copy Termination Problem Information', 'Retry Runner Termination', 'Duplicate Runner tab', 'Close Tab',
+    ]);
+    await expect(menu.getByRole('separator')).toHaveCount(2);
+    await expect(menu.getByRole('menuitem').first()).toBeFocused();
     await page.evaluate(() => window.__nativeFixture.exit('pty-1', 0));
     await expect(menu).toHaveCount(0);
     await expect(page.locator('.termination-failures')).toHaveCount(0);

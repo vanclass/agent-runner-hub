@@ -182,7 +182,10 @@ test('navigation Custom domain deletion responds to work stopping, moving and st
   expect(await activePty(page)).toBe(pty);
 });
 
-for (const fails of [false, true]) test(`navigation Custom domain deletion waits for ${fails ? 'partial failure and retry' : 'all Runner terminations'}`, async ({ page }) => {
+for (const outcome of ['all Runner terminations', 'partial failure and retry', 'late exit after dismissal'])
+test(`navigation Custom domain deletion waits for ${outcome}`, async ({ page }) => {
+  const fails = outcome !== 'all Runner terminations';
+  const dismiss = outcome === 'late exit after dismissal';
   await transport(page, undefined, { auto: true, work: true, quick: true });
   await configure(page); await create(page); const first = await activePty(page);
   await create(page); const second = await activePty(page);
@@ -234,10 +237,27 @@ for (const fails of [false, true]) test(`navigation Custom domain deletion waits
     await failure.click();
     await expect(page.locator('.runner-output-diagnostic').last()).toContainText('fixture domain close denied');
     await failure.click({ button: 'right' });
-    const retry = page.getByRole('menuitem', { name: 'Retry termination' });
+    const retry = page.getByRole('menuitem', { name: 'Retry Runner Termination' });
     await expect(page.getByRole('button', { name: 'Dismiss retained log' })).toHaveCount(0);
     await expect(retry).toBeEnabled();
-    await retry.click();
+    if (dismiss) {
+      await page.getByRole('menuitem', { name: 'Close Tab' }).click();
+      const closeTab = page.getByRole('dialog', { name: 'Close Tab' });
+      await expect(closeTab).toContainText('process may continue running');
+      await expect(closeTab.getByRole('button', { name: 'Cancel' })).toBeFocused();
+      await closeTab.getByRole('button', { name: 'Cancel' }).click();
+      await expect(failure).toBeFocused();
+      expect(await closed(page)).toEqual([first]);
+      await failure.press('Shift+F10');
+      await page.getByRole('menuitem', { name: 'Close Tab' }).click();
+      await closeTab.getByRole('button', { name: 'Close Tab' }).click();
+      await expect(failure).toHaveCount(0);
+      await expect(await deleteItem(page, name)).toHaveAccessibleDescription(
+        'This domain cannot be deleted until Runner termination is confirmed.');
+      await page.keyboard.press('Escape');
+      expect(await closed(page)).toEqual([first]);
+      await page.evaluate(id => window.__nativeFixture.exit(id, 0), second);
+    } else await retry.click();
     await expect(failure).toHaveCount(0);
     await expect(titles(page)).toHaveText([name, 'Keep']);
     const deleteDomain = await deleteItem(page, name);
@@ -245,7 +265,7 @@ for (const fails of [false, true]) test(`navigation Custom domain deletion waits
     await deleteDomain.click();
   }
   await expect(titles(page)).toHaveText(['Keep']);
-  await expect.poll(() => closed(page)).toEqual([first, second]);
+  await expect.poll(() => closed(page)).toEqual(dismiss ? [first] : [first, second]);
   expect((await layout(page)).map(({ name }) => name)).toEqual(['Keep']);
 });
 

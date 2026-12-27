@@ -137,7 +137,7 @@ export function WorkCompletionUrlSettings({ owner, lastTrigger, saveTrigger, sch
                 <path d="M5.5 3H4a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V4a1 1 0 0 0-1-1h-1.5M8 6v5m-2-2 2 2 2-2" />
               </svg>
             </button>
-            <button type="button" title={openLabel} aria-label={openLabel} disabled={readOnly || !openUrl}
+            <button type="button" title={openLabel} aria-label={openLabel} disabled={!openUrl}
               onClick={() => { if (openUrl) void openPage(openUrl); }}>
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                 <path d="M8 4H4.5A1.5 1.5 0 0 0 3 5.5v6A1.5 1.5 0 0 0 4.5 13h6a1.5 1.5 0 0 0 1.5-1.5V8m-4 0 5-5m-4 0h4v4" />

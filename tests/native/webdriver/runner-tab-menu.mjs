@@ -199,7 +199,7 @@ export const retainedTabMenu = runnerRoot => defineNativeCase({
   async observe(browser) {
     const hub = new HubActions(browser);
     const row = '.termination-failures .nav-row', panel = '.hub-context-menu';
-    const copy = panel + ' [data-context-item="duplicate"]';
+    const copy = panel + ' [data-context-item="copyTermination"]';
     assert.equal(await hub.dom.rightClick(row), false);
     await hub.wait(async () => (await hub.dom.state(copy))?.focused, 'Copy did not receive focus');
     await hub.dom.key(copy, 'Escape');
@@ -208,7 +208,7 @@ export const retainedTabMenu = runnerRoot => defineNativeCase({
     await hub.wait(async () => (await hub.dom.state(copy))?.focused, 'Keyboard menu did not open');
     const commands = await browser.execute(() => Array.from(document.querySelectorAll(
       '.hub-context-menu [data-context-item]'), item => item.dataset.contextItem));
-    assert.deepEqual(commands, ['retryTermination', 'duplicate']);
+    assert.deepEqual(commands, ['copyTermination', 'retryTermination', 'duplicate', 'close']);
     await hub.dom.click(panel + ' [data-context-item="retryTermination"]');
     await hub.wait(async () => !await hub.dom.state(row), 'Native retry did not settle');
     return { commands, contextEventCancelled: true, focusRestored: true, retrySettled: true };

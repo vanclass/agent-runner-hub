@@ -19,8 +19,7 @@ const labels = {
 
 function projectRestart(id: string, { name, status, detail, standby }: RestartItem): HubOperation {
   const operation = { id, name: msg(standby ? 'restart.standby' : 'restart.title'),
-    target: standby && name === 'Runner' ? standby : name,
-    ...(standby && { fullTarget: name + ' · ' + standby }) };
+    target: standby ?? name };
   switch (status) {
     case 'pending':
     case 'running':

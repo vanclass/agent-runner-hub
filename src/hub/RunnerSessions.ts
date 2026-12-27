@@ -32,6 +32,7 @@ export type RunnerLifecycleEvent = {
 /** The tabs a publication can affect. Without a set, any tab or shared state may have changed. */
 export type ChangedTabs = ReadonlySet<string>;
 type TabProjection = Readonly<{ view: RunnerView; active: boolean; revision: number }>;
+type Removal = { removing?: boolean; retiredTab?: RunnerSession['retiredTab']; deletingDomain?: string; dismissed?: boolean };
 const noTabs: ChangedTabs = new Set();
 
 export class RunnerSessions {
@@ -255,8 +256,12 @@ export class RunnerSessions {
   getFailure(id?: string) { return id ? this.pool.getFailure(id) : undefined; }
   get failures() { return this.pool.failures; }
   retryFailure(id: string) { this.pool.retryFailure(id); }
-  canDismissFailure(id: string) { return this.pool.canDismissFailure(id); }
-  dismissFailure(id: string) { this.pool.dismissFailure(id); }
+  dismissFailure(id: string, session = this.getFailure(id)) {
+    if (!session) return;
+    const key = 'tab:' + id;
+    if (!this.pool.dismissFailure(id, session, () => void checkpoint(key, undefined))) return;
+    void checkpoint(key, { ...retained<Removal>(key), removing: true, dismissed: true });
+  }
   view(id: string | null) {
     for (const session of this.sessions.values()) session.control.work.setViewed(session.view.id === id);
   }
@@ -316,9 +321,10 @@ export class RunnerSessions {
     const live = new Map<string, Member>();
     const attaching: Promise<void>[] = [];
     for (const member of members) {
-      const { tab, root } = member.binding;
+      const { tab, root, standby } = member.binding;
       if (!root) continue;
       if (tab) live.set(tab, member);
+      else if (standby && retained<Removal>('tab:' + standby)?.dismissed) live.set(standby, member);
       else attaching.push(this.pool.adopt(member, installation));
     }
     const cold = this.restore(live, attaching);
@@ -338,7 +344,7 @@ export class RunnerSessions {
     for (const [id, member] of live ?? []) {
       const { binding, state } = member;
       if (tabs.some(tab => tab.id === id)) continue;
-      const saved = retained<{ removing?: boolean; retiredTab?: RunnerSession['retiredTab']; deletingDomain?: string }>('tab:' + id);
+      const saved = retained<Removal>('tab:' + id);
       if (state === 'closing' || state === 'exited' || saved?.removing) {
         // A confirmed removal can outlive the document that removed the
         // workspace row. Reconnect only the existing pool cleanup owner.
@@ -349,9 +355,9 @@ export class RunnerSessions {
           const { name, createdOrder } = session.retiredTab;
           session.view = { ...session.view, id, name, createdOrder };
         }
-        attaching!.push(session.open(binding.root, member).then(async () => {
+        attaching!.push(session.open(binding.root, member, binding.standby).then(async () => {
           await this.pool.terminateSession(id, session, saved?.deletingDomain, () => this.releaseTab(id),
-            state === 'closing' || state === 'exited');
+            saved?.dismissed ? 'dismissed' : state === 'closing' || state === 'exited' ? 'observe' : 'terminate');
         }));
         continue;
       }

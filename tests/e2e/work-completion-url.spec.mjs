@@ -83,7 +83,13 @@ test('retired Runner keeps read-only settings through repeated failure and delay
   await page.evaluate(() => {
     const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
     window.attempts = [];
+    window.retainedActions = [];
+    window.__nativeFixture.emit('pty-1', '\r\nPRIVATE_SCROLLBACK\r\n');
     native.invoke = (command, args) => {
+      if (command === 'plugin:clipboard-manager|write_text' || command === 'work_completion_url') {
+        window.retainedActions.push([command, args]);
+        return Promise.resolve({ outcome: 'opened' });
+      }
       if (command !== 'pty_close' || args.id !== 'pty-1') return invoke(command, args);
       window.attempts.push(args.id);
       if (window.attempts.length === 2) return new Promise((_, reject) => {
@@ -105,7 +111,8 @@ test('retired Runner keeps read-only settings through repeated failure and delay
   await expect(field(page)).not.toBeEditable();
   await expect(trigger(page)).toHaveValue('send-revision');
   await expect(trigger(page)).toBeDisabled();
-  await expect(urlActions(page).last()).toBeDisabled();
+  await expect(urlActions(page).nth(1)).toBeDisabled();
+  await expect(urlActions(page).last()).toBeEnabled();
   await expect(dialog(page).locator('button[type=submit]')).toBeDisabled();
   await page.keyboard.press('Escape');
   const card = page.locator('.runner-output-diagnostic').last();
@@ -116,14 +123,39 @@ test('retired Runner keeps read-only settings through repeated failure and delay
   await tabAction(retained, 'retryTermination');
   await expect(retained.getByRole('status')).toHaveText('Retrying termination…');
   await retained.locator('button').press('Shift+F10');
-  await expect(page.locator('.hub-context-menu-heading')).toHaveText(['Tab Management']);
-  await expect(page.getByRole('menuitem')).toHaveText(['Duplicate Runner tab']);
+  await expect(page.locator('.hub-context-menu-heading')).toHaveText(['Runner Management', 'Tab Management']);
+  await expect(page.getByRole('menuitem')).toHaveText([
+    'Copy Termination Problem Information', 'Duplicate Runner tab', 'Close Tab',
+  ]);
   await page.keyboard.press('Escape');
   await page.evaluate(() => window.rejectRetry());
   await expect(page.locator('.runner-output-diagnostic').last()).toContainText('denied attempt 2');
   expect(await values()).toEqual(original);
   expect((await storedPreferences(page)).runnerSelections).toEqual(selections);
   expect(await page.evaluate(() => window.attempts)).toEqual(['pty-1', 'pty-1']);
+  await tabAction(retained, 'retryTermination');
+  await expect(page.locator('.runner-output-diagnostic').last()).toContainText('denied attempt 3');
+  expect(await values()).toEqual(original);
+  await expect(retained.locator('.runner-name')).toHaveText('Saved 0');
+  await expect(page.locator('.xterm-rows')).toContainText('PRIVATE_SCROLLBACK');
+  await tabAction(retained, 'copyTermination');
+  await expect(retained.getByRole('status')).toHaveText('Copied');
+  const diagnostic = await page.evaluate(() => window.retainedActions[0][1].text);
+  expect(diagnostic).toBe(['Saved 0', tabId(0), 'pty-1', 'Runner termination failed.',
+    'termination-failed', 'denied attempt 3'].join('\n'));
+  await expect(button(page)).toHaveAttribute('title', revisionTooltip);
+  await button(page).click();
+  await expect(field(page)).toHaveValue(projectConversation);
+  await expect(field(page)).not.toBeEditable();
+  await expect(trigger(page)).toHaveValue('send-revision');
+  await expect(trigger(page)).toBeDisabled();
+  await urlActions(page).first().click();
+  await urlActions(page).last().click();
+  await expect.poll(() => page.evaluate(() => window.retainedActions.slice(1))).toEqual([
+    ['plugin:clipboard-manager|write_text', { text: projectConversation }],
+    ['work_completion_url', { url: projectConversation, action: 'open_new_tab' }],
+  ]);
+  await page.keyboard.press('Escape');
   const source = (await evidence(page)).find(s => s.id === 'pty-1');
   await runner(page, 0);
   await tabAction(retained, 'duplicate');

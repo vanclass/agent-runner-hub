@@ -1,5 +1,5 @@
 
-import { errorText, msg, type HubText } from './i18n';
+import { errorText, msg, t, type HubText } from './i18n';
 import { terminalTail } from './RunnerTabRestoration';
 import type { RunnerSession } from './RunnerSession';
 import { controlTiming } from './runnerControlTransport';
@@ -153,17 +153,26 @@ export class RunnerPool {
   }
 
   terminateSession(id: string, session: RunnerSession, deletingDomain?: string, releaseTab?: () => void,
-    observeOnly = false) {
-    const member: Member = { id, session, state: 'cleaning', deletingDomain, releaseTab };
+    mode: 'terminate' | 'observe' | 'dismissed' = 'terminate') {
+    const dismissed = mode === 'dismissed';
+    const member: Member = { id, session, state: dismissed ? 'cleanup-failed' : 'cleaning',
+      deletingDomain, releaseTab, dismissed };
     this.members.set(id, member);
     session.retireTab(this.schedule);
-    return this.clean(member, undefined, observeOnly);
+    // Reattach a dismissed process for late Exit only. Dismissal never requests a close.
+    if (dismissed) {
+      this.schedule();
+      return Promise.resolve(false);
+    }
+    return this.clean(member, undefined, mode === 'observe');
   }
 
   domainTerminationBlock(id: string) {
     const member = [...this.members.values()].find(member => member.deletingDomain === id);
-    if (member) return member.state === 'cleanup-failed'
-      ? 'sidebar.domainDeleteFailed' as const : 'sidebar.domainDeletePending' as const;
+    if (!member) return;
+    if (member.state === 'cleaning') return 'sidebar.domainDeletePending' as const;
+    return this.retryable(member)
+      ? 'sidebar.domainDeleteFailed' as const : 'sidebar.domainDeleteUnresolved' as const;
   }
 
   private matchesInstallation(session: RunnerSession) {
@@ -403,28 +412,31 @@ export class RunnerPool {
       && (member.state === 'cleanup-failed' || member.state === 'cleaning')) return member.session;
   }
 
+  private retryable(member: Member) {
+    return member.state === 'cleanup-failed' && !!this.getFailure(member.id)?.canRetryTermination;
+  }
+
   get failures() {
-    return [...this.members.values()].filter(member => this.getFailure(member.id))
-      .map(({ id, session, state }) => ({ ...session.view, id, name: session.view.name || 'Runner',
-        retrying: state === 'cleaning' }));
+    return [...this.members.values()].filter(member => this.getFailure(member.id)).map(member => {
+      const { id, session, state } = member;
+      const name = session.retiredTab?.name ?? (session.view.name || t('restart.standby') + ' · ' + id);
+      return { ...session.view, id, name, retrying: state === 'cleaning', retryable: this.retryable(member) };
+    });
   }
 
   retryFailure(id: string) {
     const member = this.members.get(id);
-    if (member?.state !== 'cleanup-failed' || !this.getFailure(id)?.canRetryTermination) return;
+    if (!member || !this.retryable(member)) return;
     void this.clean(member);
   }
 
-  canDismissFailure(id: string) {
+  dismissFailure(id: string, session: RunnerSession, releaseCheckpoint: () => void) {
     const member = this.members.get(id);
-    return !!member && member.deletingDomain === undefined && !member.releaseTab && !member.session.retiredTab && !!this.getFailure(id);
-  }
-
-  dismissFailure(id: string) {
-    const member = this.members.get(id);
-    if (!member || !this.canDismissFailure(id)) return;
+    if (!member || this.getFailure(id) !== session) return false;
     member.dismissed = true;
+    member.releaseTab ??= releaseCheckpoint;
     this.schedule();
+    return true;
   }
 
   dispose() {

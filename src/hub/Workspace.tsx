@@ -2,7 +2,7 @@ import { useHubTranslation, t } from './i18n';
 import { releaseForLanguage, releaseNeeded } from './productRun';
 import type { RunnerView } from './model';
 import type { RunnerSession } from './RunnerSession';
-import { RunnerTerminal, type FailureActions } from './RunnerTerminal';
+import { RunnerTerminal } from './RunnerTerminal';
 import { HubLogView } from './HubLogView';
 import type { HubLog } from './HubLog';
 import { RunnerComposer } from './RunnerComposer';
@@ -20,14 +20,13 @@ import { WorkCompletionUrlSettings } from './WorkCompletionUrlSettings';
 import type { WorkCompletionTrigger } from './workCompletionUrl';
 
 export function Workspace({ returnToProduct, runner, session, ownsLog, installation, entry, onSelectRunner, hubLog,
-  fileDropActive = false, fileDropUnavailable = false, failureActions, recover, completionUrl }: {
+  fileDropActive = false, fileDropUnavailable = false, recover, completionUrl }: {
   returnToProduct: () => void;
   runner?: RunnerView; session?: RunnerSession; ownsLog: (session: RunnerSession) => boolean;
   installation: RunnerInstallation | null;
   entry: SingleEntry; onSelectRunner: (id: string) => void;
   hubLog: HubLog;
   fileDropActive?: boolean; fileDropUnavailable?: boolean;
-  failureActions?: FailureActions;
   recover?: () => void;
   completionUrl?: {
     lastTrigger: WorkCompletionTrigger;
@@ -38,9 +37,10 @@ export function Workspace({ returnToProduct, runner, session, ownsLog, installat
   useHubTranslation();
   const singleEntry = !runner;
   const workspaceKey = runner?.id ?? 'single-entry';
-  const urlOwner = singleEntry ? entry : session;
+  const retired = session?.retiredTab;
+  const urlOwner = singleEntry ? entry : session?.hasWorkspaceTab || retired ? session : undefined;
   const bookmark = completionUrl && urlOwner
-    ? <WorkCompletionUrlSettings owner={urlOwner} readOnly={!!failureActions} {...completionUrl} /> : undefined;
+    ? <WorkCompletionUrlSettings owner={urlOwner} readOnly={!!retired} {...completionUrl} /> : undefined;
   return <main className={`workspace${fileDropActive ? ' attachment-drop-active' : ''}`} aria-label={singleEntry ? t('workspace.singleLabel') : t('workspace.runnerLabel')}>
     {fileDropActive && <div className="attachment-drop-hint" role="status">
       {t(singleEntry ? 'attachments.dropEntry' : 'attachments.dropRunner')}
@@ -49,7 +49,7 @@ export function Workspace({ returnToProduct, runner, session, ownsLog, installat
     <div className="workspace-log-area">
     <section className="output" aria-label={t('workspace.outputLabel')}>
       {singleEntry && <HubLogView log={hubLog} bookmark={bookmark} />}
-      {session ? <RunnerTerminal session={session} ownsLog={ownsLog} failureActions={failureActions}
+      {session ? <RunnerTerminal session={session} ownsLog={ownsLog}
         recover={recover} bookmark={bookmark} /> : !singleEntry && <div className="empty-workspace">
         <div className="workspace-symbol" aria-hidden="true">›_</div>
         <h2>{t('workspace.connection')}</h2>
@@ -65,7 +65,8 @@ export function Workspace({ returnToProduct, runner, session, ownsLog, installat
       <ExecutionActivity key={workspaceKey} activity={session.presentation.pages.activity} />}
     </div>
     {singleEntry ? <SingleEntryQuickSettings entry={entry} onSelectRunner={onSelectRunner} installationRoot={installation?.root} />
-      : session?.retiredTab ? <QuickSettings {...session.retiredTab.display} unavailable onChange={() => {}} />
+      : retired ? <QuickSettings {...retired.display} unavailable onChange={() => {}} />
+      : !session?.hasWorkspaceTab ? null
       : session?.pendingProduct ? <div className="composer-note" role="status">
         {session.pendingProduct.product} · {t(session.quick.initializationFailed || session.view.status === 'failed'
           || session.view.status === 'exited' || session.control.snapshot.state === 'disconnected'
@@ -89,7 +90,7 @@ export function Workspace({ returnToProduct, runner, session, ownsLog, installat
         ? <LanguagePanel key={JSON.stringify([session.view.id, session.control.authenticatedConnection])}
           language={session.control.language} leave={returnToProduct} />
         : session && <RunnerQuickSettings key={session.control.sessionId ?? session.view.id} session={session} />}
-    {session && !session.retiredTab ? <RunnerComposer key={'composer-' + workspaceKey} session={session} /> : singleEntry ? <SingleEntryComposer entry={entry}
+    {session?.hasWorkspaceTab ? <RunnerComposer key={'composer-' + workspaceKey} session={session} /> : singleEntry ? <SingleEntryComposer entry={entry}
       location={installation?.root} onSelectRunner={onSelectRunner} /> : <section className="composer-area" aria-label={t('composer.label')}>
         <div className="composer"><textarea aria-label={t('composer.runnerInstructions')} disabled rows={3} />
         </div><p className="composer-note">{t('workspace.attachmentsUnavailable')}</p></section>}

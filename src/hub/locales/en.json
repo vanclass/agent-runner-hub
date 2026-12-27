@@ -1118,11 +1118,11 @@
     "terminationFailed": "Runner termination failed.\n{{code}}\n{{diagnostic}}",
     "terminationUnknown": "Runner termination is unconfirmed.",
     "terminationUnknownDetail": "Runner termination is unconfirmed.\n{{code}}\n{{diagnostic}}",
-    "retryTermination": "Retry termination",
+    "copyTermination": "Copy Termination Problem Information",
+    "retryTermination": "Retry Runner Termination",
     "retryingTermination": "Retrying termination…",
-    "dismissLog": "Dismiss retained log",
+    "dismissWarning": "Closing the tab for {{name}} removes its log from view. The Runner process may continue running.",
     "dismissMessage": "Dismiss message: {{summary}}",
-    "dismissHelp": "The Hub still owns native cleanup for any unresolved process.",
     "navigationInvalid": "{{previous}} Saved Runner navigation was invalid. Valid tabs were restored.",
     "navigationSaveFailed": "Could not save Runner navigation. The saved layout was kept."
   },
@@ -1731,6 +1731,7 @@
     "domainDeleteActive": "This domain contains a Runner with active work.",
     "domainDeletePending": "Runner termination is in progress.",
     "domainDeleteFailed": "Retry the failed Runner termination before deleting this domain.",
+    "domainDeleteUnresolved": "This domain cannot be deleted until Runner termination is confirmed.",
     "byMode": "By execution mode"
   },
   "entry": {

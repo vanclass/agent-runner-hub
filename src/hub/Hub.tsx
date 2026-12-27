@@ -200,13 +200,12 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
   }, [attachmentError, setup]);
   const focusOperationWorkspace = useCallback(() => workspace.current
     ?.querySelector<HTMLButtonElement>('.sidebar .single-entry')?.focus({ preventScroll: true }), []);
-  const dropSession = sessions.get(selectedId ?? undefined) ?? sessions.getFailure(selectedId ?? undefined);
   const fileDrop = useHubFileDrop(dropHost, selectedId === null ? {
     key: 'single-entry', selection: sessions.entry.attachments,
     disabled: () => setupRequired,
-  } : dropSession ? {
-    key: selectedId, selection: dropSession.references,
-    disabled: () => setupRequired || !dropSession.canCompose,
+  } : session ? {
+    key: selectedId, selection: session.references,
+    disabled: () => setupRequired || !session.canCompose,
   } : undefined);
   useEffect(() => { if (selectedId && !selected) setSelectedId(null); }, [selectedId, selected]);
   function rename(id: string, name: string) {
@@ -256,10 +255,6 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     fileDropActive={fileDrop.active} fileDropUnavailable={fileDrop.unavailable}
     session={session}
     recover={selectedId ? () => sessions.restarts.recover(selectedId) : undefined}
-    failureActions={selectedId && sessions.getFailure(selectedId) ? {
-      retry: () => sessions.retryFailure(selectedId),
-      dismiss: sessions.canDismissFailure(selectedId) ? () => sessions.dismissFailure(selectedId) : undefined,
-    } : undefined}
     installation={installation} hubLog={hubLog}
     entry={sessions.entry} onSelectRunner={setSelectedId} />,
   [revision, sessions, selectedId, selected, session, installation, language, theme, hubLog, preferences,

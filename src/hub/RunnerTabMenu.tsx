@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useState, useSyncExternalStore } from 'react';
 import { ConfirmationDialog } from './ConfirmationDialog';
+import { copyManagementText } from './ProjectDiagnostic';
 import { HubContextMenu, type ContextMenuAnchor, type ContextMenuChild, type ContextMenuItem } from './HubContextMenu';
 import { t, type MessageKey } from './i18n';
 import type { RunnerSession } from './RunnerSession';
@@ -20,6 +21,7 @@ const icons = {
   finalize: 'M5 12l4 4L19 6M5 21h14',
   settle: 'M4 12h4l2 3h4l2-3h4M4 12l3-6h10l3 6v7H4z',
   detach: 'M8 5H4v14h4m8-14h4v14h-4M8 12h8m-3-3 3 3-3 3',
+  copyTermination: 'M9 9h12v12H9zM5 15H3V3h12v2',
   retryTermination: 'M4 12a8 8 0 1 1 2 5M4 5v7h7',
   retryDetach: 'M4 12a8 8 0 1 1 2 5M4 5v7h7',
   export: 'M12 3v12m-4-4 4 4 4-4M5 16v5h14v-5',
@@ -36,7 +38,8 @@ const icons = {
   close: 'M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7',
 };
 
-export type RunnerTabControls = Pick<RunnerSessions, 'get' | 'getFailure' | 'retryFailure' | 'restarts' | 'recentWork' | 'duplicate' | 'subscribe' | 'revision'>;
+export type RunnerTabControls = Pick<RunnerSessions, 'get' | 'getFailure' | 'retryFailure' | 'dismissFailure'
+  | 'restarts' | 'recentWork' | 'duplicate' | 'subscribe' | 'revision'>;
 const closed = () => () => {};
 type Confirmation = { session: RunnerSession; invoker: HTMLElement }
   & ({ kind: 'interrupt'; context: string; name: string }
@@ -75,21 +78,39 @@ export type TabMenuAnchor = ContextMenuAnchor & {
   destinations?: ContextMenuChild[];
 };
 
-export function RetainedTabMenu({ id, session, anchor, controls, onDismiss, onSelect, onExport }: {
-  id: string; session: RunnerSession; anchor: ContextMenuAnchor;
-  controls: Pick<RunnerTabControls, 'getFailure' | 'retryFailure' | 'duplicate'>;
+export function RetainedTabMenu({ runner, session, anchor, controls, onDismiss, onSelect, onExport }: {
+  runner: RunnerSessions['failures'][number]; session: RunnerSession; anchor?: ContextMenuAnchor;
+  controls: Pick<RunnerTabControls, 'getFailure' | 'retryFailure' | 'dismissFailure' | 'duplicate'>;
   onDismiss: () => void; onSelect: (id: string) => void; onExport: ExportWork;
 }) {
-  const snapshot = session.retiredTab;
-  const current = () => controls.getFailure(id) === session && session.retiredTab === snapshot;
-  if (!snapshot || !current()) return null;
-  const recent = exportItem(snapshot.name, () => current() && projectManagementAvailable()
-    ? { root: session.installationRoot, selection: snapshot.workload } : undefined, onExport);
-  const retry = item('retryTermination', 'lifecycle.retryTermination', () => {
+  const { id, name } = runner;
+  const [confirm, setConfirm] = useState<HTMLElement>();
+  const [copy, setCopy] = useState<'ok' | 'failed'>();
+  const descriptionId = useId();
+  const current = () => controls.getFailure(id) === session;
+  if (!current()) return null;
+  if (confirm) return <ConfirmationDialog title={t('tabMenu.close')} invoker={confirm} describedBy={descriptionId}
+    description={<p id={descriptionId}>{t('lifecycle.dismissWarning', { name })}</p>}
+    cancelLabel={t('menu.cancel')} confirmLabel={t('tabMenu.close')}
+    onCancel={() => setConfirm(undefined)} onConfirm={() => controls.dismissFailure(id, session)} />;
+  if (!anchor) return copy && <span role="status">{t(copy === 'ok' ? 'operations.copied' : 'preview.copyFailed')}</span>;
+  const recent = exportItem(name, () => current() && projectManagementAvailable()
+    ? { root: session.installationRoot, selection: session.retiredTab?.workload } : undefined, onExport);
+  const lifecycle = [item('copyTermination', 'lifecycle.copyTermination', async () => {
+    if (!current()) return;
+    try {
+      await copyManagementText(session.terminationInformation(id, name));
+      if (current()) setCopy('ok');
+    } catch {
+      if (current()) setCopy('failed');
+    }
+  })];
+  if (runner.retryable) lifecycle.push(item('retryTermination', 'lifecycle.retryTermination', () => {
     if (current()) controls.retryFailure(id);
-  });
-  return <TabCommands {...{ id, anchor, controls, onDismiss, onSelect }} name={snapshot.name} retained={session}
-    workload={recent ? [recent] : []} lifecycle={session.canRetryTermination ? [retry] : []} />;
+  }));
+  return <TabCommands {...{ id, name, anchor, controls, onSelect, lifecycle }} retained={session}
+    onDismiss={() => { setCopy(undefined); onDismiss(); }} workload={recent ? [recent] : []}
+    onClose={() => { if (current()) setConfirm(anchor.invoker); }} />;
 }
 
 export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename, onRemove, onSelect, onExport, onSettle }: {
@@ -277,26 +298,29 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
     children: anchor.destinations, disabled: !anchor.destinations.length,
   });
   return <TabCommands {...{ id, name, anchor, controls, onDismiss, onSelect, tabs, workItems, workload, lifecycle }}
-    close={[item('close', 'tabMenu.close', () => onRemove(anchor.invoker))]} />;
+    onClose={() => onRemove(anchor.invoker)} />;
 }
 
 function TabCommands({ id, name, anchor, controls, onDismiss, onSelect, tabs = [], workItems = [],
-  workload, lifecycle, close = [], retained }: {
+  workload, lifecycle, onClose, retained }: {
   id: string; name: string; anchor: ContextMenuAnchor; controls: Pick<RunnerTabControls, 'duplicate'>;
   onDismiss: () => void; onSelect: (id: string) => void; retained?: RunnerSession;
   tabs?: ContextMenuItem[]; workItems?: ContextMenuItem[]; workload: ContextMenuItem[];
-  lifecycle: ContextMenuItem[]; close?: ContextMenuItem[];
+  lifecycle: ContextMenuItem[]; onClose: () => void;
 }) {
-  const duplicate = item('duplicate', retained ? 'tabMenu.duplicateRetained' : 'tabMenu.duplicate', () => {
-    const copy = controls.duplicate(id, retained);
-    if (copy) onSelect(copy);
-  });
+  const tabItems = [...tabs];
+  if (!retained || retained.retiredTab) {
+    tabItems.push(item('duplicate', retained ? 'tabMenu.duplicateRetained' : 'tabMenu.duplicate', () => {
+      const copy = controls.duplicate(id, retained);
+      if (copy) onSelect(copy);
+    }));
+  }
   return <HubContextMenu anchor={anchor} label={t('tabMenu.label', { name })}
     groups={[
       { heading: t('tabMenu.groups.work'), items: workItems },
       { heading: t('tabMenu.groups.workload'), items: workload },
       { heading: t('tabMenu.groups.runner'), items: lifecycle },
-      { heading: t('tabMenu.groups.tab'), items: [...tabs, duplicate] },
-      close,
+      { heading: t('tabMenu.groups.tab'), items: tabItems },
+      [item('close', 'tabMenu.close', onClose)],
     ]} onDismiss={onDismiss} />;
 }

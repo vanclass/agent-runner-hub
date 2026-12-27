@@ -7,6 +7,7 @@ import type { DomainCapture, RunnerDomain, RunnerDrop, RunnerMove, RunnerPlaceme
 import { domainPlacement, InlineNavigationName, RunnerDomainHeading, type DomainManagement } from './RunnerDomainHeading';
 import { selectableMode } from './runnerWork';
 import type { RunnerView } from './model';
+import type { RunnerSessions } from './RunnerSessions';
 import { AccountAvatar, EditAccountAvatarButton } from './AccountAvatar';
 import { ProviderIcon } from './ProviderIcon';
 import { RunnerTabContent, RunnerTabMarker, StatusMarker } from './RunnerTabAppearance';
@@ -35,7 +36,7 @@ type SidebarProps = {
   onRename: (id: string, name: string) => void;
   onRemove: (id: string) => void;
   confirmRemoval: boolean;
-  failures: readonly (RunnerView & { retrying: boolean })[];
+  failures: RunnerSessions['failures'];
   onAdd: (placement?: RunnerPlacement) => void;
   addDisabled: boolean;
 };
@@ -49,16 +50,17 @@ function FailureRow({ runner, selectedId, tabControls, onSelect, onExport }: Pic
   'selectedId' | 'tabControls' | 'onSelect' | 'onExport'> & { runner: SidebarProps['failures'][number] }) {
   const [menu, setMenu] = useState<ContextMenuAnchor>();
   const session = tabControls.getFailure(runner.id);
-  const retained = !!session?.retiredTab;
-  return <li onContextMenu={event => event.preventDefault()}>
-    <button type="button" className="nav-row" aria-current={selectedId === runner.id ? 'page' : undefined}
-      aria-haspopup={retained ? 'menu' : undefined} aria-expanded={retained ? !!menu : undefined}
+  const rowButton = useRef<HTMLButtonElement>(null);
+  if (!session) return null;
+  return <li onContextMenu={event => {
+    event.preventDefault();
+    if (rowButton.current) setMenu({ x: event.clientX, y: event.clientY, invoker: rowButton.current });
+  }}>
+    <button ref={rowButton} type="button" className="nav-row" aria-current={selectedId === runner.id ? 'page' : undefined}
+      aria-haspopup="menu" aria-expanded={!!menu} title={runner.name}
       onClick={() => onSelect(runner.id)}
-      onContextMenu={event => {
-        if (retained) setMenu({ x: event.clientX, y: event.clientY, invoker: event.currentTarget });
-      }}
       onKeyDown={event => {
-        if (!retained || !(event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10')) return;
+        if (!(event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10')) return;
         event.preventDefault();
         const rect = event.currentTarget.getBoundingClientRect();
         setMenu({ x: rect.left, y: rect.bottom, invoker: event.currentTarget });
@@ -67,8 +69,8 @@ function FailureRow({ runner, selectedId, tabControls, onSelect, onExport }: Pic
       <span className="runner-name">{runner.name}</span>
     </button>
     {runner.retrying && <span role="status">{t('lifecycle.retryingTermination')}</span>}
-    {menu && session && <RetainedTabMenu id={runner.id} session={session} controls={tabControls}
-      anchor={menu} onDismiss={() => setMenu(undefined)} onSelect={onSelect} onExport={onExport} />}
+    <RetainedTabMenu runner={runner} session={session} controls={tabControls}
+      anchor={menu} onDismiss={() => setMenu(undefined)} onSelect={onSelect} onExport={onExport} />
   </li>;
 }
 
