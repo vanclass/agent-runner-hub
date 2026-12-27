@@ -98,6 +98,11 @@ export class SingleEntry {
   }
   private readonly receipts = new Map<SubmissionReceipt, EntryReceipt>();
 
+  showStartupFailure(detail: string) {
+    this.detail = detail;
+    this.changed();
+  }
+
   activity(session?: RunnerSession): HubText | undefined {
     for (const [receipt, item] of this.receipts) {
       if (session ? item.session !== session : item.submission.input?.ticket !== this.reported) continue;

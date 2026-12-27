@@ -1,11 +1,11 @@
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { supportsRunMode } from './runnerWork';
 import { t } from './i18n';
 import { modelCapabilities, optionLabel, type EntryCatalog } from './RunnerOptionCatalogs';
-import { defaultsFor, type Decision, type DefaultControl, type Setting } from './startupDefaults';
+import { defaultsFor, type Decision, type Demand, type DefaultControl, type Setting } from './startupDefaults';
 
 export function useStartupStars(control: DefaultControl | undefined, root: string | undefined,
-  catalog: EntryCatalog, setting: Setting | undefined, provider: string | undefined, panel?: object) {
+  catalog: EntryCatalog, setting: Setting | undefined, provider: string | undefined, report?: Demand['report'], panel?: object) {
   const connection = control?.authenticatedConnection;
   const features = control?.snapshot.features;
   const capability = connection && root ? features?.startupDefaults : undefined;
@@ -27,16 +27,18 @@ export function useStartupStars(control: DefaultControl | undefined, root: strin
   const supported = (field: Setting) => capability?.version === 1
     && capability.operations.includes('startup_defaults.inspect')
     && (field === 'provider' || field === 'run_mode' ? capability.global_settings : capability.provider_settings).includes(field);
+  const demand = useMemo<Demand | undefined>(() => control && connection && panel && report
+    ? { control, connection, attempted: new WeakSet(), report } : undefined,
+    [control, defaults, panel, connection?.id, connection?.generation, connection?.runnerSessionId,
+      connection?.connectionGeneration, control?.snapshot.subscription]);
   useEffect(() => {
-    if (!control || !setting || !supported(setting)) return;
-    // Native completed reads can retire when another request for this feature starts.
-    for (const scope of required) {
-      if (defaults.busy(scope)) break;
-      if (supported(scope.setting) && !defaults.read(scope) && !defaults.error(scope)) {
-        void defaults.load(control, scope);
-        break;
-      }
-    }
+    const refresh = () => defaults.refresh();
+    window.addEventListener('focus', refresh);
+    return () => window.removeEventListener('focus', refresh);
+  }, [defaults]);
+  useEffect(() => {
+    if (demand && setting && supported(setting))
+      defaults.load(demand, required.filter(scope => supported(scope.setting)));
   });
 
   const models = setting && supported(setting) && (setting === 'model' || setting === 'reasoning_effort' || setting === 'service_tier')
@@ -72,15 +74,14 @@ export function useStartupStars(control: DefaultControl | undefined, root: strin
       : setting === 'reasoning_effort' || setting === 'service_tier' ? tuning.includes(value) : true;
     const title = unsupported ? t('quick.unsupportedMode') : t(selected ? 'quick.savedDefault' : 'quick.setDefault');
     const enabled = !!reply && capability?.operations.includes('startup_defaults.set') && eligible
-      && (global || !!agent_id)
-      && !required.some(s => defaults.busy(s));
+      && !required.some(s => s.agent_id === scope.agent_id && defaults.busy(s));
     const decision = prompt?.decision;
     const asking = decision && prompt.panel === panel && decision.scope.agent_id === agent_id
       && decision.value === value && decision.revision === reply?.revision;
     async function submit(reasoning_effort?: string) {
-      if (!control || !enabled || selected || asking && !reasoning_effort || !reply) return;
+      if (!demand || !enabled || selected || asking && !reasoning_effort || !reply) return;
       choose(undefined);
-      const decision = await defaults.change(control, scope, { value, revision: reply.revision,
+      const decision = await defaults.change(demand, scope, { value, revision: reply.revision,
         ...(reasoning_effort && { reasoning_effort }) });
       if (decision) choose({ panel, decision });
     }
@@ -102,14 +103,6 @@ export function useStartupStars(control: DefaultControl | undefined, root: strin
     </div>;
   }
 
-  const notice = control && capability && required.map(scope => {
-    const error = defaults.error(scope);
-    return error && <div className="quick-startup-note" key={JSON.stringify(scope)} role="status">
-      {error} <button type="button" onClick={() => void defaults.load(control, scope, true)}>
-        {t('quick.inspectDefaults')}
-      </button>
-    </div>;
-  });
   const savedMode = setting === 'run_mode' && supported(setting) && defaults.read({ setting })?.saved;
-  return { wrap, notice, models, tuning, savedMode };
+  return { wrap, models, tuning, savedMode };
 }

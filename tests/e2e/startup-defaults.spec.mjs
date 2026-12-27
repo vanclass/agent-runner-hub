@@ -23,6 +23,12 @@ async function prepare(page, startupConfig, options = {}) {
       const { setting, operation, value, agent_id, reasoning_effort } = request;
       const id = 91000 + calls.push(request);
       const features = f.sessions.get(args.id).feature.features;
+      if (args.id === window.timeoutRunner && setting === 'account') {
+        features.results.push({ id, feature: 'startup_defaults', operation,
+          state: 'outcome-unknown', code: 'CONTROL_COMPLETION_TIMEOUT' });
+        await f.publish(args.id);
+        return { state: 'submitted', id, generation: features.generation };
+      }
       const reply = { api_version: 1, session_id: args.id, setting, agent_id: agent_id ?? null,
         status: 'accepted', revision: 'rev-' + setting };
       if (value) {
@@ -39,6 +45,10 @@ async function prepare(page, startupConfig, options = {}) {
       }
       reply.saved = ['model', 'reasoning_effort'].includes(setting)
         ? { model: saved.model, reasoning_effort: saved.reasoning_effort } : saved[setting];
+      if (window.holdInspection && !value) {
+        window.holdInspection = false;
+        await new Promise(resolve => { window.releaseInspection = resolve; });
+      }
       features.results.push({ id, feature: 'startup_defaults', operation, state: reply.status, reply, phase: 'completed' });
       await f.publish(args.id);
       return { state: 'submitted', id, generation: features.generation };
@@ -54,6 +64,171 @@ async function prepare(page, startupConfig, options = {}) {
 const trigger = (page, name) => page.locator('.quick-grid button[name="' + name + '"]');
 const star = (page, id) => quickMenu(page).locator('.quick-option[value="' + id + '"] ~ .quick-star');
 const writes = page => page.evaluate(() => window.defaultCalls.filter(r => r.value));
+const accountStar = (page, name) => quickMenu(page).locator('.quick-star-row').filter({ hasText: name }).locator('.quick-star');
+
+test('timeout and failed readback leave healthy stars interactive and report one incident', async ({ page }) => {
+  await prepare(page);
+  const account = trigger(page, 'account');
+  await account.click();
+  await expect(accountStar(page, 'first')).toHaveAttribute('aria-pressed', 'true');
+  await page.evaluate(() => { window.timeoutRunner = 'pty-1'; });
+  await accountStar(page, 'second').click();
+  await expect(page.locator('.runner-status-incident').filter({ hasText: 'CONTROL_COMPLETION_TIMEOUT' })).toBeVisible();
+  await expect.poll(() => page.evaluate(() => window.defaultCalls.map(r => r.operation)))
+    .toEqual(['startup_defaults.inspect', 'startup_defaults.set', 'startup_defaults.inspect']);
+  await expect(quickMenu(page)).not.toContainText(/CONTROL_COMPLETION_TIMEOUT|Inspect startup defaults/);
+  await expect(quickMenu(page).locator('.quick-startup-note')).toHaveCount(0);
+  await runner(page, 1).click();
+  await account.click();
+  await expect(accountStar(page, 'first')).toHaveAttribute('aria-pressed', 'true');
+  for (const [field, value] of [['model', 'm2'], ['reasoning', 'medium'], ['fast', 'fast'], ['account', 'second']]) {
+    await trigger(page, field).click();
+    const target = field === 'account' ? accountStar(page, value) : star(page, value);
+    await expect(target).toBeEnabled();
+    await expect(target).toHaveAttribute('aria-pressed', 'false');
+    const checked = await quickMenu(page).locator('[aria-current=true]').allTextContents();
+    await target.hover();
+    await expect(target).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    await target.click();
+    if (field === 'model') await quickMenu(page).getByRole('group').getByText('high').click();
+    await expect(target).toHaveAttribute('aria-pressed', 'true');
+    expect(await quickMenu(page).locator('[aria-current=true]').allTextContents()).toEqual(checked);
+    await page.keyboard.press('Escape');
+  }
+  expect((await writes(page)).map(r => r.value)).toEqual(['second', 'm2', 'm2', 'medium', 'fast', 'second']);
+  await runner(page, 0).click();
+  await account.click();
+  await expect(accountStar(page, 'second')).toHaveAttribute('aria-pressed', 'true');
+  expect((await evidence(page)).flatMap(effects)).toEqual([]);
+});
+
+test('returning to Hub reconciles an external account change without changing the session', async ({ page }) => {
+  await prepare(page);
+  const account = trigger(page, 'account');
+  await account.click();
+  await expect(accountStar(page, 'first')).toHaveAttribute('aria-pressed', 'true');
+  const checked = await quickMenu(page).locator('[aria-current=true]').allTextContents();
+  await page.keyboard.press('Escape');
+  await page.evaluate(() => { window.savedDefaults.account = 'second'; });
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  expect(await page.evaluate(() => window.defaultCalls.length)).toBe(1);
+  await account.click();
+  await expect(accountStar(page, 'second')).toHaveAttribute('aria-pressed', 'true');
+  await expect(accountStar(page, 'first')).toHaveAttribute('aria-pressed', 'false');
+  expect(await quickMenu(page).locator('[aria-current=true]').allTextContents()).toEqual(checked);
+  expect(await page.evaluate(() => window.defaultCalls.map(r => r.operation)))
+    .toEqual(['startup_defaults.inspect', 'startup_defaults.inspect']);
+});
+
+test('only a settings invalidation retires an independent pending account inspection', async ({ page }) => {
+  await prepare(page);
+  await page.evaluate(() => { window.holdInspection = true; });
+  await trigger(page, 'account').click();
+  await page.waitForFunction(() => !!window.releaseInspection);
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture;
+    f.sessions.get('pty-2').control.deliveryIncomplete = true;
+    await f.publish('pty-2', true);
+    window.releaseInspection();
+  });
+  await expect(accountStar(page, 'first')).toHaveAttribute('aria-pressed', 'true');
+  expect(await page.evaluate(() => window.defaultCalls.length)).toBe(1);
+  await page.evaluate(() => {
+    window.holdInspection = true;
+    delete window.releaseInspection;
+    window.dispatchEvent(new Event('focus'));
+  });
+  await page.waitForFunction(() => !!window.releaseInspection);
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture;
+    window.savedDefaults.account = 'second';
+    f.sessions.get('pty-1').control.results.push({ id: 701, command: '/account', state: 'accepted', changed: true });
+    await f.publish('pty-1');
+    window.releaseInspection();
+  });
+  await expect(accountStar(page, 'second')).toHaveAttribute('aria-pressed', 'true');
+  expect(await page.evaluate(() => window.defaultCalls.length)).toBe(3);
+});
+
+test('another connection can inspect and write before a late read completes', async ({ page }) => {
+  await prepare(page);
+  await page.evaluate(() => { window.holdInspection = true; });
+  await trigger(page, 'account').click();
+  await page.waitForFunction(() => !!window.releaseInspection);
+  await runner(page, 1).click();
+  await trigger(page, 'account').click();
+  await expect(accountStar(page, 'first')).toHaveAttribute('aria-pressed', 'true');
+  await accountStar(page, 'second').click();
+  await expect(accountStar(page, 'second')).toHaveAttribute('aria-pressed', 'true');
+  await page.evaluate(() => window.releaseInspection());
+  await runner(page, 0).click();
+  await trigger(page, 'account').click();
+  await expect(accountStar(page, 'second')).toHaveAttribute('aria-pressed', 'true');
+  expect(await page.evaluate(() => window.defaultCalls.length)).toBe(3);
+});
+
+test('restored authentication retries the open menu without replaying the failed write', async ({ page }) => {
+  await prepare(page);
+  await trigger(page, 'account').click();
+  await expect(accountStar(page, 'first')).toHaveAttribute('aria-pressed', 'true');
+  await page.evaluate(() => { window.timeoutRunner = 'pty-1'; });
+  await accountStar(page, 'second').click();
+  await expect.poll(() => page.evaluate(() => window.defaultCalls.length)).toBe(3);
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture, session = f.sessions.get('pty-1');
+    delete window.timeoutRunner;
+    session.control.state = 'connecting';
+    await f.publish('pty-1', true);
+    session.control.state = 'ready';
+    session.control.presentationGeneration++;
+    await f.publish('pty-1', true);
+  });
+  await expect(accountStar(page, 'first')).toHaveAttribute('aria-pressed', 'true');
+  await expect(accountStar(page, 'second')).toBeEnabled();
+  expect(await writes(page)).toHaveLength(1);
+});
+
+test('a timeout already shown by the observation banner is not repeated', async ({ page }) => {
+  await prepare(page);
+  await trigger(page, 'account').click();
+  await expect(accountStar(page, 'first')).toHaveAttribute('aria-pressed', 'true');
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture, id = window.timeoutRunner = 'pty-1';
+    const control = f.sessions.get(id).control;
+    control.observationCurrent = false;
+    control.observationFailure = { requestId: 8001, status: 'timeout', phase: null, code: 'CONTROL_COMPLETION_TIMEOUT' };
+    await f.publish(id, true);
+  });
+  const banners = page.locator('.runner-status-incident').filter({ hasText: 'CONTROL_COMPLETION_TIMEOUT' });
+  await expect(banners).toBeVisible();
+  await accountStar(page, 'second').click();
+  await expect.poll(() => page.evaluate(() => window.defaultCalls.length)).toBe(3);
+  await expect(banners).toHaveCount(1);
+  await expect(quickMenu(page)).not.toContainText('CONTROL_COMPLETION_TIMEOUT');
+});
+
+test('failed inspection retries on reopen and failed refresh retains a confirmed star', async ({ page }) => {
+  await prepare(page);
+  const account = trigger(page, 'account');
+  await page.evaluate(() => { window.timeoutRunner = 'pty-1'; });
+  await account.click();
+  await expect(page.locator('.runner-status-incident').filter({ hasText: 'CONTROL_COMPLETION_TIMEOUT' })).toBeVisible();
+  await expect(accountStar(page, 'second')).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await page.evaluate(() => { delete window.timeoutRunner; });
+  await account.click();
+  await expect(accountStar(page, 'first')).toHaveAttribute('aria-pressed', 'true');
+  await page.evaluate(() => {
+    window.timeoutRunner = 'pty-1';
+    window.dispatchEvent(new Event('focus'));
+  });
+  await expect.poll(() => page.evaluate(() => window.defaultCalls.length)).toBe(3);
+  await runner(page, 1).click();
+  await account.click();
+  await expect(accountStar(page, 'first')).toHaveAttribute('aria-pressed', 'true');
+  await expect(accountStar(page, 'second')).toBeEnabled();
+  expect(await writes(page)).toHaveLength(0);
+});
 
 test('future mode stays visible and inert in both menus and saved startup stars', async ({ page }) => {
   const modes = ['direct-run', 'future-run', 'task-run', 'issue-run', 'subagent-run'];
@@ -224,7 +399,7 @@ test('six isolated stars, saved pair, explicit choice, conflict and shared updat
     expect(await menu.locator('[aria-current=true]').allTextContents()).toEqual(selected);
     if (field === 'model') {
       await star(page, 'm3').click();
-      await expect(menu).toContainText('STARTUP_DEFAULT_CONFLICT');
+      await expect(page.locator('.runner-status-incident').filter({ hasText: 'STARTUP_DEFAULT_CONFLICT' })).toBeVisible();
       await expect(target).toHaveAttribute('aria-pressed', 'true');
       expect((await writes(page)).filter(r => r.value === 'm3')).toHaveLength(1);
     }
@@ -270,7 +445,7 @@ test('dark theme focus, role navigation and uncertain write reconciliation', asy
   await page.keyboard.press('Escape');
   await trigger(page, 'model').click();
   await star(page, 'm4').click();
-  await expect(quickMenu(page)).toContainText('Check saved preference');
+  await expect(page.locator('.runner-status-incident').filter({ hasText: 'Check saved preference' })).toBeVisible();
   await expect(star(page, 'm4')).toHaveAttribute('aria-pressed', 'true');
   expect(await writes(page)).toHaveLength(1);
   expect(await page.evaluate(() => window.defaultCalls.filter(row => row.setting === 'model'

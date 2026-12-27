@@ -54,11 +54,18 @@ export function defaultsFor(root: string) {
   return defaults;
 }
 
+type Preference = { reply?: Reply; refresh?: boolean };
+export type Demand = {
+  control: DefaultControl;
+  connection: NonNullable<DefaultControl['authenticatedConnection']>;
+  attempted: WeakSet<Preference>;
+  report: (detail: string) => void;
+};
+
 export class StartupDefaults {
-  private readonly records = new Map<string, Reply>();
-  private readonly errors = new Map<string, string>();
-  private readonly pending = new Set<string>();
-  private readonly invalidated = new Set<string>();
+  private readonly records = new Map<string, Preference>();
+  private readonly writes = new Set<string>();
+  private readonly inspections = new WeakMap<DefaultControl, Demand>();
   private readonly listeners = new Set<() => void>();
   private version = 0;
   subscribe = (notify: () => void) => {
@@ -70,16 +77,31 @@ export class StartupDefaults {
     this.version++;
     this.listeners.forEach(notify => notify());
   }
-  read(scope: Scope) { return this.records.get(key(scope)); }
-  error(scope: Scope) { return this.errors.get(key(scope)); }
-  busy(scope: Scope) { return this.pending.has(key(scope)); }
+  read(scope: Scope) { return this.records.get(key(scope))?.reply; }
+  busy(scope: Scope) {
+    if (this.writes.has(key(scope))) return true;
+    if (scope.setting === 'model' || scope.setting === 'reasoning_effort')
+      return this.writes.has(key({ ...scope, setting: scope.setting === 'model' ? 'reasoning_effort' : 'model' }));
+    return false;
+  }
+
+  refresh() {
+    for (const [id, record] of this.records) {
+      if (!this.writes.has(id)) this.records.set(id, { reply: record.reply, refresh: true });
+    }
+    this.publish();
+  }
 
   observe(previous: ControlSnapshot, current: ControlSnapshot) {
     if (previous === current) return;
     if (current.runnerSessionId !== previous.runnerSessionId || current.subscription !== previous.subscription
         || current.features?.generation !== previous.features?.generation
         || current.deliveryIncomplete && !previous.deliveryIncomplete) {
-      this.invalidate();
+      // A gap can hide a settings change. Keep other connections' inspections in flight.
+      for (const [id, record] of this.records) {
+        if (record.reply && !record.refresh && !this.writes.has(id)) record.refresh = true;
+      }
+      this.publish();
       return;
     }
     const before = previous.observation;
@@ -114,45 +136,61 @@ export class StartupDefaults {
 
   private invalidate(settings?: Setting[], agent?: string) {
     let changed = false;
-    for (const id of new Set([...this.records.keys(), ...this.errors.keys(), ...this.pending])) {
+    for (const id of this.records.keys()) {
       const [field, owner] = JSON.parse(id);
       if (settings && !settings.includes(field) || agent && owner && owner !== agent) continue;
       this.records.delete(id);
-      this.errors.delete(id);
-      if (this.pending.has(id)) this.invalidated.add(id);
       changed = true;
     }
     if (changed) this.publish();
   }
 
-  async load(control: DefaultControl, scope: Scope, refresh = false) {
+  load(demand: Demand, scopes: Scope[], reconcile = false) {
+    const { control, connection, attempted } = demand;
+    if (!same(connection, control.authenticatedConnection)) return;
+    const pending = this.inspections.get(control);
+    if (pending && same(pending.connection, connection)) return;
+    // Native reads on one connection can retire each other's completed receipts.
+    for (const scope of scopes) {
+      if (this.busy(scope)) continue;
+      const id = key(scope);
+      const record = this.records.get(id) ?? {};
+      if (record.reply && !record.refresh || attempted.has(record)) continue;
+      this.records.set(id, record);
+      attempted.add(record);
+      this.inspections.set(control, demand);
+      void this.inspect(demand, scope, record, reconcile);
+      return;
+    }
+  }
+
+  private async inspect(demand: Demand, scope: Scope, record: Preference, reconcile: boolean) {
+    const { control } = demand;
     const id = key(scope);
-    if (this.pending.has(id) || !refresh && (this.records.has(id) || this.errors.has(id))) return;
-    this.pending.add(id);
-    this.publish();
     try {
       const reply = await dispatch(control, { ...scope, api_version: 1, operation: 'startup_defaults.inspect' });
-      if (this.invalidated.has(id)) return;
+      if (this.records.get(id) !== record) return;
       if (reply.status !== 'accepted' || reply.warning || reply.outcome_unknown) throw Error(diagnostic(reply));
-      this.records.set(id, reply);
-      this.errors.delete(id);
+      this.records.set(id, { reply });
     } catch (error) {
-      this.records.delete(id);
-      if (!this.invalidated.has(id)) this.errors.set(id, String(error));
+      if (!reconcile && this.records.get(id) === record && same(demand.connection, control.authenticatedConnection))
+        demand.report(error instanceof Error ? error.message : String(error));
     } finally {
-      this.invalidated.delete(id);
-      this.pending.delete(id);
+      if (this.inspections.get(control) === demand) this.inspections.delete(control);
       this.publish();
     }
   }
 
-  async change(control: DefaultControl, scope: Scope, edit: Edit): Promise<Decision | undefined> {
+  async change(demand: Demand, scope: Scope, edit: Edit): Promise<Decision | undefined> {
+    const { control, connection } = demand;
     const id = key(scope);
     if (scope.setting === 'run_mode' && (!selectableMode(edit.value)
       || !control.snapshot.features?.startupDefaults?.run_modes.includes(edit.value))) return;
-    if (this.busy(scope) || this.read(scope)?.revision !== edit.revision) return;
-    this.pending.add(id);
-    this.errors.delete(id);
+    const reply = this.read(scope);
+    if (!reply || this.busy(scope) || reply.revision !== edit.revision || !same(connection, control.authenticatedConnection)) return;
+    const writing = { reply };
+    this.records.set(id, writing);
+    this.writes.add(id);
     this.publish();
     let failure: string | undefined;
     try {
@@ -161,19 +199,16 @@ export class StartupDefaults {
           && scope.setting === 'model' && reply.revision === edit.revision && reply.reasoning_efforts?.length)
         return { scope, value: edit.value, revision: edit.revision, efforts: reply.reasoning_efforts };
       if (reply.status !== 'accepted' || reply.warning || reply.outcome_unknown) throw Error(diagnostic(reply));
-      this.records.set(id, reply);
+      if (this.records.get(id) === writing) this.records.set(id, { reply });
     } catch (error) {
-      failure = String(error);
+      failure = error instanceof Error ? error.message : String(error);
       this.records.delete(id);
+      demand.report(failure);
     } finally {
-      this.pending.delete(id);
-      if (this.invalidated.delete(id)) this.records.delete(id);
+      this.writes.delete(id);
       if (scope.setting === 'model' || scope.setting === 'reasoning_effort')
         this.invalidate([scope.setting === 'model' ? 'reasoning_effort' : 'model'], scope.agent_id);
-      if (failure) {
-        await this.load(control, scope, true);
-        this.errors.set(id, [failure, this.errors.get(id)].filter(Boolean).join(' · '));
-      }
+      if (failure) this.load(demand, [scope], true);
       this.publish();
     }
   }

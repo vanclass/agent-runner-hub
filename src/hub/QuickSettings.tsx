@@ -161,6 +161,7 @@ export type QuickChange = { provider: string | undefined } | { desired: ConfigDe
 type QuickSettingsProps = {
   design?: import('./DesignSelection').DesignSelection;
   startupControl?: DefaultControl;
+  startupFailure?: (detail: string) => void;
   roles?: { rows?: SubagentRole[]; committed?: SubagentRole; bound?: boolean;
     handoff?: 'quick.chooseReport' | 'quick.formalInput'; handoffAvailable?: boolean; onHandoff?: () => void;
     blocked: string; select: (row: SubagentRole, restart?: boolean) => void };
@@ -200,7 +201,7 @@ const distinct = <T,>(values: readonly T[], key: (value: T) => string) =>
   [...new Map(values.map(value => [key(value), value])).values()];
 
 export function QuickSettings({ catalog, startupControl = catalog.startupControl, selection, onChange, installationRoot, avatarPreview, preconfigure,
-  reserved = {}, effectiveTier, nextModel, locationLabel, unavailable, busy, blocked, releaseNotice, releaseTarget, roles, design }: QuickSettingsProps) {
+  startupFailure, reserved = {}, effectiveTier, nextModel, locationLabel, unavailable, busy, blocked, releaseNotice, releaseTarget, roles, design }: QuickSettingsProps) {
   useHubTranslation();
   const popover = useQuickPopover();
   const { open, close } = popover;
@@ -254,7 +255,7 @@ export function QuickSettings({ catalog, startupControl = catalog.startupControl
   }, [field, design, close]);
   const stars = useStartupStars(startupControl, installationRoot, catalog,
     field && field !== 'location' && !(field === 'mode' && rolePage) ? settingKeys[field] : undefined,
-    scopeProvider ?? tuningAccount?.agent_id ?? modelProvider, open);
+    scopeProvider ?? tuningAccount?.agent_id ?? modelProvider, startupFailure, open);
   const row = (key: string, label: string, selected: boolean, onSelect: () => void,
     options: { agent?: string; defaultOnly?: boolean; description?: string; provider?: string; reserved?: boolean; action?: boolean; value?: string } = {},
     setting: SettingKey | undefined = field && settingKeys[field]) =>
@@ -432,11 +433,10 @@ export function QuickSettings({ catalog, startupControl = catalog.startupControl
     labelWhenUnset={preconfigure} onOpen={key => {
       if (key === 'location') setDirectory(direct ? reserved.root ?? root ?? '' : undefined);
     }}
-    panel={open ? { notice: <>
-      {(field === 'provider' || field === 'account') && releaseNotice?.(field)
-        && <div className="quick-startup-note">{t('quick.reservationRelease')}</div>}
-      {stars.notice}
-    </>, contents: choices(), heading: field === 'mode' && roles && rolePage
+    panel={open ? {
+      notice: (field === 'provider' || field === 'account') && releaseNotice?.(field)
+        && <div className="quick-startup-note">{t('quick.reservationRelease')}</div>,
+      contents: choices(), heading: field === 'mode' && roles && rolePage
       ? [t('fields.runMode'), t('quick.subagent')].join(' · ') : undefined } : undefined}
     fast={{ tier: effectiveTier ?? service_tier ?? undefined, blocked: !!unavailable,
       reserved: reserved.service_tier ? quickTierLabel(reserved.service_tier) : undefined,

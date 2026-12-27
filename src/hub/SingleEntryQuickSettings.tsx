@@ -11,6 +11,7 @@ export function SingleEntryQuickSettings({ entry, installationRoot, onSelectRunn
   const catalog = entry.catalog;
   useEffect(() => { if (!catalog.roles) entry.prepareRoles(); });
   return <QuickSettings preconfigure catalog={catalog} installationRoot={installationRoot}
+    startupFailure={detail => entry.showStartupFailure(detail)}
     roles={{ rows: catalog.roles, committed: entry.role, blocked: tr(catalog.roleStatus),
       handoff: rolePresentation(entry.role).action || undefined, handoffAvailable: entry.role?.enabled !== false,
       onHandoff: () => void entry.handoff(installationRoot, onSelectRunner),

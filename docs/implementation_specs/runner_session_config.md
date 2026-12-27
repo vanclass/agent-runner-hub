@@ -134,7 +134,9 @@ Start Design Run and [manual Art Run](runner_terminals.md#art-run) from [Product
 
 [RunnerSession](../../src/hub/RunnerSession.ts) forwards authenticated changes even from background tabs. A changed startup Provider observation or a completed terminal settings command retires the affected cached evidence. A terminal interaction without a command receipt can leave the setting unknown. Connection or subscription changes and incomplete delivery can also break continuity.
 
-An open list requests only missing preferences and eligibility dependencies for its setting and Provider. Consumers share pending reads and accepted results. An invalidated read cannot restore an obsolete revision. A star waits for a valid revision before treating the saved value as unchanged. Reopening a list with valid evidence needs no request.
+Open lists request missing or invalidated preferences and their eligibility dependencies. Returning focus to Hub marks cached values for inspection on demand because an external Runner can save preferences silently. The last confirmed value remains visible during that refresh. Reopening a list with current evidence reuses it.
+
+Inspections run one at a time per authenticated connection. Another Runner can satisfy the same need independently. An invalidated or superseded read cannot restore an obsolete revision. A failed read ends that attempt for the open menu. Reopening the menu or reconnecting can request missing evidence again. Writes coordinate by setting and Provider, with Model and Reasoning sharing the saved pair. Runner tabs report failures in the status banner and Single Entry uses its own status.
 
 The [native feature](../../src-tauri/src/desktop_terminal/startup_defaults.rs) uses authenticated Local Control. Each write carries its own inspection revision. A failed or uncertain write triggers inspection and leaves the next decision to the user. These requests bypass session changes, reservations and Hub selection persistence. Runner applies saved preferences on eligible starts under its existing launch and restoration rules.
 

@@ -26,6 +26,11 @@ export function RunnerQuickSettings({ session }: { session: RunnerSession }) {
   const reserved = { ...config.pendingSettings, account: config.reservedAccount, provider: config.reservedProvider };
   const locationLabel = location?.kind === 'target' && settings?.target ? location.label : undefined;
   return <QuickSettings startupControl={control} catalog={config.quickSettingsCatalog} installationRoot={session.installationRoot}
+    startupFailure={detail => {
+      const timeout = control.snapshot.observationFailure?.code === 'CONTROL_COMPLETION_TIMEOUT';
+      if (timeout && detail === 'CONTROL_COMPLETION_TIMEOUT') return;
+      quick.feedback.showCommandDetail(detail);
+    }}
     avatarPreview={session.tabView} selection={{ ...settings, provider: config.observedAgentId, requestedModelId }}
     reserved={reserved} effectiveTier={observation?.selection.service_tier}
     nextModel={observation ? nextModel(observation) : config.actual?.next_execution?.model}
