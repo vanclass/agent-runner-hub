@@ -126,51 +126,33 @@
 .execution-detail { flex: 0 2 auto; max-width: 45%; }
 .execution-peer[data-status="running"], .execution-peer[data-status="verified_live"] { color: var(--running); }
 .execution-warning, .execution-state { white-space: normal; overflow-wrap: anywhere; }
-.execution-warning, .execution-state[data-status="waiting_for_input"] { color: var(--attention); font-weight: 600; }
+.execution-warning { color: var(--attention); font-weight: 600; }
 .execution-state {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 5px;
+  /* 상태 폭을 늘리면 줄바꿈이 줄고 줄이면 상세 내용이 더 보인다. */
+  flex: 0 0 10em;
   max-width: 24%;
+  font-weight: 600;
   margin-left: auto;
   text-align: right;
 }
-.execution-status {
-  flex: none;
-  width: 14px;
-  height: 14px;
-  fill: none;
-  stroke: currentColor;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  stroke-width: 2.2;
-  color: var(--muted);
-}
-.execution-status:is([data-indicator="running"], [data-indicator="completed"]) { color: var(--running); }
-.execution-status:is([data-indicator="starting"], [data-indicator="recovery"], [data-indicator="settling"]) {
-  color: var(--accent);
-}
-.execution-status[data-indicator="failed"] { color: var(--termination); }
-.execution-status[data-indicator="paused"] { color: color-mix(in srgb, darkorange 80%, var(--text)); }
-.execution-status:is([data-indicator="input"], [data-indicator="blocked"], [data-indicator="unsettled"]) {
-  color: var(--attention);
-}
-@keyframes execution-spin { to { transform: rotate(1turn); } }
-@media (prefers-reduced-motion: no-preference) {
-  .execution-activity[data-visible] .execution-status[data-spinning] {
-    /* 회전 시간을 늘리면 느려지고 줄이면 빨라진다. */
-    animation: execution-spin 1.2s linear infinite;
-  }
-}
-.execution-time { flex: none; }
+.execution-activity { --control-text: #806500; --exception-text: #ae4900; }
+.hub[data-theme='black'] .execution-activity { --control-text: #f6d74b; --exception-text: #ffa05c; }
+.execution-state[data-tone="success"] { color: var(--running); }
+.execution-state[data-tone="transition"] { color: var(--accent); }
+.execution-state[data-tone="control"] { color: var(--control-text); }
+.execution-state[data-tone="exception"] { color: var(--exception-text); }
+.execution-state[data-tone="failure"] { color: var(--termination); }
 .execution-row :not(.execution-state) + .execution-time { margin-left: auto; }
 .execution-peer { flex-shrink: 0; max-width: 22%; margin-left: 6px; }
 .execution-row strong { flex-shrink: 1; min-width: 5ch; }
 .execution-row .execution-detail { min-width: 0; flex-shrink: 6; }
-.execution-state[data-status="running"], .execution-state[data-status="verified_live"] { color: var(--running); }
-.execution-state[data-status="failed"] { color: var(--termination); }
-.execution-time { min-width: 6ch; text-align: right; color: var(--text); font-variant-numeric: tabular-nums; }
+.execution-time {
+  /* 시간 폭을 늘리면 긴 시간도 정렬되고 줄이면 이름 공간이 넓어진다. */
+  flex: 0 0 9ch;
+  text-align: right;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
 @container (max-width: 580px) {
   .execution-activity .execution-row {
     --indent: min(calc(var(--depth) * 14px), 12cqw);

@@ -3,7 +3,7 @@ import { elapsedSeconds, type ActivitySample, type ActivityStore } from './runne
 import { executionTree, type Branch } from './executionTree';
 import { t, useHubTranslation } from './i18n';
 import { executionText } from './executionText';
-import { RoleIcon, StatusIcon } from './ExecutionIcons';
+import { RoleIcon } from './ExecutionIcons';
 import { ActivityResize } from './ActivityResize';
 import './executionActivity.css';
 
@@ -85,7 +85,7 @@ type RowProps = {
 
 function Row({ branch, depth, expanded, toggle, summary, version }: RowProps) {
   const { sample, unresolved } = branch;
-  const { title: label, identity: id, progress: detail, state, tooltip, subject, recovery } = executionText(branch, version);
+  const { title: label, identity: id, progress: detail, state, tooltip, subject, tone } = executionText(branch, version);
   const peers = expanded ? undefined : summary?.separate;
   const single = peers?.length === 1 ? peers[0] : undefined;
   const peer = single ? executionText(single, version).tooltip
@@ -107,9 +107,7 @@ function Row({ branch, depth, expanded, toggle, summary, version }: RowProps) {
     {summary?.partial && <span className="execution-warning">{t('executionActivity.partial')}</span>}
     {detail && <span className="execution-detail">{detail}</span>}
     {peer && <span className="execution-peer" data-status={single?.sample.status}>{peer}</span>}
-    {sample.status !== 'retained' && <span className="execution-state" data-status={sample.status}>
-      <StatusIcon sample={sample} recovery={recovery} />{state}
-    </span>}
+    {state && <span className="execution-state" data-status={sample.status} data-tone={tone}>{state}</span>}
     <Duration sample={sample} />
   </Tag>;
 }
@@ -141,15 +139,10 @@ export const ExecutionActivity = memo(function ExecutionActivity({ activity, min
     disclosures.set(activity, view);
   }, [activity, snapshot, view]);
 
-  const panel = useRef<HTMLElement>(null);
   const visible = !!tree?.primary && snapshot?.presenting !== false;
   useLayoutEffect(() => {
     if (!visible) return;
-    const sync = () => {
-      const showing = !minimized && !document.hidden;
-      panel.current?.toggleAttribute('data-visible', showing);
-      clock.setVisible(showing);
-    };
+    const sync = () => clock.setVisible(!minimized && !document.hidden);
     sync();
     document.addEventListener('visibilitychange', sync);
     return () => {
@@ -176,7 +169,7 @@ export const ExecutionActivity = memo(function ExecutionActivity({ activity, min
     });
   }
   const expandable = snapshot.records.size > 1;
-  return <section ref={panel} className="execution-activity" aria-label={t('executionActivity.label')}>
+  return <section className="execution-activity" aria-label={t('executionActivity.label')}>
     {expandable && view.open && <ActivityResize key={JSON.stringify([view.stream, view.primary])} session={activity} />}
     <Row branch={tree.primary} version={version} depth={0} expanded={expandable ? view.open : undefined}
       summary={{ partial: snapshot.coverage !== 'complete', separate: tree.separate }}

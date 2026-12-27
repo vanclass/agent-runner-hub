@@ -166,11 +166,11 @@ test('Issue roots, repeated roles, frozen caller and exact retirement', async ({
   await expect(panel.getByText('이슈 ir-196', { exact: true })).toHaveCount(1);
   await expect(panel.locator('.execution-row')).toHaveCount(5);
   await expect(panel.getByTitle('WG3 #2 · AgentWorkspace · 작업 7391 · 실행 중')).toHaveCount(1);
-  await expect(panel.getByTitle('Worker · 일시 중지')).toHaveCount(1);
+  await expect(panel.getByTitle('Worker · 일시 정지')).toHaveCount(1);
   await shot(panel, info, 'ir-196-expanded-ko-v2');
   const repeat = { ...worker, invocation_ordinal: 3 };
   await commit(page, repeat);
-  await expect(panel.getByTitle('Worker #3 · 일시 중지')).toHaveCount(1);
+  await expect(panel.getByTitle('Worker #3 · 일시 정지')).toHaveCount(1);
   await commit(page, { ...repeat, status: 'running', elapsed: { active_seconds: 36, running: true } });
   await expect(panel.getByTitle('Worker #3 · 실행 중')).toHaveCount(1);
   await shot(panel, info, 'repeated-ko-v2');
@@ -231,7 +231,7 @@ test('Issue ir-197, independent group generations and recovery wording', async (
     candidate_generation_id: id === 'A' ? '1' : '3' }, '', 'i');
   const reviewer = { ...activity('r', 'issue_role', 'reviewer_plan', {}, '', 'A'), invocation_ordinal: 2 };
   await install(page, [issue, group('A'), group('B'), reviewer]);
-  await expect(primary).toHaveAttribute('title', 'Issue ir-197 · Approve scope · Waiting for input');
+  await expect(primary).toHaveAttribute('title', 'Issue ir-197 · Approve scope · Awaiting response');
   await shot(panel, info, 'ir-197-wait-en-v2');
   await primary.click();
   await expect(panel.locator('strong')).toHaveText(['Issue ir-197', 'A', 'Plan Reviewer #2', 'B #3']);
@@ -255,7 +255,7 @@ test('Issue ir-197, independent group generations and recovery wording', async (
   await expect(panel.locator('strong')).toHaveText('이슈 ir-197');
   await commit(page, { ...recovery, associations: { operation_category: 'recovery',
     run_mode: 'issue-run', run_id: 'ir-197' }, status: 'resuming' });
-  await expect(panel.locator('.execution-row')).toHaveAttribute('title', '이슈 ir-197 · 실행 기록 복원 · 재개 중');
+  await expect(panel.locator('.execution-row')).toHaveAttribute('title', '이슈 ir-197 · 실행 기록 복원 · 복구 중');
   await commit(page, recovery);
   await expect(panel.locator('.execution-row')).toHaveAttribute('title', '작업 7391 · 실행 기록 복원 · 확인 중');
   await shot(panel, info, 'recovery-ko-v1');
@@ -274,7 +274,7 @@ test('Action titles, actual roles and independent status do not expose transport
   await commit(page, { ...direct, detail: 'Agent: Main', status: 'running' });
   await expect(row).toHaveAttribute('title', '응답 생성 · 실행 중');
   await commit(page, { ...direct, associations: { run_mode: 'direct-run' }, status: 'waiting_result', detail: '' });
-  await expect(row).toHaveAttribute('title', '결과 확인');
+  await expect(row).toHaveAttribute('title', '결과 확인 · 확인 중');
   for (const [kind, title] of [['workloads', '작업 목록 조회'], ['workload_export', '작업 내보내기'],
     ['project_initialization', '프로젝트 초기화'], ['new_project_initialization', '새 프로젝트 초기화'],
     ['project_settings', '프로젝트 설정'], ['project_settings_apply', '프로젝트 설정 적용'],
@@ -364,7 +364,7 @@ test('Input wait freezes while independent work stays visible and collapsed cloc
   const panel = page.locator('.execution-activity');
   const baseline = await clocks(page);
   await show(page, 'wait-peer');
-  await expect(panel).toContainText('Waiting for input');
+  await expect(panel).toContainText('Awaiting response');
   await expect(panel).toContainText('Build · Web application · Running');
   await capture(page, info, 'waiting');
   await show(page, 'wait-child');
@@ -378,7 +378,7 @@ test('Input wait freezes while independent work stays visible and collapsed cloc
   await chooseAppPreference(page, 'view', 'theme', 'black');
   await chooseAppPreference(page, 'settings', 'language', 'ko');
   await show(page, 'wait-peer');
-  await expect(panel).toContainText('입력 대기');
+  await expect(panel).toContainText('응답 대기');
   await expect(panel).toContainText('실행 중');
   await expect(page.locator('.hub')).toHaveAttribute('data-theme', 'black');
   await page.keyboard.press('Escape');
@@ -389,7 +389,7 @@ test('Independent roots stay separate and clipped durations sleep', async ({ pag
   const baseline = await clocks(page);
   await show(page, 'wait-many');
   const header = page.locator('.execution-activity > button');
-  await expect(header).toContainText('Waiting for input');
+  await expect(header).toContainText('Awaiting response');
   await expect(header).toContainText('2 independent operations');
   await expect(header.locator('.execution-count')).toHaveCount(0);
   await header.click();
@@ -397,7 +397,7 @@ test('Independent roots stay separate and clipped durations sleep', async ({ pag
   await expect(tree.locator(':scope > li')).toHaveCount(9);
   await expect(tree.locator(':scope > li > [data-child="false"]')).toHaveCount(2);
   await expect(tree).not.toContainText('Issue IR-31');
-  await expect(tree).toContainText('Interrupt pending');
+  await expect(tree).toContainText('Stopping');
   await expect(tree).toContainText('Paused · Unsettled');
   await expect(tree.getByText('Export')).not.toBeInViewport();
   await expect.poll(() => clocks(page)).toBe(baseline);
@@ -490,7 +490,7 @@ test('One active clock, isolated ticks and independent Runner disclosures', asyn
   expect(await read()).toMatchObject({ ...before, ticks: expect.any(Number) });
   await create(page);
   await expect(header).toHaveCount(0);
-  await expect(page.locator('.execution-status[data-spinning]')).toHaveCount(0);
+  await expect(page.locator('.execution-activity [data-spinning]')).toHaveCount(0);
   await show(page, 'wait-child');
   await expect(header).toHaveAttribute('aria-expanded', 'false');
   await expect.poll(() => clocks(page)).toBe(baseline);
@@ -508,26 +508,25 @@ test('One active clock, isolated ticks and independent Runner disclosures', asyn
   await expect.poll(() => clocks(page)).toBe(baseline + 1);
 });
 
-test('Windows minimization pauses the visible document clock and spinner until restored', async ({ page }) => {
+test('Windows minimization pauses the visible document clock until restored', async ({ page }) => {
   test.skip(!await page.evaluate(() => navigator.userAgent.includes('Windows')));
   const resize = (width, height) => page.evaluate(payload =>
     window.__nativeFixture.nativeEvent('tauri://resize', payload), { width, height });
   const baseline = await clocks(page);
   await show(page, 'tree');
-  const icon = page.locator('.execution-activity > button .execution-status');
-  await expect(icon).toHaveCSS('animation-name', 'execution-spin');
+  const time = page.locator('.execution-activity > button .execution-time');
   await expect.poll(() => clocks(page)).toBe(baseline + 1);
   await resize(0, 0);
-  await expect(icon).toHaveCSS('animation-name', 'none');
   await expect.poll(() => clocks(page)).toBe(baseline);
+  const frozen = await time.innerText();
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
-  await expect(icon).toHaveCSS('animation-name', 'none');
+  await expect.poll(() => clocks(page)).toBe(baseline);
   await resize(1280, 800);
-  await expect(icon).toHaveCSS('animation-name', 'execution-spin');
   await expect.poll(() => clocks(page)).toBe(baseline + 1);
+  await expect(time).not.toHaveText(frozen);
 });
 
-test('Role shapes follow structured subjects and only confirmed live states rotate', async ({ page }) => {
+test('Role shapes follow structured subjects and statuses use localized text without glyphs', async ({ page }) => {
   const panel = page.locator('.execution-activity');
   const roles = ['Interpreter', 'Planner', 'Worker', 'Reviewer', 'research', 'Artist', 'Reporter', 'merge_resolver'];
   const subjects = ['task', 'issue', 'direct', 'work_group', 'operation'].map(kind =>
@@ -554,41 +553,65 @@ test('Role shapes follow structured subjects and only confirmed live states rota
     await expect(outline).toHaveAttribute('d', reviewer);
   }
 
-  const icon = panel.locator('.execution-status');
-  for (const [type, list] of Object.entries({
-    running: 'running verified_live', starting: 'starting preparing', recovery: 'resuming', settling: 'settling',
-    waiting: 'waiting pending waiting_result resume_ready admitted checking settled retired', input: 'waiting_for_input',
-    paused: 'paused suspended', blocked: 'blocked', unverified: 'unverified', unsettled: 'unsettled terminated',
-    stopped: 'interrupt_pending interrupted stopped stopping', cancelled: 'cancelled', failed: 'failed',
-    completed: 'completed', retry: 'waiting_for_retry',
+  const state = panel.locator('.execution-state');
+  const time = panel.locator('.execution-time');
+  const position = () => time.evaluate(el => el.getBoundingClientRect().left);
+  const left = await position();
+  for (const [tone, list] of Object.entries({
+    success: 'running verified_live completed resumed continued',
+    transition: 'starting preparing resuming settling checking waiting_result sending writing selected checkpointed',
+    neutral: 'waiting pending waiting_for_retry resume_ready admitted settled retired suspended interrupted stopped ' +
+      'exited requested eligible ready claimed released',
+    control: 'waiting_for_input paused interrupt_pending stopping cancelled',
+    exception: 'blocked unverified unsettled terminated authorization_required expired',
+    failure: 'failed',
   })) {
     for (const status of list.split(' ')) {
       await commit(page, { ...worker('Reviewer'), status });
-      await expect(icon).toHaveAttribute('data-indicator', type);
-      const live = ['running', 'starting', 'recovery', 'settling'].includes(type);
-      await expect(icon).toHaveCSS('animation-name', live ? 'execution-spin' : 'none');
-      await expect(panel.locator('.execution-state')).not.toBeEmpty();
+      await expect(state).toHaveAttribute('data-tone', tone);
+      await expect(state).not.toBeEmpty();
+      await expect(state).toHaveCSS('text-align', 'right');
+      expect(await position()).toBe(left);
     }
   }
+  await expect(panel.locator('svg:not(.execution-icon)')).toHaveCount(0);
+  await commit(page, activity('s', 'direct', 'direct', { operation_category: 'direct', execution_id: 'turn' },
+    '', null, 'waiting_for_input'));
+  await expect(state).toHaveText('Authorization required');
+  await expect(state).toHaveAttribute('data-tone', 'exception');
+  await commit(page, activity('s', 'operation', 'auto_resume', { operation_category: 'auto_resume' },
+    '', null, 'stopping'));
+  await expect(state).toHaveText('Stopping');
+  await expect(state).toHaveAttribute('data-tone', 'neutral');
+  const specialist = activity('s', 'specialist', 'Researcher', {}, '', null, 'completed');
+  await commit(page, { ...specialist, settlement: 'unsettled' });
+  await expect(state).toHaveText('Completed · Unsettled');
+  await expect(state).toHaveAttribute('data-tone', 'exception');
+  await commit(page, { ...specialist, status: 'failed', settlement: 'unsettled' });
+  await expect(state).toHaveText('Failed · Unsettled');
+  await expect(state).toHaveAttribute('data-tone', 'failure');
+  await commit(page, { ...specialist, status: 'interrupted', settlement: 'settled' });
+  await expect(state).toHaveText('Interrupted');
+  await expect(state).toHaveAttribute('data-tone', 'neutral');
   await commit(page, { ...worker('Reviewer'), status: 'retained' });
-  await expect(icon).toHaveCount(0);
+  await expect(state).toHaveCount(0);
   await commit(page, activity('s', 'operation', 'recovery', { operation_category: 'recovery' },
-    '', null, 'verified_live'));
-  await expect(icon).toHaveAttribute('data-indicator', 'recovery');
-  await expect(icon).toHaveCSS('animation-name', 'execution-spin');
-  await page.emulateMedia({ reducedMotion: 'reduce' });
-  await expect(icon).toHaveCSS('animation-name', 'none');
-  await page.emulateMedia({ reducedMotion: 'no-preference' });
+    '', null, 'verified_live', 36000));
+  await expect(state).toHaveText('Recovering');
+  await expect(time).toHaveText(/^10:00:/);
+  expect(await position()).toBe(left);
+  await expect.poll(() => clocks(page)).toBeGreaterThan(0);
+  const active = await clocks(page);
   await page.evaluate(() => {
     Object.defineProperty(document, 'hidden', { configurable: true, value: true });
     document.dispatchEvent(new Event('visibilitychange'));
   });
-  await expect(icon).toHaveCSS('animation-name', 'none');
+  await expect.poll(() => clocks(page)).toBe(active - 1);
   await page.evaluate(() => {
     delete document.hidden;
     document.dispatchEvent(new Event('visibilitychange'));
   });
-  await expect(icon).toHaveCSS('animation-name', 'execution-spin');
+  await expect.poll(() => clocks(page)).toBe(active);
 });
 
 async function dragBoundary(page, distance, release = true) {
@@ -717,7 +740,7 @@ test('Drag preview commits once and respects banner and pagination geometry', as
   expect(await height()).toBe(auto);
 });
 
-test('Large hierarchy isolates drag and CSS animation from rendering and geometry', async ({ page }, info) => {
+test('Large hierarchy isolates drag and quiet rows from rendering and geometry', async ({ page }, info) => {
   await enableGeometry(page);
   const records = [activity('i', 'issue', 'issue_run', { run_id: 'ir-198' }, 'Workspace layout and validation')];
   for (let i = 1; i <= 20; i++) {
@@ -760,12 +783,7 @@ test('Large hierarchy isolates drag and CSS animation from rendering and geometr
   });
   const read = () => page.evaluate(() => ({ ...window.stats, commits: window.commits - window.stats.commits }));
   await expect.poll(async () => (await read()).layouts).toBe(1);
-  const active = header.locator('.execution-status');
-  await active.evaluate(async el => {
-    const animation = el.getAnimations()[0];
-    await new Promise(resolve => el.addEventListener('animationiteration', resolve, { once: true }));
-    if (!animation || animation.currentTime <= 0) throw Error('No running animation');
-  });
+  expect(await page.locator('.execution-activity').evaluate(el => el.getAnimations({ subtree: true }).length)).toBe(0);
   console.log('idle', await read());
   expect(await read()).toMatchObject({ layouts: 1, measures: 0, resizes: 0, writes: 0, commits: 0 });
   await dragBoundary(page, 185, false);
@@ -779,15 +797,15 @@ test('Large hierarchy isolates drag and CSS animation from rendering and geometr
   await capture(page, info, 'large-hierarchy');
   await tree.evaluate(el => { el.scrollTop = el.scrollHeight; });
   await expect(tree.getByText('WG20 #2')).toBeInViewport();
-  await expect(tree.locator('.execution-status').first()).toHaveCSS('animation-name', 'none');
+  await expect(tree.locator('.execution-state').first()).not.toBeInViewport();
   await header.click();
   await expect(tree).toHaveCount(0);
-  await expect(page.locator('.execution-status')).toHaveCount(1);
+  await expect(page.locator('.execution-state')).toHaveCount(1);
   await page.evaluate(() => {
     const store = window.visibleSession.presentation.pages.activity;
     store.publish({ ...store.getSnapshot(), presenting: false });
   });
-  await expect(page.locator('.execution-status')).toHaveCount(0);
+  await expect(page.locator('.execution-state')).toHaveCount(0);
 });
 
 test('Panel heights follow Runner tabs and are retired on close', async ({ page }) => {
@@ -821,21 +839,24 @@ test('Panel heights follow Runner tabs and are retired on close', async ({ page 
 });
 
 test('Review active and inactive roles together with retained Researcher ancestry', async ({ page }, info) => {
-  await page.setViewportSize({ width: 1140, height: 940 });
+  await page.setViewportSize({ width: 1140, height: 1080 });
   const roles = [
     ['Interpreter', 'completed'], ['Planner', 'waiting_for_input'], ['Worker', 'starting'],
     ['Reviewer', 'blocked'], ['Researcher', 'retained'], ['Artist', 'preparing'],
     ['Reporter', 'failed'], ['Merge Resolver', 'settling'], ['Plan Reviewer', 'waiting_for_retry'],
     ['Revision Reviewer', 'interrupted'], ['Worker', 'cancelled'], ['Researcher', 'unverified'],
-    ['Reporter', 'suspended'], ['Merge Resolver', 'unsettled'],
+    ['Reporter', 'paused'], ['Merge Resolver', 'interrupt_pending'],
   ];
   const issue = activity('i', 'issue', 'issue_run', { run_id: 'ir-199' }, 'Review project changes');
   const group = activity('g', 'work_group', 'WG4', { work_group_id: 'WG4' }, 'AgentRunnerHub', 'i');
-  await install(page, [issue, { ...group, order: 1 }, ...roles.map(([name, status], index) => ({
-    ...activity(String(index), 'issue_role', name, {}, status === 'failed' ? 'Report destination unavailable' : '',
-      name === 'Artist' ? '4' : 'g', status),
-    order: index + 2, invocation_ordinal: index > 7 ? 2 : 1,
-  }))]);
+  const interrupted = activity('g2', 'work_group', 'WG5', { work_group_id: 'WG5' }, '', 'i', 'interrupted');
+  const revoked = activity('child', 'specialist', 'Researcher', {}, '', 'g2', 'cancelled');
+  await install(page, [issue, { ...group, order: 1 }, { ...interrupted, order: 30 }, revoked,
+    ...roles.map(([name, status], index) => ({
+      ...activity(String(index), 'issue_role', name, {}, status === 'failed' ? 'Report destination unavailable' : '',
+        name === 'Artist' ? '4' : 'g', status),
+      order: index + 2, invocation_ordinal: index > 7 ? 2 : 1,
+    }))]);
   await page.locator('.execution-activity > button').click();
   await page.locator('.execution-resize').press('End');
   const tree = page.locator('.execution-tree');
@@ -844,5 +865,28 @@ test('Review active and inactive roles together with retained Researcher ancestr
   await expect(tree.locator('.execution-row').last()).toBeInViewport({ ratio: 1 });
   await page.locator('.terminal-host textarea').focus();
   await page.mouse.move(0, 0);
-  await shot(page.locator('.execution-activity'), info, 'role-states');
+  const panel = page.locator('.execution-activity');
+  const colors = async () => {
+    const values = await panel.locator('.execution-state').evaluateAll(states =>
+      states.map(el => getComputedStyle(el).color));
+    expect(new Set(values).size).toBe(6);
+    await expect(panel.locator('[data-status="interrupted"]').first()).toHaveAttribute('data-tone', 'neutral');
+    await expect(panel.locator('[data-status="interrupted"]').last()).toHaveAttribute('data-tone', 'exception');
+    await expect(panel.locator('[data-status="cancelled"]').last()).toHaveAttribute('data-tone', 'neutral');
+    await expect(panel.locator('[data-status="failed"]')).toHaveAttribute('data-tone', 'failure');
+    await expect(panel.locator(':scope > button .execution-state')).toHaveAttribute('data-tone', 'success');
+    await expect(panel.locator('.execution-state svg')).toHaveCount(0);
+  };
+  await colors();
+  await shot(panel, info, 'role-states');
+  await chooseAppPreference(page, 'view', 'theme', 'black');
+  await chooseAppPreference(page, 'settings', 'language', 'ko');
+  await page.keyboard.press('Escape');
+  await page.mouse.move(0, 0);
+  await colors();
+  await expect(panel).toContainText('응답 대기');
+  await expect(panel).toContainText('일시 정지');
+  await expect(panel).toContainText('작업 중단');
+  await expect(panel).toContainText('중단 중');
+  await shot(panel, info, 'role-states-ko');
 });

@@ -37,6 +37,20 @@ const recoveryPhases = new Map<string, Label>([
 ]);
 const states = new Map<string, MessageKey>([
   ...activeStates,
+  ['sending', 'executionActivity.sending'],
+  ['requested', 'executionActivity.requested'],
+  ['eligible', 'executionActivity.eligible'],
+  ['claimed', 'executionActivity.claimed'],
+  ['ready', 'executionActivity.resume_ready'],
+  ['selected', 'executionActivity.selected'],
+  ['checkpointed', 'executionActivity.checkpointed'],
+  ['writing', 'executionActivity.sending'],
+  ['continued', 'executionActivity.running'],
+  ['resumed', 'executionActivity.running'],
+  ['released', 'executionActivity.released'],
+  ['authorization_required', 'executionActivity.authorization'],
+  ['expired', 'executionActivity.expired'],
+  ['exited', 'executionActivity.exited'],
   ['completed', 'executionActivity.completed'],
   ['failed', 'executionActivity.failed'],
   ['cancelled', 'executionActivity.cancelled'],
@@ -46,6 +60,34 @@ const states = new Map<string, MessageKey>([
   ['retired', 'executionActivity.retired'],
 ]);
 const internal = /^(?:runner|codex|claude|main|task[_-]run|issue[_-]run|(?:pure[_ -])?direct(?:[_ -]run)?|subagent[_-]run|operation|specialist|issue_role|work_group)$/i;
+
+function statusTone({ kind, settlement, associations }: Branch['sample'], status: string, recovering: boolean) {
+  if (status === 'failed') return 'failure';
+  if (settlement === 'unsettled' && status !== 'settling') return 'exception';
+  if (recovering) return 'transition';
+  switch (status) {
+    case 'running': case 'verified_live': case 'continued': case 'resumed': case 'completed':
+      return 'success';
+    case 'starting': case 'preparing': case 'resuming': case 'settling': case 'sending':
+    case 'checking': case 'waiting_result': case 'writing': case 'selected': case 'checkpointed':
+      return 'transition';
+    case 'stopping':
+      // Auto-resume also stops for independent account exhaustion.
+      return associations.operation_category === 'auto_resume' ? 'neutral' : 'control';
+    case 'waiting_for_input': case 'paused': case 'interrupt_pending':
+      return 'control';
+    case 'cancelled':
+      // A specialist can also be revoked automatically when its parent ends.
+      return kind === 'specialist' ? 'neutral' : 'control';
+    case 'interrupted':
+      // Issue failure projection is distinct from a cancelled Direct desktop wait.
+      return kind === 'issue' || kind === 'work_group' ? 'exception' : 'neutral';
+    case 'blocked': case 'unverified': case 'unsettled': case 'terminated':
+    case 'authorization_required': case 'expired':
+      return 'exception';
+    default: return 'neutral';
+  }
+}
 
 function actor(value: string) {
   // Discard display decoration. Only a structured field can supply a repeat number.
@@ -99,11 +141,17 @@ export function executionText(branch: Branch, version: number) {
   else if (kind !== 'issue' && a.run_id !== ancestorIssue) identity = join(issue, identity);
   const base = title;
   title += suffix(branch, version);
-  const statusLabel = states.get(status) ?? 'executionActivity.unverified';
-  const current = status === 'retained' || direct && status === 'sending' ? '' : t(statusLabel);
-  let state = current;
-  if (state && settlement === 'unsettled' && status !== 'unsettled' && status !== 'terminated')
-    state = join(state, t('executionActivity.unsettled'));
+  const recovering = recovery && ['running', 'verified_live', 'resuming'].includes(status);
+  // Direct's retained ExecRun maps consumed desktop authorization to waiting_for_input.
+  const displayStatus = direct && a.execution_id && status === 'waiting_for_input' ? 'authorization_required' : status;
+  const tone = statusTone(sample, displayStatus, recovering);
+  const statusLabel = recovering ? 'executionActivity.recovering'
+    : direct && status === 'waiting_result' ? 'executionActivity.checking'
+    : tone === 'exception' && status === 'interrupted' ? 'executionActivity.disrupted'
+    : states.get(displayStatus) ?? 'executionActivity.unverified';
+  const current = status === 'retained' ? '' : t(statusLabel);
+  const state = current && settlement === 'unsettled' && status !== 'unsettled' && status !== 'terminated'
+    ? join(current, t('executionActivity.unsettled')) : current;
 
   const redundant = new Set([title, base, group, ancestorGroup, task, issue, current, state]);
   if (role && (status === 'running' || status === 'verified_live')) {
@@ -148,8 +196,7 @@ export function executionText(branch: Branch, version: number) {
     parts.splice(Math.min(1, parts.length), 0, task);
   }
   const progress = parts.map(part => part.startsWith('Agent: ') ? actor(part) : part).join(' · ');
-  if (state === title || direct && status === 'waiting_result' && state === current) state = '';
   const targetKind = issue ? 'issue' : 'task';
   const subject = direct ? 'direct' : role ? raw : target ? targetKind : kind;
-  return { title, identity, progress, state, subject, recovery, tooltip: join(title, identity, progress, state) };
+  return { title, identity, progress, state, subject, tone, tooltip: join(title, identity, progress, state === title ? '' : state) };
 }
