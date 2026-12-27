@@ -64,7 +64,7 @@ test.beforeEach(async ({ page }) => {
         add('orphan', 'missing', 'specialist', 'Interpreter', 'Unresolved', 'paused', null);
         if (mode === 'partial') add('long', 'deep', 'specialist', 'Long name '.repeat(40), 'Detail '.repeat(100), 'suspended');
       }
-      store.publish({ stream, coverage: mode === 'partial' ? 'incomplete' : 'complete', reasons: [], records });
+      store.publish({ stream, version: 1, coverage: mode === 'partial' ? 'incomplete' : 'complete', reasons: [], records });
     };
   });
   await create(page);
@@ -87,6 +87,179 @@ async function capture(page, info, name) {
   await info.attach(name, { body: await page.screenshot(), contentType: 'image/png' });
 }
 
+const activity = (id, kind, name, associations, detail = '', parent = null, status = 'running', time = 35) => ({
+  activity_id: id, kind, name, associations, detail, parent_id: parent, parentage: parent ? 'known' : 'root',
+  order: 0, status, elapsed: { active_seconds: time, running: ['running', 'verified_live'].includes(status) },
+});
+
+async function install(page, records, version = 2) {
+  await page.evaluate(async ({ records, version }) => {
+    const { ActivitySync } = await import('/src/hub/runnerStructuredActivity.ts');
+    const store = window.visibleSession.presentation.pages.activity;
+    const binding = { stream_id: 'a'.repeat(32), subscription_id: 'b'.repeat(32) };
+    const sync_id = 'c'.repeat(32);
+    const sync = new ActivitySync(store,
+      { version: 1, supported_versions: [1, version], max_nodes: 512, readiness_seconds: 15 },
+      binding, async () => { throw Error('Unexpected sync'); });
+    await sync.attach({ ...binding, structured_activity: { version, sync_id, snapshot_sequence: 0,
+      records, total_records: records.length, offset: 0, next_offset: null, coverage: 'complete', reasons: [] } });
+    if (store.getSnapshot()?.version !== version) throw Error('Schema mismatch');
+    let cursor = 0;
+    window.commitActivity = async changes => {
+      const after = cursor, commit_sequence = after + changes.length;
+      const events = changes.map(change => ({
+        type: 'structured_activity', sequence: ++cursor, commit_sequence,
+        ...typeof change === 'string' ? { action: 'retire', activity_id: change } : { action: 'upsert', record: change },
+      }));
+      await sync.apply({ sync_id, coverage: 'complete', resync_required: false }, events, after, cursor, true, 0);
+    };
+  }, { records, version });
+}
+const commit = (page, ...changes) => page.evaluate(items => window.commitActivity(items), changes);
+async function shot(panel, info, name) {
+  const path = info.outputPath(name + '.png');
+  await panel.screenshot({ path });
+  await info.attach(name, { path, contentType: 'image/png' });
+}
+
+test('Task 7367 clears preparation and keeps a single provider-free row', async ({ page }, info) => {
+  await chooseAppPreference(page, 'settings', 'language', 'ko');
+  await page.keyboard.press('Escape');
+  const panel = page.locator('.execution-activity');
+  const task = activity('t', 'task', 'CODEX', { task_number: '7367', run_mode: 'task-run' });
+  await install(page, [{ ...task, name: 'RUNNER', detail: 'Thread delivery' }], 1);
+  await expect(panel).toContainText('Thread delivery');
+  for (const name of ['CODEX', 'CLAUDE', 'RUNNER']) {
+    await commit(page, { ...task, name });
+    await expect(panel.locator('.execution-row')).toHaveAttribute('title', '작업 7367 · 실행 중');
+    await expect(panel).not.toContainText(/활성|Thread|RUNNER|CODEX|CLAUDE/);
+  }
+  await shot(panel, info, 'task-7367-ko-v1');
+});
+
+test('Issue roots, repeated roles, frozen caller and exact retirement', async ({ page }, info) => {
+  await chooseAppPreference(page, 'settings', 'language', 'ko');
+  await page.keyboard.press('Escape');
+  await page.setViewportSize({ width: 1280, height: 1200 });
+  const panel = page.locator('.execution-activity'), primary = panel.locator(':scope > button');
+  const issue = activity('i', 'issue', 'issue_run', { run_id: 'ir-196' }, '게시 2 · 실행 2 · 대기 3');
+  const ids = { work_group_id: 'WG3', candidate_generation_id: '2', task_number: '7391' };
+  const group = activity('g', 'work_group', 'WG3', ids, 'WG3 · AgentWorkspace', 'i');
+  const worker = { ...activity('w', 'issue_role', 'worker', ids, 'Agent: Worker', 'g', 'paused'), invocation_ordinal: 1 };
+  const child = activity('r', 'specialist', 'research', {}, '', 'w', 'verified_live');
+  const peer = activity('p', 'operation', 'usage', { operation_category: 'usage' }, '', null, 'checking');
+  await install(page, [issue, group, worker, child, peer]);
+  await expect(primary).toHaveAttribute('title', '이슈 ir-196 · 게시 2 · 실행 2 · 대기 3 · 실행 중 · 사용량 조회 · 확인 중');
+  await shot(panel, info, 'ir-196-collapsed-ko-v2');
+  const row = await primary.elementHandle();
+  await primary.click();
+  expect(await row.evaluate(el => el.isConnected)).toBe(true);
+  await expect(primary).toHaveAttribute('title', '이슈 ir-196 · 게시 2 · 실행 2 · 대기 3 · 실행 중');
+  await expect(panel.getByText('이슈 ir-196', { exact: true })).toHaveCount(1);
+  await expect(panel.locator('.execution-row')).toHaveCount(5);
+  await expect(panel.getByTitle('WG3 #2 · AgentWorkspace · 작업 7391 · 실행 중')).toHaveCount(1);
+  await expect(panel.getByTitle('Worker · 일시 중지')).toHaveCount(1);
+  await shot(panel, info, 'ir-196-expanded-ko-v2');
+  const repeat = { ...worker, invocation_ordinal: 3 };
+  await commit(page, repeat);
+  await expect(panel.getByTitle('Worker #3 · 일시 중지')).toHaveCount(1);
+  await commit(page, { ...repeat, status: 'running', elapsed: { active_seconds: 36, running: true } });
+  await expect(panel.getByTitle('Worker #3 · 실행 중')).toHaveCount(1);
+  await shot(panel, info, 'repeated-ko-v2');
+  await commit(page, { ...repeat, status: 'retained', detail: '', elapsed: { active_seconds: 36, running: false } });
+  const retained = panel.getByTitle('Worker #3', { exact: true });
+  await expect(retained.locator('.execution-state')).toHaveCount(0);
+  await expect(panel.getByTitle('Researcher · 실행 중')).toHaveCount(1);
+  await expect(panel).not.toContainText('상위 활동 미확인');
+  await expect(panel.getByTitle('Researcher · 실행 중').locator('.execution-time')).not.toHaveText('00:35');
+  await expect(retained.locator('.execution-time')).toHaveText('00:36');
+  await shot(panel, info, 'retained-ko-v2');
+  for (const title of await panel.locator('.execution-row').evaluateAll(rows => rows.map(r => r.title)))
+    expect(title).not.toMatch(/Agent:|issue_run|활성|#3 #3|verified_live/);
+  await commit(page, 'w', 'r');
+  await expect(panel.locator('.execution-row')).toHaveCount(3);
+  await expect(panel).toContainText('사용량 조회');
+  await commit(page, { ...worker, activity_id: 'another' }, child);
+  await expect(panel).toContainText('상위 활동 미확인');
+  await expect(panel.locator('.execution-tree > li > .execution-row[data-child="false"]')
+    .filter({ hasText: 'Researcher' })).toHaveCount(1);
+  await commit(page, 'r', 'another', 'g', 'p', 'i');
+  await expect(panel).toHaveCount(0);
+});
+
+test('Issue ir-197, independent group generations and recovery wording', async ({ page }, info) => {
+  const panel = page.locator('.execution-activity'), primary = panel.locator(':scope > button');
+  const issue = activity('i', 'issue', 'issue_run', { run_id: 'ir-197' },
+    'IssueRun ir-197 · Waiting for required user action · Approve scope', null, 'waiting_for_input');
+  const group = id => activity(id, 'work_group', id, { work_group_id: id,
+    candidate_generation_id: id === 'A' ? '1' : '3' }, '', 'i');
+  const reviewer = { ...activity('r', 'issue_role', 'reviewer_plan', {}, '', 'A'), invocation_ordinal: 2 };
+  await install(page, [issue, group('A'), group('B'), reviewer]);
+  await expect(primary).toHaveAttribute('title', 'Issue ir-197 · Approve scope · Waiting for input');
+  await shot(panel, info, 'ir-197-wait-en-v2');
+  await primary.click();
+  await expect(panel.locator('strong')).toHaveText(['Issue ir-197', 'A', 'Plan Reviewer #2', 'B #3']);
+  await shot(panel, info, 'ir-197-expanded-en-v2');
+  await commit(page, activity('r', 'issue_role', 'reviewer_revision', {}, '', 'A', 'waiting_result'));
+  await expect(panel.getByTitle('Revision Reviewer · Checking result')).toHaveCount(1);
+  const recovery = activity('o', 'operation', 'recovery', { task_number: '7391', operation_category: 'recovery' },
+    'Restoring historical presentation', null, 'checking');
+  await install(page, [recovery], 1);
+  await expect(panel.locator('.execution-row')).toHaveAttribute('title', 'Restoring history · Task 7391 · Checking');
+  await shot(panel, info, 'recovery-en-v1');
+  await commit(page, { ...recovery, status: 'failed', detail: 'History unavailable · Retry with access' });
+  await expect(panel).toContainText('Retry with access');
+  await expect(panel).toContainText('Failed');
+  await commit(page, activity('o', 'operation', 'auto_resume', { operation_category: 'auto_resume',
+    run_mode: 'issue-run', run_id: 'ir-197' }, 'Weekly reset', null, 'waiting_for_retry'));
+  await expect(panel.locator('.execution-row')).toHaveAttribute('title', 'Auto-resume · Issue ir-197 · Weekly reset · Waiting to retry');
+  await shot(panel, info, 'auto-resume-en-v1');
+});
+test('Action titles, actual roles and independent status do not expose transport labels', async ({ page }, info) => {
+  await chooseAppPreference(page, 'settings', 'language', 'ko');
+  await page.keyboard.press('Escape');
+  const panel = page.locator('.execution-activity');
+  const direct = activity('d', 'direct', 'direct', { run_mode: 'pure-direct-run', operation_category: 'direct' },
+    'Direct 턴 준비', null, 'preparing');
+  await install(page, [direct]);
+  const row = panel.locator(':scope > .execution-row');
+  await expect(row).toHaveAttribute('title', '세션 준비 · 준비 중');
+  await commit(page, { ...direct, detail: 'Agent: Main', status: 'running' });
+  await expect(row).toHaveAttribute('title', '응답 생성 · 실행 중');
+  await commit(page, { ...direct, associations: { run_mode: 'direct-run' }, status: 'waiting_result', detail: '' });
+  await expect(row).toHaveAttribute('title', '결과 확인');
+  for (const [kind, title] of [['workloads', '작업 목록 조회'], ['workload_export', '작업 내보내기'],
+    ['project_initialization', '프로젝트 초기화'], ['new_project_initialization', '새 프로젝트 초기화'],
+    ['project_settings', '프로젝트 설정'], ['project_settings_apply', '프로젝트 설정 적용'],
+    ['usage', '사용량 조회'], ['settings_validation', '설정 확인']]) {
+    await commit(page, activity('d', 'operation', kind, { operation_category: kind }));
+    await expect(row).toHaveAttribute('title', title + ' · 실행 중');
+  }
+  const role = name => activity('d', 'subagent_run', name, { operation_category: 'subagent_run' });
+  await commit(page, role('subagent_run'));
+  await expect(row).toHaveAttribute('title', '에이전트 · 실행 중');
+  for (const name of ['Artist', 'Design Advisor', 'Language Writer', 'Worker']) {
+    await commit(page, { ...role(name), detail: 'Agent: ' + name + ' · 턴 실행' });
+    await expect(row).toHaveAttribute('title', name + ' · 실행 중');
+  }
+  const group = activity('g', 'work_group', 'WG2', { work_group_id: 'WG2', candidate_generation_id: '3' });
+  const resolver = activity('m', 'issue_role', 'merge_resolver', {}, 'WG2 #3 · Agent: Merge Resolver', 'g', 'settling');
+  const researcher = activity('r', 'specialist', 'research', {}, '', 'm', 'unverified');
+  await install(page, [group, resolver, researcher, { ...researcher, activity_id: 'r2', status: 'verified_live' }], 1);
+  await row.click();
+  await expect(panel.locator('strong')).toHaveText(['WG2 #3', 'Merge Resolver', 'Researcher', 'Researcher']);
+  await expect(panel.getByTitle('Merge Resolver · 정리 중')).toHaveCount(1);
+  await expect(panel.getByTitle('Researcher · 상태 미확인')).toHaveCount(1);
+  await expect(panel.getByTitle('Researcher · 실행 중')).toHaveCount(1);
+  await commit(page, { ...group, associations: { ...group.associations, candidate_generation_id: '3.5' } });
+  await expect(row.locator('strong')).toHaveText('WG2');
+  await page.setViewportSize({ width: 626, height: 800 });
+  await expect(panel).toBeInViewport();
+  expect((await measure(page)).overflow).toBe(false);
+  await shot(panel, info, 'parallel-narrow-ko-v1');
+});
+
+
 test('Workspace geometry, branch identity, focus and partial coverage', async ({ page }, info) => {
   const panel = page.locator('.execution-activity'), header = panel.locator(':scope > .execution-row');
   const initial = await measure(page);
@@ -96,7 +269,8 @@ test('Workspace geometry, branch identity, focus and partial coverage', async ({
   await expect(header).toContainText('Task 862');
   await expect(header).not.toHaveAttribute('aria-expanded');
   await show(page, 'tree');
-  await expect(header).toContainText('5 active');
+  await expect(header).not.toContainText('active');
+  await expect(header).not.toHaveAttribute('title', /active/);
   await expect(header).toContainText('Export');
   const collapsed = await measure(page);
   console.log('collapsed', collapsed);
@@ -144,7 +318,7 @@ test('Input wait freezes while independent work stays visible and collapsed cloc
   const baseline = await clocks(page);
   await show(page, 'wait-peer');
   await expect(panel).toContainText('Waiting for input');
-  await expect(panel).toContainText('Build · Running');
+  await expect(panel).toContainText('Build · Web application · Running');
   await capture(page, info, 'waiting');
   await show(page, 'wait-child');
   await expect.poll(() => clocks(page)).toBe(baseline);
@@ -157,7 +331,7 @@ test('Input wait freezes while independent work stays visible and collapsed cloc
   await chooseAppPreference(page, 'view', 'theme', 'black');
   await chooseAppPreference(page, 'settings', 'language', 'ko');
   await show(page, 'wait-peer');
-  await expect(panel).toContainText('입력 대기 중');
+  await expect(panel).toContainText('입력 대기');
   await expect(panel).toContainText('실행 중');
   await expect(page.locator('.hub')).toHaveAttribute('data-theme', 'black');
   await page.keyboard.press('Escape');
@@ -169,11 +343,13 @@ test('Independent roots stay separate and clipped durations sleep', async ({ pag
   await show(page, 'wait-many');
   const header = page.locator('.execution-activity > button');
   await expect(header).toContainText('Waiting for input');
-  await expect(header).toContainText('2 running separately');
-  await expect(header).toContainText('7 active');
+  await expect(header).toContainText('2 independent operations');
+  await expect(header.locator('.execution-count')).toHaveCount(0);
   await header.click();
   const tree = page.locator('.execution-tree');
-  await expect(tree.locator(':scope > li')).toHaveCount(3);
+  await expect(tree.locator(':scope > li')).toHaveCount(9);
+  await expect(tree.locator(':scope > li > [data-child="false"]')).toHaveCount(2);
+  await expect(tree).not.toContainText('Issue IR-31');
   await expect(tree).toContainText('Interrupt pending');
   await expect(tree).toContainText('Paused · Unsettled');
   await expect(tree.getByText('Export')).not.toBeInViewport();

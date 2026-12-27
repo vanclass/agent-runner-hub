@@ -563,6 +563,8 @@ impl Protocol {
         if generation != self.snapshot.presentation_generation || self.snapshot.state != "ready"
             || !self.snapshot.presentation_supported || self.recovering_direct()
             || request.structured() && self.snapshot.structured_activity.is_none()
+            || matches!(&request, presentation::Request::Subscribe { structured_activity_version: Some(v), .. }
+                if self.snapshot.structured_activity.as_ref().map(|cap| cap.schema()) != Some(*v))
             || request.visual() && self.snapshot.activity_presentation_seconds.is_none()
             || matches!(&request, presentation::Request::Subscribe { types, .. }
                 if !self.snapshot.presentation_content && types.iter().any(|kind| kind == "content"))
@@ -634,7 +636,8 @@ impl Protocol {
         if pending.presentation.is_some() {
             if finished {
                 let mut delivery = self.pending.remove(&id).unwrap().presentation.unwrap();
-                delivery.settle(delivery.request.response(&packet));
+                let schema = self.snapshot.structured_activity.as_ref().map_or(1, |cap| cap.schema());
+                delivery.settle(delivery.request.response(&packet, schema));
             }
             return Ok(());
         }

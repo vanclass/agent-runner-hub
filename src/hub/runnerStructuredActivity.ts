@@ -1,4 +1,10 @@
-export type ActivityCapability = { version: number; max_nodes: number; readiness_seconds: number };
+type ActivityVersion = 1 | 2;
+export type ActivityCapability = {
+  version: number; supported_versions?: readonly number[]; max_nodes: number; readiness_seconds: number;
+};
+export function activityVersion(cap: ActivityCapability): ActivityVersion {
+  return Array.isArray(cap.supported_versions) && cap.supported_versions.includes(2) ? 2 : 1;
+}
 export type ActivityWake = { kind: 'activityChanged'; generation: number; stream: string; subscription: string; sequence: number };
 type Associations = Partial<Record<'task_number' | 'workload_id' | 'operation_id' | 'operation_category' |
   'run_mode' | 'run_id' | 'execution_id' | 'generation_id' | 'invocation_id' | 'work_group_id' |
@@ -6,6 +12,7 @@ type Associations = Partial<Record<'task_number' | 'workload_id' | 'operation_id
 export type ActivityRecord = Readonly<{
   activity_id: string; parent_id: string | null; parentage: 'known' | 'root' | 'unknown';
   kind: string; status: string; name: string; detail: string; order: number;
+  invocation_ordinal?: number;
   associations: Readonly<Associations>; settlement?: 'settled' | 'unsettled';
   elapsed: Readonly<{ active_seconds: number; running: boolean }> | null;
 }>;
@@ -18,14 +25,14 @@ export function activityOrder(a: ActivityRecord, b: ActivityRecord) {
 }
 
 type Coverage = { coverage: 'complete' | 'incomplete'; reasons: readonly string[] };
-type Page = Coverage & { version: number; sync_id: string; snapshot_sequence: number; records: ActivityRecord[];
+type Page = Coverage & { version: ActivityVersion; sync_id: string; snapshot_sequence: number; records: ActivityRecord[];
   total_records: number; offset: number; next_offset?: number | null };
 export type ActivityProgress = { sync_id: string; resync_required: boolean; coverage: string; ready: boolean };
 export type Delta = { type: 'structured_activity'; sequence: number; commit_sequence: number } &
   ({ action: 'upsert'; record: ActivityRecord } | { action: 'retire'; activity_id: string } | { action: 'coverage' } & Coverage);
 export type Binding = { stream_id: string; subscription_id: string };
 export type ActivityReply = Binding & { structured_activity?: Page; ready?: boolean; presenting?: boolean };
-type Snapshot = Readonly<Coverage & { stream: string; records: ReadonlyMap<string, ActivitySample>;
+type Snapshot = Readonly<Coverage & { version: ActivityVersion; stream: string; records: ReadonlyMap<string, ActivitySample>;
   presenting?: boolean }>;
 
 // Retain a stable subscription surface across stream replacement. Only ActivitySync writes.
@@ -73,13 +80,16 @@ function unchanged(a: ActivitySample | undefined, b: ActivityRecord) {
   return a && !b.elapsed?.running && a.elapsed?.running === b.elapsed?.running &&
     a.elapsed?.active_seconds === b.elapsed?.active_seconds && a.order === b.order &&
     a.parentage === b.parentage && a.parent_id === b.parent_id && a.name === b.name && a.detail === b.detail &&
+    a.invocation_ordinal === b.invocation_ordinal &&
     a.kind === b.kind && a.status === b.status && a.settlement === b.settlement && equalFields(a.associations, b.associations);
 }
 
-const finished = new Set(['completed', 'failed', 'cancelled', 'stopped', 'exited', 'settled']);
+const finished = new Set(['completed', 'failed', 'cancelled', 'stopped', 'exited', 'settled', 'retained']);
 
 export class ActivitySync {
   private stopped = false;
+  private readonly version: ActivityVersion;
+
   private sync?: string;
   private watermark = -1;
   private commit = 0;
@@ -96,11 +106,18 @@ export class ActivitySync {
   constructor(private readonly store: ActivityStore, private readonly cap: ActivityCapability,
     private readonly binding: Binding, private readonly request: (operation: string, args: object) => Promise<ActivityReply>,
     private readonly seconds?: number, private readonly schedule?: () => void) {
+    this.version = activityVersion(cap);
     if (seconds) store.onDemand = () => {
       if (!this.current || this.desired === (this.claiming || !!this.current.presenting)) return;
       this.visualPending = true;
       schedule?.();
     };
+  }
+
+  private validOrdinal(record: ActivityRecord) {
+    const ordinal = record.invocation_ordinal;
+    return ordinal === undefined || this.version === 2 && record.kind === 'issue_role' &&
+      Number.isSafeInteger(ordinal) && ordinal > 0;
   }
 
   private get desired() {
@@ -140,10 +157,11 @@ export class ActivitySync {
     const records = new Map<string, ActivitySample>();
     let page = first;
     for (;;) {
-      if (page.version !== 1 || page.sync_id !== first.sync_id || page.snapshot_sequence !== first.snapshot_sequence ||
+      if (page.version !== this.version || page.sync_id !== first.sync_id || page.snapshot_sequence !== first.snapshot_sequence ||
         page.coverage !== first.coverage || page.total_records !== first.total_records || page.offset !== records.size ||
         !equalFields(page.reasons, first.reasons)) throw Error('Activity snapshot changed');
       for (const record of page.records) {
+        if (!this.validOrdinal(record)) throw Error('Invalid Activity ordinal');
         if (records.has(record.activity_id)) throw Error('Duplicate Activity');
         records.set(record.activity_id, { ...record, received });
       }
@@ -156,7 +174,7 @@ export class ActivitySync {
     this.sync = first.sync_id;
     this.watermark = this.through = first.snapshot_sequence;
     this.pendingAck = first.coverage === 'complete';
-    this.store.publish({ stream: this.binding.stream_id, records, coverage: first.coverage, reasons: first.reasons,
+    this.store.publish({ version: this.version, stream: this.binding.stream_id, records, coverage: first.coverage, reasons: first.reasons,
       presenting: this.seconds ? false : undefined });
     if (!this.pendingAck) await this.ack(false);
   }
@@ -200,8 +218,10 @@ export class ActivitySync {
         this.commit && (this.commit !== delta.commit_sequence || delta.sequence !== previous + 1)) return this.recover(next);
       previous = delta.sequence;
       this.commit = delta.commit_sequence;
-      if (delta.action === 'upsert') this.staged.set(delta.record.activity_id, { ...delta.record, received });
-      else if (delta.action === 'retire') this.staged.set(delta.activity_id, null);
+      if (delta.action === 'upsert') {
+        if (!this.validOrdinal(delta.record)) return this.recover(next);
+        this.staged.set(delta.record.activity_id, { ...delta.record, received });
+      } else if (delta.action === 'retire') this.staged.set(delta.activity_id, null);
       else return this.recover(next); // Coverage transitions require a new baseline.
       if (this.staged.size > 2 * this.cap.max_nodes) return this.recover(next);
       if (delta.sequence !== this.commit) continue;

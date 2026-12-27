@@ -1,4 +1,4 @@
-import { ActivitySync, type ActivityCapability, type ActivityReply, type ActivityProgress,
+import { ActivitySync, activityVersion, type ActivityCapability, type ActivityReply, type ActivityProgress,
   type ActivityStore, type ActivityWake } from './runnerStructuredActivity';
 import { sessionInvoke } from './hubAttachment';
 import { RunnerContent, type ContentFragment } from './runnerContent';
@@ -114,7 +114,7 @@ export class RunnerPageStream {
       if (!this.subscription) {
         const selected = this.selection?.capability.version === 1 ? this.selection : undefined;
         this.subscription = await this.request<ActivityReply>('subscribe',
-          selected ? { types, structured_activity_version: 1 } : { types });
+          selected ? { types, structured_activity_version: activityVersion(selected.capability) } : { types });
         if (this.stopped) return;
         if (selected) {
           const { stream_id, subscription_id } = this.subscription;

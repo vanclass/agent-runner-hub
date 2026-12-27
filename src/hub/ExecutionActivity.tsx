@@ -1,7 +1,8 @@
 import { memo, useCallback, useLayoutEffect, useMemo, useReducer, useRef, useSyncExternalStore } from 'react';
 import { elapsedSeconds, type ActivitySample, type ActivityStore } from './runnerStructuredActivity';
 import { executionTree, type Branch } from './executionTree';
-import { i18n, t, useHubTranslation, type MessageKey } from './i18n';
+import { t, useHubTranslation } from './i18n';
+import { executionText } from './executionText';
 import './executionActivity.css';
 
 type Source = Pick<ActivityStore, 'getSnapshot' | 'subscribe' | 'mount'>;
@@ -87,36 +88,21 @@ function RoleIcon({ kind, name }: ActivitySample) {
   </svg>;
 }
 
-function statusText(sample: ActivitySample) {
-  const key = ('executionActivity.' + sample.status) as MessageKey;
-  const status = i18n.exists(key) ? t(key) : sample.status.replaceAll('_', ' ');
-  return sample.settlement === 'unsettled' && sample.status !== 'unsettled'
-    ? status + ' · ' + t('executionActivity.unsettled') : status;
-}
-
-function identity({ kind, associations }: ActivitySample) {
-  if (kind === 'issue' && associations.run_id) return t('executionActivity.issue', { id: associations.run_id });
-  if (associations.task_number) return t('executionActivity.task', { id: associations.task_number });
-  return '';
-}
-
 type RowProps = {
+  version: number;
   branch: Branch; depth: number; expanded?: boolean; toggle?: () => void;
   summary?: { partial: boolean; separate: Branch[] };
 };
 
-function Row({ branch, depth, expanded, toggle, summary }: RowProps) {
-  const { sample, active, unresolved } = branch;
-  const { name, detail, status } = sample;
-  const id = identity(sample);
-  const heading = summary && expanded;
-  const label = heading ? t('executionActivity.label') : name || id || t('executionActivity.label');
-  const count = t('executionActivity.active', { count: active });
-  const state = statusText(sample);
-  const peers = summary?.separate;
-  const peer = peers?.length === 1 ? peers[0].sample.name + ' · ' + t('executionActivity.running')
+function Row({ branch, depth, expanded, toggle, summary, version }: RowProps) {
+  const { sample, unresolved } = branch;
+  const { title: label, identity: id, progress: detail, state, tooltip } = executionText(branch, version);
+  const peers = expanded ? undefined : summary?.separate;
+  const single = peers?.length === 1 ? peers[0] : undefined;
+  const peer = single ? executionText(single, version).tooltip
     : peers?.length ? t('executionActivity.separate', { count: peers.length }) : '';
-  const title = [label, id !== label && id, detail, state, active && count, peer].filter(Boolean).join(' · ');
+  const title = [tooltip, unresolved && t('executionActivity.unresolved'),
+    summary?.partial && t('executionActivity.partial'), peer].filter(Boolean).join(' · ');
   const Tag = toggle ? 'button' : 'div';
   return <Tag className="execution-row" title={title} aria-expanded={expanded} onClick={toggle}
     style={{ '--depth': depth } as React.CSSProperties} data-child={depth > 0}>
@@ -130,10 +116,9 @@ function Row({ branch, depth, expanded, toggle, summary }: RowProps) {
     {id && id !== label && <span className="execution-id">{id}</span>}
     {unresolved && <span className="execution-warning">{t('executionActivity.unresolved')}</span>}
     {summary?.partial && <span className="execution-warning">{t('executionActivity.partial')}</span>}
-    {(summary || branch.children.length > 0) && <span className="execution-count">{count}</span>}
-    {!heading && detail && <span className="execution-detail">{detail}</span>}
-    {peer && <span className="execution-peer">{peer}</span>}
-    <span className="execution-state" data-status={status}>{state}</span>
+    {detail && <span className="execution-detail">{detail}</span>}
+    {peer && <span className="execution-peer" data-status={single?.sample.status}>{peer}</span>}
+    {state && <span className="execution-state" data-status={sample.status}>{state}</span>}
     <Duration sample={sample} />
   </Tag>;
 }
@@ -142,7 +127,8 @@ export const ExecutionActivity = memo(function ExecutionActivity({ activity }: {
   useHubTranslation();
   const snapshot = useSyncExternalStore(activity.subscribe, activity.getSnapshot);
   useLayoutEffect(() => activity.mount(), [activity]);
-  const tree = useMemo(() => snapshot && executionTree(snapshot.records), [snapshot]);
+  const records = snapshot?.records;
+  const tree = useMemo(() => records && executionTree(records), [records]);
   const [, refresh] = useReducer(n => n + 1, 0);
   const saved = disclosures.get(activity);
   const sameStream = saved && saved.stream === snapshot?.stream;
@@ -163,6 +149,7 @@ export const ExecutionActivity = memo(function ExecutionActivity({ activity }: {
   }, [activity, snapshot, view]);
 
   if (!tree?.primary || !snapshot || snapshot.presenting === false) return null;
+  const version = snapshot.version;
   function rows(branches: Branch[], depth: number): React.ReactNode {
     return branches.map(branch => {
       const id = branch.sample.activity_id;
@@ -173,16 +160,19 @@ export const ExecutionActivity = memo(function ExecutionActivity({ activity }: {
         refresh();
       } : undefined;
       return <li key={id}>
-        <Row branch={branch} depth={depth} expanded={toggle && open} toggle={toggle} />
+        <Row branch={branch} version={version} depth={depth} expanded={toggle && open} toggle={toggle} />
         {toggle && open && <ul>{rows(branch.children, depth + 1)}</ul>}
       </li>;
     });
   }
   const expandable = snapshot.records.size > 1;
   return <section className="execution-activity" aria-label={t('executionActivity.label')}>
-    <Row branch={tree.primary} depth={0} expanded={expandable ? view.open : undefined}
+    <Row branch={tree.primary} version={version} depth={0} expanded={expandable ? view.open : undefined}
       summary={{ partial: snapshot.coverage !== 'complete', separate: tree.separate }}
       toggle={expandable ? () => { view.open = !view.open; refresh(); } : undefined} />
-    {expandable && view.open && <ul className="execution-tree">{rows(tree.roots, 0)}</ul>}
+    {expandable && view.open && <ul className="execution-tree">
+      {rows(tree.primary.children, 1)}
+      {rows(tree.others, 0)}
+    </ul>}
   </section>;
 });

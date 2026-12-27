@@ -80,7 +80,7 @@ impl Request {
                     && *through_sequence <= activity::MAX_SAFE,
             Self::Subscribe { api_version, types, structured_activity_version } => {
                 let has = |kind: &str| types.iter().any(|value| value == kind);
-                *api_version == 1 && has("log") && structured_activity_version.is_none_or(|v| v == 1)
+                *api_version == 1 && has("log") && structured_activity_version.is_none_or(|v| matches!(v, 1 | 2))
                     && (has("work") || has("activity"))
                     && (!has("content") || has("work"))
                     && types.len() == 1 + usize::from(has("work")) + usize::from(has("activity"))
@@ -91,7 +91,7 @@ impl Request {
         };
         if valid { Ok(()) } else { Err("Invalid presentation request") }
     }
-    pub fn response(&self, packet: &Value) -> Result<Value, String> {
+    pub fn response(&self, packet: &Value, schema: u64) -> Result<Value, String> {
         if packet["status"] != "accepted" || packet["outcome_unknown"] == true {
             return Err(format!("Presentation request rejected: {}", super::result_code(packet).unwrap_or_default()));
         }
@@ -113,7 +113,7 @@ impl Request {
                     }
                 } else {
                     let page = &packet["structured_activity"];
-                    if !activity::page(page) || matches!(self, Self::Page { sync_id, offset, .. }
+                    if !activity::page(page, schema) || matches!(self, Self::Page { sync_id, offset, .. }
                         if page["sync_id"] != *sync_id || page["offset"] != *offset) {
                         return Err("Invalid Activity page".into());
                     }
@@ -137,10 +137,10 @@ impl Request {
         // Never expose the authenticated envelope (or private pipe identity) to the WebView.
         let mut reply = Value::Object(fields.iter().map(|key| ((*key).into(), packet[*key].clone())).collect());
         let data = &packet["structured_activity"];
-        if self.structured() && activity::page(data) && data["snapshot_sequence"] == packet["snapshot_sequence"] {
+        if self.structured() && activity::page(data, schema) && data["snapshot_sequence"] == packet["snapshot_sequence"] {
             reply["structured_activity"] = data.clone();
         } else if matches!(self, Self::Read { .. }) {
-            activity::project_read(data, &mut reply);
+            activity::project_read(data, &mut reply, schema);
         }
         Ok(reply)
     }

@@ -28,11 +28,11 @@ test.beforeEach(async ({ page }) => {
     };
     const binding = { stream_id: 'b'.repeat(32), subscription_id: 'c'.repeat(32) };
     const sync_id = 'd'.repeat(32);
-    const attach = (generation, version = 1, activityPresentationSeconds) => {
+    const attach = (generation, version = 1, activityPresentationSeconds, supported_versions) => {
       control.snapshot = { ...control.snapshot, state: 'ready', presentationSupported: true,
         activityPresentationSeconds,
         presentationContent: true, presentationGeneration: generation,
-        structuredActivity: version && { version, max_nodes: 512, readiness_seconds: 15 } };
+        structuredActivity: version && { version, supported_versions, max_nodes: 512, readiness_seconds: 15 } };
       pages.observe(control);
     };
     const wake = (sequence, generation = 1) => control.receive({ kind: 'activityChanged', generation,
@@ -298,6 +298,73 @@ test('a mixed snapshot watermark forces a new pin before history replay', async 
     return { stable, unpublished, cleared: !state(), operation: calls[2].operation, cursor: calls[3].after_sequence };
   });
   expect(result).toEqual({ stable: true, unpublished: true, cleared: true, operation: 'presentation.activity_sync', cursor: 0 });
+});
+
+test('schema 2 pins pages, updates frozen ordinals and replaces records on resync', async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const { attach, reply, record, snapshot, read, wake, state, calls, changes, delta, binding } = window.fixture;
+    attach(1, 1, undefined, [1, 2]);
+    const group = record('g', null, 'work_group');
+    const role = { ...record('w', 'g', 'issue_role'), elapsed: null, status: 'paused', detail: '' };
+    const ordinal = () => state().records.get('w').invocation_ordinal ?? null;
+    await reply({ structured_activity: snapshot([group], { version: 2, total_records: 2, next_offset: 1 }) });
+    await reply({ structured_activity: snapshot([{ ...role, invocation_ordinal: 2 }],
+      { version: 2, total_records: 2, offset: 1 }) });
+    await read(5);
+    await reply({ ready: true });
+    const values = [ordinal()];
+    for (const [seq, row] of [[6, { ...role, invocation_ordinal: 3 }], [7, role], [8, role]]) {
+      wake(seq);
+      await read(seq, [delta(seq, seq, row)]);
+      await reply({ ready: true });
+      values.push(ordinal());
+    }
+    const updates = changes.length;
+    wake(9);
+    await read(9, [], { structured_activity: undefined });
+    await reply({ ready: false });
+    const sync_id = 'e'.repeat(32);
+    await reply({ structured_activity: snapshot([group, { ...role, invocation_ordinal: 4 }],
+      { version: 2, sync_id, snapshot_sequence: 9 }) });
+    values.push(ordinal());
+    await reply({ ready: true });
+    wake(10);
+    binding.stream_id = 'a'.repeat(32);
+    await read(10);
+    await reply({ structured_activity: snapshot([group, role], { version: 2 }) });
+    await read(5);
+    await reply({ ready: true });
+    values.push(ordinal());
+    attach(2, 1, undefined, [1, '2', true]);
+    return { values, updates, versions: calls.filter(c => c.types).map(c => c.structured_activity_version),
+      api: calls.every(c => c.api_version === 1), events: calls[0].types };
+  });
+  expect(result).toEqual({ values: [2, 3, null, null, 4, null], updates: 3,
+    versions: [2, 2, 1], api: true, events: ['log', 'work', 'content'] });
+});
+
+test('mixed schema pages and schema 1 ordinals cannot acquire a visual grant', async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const { attach, reply, record, snapshot, read, state, calls, pages, changes } = window.fixture;
+    pages.activity.mount();
+    attach(1, 1, 15, [1, 2]);
+    const group = record('g', null, 'work_group');
+    const role = { ...record('w', 'g', 'issue_role'), invocation_ordinal: 2 };
+    await reply({ structured_activity: snapshot([group], { version: 2, total_records: 2, next_offset: 1 }) });
+    await reply({ structured_activity: snapshot([role], { total_records: 2, offset: 1 }) });
+    const hidden = !state() && !changes.length;
+    await reply({ structured_activity: snapshot([group, role], { version: 2 }) });
+    await read(5);
+    await reply({ ready: true, presenting: true });
+    const granted = state().presenting && state().version === 2;
+    attach(2, 1, 15);
+    await reply({ structured_activity: snapshot([group, role]) });
+    await reply({ structured_activity: snapshot([group, role]) });
+    const rejected = !state();
+    pages.dispose();
+    return { hidden, granted, rejected, claims: calls.filter(c => c.presentation_ready).length };
+  });
+  expect(result).toEqual({ hidden: true, granted: true, rejected: true, claims: 1 });
 });
 
 test('replacement rejects delayed pages, obsolete hints and legacy opt-in', async ({ page }) => {

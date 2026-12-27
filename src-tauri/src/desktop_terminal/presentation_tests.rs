@@ -36,6 +36,29 @@ fn structured_negotiation_and_authenticated_wake() {
     assert!(p.activity_changed(&event).is_none());
 }
 #[test]
+fn ordinal_negotiation_requires_explicit_integer_support() {
+    let mut p = ready();
+    p.snapshot.presentation_supported = true;
+    let generation = p.snapshot.presentation_generation;
+    let request = presentation::Request::Subscribe { api_version: 1,
+        types: vec!["log".into(), "work".into()], structured_activity_version: Some(2) };
+    let (tx, _) = mpsc::channel();
+    for versions in [json!(null), json!(2), json!([1,"2",2.0,true]), json!([2,1])] {
+        p.snapshot.structured_activity = presentation::activity::capability(
+            &json!({"version":1,"max_nodes":512,"readiness_seconds":15,"supported_versions":versions}));
+        let result = p.presentation_request(request.clone(), generation, tx.clone(), "private");
+        if versions == json!([2,1]) {
+            let wire: Value = serde_json::from_slice(&result.unwrap()).unwrap();
+            assert_eq!(wire["structured_activity_version"], 2);
+            assert_eq!(wire["api_version"], 1);
+            assert_eq!(serde_json::to_value(p.public_snapshot()).unwrap()
+                ["structuredActivity"]["supported_versions"], json!([1,2]));
+        } else {
+            assert!(result.is_err());
+        }
+    }
+}
+#[test]
 fn structured_page_and_ack_use_bound_projection() {
     let mut packet = json!({"status":"accepted","stream_id":"b".repeat(32),"subscription_id":"c".repeat(32),
         "key":"private","structured_activity":{"sync_id":"d".repeat(32),"version":1,"snapshot_sequence":4,
@@ -47,11 +70,29 @@ fn structured_page_and_ack_use_bound_projection() {
         "stream_id":"b".repeat(32),"subscription_id":"c".repeat(32),"sync_id":"d".repeat(32)});
     let page: presentation::Request = serde_json::from_value(args.clone()).unwrap();
     assert!(page.validate().is_ok());
-    let reply = page.response(&packet).unwrap();
+    let reply = page.response(&packet, 1).unwrap();
     assert_eq!(reply["structured_activity"], packet["structured_activity"]);
     assert!(reply.get("key").is_none());
+    let mut v2 = packet.clone();
+    let row = &mut v2["structured_activity"]["records"][0];
+    row["invocation_ordinal"] = json!(2);
+    row["kind"] = json!("issue_role");
+    assert!(page.response(&v2, 1).is_err());
+    v2["structured_activity"]["version"] = json!(2);
+    assert!(page.response(&v2, 1).is_err());
+    assert!(page.response(&v2, 2).is_ok());
+    for invalid in [json!(0), json!(-1), json!("2"), json!(1.5), json!(null), json!(1u64 << 53)] {
+        v2["structured_activity"]["records"][0]["invocation_ordinal"] = invalid;
+        assert!(page.response(&v2, 2).is_err());
+    }
+    v2["structured_activity"]["records"][0]["invocation_ordinal"] = json!(1);
+    v2["structured_activity"]["records"][0]["kind"] = json!("work_group");
+    assert!(page.response(&v2, 2).is_err());
+    v2["structured_activity"]["records"][0]["kind"] = json!("issue_role");
+    v2["structured_activity"]["records"][0]["associations"]["invocation_ordinal"] = json!(2);
+    assert!(page.response(&v2, 2).is_err());
     packet["structured_activity"]["records"][0]["associations"]["private"] = json!(1);
-    assert!(page.response(&packet).is_err());
+    assert!(page.response(&packet, 1).is_err());
     args["operation"] = json!("presentation.activity_ack");
     args["through_sequence"] = json!(4);
     args["synchronized"] = json!(true);
@@ -59,7 +100,7 @@ fn structured_page_and_ack_use_bound_projection() {
     args.as_object_mut().unwrap().remove("offset");
     packet["ready"] = json!(true);
     let ack: presentation::Request = serde_json::from_value(args.clone()).unwrap();
-    assert_eq!(ack.response(&packet).unwrap(), json!({"ready":true,"stream_id":"b".repeat(32),"subscription_id":"c".repeat(32)}));
+    assert_eq!(ack.response(&packet, 1).unwrap(), json!({"ready":true,"stream_id":"b".repeat(32),"subscription_id":"c".repeat(32)}));
     assert!(serde_json::to_value(&ack).unwrap().get("presentation_ready").is_none());
     for invalid in [json!(null), json!(1), json!("true")] {
         args["presentation_ready"] = invalid;
@@ -69,9 +110,9 @@ fn structured_page_and_ack_use_bound_projection() {
         args["presentation_ready"] = json!(flag);
         let ack: presentation::Request = serde_json::from_value(args.clone()).unwrap();
         packet["presenting"] = json!(1);
-        assert!(ack.response(&packet).is_err());
+        assert!(ack.response(&packet, 1).is_err());
         packet["presenting"] = json!(flag);
-        assert_eq!(ack.response(&packet).unwrap()["presenting"], flag);
+        assert_eq!(ack.response(&packet, 1).unwrap()["presenting"], flag);
         let mut p = ready();
         p.snapshot.presentation_supported = true;
         p.snapshot.structured_activity = presentation::activity::capability(
@@ -96,11 +137,20 @@ fn structured_read_preserves_v1_on_malformed_delta() {
           "commit_sequence":3,"action":"retire","activity_id":"old"},
           {"type":"structured_activity","sequence":3,"commit_sequence":3,"action":"coverage",
            "coverage":"complete","reasons":[]}]});
-    let good = request.response(&packet).unwrap();
+    let good = request.response(&packet, 1).unwrap();
     assert_eq!(good["events"], packet["events"]);
     assert_eq!(good["structured_activity"], packet["structured_activity"]);
+    let mut v2 = packet.clone();
+    v2["events"][1] = json!({"type":"structured_activity","sequence":2,"commit_sequence":3,
+        "action":"upsert","record":{"activity_id":"worker","parent_id":"g","parentage":"known",
+        "kind":"issue_role","name":"worker","detail":"","status":"retained","order":0,
+        "associations":{},"elapsed":null,"invocation_ordinal":3}});
+    assert_eq!(request.response(&v2, 2).unwrap()["events"], v2["events"]);
+    let legacy = request.response(&v2, 1).unwrap();
+    assert_eq!(legacy["events"][0], packet["events"][0]);
+    assert!(legacy.get("structured_activity").is_none());
     packet["events"][1]["key"] = json!("private");
-    let isolated = request.response(&packet).unwrap();
+    let isolated = request.response(&packet, 1).unwrap();
     assert_eq!(isolated["events"][0], packet["events"][0]);
     assert_eq!(isolated["events"].as_array().unwrap().len(), 2);
     assert!(isolated.get("structured_activity").is_none());
@@ -193,7 +243,7 @@ fn presentation_requests_are_authenticated_generation_bound_and_independent() {
 #[test]
 fn presentation_subscription_mismatch_and_disconnect_are_not_success() {
     let request = presentation::Request::Read { api_version: 1, subscription_id: "c".repeat(32), after_sequence: 0 };
-    assert!(request.response(&json!({"status":"accepted", "api_version":1,"stream_id":"b".repeat(32),"subscription_id":"d".repeat(32)})).is_err());
+    assert!(request.response(&json!({"status":"accepted", "api_version":1,"stream_id":"b".repeat(32),"subscription_id":"d".repeat(32)}), 1).is_err());
     let mut p = ready(); p.snapshot.presentation_supported = true;
     let (send, receive) = mpsc::channel(); let generation = p.snapshot.features.generation;
     p.presentation_request(subscribe(), generation, send, "private").unwrap();
@@ -207,8 +257,8 @@ fn presentation_read_and_release_validate_without_feature_admission() {
         assert!(request.validate().is_ok());
     }
     let request = presentation::Request::Unsubscribe { api_version: 1, subscription_id: "c".repeat(32) };
-    assert_eq!(request.response(&json!({"status":"accepted","unsubscribed":true})).unwrap(), json!({"unsubscribed":true}));
-    assert!(request.response(&json!({"status":"accepted","unsubscribed":true,"outcome_unknown":true})).is_err());
+    assert_eq!(request.response(&json!({"status":"accepted","unsubscribed":true}), 1).unwrap(), json!({"unsubscribed":true}));
+    assert!(request.response(&json!({"status":"accepted","unsubscribed":true,"outcome_unknown":true}), 1).is_err());
     assert!(serde_json::from_value::<presentation::Request>(json!({"operation":"presentation.subscribe","api_version":1,"types":["log","activity"],"command":"/exit"})).is_err());
 }
 #[test]
