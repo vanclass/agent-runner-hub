@@ -149,8 +149,19 @@ impl Client {
     pub fn images_list(&self) -> Result<generated_images::Inventory, generated_images::Failure> {
         self.images.list(|request| self.image_reply(request), || self.image_alive())
     }
+    #[cfg(test)]
     pub fn image_read(&self, id: &str) -> Result<generated_images::Verified, generated_images::Failure> {
-        self.images.read(id, |request| self.image_reply(request), || self.image_alive())
+        self.acquire_image(id, None)
+    }
+    pub fn acquire_image(&self, id: &str, retained: Option<(generated_images::RetainedSelector, serde_json::Value)>)
+        -> Result<generated_images::Verified, generated_images::Failure> {
+        let (generation, files) = {
+            let state = self.state.lock().unwrap();
+            (state.0.presentation_generation, state.0.generated_image_files)
+        };
+        self.images.acquire(id, files, retained, |request| self.image_reply(request), || {
+            self.image_alive() && self.state.lock().unwrap().0.presentation_generation == generation
+        })
     }
     pub fn command(&self, command: String, ticket: Option<String>, connection_generation: Option<u64>) -> Result<super::features::Admission, String> {
         let snapshot = self.snapshot();

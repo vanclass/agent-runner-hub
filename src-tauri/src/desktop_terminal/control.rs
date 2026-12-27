@@ -347,6 +347,8 @@ pub struct Snapshot {
     pub references: References,
     pub clipboard_staging: bool,
     pub generated_images_supported: bool,
+    #[cfg(windows)]
+    pub generated_image_files: Option<generated_images::FileCapability>,
     pub features: features::Features,
     pub presentation_supported: bool,
     pub presentation_content: bool,
@@ -365,6 +367,7 @@ impl Default for Snapshot {
             delivery_incomplete: false, control_failure: None,
             references: References::default(),
             clipboard_staging: false, generated_images_supported: false, features: features::Features::default(),
+            #[cfg(windows)] generated_image_files: None,
             structured_activity: None,
             activity_presentation_seconds: None,
             presentation_content: false, presentation_supported: false, presentation_generation: 0, terminal_geometry_supported: false,
@@ -461,6 +464,11 @@ impl Protocol {
         self.snapshot.presentation_content = false;
         self.snapshot.structured_activity = None;
         self.snapshot.activity_presentation_seconds = None;
+        #[cfg(windows)] {
+            self.image_capability = None;
+            self.snapshot.generated_image_files = None;
+            self.snapshot.generated_images_supported = false;
+        }
         self.snapshot.terminal_geometry_supported = verified.snapshot.terminal_geometry_supported;
         self.snapshot.terminal_geometry_recovery_supported = verified.snapshot.terminal_geometry_recovery_supported;
         self.snapshot.state = "connecting".into();
@@ -543,6 +551,11 @@ impl Protocol {
     fn image_request(&mut self, mut request: generated_images::Request, completion: ImageCompletion, key: &str) -> Result<Vec<u8>, &'static str> {
         let cap = self.image_capability.as_ref().filter(|_| self.snapshot.state == "ready")
             .ok_or("Generated images are unsupported or disconnected")?;
+        if let generated_images::Request::Locate { retained, .. } = &request {
+            if !self.snapshot.generated_image_files.is_some_and(|files| retained.is_none() || files.retained_work_page) {
+                return Err("Generated-image file lookup is unsupported");
+            }
+        }
         if let generated_images::Request::Read { length, .. } = &mut request { *length = (*length).min(cap.max_chunk_bytes); }
         let bytes = self.request_fields(None, None, Some(request.fields()), key)?;
         self.pending.get_mut(&self.next).unwrap().kind = RequestKind::Image;
@@ -714,7 +727,11 @@ impl Protocol {
         if finished {
             if let Some((request, completion)) = &pending.image {
                 let result = self.image_capability.as_ref().ok_or_else(generated_images::Failure::unavailable)
-                    .and_then(|cap| generated_images::response(request, cap, &packet, state));
+                    .and_then(|cap| match request {
+                        generated_images::Request::Locate { .. } =>
+                            generated_images::locate_response(request, cap, &packet, state, &self.session),
+                        _ => generated_images::response(request, cap, &packet, state),
+                    });
                 let _ = completion.send(result);
             }
         }
@@ -841,6 +858,8 @@ impl Protocol {
         #[cfg(windows)] {
             self.image_capability = generated_images::Capability::read(&capabilities["generated_images"]);
             self.snapshot.generated_images_supported = self.image_capability.is_some();
+            self.snapshot.generated_image_files = self.image_capability.as_ref()
+                .and_then(|_| generated_images::FileCapability::read(&capabilities["generated_image_files"]));
         }
     }
     #[cfg(test)]
@@ -936,6 +955,7 @@ impl Protocol {
         }
         #[cfg(windows)] {
             self.image_capability = None;
+            self.snapshot.generated_image_files = None;
             for pending in self.pending.values() {
                 if let Some((_, completion)) = &pending.image { let _ = completion.send(Err(generated_images::Failure::unavailable())); }
             }

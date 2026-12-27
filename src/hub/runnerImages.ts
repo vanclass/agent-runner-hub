@@ -1,6 +1,7 @@
 import { msg, errorText, type HubText } from './i18n';
 import { invoke } from '@tauri-apps/api/core';
 import type { Content } from './runnerContent';
+import type { PageSelector } from './runnerPageStream';
 import { Preview, trimPreviews, type PreviewUse } from './runnerImageCache';
 
 export type GeneratedImage = { imageId: string; sourceSequence: number; outputIndex: number;
@@ -8,8 +9,10 @@ export type GeneratedImage = { imageId: string; sourceSequence: number; outputIn
 type Verified = { image: GeneratedImage; bytes: number[] };
 type Inventory = { images: GeneratedImage[]; incomplete: { detail: string } | null };
 type State = 'loading' | 'available' | 'empty' | 'unsupported' | 'unavailable' | 'failed';
+export type RetainedImage = { executionId: string; page: PageSelector };
 export type Resource = {
   image: GeneratedImage;
+  retained?: RetainedImage;
   state: 'idle' | 'reading' | 'ready' | 'evicted' | 'failed' | 'unavailable';
   detail?: HubText;
   readonly url?: string;
@@ -20,11 +23,16 @@ type View = { unpin?: () => void };
 type Placement = {
   retired?: boolean;
   resource?: Resource;
+  retain?: (image: GeneratedImage) => RetainedImage | undefined;
   listeners: Set<() => void>;
   release: () => void;
 };
 const placementsByContent = new WeakMap<object, Placement>();
 export function imagePlacement(content: object) { return placementsByContent.get(content); }
+export function hasRetainedPlacement(content: { contentId: string }) {
+  const placement = imagePlacement(content);
+  return !!placement?.resource?.retained;
+}
 
 function notify(placements?: Set<Placement>) {
   placements?.forEach(p => p.listeners.forEach(listener => listener()));
@@ -70,6 +78,9 @@ export class RunnerImages {
   private readonly resources = new Map<string, Resource>();
   private readonly placements = new Map<string, Set<Placement>>();
   private readonly visible = new Map<string, Set<View>>();
+  private readonly retainedVisible = new Map<Resource, number>();
+  private epoch = 0;
+  private retainedSupported = false;
   private scheduled = false;
   selectedId?: string;
   private id?: string;
@@ -107,7 +118,7 @@ export class RunnerImages {
   private detach(item: Resource | undefined, placements: Set<Placement>) {
     if (item) {
       this.placements.delete(item.image.imageId);
-      item.preview.live = undefined;
+      item.preview.live = item.retained ? () => 'inactive' : undefined;
       item.changed = () => notify(placements);
       if (item.preview.size) {
         if (!item.url) item.preview.touch();
@@ -119,8 +130,8 @@ export class RunnerImages {
         item.state = 'ready';
         item.detail = undefined;
       } else {
-        item.state = 'unavailable';
-        item.detail = msg('runtime.images.connectionUnavailable');
+        item.state = item.retained ? 'evicted' : 'unavailable';
+        item.detail = item.retained ? undefined : msg('runtime.images.connectionUnavailable');
       }
     }
     for (const placement of placements) {
@@ -128,13 +139,17 @@ export class RunnerImages {
       placement.resource = item;
       placement.release = () => {
         placements.delete(placement);
-        if (!placements.size) item?.preview.release();
+        if (!placements.size && item) {
+          item.retained = undefined;
+          item.preview.release();
+        }
       };
     }
     notify(placements);
   }
 
   invalidate(retainPlaced = false) {
+    this.epoch++;
     this.cancelListing();
     this.dirty = true;
     this.clear(retainPlaced);
@@ -176,17 +191,18 @@ export class RunnerImages {
     return this.selected?.detail ?? msg(this.preview ? 'runtime.images.verified' : 'runtime.images.waitingRead');
   }
 
-  place(content: Content) {
-    if (content.kind === 'generated_image') return this.register(content);
+  place(content: Content, retain?: (image: GeneratedImage, node?: number) => RetainedImage | undefined) {
+    if (content.kind === 'generated_image') return this.register(content, retain);
     if (!content.images) return;
-    const releases = Array.from(content.images.values(), image => this.register(image));
+    const releases = Array.from(content.images, ([node, image]) =>
+      this.register(image, retain && (metadata => retain(metadata, node))));
     return () => releases.forEach(drop => drop());
   }
 
-  private register(content: { contentId: string }) {
+  private register(content: { contentId: string }, retain?: Placement['retain']) {
     const id = content.contentId;
     const placements = this.placements.get(id) ?? new Set<Placement>();
-    const placement: Placement = { listeners: new Set(), release: () => {
+    const placement: Placement = { retain, listeners: new Set(), release: () => {
       placements.delete(placement);
       if (!placements.size) {
         this.placements.delete(id);
@@ -199,6 +215,7 @@ export class RunnerImages {
     placementsByContent.set(content, placement);
     placements.add(placement);
     this.placements.set(id, placements);
+    this.retainSource(this.resource(id), placement);
     if (this.stopped) {
       this.placements.delete(id);
       this.detach(undefined, placements);
@@ -208,6 +225,15 @@ export class RunnerImages {
     if (this.selectedId === id) this.selectedId = this.items[0]?.imageId;
     this.schedule();
     return releasePlacement(content, placement);
+  }
+
+  private retainSource(item: Resource | undefined, placement: Placement) {
+    if (item?.image.source === 'codex.imageGeneration' && placement.retain) {
+      const retained = placement.retain(item.image);
+      item.retained ??= retained;
+      placement.resource = item;
+      placement.retain = undefined;
+    }
   }
 
   // Page pruning can occur during projection. Publish after that pass.
@@ -232,8 +258,44 @@ export class RunnerImages {
   }
 
   resource(id: string) { return this.resources.get(id); }
+  placeHistory(entries: { content: object; image: GeneratedImage; retained: RetainedImage }[]) {
+    const groups = new Map<string, Set<Placement>>();
+    const releases = entries.map(({ content, image, retained }) => {
+      const key = JSON.stringify([retained.executionId, image.imageId]);
+      const group = groups.get(key) ?? new Set<Placement>();
+      groups.set(key, group);
+      const item = group.values().next().value?.resource ?? createResource(image, () => 'inactive', () => notify(group));
+      item.retained = retained;
+      const placement: Placement = { retired: true, resource: item, listeners: new Set(), release: () => {
+        group.delete(placement);
+        if (!group.size) {
+          item.retained = undefined;
+          item.preview.release();
+        }
+      } };
+      group.add(placement);
+      placementsByContent.set(content, placement);
+      return releasePlacement(content, placement);
+    });
+    return () => releases.forEach(release => release());
+  }
   show(id: string, placement?: Placement) {
-    if (placement?.retired) return placement.resource?.preview.pin();
+    if (placement?.retired) {
+      const item = placement.resource;
+      if (!item) return;
+      const hadUrl = !!item.url;
+      const unpin = item.preview.pin();
+      if (!hadUrl && item.url) item.changed();
+      if (!item.retained) return unpin;
+      this.retainedVisible.set(item, (this.retainedVisible.get(item) ?? 0) + 1);
+      this.tick();
+      return () => {
+        const count = this.retainedVisible.get(item);
+        if (count === 1) this.retainedVisible.delete(item);
+        else if (count) this.retainedVisible.set(item, count - 1);
+        unpin();
+      };
+    }
     const views = this.visible.get(id) ?? new Set<View>();
     const view: View = {};
     views.add(view);
@@ -261,8 +323,13 @@ export class RunnerImages {
       if (this.operation !== 'list') this.cancelListing();
     };
   }
-  observe(supported: boolean, ready: boolean, blocked: boolean) {
+  get canReadRetained() { return this.ready && this.retainedSupported; }
+
+  observe(supported: boolean, ready: boolean, blocked: boolean, retainedSupported = false) {
+    const retainedBefore = this.canReadRetained;
     this.supported = supported; this.ready = ready; this.blocked = blocked;
+    this.retainedSupported = retainedSupported;
+    if (retainedBefore !== this.canReadRetained) this.retainedVisible.forEach((_, item) => item.changed());
     if (!ready || !supported) {
       if (this.resources.size || !this.dirty) this.invalidate();
       const state = !ready ? 'unavailable' : 'unsupported';
@@ -300,6 +367,17 @@ export class RunnerImages {
       void this.load(this.id, item).finally(this.complete);
       return;
     }
+    if (this.retainedSupported) for (const item of this.retainedVisible.keys()) {
+      if (!item.retained || item.state !== 'idle' && item.state !== 'evicted') continue;
+      if (reads >= concurrentReads) {
+        waitingForRead.add(this.tick);
+        return;
+      }
+      this.operation = item;
+      reads++;
+      void this.load(this.id, item, item.retained).finally(this.complete);
+      return;
+    }
   };
 
   private readonly complete = () => {
@@ -327,11 +405,11 @@ export class RunnerImages {
     this.tick();
     this.changed();
   }
-  retry(id: string) {
-    const item = this.resource(id);
+  retry(id: string, placement?: Placement) {
+    const item = placement?.retired ? placement.resource : this.resource(id);
     if (!item) { void this.refresh(); return; }
     if (item.state !== 'reading' && this.operation !== item) {
-      if (!this.discovering) this.discovery = 'available';
+      if (!placement?.retired && !this.discovering) this.discovery = 'available';
       item.state = 'idle';
       item.detail = undefined;
       item.changed();
@@ -396,6 +474,10 @@ export class RunnerImages {
       }
     }
     for (const item of old.values()) item.preview.release();
+    for (const image of items) {
+      const item = this.resources.get(image.imageId);
+      this.placements.get(image.imageId)?.forEach(placement => this.retainSource(item, placement));
+    }
     if (!this.selected) this.selectedId = this.items[0]?.imageId;
     if (previous && previous !== this.selectedId) this.resource(previous)?.preview.revoke();
     if (this.active && previous !== this.selectedId) this.selected?.preview.touch();
@@ -405,15 +487,19 @@ export class RunnerImages {
     if (!this.listing) this.placements.forEach(notify);
   }
 
-  private async load(id: string, item: Resource) {
+  private async load(id: string, item: Resource, retained?: RetainedImage) {
     const selected = item.image;
+    const epoch = this.epoch;
+    const current = () => epoch === this.epoch && this.id === id && (retained
+      ? item.retained === retained && this.retainedVisible.has(item) : this.resource(selected.imageId) === item);
     item.state = 'reading';
     item.detail = msg('runtime.images.retrieving');
+    if (retained) item.changed();
     try {
       const verified = await invoke<ArrayBuffer | Verified>('runner_image_read', {
-        id, imageId: selected.imageId, expected: selected,
+        id, imageId: selected.imageId, expected: selected, ...(retained && { retained }),
       });
-      if (this.resource(selected.imageId) !== item || this.id !== id || item.state !== 'reading') return;
+      if (!current() || item.state !== 'reading') return;
       // Native binary delivery compares the full identity before returning bytes.
       // A structured reply still carries its own metadata for us to compare.
       const matches = verified instanceof ArrayBuffer
@@ -427,20 +513,28 @@ export class RunnerImages {
         item.preview.publish(new Blob([bytes], { type: selected.mimeType }));
       }
       item.state = item.url ? 'ready' : 'evicted';
-      if (this.selectedId !== selected.imageId && !this.placements.has(selected.imageId))
+      if (!retained && this.selectedId !== selected.imageId && !this.placements.has(selected.imageId))
         item.preview.revoke();
     } catch (reason) {
-      if (this.resource(selected.imageId) === item && item.state === 'reading') {
-        if ((reason as { code?: string })?.code === 'GENERATED_IMAGE_UNAVAILABLE') item.preview.release();
+      if (current() && item.state === 'reading') {
+        const code = (reason as { code?: string })?.code;
+        if (code === 'GENERATED_IMAGE_UNAVAILABLE' || code === 'GENERATED_IMAGE_FILE_CHANGED'
+          || code === 'GENERATED_IMAGE_FILE_MISSING') item.preview.release();
         item.state = (reason as { state?: string })?.state === 'unavailable' ? 'unavailable' : 'failed';
         item.detail = this.failureDetail(reason);
       }
     } finally {
-      if (this.resource(selected.imageId) === item) item.changed();
+      if (retained && item.state === 'reading') { item.state = 'evicted'; item.detail = undefined; }
+      if (current()) item.changed();
     }
   }
 
   private failureDetail(reason: unknown) {
+    switch ((reason as { code?: string })?.code) {
+      case 'GENERATED_IMAGE_FILE_MISSING': return msg('runtime.images.fileMissing');
+      case 'GENERATED_IMAGE_FILE_CHANGED': return msg('runtime.images.fileChanged');
+      case 'GENERATED_IMAGE_FILE_UNAVAILABLE': return msg('runtime.images.fileUnavailable');
+    }
     return (reason as { detail?: HubText })?.detail ??
       msg('runtime.images.failedWithDiagnostic', { diagnostic: errorText(reason) });
   }

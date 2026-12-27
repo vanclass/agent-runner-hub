@@ -1408,6 +1408,10 @@
     "images": {
       "waiting": "Waiting for Runner image support",
       "connectionUnavailable": "Runner image connection is unavailable",
+      "retainedUnavailable": "Connect to a compatible Runner to restore this image.",
+      "fileMissing": "The original image file is missing.",
+      "fileChanged": "The original image file changed and could not be verified.",
+      "fileUnavailable": "The registered image file could not be accessed.",
       "unsupported": "This Runner does not support generated-image previews",
       "verifying": "Verifying image",
       "discovering": "Discovering generated images",

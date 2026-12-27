@@ -6,6 +6,10 @@ use sha2::{Digest, Sha256};
 use std::{collections::HashSet, sync::Mutex};
 use crate::image_validation::{validate_gif, validate_png};
 
+#[path = "generated_image_files.rs"]
+mod files;
+pub use files::{FileCapability, RetainedSelector};
+
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_IMAGES: u64 = 128;
 const MAX_PIXELS: u64 = 16 * 1024 * 1024;
@@ -84,6 +88,7 @@ impl Metadata {
 pub enum Request {
     List { offset: u64 },
     Read { image: Metadata, offset: u64, length: u64 },
+    Locate { image_id: String, expected: Value, retained: Option<RetainedSelector> },
 }
 impl Request {
     pub fn fields(&self) -> Value {
@@ -91,12 +96,22 @@ impl Request {
             Self::List { offset } => json!({"operation":"generated_images.list", "offset":offset}),
             Self::Read { image, offset, length } => json!({"operation":"generated_images.read",
                 "image_id":image.image_id, "offset":offset, "length":length}),
+            Self::Locate { image_id, retained, .. } => {
+                let mut fields = json!({"operation":"generated_images.locate", "image_id":image_id});
+                if let Some(retained) = retained {
+                    fields["execution_id"] = json!(retained.execution_id);
+                    fields["page"] = json!(retained.page);
+                }
+                fields
+            }
         }
     }
 }
 pub enum Reply {
     Page { images: Vec<Metadata>, total: u64, next: Option<u64>, incomplete: Option<Failure> },
     Chunk { bytes: Vec<u8>, next: Option<u64> },
+    File(files::Located),
+    FileUnavailable,
 }
 fn nullable_offset(value: &Value) -> Result<Option<u64>> {
     if value.is_null() { Ok(None) } else { value.as_u64().map(Some).ok_or_else(|| Failure::failed("Malformed image continuation")) }
@@ -146,8 +161,10 @@ pub fn response(request: &Request, cap: &Capability, packet: &Value, state: &str
             }
             Ok(Reply::Chunk { bytes, next })
         }
+        Request::Locate { .. } => Err(Failure::failed("Unexpected file lookup response")),
     }
 }
+pub use files::locate_response;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -239,13 +256,30 @@ impl Images {
         }
         result
     }
-    pub fn read(&self, id: &str, mut send: impl FnMut(Request) -> Result<Reply>, alive: impl Fn() -> bool) -> Result<Verified> {
+    #[cfg(test)]
+    pub fn read(&self, id: &str, send: impl FnMut(Request) -> Result<Reply>, alive: impl Fn() -> bool) -> Result<Verified> {
+        self.acquire(id, None, None, send, alive)
+    }
+    pub fn acquire(&self, id: &str, files: Option<FileCapability>, retained: Option<(RetainedSelector, Value)>,
+        mut send: impl FnMut(Request) -> Result<Reply>, alive: impl Fn() -> bool) -> Result<Verified> {
         let _operation = self.operation.try_lock().map_err(|_| Failure::failed("Image retrieval is already loading"))?;
+        if let Some((retained, expected)) = retained {
+            if !files.is_some_and(|cap| cap.retained_work_page) || !alive() { return Err(files::unavailable()); }
+            let verified = files::acquire(&mut send, id, expected, Some(retained), &alive)?
+                .ok_or_else(files::unavailable)?;
+            return alive().then_some(verified).ok_or_else(Failure::unavailable);
+        }
         let image = self.catalog.lock().unwrap().inventory.as_ref()
             .and_then(|inventory| inventory.images.iter().find(|image| image.image_id == id))
             .cloned().ok_or_else(Failure::unavailable)?;
         let current = || self.catalog.lock().unwrap().inventory.as_ref()
             .is_some_and(|inventory| inventory.images.contains(&image));
+        if files.is_some() && alive() {
+            if let Some(verified) = files::acquire(&mut send, id, json!(image), None, || alive() && current())? {
+                return (alive() && current()).then_some(verified).ok_or_else(Failure::unavailable);
+            }
+            if !current() { return Err(Failure::unavailable()); }
+        }
         let mut bytes = Vec::with_capacity(image.byte_length as usize);
         let mut offset = 0;
         loop {

@@ -34,12 +34,14 @@ export function GeneratedImageOutput({ content, inline }: { content: Pick<Conten
     });
     observer.observe(node.current);
     return () => { disposed = true; observer.disconnect(); hide?.(); };
-  }, [images, placement, id]);
+  }, [images, placement, id, retired]);
   if (!images || !placement) return null;
   const Status = inline ? 'span' : 'figure';
 
   const retry = item ? ['failed', 'unavailable'].includes(item.state) : !images.discovering;
-  const message = retired && item?.state === 'evicted' ? t('images.evicted') + ' · ' + t('runtime.images.ownerEnded')
+  const restorable = retired && !!item?.retained && images.canReadRetained;
+  const message = retired && item?.state === 'evicted' && !item.retained ? t('images.evicted') + ' · ' + t('runtime.images.ownerEnded')
+    : retired && item?.retained && !images.canReadRetained && !item.detail ? t('runtime.images.retainedUnavailable')
     : retired && !item ? t('runtime.images.connectionUnavailable')
     : item?.detail ? tr(item.detail)
     : item ? t('runtime.images.verifying')
@@ -51,8 +53,8 @@ export function GeneratedImageOutput({ content, inline }: { content: Pick<Conten
       <span role="status" className={image && !retry && !retired ? 'output-image-pending' : undefined}
         style={image && !retry && !retired ? { width: imageWidth(image), aspectRatio: image.width + '/' + image.height } : undefined}>
         {message}
-        {!retired && retry && (item || images.canRefresh) &&
-          <button type="button" onClick={() => images.retry(id)}>{t('images.retry')}</button>}
+        {(!retired || restorable) && retry && (item || images.canRefresh) &&
+          <button type="button" onClick={() => images.retry(id, placement)}>{t('images.retry')}</button>}
       </span>}
     {!inline && image && <figcaption>{image.width} × {image.height} · {image.mimeType.slice(6).toUpperCase()} · {image.byteLength.toLocaleString()} B</figcaption>}
   </Status>;

@@ -103,10 +103,16 @@ impl Session {
         client.images_list()
     }
     #[cfg(windows)]
+    #[cfg(test)]
     pub fn image_read(&self, id: &str) -> Result<control::generated_images::Verified, control::generated_images::Failure> {
+        self.acquire_image(id, None)
+    }
+    #[cfg(windows)]
+    pub fn acquire_image(&self, id: &str, retained: Option<(control::generated_images::RetainedSelector, serde_json::Value)>)
+        -> Result<control::generated_images::Verified, control::generated_images::Failure> {
         let client = self.control.lock().unwrap().clone().ok_or_else(control::generated_images::Failure::unavailable)?;
         if self.closing.load(Ordering::Acquire) { return Err(control::generated_images::Failure::unavailable()); }
-        let image = client.image_read(id)?;
+        let image = client.acquire_image(id, retained)?;
         if self.closing.load(Ordering::Acquire) { return Err(control::generated_images::Failure::unavailable()); }
         Ok(image)
     }

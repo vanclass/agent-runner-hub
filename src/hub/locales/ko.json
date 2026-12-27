@@ -1408,6 +1408,10 @@
     "images": {
       "waiting": "Runner 이미지 지원을 기다리는 중",
       "connectionUnavailable": "Runner 이미지 연결을 사용할 수 없습니다",
+      "retainedUnavailable": "이 이미지를 복원하려면 호환되는 Runner에 연결하세요.",
+      "fileMissing": "원본 이미지 파일이 없습니다.",
+      "fileChanged": "원본 이미지 파일이 변경되어 검증할 수 없습니다.",
+      "fileUnavailable": "등록된 이미지 파일에 액세스할 수 없습니다.",
       "unsupported": "이 Runner는 생성 이미지 미리 보기를 지원하지 않습니다",
       "verifying": "이미지 검증 중",
       "discovering": "생성 이미지 조회 중",

@@ -110,6 +110,7 @@ export type ControlSnapshot = { task_operations?: TaskOperation[]; state: 'conne
   structuredActivity?: import('./runnerStructuredActivity').ActivityCapability;
   activityPresentationSeconds?: number;
   generatedImagesSupported?: boolean; presentationContent?: boolean; presentationSupported?: boolean; presentationGeneration?: number;
+  generatedImageFiles?: { retainedWorkPage: boolean };
   terminalGeometrySupported?: boolean; terminalGeometryRecoverySupported?: boolean; features?: FeatureSnapshot };
 
 export class RunnerControl {
@@ -492,7 +493,7 @@ export class RunnerControl {
     this.detachments.observe();
     if (!snapshot.deliveryIncomplete) this.work.syncInventory();
     this.images.observe(snapshot.generatedImagesSupported === true, snapshot.state === 'ready' && !snapshot.deliveryIncomplete,
-      this.busy || !!observation?.attention.foreground_interaction_active);
+      this.busy || !!observation?.attention.foreground_interaction_active, snapshot.generatedImageFiles?.retainedWorkPage);
     this.config.prepareOptions();
   }
   private receiveEvent({ topic, payload }: RunnerNotification) {

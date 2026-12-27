@@ -232,10 +232,12 @@ async fn runner_images_list<R: Runtime>(window: Window<R>, state: State<'_, Arc<
 #[cfg(windows)]
 #[tauri::command]
 async fn runner_image_read<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>, id: String, image_id: String,
-    expected: Option<serde_json::Value>)
+    expected: Option<serde_json::Value>, retained: Option<control::generated_images::RetainedSelector>)
     -> Result<tauri::ipc::InvokeResponseBody, control::generated_images::Failure> {
     let session = state.owned(&id, window.label()).map_err(|_| control::generated_images::Failure::unavailable())?;
-    tauri::async_runtime::spawn_blocking(move || session.image_read(&image_id)?.into_response(expected)).await
+    let retained = retained.map(|selector| expected.clone().map(|image| (selector, image))
+        .ok_or_else(|| control::generated_images::Failure::failed("Missing retained image identity"))).transpose()?;
+    tauri::async_runtime::spawn_blocking(move || session.acquire_image(&image_id, retained)?.into_response(expected)).await
         .map_err(|_| control::generated_images::Failure::failed("Image retrieval failed"))?
 }
 

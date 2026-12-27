@@ -17,13 +17,14 @@ import { msg } from './i18n';
 import { presentHistory, type HistoryStatus } from './runnerHistoryFeedback';
 import type { RunnerStatusNotifications } from './RunnerStatusNotifications';
 import type { WorkAttempt } from './runnerWork';
+import { captureImages, projectHistoryImages, type HistoryImages, type PageImage, type RetainedPageImages } from './runnerPageImages';
 
 type Link = { boundary: string; writer: string; batch: number; stream: string; divider?: string };
 export type Cut = { boundary: string; index: number; divider?: string; key?: string };
 type RecordState = { key?: string; selector?: PageSelector; completed: boolean; links: Link[];
-  history?: HistoryPage; incomplete?: boolean };
+  history?: HistoryPage; incomplete?: boolean; imageRecords?: PageImage[] };
 type Page = RecordState & { reference?: RecoveryReference; replayMode?: string;
-  top?: number; content?: PageContent; cells?: PageSnapshot };
+  top?: number; content?: PageContent; cells?: PageSnapshot; imageOutput?: HistoryImages; releaseImages?: () => void };
 type Span = { writer: string; batch: number; start: Cut; end?: Cut; page: Page };
 export type RunnerPageState = { pages: RecordState[]; selected: number; following: boolean;
   stream?: string; through: number; openings: Record<string, number> };
@@ -66,6 +67,8 @@ export class RunnerPages {
   private following = true;
   private through = 0;
   private cold?: { selector: PageSelector; current?: () => boolean };
+  private pendingImages?: RetainedPageImages[];
+  private savingImages = false;
   private fallback?: PageSelector;
   private inventoryOwnsReference = false;
   private continuation?: Page;
@@ -85,17 +88,29 @@ export class RunnerPages {
   constructor(private readonly source: Terminal, private readonly liveViewport: RunnerLogViewportState,
     private readonly notifications: RunnerStatusNotifications) {}
 
-  bind(control: RunnerControl, saved: PageSelector | undefined, cold: boolean, save: () => void) {
+  bind(control: RunnerControl, saved: PageSelector | undefined, cold: boolean, save: () => void,
+    images?: RetainedPageImages[]) {
     this.owner = control;
     control.activityChanged = event => this.connection?.activityChanged(event);
     if (control.recovery) control.recovery.pageReplay = reference => this.preference(reference);
     this.save = save;
-    this.fallback = saved;
-    this.cold = cold && saved ? { selector: saved } : undefined;
+    this.pendingImages ??= images;
+    this.fallback = saved ?? images?.at(-1)?.page;
+    this.cold = cold && this.fallback ? { selector: this.fallback } : undefined;
+    if (!this.cold) this.restoreImagePages();
   }
 
   get latest() {
     return this.fallback;
+  }
+
+  get savedImages() {
+    if (!this.pendingImages?.length && !this.records.some(page => page.imageRecords?.length)) return;
+    const pages = new Map(this.pendingImages?.map(row => [JSON.stringify(row.page), row]));
+    for (const { selector: page, imageRecords } of this.records) {
+      if (page && imageRecords?.length) pages.set(JSON.stringify(page), { page, placements: imageRecords });
+    }
+    return [...pages.values()];
   }
 
   subscribe = (listener: () => void) => {
@@ -157,8 +172,8 @@ export class RunnerPages {
   }
 
   state(): RunnerPageState {
-    return { pages: this.records.map(({ key, selector, completed, links, history, incomplete }) =>
-      ({ key, selector, completed, links, history, incomplete })),
+    return { pages: this.records.map(({ key, selector, completed, links, history, incomplete, imageRecords }) =>
+      ({ key, selector, completed, links, history, incomplete, imageRecords })),
       selected: this.selected ? this.records.indexOf(this.selected) : -1,
       following: this.following, openings: Object.fromEntries(this.openings),
       stream: this.connection?.stream ?? this.restoredStream, through: this.through };
@@ -256,12 +271,13 @@ export class RunnerPages {
     const cold = this.cold;
     if (!cold || this.owner !== control) return;
     if (cold.current) {
-      if (!cold.current()) this.cold = undefined;
+      if (!cold.current()) { this.cold = undefined; this.restoreImagePages(); }
       return;
     }
     if (control.tabClosing || work || this.records.some(page => !page.replayMode)
       || control.recovery.outcome === 'recovered' && coversPage(cold.selector, control.recovery.saved?.reference)) {
       this.cold = undefined;
+      this.restoreImagePages();
       return;
     }
     if (control.work.historyReady && settledForHistory(control, cold.selector))
@@ -291,13 +307,42 @@ export class RunnerPages {
     }
     if (!current()) return;
     this.cold = undefined;
+    const imageRecords = this.pendingImages?.find(row => same(row.page, selector))?.placements;
     if (!history?.text.trim()) {
       presentHistory(this.notifications, cold, diagnostic);
-      this.save?.();
-      return;
+      history = imageRecords?.length ? { text: '', incomplete: true } : undefined;
     }
-    this.records.unshift({ selector, history, completed: true, links: [] });
-    this.publish();
+    if (history) {
+      const page = { selector, history, completed: true, links: [], imageRecords };
+      this.records.unshift(page);
+      this.restoreImagePages(selector);
+      void this.projectImages(page);
+      this.publish();
+    } else { this.restoreImagePages(); this.save?.(); }
+  }
+
+  private restoreImagePages(except?: PageSelector) {
+    const saved = this.pendingImages;
+    this.pendingImages = undefined;
+    if (!saved?.length) return;
+    for (const { page: selector, placements } of [...saved].reverse()) {
+      if (same(selector, except) || this.records.some(page => same(page.selector, selector) && page.imageRecords?.length)) continue;
+      const page = { selector, imageRecords: placements, history: { text: '', incomplete: true }, completed: true, links: [] };
+      this.records.unshift(page);
+      void this.projectImages(page);
+    }
+  }
+
+  private async projectImages(page: Page) {
+    if (!page.selector || !page.history || !page.imageRecords?.length) return;
+    const output = await projectHistoryImages(page.selector, page.history, page.imageRecords);
+    if (!this.records.includes(page) || !this.owner) return;
+    page.imageOutput = output;
+    page.releaseImages?.();
+    page.releaseImages = this.owner.images.placeHistory(output.bindings);
+    this.history.remove(page);
+    this.refresh();
+    this.notify();
   }
 
   private settle(control = this.owner) {
@@ -338,16 +383,21 @@ export class RunnerPages {
     if (this.slot) this.connection?.wake();
     const saved = this.slot && retained<RunnerPageState>(this.slot);
     if (!saved) {
+      if (!this.cold) this.restoreImagePages();
       if (this.slot && this.records.length) this.publish();
       return;
     }
     const restored = saved.pages.map(page => ({ ...page, links: [...page.links] }));
-    for (const page of this.records) page.content?.clear();
+    for (const page of this.records) { page.content?.clear(); page.releaseImages?.(); }
     this.capture?.dispose();
     this.capture = undefined;
     this.live = this.continuation = undefined;
     this.history.dispose();
-    this.records = restored.filter(page => page.key || page.history?.text.trim());
+    this.records = restored.filter(page => page.key || page.history?.text.trim() || page.imageRecords?.length);
+    for (const page of this.records) {
+      if (!page.key && page.imageRecords?.length) page.history ??= { text: '', incomplete: true };
+      void this.projectImages(page);
+    }
     this.openings = new Map(Object.entries(saved.openings));
     this.replay = new Map(this.openings);
     this.inventoryOwnsReference = true;
@@ -567,11 +617,29 @@ export class RunnerPages {
     while (this.pending.length > boundaryLimit) this.pending.shift()!.page.incomplete = true;
     if (reader) for (const page of this.records) {
       if (page.incomplete) page.content?.clear(reader, true);
-      else page.content?.resolve(reader, page.links, content =>
-        this.owner?.images.place(content));
+      else page.content?.resolve(reader, page.links, content => {
+        const capture = page.selector && this.owner?.snapshot.generatedImageFiles?.retainedWorkPage
+          ? captureImages(page.selector, content, placement => this.saveImage(page, placement)) : undefined;
+        return this.owner?.images.place(content, capture);
+      });
     }
     this.settle();
     this.publish();
+  }
+
+  private saveImage(page: Page, image: PageImage) {
+    if (!this.records.includes(page)) return;
+    const rows = page.imageRecords ??= [];
+    if (rows.some(row => row.executionId === image.executionId && row.contentId === image.contentId
+      && row.image.imageId === image.image.imageId && row.inline?.node === image.inline?.node)) return;
+    rows.push(image);
+    if (this.savingImages) return;
+    this.savingImages = true;
+    queueMicrotask(() => {
+      this.savingImages = false;
+      if (this.owner && this.slot) void checkpoint(this.slot, this.state());
+      this.save?.();
+    });
   }
 
   setCapacity(value: number) {
@@ -587,6 +655,7 @@ export class RunnerPages {
     const [page] = this.records.splice(index, 1);
     this.history.remove(page);
     page.content?.clear(this.connection);
+    page.releaseImages?.();
     if (this.open?.page === page) this.open = undefined;
     this.pending = this.pending.filter(span => span.page !== page);
     if (this.live === page) {
@@ -727,7 +796,7 @@ export class RunnerPages {
     this.activityStore.dispose();
     this.cancelFrame();
     this.listeners.clear();
-    for (const page of this.records) page.content?.clear(this.connection);
+    for (const page of this.records) { page.content?.clear(this.connection); page.releaseImages?.(); }
     this.owner = undefined;
     this.save = undefined;
     this.capture?.dispose();

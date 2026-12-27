@@ -3,6 +3,7 @@ import { productRun, type ProductRun } from './productRun';
 import { hubStorage, transientHub } from './hubStorage';
 import { emptyPresentation, type CustomDomain, type DomainDisplay, type NavigationPresentation } from './RunnerNavigation';
 import { selector, type PageSelector } from './runnerPageStream';
+import { retainedPageImages, type RetainedPageImages } from './runnerPageImages';
 import { detachedRecovery, recoveryRecord, type DetachedRecovery, type RecoveryRecord } from './RunnerRecovery';
 import { statusIncidents, type StatusIncident } from './RunnerStatusNotifications';
 import { failureRecord, type RunnerFailure } from './RunnerTabRestoration';
@@ -15,6 +16,7 @@ export type VerifiedContext = {
 
 export type RunnerTabRecord = {
   lastPage?: PageSelector;
+  pageImages?: RetainedPageImages[];
   id: string;
   name: string;
   createdOrder: number;
@@ -62,12 +64,14 @@ function record(value: unknown): RunnerTabRecord | undefined {
   const failure = incidents === undefined ? failureRecord(value.failure) : undefined;
   const workCompletionUrl = restoreWorkCompletionUrl(value.workCompletionUrl);
   const lastPage = selector(value.lastPage as PageSelector);
+  const pageImages = retainedPageImages(value.pageImages);
   const detached = detachedRecovery(value.detachedRecovery);
   const retiredRecoveryTargets = Array.isArray(value.retiredRecoveryTargets)
     ? [...new Set(value.retiredRecoveryTargets.filter((key): key is string => typeof key === 'string'))] : [];
   return { id: value.id, name: value.name, createdOrder: value.createdOrder as number,
     installationRoot: value.installationRoot, launchOnOpen: value.launchOnOpen,
     ...(lastPage ? { lastPage } : {}),
+    ...(pageImages ? { pageImages } : {}),
     ...(failure ? { failure } : {}),
     ...(initializingMode ? { initializingMode } : {}),
     ...(pending ? { productRun: pending } : {}),

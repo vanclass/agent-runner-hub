@@ -1,5 +1,52 @@
 use super::*;
 use std::io::Cursor;
+
+#[test]
+fn file_acquisition_uses_original_bytes_once_and_rejects_changed_or_missing_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut capability = cap();
+    capability.mime_types.push("image/gif".into());
+    for ((image, bytes), name) in [(fixture(), "saved.png"), (gif_fixture(), "materialized.image")] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, &bytes).unwrap();
+        let images = Images::default();
+        catalog(&images, &image);
+        let mut packet = wire(&image);
+        packet["phase"] = json!("completed");
+        packet["local_path"] = json!(path);
+        packet["binding"] = json!({"session_id":"owner","execution_id":"","item_id":"item",
+            "thread_id":"thread","turn_id":"turn","app_server_instance_id":"instance","launch_generation":1});
+        let mut attempts = 0;
+        let mut acquire = || images.acquire(&image.image_id, Some(FileCapability { retained_work_page: true }), None,
+            |request| {
+                assert!(matches!(request, Request::Locate { .. }));
+                attempts += 1;
+                locate_response(&request, &capability, &packet, "accepted", "owner")
+            }, || true);
+        assert_eq!(acquire().unwrap().bytes, bytes);
+        let mut retained_packet = packet.clone();
+        retained_packet["binding"]["execution_id"] = json!("execution");
+        let selector = RetainedSelector { execution_id: "execution".into(), page: [
+            ("run_mode", "direct-run"), ("session_id", "owner"), ("direct_generation_id", "generation"),
+            ("direct_turn_id", "turn"),
+        ].into_iter().map(|(key, value)| (key.into(), value.into())).collect() };
+        let replacement = Images::default();
+        let restore = |retained| replacement.acquire(&image.image_id, Some(FileCapability { retained_work_page: true }),
+            Some((retained, json!(image))), |request| {
+                assert!(matches!(request, Request::Locate { .. }));
+                locate_response(&request, &capability, &retained_packet, "accepted", "fresh-session")
+            }, || true);
+        assert_eq!(restore(selector.clone()).unwrap().bytes, bytes);
+        assert!(restore(RetainedSelector { execution_id: "foreign-execution".into(), ..selector }).is_err());
+        let mut modified = bytes.clone();
+        modified[0] ^= 1;
+        std::fs::write(&path, modified).unwrap();
+        assert_eq!(acquire().err().unwrap().code, Some("GENERATED_IMAGE_FILE_CHANGED"));
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(acquire().err().unwrap().code, Some("GENERATED_IMAGE_FILE_MISSING"));
+        assert_eq!(attempts, 3);
+    }
+}
 fn gif_fixture() -> (Metadata, Vec<u8>) {
     // Hand-authored GIF89a: two full 2x1 red/blue frames, 200ms each, infinite loop.
     let bytes = STANDARD.decode("R0lGODlhAgABAIAAAP8AAAAA/yH/C05FVFNDQVBFMi4wAwEAAAAh+QQAFAAAACwAAAAAAgABAAACAgQKACH5BAAUAAAALAAAAAACAAEAAAICTAoAOw==").unwrap();
@@ -9,6 +56,30 @@ fn gif_fixture() -> (Metadata, Vec<u8>) {
     image.sha256 = format!("{:x}", Sha256::digest(&bytes));
     (image, bytes)
 }
+#[test]
+fn unavailable_location_can_use_verified_live_chunks_but_never_retained_chunks() {
+    let (image, bytes) = fixture();
+    let images = Images::default();
+    catalog(&images, &image);
+    let files = Some(FileCapability { retained_work_page: true });
+    let mut operations = Vec::new();
+    let mut reply = |request: Request| {
+        operations.push(request.fields()["operation"].as_str().unwrap().to_owned());
+        match request {
+            Request::Locate { .. } => Ok(Reply::FileUnavailable),
+            Request::Read { .. } => Ok(Reply::Chunk { bytes: bytes.clone(), next: None }),
+            _ => panic!("Unexpected inventory request"),
+        }
+    };
+    let live = images.acquire(&image.image_id, files, None, &mut reply, || true).unwrap();
+    assert_eq!(live.bytes, bytes);
+    let selector = serde_json::from_value(json!({"executionId":"exec","page":{
+        "run_mode":"issue-run","issue_run_id":"issue"}})).unwrap();
+    let unavailable = images.acquire(&image.image_id, files, Some((selector, json!(image))), reply, || true);
+    assert_eq!(unavailable.err().unwrap().code, Some("GENERATED_IMAGE_FILE_UNAVAILABLE"));
+    assert_eq!(operations, ["generated_images.locate", "generated_images.read", "generated_images.locate"]);
+}
+
 #[test]
 fn capability_shapes_and_advertised_metadata_are_exact() {
     let old = cap();

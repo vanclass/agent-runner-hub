@@ -95,7 +95,7 @@ export const RunnerLogViewport = memo(function RunnerLogViewport({ session, book
       event.stopPropagation();
       logViewport.scrollPage(event.clientY < thumb.top ? -1 : 1);
     }} />}
-    <OutputImages.Provider value={foreground && !textOnly ? session.control.images : undefined}>
+    <OutputImages.Provider value={foreground && (!textOnly || !!restored?.restored) ? session.control.images : undefined}>
       {projection && <MixedOutput key={language} page={projection} historical={foreground && !!pages.viewer}
         options={terminal.options} viewport={logViewport} host={ordinaryReader} onAway={setScrolled} inactive={!foreground} />}
       {restored?.restored && <RestoredOutput page={restored.restored} historical inactive={!active}

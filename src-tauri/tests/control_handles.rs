@@ -3,6 +3,7 @@
 #[path = "../src/desktop_terminal/job.rs"] mod job;
 #[path = "../src/desktop_terminal/startup.rs"] mod startup;
 #[path = "../src/image_validation.rs"] mod image_validation;
+#[path = "../src/local_preview.rs"] mod local_preview;
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 use std::{io::{Read, Write}, os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     thread, time::{Duration, Instant}};

@@ -5,11 +5,12 @@ import { measureHistoryGlyphs } from './historyGlyphWidths';
 import { RunnerLogViewportState } from './runnerLogViewportState';
 import type { PageContent, PageSnapshot } from './pageContent';
 import type { HistoryPage } from './runnerPageHistory';
+import type { HistoryImages } from './runnerPageImages';
 import { historyOutput } from './outputRenderers';
 import { t } from './i18n';
 
 type Page = { cells?: PageSnapshot; history?: HistoryPage; incomplete?: boolean; top?: number; content?: PageContent;
-  scrollTop?: number };
+  scrollTop?: number; imageOutput?: HistoryImages };
 type Mixed = ReturnType<PageContent['project']>;
 
 export function historyWarning(page?: Page) {
@@ -142,8 +143,8 @@ export class RunnerHistoryViewer {
         view = new HistoryView(source);
       }
       entry = { page, snapshot, suffix, view };
-      if (page.history?.messages) {
-        const output = historyOutput(page.history, view.logViewport.copy, suffix);
+      if (page.history && (page.history.messages || page.imageOutput)) {
+        const output = historyOutput(page.history, view.logViewport.copy, suffix, page.imageOutput);
         if (output) view.restored = { owner: page, output };
       }
       if (mixed || view.restored) view.ready = true;

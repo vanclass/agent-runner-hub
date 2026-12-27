@@ -70,14 +70,26 @@ fn content(path: &str) -> Result<Preview, &'static str> {
     }
 }
 
+pub(crate) enum BoundedReadError { Io(std::io::Error), NotFile, Oversize }
+
+pub(crate) fn read_file(path: &Path, limit: usize) -> Result<Vec<u8>, BoundedReadError> {
+    let file = File::open(path).map_err(BoundedReadError::Io)?;
+    let metadata = file.metadata().map_err(BoundedReadError::Io)?;
+    if !metadata.is_file() { return Err(BoundedReadError::NotFile); }
+    if metadata.len() > limit as u64 { return Err(BoundedReadError::Oversize); }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize + 1);
+    file.take(limit as u64 + 1).read_to_end(&mut bytes).map_err(BoundedReadError::Io)?;
+    if bytes.len() > limit { return Err(BoundedReadError::Oversize); }
+    Ok(bytes)
+}
+
 fn read_bounded(path: &str, limit: usize) -> Result<Vec<u8>, &'static str> {
     if Path::new(path).is_dir() { return Err("unsupported"); }
-    let file = File::open(path).map_err(|_| "unreadable")?;
-    if !file.metadata().map_err(|_| "unreadable")?.is_file() { return Err("unsupported"); }
-    let mut bytes = Vec::new();
-    file.take(limit as u64 + 1).read_to_end(&mut bytes).map_err(|_| "unreadable")?;
-    if bytes.len() > limit { return Err("oversize"); }
-    Ok(bytes)
+    read_file(Path::new(path), limit).map_err(|error| match error {
+        BoundedReadError::Io(_) => "unreadable",
+        BoundedReadError::NotFile => "unsupported",
+        BoundedReadError::Oversize => "oversize",
+    })
 }
 
 fn read_text(path: &str) -> Result<Preview, &'static str> {

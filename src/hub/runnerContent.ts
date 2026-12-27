@@ -10,6 +10,7 @@ export type ContentFragment = {
 };
 export type Content = Readonly<{
   id: string; contentId: string; kind: string; sequence: number; text: string; rich?: RichContent;
+  executionId?: string;
   images?: AgentImages;
 }>;
 type Pending = { value: Content; offset: number; last: number; complete: boolean;
@@ -63,7 +64,8 @@ export class RunnerContent {
     const references = kind === 'agent_message'
       ? collectReferences(prior?.references, event.image_references, start_offset, end_offset) : undefined;
     this.pending.set(key, { references, value: { id, contentId: content_id, kind, sequence: prior?.value.sequence ?? sequence,
-      text: (prior?.value.text ?? '') + text }, offset: end_offset, last: sequence, complete: event.final_fragment });
+      executionId: execution_id, text: (prior?.value.text ?? '') + text },
+    offset: end_offset, last: sequence, complete: event.final_fragment });
     while (this.size > windowLimit || this.pending.size > 2048) this.drop(this.pending.keys().next().value!);
     if (this.identities.size > 2048) this.identities.delete(this.identities.keys().next().value!);
   }

@@ -14,6 +14,28 @@ type Range = { start: number; end: number };
 export type HistoryMessage = Range & { code?: Range[]; framed?: boolean };
 export type HistoryPage = { text: string; incomplete: boolean; messages?: HistoryMessage[] };
 
+const historySgr = /\x1b\[[\d;]*m/g;
+
+// Only offsets recorded for the presenter's inline style can supply
+// missing delimiters. Coalesced slices may contain several Hub SGR runs.
+export function historySource({ text }: HistoryPage, message: HistoryMessage) {
+  let cursor = message.start, source = '';
+  for (const span of message.code ?? []) {
+    const value = text.slice(span.start, span.end).replace(historySgr, '');
+    if (!value || /[\r\n]|``/.test(value)) return;
+    const delimiter = value.includes('`') ? '``' : '`';
+    const pad = value.trim() && (/^`|`$/.test(value) || value.startsWith(' ') && value.endsWith(' ')) ? ' ' : '';
+    source += text.slice(cursor, span.start) + delimiter + pad + value + pad + delimiter;
+    cursor = span.end;
+  }
+  source += text.slice(cursor, message.end);
+  if (message.framed) {
+    if (!source.startsWith('\r\n\r\n') || !source.endsWith('\r\n')) return;
+    source = source.slice(4, -2);
+  }
+  return source.replaceAll('\r\n', '\n');
+}
+
 // Each journal chunk has a transport final. Only the completed
 // presentation terminates the line, including across cursor responses.
 class AgentRanges {

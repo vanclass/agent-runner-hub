@@ -160,14 +160,46 @@ export function pageCase(source, coverage = false, mixed = false, latency = fals
       if (mixed) await hub.wait(() => mountedRunner(browser, 'hold-markdown'), 'Missing presentation reader');
       await signal(assigned.runner);
       if (mixed) {
+        await hub.wait(() => browser.execute(() => document.querySelectorAll('.mixed-output figure.output-image').length === 3),
+          'Missing generated-image figure slots', 60000);
+        // The final Markdown can leave the figures outside the viewport.
+        // Use the same visibility demand that a reader creates by scrolling.
+        await browser.execute(() => {
+          const root = document.querySelector('.mixed-output');
+          root.querySelector('figure.output-image').scrollIntoView({ block: 'center' });
+        });
         await hub.wait(async () => {
           const error = await readFile(path.join(root, 'signals/error'), 'utf8').catch(() => '');
           if (error) throw new Error(error);
           return browser.execute(() => document.querySelectorAll('.mixed-output figure img').length === 3);
         }, 'Missing mixed image placements', 60000).catch(async error => {
-          console.log(await mountedRunner(browser, 'page-status'), await browser.execute(() =>
-            document.querySelector('.mixed-output')?.innerText.slice(-250) ?? document.querySelector('.generated-images')?.innerText));
+          const media = await browser.execute(async id => {
+            const invoke = window.__TAURI_INTERNALS__.invoke;
+            const images = [...document.querySelectorAll('.mixed-output .output-image')];
+            const result = { positions: images.map(node => ({
+              displayed: !!node.querySelector('img'), status: node.querySelector('[role="status"]')?.textContent,
+            })), preview: document.querySelector('.generated-images')?.getAttribute('data-state') };
+            try {
+              const snapshot = await invoke('runner_observe', { id });
+              const inventory = await invoke('runner_images_list', { id });
+              const expected = inventory.images[0];
+              result.files = snapshot.generatedImageFiles;
+              result.inventory = inventory.images.length;
+              if (expected) {
+                const bytes = await invoke('runner_image_read', { id, imageId: expected.imageId, expected });
+                result.sample = { binary: bytes instanceof ArrayBuffer, bytes: bytes.byteLength };
+              }
+            } catch (error) {
+              result.imageError = { code: error?.code, detail: error?.detail };
+            }
+            return result;
+          }, identity.session);
+          console.log(await mountedRunner(browser, 'page-status'), media);
           throw error;
+        });
+        await browser.execute(() => {
+          const root = document.querySelector('.mixed-output');
+          root.scrollTop = root.scrollHeight;
         });
         await hub.wait(() => mountedRunner(browser, 'markdown-idle'), 'Native presentation did not settle');
         const before = await mountedRunner(browser, 'markdown-cut', 'before');

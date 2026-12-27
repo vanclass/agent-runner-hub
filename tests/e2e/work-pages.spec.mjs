@@ -495,7 +495,7 @@ test('a rejected batch between valid starts only marks its own occurrence', asyn
 const producer = JSON.parse(readFileSync(new URL('./runner-content.json', import.meta.url), 'utf8'));
 
 async function imagePage(page, order, { delayed = false, invalid = false, fail = false, markdown = '# Result',
-  references, split, characters, art = false, issue = false, direct = false, inventorySize } = {}) {
+  references, split, characters, art = false, issue = false, direct = false, inventorySize, fileBacked = false } = {}) {
   const fixture = generatedFixture();
   const count = inventorySize ?? characters?.length ?? order.filter(Number.isInteger).length;
   fixture.generatedImages = Array.from({ length: count }, (_, i) => ({
@@ -513,8 +513,12 @@ async function imagePage(page, order, { delayed = false, invalid = false, fail =
   await setup(page, true, false, false, true, fixture);
   const pty = await activePty(page);
   if (count) await expect(page.locator('.generated-image-preview img')).toBeVisible();
-  return page.evaluate(async ({ pty, large, order, delayed, invalid, fail, markdown, references, split, portraits, art, issue, direct }) => {
+  return page.evaluate(async ({ pty, large, order, delayed, invalid, fail, markdown, references, split, portraits, art, issue, direct, fileBacked }) => {
     const session = window.__nativeFixture.sessions.get(pty);
+    if (fileBacked) {
+      session.control.generatedImageFiles = { retainedWorkPage: true };
+      await window.__nativeFixture.publish(pty);
+    }
     const { stream, events, send, bind, packet, frame } = window.pagesTest;
     const original = document.querySelector('.generated-image-preview img')?.src;
     const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
@@ -598,7 +602,7 @@ async function imagePage(page, order, { delayed = false, invalid = false, fail =
     await send(data + 'end\r\n' + (delayed ? '' : window.pagesTest.publishImages()));
     return { pty, original, second: images[1]?.imageId, size: large.length };
   }, { pty, large: [...large], order, delayed, invalid, fail, markdown, references, split,
-    portraits: characters?.map(image => [...image.bytes]), art, issue, direct });
+    portraits: characters?.map(image => [...image.bytes]), art, issue, direct, fileBacked });
 }
 
 const cards = { kind: 'cards', split: true, data: { title: 'Candidates', items: [
@@ -1104,6 +1108,46 @@ test('Agent images keep a visible sibling when a placement leaves before invento
   expect(await page.evaluate(() => window.pagesTest.reads.length)).toBe(1);
   await page.evaluate(() => window.dropShared());
   expect(await page.evaluate(() => window.inspectShared())).toBeUndefined();
+});
+
+test('file-backed Work placements survive the workspace round trip and read on demand', async ({ page }) => {
+  const expression = '![portrait](C:/fixture/original.png)';
+  const markdown = '# Saved result\n\n' + expression;
+  const { pty } = await imagePage(page, [null, 0], {
+    markdown, references: occurrences(markdown, expression, 0), fileBacked: true,
+  });
+  await expect(page.locator('.output-message img')).toBeVisible();
+  const key = 'agent-runner-hub.workspace.v1';
+  await expect.poll(() => page.evaluate(key => JSON.parse(localStorage.getItem(key)).tabs[0]
+    .pageImages?.[0]?.placements.length, key)).toBe(2);
+  expect(await page.evaluate(key => localStorage.getItem(key), key)).not.toContain('C:/fixture/original.png');
+  await page.evaluate(async ({ markdown, pty, bytes }) => {
+    const { RunnerWorkspace } = await import('/src/hub/RunnerWorkspace.ts');
+    const { page: selector, placements } = new RunnerWorkspace().load()[0].pageImages[0];
+    const host = document.querySelector('.terminal-host');
+    let fiber = host[Object.keys(host).find(key => key.startsWith('__reactFiber$'))];
+    while (!fiber.memoizedProps?.session) fiber = fiber.return;
+    const { pages } = fiber.memoizedProps.session.presentation;
+    const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    window.retainedReads = [];
+    bridge.invoke = (name, args) => {
+      if (name !== 'runner_image_read' || args.id !== pty || !args.retained) return invoke(name, args);
+      window.retainedReads.push(args.retained);
+      return Promise.resolve(Uint8Array.from(bytes).buffer);
+    };
+    const history = { text: markdown, incomplete: false, messages: [{ start: 0, end: markdown.length }] };
+    const record = { selector, history, completed: true, links: [], imageRecords: placements };
+    pages.records.unshift(record);
+    await pages.projectImages(record);
+    if (window.retainedReads.length) throw Error('Retained images read before viewport demand');
+    pages.select(1);
+  }, { markdown, pty, bytes: generatedFixture().generatedPng });
+  const restored = page.locator('.mixed-output');
+  await expect(restored.locator('.output-message img')).toHaveJSProperty('naturalWidth', 2);
+  await expect(restored.locator('figure img')).toHaveJSProperty('naturalWidth', 2);
+  expect(await page.evaluate(() => window.retainedReads)).toEqual([{
+    executionId: '1', page: { run_mode: 'task-run', repository_namespace: 'repo', task_number: '1', task_workload_id: '1' },
+  }]);
 });
 
 test('Agent images drop stream associations while completion retains its verified Blob', async ({ page }) => {

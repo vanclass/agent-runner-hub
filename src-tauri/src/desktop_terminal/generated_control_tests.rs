@@ -25,6 +25,33 @@ fn extension_discovery_requires_authenticated_completed_observe_and_preserves_le
     assert!(generated_images::Capability::read(&invalid).is_none());
 }
 #[test]
+fn retained_file_lookup_requires_completed_capability_and_sends_the_exact_selector() {
+    let mut protocol = capable();
+    assert!(protocol.snapshot.generated_image_files.is_none());
+    protocol.request(None, "fixture-key").unwrap();
+    let mut observed = packet(3, "accepted", "completed");
+    observed["observation"] = observation();
+    observed["capabilities"] = json!({"generated_images":capability(), "generated_image_files":{
+        "version":1,"operations":["generated_images.locate"],"retained_work_page":true}});
+    protocol.response(observed).unwrap();
+    assert!(protocol.snapshot.generated_image_files.unwrap().retained_work_page);
+    let retained = serde_json::from_value(json!({"executionId":"original-execution","page":{
+        "run_mode":"direct-run","session_id":"original-session","direct_generation_id":"generation",
+        "direct_turn_id":"turn"}})).unwrap();
+    let (send, receive) = mpsc::channel();
+    let request = Request::Locate { image_id: "a".repeat(32), expected: json!({}), retained: Some(retained) };
+    let wire: Value = serde_json::from_slice(&protocol.image_request(request, send, "fixture-key").unwrap()).unwrap();
+    assert_eq!(wire["operation"], "generated_images.locate");
+    assert_eq!(wire["execution_id"], "original-execution");
+    assert_eq!(wire["page"]["session_id"], "original-session");
+    assert_eq!(wire["session_id"], "expected");
+    let mut rejected = packet(4, "rejected", "completed");
+    rejected["code"] = json!("GENERATED_IMAGE_FILE_CHANGED");
+    protocol.response(rejected).unwrap();
+    assert_eq!(receive.recv().unwrap().err().unwrap().code, Some("GENERATED_IMAGE_FILE_CHANGED"));
+}
+
+#[test]
 fn image_results_are_correlated_and_never_mistaken_for_observations() {
     let mut a = capable(); let mut b = capable();
     b.session = "other".into();

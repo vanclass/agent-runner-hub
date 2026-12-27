@@ -3,6 +3,7 @@ import type { LiveLines } from './liveLines';
 import { address, type Anchor, type Content } from './runnerContent';
 import type { RangeValidity, SourceRange } from './runnerReplayRows';
 import { parseDocument } from './markdownDocument';
+import { hasRetainedPlacement } from './runnerImages';
 
 type Guard = { validity: RangeValidity; end: number };
 type Receipt = {
@@ -171,7 +172,7 @@ export class PageContent {
       if (!item.content) this.drop(item.key);
       else {
         item.epoch = undefined;
-        if (item.content.images) {
+        if (item.content.images && !Array.from(item.content.images.values()).some(hasRetainedPlacement)) {
           this.forgetMarkdown(item.content);
           item.release?.();
           item.release = undefined;
