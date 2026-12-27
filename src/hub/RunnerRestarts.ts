@@ -15,12 +15,14 @@ export type RestartDecision = 'available' | 'deferred' | 'unverified' | 'blocked
 
 export function restartDecision(control: Pick<RunnerSession['control'],
   'snapshot' | 'authenticatedConnection' | 'observationFresh' | 'work'>, reserved: boolean): RestartDecision {
-  const { observation, deliveryIncomplete } = control.snapshot;
+  const { observation, deliveryIncomplete, activity } = control.snapshot;
   if (!control.authenticatedConnection || !observation) return 'unverified';
-  const evidence = control.work.restartEvidence;
   const { execution } = observation;
-  const active = executionActive(observation, control.snapshot.activity);
-  if (evidence === 'running' || control.observationFresh && active) return 'deferred';
+  if (control.observationFresh && executionActive(observation, activity)) return 'deferred';
+  // An existing reservation still requires whole-Work settlement.
+  const evidence = !reserved && observation.run_mode === 'issue-run' && control.observationFresh && !deliveryIncomplete
+    ? control.work.restartEvidenceFor(control.snapshot) : control.work.restartEvidence;
+  if (evidence === 'running') return 'deferred';
   if (!control.observationFresh || deliveryIncomplete || evidence === 'unverified'
     || execution.lifecycle_state === 'UNKNOWN') return 'unverified';
   if (reserved && (execution.work_blocker === 'release' || execution.work_blocker === 'post_run_action')) return 'deferred';

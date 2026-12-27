@@ -205,6 +205,122 @@ for (const kind of ['task', 'issue']) {
   });
 }
 
+async function stoppedIssue(page, started = true) {
+  await owner(page);
+  await page.evaluate(async started => {
+    const { terminalWork } = await import('/tests/fixtures/work.ts');
+    const [session] = window.__originals, f = window.__nativeFixture;
+    const { control, feature } = f.sessions.get(session.control.sessionId);
+    const binding = { issue_run_id: 'paused', state_revision: 23 };
+    feature.config.current.run_mode = 'issue-run';
+    control.activity = 'suspended';
+    // Runner sends group counts only for mixed activity.
+    control.observation.issue_run_execution = { ...binding, schema_version: 'issue-run-execution-v1',
+      status: 'idle', interpreter: null };
+    control.observation.issue_run_user_action = { ...binding, schema_version: 'issue-run-user-action-v1',
+      status: 'not_required', requirements: [] };
+    const work = terminalWork(1, 18, { run_mode: 'issue-run', owner: 'issue_lifecycle', owner_revision: 23,
+      work_id: { kind: 'issue', id: binding.issue_run_id }, started_event_id: started ? 2 : 0,
+      ...(!started && { state: 'instruction_admitted', execution_id: '' }) });
+    feature.observations.set(work.observation_id, work);
+    f.notify(session.control.sessionId, 'work.changed', { change: 'created', work });
+    await session.control.fresh();
+    await session.control.work.refreshInventory();
+  }, started);
+}
+
+for (const started of [true, false]) {
+  test(`global restart replaces a stopped Issue Run with retained ${started ? 'start' : 'admission'}`, async ({ page }) => {
+    await stoppedIssue(page, started);
+    const decisions = await page.evaluate(() => {
+      const [session] = window.__originals, { work } = session.control;
+      const before = [work.restartEvidence, session.actions.restart, session.actions.reservedRestart,
+        work.hasUnresolvedAttempts, session.actions.assignment, session.removalRisk];
+      window.__restartOwner.restarts.restartAll();
+      return before;
+    });
+    expect(decisions).toEqual(['running', 'available', 'deferred', true, 'blocked', 'active']);
+    await expect.poll(() => snapshot(page)).toMatchObject({ pending: 0, running: 0, restarted: 1 });
+    expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-1']);
+    await cleanup(page);
+  });
+}
+
+test('retained Issue Work needs a matching stop and cannot hide another execution', async ({ page }) => {
+  await stoppedIssue(page);
+  const states = await page.evaluate(async () => {
+    const [s] = window.__originals, native = window.__nativeFixture.sessions.get('pty-1');
+    const c = native.control, o = c.observation, issue = o.issue_run_execution;
+    const sample = async () => { await s.control.fresh(); return s.actions.restart; };
+    const results = { stopped: await sample() };
+    c.activity = 'running';
+    results.running = await sample();
+    c.activity = 'mixed';
+    o.issue_run_activity_groups = { active: 1, suspended: 13 };
+    results.mixed = await sample();
+    delete o.issue_run_activity_groups;
+    c.activity = 'attention';
+    const action = o.issue_run_user_action;
+    Object.assign(action, { status: 'required', requirements: [{ kind: 'human_request', work_group_id: 'wait',
+      request_key: 'question', request_version: 'v1', waiting_since: '' }] });
+    results.masked = await sample();
+    Object.assign(action, { status: 'not_required', requirements: [] });
+    c.activity = 'suspended';
+    issue.status = 'running';
+    issue.interpreter = { invocation_id: 'live', launch_generation: 1, thread_id: 'thread', turn_id: 'turn', instance_id: 'instance' };
+    results.interpreter = await sample();
+    issue.interpreter = null;
+    issue.status = 'unknown';
+    results.unknown = await sample();
+    issue.status = 'idle';
+    issue.state_revision++;
+    results.mismatched = await sample();
+    issue.state_revision--;
+    issue.issue_run_id = 'other';
+    results.other = await sample();
+    issue.issue_run_id = action.issue_run_id;
+    native.incomplete = true;
+    await window.__nativeFixture.publish('pty-1');
+    results.incomplete = s.actions.restart;
+    native.incomplete = false;
+    c.activity = 'idle';
+    results.idle = await sample();
+    const { terminalWork } = await import('/tests/fixtures/work.ts');
+    s.control.work.receive({ change: 'created', work: terminalWork(2, 19) });
+    results.concurrent = s.actions.restart;
+    return results;
+  });
+  expect(states).toEqual({ stopped: 'available', running: 'deferred', mixed: 'deferred', masked: 'deferred', interpreter: 'deferred',
+    unknown: 'deferred', mismatched: 'deferred', other: 'deferred', incomplete: 'deferred',
+    idle: 'available', concurrent: 'deferred' });
+  await cleanup(page);
+});
+
+test('an Issue group starting during verification protects the Runner until cancellation', async ({ page }) => {
+  await stoppedIssue(page);
+  expect(await page.evaluate(() => {
+    const [s] = window.__originals, { restarts } = window.__restartOwner;
+    const before = restarts.state(s.view.id);
+    const verify = s.verifyRestart.bind(s);
+    s.verifyRestart = async (...args) => {
+      const f = window.__nativeFixture, { control } = f.sessions.get('pty-1');
+      control.activity = 'mixed';
+      control.observation.issue_run_activity_groups = { active: 1, suspended: 13 };
+      await f.publish('pty-1');
+      const verified = await verify(...args);
+      window.__issueVerified = verified;
+      return verified;
+    };
+    return [before, restarts.restart(s.view.id)];
+  })).toEqual(['ready', true]);
+  await expect.poll(() => page.evaluate(() => window.__issueVerified)).toBe(false);
+  await expect.poll(() => snapshot(page)).toMatchObject({ pending: 1, running: 0, restarted: 0 });
+  await page.evaluate(() => window.__restartOwner.restarts.cancel(window.__originals[0].view.id));
+  expect(await snapshot(page)).toMatchObject({ pending: 0, restarted: 0 });
+  expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual([]);
+  await cleanup(page);
+});
+
 test('Stopped recovery supersedes active lifecycle Work only for the supervised Task', async ({ page }) => {
   await owner(page, 1, { recoveryContexts: [] }, true);
   const result = await page.evaluate(async () => {

@@ -304,6 +304,25 @@ export function issueUserAction(attempt: WorkAttempt | undefined, observation: R
 }
 const nonempty = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
 
+type RestartObservation = Pick<ControlSnapshot, 'activity' | 'observation'>;
+
+// An Issue can retain its admission and first start after the scheduler stops.
+// Attention can mask other executing groups, so it cannot establish a stop.
+function stoppedIssue(attempt: WorkAttempt, { observation, activity }: RestartObservation) {
+  const work = attempt.work;
+  if (observation?.run_mode !== 'issue-run' || activity !== 'suspended' && activity !== 'idle'
+    || work?.owner !== 'issue_lifecycle' || work.run_mode !== 'issue-run' || work.work_id?.kind !== 'issue'
+    || work.outcome !== 'pending' || !['active', 'instruction_admitted'].includes(work.state)) return false;
+  const { execution, issue_run_activity_groups: groups, issue_run_execution: issue } = observation;
+  if (execution.owned_execution_alive !== false || !execution.lifecycle_state || execution.lifecycle_state === 'UNKNOWN'
+    || execution.work_blocker === 'execution' || execution.work_disposition === 'executing'
+    || groups && (groups.active !== 0 || !Number.isSafeInteger(groups.suspended) || groups.suspended < 0)) return false;
+  const action = issueActionSignal(attempt, observation);
+  return issue?.schema_version === 'issue-run-execution-v1' && issue.status === 'idle' && issue.interpreter === null
+    && issue.issue_run_id === work.work_id.id && positive(issue.state_revision) && issue.state_revision === work.owner_revision
+    && action?.status === 'not_required' && action.state_revision === issue.state_revision;
+}
+
 export interface WorkTransport {
   supervisedTask?(): RecoveryReference | undefined;
   identity(): ConfigIdentity | undefined;
@@ -599,14 +618,20 @@ export class RunnerWork {
     if (viewed && this.unread) { this.unread = false; this.changed(); }
   }
   get restartEvidence() {
+    return this.restartEvidenceFor();
+  }
+  restartEvidenceFor(current?: RestartObservation) {
     if (this.closed) return 'unverified';
-    let uncertain = this.inventoryUnverified || this.discoveryFailed
+    const incomplete = this.inventoryUnverified || this.discoveryFailed
       || !this.discoverySupported || !this.coverage || !this.inventoryVerified;
+    let uncertain = incomplete;
     let attention = false;
     for (const attempt of this.attempts) {
       const state = this.attemptExecution(attempt);
-      if (state === 'running') return state;
-      if (state === 'attention') attention = true;
+      if (state === 'running') {
+        if (incomplete || !current || !stoppedIssue(attempt, current)) return state;
+        attention = true;
+      } else if (state === 'attention') attention = true;
       if (state === 'unverified') uncertain = true;
     }
     if (uncertain) return 'unverified';

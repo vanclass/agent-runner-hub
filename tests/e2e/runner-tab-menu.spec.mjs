@@ -1573,6 +1573,46 @@ test('Restarting stays disabled and keyboard navigation skips it', async ({ page
   }
 });
 
+for (const activity of ['suspended', 'attention'])
+test(`Interrupted Issue Run with fourteen waiting groups restarts from its own tab (${activity})`, async ({ page }) => {
+  const id = await setup(page, 2);
+  await draft(page).fill('Keep this Issue draft');
+  await page.evaluate(async ({ id, activity }) => {
+    const { terminalWork } = await import('/tests/fixtures/work.ts');
+    const f = window.__nativeFixture, { control, feature } = f.sessions.get(id);
+    feature.config.current.run_mode = 'issue-run';
+    control.activity = activity;
+    const binding = { issue_run_id: 'stopped', state_revision: 23 };
+    const o = control.observation;
+    o.issue_run_execution = { ...binding, schema_version: 'issue-run-execution-v1', status: 'idle', interpreter: null };
+    o.issue_run_user_action = { ...binding, schema_version: 'issue-run-user-action-v1', status: 'not_required', requirements: [] };
+    o.issue_run_activity_groups = { active: 0, suspended: 14 };
+    Object.assign(o.execution, { fresh_work_eligible: false, work_disposition: 'continuation', work_blocker: 'workload' });
+    o.commands.find(c => c.text === '/resume').enabled = true;
+    const work = terminalWork(1, 18, { run_mode: 'issue-run', owner: 'issue_lifecycle', owner_revision: 23,
+      work_id: { kind: 'issue', id: binding.issue_run_id }, started_event_id: 2 });
+    if (activity === 'attention') {
+      Object.assign(work, { owner: 'issue_stage_control', state: 'suspended', outcome: 'interrupted', interruption_event_id: 18 });
+      Object.assign(o.issue_run_user_action, { status: 'required', requirements: [{ kind: 'human_request',
+        request_key: 'decision', request_version: 'v1', waiting_since: '', work_group_id: 'waiting' }] });
+    }
+    feature.observations.set(work.observation_id, work);
+    f.notify(id, 'work.changed', { change: 'created', work });
+    await f.publish(id);
+  }, { id, activity });
+  await expect(row(page).locator('.status-dot.' + activity)).toBeVisible();
+  const menu = await openTabMenu(row(page));
+  await expect(menu.getByRole('menuitem', { name: 'Resume Work', exact: true })).toBeVisible();
+  const runner = menu.getByRole('group', { name: 'Runner Management' });
+  await expect(runner.getByRole('menuitem')).toHaveText(['Restart']);
+  await runner.getByRole('menuitem', { name: 'Restart', exact: true }).click();
+  await expect.poll(() => activeFixtureSession(page)).not.toBe(id);
+  expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual([id]);
+  await expect(draft(page)).toHaveValue('Keep this Issue draft');
+  await expect((await openTabMenu(row(page))).locator('[data-context-item="ready"]')).toBeVisible();
+  expect(await commandLog(page)).toEqual([]);
+});
+
 test('A mixed IssueRun keeps its reservation across missing coverage until settlement', async ({ page }) => {
   const id = await setup(page);
   await page.evaluate(async id => {
