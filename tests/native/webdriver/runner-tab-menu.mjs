@@ -48,8 +48,9 @@ export async function verifyTabDetach(hub, runnerRoot, workloadId) {
   const confirm = '.tab-close-dialog[open] .tab-close-confirm';
   await hub.wait(() => dom.state(confirm), 'Detach confirmation was absent');
   assert.equal((await dom.state(confirm)).text, 'Detach Workload');
+  const started = performance.now();
   await dom.click(confirm);
-  return settleTabDetach(hub, original, retained, workloadId, priorReceipts);
+  return settleTabDetach(hub, original, retained, workloadId, priorReceipts, started);
 }
 
 export async function recoverExactInTab(hub, runnerRoot, reference) {
@@ -134,7 +135,7 @@ export function detachedHubReadiness(initialize) {
   };
 }
 
-async function settleTabDetach(hub, connection, retained, workloadId, priorReceipts) {
+async function settleTabDetach(hub, connection, retained, workloadId, priorReceipts, started) {
   const { tabs, terminal, observations } = hub;
   let snapshot, receipt;
   await hub.wait(async () => {
@@ -144,6 +145,10 @@ async function settleTabDetach(hub, connection, retained, workloadId, priorRecei
       throw new UnverifiedObservation('Runner detach did not confirm release: ' + (receipt.code || receipt.state));
     return receipt?.phase === 'completed' && receipt.reply?.detach_status === 'detached' && executionReleased(snapshot);
   }, 'No canonical release receipt and Ready observation arrived');
+  console.log('Detach observed', { session: connection.session, generation: snapshot.presentationGeneration,
+    subscription: snapshot.subscription, request: receipt.id, phase: receipt.phase,
+    serial: [connection.snapshot.observationSerial, snapshot.observationSerial],
+    confirmationToIdleMs: Math.round(performance.now() - started) });
   assert.equal(receipt.reply.selection.workload_id, workloadId);
   assert.equal(receipt.reply.owner_status, 'SUCCESS');
   assert.equal(await tabs.active(), connection.tab);

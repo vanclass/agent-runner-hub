@@ -31,17 +31,14 @@ export async function detachTabWork(session: RunnerSession, inspection: DetachIn
       && reference.issue_run_id === selection.workload_id;
   const serial = control.snapshot.observationSerial;
   const delivery = await control.detachments.detach(inspection, recent);
-  const sameConnection = () => control.sessionId === connection.id
-    && control.snapshot.features?.generation === connection.generation
-    && control.snapshot.runnerSessionId === connection.runnerSessionId
-    && control.snapshot.presentationGeneration === connection.connectionGeneration;
+  const sameConnection = () => same(connection, control.authenticatedConnection);
+  if (!sameConnection() && ('result' in delivery || delivery.state !== 'not-sent')) return;
   const result = 'result' in delivery ? delivery.result : undefined;
   const detail = result ? workloadDetail(result) : 'detail' in delivery ? delivery.detail : undefined;
   const outcome = detachOutcome(delivery, selection);
   if (outcome === 'detached') {
     session.presentation.notifications.remove(control.detachments);
     quick.feedback.showCommandDetail('');
-    if (sameConnection() && !control.recovery.contextReconciled) await control.recovery.refreshConnected();
     const detached = control.recovery.lastDetachedTask;
     if (detached?.project && same(detached.reference, reference) && same(connection, control.authenticatedConnection)
       && control.snapshot.features?.workloadActions?.operations.includes('workload.settle'))
@@ -59,8 +56,6 @@ export async function detachTabWork(session: RunnerSession, inspection: DetachIn
   if (!sameConnection() || control.snapshot.state !== 'ready') return;
   if (!control.observationFresh || serial === control.snapshot.observationSerial)
     await control.fresh().catch(() => {});
-  if (!sameConnection()) return;
-  await control.recovery.refreshConnected();
   if (!sameConnection() || !exact || !reference) return;
   const ownership = await control.recovery.inspectOwnership(reference);
   if (!sameConnection() || !ownership) return;

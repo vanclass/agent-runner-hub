@@ -64,8 +64,9 @@ fn workload_detach_binds_exact_claim_to_the_authenticated_connection() {
     let generation = p.snapshot.presentation_generation;
     let inspect = || request("workload.detach.inspect", generation, false);
     assert!(p.feature_request(inspect(), "private").is_err());
-    p.snapshot.features.discover(&json!({"workload_detach":{"version":1,"operations":["workload.detach.inspect","workload.detach"],
-        "run_modes":["issue-run"],"automatic_retry":false}}));
+    let capabilities = json!({"workload_detach":{"version":1,"operations":["workload.detach.inspect","workload.detach"],
+        "run_modes":["issue-run"],"automatic_retry":false}});
+    p.snapshot.features.discover(&capabilities);
     let wire: Value = serde_json::from_slice(&p.feature_request(inspect(), "private").unwrap()).unwrap();
     assert_eq!(wire["operation"], "workload.detach.inspect");
     assert_eq!(wire["api_version"], 1);
@@ -93,10 +94,10 @@ fn workload_detach_binds_exact_claim_to_the_authenticated_connection() {
             if value["actual_result"] == "claim record" && (status == "failure" || value["selection"] == selection)));
     }
     assert!(p.feature_request(request("workload.detach", generation + 1, true), "private").is_err());
-    workload_detach_receipts(&mut p, || request("workload.detach", generation, true), selection.clone());
+    workload_detach_receipts(&mut p, || request("workload.detach", generation, true), selection.clone(), capabilities);
 }
 
-fn workload_detach_receipts(p: &mut Protocol, request: impl Fn() -> features::Request, selection: Value) {
+fn workload_detach_receipts(p: &mut Protocol, request: impl Fn() -> features::Request, selection: Value, capabilities: Value) {
     for (status, detach_status, expected) in [
         ("accepted", "detached", "accepted"), ("rejected", "not_detached", "rejected"),
         ("failure", "unknown", "outcome-unknown"), ("accepted", "crossed", "outcome-unknown"),
@@ -109,6 +110,22 @@ fn workload_detach_receipts(p: &mut Protocol, request: impl Fn() -> features::Re
         assert_eq!(p.snapshot.features.results.last().unwrap().state, "queued");
         assert!(p.snapshot.features.results.last().unwrap().reply.is_none());
         let mut result = packet(p.next, status, "completed");
+        if detach_status == "detached" {
+            let detach = p.next;
+            let serial = p.snapshot.observation_serial;
+            p.request(None, "private").unwrap();
+            let observe = p.next;
+            p.pending.get_mut(&detach).unwrap().started = Instant::now() - COMPLETION_TIMEOUT - Duration::from_secs(1);
+            assert!(p.expire_completion());
+            assert_eq!(p.snapshot.features.results.last().unwrap().state, "outcome-unknown");
+            let mut read = packet(observe, "accepted", "completed");
+            read["capabilities"] = capabilities.clone();
+            read["observation"] = observation();
+            p.response(read).unwrap();
+            assert_eq!(p.snapshot.observation_serial, serial + 1);
+            assert!(p.pending.contains_key(&detach));
+            assert_eq!(p.snapshot.features.results.last().unwrap().state, "outcome-unknown");
+        }
         result["selection"] = selection.clone();
         result["detach_status"] = json!(if detach_status == "crossed" { "detached" } else { detach_status });
         result["owner_status"] = json!(if status == "accepted" { "SUCCESS" } else { "REJECTED" });

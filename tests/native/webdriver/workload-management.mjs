@@ -984,6 +984,24 @@ async function verifyIssueDetachAndRecover(hub, root, tab, record, secondFixture
   };
   assert.equal(await exportLabel(), record.original);
   await recoverLastInTab(hub, root, exact(record));
+  const stopped = await visibleConnection(hub.browser, root);
+  assert.equal(stopped.snapshot.observation.issue_run_execution_ownership?.status, 'absent');
+  await hub.wait(async () => (await hub.observations.active())?.sidebar === 'suspended',
+    'Recovered Issue was not shown as suspended');
+  await hub.tabs.openMenu(tab);
+  await hub.wait(() => hub.dom.state('.hub-context-menu [data-context-item="resume"]'),
+    'Suspended Issue lost its continuation action');
+  const restart = '.hub-context-menu [data-context-item="ready"]';
+  await hub.wait(() => hub.dom.state(restart), 'Stopped Issue did not offer immediate restart');
+  assert.equal((await hub.dom.state(restart)).text, 'Restart');
+  await hub.dom.click(restart);
+  await hub.wait(() => hub.observations.exited(stopped.session), 'Stopped Issue restart did not exit');
+  await hub.wait(async () => !(await hub.tabs.restartStatus()).pending, 'Stopped Issue restart did not settle');
+  assert.deepEqual((await hub.tabs.restartStatus()).failures, []);
+  const restored = await visibleConnection(hub.browser, root);
+  assert.notEqual(restored.session, stopped.session);
+  await hub.wait(async () => (await hub.observations.snapshot(restored))
+    .observation?.issue_run_execution?.issue_run_id === record.original, 'Restart did not restore the Issue');
   await verifyTabDetach(hub, root, record.original);
   await recoverExactInTab(hub, root, exact(next));
   assert.equal(await exportLabel(), next.original);

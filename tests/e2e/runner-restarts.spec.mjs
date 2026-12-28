@@ -258,6 +258,24 @@ for (const started of [true, false]) {
   });
 }
 
+test('newer stopped Issue evidence supersedes only an older lifecycle start', async ({ page }) => {
+  await stoppedIssue(page);
+  expect(await page.evaluate(async () => {
+    const [session] = window.__originals;
+    const { control } = window.__nativeFixture.sessions.get('pty-1');
+    const o = control.observation;
+    control.activity = 'suspended';
+    const sample = async revision => {
+      for (const signal of [o.issue_run_execution, o.issue_run_execution_ownership, o.issue_run_user_action])
+        signal.state_revision = revision;
+      await session.control.fresh();
+      return [session.actions.restart, session.actions.reservedRestart];
+    };
+    return sample(24);
+  })).toEqual(['available', 'deferred']);
+  await cleanup(page);
+});
+
 test('retained Issue Work needs a matching stop and cannot hide another execution', async ({ page }) => {
   await stoppedIssue(page);
   const states = await page.evaluate(async () => {

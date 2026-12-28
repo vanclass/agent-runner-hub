@@ -641,11 +641,13 @@ export class RunnerWork {
     for (const attempt of this.attempts) {
       const state = this.attemptExecution(attempt);
       if (state === 'running') {
-        // Only the retained lifecycle record for the verified Issue may outlive execution.
+        // A stopped Issue can advance beyond the retained start. Never dismiss
+        // Work newer than the authenticated absence or from another operation.
         const work = attempt.work;
         if (incomplete || !absent || !same(attempt.identity, this.identity) || !same(this.identity, this.transport.identity())
           || work?.owner !== 'issue_lifecycle' || work.run_mode !== 'issue-run' || work.work_id?.kind !== 'issue'
-          || work.work_id.id !== absent.issue_run_id || work.owner_revision !== absent.state_revision
+          || work.work_id.id !== absent.issue_run_id || !positive(work.owner_revision)
+          || work.owner_revision > absent.state_revision
           || work.outcome !== 'pending' || !['active', 'instruction_admitted'].includes(work.state)) return state;
         attention = true;
       } else if (state === 'attention') attention = true;

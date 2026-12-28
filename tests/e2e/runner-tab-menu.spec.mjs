@@ -273,7 +273,7 @@ async function installDetach(page, mode, available = true, connected = true, nam
         const reply = request.operation === 'recovery.current' ? fixture.connectedResult()
           : request.operation === 'recovery.observe' ? { ...lifecycle, ...fixture.eligibility }
           : { reference, run_mode: mode, recovery_status: uncertain ? 'partial' : 'recovered', outcome_unknown: !!uncertain };
-        if (request.operation === 'recovery.recover' && !uncertain) {
+        if (request.operation === 'recovery.recover' && !uncertain && !fixture.delayed) {
           fixture.connected = true;
           c.activity = 'suspended';
           fixture.publishWork?.(mode === 'task-run' ? 'task_suspension' : 'issue', 4);
@@ -282,6 +282,8 @@ async function installDetach(page, mode, available = true, connected = true, nam
         }
         const response = { id: 5000 + fixture.recovery.length, feature: 'recovery', operation: request.operation,
           admission: 'queued', state: uncertain ? 'outcome-unknown' : 'accepted', phase: 'completed', reply };
+        if (request.operation === 'recovery.recover' && fixture.delayed)
+          Object.assign(response, { phase: 'queued', state: 'outcome-unknown', reply: undefined });
         c.features.results.push(response);
         await f.publish(id);
         return { state: 'submitted', id: response.id, generation: c.features.generation };
@@ -806,6 +808,29 @@ async function detachProjectTask(page, prepare = false) {
   await expect(page.locator('.quick-feedback')).toHaveCount(0);
 }
 
+test('A late Task recovery receipt settles once without a second recovery or reconnect', async ({ page }) => {
+  await detachProjectTask(page);
+  await page.evaluate(() => { window.__detach.delayed = true; });
+  await tabAction(row(page), 'recoverLast');
+  await expect(page.locator('.runner-output-diagnostic')).toContainText('Recovery outcome is unknown');
+  const menu = await openTabMenu(row(page));
+  await expect(menu.locator('[data-context-item="recoverLast"]')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await page.evaluate(async () => {
+    const id = window.__tabMenuTarget, f = window.__nativeFixture, c = f.sessions.get(id).control;
+    const { reference } = window.__detach;
+    Object.assign(c.features.results.find(r => r.operation === 'recovery.recover'), {
+      phase: 'completed', state: 'accepted',
+      reply: { reference, run_mode: reference.family, recovery_status: 'recovered', outcome_unknown: false },
+    });
+    c.activity = 'suspended';
+    await f.publish(id);
+  });
+  await expect.poll(() => detachedTask(page)).toBeUndefined();
+  expect(await page.evaluate(() => window.__detach.recovery.filter(r => r.operation === 'recovery.recover'))).toHaveLength(1);
+  await expect(row(page).locator('.status-dot.suspended')).toBeVisible();
+});
+
 async function requireAdoptionConfirmation(page) {
   await page.evaluate(async () => {
     const f = window.__nativeFixture, id = window.__tabMenuTarget, c = f.sessions.get(id).control;
@@ -1287,6 +1312,51 @@ for (const [mode, outcome] of [['task-run', 'detached'], ['issue-run', 'detached
       await tabAction(target, 'resume');
       await expect.poll(() => commandLog(page)).toEqual([{ id, command: '/resume' }]);
     }
+  });
+
+for (const outcome of ['detached', 'not_detached', 'replacement']) test(
+  'Timed-out Issue detach reconciles a late receipt on the original connection only ' + outcome, async ({ page }) => {
+    await setup(page);
+    const selection = await installDetach(page, 'issue-run');
+    await tabAction(row(page), 'detach');
+    await page.getByRole('dialog').getByRole('button', { name: 'Detach Workload' }).click();
+    const saved = () => page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).tabs[0]);
+    await expect.poll(async () => (await saved()).detachedRecovery?.state).toBe('detaching');
+    await page.evaluate(async () => {
+      const f = window.__nativeFixture, id = window.__tabMenuTarget, c = f.sessions.get(id).control;
+      const pending = c.features.results.find(r => r.operation === 'workload.detach');
+      Object.assign(pending, { state: 'outcome-unknown', code: 'CONTROL_COMPLETION_TIMEOUT' });
+      window.__detach.before = window.__detach.recovery.length;
+      c.activity = 'idle';
+      await f.publish(id);
+    });
+    await expect.poll(() => page.evaluate(() => window.__detach.recovery.slice(window.__detach.before)
+      .map(r => r.operation))).toEqual(['recovery.current', 'recovery.observe']);
+    expect((await saved()).detachedRecovery.state).toBe('detaching');
+    const menu = await openTabMenu(row(page));
+    await expect(menu.locator('[data-context-item="recoverLast"]')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await page.evaluate(async ({ selection, outcome }) => {
+      const f = window.__nativeFixture, id = window.__tabMenuTarget, c = f.sessions.get(id).control;
+      if (outcome === 'replacement') c.presentationGeneration++;
+      const rejected = outcome === 'not_detached';
+      Object.assign(c.features.results.find(r => r.operation === 'workload.detach'), {
+        phase: 'completed', state: rejected ? 'rejected' : 'accepted',
+        reply: { selection, outcome_unknown: false, owner_status: rejected ? 'REJECTED' : 'SUCCESS',
+          detach_status: rejected ? outcome : 'detached' },
+      });
+      await f.publish(id);
+    }, { selection, outcome });
+    if (outcome === 'detached') {
+      await expect.poll(async () => (await saved()).detachedRecovery?.state).toBe('detached');
+      await tabAction(row(page), 'recoverLast');
+      await expect(row(page).locator('.status-dot.suspended')).toBeVisible();
+    } else {
+      await expect.poll(async () => (await saved()).detachedRecovery?.state)
+        .toBe(outcome === 'replacement' ? 'detaching' : undefined);
+    }
+    expect((await saved()).recovery.reference.issue_run_id).toBe(selection.workload_id);
+    expect(await page.evaluate(() => window.__detach.calls.filter(c => c.request.operation === 'workload.detach'))).toHaveLength(1);
   });
 
 test('Runner tab menu detach preserves existing actions when unavailable or the connection changes', async ({ page }) => {

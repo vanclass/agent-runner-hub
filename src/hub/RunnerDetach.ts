@@ -9,7 +9,7 @@ export type DetachInspection = Readonly<{ connection: AuthenticatedRunnerConnect
 export type DetachDecision = { kind: 'eligible'; inspection: DetachInspection; detail?: HubText }
   | { kind: 'failed' | 'unavailable'; detail: HubText };
 
-type DetachDelivery = { result: FeatureResult } | { state: 'not-sent' | 'unknown'; detail?: HubText; recoveryFailure?: true };
+type DetachDelivery = { result: FeatureResult } | { state: 'not-sent' | 'unknown'; requestId?: number; detail?: HubText; recoveryFailure?: true };
 export function detachOutcome(delivery: DetachDelivery, selection: DetachSelection) {
   if (!('result' in delivery)) return delivery.state === 'not-sent' ? 'rejected' : 'unknown';
   const { result } = delivery;
@@ -46,7 +46,7 @@ export class RunnerDetach {
   get key() {
     const connection = this.detachConnection;
     const { observation, activity, subscription, observationCurrent, deliveryIncomplete } = this.connection.snapshot;
-    if (!connection || !this.applicable || !observationCurrent || deliveryIncomplete) return;
+    if (!connection || !this.applicable || !observationCurrent || deliveryIncomplete || this.recovery.awaitingReceipt) return;
     return JSON.stringify([connection, subscription, this.reference, activity, observation?.execution,
       observation?.attention, observation?.auto_resume, observation?.issue_run_execution,
       observation?.task_operations ?? this.connection.snapshot.task_operations, this.blocked()]);
@@ -54,8 +54,7 @@ export class RunnerDetach {
 
   get pending() { return this.detachPending; }
   get unsettled() {
-    return this.detachPending || this.recovery.lastDetached?.state === 'detaching'
-      || !!this.uncertainDetach && this.connection.snapshot.observation?.execution.recovery_supervision_active === true;
+    return this.detachPending || this.recovery.lastDetached?.state === 'detaching';
   }
 
   get detachConnection(): AuthenticatedRunnerConnection | undefined {
@@ -88,6 +87,8 @@ export class RunnerDetach {
   }
   invalidate() { this.detachInspection = undefined; }
   observe() {
+    if (!this.detachPending && (this.recovery.lastDetached?.state !== 'detaching'
+      || !same(this.uncertainDetach?.connection, this.connection.authenticated))) this.uncertainDetach = undefined;
     if (this.detachInspection && this.detachInspection.key !== this.key) this.invalidate();
   }
   private async readDetach(connection: AuthenticatedRunnerConnection, key: string): Promise<DetachDecision> {
@@ -128,7 +129,16 @@ export class RunnerDetach {
         delivery = await this.sendDetachFeature(connection, { operation: 'workload.detach', selection });
         const outcome = detachOutcome(delivery, selection);
         this.uncertainDetach = outcome === 'unknown' ? inspection : undefined;
-        return outcome;
+        const id = 'result' in delivery ? delivery.result.id : delivery.requestId;
+        if (outcome !== 'unknown' || id === undefined
+          || 'result' in delivery && delivery.result.phase === 'completed') return outcome;
+        return (results: readonly FeatureResult[]) => {
+          const result = results.find(r => r.id === id && r.feature === 'workload_detach'
+            && r.operation === 'workload.detach');
+          if (!result) return;
+          const late = detachOutcome({ result }, selection);
+          if (late !== 'unknown' || result.phase === 'completed') return late;
+        };
       }, recent, inspection.reconcile);
       if (!started && this.recovery.code === 'RECOVERY_SAVE_FAILED')
         return { state: 'not-sent', detail: recoveryDetail(this.recovery.failure), recoveryFailure: true };
@@ -151,7 +161,7 @@ export class RunnerDetach {
         return features.results.find(r => r.id === admission.id && r.feature === 'workload_detach'
           && r.operation === request.operation && ['accepted', 'rejected', 'failure', 'outcome-unknown', 'not-sent'].includes(r.state));
       }, controlTiming.completionMs);
-      return result ? { result } : { state: 'unknown' };
+      return result ? { result } : { state: 'unknown', requestId: admission.id };
     } catch (reason) { return { state: 'unknown', detail: transportDetail(request.operation, reason) }; }
   }
 }
