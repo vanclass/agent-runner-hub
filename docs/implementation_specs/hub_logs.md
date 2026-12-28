@@ -26,9 +26,13 @@ Native request validation precedes restoration, pruning and append. Runner and p
 
 A definite `HUB_LOG_INVALID_REQUEST` removes just the rejected append from the queue. It creates no row or retry and leaves subsequent work eligible. Single Entry shows the latest rejection with the request operation and available field or shape, separately from storage health. A blocking failure takes precedence.
 
-Malformed history is preserved byte-for-byte, with valid lines exposed and further writes stopped. Read, write and prune failures expose stable storage codes. Only confirmed history supplies event rows. Ordinary in-flight saves produce neither temporary rows nor unsaved warnings. Storage failures or unresolved outcomes stop the queue and retain pending events and an actionable alert outside the scrollable history. Uncertain writes are not automatically replayed. A repaired storage location is reloaded on the next application start. The logger cannot guarantee survival of records whose native save failed.
+Malformed history is preserved byte-for-byte, with valid lines exposed and further writes stopped. Read, write and prune failures expose stable storage codes. Only confirmed history supplies event rows. Ordinary in-flight saves produce neither temporary rows nor unsaved warnings. Storage failures or unresolved outcomes stop the queue and retain pending events. Uncertain writes are not automatically replayed. A repaired storage location is reloaded on the next application start. The logger cannot guarantee survival of records whose native save failed.
 
 ## Presentation and evidence
+
+Single Entry uses the [Runner status stack](../../src/hub/RunnerStatusStack.tsx) above the history. Each `HubLog` owns a separate [notification store](../../src/hub/RunnerStatusNotifications.ts) for the lifetime of the Hub. The queue publishes transient notices at settlement. A new rejection replaces the previous warning even when the field matches. An unconfirmed operation warns that logging has paused and directs the reader to check history after restart. A storage error reports that logging stopped and directs the reader to check local storage before restarting.
+
+Disclosure and dismissal survive view changes, localization and ordinary appends. Dismissal frees the banner space without clearing the diagnostic, changing the queue or submitting another log event.
 
 `HubLogView.tsx` uses the central Single Entry output area and existing terminal/theme vocabulary. Read-only rows align local `YYYY-MM-DD HH:mm:ss` timestamps, neutral localized System, Task, Settings and Project categories and wrapping event messages. `HubLog.ts` projects known operations and confirmed structured outcomes without displaying raw diagnostics. Success is green, uncertainty/warnings yellow and verified failures red. Legacy records retain safe context and an explicit unverified historical label; presentation never rewrites their persisted fields.
 

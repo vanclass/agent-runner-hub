@@ -207,7 +207,9 @@ test('retention defaults migrate without rewriting, validate days and persist in
 test('Single Entry log view shows storage failure and settings retain a valid value after reload', async ({ page }) => {
   // Use the shell fixture's Tauri event bridge across remount and reload.
   await page.goto('/tests/fixtures/hub.html?drag');
-  await expect(page.locator('.hub-log [role="alert"]')).toContainText('HUB_LOG_UNAVAILABLE');
+  const toggle = page.locator('.hub-log .runner-status-toggle');
+  await toggle.click();
+  await expect(page.locator('.hub-log .runner-status-detail')).toContainText('HUB_LOG_UNAVAILABLE');
   await openAppEntry(page, 'settings', 'retention');
   const days = page.getByRole('spinbutton', { name: 'Hub log retention (days)' });
   await expect(days).toHaveValue('30'); await days.fill('7'); await page.getByRole('button', { name: 'Apply', exact: true }).click();
@@ -215,6 +217,12 @@ test('Single Entry log view shows storage failure and settings retain a valid va
   await page.locator('[data-runner-id="first"] .nav-row').click();
   await expect(page.locator('.hub-log')).toHaveCount(0);
   await page.locator('.single-entry').click(); await expect(page.locator('.hub-log')).toBeVisible();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await page.locator('.hub-log .runner-status-dismiss').click();
+  await page.locator('[data-runner-id="second"] .nav-row').click();
+  await page.locator('.single-entry').click();
+  await expect(page.locator('.hub-log')).toBeVisible();
+  await expect(toggle).toHaveCount(0);
   await page.reload(); await openAppEntry(page, 'settings', 'retention');
   await expect(page.getByRole('spinbutton', { name: 'Hub log retention (days)' })).toHaveValue('7');
 });

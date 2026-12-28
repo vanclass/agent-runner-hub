@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import path from 'node:path';
+import { mkdtemp } from 'node:fs/promises';
 import { defineNativeCase } from '../../../tools/native-probe/case.mjs';
 import { readyInstalledHub, stopWatching } from './runner-flow.mjs';
 import { startupMs } from '../../../tools/native-probe/limits.mjs';
@@ -85,6 +87,74 @@ async function projectedEvents() {
     return rows;
   } finally { await vite.close(); }
 }
+async function injectRejections(browser) {
+  assert.equal(await browser.execute(() => {
+    const region = document.querySelector('.hub-log');
+    return region.querySelector('.hub-log-records').getBoundingClientRect().top - region.getBoundingClientRect().top;
+  }), 0, 'No header before the injected rejection');
+  const events = await projectedEvents();
+  const result = await browser.execute(async events => {
+    const node = document.querySelector('.hub-log');
+    let fiber = node[Object.keys(node).find(key => key.startsWith('__reactFiber$'))];
+    while (fiber && !fiber.memoizedProps?.log) fiber = fiber.return;
+    const log = fiber?.memoizedProps.log;
+    if (!log) throw Error('Mounted Hub Log unavailable');
+    const bad = { ...events[0], code: 'INVALID!' };
+    await Promise.all([log.record(events[0]), log.record(bad), log.prune(), log.record(bad),
+      ...events.slice(1).map(event => log.record(event))]);
+    await log.settled();
+    return { issue: log.issue, pending: log.pending.includes(bad),
+      rows: log.history.filter(row => row.runner === '러너' || row.target === '한글')
+        .map(({ sequence, timestamp, ...event }) => event) };
+  }, events);
+  assert.equal(result.issue, 'HUB_LOG_INVALID_REQUEST:code');
+  assert.equal(result.pending, false);
+  assert.deepEqual(result.rows, events);
+}
+
+async function observeBanner(browser, capture) {
+  await browser.waitUntil(async () => browser.execute(() =>
+    document.querySelector('.hub-log .runner-status-detail')?.textContent.includes('HUB_LOG_INVALID_REQUEST:code')),
+  { timeoutMsg: 'Rejection missing from the mounted log' });
+  const sample = () => browser.execute(async displayed => {
+    // Measure after the resize observer and its follow frame have run.
+    if (displayed) {
+      await new Promise(requestAnimationFrame);
+      await new Promise(requestAnimationFrame);
+    }
+    const log = document.querySelector('.hub-log'), records = log.querySelector('.hub-log-records');
+    const stack = log.querySelector('.runner-output-diagnostics');
+    const toggle = log.querySelector('.runner-status-toggle');
+    const detail = log.querySelector('.runner-status-detail');
+    return { count: log.querySelectorAll('.runner-status-incident').length,
+      expanded: toggle?.getAttribute('aria-expanded') ?? null,
+      height: records.clientHeight, space: stack?.offsetHeight ?? 0,
+      bottomDistance: records.scrollHeight - records.scrollTop - records.clientHeight,
+      gap: records.getBoundingClientRect().top - log.getBoundingClientRect().top,
+      font: toggle && getComputedStyle(toggle).font, header: toggle?.offsetHeight ?? 0,
+      wraps: detail && detail.scrollWidth <= detail.clientWidth,
+      dismiss: !!log.querySelector('.runner-status-dismiss') };
+  }, Boolean(capture));
+  const collapsed = await sample();
+  await capture?.('collapsed');
+  assert.equal(collapsed.count, 1);
+  assert.equal(collapsed.expanded, 'false');
+  assert.equal(collapsed.dismiss, false);
+  assert.ok(collapsed.space > 0 && Math.abs(collapsed.gap - collapsed.space) < 1);
+  await browser.execute(() => document.querySelector('.hub-log .runner-status-toggle').click());
+  const expanded = await sample();
+  await capture?.('expanded');
+  assert.equal(expanded.expanded, 'true');
+  assert.ok(expanded.dismiss && expanded.wraps && expanded.height < collapsed.height);
+  await browser.execute(() => document.querySelector('.hub-log .runner-status-dismiss').click());
+  const dismissed = await sample();
+  await capture?.('dismissed');
+  assert.equal(dismissed.count, 0);
+  assert.equal(dismissed.gap, 0);
+  assert.ok(Math.abs(dismissed.height - expanded.height - expanded.space) <= 1);
+  return { collapsed, expanded, dismissed };
+}
+
 export function hubLogCase(runnerRoot, displayed = false) {
   return defineNativeCase({
     id: displayed ? 'hub-log-presentation' : 'hub-log',
@@ -105,9 +175,9 @@ export function hubLogCase(runnerRoot, displayed = false) {
         }).observe(document.body, { childList: true, subtree: true });
       });
       await readyInstalledHub(browser, runnerRoot);
-      await browser.execute(async () => {
-        // Safe fixture history belongs only to the suite's isolated app-local profile.
-        for (let index = 0; index < 450; index++) {
+      // Keep each group of isolated disk writes within a WebDriver command.
+      for (let start = 0; start < 450; start += 50) await browser.execute(async () => {
+        for (let index = 0; index < 50; index++) {
           const result = await window.__TAURI_INTERNALS__.invoke('hub_log', { request: { retentionDays: 7,
             event: { component: 'system', operation: 'connection', runner: 'Overflow fixture', target: '',
               expected: 'confirmed-outcome', actual: 'ready', code: '', nextAction: '' } } });
@@ -125,38 +195,11 @@ export function hubLogCase(runnerRoot, displayed = false) {
       await tabs.selectSingleEntry();
       await browser.waitUntil(async () => browser.execute(() => document.querySelectorAll('.hub-log-row').length > 0),
         { timeout: startupMs, timeoutMsg: 'Initial history did not mount' });
-      if (!displayed) {
-        assert.equal(await browser.execute(() => {
-          const region = document.querySelector('.hub-log');
-          return region.querySelector('.hub-log-records').getBoundingClientRect().top - region.getBoundingClientRect().top;
-        }), 0, 'No header before the injected rejection');
-        const events = await projectedEvents();
-        const result = await browser.execute(async events => {
-          const node = document.querySelector('.hub-log');
-          let fiber = node[Object.keys(node).find(key => key.startsWith('__reactFiber$'))];
-          while (fiber && !fiber.memoizedProps?.log) fiber = fiber.return;
-          const log = fiber?.memoizedProps.log;
-          if (!log) throw Error('Mounted Hub Log unavailable');
-          const bad = { ...events[0], code: 'INVALID!' };
-          await Promise.all([log.record(events[0]), log.record(bad), log.prune(), log.record(bad),
-            ...events.slice(1).map(event => log.record(event))]);
-          await log.settled();
-          return { issue: log.issue, pending: log.pending.includes(bad),
-            rows: log.history.filter(row => row.runner === '러너' || row.target === '한글')
-              .map(({ sequence, timestamp, ...event }) => event) };
-        }, events);
-        assert.equal(result.issue, 'HUB_LOG_INVALID_REQUEST:code');
-        assert.equal(result.pending, false);
-        assert.deepEqual(result.rows, events);
-      }
+      if (!displayed) await injectRejections(browser);
       disk = await logs.history();
       const latest = Math.max(...disk.records.map(r => r.sequence));
-      if (!displayed) {
-        await browser.waitUntil(async () => browser.execute(() =>
-          document.querySelector('.hub-log > [role="alert"]')?.textContent.includes('HUB_LOG_INVALID_REQUEST:code')),
-        { timeoutMsg: 'Rejection missing from the mounted log' });
-        assert.ok(!disk.records.some(row => row.code === 'INVALID!'));
-      }
+      const banner = displayed ? undefined : await observeBanner(browser);
+      assert.ok(!disk.records.some(row => row.code === 'INVALID!'));
       await browser.waitUntil(async () => (await logs.rows()).at(-1)?.sequence >= latest,
         { timeout: browser.options.waitforTimeout, timeoutMsg: 'Native history did not reach the log viewport' });
       // Establish the following-reader state before observing an independent live append.
@@ -215,21 +258,12 @@ export function hubLogCase(runnerRoot, displayed = false) {
       const expandedGeometry = await browser.execute(() => {
         const region = document.querySelector('.hub-log'), node = region.querySelector('.hub-log-records');
         node.scrollTop = 0;
-        const alert = region.querySelector(':scope > [role="alert"]');
-        const alertSpace = alert ? alert.getBoundingClientRect().height
-          + parseFloat(getComputedStyle(alert).marginTop) + parseFloat(getComputedStyle(alert).marginBottom) : 0;
-        return { headerAbsent: !region.querySelector('.terminal-tools, button'),
-          alertSpace,
+        return { headerAbsent: !region.querySelector('.terminal-tools, button, [role="alert"]'),
           topGap: node.getBoundingClientRect().top - region.getBoundingClientRect().top,
           sequences: [...node.children].map(row => Number(row.dataset.sequence)) };
       });
       assert.ok(expandedGeometry.headerAbsent);
-      if (displayed) assert.equal(expandedGeometry.topGap, 0);
-      else {
-        assert.ok(expandedGeometry.alertSpace > 0);
-        assert.ok(Math.abs(expandedGeometry.topGap - expandedGeometry.alertSpace) < 1,
-          'Only the request rejection alert precedes the history');
-      }
+      assert.equal(expandedGeometry.topGap, 0);
       assert.deepEqual(expandedGeometry.sequences, disk.records.map(row => row.sequence));
       await logs.scrollToBottom();
       await settings.edit('retentionDays', 7);
@@ -240,7 +274,8 @@ export function hubLogCase(runnerRoot, displayed = false) {
       disk = await logs.history(); assert.equal(disk.issue, null);
       assert.ok(lines.length > 0); assert.ok(disk.records.length >= lines.length);
       await stopWatching(browser);
-      return { method: 'Candidate native Hub; actual Runner tab and app-local disk; no instruction submission', disk, lines, liveAppend, pagination, expandedGeometry };
+      return { method: 'Candidate native Hub; actual Runner tab and app-local disk; no instruction submission',
+        banner, disk, lines, liveAppend, pagination, expandedGeometry };
     },
     async afterRestart(browser, before) {
       const { tabs, logs, settings } = new HubActions(browser);
@@ -267,11 +302,29 @@ export function hubLogCase(runnerRoot, displayed = false) {
       assert.ok(disk.records.length > before.disk.records.length, 'Fresh startup events append after old history');
       const days = (await settings.saved()).hubLogRetentionDays;
       assert.equal(days, 7);
-      await logs.scrollToBottom();
-      return { recordsBefore: before.disk.records.length, recordsAfter: disk.records.length,
+      // Let the reader's return to the bottom reach React before showing the window.
+      await browser.execute(async () => {
+        const node = document.querySelector('.hub-log-records');
+        if (node.scrollHeight - node.clientHeight - node.scrollTop <= 2) return;
+        await new Promise(resolve => {
+          node.addEventListener('scroll', () => resolve(), { once: true });
+          node.scrollTop = node.scrollHeight;
+        });
+      });
+      const restored = await geometry(browser);
+      assert.ok(restored.bottomDistance <= 2, JSON.stringify(restored));
+      return { restored, recordsBefore: before.disk.records.length, recordsAfter: disk.records.length,
         formatAndOrderRetained: true, retentionDays: days, duplicateSequences: false };
     },
     async observe(browser) {
+      const directory = await mkdtemp(path.resolve('temp/native-probe/hub-log-'));
+      const capture = name => browser.saveScreenshot(path.join(directory, name + '.png'));
+      const initial = await geometry(browser);
+      await browser.execute(async () => {
+        await new Promise(requestAnimationFrame);
+        await new Promise(requestAnimationFrame);
+      });
+      await capture('normal');
       const view = await browser.execute(() => ({ lines: document.querySelectorAll('.hub-log-row').length,
         theme: document.querySelector('.hub').dataset.theme, error: document.querySelector('.hub-log [role="alert"]')?.textContent,
         style: getComputedStyle(document.querySelector('.hub-log-row')).fontFamily,
@@ -281,8 +334,12 @@ export function hubLogCase(runnerRoot, displayed = false) {
       assert.equal(view.columns.length, 3);
       assert.equal(view.columns[0], 'hub-log-time'); assert.equal(view.columns[1], 'hub-log-category');
       assert.match(view.columns[2], /^hub-log-message (normal|success|warning|failure)$/);
-      assert.ok(view.atBottom);
-      return view;
+      await injectRejections(browser);
+      const banner = await observeBanner(browser, capture);
+      const final = await geometry(browser);
+      assert.ok(view.atBottom && final.latestVisible && final.bottomDistance <= 2, JSON.stringify({ initial, banner, final }));
+      for (const state of Object.values(banner)) assert.ok(state.bottomDistance <= 2, JSON.stringify(state));
+      return { ...view, directory, banner, initial, final };
     }
   });
 }

@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode
 import { HubLog, formatHubRecord, formatHubTimestamp } from './HubLog';
 import { useHubTranslation } from './i18n';
 import { bindLogTextDrag } from './logTextDrag';
+import { RunnerStatusStack } from './RunnerStatusStack';
 import './hubLog.css';
 
 export function HubLogView({ log, bookmark }: { log: HubLog; bookmark?: ReactNode }) {
@@ -11,17 +12,27 @@ export function HubLogView({ log, bookmark }: { log: HubLog; bookmark?: ReactNod
   const [first, setFirst] = useState<number | null>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const hasBookmark = Boolean(bookmark);
+  const following = useRef(true);
+  const viewportHeight = useRef(0);
   useLayoutEffect(() => {
-    if (!hasBookmark) return;
     const records = viewport.current!;
     const overlay = records.parentElement!;
-    const updateInset = () => {
-      overlay.style.setProperty('--log-scrollbar-width', `${records.offsetWidth - records.clientWidth}px`);
+    let frame = 0;
+    const resize = () => {
+      cancelAnimationFrame(frame);
+      // WebView2 can apply its clamped scroll position after resize delivery.
+      frame = requestAnimationFrame(() => {
+        viewportHeight.current = records.clientHeight;
+        if (following.current) records.scrollTop = records.scrollHeight;
+      });
+      if (hasBookmark) overlay.style.setProperty('--log-scrollbar-width', `${records.offsetWidth - records.clientWidth}px`);
     };
-    const observer = new ResizeObserver(updateInset);
+    const observer = new ResizeObserver(resize);
     observer.observe(records);
-    updateInset();
+    viewportHeight.current = records.clientHeight;
+    resize();
     return () => {
+      cancelAnimationFrame(frame);
       observer.disconnect();
       overlay.style.removeProperty('--log-scrollbar-width');
     };
@@ -39,7 +50,6 @@ export function HubLogView({ log, bookmark }: { log: HubLog; bookmark?: ReactNod
       if (hit) return { text: selection.toString() };
     });
   }, []);
-  const following = useRef(true);
   const anchor = useRef<{ sequence: string; offset: number } | null>(null);
   const restoredTop = useRef<number | null>(null);
   const expanding = useRef(false);
@@ -59,11 +69,7 @@ export function HubLogView({ log, bookmark }: { log: HubLog; bookmark?: ReactNod
   });
   return <section className="runner-terminal hub-log" aria-label={t('hubLog.label')}>
     {log.loading && <p role="status">{t('hubLog.loading')}</p>}
-    {log.issue && <p role="alert">{log.rejection?.code === log.issue
-      ? t('hubLog.requestRejected', { operation: log.rejection.operation, code: log.issue })
-      : ['HUB_LOG_UNCONFIRMED', 'HUB_LOG_WORKER_FAILED'].includes(log.issue)
-      ? t('hubLog.unconfirmed', { code: log.issue })
-      : t('hubLog.storageFailed', { code: log.issue })}</p>}
+    <RunnerStatusStack notifications={log.notifications} role="alert" />
     <div className="hub-log-viewport">
       <div className="hub-log-records" tabIndex={0} ref={viewport} onScroll={() => {
         const node = viewport.current!;
@@ -72,6 +78,8 @@ export function HubLogView({ log, bookmark }: { log: HubLog; bookmark?: ReactNod
           restoredTop.current = null;
           if (restored) return;
         }
+        // WebView2 can clamp scrollTop and deliver scroll before the resize callback.
+        if (following.current && viewportHeight.current !== node.clientHeight && node.scrollTop > 0) return;
         following.current = node.scrollHeight - node.scrollTop - node.clientHeight <= 2;
         const row = [...node.querySelectorAll<HTMLElement>('[data-sequence]')]
           .find(item => item.getBoundingClientRect().bottom > node.getBoundingClientRect().top);

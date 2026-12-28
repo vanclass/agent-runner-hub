@@ -2,6 +2,7 @@ import type { HubText } from './i18n';
 
 type Notice = {
   title?: HubText;
+  summary?: HubText;
   text: HubText;
   status?: HubText;
   tone?: 'error' | 'previous' | 'result' | 'warning';
@@ -33,6 +34,7 @@ export function statusIncidents(value: unknown): StatusIncident[] | undefined {
     const { id, text, title, status, tone, kind, output, recoveryTarget } = candidate;
     if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/i.test(id) || incidents.has(id) || !hubText(text)) continue;
     incidents.set(id, { id, text,
+      ...(hubText(candidate.summary) ? { summary: candidate.summary } : {}),
       ...(hubText(title) ? { title } : {}), ...(hubText(status) ? { status } : {}),
       ...(['error', 'previous', 'result', 'warning'].includes(tone) ? { tone } : {}),
       ...(['termination', 'replacement', 'truncation', 'recovery'].includes(kind) ? { kind } : {}),
@@ -46,7 +48,7 @@ export function statusIncidents(value: unknown): StatusIncident[] | undefined {
   return [...incidents.values()];
 }
 
-// The terminal presentation carries this store for the lifetime of one logical tab.
+// Each logical tab and the Single Entry log carry independent stores.
 export class RunnerStatusNotifications {
   private readonly incidents = new Map<string, Entry>();
   private readonly sources = new WeakMap<object, string>();

@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
-import { i18n, t, type MessageKey } from './i18n';
+import { i18n, msg, t, type MessageKey } from './i18n';
+import { RunnerStatusNotifications } from './RunnerStatusNotifications';
 import { modeAssignmentCode, modeAssignmentMessages, type ModeAssignmentFailure } from './RunnerQuickConfig';
 import { runModes } from './runnerWork';
 import { runModeLabel } from './runModeLabel';
@@ -161,7 +162,8 @@ export class HubLog {
   private started = false;
   private revision = 0;
   private storageIssue = '';
-  rejection?: { code: string; operation: 'append' | 'restore/prune' };
+  readonly notifications = new RunnerStatusNotifications();
+  private rejection?: { code: string; operation: 'append' | 'restore/prune' };
   get issue() { return this.storageIssue || this.rejection?.code || ''; }
   pending: readonly HubEvent[] = [];
   loading = true;
@@ -179,7 +181,13 @@ export class HubLog {
         this.storageIssue = history.issue ?? '';
       } catch (reason) {
         if (typeof reason === 'string' && /^HUB_LOG_INVALID_REQUEST(:(shape|retentionDays|component|operation|runner|target|expected|actual|code|nextAction))?$/.test(reason)) {
+          if (this.rejection) this.notifications.remove(this.rejection);
           this.rejection = { code: reason, operation: event ? 'append' : 'restore/prune' };
+          this.notifications.publish(this.rejection, {
+            tone: 'warning', title: msg('hubLog.rejectedTitle'),
+            summary: msg('hubLog.loggingContinues'),
+            text: msg('hubLog.requestRejected', { operation: this.rejection.operation, code: reason }),
+          }, true);
         } else {
           this.storageIssue = typeof reason === 'string' && /^HUB_LOG_[A-Z_]+$/.test(reason) ? reason
             : event ? 'HUB_LOG_UNCONFIRMED' : 'HUB_LOG_UNAVAILABLE';
@@ -187,6 +195,16 @@ export class HubLog {
       }
       // Each serialized append owns exactly one FIFO slot, even for repeated object references.
       if (event && !this.storageIssue) this.pending = this.pending.slice(1);
+      if (this.storageIssue) {
+        if (this.rejection) this.notifications.remove(this.rejection);
+        const uncertain = ['HUB_LOG_UNCONFIRMED', 'HUB_LOG_WORKER_FAILED'].includes(this.storageIssue);
+        this.notifications.publish(this, {
+          tone: uncertain ? 'warning' : 'error',
+          summary: msg(uncertain ? 'hubLog.loggingPaused' : 'hubLog.loggingStopped'),
+          title: msg(uncertain ? 'hubLog.unconfirmedTitle' : 'hubLog.storageTitle'),
+          text: msg(uncertain ? 'hubLog.unconfirmed' : 'hubLog.storageFailed', { code: this.storageIssue }),
+        }, true);
+      }
       this.loading = false;
       this.changed();
     });

@@ -459,6 +459,55 @@ test('a disconnected live tab keeps its Runner until genuine exit', async ({ pag
   await expect(recover).toBeEnabled();
 });
 
+test('Single Entry and two Runner tabs share controls but retain independent incidents', async ({ page }) => {
+  await seed(page, [undefined, undefined], { captureHubLog: true, recoveryContexts: [] });
+  const tabs = page.locator('.runner-row .nav-row');
+  const single = page.locator('.single-entry');
+  const warning = page.locator('.hub-log .runner-status-toggle');
+  const style = toggle => toggle.evaluate(n => {
+    const css = getComputedStyle(n);
+    return [n.offsetHeight, css.font, css.padding, css.alignItems, css.gap,
+      n.getBoundingClientRect().left - n.closest('.runner-terminal').getBoundingClientRect().left];
+  });
+  const crash = async () => {
+    await expect(page.locator('.runner-composer textarea')).toBeEnabled();
+    const id = (await terminal(page)).identity.session;
+    await page.evaluate(id => window.__nativeFixture.exit(id, 31, undefined, { error: 'Tab failure' }), id);
+    await expect(terminationToggle(page)).toHaveAttribute('aria-expanded', 'false');
+  };
+  await tabs.first().click();
+  await page.evaluate(() => {
+    const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    bridge.invoke = async (command, args, ...rest) => {
+      if (command === 'hub_log' && args.request.event) {
+        bridge.invoke = invoke;
+        throw 'HUB_LOG_INVALID_REQUEST:code';
+      }
+      return invoke.call(bridge, command, args, ...rest);
+    };
+  });
+  await crash();
+  const runnerStyle = await style(terminationToggle(page));
+  await terminationToggle(page).click();
+  await single.click();
+  await expect(warning).toHaveAttribute('aria-expanded', 'false');
+  expect(await style(warning)).toEqual(runnerStyle);
+  await warning.click();
+  await tabs.last().click();
+  await crash();
+  await single.click();
+  await expect(warning).toHaveAttribute('aria-expanded', 'true');
+  await page.locator('.hub-log .runner-status-dismiss').click();
+  await tabs.first().click();
+  await expect(terminationToggle(page)).toHaveAttribute('aria-expanded', 'true');
+  await terminationHeader(page).locator('.runner-status-dismiss').click();
+  await tabs.last().click();
+  await expect(terminationToggle(page)).toHaveAttribute('aria-expanded', 'false');
+  await single.click();
+  await expect(page.locator('.hub-log')).toBeVisible();
+  await expect(warning).toHaveCount(0);
+});
+
 test('terminal header dismissal retires saved evidence and a new identical incident appears', async ({ page }, info) => {
   await seed(page, [undefined, undefined], { captureHubLog: true, recoveryContexts: [] });
   const tabs = page.locator('.runner-row .nav-row');

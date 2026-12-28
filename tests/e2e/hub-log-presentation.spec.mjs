@@ -87,9 +87,12 @@ test('repeated rejections show one localized alert, keep confirmed rows and yiel
     bridge.invoke = invoke;
     await window.appendLog(1, { runner: '러너' });
   });
-  const alert = page.locator('.hub-log > [role="alert"]');
+  const alert = page.locator('.hub-log .runner-status-incident');
   await expect(alert).toHaveCount(1);
-  await expect(alert).toContainText('Hub log request rejected (append, HUB_LOG_INVALID_REQUEST:actual)');
+  await expect(alert).toHaveAttribute('data-tone', 'warning');
+  await expect(alert.getByRole('button')).toHaveAccessibleName(/Hub log request rejected.*Logging continues/);
+  await alert.getByRole('button').press('Enter');
+  await expect(alert.locator('.runner-status-detail')).toContainText('append · HUB_LOG_INVALID_REQUEST:actual');
   await expect(page.locator('.hub-log-row')).toHaveCount(2);
   await expect(page.locator('.hub-log-row').last()).toContainText('러너');
   await expect(page.locator('.hub-log')).not.toContainText('PRIVATE');
@@ -98,9 +101,56 @@ test('repeated rejections show one localized alert, keep confirmed rows and yiel
     initializeHubLanguage('ko'); window.renderLog();
   });
   await expect(alert).toContainText('허브 로그 요청이 거부되었습니다');
+  await expect(alert.locator('.runner-status-detail')).toBeVisible();
+  await expect(alert.locator('.runner-status-dismiss')).toHaveAccessibleName(/허브 로그 요청/);
   await page.evaluate(() => window.failLog());
+  await expect(alert).toHaveAttribute('data-tone', 'error');
+  await expect(alert).not.toContainText('INVALID_REQUEST');
+  await alert.getByRole('button').click();
   await expect(alert).toContainText('HUB_LOG_WRITE_FAILED');
+  await alert.locator('.runner-status-dismiss').click();
+  await expect(alert).toHaveCount(0);
   expect(await page.evaluate(() => window.logState())).toEqual({ pending: 1, saved: 2, issue: 'HUB_LOG_WRITE_FAILED' });
+});
+
+test('dismissal survives refresh and a new rejection of the same field reopens collapsed', async ({ page }) => {
+  await mount(page);
+  const viewport = page.locator('.hub-log-records');
+  const height = () => viewport.evaluate(n => n.clientHeight);
+  const full = await height();
+  const toggle = page.locator('.hub-log .runner-status-toggle');
+  const reject = () => page.evaluate(async () => {
+    const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    bridge.invoke = async () => { throw 'HUB_LOG_INVALID_REQUEST:code'; };
+    await window.appendLog();
+    bridge.invoke = invoke;
+  });
+  await reject();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  const collapsed = await height();
+  expect(collapsed).toBeLessThan(full);
+  await toggle.press('Space');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  expect(await height()).toBeLessThan(collapsed);
+  await expect.poll(() => bottom(page)).toBe(true);
+  await toggle.press('Enter');
+  expect(await height()).toBe(collapsed);
+  await toggle.click();
+  await page.locator('.hub-log .runner-status-dismiss').press('Enter');
+  await expect(toggle).toHaveCount(0);
+  expect(await height()).toBe(full);
+  await page.evaluate(() => window.detachLog());
+  await expect(viewport).toHaveCount(0);
+  await page.evaluate(async () => { await window.appendLog(); window.renderLog(); });
+  await expect(viewport).toBeVisible();
+  await page.setViewportSize({ width: 560, height: 540 });
+  await expect(toggle).toHaveCount(0);
+  await page.evaluate(() => window.detachLog());
+  await expect(viewport).toHaveCount(0);
+  await reject();
+  await page.evaluate(() => window.renderLog());
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.locator('.hub-log .runner-status-detail')).toContainText('HUB_LOG_INVALID_REQUEST:code');
 });
 
 test('an unknown bridge outcome pauses without replay or private diagnostic text', async ({ page }) => {
@@ -112,7 +162,11 @@ test('an unknown bridge outcome pauses without replay or private diagnostic text
     return calls;
   });
   expect(attempts).toBe(1);
-  await expect(page.locator('.hub-log > [role="alert"]')).toContainText('HUB_LOG_UNCONFIRMED');
+  const warning = page.locator('.hub-log .runner-status-incident');
+  await expect(warning).toHaveAttribute('data-tone', 'warning');
+  await warning.getByRole('button').click();
+  await expect(warning.locator('.runner-status-header')).toContainText('Logging paused.');
+  await expect(warning.locator('.runner-status-detail')).toHaveText(/Check history after restart\.\s+HUB_LOG_UNCONFIRMED/);
   await expect(page.locator('.hub-log')).not.toContainText('PRIVATE');
   expect(await page.evaluate(() => window.logState())).toEqual({ pending: 2, saved: 1, issue: 'HUB_LOG_UNCONFIRMED' });
 });
@@ -177,8 +231,10 @@ test('unavailable save outcome keeps prior history and external actionable error
   await mount(page, 2);
   const saved = await page.locator('.hub-log-row').allTextContents();
   await page.evaluate(() => window.unavailableLog());
-  await expect(page.locator('.hub-log > [role="alert"]')).toContainText('HUB_LOG_UNAVAILABLE');
-  await expect(page.locator('.hub-log > [role="alert"]')).toContainText('Check app-local storage before restarting');
+  await page.locator('.hub-log .runner-status-toggle').click();
+  const detail = page.locator('.hub-log .runner-status-detail');
+  await expect(detail).toContainText('HUB_LOG_UNAVAILABLE');
+  await expect(detail).toContainText('Check app-local storage before restarting');
   expect(await page.locator('.hub-log-row').allTextContents()).toEqual(saved);
   expect(await page.evaluate(() => window.logState())).toEqual({ pending: 1, saved: 2, issue: 'HUB_LOG_UNAVAILABLE' });
   await expect(page.locator('.hub-log')).not.toContainText('Unresolved event');
@@ -188,6 +244,26 @@ const anchor = page => page.locator('.hub-log-records').evaluate(n => {
   const row = [...n.querySelectorAll('[data-sequence]')].find(r => r.getBoundingClientRect().bottom > n.getBoundingClientRect().top);
   return { sequence: row.dataset.sequence, y: row.getBoundingClientRect().top };
 });
+test('layout clamping before resize delivery keeps bottom following', async ({ page }) => {
+  await mount(page);
+  const viewport = page.locator('.hub-log-records');
+  await expect.poll(() => bottom(page)).toBe(true);
+  await viewport.evaluate(async node => {
+    await new Promise(requestAnimationFrame);
+    const host = node.closest('.hub');
+    host.style.height = 'calc(100dvh + 30px)';
+    node.scrollTop = node.scrollHeight;
+    host.style.height = 'calc(100dvh + 2px)';
+    node.dispatchEvent(new Event('scroll'));
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+  });
+  expect(await bottom(page)).toBe(true);
+  await page.evaluate(() => window.appendLog());
+  await expect(page.locator('.hub-log-row')).toHaveCount(201);
+  expect(await bottom(page)).toBe(true);
+});
+
 test('bottom following, historical anchor over multiple appends and expansion, re-entry and unchanged stored bytes', async ({ page }) => {
   await mount(page); expect(await bottom(page)).toBe(true);
   await page.evaluate(() => window.appendLog(3)); await expect(page.locator('.hub-log-row')).toHaveCount(203); expect(await bottom(page)).toBe(true);
@@ -298,7 +374,11 @@ test('localized outcomes, exact local timestamp dates, safe legacy fallback, nar
   const style = await page.locator('.hub-log-row').last().evaluate(n => ({ overflow: n.scrollWidth > n.clientWidth, height: n.clientHeight, color: getComputedStyle(n.querySelector('.hub-log-message')).color, category: getComputedStyle(n.querySelector('.hub-log-category')).color }));
   expect(style.overflow).toBe(false); expect(style.height).toBeGreaterThan(36); expect(style.color).not.toBe(style.category);
   const saved = await page.locator('.hub-log-row').allTextContents();
-  await page.evaluate(() => window.failLog()); await expect(page.locator('.hub-log [role="alert"]')).toContainText('HUB_LOG_WRITE_FAILED');
+  await page.evaluate(() => window.failLog());
+  await page.locator('.hub-log .runner-status-toggle').click();
+  const detail = page.locator('.hub-log .runner-status-detail');
+  await expect(detail).toContainText('HUB_LOG_WRITE_FAILED');
+  expect(await detail.evaluate(n => n.scrollWidth <= n.clientWidth)).toBe(true);
   await expect(page.locator('.hub-log-records [role="alert"], .hub-log-pending')).toHaveCount(0);
   expect(await page.locator('.hub-log-row').allTextContents()).toEqual(saved);
   expect((await page.evaluate(() => window.logState())).pending).toBe(1);

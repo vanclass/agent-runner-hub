@@ -12,4 +12,3 @@
   .hub-log-row { grid-template-columns: 10ch 7ch minmax(0, 1fr); gap: 0 6px; }
   .hub-log-time { white-space: normal; }
 }
-.hub-log [role='alert'] { color: var(--attention); }

@@ -16,7 +16,7 @@ function StatusIncident({ entry, toggle, dismiss }: {
   const body = entry.kind === 'termination' && title === firstLine
     ? diagnostic.slice(firstLine.length).trim() : diagnostic;
   const hasDetails = !!body || !!entry.output;
-  const summary = title === firstLine ? nextLine : firstLine;
+  const summary = tr(entry.summary) || (title === firstLine ? nextLine : firstLine);
   const status = tr(entry.status);
   const label = [title, status, summary].filter(Boolean).join(' · ');
   const dismissLabel = t('lifecycle.dismissMessage', { summary: title });
@@ -53,13 +53,14 @@ function StatusIncident({ entry, toggle, dismiss }: {
   </div>;
 }
 
-export function RunnerStatusStack({ notifications }: {
+export function RunnerStatusStack({ notifications, role }: {
   notifications: RunnerStatusNotifications;
+  role?: 'alert';
 }) {
   const [, redraw] = useReducer(value => value + 1, 0);
   const { entries } = notifications;
   if (!entries.length) return null;
-  return <div className="runner-output-diagnostics">
+  return <div className="runner-output-diagnostics" role={role}>
     {entries.map(entry => <StatusIncident key={entry.id} entry={entry}
       toggle={() => { notifications.toggle(entry.id); redraw(); }}
       dismiss={() => { notifications.dismiss(entry.id); redraw(); }} />)}

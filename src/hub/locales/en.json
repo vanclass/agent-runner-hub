@@ -999,9 +999,15 @@
     "retention": "Hub log retention (days)",
     "loading": "Restoring Hub history…",
     "empty": "No retained Hub events.",
-    "requestRejected": "Hub log request rejected ({{operation}}, {{code}}). Logging continues.",
-    "unconfirmed": "Hub log operation unconfirmed ({{code}}). Logging paused. Check history after restart.",
-    "storageFailed": "Hub log storage is unavailable ({{code}}). Existing history is preserved. Check app-local storage before restarting."
+    "rejectedTitle": "Hub log request rejected",
+    "loggingContinues": "Logging continues.",
+    "loggingPaused": "Logging paused.",
+    "loggingStopped": "Logging stopped. Existing history is preserved.",
+    "requestRejected": "Rejected operation: {{operation}} · {{code}}",
+    "unconfirmedTitle": "Hub log outcome unconfirmed",
+    "unconfirmed": "Check history after restart.\n{{code}}",
+    "storageTitle": "Hub log storage unavailable",
+    "storageFailed": "Check app-local storage before restarting.\n{{code}}"
   },
   "interaction": {
     "commandSubmitted": "Command submitted through authenticated control. Check its final receipt.",
