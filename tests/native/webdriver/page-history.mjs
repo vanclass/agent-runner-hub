@@ -44,6 +44,30 @@ async function observeImage(hub, selector, width) {
   return { ms: performance.now() - start, source };
 }
 
+// Ignore frame width, the live copy button and asynchronous image load status.
+// Keep the entire ordered text, including repeated rows and Reporter bodies.
+function logical(text) {
+  return text.replaceAll('\r', '').replace(/─+|⧉|Verifying image/g, '').replace(/\s+/g, ' ').trim();
+}
+
+function compareTranscript(mode, live, restored) {
+  assert.deepEqual(restored.selected, live.selected);
+  assert.equal(logical(restored.text), logical(live.text));
+  assert.deepEqual(restored.rich, live.rich);
+  assert.deepEqual(restored.placements, live.placements);
+  for (const { text, card } of [live, restored]) {
+    assert.equal(card, true);
+    assert.doesNotMatch(text, /earlier/);
+    if (mode === 'issue-run') {
+      assert.match(text.replaceAll('\r', ''), /VALIDATION_FAILED\n  missing input\n\n?  retry detail\nVALIDATION_FAILED\n  conflicting revision/);
+      assert.match(restored.text.replaceAll('\r', ''), /missing input\n\n  retry detail/);
+      assert.equal(text.match(/VALIDATION_FAILED/g)?.length, 2);
+      assert.equal(text.match(/agent execution/g)?.length, 2);
+    }
+    if (mode === 'task-run') assert.equal(text.match(/abcdef1234567890/g)?.length, 1);
+  }
+}
+
 export function historyCase(source, withImages = false, onlyArt = false) {
   let root, expectedImageBytes;
   const signal = (name, mode = '') => writeFile(path.join(root, 'signals', name), mode, { flag: 'wx' });
@@ -77,7 +101,7 @@ export function historyCase(source, withImages = false, onlyArt = false) {
         await writeFile(ordinary, small);
         await signal('ordinary-image-path', ordinary);
       }
-      for (const name of ['availability', 'continuity', 'cold']) await signal(name);
+      for (const name of ['availability', 'continuity', 'mixed', 'cold']) await signal(name);
       await readyInstalledHub(browser, root);
     },
     async run(browser, view) {
@@ -86,7 +110,7 @@ export function historyCase(source, withImages = false, onlyArt = false) {
       const tabs = [];
       for (const mode of modes) {
         await hub.addRunner();
-        await hub.wait(async () => (await inspect(browser))?.state === 'ready', 'Startup', 60000).catch(async error => {
+        await hub.wait(async () => (await inspect(browser))?.state === 'ready', 'Startup', 90000).catch(async error => {
           const state = await inspect(browser);
           const status = await browser.execute(() => ({
             launch: window.__wg3Observation?.launchFailure,
@@ -100,19 +124,45 @@ export function historyCase(source, withImages = false, onlyArt = false) {
         await signal(assigned.runner, mode);
         try {
           await hub.wait(async () => {
-            const { selector } = await inspect(browser);
+            const { selected: selector } = await inspect(browser);
             const selectorMode = ['design-run', 'language-run'].includes(mode) ? 'subagent-run' : mode;
             return selector?.run_mode === selectorMode && (mode === 'art-run'
               ? selector.role_id === 'art_surveyor' && selector.invocation_id === selector.subagent_run_id
               : (selector.invocation_id ?? selector.direct_turn_id ?? 'latest') === 'latest');
           }, mode, 30000);
         } catch (error) { await diagnostic(browser); throw error; }
+        let live;
+        await hub.wait(async () => {
+          live = await mountedRunner(browser, 'history-status', 'transcript');
+          return live?.headers === 3 && live.text?.includes('agent answer latest')
+            && (['design-run', 'language-run', 'art-run'].includes(mode) || live.text.includes('17s'));
+        }, 'Live transcript ' + mode, 30000).catch(error => {
+          console.log(live);
+          throw error;
+        });
+        assert.equal(live.index, 0);
+        assert.ok(live.selected);
+        if (withImages) {
+          await observeImage(hub, '.output-message .output-image:not(.agent-local-image)', 2048);
+          await observeImage(hub, '.agent-local-image', 2);
+          await observeImage(hub, 'figure.output-image', 2);
+          live = await mountedRunner(browser, 'history-status', 'transcript');
+        }
+        assert.equal(live.cold, false);
+        await signal(assigned.runner + '.observed');
+        console.log('Live', mode, live.selected);
+        let completed;
+        await hub.wait(async () => {
+          completed = await inspect(browser);
+          return completed?.cold && completed.headers === 3;
+        }, 'Completed history ' + mode);
+        assert.deepEqual(completed.selector, live.selected);
         if (withImages) await hub.wait(() => browser.execute(() => {
           const checkpoint = JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1'));
           return checkpoint?.tabs.some(tab => tab.pageImages?.some(({ placements }) =>
             placements.some(row => row.inline) && placements.some(row => !row.inline)));
         }), 'Completed Direct Work did not record inline and figure placement', 30000);
-        tabs.push({ ...await inspect(browser), mode });
+        tabs.push({ ...live, selector: live.selected, mode });
       }
       await signal('relaunch');
       return tabs;
@@ -126,7 +176,10 @@ export function historyCase(source, withImages = false, onlyArt = false) {
         await hub.selectRunner(identity.tab);
         if (withImages) await watchImageIpc(browser);
         try {
-          await hub.wait(async () => (await inspect(browser))?.count === count, 'Restored history', 90000);
+          await hub.wait(async () => {
+            const state = await inspect(browser);
+            return state?.count === count && state.state === 'ready';
+          }, 'Restored history', 120000);
           const live = await inspect(browser);
           assert.equal(live.index, 0);
           assert.equal(live.current, '1');
@@ -137,13 +190,17 @@ export function historyCase(source, withImages = false, onlyArt = false) {
             await displayed(hub, 'progress step 11');
           }
           await hub.dom.click('.work-pages button:nth-of-type(4)');
-          await hub.wait(async () => (await inspect(browser))?.text?.includes(advisory ? 'agent answer latest' : '17s'), 'Cold page', 90000);
+          await hub.wait(async () => {
+            const page = await inspect(browser);
+            return page?.cold && page.headers === 3 && page.text?.includes('agent answer latest')
+              && (advisory || page.text.includes('17s'));
+          }, 'Cold page', 90000);
         } catch (error) { await diagnostic(browser); throw error; }
         if (!results.length) {
           await signal('visible_progress');
           await hub.wait(async () => await hub.terminal.find('visible_progress step 11') >= 0, 'Background output');
         }
-        const result = await inspect(browser);
+        let result = await inspect(browser);
         if (withImages) {
           const inlineSelector = '.output-message .output-image:not(.agent-local-image)';
           const inline = await observeImage(hub, inlineSelector, 2048);
@@ -162,6 +219,7 @@ export function historyCase(source, withImages = false, onlyArt = false) {
           assert.ok(calls.some(call => call.command === 'agent_reference_image' && call.binary && call.bytes > 8));
           assert.equal(warm.source, inline.source);
           assert.ok(calls.slice(beforeWarm).every(call => call.command !== 'runner_image_read'), JSON.stringify(calls));
+          result = await inspect(browser);
           result.images = { inlineMs: inline.ms, ordinaryMs: ordinary.ms, figureMs: figure.ms, warmMs: warm.ms, calls };
           console.log('Retained image observations', JSON.stringify(result.images));
         }
@@ -205,7 +263,11 @@ export function historyCase(source, withImages = false, onlyArt = false) {
         if (!advisory && selector.run_mode !== 'subagent-run') assert.match(result.text, /additional input/);
         results.push(result);
       }
-      if (withImages || onlyArt) return results;
+      const compare = () => tabs.forEach((live, i) => compareTranscript(live.mode, live, results[i]));
+      if (withImages || onlyArt) {
+        compare();
+        return results;
+      }
       const result = results[0];
       await hub.selectRunner(result.identity.tab);
       await hub.wait(async () => (await inspect(browser))?.text === result.text, 'History after tab switch');
@@ -256,6 +318,7 @@ export function historyCase(source, withImages = false, onlyArt = false) {
         assert.equal(reopened.headers, result.headers);
         assert.equal(reopened.code, result.code);
       }
+      compare();
       return results;
     },
     observe: inspect,

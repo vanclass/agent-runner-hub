@@ -74,6 +74,7 @@ def publish_images(runner, root, execution, answer):
 
 
 def publish(runner, case, mode):
+    from runner.interactive.command_presentation import submitted_input_card_batch
     from runner.presentation.output_provenance import OWNER_FIELDS
 
     storage = runner._work_history.storage
@@ -131,21 +132,28 @@ def publish(runner, case, mode):
             if index and kind == "subagent_turn":
                 break
             key = "task_input:task:submitted" if kind == "task" and not index else turn + str(index)
+            console.emit_presentation_batch(submitted_input_card_batch(body))
             record_instruction(root / JOURNAL_NAME, history_owner, binding, body, key=key,
                                source="additional_input" if index and kind != "issue" else source)
         console.raw_output("Execution progress")
         if kind == "issue":
             for line in ("Work Group 1", "  agent execution", "VALIDATION_FAILED\n  missing input\n\n  retry detail",
-                         "VALIDATION_FAILED\n  conflicting revision", "Paused", "Recovery complete", "Resume", "Work Group 2"):
+                         "VALIDATION_FAILED\n  conflicting revision", "Paused", "Recovery complete", "Resume",
+                         "Work Group 2", "  agent execution"):
                 console.raw_output(line)
         answer = (storage.repo_root.parent / "signals" / "answer.md").read_text(encoding="utf-8")
         answer = "agent answer " + turn + "\n\n" + answer
         if mode == "direct-run" and turn == "latest" and (storage.repo_root.parent / "signals/registered.png").is_file():
             publish_images(runner, root, turn, answer)
         else:
-            console.emit_presentation_batch(agent_message(turn, answer))
+            batch = agent_message(turn, answer)
+            append, = batch.history_appends
+            content = PresentationContent("agent_message", "answer", turn, "turn", answer)
+            console.emit_presentation_batch(replace(batch, history_appends=(replace(append, content=content),)))
         if kind == "task":
-            history.note("published_revision", {"revision": "abcdef1234567890"})
+            revision = "abcdef1234567890"
+            console.raw_output("Revision \u00b7 " + revision)
+            history.note("published_revision", {"revision": revision})
         if kind == "issue":
             reporter(console, root)
         if mode in advisors:
@@ -158,9 +166,11 @@ def publish(runner, case, mode):
             if kind == "subagent_turn":
                 entry.work_id.update(role_id=owner["role_id"], original_session_id="fixture", workload_name=root.name)
             evidence._started(entry, binding.get("invocation_id", turn), kind)
-            evidence._change(entry, terminal=True, state="succeeded", outcome="succeeded")
+            if turn == "earlier":
+                evidence._change(entry, terminal=True, state="succeeded", outcome="succeeded")
     surface.start()
     assert surface.wait_until_first_render()
+    return entry
 
 
 def reporter(console, root):
@@ -174,13 +184,14 @@ def reporter(console, root):
     for name in ("reservation", "settlement"):
         refs["reporter_" + name] = IssueRunArtifactRef("issue_run_reporter_" + name,
             str(root / "artifacts" / "reporter" / (name + ".json")), "a" * 64)
-    terminal = dict(issue_run_id="ir-1", finalized=True, cleanup_id=state.cleanup.cleanup_id,
+    terminal = dict(issue_run_id="ir-1", status="SUCCESS", finalized=True, cleanup_id=state.cleanup.cleanup_id,
+                    cleanup_result_digest=state.cleanup.evidence_digest,
                     reporter={name: refs["reporter_" + name].to_dict() for name in ("reservation", "settlement")})
     snapshot = reporter_fixtures.snapshot(root, reports=("History",))
     for text in ("superseded", "last Reporter"):
         result = reporter_fixtures.result(snapshot)
         result["goal_summary"]["text"] = text
-        with patch("runner.issue_run.references.read_ref", return_value=terminal), patch(
+        with patch("runner.issue_run.reporter.read", return_value=terminal), patch(
                 "runner.issue_run.reporter.bound_evidence", return_value=(
                     dict(snapshot=snapshot.payload()), dict(status="accepted", result=result))):
             console.emit_presentation_batch(completion_summary(state))

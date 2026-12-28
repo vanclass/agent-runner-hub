@@ -243,12 +243,18 @@ export function mountedRunner(browser, operation, argument) {
         case 'history-status': {
           const pages = session.presentation.pages;
           const { recovery, work } = session.control;
-          const output = pages.viewer?.restored && document.querySelector('.mixed-output[aria-hidden="false"]');
+          const output = (pages.viewer?.restored || argument === 'transcript')
+            ? document.querySelector('.mixed-output[aria-hidden="false"]') : undefined;
           const shown = pages.identity(pages.index)?.history;
           const buffer = pages.viewer?.terminal.buffer.normal;
           const rows = buffer && Array.from({ length: buffer.length }, (_, i) => buffer.getLine(i));
           return { identity: { tab, session: session.control.snapshot.runnerSessionId },
             count: pages.count, index: pages.index, selector: pages.latest,
+            selected: pages.selector(pages.index),
+            rich: output && [...output.querySelectorAll('strong, li, th, td, code')].map(node =>
+              [node.tagName, node.innerText]),
+            placements: output && [...output.querySelectorAll('.output-image')].map(node =>
+              node.matches('figure') ? 'figure' : node.matches('.agent-local-image') ? 'local' : 'inline'),
             visible: terminal.element.checkVisibility({ visibilityProperty: true }),
             current: document.querySelector('.work-pages [aria-current]')?.textContent,
             work: work.restartEvidence, attempts: work.presentedAttempts.length,

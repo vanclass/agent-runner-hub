@@ -533,11 +533,17 @@ def run(args, installation, signals, case):
             runner._commit_runner_state(state)
             page_history_fixture.connect(runner, signals, case)
         runner.attach_local_control(channel)
+        pending_history = None
         try:
             while not channel.closed:
                 if cold and (signals / session).exists():
                     cold = False
-                    page_history_fixture.publish(runner, case, (signals / session).read_text(encoding="ascii"))
+                    pending_history = page_history_fixture.publish(runner, case, (signals / session).read_text(encoding="ascii"))
+                if pending_history is not None and (signals / (session + ".observed")).exists():
+                    evidence = runner._local_work_evidence
+                    with evidence._lock:
+                        evidence._change(pending_history, terminal=True, state="succeeded", outcome="succeeded")
+                    pending_history = None
                 if pages and (signals / session).exists():
                     pages = False
                     page_fixture(runner, case, signals)
