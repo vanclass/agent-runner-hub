@@ -87,6 +87,8 @@ div.runner-status-toggle { height: 100%; }
 .terminal-host .xterm { height: 100%; }
 /* xterm gives every row a fixed size. A changed row needs no layout outside itself. */
 .terminal-host .xterm-rows > div { contain: layout size; }
+/* Layout containment traps xterm's raised glyphs below its opaque selection layer. */
+.terminal-host .xterm-rows > div:has(> .xterm-decoration-top) { contain: size; }
 /* The backing viewport shows through wherever the fitted xterm rows end. */
 .terminal-host .xterm .xterm-viewport { background-color: inherit; overflow: hidden; }
 .runner-log-latest, .runner-log-search, .runner-log-copy-error {

@@ -465,6 +465,46 @@ test('Runner terminal theme viewport', async ({ page }, info) => {
     expect(pixel(png.width - 2, png.height - 1)).toEqual(background);
     await info.attach(`runner-terminal-${theme}`, { body: screenshot, contentType: 'image/png' });
   }
+  const start = await rows.getByText('Ordinary', { exact: true }).boundingBox();
+  const end = await rows.getByText('Standard1', { exact: true }).boundingBox();
+  const clip = { x: start.x, y: start.y, width: 150, height: end.y + end.height - start.y };
+  const unselected = await page.screenshot({ clip, scale: 'css' });
+  await page.mouse.move(start.x + 1, start.y + start.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(end.x + end.width, end.y + end.height / 2, { steps: 12 });
+  await page.mouse.up();
+  const highlight = host.locator('.xterm-selection > div').first();
+  const expectReadable = async name => {
+    await expect(highlight).toBeVisible();
+    const selection = await highlight.evaluate(node => getComputedStyle(node).backgroundColor.match(/\d+/g).map(Number));
+    const body = await page.screenshot({ clip, scale: 'css' });
+    await info.attach(name, { body, contentType: 'image/png' });
+    const { data, width } = PNG.sync.read(body);
+    for (let row = 0; row < 4; row++) {
+      // Sample inside the selected words, excluding the unselected tail of the last row.
+      const top = Math.round(row * start.height);
+      const rgb = (x, y) => [...data.subarray(4 * (y * width + x), 4 * (y * width + x) + 3)];
+      const background = rgb(2, top + 1);
+      expect(background).toEqual(selection);
+      let ink = 0;
+      for (let y = top + 2; y < top + start.height - 1; y++) {
+        for (let x = 1; x < start.width - 1; x++) {
+          if (contrast(rgb(x, y), background) > 3) ink++;
+        }
+      }
+      expect(ink, name + ' row ' + row).toBeGreaterThan(20);
+    }
+  };
+  await expectReadable('black-selected');
+  await page.locator('textarea[data-instruction]').focus();
+  await expectReadable('black-inactive');
+  await choose('terminal-theme', 'light');
+  await expectReadable('light-selected');
+  await choose('terminal-theme', 'follow');
+  await page.mouse.click(start.x + 1, start.y + start.height / 2);
+  await expect(highlight).toBeHidden();
+  expect((await page.screenshot({ clip, scale: 'css' })).equals(unselected)).toBe(true);
+
   const terminal = await host.locator('.xterm').elementHandle();
   const firstTab = page.locator('.runner-row.active .nav-row');
   const firstName = await firstTab.innerText();
