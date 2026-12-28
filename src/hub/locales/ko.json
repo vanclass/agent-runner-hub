@@ -1499,6 +1499,21 @@
     "runnerInstructions": "Runner 지시문",
     "placeholder": "지시문 작성…"
   },
+  "issueReports": {
+    "interim": "중간 보고서 {{sequence}}",
+    "final": "최종 보고서",
+    "copy": "보고서 복사",
+    "dismiss": "보고서 숨기기",
+    "copied": "복사됨",
+    "uncopied": "복사 안 함",
+    "copying": "복사 중…",
+    "failed": "복사 실패. 다시 시도하세요.",
+    "unavailable": "보고서를 읽을 수 없습니다. Runner 연결과 지원 여부를 확인하세요.",
+    "more": "추가 보고서 ({{total}})",
+    "remaining": "미복사 {{total}}개",
+    "latest": "최신",
+    "close": "닫기"
+  },
   "terminal": {
     "label": "Runner 터미널",
     "jumpToLatest": "최신 로그로 이동",

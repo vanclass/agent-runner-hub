@@ -2,6 +2,7 @@ import { memo, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
 import { MixedOutput } from './MixedOutput';
 import type { RunnerSession } from './RunnerSession';
 import { PageNavigation } from './PageNavigation';
+import { ReportControls } from './ReportControls';
 import { i18n, t } from './i18n';
 import { bindLogTextDrag } from './logTextDrag';
 import { RunnerLogSearchPanel } from './RunnerLogSearchPanel';
@@ -103,6 +104,7 @@ export const RunnerLogViewport = memo(function RunnerLogViewport({ session, book
     </OutputImages.Provider>
     {foreground && <>
       {bookmark}
+      <ReportControls owner={session.reports} />
       <div className="runner-log-actions">
         <PageNavigation pages={pages} revision={pages.controlsRevision} />
         {(mixed ? scrolled : away) && <button type="button" className="runner-log-latest" title={t('terminal.jumpToLatest')}

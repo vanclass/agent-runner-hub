@@ -34,8 +34,20 @@ export class RunnerReports {
   private copying?: string;
   private error?: string;
   private copyError?: string;
+  private failedCopy?: string;
   private unsubscribe: () => void;
   private disposed = false;
+  private revision = 0;
+  private listeners = new Set<() => void>();
+  subscribe = (notify: () => void) => {
+    this.listeners.add(notify);
+    return () => { this.listeners.delete(notify); };
+  };
+  snapshot = () => this.revision;
+  private publish() {
+    this.revision++;
+    this.listeners.forEach(notify => notify());
+  }
 
   constructor(private control: Control, private pages: Pages, private changed: () => void, saved?: ReportMark[]) {
     for (const mark of saved ?? []) this.marks.set(identity(mark), mark);
@@ -62,7 +74,7 @@ export class RunnerReports {
     return { ...collection, page, loading: !!this.refresh, error: this.error, copyError: this.copyError,
       empty: !!collection?.empty && !this.error && !this.refresh,
       canRead: !!this.control.authenticatedConnection && supports(this.control, 'issue_reports.read'),
-      copying: this.copying, reports: (collection?.reports ?? []).map(item => {
+      copying: this.copying, failedCopy: this.failedCopy, reports: (collection?.reports ?? []).map(item => {
         const key = identity(item), mark = this.marks.get(key);
         return { ...item, copied: !!mark?.copied, dismissed: !!mark?.dismissed };
       }) };
@@ -93,6 +105,12 @@ export class RunnerReports {
       recovery.outcome, expected]);
     if (signature === this.observation) return;
     this.observation = signature;
+    this.discover(id, expected);
+    this.publish();
+  }
+
+  private discover(id: string | undefined, expected: string | undefined) {
+    const connection = this.control.authenticatedConnection;
     if (this.selection?.issue_run_id !== id || !connection) {
       this.selection = id ? { run_mode: 'issue-run', issue_run_id: id } : undefined;
       this.copyError = undefined;
@@ -117,6 +135,7 @@ export class RunnerReports {
     }).finally(() => {
       if (this.refresh === token) {
         this.refresh = undefined;
+        this.publish();
         this.changed();
       }
     });
@@ -135,31 +154,37 @@ export class RunnerReports {
 
   dismiss(target: ReportIdentity) {
     const item = this.selected(target);
-    if (item) this.mark(item, 'dismissed');
+    if (!item) return;
+    if (this.failedCopy === identity(item)) this.copyError = undefined;
+    this.mark(item, 'dismissed');
+    this.publish();
   }
 
   async copy(target: ReportIdentity) {
     const item = this.selected(target), connection = this.control.authenticatedConnection;
-    if (!item || !connection || this.copying) return false;
+    if (!item || !connection || this.copying || this.marks.get(identity(item))?.dismissed) return false;
     const page = this.selection;
     const valid = () => page === this.selection && same(connection, this.control.authenticatedConnection)
-      && same(this.selected(item), item);
+      && !this.marks.get(identity(item))?.dismissed && same(this.selected(item), item);
     this.copying = identity(item);
     this.copyError = undefined;
-    this.changed();
+    this.publish();
     try {
       const text = await new ReportTransfer(this.control, connection, valid).read(item);
       if (!valid()) return false;
       await writeText(text);
-      if (this.disposed) return false;
+      if (!valid()) return false;
       this.mark(item, 'copied');
       return true;
     } catch (reason) {
-      if (page === this.selection) this.copyError = String(reason);
+      if (valid()) {
+        this.failedCopy = identity(item);
+        this.copyError = String(reason);
+      }
       return false;
     } finally {
       this.copying = undefined;
-      if (!this.disposed) this.changed();
+      if (!this.disposed) this.publish();
     }
   }
 }

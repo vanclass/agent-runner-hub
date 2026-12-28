@@ -1581,6 +1581,17 @@ test('IssueRun interim report targets the interrupted background tab once and le
   await expect.poll(() => commandLog(page)).toEqual([{ id, command: '/report' }, { id, command: '/resume' }]);
 });
 
+test('IssueRun report controls follow selection, capacity and confirmed writes', async ({ page }) => {
+  const { reportControls } = await import('./report-controls.mjs');
+  await page.addInitScript(() => localStorage.setItem('agent-runner-hub.preferences.v1',
+    JSON.stringify({ version: 1, language: 'en', theme: 'light', singleEntry: {},
+      workCompletionUrlEnabled: !sessionStorage.getItem('withoutBookmark'),
+      shortcuts: { assign: 'Enter', entry: 'F3', runner: 'Ctrl+Digit' } })));
+  await setup(page, 2);
+  await advertiseRun(page);
+  await reportControls(page, issueControlState, index => row(page, index).locator('.nav-row'));
+});
+
 async function issueControlState(page, { revision, pause, ownership, ...availability }) {
   await page.evaluate(async ({ revision, pause, ownership, availability }) => {
     const f = window.__nativeFixture, id = window.__tabMenuTarget, c = f.sessions.get(id).control;

@@ -1499,6 +1499,21 @@
     "runnerInstructions": "Runner instructions",
     "placeholder": "Write an instruction…"
   },
+  "issueReports": {
+    "interim": "Interim report {{sequence}}",
+    "final": "Final report",
+    "copy": "Copy report",
+    "dismiss": "Dismiss report",
+    "copied": "Copied",
+    "uncopied": "Not copied",
+    "copying": "Copying…",
+    "failed": "Copy failed. Try again.",
+    "unavailable": "Cannot read reports. Check Runner connection and support.",
+    "more": "More reports ({{total}})",
+    "remaining": "{{total}} uncopied",
+    "latest": "Latest",
+    "close": "Close"
+  },
   "terminal": {
     "label": "Runner terminal",
     "jumpToLatest": "Jump to latest log",

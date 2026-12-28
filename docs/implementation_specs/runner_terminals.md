@@ -116,6 +116,10 @@ Each session exposes [reports.state, copy and dismiss](../../src/hub/RunnerRepor
 
 The [native feature](../../src-tauri/src/desktop_terminal/issue_reports.rs) admits advertised version 1 operations. The [transfer adapter](../../src/hub/issueReportTransport.ts) reconciles offset pages and orders exact decimal stamps numerically, keeping diagnostics for ties. Only an explicit copy reads bytes. It checks selection, offsets, byte count and digest before a single strict UTF-8 decode and desktop clipboard write. Only confirmed writes mark the report. Dismissal has no Runner effect.
 
+[Report controls](../../src/hub/ReportControls.tsx) subscribe to the foreground page's report owner independently of log frames and bookmark availability. The [viewport](../../src/hub/RunnerLogViewport.tsx) keeps them outside both scrolling readers. Interim numbers count accepted interim entries before dismissal filtering. The oldest visible entries stay on the rail. When it fills, the last position opens only the remaining entries, newest first. In a short viewport the trigger moves beside the bookmark so the page controls remain accessible.
+
+Copy feedback belongs to the selected report. The owner rechecks page, connection, metadata and dismissal after the read and after clipboard confirmation. Changing pages or dismissing a pending report cannot revoke an already submitted clipboard write. The [renderer checks](../../tests/e2e/report-controls.mjs) exercise the UI with a simulated native bridge.
+
 #### Agent Markdown references
 
 Live and restored Agent messages add actions for explicit absolute local paths, local file URIs and HTTP(S) links. Labels retain their Markdown formatting. Angle destinations allow literal spaces and punctuation in paths. Plain absolute paths become actionable only in unambiguous file references, such as a standalone absolute file path or a path introduced by “See” or “Path:”. Inline code and fenced examples stay inert. The current message and history contracts supply no per-message base directory, so a relative file reference can be copied after activation.

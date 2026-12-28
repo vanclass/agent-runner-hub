@@ -48,6 +48,7 @@ test('IssueRun report pages, pagination, exact copy, restoration and failed tran
     const control = { authenticatedConnection: { id: 'tab', generation: 1 }, snapshot: { features, results: [] },
       work: {}, recovery: {}, when: async read => read() };
     const selection = { index: 0, selector: i => pages[i], subscribe: () => () => {} };
+    const writing = Promise.withResolvers();
     let fault, clipboard, next = 0, writes = 0, release, changed = true, final = 'pending';
     const calls = [];
     const meta = (page, report_id, purpose = 'interim') => ({ page, purpose, report_id,
@@ -56,6 +57,7 @@ test('IssueRun report pages, pagination, exact copy, restoration and failed tran
     window.__TAURI_INTERNALS__ = { invoke: async (name, args) => {
       if (name === 'plugin:clipboard-manager|write_text') {
         if (fault === 'clipboard') throw Error('write failed');
+        if (fault === 'writeDelay') await new Promise(resolve => writing.resolve(resolve));
         clipboard = args.text;
         writes++;
         return;
@@ -133,6 +135,16 @@ test('IssueRun report pages, pagination, exact copy, restoration and failed tran
     await new Promise(resolve => setTimeout(resolve, 0));
     selection.index = 0;
     const independent = await open();
+    fault = 'writeDelay';
+    const confirmation = independent.copy(a);
+    const confirmWrite = await writing.promise;
+    selection.index = 1;
+    independent.observe();
+    confirmWrite();
+    if (await confirmation || independent.saved) throw Error('stale clipboard confirmation');
+    selection.index = 0;
+    independent.observe();
+    await new Promise(resolve => setTimeout(resolve, 0));
     selection.index = 1;
     return { offsets, marks, writes, failures, final: accepted.final_report_status, empty: accepted.empty,
       diagnostic: accepted.diagnostics[0].code, selected: restored.state.page.issue_run_id,
@@ -142,6 +154,6 @@ test('IssueRun report pages, pagination, exact copy, restoration and failed tran
   expect(result.marks).toEqual([['b', false, true], ['a', true, false]]);
   expect(result.failures.join(' ')).toContain('REPORT_PROTECTED_CONTENT');
   expect(result.failures.join(' ')).toContain('REPORT_DIGEST_MISMATCH');
-  expect(result).toMatchObject({ writes: 3, final: 'accepted', empty: false, clean: true,
+  expect(result).toMatchObject({ writes: 4, final: 'accepted', empty: false, clean: true,
     selected: 'ir-2', diagnostic: 'REPORT_ORDER_UNVERIFIED' });
 });

@@ -38,7 +38,11 @@ export function ActivityResize({ session }: { session: Session }) {
       const searchHeight = search && controls
         ? search.offsetTop + controls.offsetTop + controls.offsetHeight + parseFloat(getComputedStyle(search).paddingBottom)
         : 0;
+      const rail = viewport.querySelector('.report-rail');
+      // In compact mode the rail leaves one square beside the bookmark.
+      const reportHeight = rail ? rail.getBoundingClientRect().width + parseFloat(getComputedStyle(rail).rowGap) : 0;
       const reserve = Math.max(
+        reportHeight + footer,
         line?.getBoundingClientRect().height ?? 0,
         bookmark ? bookmark.getBoundingClientRect().bottom - top : 0,
         searchHeight + footer,
