@@ -267,6 +267,8 @@ export class RunnerPtyProvenance {
           return;
         }
         batch.count++;
+        // Delivery is observable even for unplaced ranges with no source proof.
+        if (origin === 'replay') this.pages?.receivedReplay();
         if (placed) batch.open = { index, source,
           start: source && source.end > source.start ? this.rows.start() : undefined,
           token: witness.token, replay: origin === 'replay' };

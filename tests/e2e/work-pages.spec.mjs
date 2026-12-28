@@ -334,9 +334,10 @@ test('attachment restores selected cells before Local Control without reviving a
 });
 
 for (const [mode, timing] of [['task-run', 'early'], ['task-run', 'late'], ['issue-run', 'early'], ['issue-run', 'late']])
-test('cold ' + mode + ' replay survives ' + timing + ' receipt', async ({ page }) => {
+for (const status of ['incomplete', 'unverified', 'uncorrelated', 'displayed', 'failed'])
+test('cold ' + mode + ' replay survives ' + timing + ' receipt ' + status, async ({ page }) => {
   await setup(page);
-  const result = await page.evaluate(async ({ mode, timing }) => {
+  const result = await page.evaluate(async ({ mode, timing, status }) => {
     const { pages, control, bind, packet, send, lines } = window.pagesTest;
     const identity = mode === 'issue-run' ? { issue_run_id: 'fixture-issue' }
       : { repository_namespace: 'repo', task_number: '1', task_workload_id: '1' };
@@ -362,27 +363,91 @@ test('cold ' + mode + ' replay survives ' + timing + ' receipt', async ({ page }
       { start: false, end: false }).replace('"live"', '"replay"'));
     const before = await lines();
     const receipt = () => {
-      Object.assign(recovery, { history: 'incomplete', outcome: 'recovered', busy: false,
+      Object.assign(recovery, { history: status, outcome: 'recovered', busy: false,
         connectedReference: reference, connectedRunMode: mode });
       pages.observe(control);
     };
     if (timing === 'early') receipt();
-    await send(bind(1, 'resume', { run_mode: mode, ...identity }) + packet('resume', 'Paused', { end: false }));
+    const selector = { run_mode: mode, ...identity };
+    await send(bind(1, 'resume', selector) + packet('resume', 'Recovery complete', { end: false }));
     if (timing === 'late') receipt();
+    await send(bind(2, 'continue', selector) + packet('continue', 'User action required', { end: false })
+      + packet('continue', 'Steering response', { end: false }));
     const after = await lines();
     await send(bind(2, 'next') + packet('next', 'Other task'));
     const next = await lines();
     pages.select(1);
     const previous = await lines();
-    const cell = pages.viewer.terminal.buffer.normal.getLine(30).getCell(0);
-    return { before, after, next, count: pages.count, previous, styled: !!cell.isBold() && cell.getFgColor() === 1 };
-  }, { mode, timing });
+    const cell = pages.viewer.terminal.buffer.normal.getLine(30)?.getCell(0);
+    return { before, after, next, count: pages.count, previous, styled: !!cell?.isBold() && cell.getFgColor() === 1 };
+  }, { mode, timing, status });
   expect(result.before).toHaveLength(42);
-  expect(result.after).toEqual([...result.before, 'Paused']);
+  expect(result.after).toEqual([...result.before, 'Recovery complete', 'User action required', 'Steering response']);
   expect(result.next).toEqual(['Other task']);
   expect(result.count).toBe(2);
   expect(result.styled).toBe(true);
-  expect(result.previous).toEqual([...result.after, 'Terminal history restoration could not be confirmed.']);
+  expect(result.previous).toEqual(['displayed', 'uncorrelated'].includes(status) ? result.after
+    : [...result.after, 'Terminal history restoration could not be confirmed.']);
+});
+
+for (const timing of ['early', 'late']) test('Workload Management preserves Issue replay with ' + timing + ' receipt', async ({ page }) => {
+  await setup(page);
+  const result = await page.evaluate(async timing => {
+    const { RunnerWorkloadAction } = await import('/src/hub/RunnerWorkloadAction.ts');
+    const { RunnerRecovery } = await import('/src/hub/RunnerRecovery.ts');
+    const { pages, control, bind, send, packet, lines } = window.pagesTest;
+    const reference = { version: 1, family: 'issue-run', issue_run_id: 'ir-197',
+      created_by_runner_session_id: 'fixture', creation_provenance_digest: 'a'.repeat(64) };
+    const operation = 'recovery.adopt';
+    const delivery = { operation, fields: { api_version: 1, reference } };
+    const flow = new RunnerWorkloadAction({ action: 'recover', candidate: { eligible: true, delivery } }, () => {});
+    control.recovery = new RunnerRecovery(undefined, false, {}, () => {});
+    control.assignmentLocked = true;
+    pages.bind(control, undefined, true, () => {});
+    const features = control.snapshot.features = { generation: 1, results: [], recovery: { replay_history: true } };
+    const native = window.__TAURI_INTERNALS__, original = native.invoke;
+    native.invoke = (cmd, args) => cmd === 'runner_feature'
+      ? { state: 'submitted', id: 71, generation: 1 } : original(cmd, args);
+    const live = () => send(bind(1, 'resume', { run_mode: 'issue-run', issue_run_id: 'ir-197' })
+      + packet('resume', 'Recovery complete\r\nUser action required', { end: false }));
+    control.when = async read => {
+      await send(packet('old', 'Earlier diagnosis', { start: false, end: false, origin: 'replay' }));
+      pages.observe(control);
+      if (timing === 'late') await live();
+      features.results.push({ id: 71, operation, feature: 'recovery', state: 'accepted', phase: 'completed',
+        reply: { reference, run_mode: 'issue-run', recovery_status: 'recovered', outcome_unknown: false,
+          historical_replay: { disposition: 'displayed', scope: 'issue_run', diagnostics: ['observed_only'] } } });
+      return read();
+    };
+    const outcome = await flow.execute(control, () => true, () => {});
+    control.assignmentLocked = false;
+    pages.observe(control);
+    if (timing === 'early') await live();
+    return [outcome.outcome, control.recovery.history, await lines(), pages.count];
+  }, timing);
+  expect(result).toEqual(['recovered', 'unverified', ['Earlier diagnosis', 'Recovery complete', 'User action required'], 1]);
+});
+
+test('an unrelated opening keeps pending replay separate without claiming it', async ({ page }) => {
+  await setup(page);
+  const result = await page.evaluate(async () => {
+    const { pages, control, bind, send, packet, lines } = window.pagesTest;
+    const reference = { family: 'issue-run', issue_run_id: 'ir-197' };
+    const recovery = control.recovery = { saved: { reference }, busy: true };
+    pages.bind(control, undefined, true, () => {});
+    recovery.pageReplay(reference);
+    await send(packet('history', 'Earlier output', { origin: 'replay', start: false, end: false }));
+    await send(bind(1, 'other') + packet('other', 'Independent work'));
+    Object.assign(recovery, { history: 'unverified', busy: false, outcome: 'recovered',
+      connectedReference: reference, connectedRunMode: 'issue-run' });
+    pages.observe(control);
+    const current = await lines();
+    pages.select(1);
+    const { selector, reference: claimed } = pages.identity(1);
+    return { current, previous: await lines(), claimed, selector };
+  });
+  expect(result).toEqual({ current: ['Independent work'], claimed: undefined, selector: undefined,
+    previous: ['Earlier output', 'Terminal history restoration could not be confirmed.'] });
 });
 
 test('replacement preserves a bound Issue page before the Work observation arrives', async ({ page }) => {

@@ -158,10 +158,11 @@ export class RunnerRecovery {
   get restoredTargetReplaced() {
     return !this.startupTarget || this.startupTarget !== referenceKey(this.saved?.reference);
   }
-  private replay?: { status: HistoryStatus; target: string; reason?: string; presented?: boolean };
+  private replay?: { reference: RecoveryReference; status: HistoryStatus; target: string; reason?: string; presented?: boolean };
   pageReplay?: (reference: RecoveryReference) => { intact?: boolean; turn?: string; unscoped?: boolean };
 
   replayOptions(reference: RecoveryReference, cap?: RecoveryCapability | null): ReplayOptions {
+    this.replay = undefined;
     const retained = this.pageReplay?.(reference);
     if (cap?.replay_history !== true) return {};
     if (retained?.intact || retained?.unscoped) return { replay_history: false };
@@ -170,9 +171,10 @@ export class RunnerRecovery {
     return { replay_history: true };
   }
   get history() { return this.replay?.status; }
+  get replayReference() { return this.replay?.reference; }
 
   replayReceipt(reference: RecoveryReference, options: ReplayOptions, value: unknown) {
-    this.replay = { status: replayStatus(reference, options, value),
+    this.replay = { reference, status: replayStatus(reference, options, value),
       reason: record(value) && typeof value.reason === 'string' ? value.reason : undefined,
       target: referenceKey(reference) + ':' + (options.direct_turn_id ?? '') };
   }
@@ -848,7 +850,7 @@ export class RunnerRecovery {
     const persisted = this.commit(connected, manual ? null : this.detached, manual);
     if (persisted || manual) {
       if (this.restoring) this.restorationResult = 'recovered';
-      if (connected.reference && !this.replay?.target.startsWith(referenceKey(connected.reference) + ':'))
+      if (connected.reference && !same(this.replayReference, connected.reference))
         this.replayReceipt(connected.reference, {}, undefined);
       this.outcome = 'recovered';
       this.observationNotice = undefined;

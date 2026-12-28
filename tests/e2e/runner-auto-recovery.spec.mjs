@@ -940,7 +940,10 @@ for (const [name, replay, expected] of [
     'Terminal history is unavailable'],
   ['binding', { disposition: 'unavailable', diagnostics: ['replay_binding_unavailable:ValueError'] },
     'could not match the terminal history'],
-  ['failed', { disposition: 'failed' }, 'could not replay terminal history'],
+  ['failed', { status: 'incomplete', disposition: 'failed' }, 'could not replay terminal history'],
+  ['uncorrelated', { disposition: 'displayed', source: 'terminal_history', scope: 'numbered_task',
+    provenance_coverage: 'uncorrelated', diagnostics: [] }, 'its source could not be verified'],
+  ['gap', { disposition: 'incomplete', diagnostics: ['interrupted_activation'] }, 'only part of the terminal history'],
   ['missing', null, 'restoration could not be confirmed'],
 ]) test('paused work recovery separates history ' + name, async ({ page }) => {
   await seed(page, [restoreRecords[2]], { recoveryContexts: [{ ...contexts[2], replay, history: replay ? undefined : null }] });
@@ -1271,6 +1274,9 @@ test('connected recovery preserves four exact contexts and replays only in their
   }
   await verify(1);
   await openAppEntry(page, 'runner', 'restart-all');
+  const warning = page.getByRole('dialog', { name: 'Runner restart' });
+  await expect(warning).toContainText('Exact 4');
+  await warning.getByRole('button', { name: 'Restart', exact: true }).click();
   await verify(2);
   await page.reload();
   await verify(1);

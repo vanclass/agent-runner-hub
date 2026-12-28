@@ -320,6 +320,11 @@ def run(root, identity, operation, args):
         return
     if operation == "selected-actions":
         record = seed(root, identity, include_settlement=args == ["workload-actions"])
+        if args == ["workload-issue-recovery"]:
+            issue = RunnerStoragePaths(root).resolve_issue_run_root(record["original"])
+            seed_issue_pause(issue, identity)
+            (issue / "terminal_history.txt").write_bytes(
+                "".join(f"Earlier diagnostic {index:03d}\n" for index in range(100)).encode())
         if args == ["issue-tab-detach"]:
             from runner.recovery.lifecycle import observe_lifecycle
             from runner.workload_management.actions import WorkloadActionDiscovery

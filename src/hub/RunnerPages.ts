@@ -23,7 +23,7 @@ type Link = { boundary: string; writer: string; batch: number; stream: string; d
 export type Cut = { boundary: string; index: number; divider?: string; key?: string };
 type RecordState = { key?: string; selector?: PageSelector; completed: boolean; links: Link[];
   history?: HistoryPage; incomplete?: boolean; imageRecords?: PageImage[] };
-type Page = RecordState & { reference?: RecoveryReference; replayMode?: string;
+type Page = RecordState & { reference?: RecoveryReference; replayMode?: string; replayWarning?: boolean;
   top?: number; content?: PageContent; cells?: PageSnapshot; imageOutput?: HistoryImages; releaseImages?: () => void;
   historyAttempt?: string };
 type Span = { writer: string; batch: number; start: Cut; end?: Cut; page: Page };
@@ -62,7 +62,7 @@ export class RunnerPages {
   private ready?: { stream: string; through: number };
   private live?: Page;
   private liveOnly?: Page;
-  private capture?: PageCells & { assignedTask?: Extract<RecoveryReference, { family: 'task-run' }> };
+  private capture?: PageCells & { requested?: RecoveryReference; received?: boolean };
   private readonly seen = new Set<string>();
   private openings = new Map<string, number>();
   private replay = new Map<string, number>();
@@ -239,8 +239,8 @@ export class RunnerPages {
     this.refresh();
   }
 
-  private beginReplayPage(reference: RecoveryReference, replayMode: string, incomplete = false) {
-    this.live = { reference, replayMode, links: [], completed: false, incomplete };
+  private beginReplayPage(reference: RecoveryReference, replayMode: string, replayWarning = false) {
+    this.live = { reference, replayMode, links: [], completed: false, replayWarning };
     this.records.push(this.live);
     if (this.following) this.selected = this.live;
     this.publish();
@@ -270,20 +270,29 @@ export class RunnerPages {
       this.connection = new RunnerPageStream(id, generation, () => this.reconcile(), control.snapshot.presentationContent, selection);
       if (this.slot || selection) this.connection.wake(undefined, 0, !!this.slot);
     }
-    if (this.capture && !this.live && !control.recovery.busy
-      && !(this.capture.assignedTask && control.assignmentLocked)) {
-      const { history, outcome, connectedRunMode } = control.recovery;
-      if (reference && connectedRunMode && (outcome === 'recovered' || same(reference, this.capture.assignedTask))
-        && (history === 'displayed' || history === 'uncorrelated' || history === 'incomplete')) {
-        this.beginReplayPage(reference, connectedRunMode, history === 'incomplete');
+    // Management adoption has an exact receipt before connected-context observation.
+    const recovery = control.recovery;
+    const adopted = recovery?.replayReference ?? (recovery?.outcome === 'recovered' ? reference : undefined);
+    const status = recovery?.history;
+    const uncertain = status !== 'displayed' && status !== 'uncorrelated';
+    if (this.capture?.requested && !this.live && !recovery.busy && !control.assignmentLocked) {
+      const requested = this.capture.requested;
+      if (same(adopted, requested) && (this.capture.received || !uncertain
+        || status === 'incomplete' || status === 'unverified')) {
+        const mode = same(reference, requested) ? recovery.connectedRunMode : undefined;
+        this.beginReplayPage(requested, mode ?? requested.family, uncertain);
+      } else if (this.capture.received) {
+        // Keep the rows for sealing, but an unconfirmed request cannot bind later work.
+        this.capture.requested = undefined;
       } else {
         this.capture.dispose();
         this.capture = undefined;
       }
     }
-    if (this.live?.replayMode && !this.live.incomplete && same(reference, this.live.reference)
-      && control.recovery.outcome === 'recovered' && control.recovery.history === 'incomplete') {
-      this.live.incomplete = true;
+    // A replay warning does not invalidate independently witnessed live placements.
+    if (this.live?.replayMode && !this.live.replayWarning && adopted && same(adopted, this.live.reference)
+      && uncertain && status !== 'skipped') {
+      this.live.replayWarning = true;
       this.publish();
     }
     if (this.settle(control)) this.publish();
@@ -491,16 +500,14 @@ export class RunnerPages {
   private preference(reference: RecoveryReference) {
     const page = this.live;
     if (!page) {
+      if (this.capture?.received && !same(this.capture.requested, reference)) this.seal();
       this.capture ??= new PageCells(this.source, this.source.buffer.normal.cursorX, this.replayStart);
-      // Workload Manager owns the assignment while adoption runs outside automatic recovery.
-      if (reference.family === 'task-run' && this.owner?.assignmentLocked) this.capture.assignedTask = reference;
+      this.capture.requested = reference;
     }
-    if (page?.replayMode && same(page.reference, reference) && !page.incomplete && this.capture?.intact)
-      return { intact: true };
-    if (page?.selector && same(page.reference, reference)) {
-      const intact = !page.incomplete && page.links.length > 0 && this.capture?.intact;
-      if (intact) return { intact };
-      return { turn: page.selector.direct_turn_id };
+    if (page && same(page.reference, reference)) {
+      if (!page.incomplete && !page.replayWarning && this.capture?.intact && (page.replayMode || page.links.length))
+        return { intact: true };
+      if (page.selector) return { turn: page.selector.direct_turn_id };
     }
     if (reference.family === 'direct-run') {
       if (this.directTurn && same(reference, this.directTurn.reference)) return { turn: this.directTurn.turn };
@@ -512,9 +519,18 @@ export class RunnerPages {
     return {};
   }
 
+  receivedReplay() {
+    if (this.capture?.requested) this.capture.received = true;
+  }
+
   private seal() {
     let discarded = false;
     this.continuation = undefined;
+    if (!this.live && this.capture?.received) {
+      // An independent cut overtook the receipt. Keep these cells without a selector.
+      this.live = { links: [], completed: true, incomplete: true };
+      this.records.push(this.live);
+    }
     if (this.live && this.capture) {
       this.live.content?.seal();
       this.live.cells = this.capture.finish();
@@ -549,9 +565,7 @@ export class RunnerPages {
     const reader = this.connection;
     const recovery = this.owner?.recovery;
     const capture = this.capture;
-    const recovering = recovery?.busy ? recovery.saved?.reference : undefined;
-    const pendingReplay = !page && capture && (capture.assignedTask
-      ?? (recovering?.family === 'task-run' || recovering?.family === 'issue-run' ? recovering : undefined));
+    const pendingReplay = !page && capture?.requested?.family !== 'direct-run' && capture?.requested;
     const startup = !this.owner?.work?.latestLiveAllocation && (this.cold || recovery?.busy
       || this.continuation || page?.replayMode || !page && (recovery?.saved?.reference || this.records.some(record => record.selector) || this.fallback));
     if (!reader && startup) return;

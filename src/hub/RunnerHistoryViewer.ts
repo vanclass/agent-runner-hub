@@ -9,13 +9,14 @@ import type { HistoryImages } from './runnerPageImages';
 import { historyOutput } from './outputRenderers';
 import { t } from './i18n';
 
-type Page = { cells?: PageSnapshot; history?: HistoryPage; incomplete?: boolean; top?: number; content?: PageContent;
+type Page = { cells?: PageSnapshot; history?: HistoryPage; incomplete?: boolean; replayWarning?: boolean;
+  top?: number; content?: PageContent;
   scrollTop?: number; imageOutput?: HistoryImages };
 type Mixed = ReturnType<PageContent['project']>;
 
 export function historyWarning(page?: Page) {
   if (page?.history) return page.history.incomplete ? t('lifecycle.historyCoverageIncomplete') : '';
-  return page?.incomplete ? t('lifecycle.historyUnverified') : '';
+  return page?.incomplete || page?.replayWarning ? t('lifecycle.historyUnverified') : '';
 }
 
 class HistoryView {

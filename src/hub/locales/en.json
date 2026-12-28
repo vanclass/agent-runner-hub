@@ -1162,6 +1162,7 @@
     "historyBinding": "Runner could not match the terminal history to this work.",
     "historyCoverageIncomplete": "Runner reports incomplete history coverage. Some log entries may be missing.",
     "historyUnverified": "Terminal history restoration could not be confirmed.",
+    "historyUncorrelated": "Runner displayed earlier output, but its source could not be verified.",
     "outputGap": "Terminal history is incomplete. Output batches {{first}}–{{last}} are unavailable.",
     "geometrySuspended": "Terminal resizing is paused. Some live output may be out of view.\n{{stage}}",
     "recoveryOutcome": {

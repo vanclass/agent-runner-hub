@@ -34,13 +34,13 @@ export function replayStatus(reference: RecoveryReference, options: ReplayOption
   }
   if (status === 'displayed') {
     if (coverage === 'incomplete') return 'incomplete';
-    if (options.replay_history === undefined && value.disposition == null
+    if (options.replay_history === undefined && value.disposition == null && coverage == null
       && (diagnostics == null || Array.isArray(diagnostics) && !diagnostics.length)) return 'displayed';
     if (options.replay_history !== false && value.scope === scope
       && (!options.direct_turn_id || value.direct_turn_id === options.direct_turn_id)
       && (source === 'journal' || source === 'terminal_history') && Array.isArray(diagnostics) && !diagnostics.length) {
       if (coverage === 'observed') return 'displayed';
-      if (coverage === 'uncorrelated' && source === 'terminal_history') return 'uncorrelated';
+      if (coverage === 'uncorrelated') return 'uncorrelated';
     }
   }
   return 'unverified';
@@ -56,6 +56,7 @@ export function presentHistory(notifications: RunnerStatusNotifications, source:
   const text = status === 'empty' ? msg('lifecycle.historyEmpty')
     : status === 'unsupported' ? msg('lifecycle.historyUnsupported')
     : status === 'binding' ? msg('lifecycle.historyBinding')
+    : status === 'uncorrelated' ? msg('lifecycle.historyUncorrelated')
     : status === 'incomplete' ? msg('lifecycle.historyIncomplete')
     : status === 'failed' ? msg('lifecycle.historyFailed')
     : status === 'unavailable' ? msg('lifecycle.historyUnavailable') : msg('lifecycle.historyUnverified');

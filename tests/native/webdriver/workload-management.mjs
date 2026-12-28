@@ -936,7 +936,29 @@ async function selectedIssueRecovery({ hub, root, open, record }) {
   assert.equal(receipt?.reply?.recovery_status, 'recovered');
   assert.equal(workSubmissions(native).length, 0);
   assert.equal(native.observation.execution.owned_execution_alive, false);
-  return { tab: placed.id, mode: native.observation.run_mode, receipt, rendering };
+  let terminal;
+  await hub.wait(async () => {
+    terminal = await mountedRunner(browser, 'buffer');
+    return terminal?.full.includes(record.original) && /사용자 조치 필요|user action required/i.test(terminal.full);
+  }, 'Issue recovery completion and pending action were not rendered');
+  const { full, baseY, rows } = terminal;
+  const diagnostics = full.match(/Earlier diagnostic \d{3}/g) ?? [];
+  assert.deepEqual(diagnostics, Array.from({ length: 100 }, (_, i) => 'Earlier diagnostic ' + String(i).padStart(3, '0')),
+    JSON.stringify({ replay: receipt.reply.historical_replay, count: diagnostics.length, tail: full.slice(-350) }));
+  assert.ok(baseY > 0 && full.lastIndexOf(record.original) > full.indexOf('Earlier diagnostic 099'));
+  const displayed = async phrase => {
+    const buffer = await hub.terminal.buffer();
+    const line = buffer.full.split('\n').findIndex(row => row.includes(phrase));
+    if (line < 0) return false;
+    if (!buffer.visible.includes(phrase)) await hub.terminal.scroll(line - buffer.viewportY);
+    const rows = await mountedRunner(browser, 'displayed-rows',
+      { ...buffer.identity, generation: buffer.generation });
+    return rows?.some(row => row.text.includes(phrase));
+  };
+  for (const phrase of ['Earlier diagnostic 000', 'Earlier diagnostic 099', record.original])
+    await hub.wait(() => displayed(phrase), 'Recovered row not visible: ' + phrase);
+  return { tab: placed.id, mode: native.observation.run_mode, receipt, rendering,
+    history: { baseY, rows, count: diagnostics.length, tail: full.slice(-350) } };
 }
 
 async function verifyIssueDetachAndRecover(hub, root, tab, record, secondFixture) {
