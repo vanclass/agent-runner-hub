@@ -2,7 +2,7 @@ import { msg, errorText, HubError, type HubText } from './i18n';
 import { productRun, type ProductRun } from './productRun';
 import { hubStorage, transientHub } from './hubStorage';
 import { emptyPresentation, type CustomDomain, type DomainDisplay, type NavigationPresentation } from './RunnerNavigation';
-import { selector, type PageSelector } from './runnerPageStream';
+import { selector, type PageSelector, type RetainedWorkPage } from './runnerPageStream';
 import { retainedPageImages, type RetainedPageImages } from './runnerPageImages';
 import { detachedRecovery, recoveryRecord, type DetachedRecovery, type RecoveryRecord } from './RunnerRecovery';
 import { statusIncidents, type StatusIncident } from './RunnerStatusNotifications';
@@ -16,6 +16,7 @@ export type VerifiedContext = {
 
 export type RunnerTabRecord = {
   lastPage?: PageSelector;
+  workPages?: RetainedWorkPage[];
   pageImages?: RetainedPageImages[];
   id: string;
   name: string;
@@ -64,6 +65,10 @@ function record(value: unknown): RunnerTabRecord | undefined {
   const failure = incidents === undefined ? failureRecord(value.failure) : undefined;
   const workCompletionUrl = restoreWorkCompletionUrl(value.workCompletionUrl);
   const lastPage = selector(value.lastPage as PageSelector);
+  const workPages = Array.isArray(value.workPages) ? value.workPages.flatMap(row => {
+    const page = selector(row?.selector);
+    return page && typeof row.completed === 'boolean' ? [{ selector: page, completed: row.completed }] : [];
+  }) : undefined;
   const pageImages = retainedPageImages(value.pageImages);
   const detached = detachedRecovery(value.detachedRecovery);
   const retiredRecoveryTargets = Array.isArray(value.retiredRecoveryTargets)
@@ -71,6 +76,7 @@ function record(value: unknown): RunnerTabRecord | undefined {
   return { id: value.id, name: value.name, createdOrder: value.createdOrder as number,
     installationRoot: value.installationRoot, launchOnOpen: value.launchOnOpen,
     ...(lastPage ? { lastPage } : {}),
+    ...(workPages?.length ? { workPages } : {}),
     ...(pageImages ? { pageImages } : {}),
     ...(failure ? { failure } : {}),
     ...(initializingMode ? { initializingMode } : {}),

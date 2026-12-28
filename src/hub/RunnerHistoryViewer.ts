@@ -14,8 +14,8 @@ type Page = { cells?: PageSnapshot; history?: HistoryPage; incomplete?: boolean;
 type Mixed = ReturnType<PageContent['project']>;
 
 export function historyWarning(page?: Page) {
-  return page?.history?.incomplete ? t('lifecycle.historyCoverageIncomplete')
-    : page?.incomplete ? t('lifecycle.historyUnverified') : '';
+  if (page?.history) return page.history.incomplete ? t('lifecycle.historyCoverageIncomplete') : '';
+  return page?.incomplete ? t('lifecycle.historyUnverified') : '';
 }
 
 class HistoryView {
@@ -116,7 +116,7 @@ export class RunnerHistoryViewer {
     const snapshot = page?.history ?? page?.cells;
     const warning = historyWarning(page);
     const suffix = warning ? '\r\n' + warning : '';
-    const mixed = page?.cells && page.content?.active ? page.content.project(page.cells) : undefined;
+    const mixed = !page?.history && page?.cells && page.content?.active ? page.content.project(page.cells) : undefined;
     const previous = this.current;
     const hit = this.recent.find(entry => entry.page === page && entry.snapshot === snapshot
       && entry.suffix === suffix && (page?.history || !!entry.view.mixed === !!mixed));
@@ -143,8 +143,14 @@ export class RunnerHistoryViewer {
         view = new HistoryView(source);
       }
       entry = { page, snapshot, suffix, view };
-      if (page.history && (page.history.messages || page.imageOutput)) {
-        const output = historyOutput(page.history, view.logViewport.copy, suffix, page.imageOutput);
+      // Wait for historical image bindings before rendering Markdown with local destinations.
+      if (page.history && (page.imageOutput || !page.history.attachments?.some(row => row.imageId))) {
+        // The ordinary xterm viewer is bounded. Longer transcripts use the
+        // same read-only DOM reader as Markdown to retain every row.
+        const width = Math.max(1, Math.min(40, source.cols));
+        const rows = page.history.text.replace(/\x1b\[[\d;]*m/g, '').replaceAll('\t', '        ').split('\n')
+          .reduce((total, line) => total + Math.max(1, Math.ceil(line.length * 2 / width)), 0);
+        const output = historyOutput(page.history, view.logViewport.copy, suffix, page.imageOutput, rows >= logScrollback);
         if (output) view.restored = { owner: page, output };
       }
       if (mixed || view.restored) view.ready = true;

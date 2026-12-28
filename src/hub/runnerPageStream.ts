@@ -6,6 +6,7 @@ import { RunnerContent, type ContentFragment } from './runnerContent';
 // Resource limit for unmatched stream evidence and retained physical links.
 export const boundaryLimit = 2048;
 export type PageSelector = Readonly<Record<string, string>>;
+export type RetainedWorkPage = { selector: PageSelector; completed: boolean };
 export type Binding = { page: PageSelector; sequence: number; after: number };
 const fields: Record<string, string> = {
   'task-run': 'repository_namespace task_number task_workload_id',
@@ -210,7 +211,8 @@ export class RunnerPageStream {
     if (event.type === 'work') {
       const page = selector(event.page);
       const { after_sequence: after, sequence, boundary_id } = event;
-      if (page && boundary_id && Number.isSafeInteger(after) && after >= this.floor && after < sequence)
+      // The marker still owns its page when earlier presentation ranges were evicted.
+      if (page && boundary_id && Number.isSafeInteger(after) && after >= 0 && after < sequence)
         this.bindings.set(boundary_id, { page, sequence, after });
     } else if (event.type === 'log' && event.boundary === 'work_completion') {
       const prior = this.fragment;

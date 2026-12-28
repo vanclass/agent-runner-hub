@@ -83,6 +83,7 @@ impl Request {
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Capability {
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub history_version: Option<u32>,
     #[serde(default)] pub pending_publication_revision: bool,
     #[serde(default)] pub product_discussion: bool,
     #[serde(default)] pub discussion_run_id: bool,
@@ -236,6 +237,12 @@ impl Observation {
 pub struct HistoryItem {
     pub sequence: u64, pub kind: String, pub style: String, pub text: String,
     pub final_fragment: bool, pub terminate_line: bool,
+    #[serde(skip_serializing_if = "Option::is_none")] pub content_id: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub execution_id: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub image_id: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub reference_id: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub start_offset: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub end_offset: Option<Value>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Response {

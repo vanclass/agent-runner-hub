@@ -12,7 +12,7 @@ test('one history cursor chain uses the original mode without touching work prog
     const { RunnerWork } = await import('/src/hub/runnerWork.ts');
     const selector = { run_mode: 'pure-direct-run', session_id: 'session', direct_generation_id: 'generation', direct_turn_id: 'two' };
     const requests = [], notifications = [];
-    const snapshot = { generation: 1, work: { version: 1, origins: ['api', 'terminal'], max_page_size: 100,
+    const snapshot = { generation: 1, work: { version: 1, history_version: 2, origins: ['api', 'terminal'], max_page_size: 100,
       run_modes: ['pure-direct-run'], operations: ['work.history'] }, results: [] };
     const work = new RunnerWork({
       identity: () => ({ session: 'new', generation: 1 }), available: () => true,
@@ -60,8 +60,8 @@ test('history closes messages independently of transport and style boundaries', 
     const done = { ...span(9, '**done**', true, true), kind: 'completion' };
     const good = span(1, '**valid**', true, true);
     return [
-      await read([good, span(2, '**한', false)], [span(2, '글**\n\n'), span(2, 'x', false, false, code)],
-        [span(2, '😊', true, false, code), span(2, '  end', true, true), span(3, 'next', true, true), done]),
+      await read([good, span(2, '**한', false)], [span(2, '글**\n\n', false), span(2, 'x', false, false, code)],
+        [span(2, '😊', false, false, code), span(2, '  end', true, true), span(3, 'next', true, true), done]),
       await read([good, span(2, 'cut', false)]),
       await read([good, span(2, 'cut'), span(3, 'tail', true, true), span(4, 'safe', true, true), done]),
       await read([good, span(2, 'cut', false), span(3, 'wrong', true, true)]),
@@ -92,6 +92,42 @@ test('only usable work history survives a broken cursor chain', async ({ page })
   expect(result).toEqual([{ text: 'Report\r\n', incomplete: true }, null, null]);
 });
 
+test('history v2 retains tied records, advisory ends and exact Unicode image handles', async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const { readHistory, historySource } = await import('/src/hub/runnerPageHistory.ts');
+    const { projectHistoryImages } = await import('/src/hub/runnerPageImages.ts');
+    const selector = { run_mode: 'subagent-run', role_id: 'design_advisor', workload_name: 'design_advisor_1',
+      subagent_run_id: 'original-run', invocation_id: 'original-invocation', original_session_id: 'original-session' };
+    const prefix = '🚀 **Read** https://example.com\n\n';
+    const raw = '![preview](<C:/render.png>)';
+    const imageId = 'a'.repeat(32), executionId = 'successor';
+    const item = (kind, text, fields = {}) => ({ kind, text, sequence: 4, style: '',
+      final_fragment: true, terminate_line: true, ...fields });
+    const markdown = { content_id: 'message', execution_id: executionId, terminate_line: false };
+    const first = [item('instruction', '  Original'), item('output', 'Work Group 1'), item('output', 'same'),
+      item('output', 'same'), item('output', ''), item('agent_message', 'terminal echo'),
+      item('markdown', prefix, { ...markdown, final_fragment: false })];
+    const second = [item('markdown', raw, markdown), item('attachment', '', { terminate_line: false,
+      execution_id: executionId, image_id: imageId, start_offset: Array.from(prefix).length,
+      end_offset: Array.from(prefix + raw).length }), item('attachment', '', { reference_id: 'issue-ref' }),
+      item('reporter', 'Reporter result', { sequence: 2 }), item('output', 'Resumed · 17s · 500 tokens', { sequence: 1 })];
+    const history = await readHistory(selector, async cursor => ({ state: 'accepted', phase: 'completed',
+      reply: { coverage: 'observed', items: cursor ? second : first, next_cursor: cursor ? '' : 'forward' } }));
+    const images = await projectHistoryImages(selector, history);
+    return { text: history.text, incomplete: history.incomplete, source: historySource(history, history.messages[0]),
+      reference: history.attachments[1].referenceId, inline: [...images.inline.values()][0].get(0).raw,
+      binding: images.bindings[0].retained, samePage: images.bindings[0].retained.page === selector };
+  });
+  expect(result.text).toBe('  Original\r\nWork Group 1\r\nsame\r\nsame\r\n\r\nterminal echo\r\nReporter result\r\nResumed · 17s · 500 tokens\r\n');
+  expect(result.incomplete).toBe(false);
+  expect(result.reference).toBe('issue-ref');
+  expect(result.inline).toBe('![preview](<C:/render.png>)');
+  expect(result.source).toContain('🚀 **Read**');
+  expect(result.binding.executionId).toBe('successor');
+  expect(result.binding.page.invocation_id).toBe('original-invocation');
+  expect(result.samePage).toBe(true);
+});
+
 test('a cold response cannot establish an empty committed terminal', async ({ page }) => {
   const results = await page.evaluate(async () => {
     const { readHistory } = await import('/src/hub/runnerPageHistory.ts');
@@ -106,6 +142,55 @@ test('a cold response cannot establish an empty committed terminal', async ({ pa
     ]);
   });
   expect(results).toEqual(['unverified', 'unverified', 'unverified', 'incomplete', 'unavailable', 'failed']);
+});
+
+test('retained pages keep selection through an in-flight read and Runner reconnection', async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const { RunnerTerminalPresentation } = await import('/src/hub/RunnerTerminalPresentation.ts');
+    const presentation = new RunnerTerminalPresentation();
+    const { pages } = presentation;
+    const older = { run_mode: 'issue-run', issue_run_id: 'older' };
+    const newer = { run_mode: 'issue-run', issue_run_id: 'newer' };
+    const requests = [];
+    let pending;
+    const work = { presentedAttempts: [], supports: () => true, get historyReady() { return !pending; },
+      history(selector, current) {
+        requests.push(selector.issue_run_id);
+        return new Promise(resolve => { pending = text => {
+          const stillCurrent = current();
+          pending = undefined;
+          resolve({ text, incomplete: false });
+          return stillCurrent;
+        }; });
+      } };
+    const control = { sessionId: 'first', work, recovery: {}, snapshot: { state: 'connecting', features: { generation: 1 } } };
+    // A retained tab may reconnect later instead of launching at Hub startup.
+    pages.bind(control, newer, false, () => {}, undefined, [older, newer].map(selector => ({ selector, completed: true })));
+    pages.select(1);
+    if (requests.length || pages.count !== 3) throw Error('Retained pages were not available during reconnect');
+    control.snapshot.state = 'ready';
+    pages.observe(control);
+    pages.select(2);
+    const selected = pages.identity(2);
+    const first = pending('Newer transcript');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const switched = pages.identity(pages.index) === selected && !pages.searchSource(selected)?.history;
+    control.snapshot.state = 'disconnected';
+    pages.observe(control);
+    control.sessionId = 'replacement';
+    control.snapshot = { state: 'ready', features: { generation: 2 } };
+    pages.observe(control);
+    const stale = pending('Stale older transcript');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const final = pending('Older transcript after reconnect');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const history = pages.searchSource(selected)?.history?.text;
+    const other = pages.searchSource(pages.identity(1))?.history?.text;
+    presentation.dispose();
+    return { first, switched, stale, final, requests, history, other };
+  });
+  expect(result).toEqual({ first: true, switched: true, stale: false, final: true,
+    requests: ['newer', 'older', 'older'], history: 'Older transcript after reconnect', other: 'Newer transcript' });
 });
 
 test('cold recovery gate, unsupported and unavailable history and late admission', async ({ page }) => {

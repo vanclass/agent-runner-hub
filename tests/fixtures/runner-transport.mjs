@@ -180,7 +180,10 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
           for (const project of referenceOptions.extraTargetProjects ?? []) {
             fixture.config.targets.push({ id: 'project:' + project, owner: 'Project', project });
           }
-          if (referenceOptions.workOperations) fixture.features.work.operations = [...referenceOptions.workOperations];
+          if (referenceOptions.workOperations) {
+            fixture.features.work.operations = [...referenceOptions.workOperations];
+            if (referenceOptions.workOperations.includes('work.history')) fixture.features.work.history_version = 2;
+          }
           fixture.mode = referenceOptions.workMode ?? 'started';
           for (const work of referenceOptions.workHistory ?? []) fixture.observations.set(work.observation_id, work);
           sessions.get(id).feature = fixture;

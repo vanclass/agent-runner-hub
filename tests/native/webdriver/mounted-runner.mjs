@@ -244,6 +244,7 @@ export function mountedRunner(browser, operation, argument) {
           const pages = session.presentation.pages;
           const { recovery, work } = session.control;
           const output = pages.viewer?.restored && document.querySelector('.mixed-output[aria-hidden="false"]');
+          const shown = pages.identity(pages.index)?.history;
           const buffer = pages.viewer?.terminal.buffer.normal;
           const rows = buffer && Array.from({ length: buffer.length }, (_, i) => buffer.getLine(i));
           return { identity: { tab, session: session.control.snapshot.runnerSessionId },
@@ -252,8 +253,8 @@ export function mountedRunner(browser, operation, argument) {
             current: document.querySelector('.work-pages [aria-current]')?.textContent,
             work: work.restartEvidence, attempts: work.presentedAttempts.length,
             recovery: recovery.contextReconciled, lifecycle: recovery.connectedLifecycle?.disposition,
-            state: session.control.snapshot.state, pending: !!pages.cold, history: pages.records[0]?.history?.incomplete,
-            cold: !!pages.records[0]?.history,
+            state: session.control.snapshot.state, pending: !!pages.cold, history: shown?.incomplete,
+            cold: !!shown,
             bold: output?.querySelectorAll('strong').length,
             headers: output?.querySelectorAll('th').length,
             code: output?.querySelector('code')?.textContent,

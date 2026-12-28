@@ -74,19 +74,25 @@ def publish_images(runner, root, execution, answer):
 
 
 def publish(runner, case, mode):
+    from runner.presentation.output_provenance import OWNER_FIELDS
+
     storage = runner._work_history.storage
     surface = attach_surface(runner, case)
     console = runner.console
     history = console.terminal_history
     evidence = runner._local_work_evidence
-    owner = dict(run_mode=mode)
-    if mode == "subagent-run":
+    advisors = {"design-run": "design_advisor", "language-run": "language_advisor", "art-run": "art_surveyor"}
+    mode_key = "subagent-run" if mode in {"design-run", "language-run"} else mode
+    owner = dict(run_mode=mode_key)
+    if mode == "subagent-run" or mode in advisors:
         from runner.subagent_run.registered import ROLE_FOLDERS
         from runner.subagent_run.workload import allocate
-        root, run = allocate(storage.repo_root, ROLE_FOLDERS["issue_interpreter"])
-        owner.update(workload_name=root.name, role_id="issue_interpreter", original_session_id="fixture",
+        role = advisors.get(mode, "issue_interpreter")
+        folder = "inspection" if mode == "art-run" else ROLE_FOLDERS[role]
+        root, run = allocate(storage.repo_root, folder, mode=mode_key)
+        owner.update(workload_name=root.name, role_id=role, original_session_id="fixture",
                      subagent_run_id=run)
-        kind, source = "subagent_turn", "subagent_input"
+        kind, source = "subagent_turn", "advisor_input" if mode == "language-run" else "subagent_input"
     elif mode == "task-run":
         from runner.task.artifact_layout import TASK_IDENTITY_SCHEMA_VERSION
         target = dict(owner="Workspace", project="agent-workspace")
@@ -107,7 +113,8 @@ def publish(runner, case, mode):
         kind, source = "direct_turn", "direct_input"
 
     root.mkdir(parents=True, exist_ok=True)
-    for turn in (["earlier", "latest"] if kind in ("direct_turn", "subagent_turn") else ["latest"]):
+    history_owner = {key: owner[key] for key in ("run_mode", *OWNER_FIELDS[mode_key])}
+    for turn in (["earlier", "latest"] if mode not in advisors and kind in ("direct_turn", "subagent_turn") else ["latest"]):
         identity = dict(task="task", issue="ir-1", direct_turn=turn,
                         subagent_turn=owner.get("subagent_run_id"))[kind]
         binding = dict(owner)
@@ -116,16 +123,21 @@ def publish(runner, case, mode):
         elif kind == "direct_turn":
             binding.update(direct_turn_id=turn)
         elif kind == "subagent_turn":
-            binding.update(invocation_id=turn)
+            binding.update(invocation_id=identity if mode == "art-run" else turn)
         history.begin()
         history.bind(RecordingScope("fixture", root / "terminal_history.txt", root / JOURNAL_NAME,
-                                    tuple(owner.items()), tuple(binding.items()), record_plain=False))
-        for index, body in enumerate([f"  {mode} {turn}", "additional input"]):
+                                    tuple(history_owner.items()), tuple(binding.items()), record_plain=False))
+        for index, body in enumerate([f"  {mode_key} {turn}", "additional input"]):
             if index and kind == "subagent_turn":
                 break
-            record_instruction(root / JOURNAL_NAME, owner, binding, body, key=turn + str(index),
+            key = "task_input:task:submitted" if kind == "task" and not index else turn + str(index)
+            record_instruction(root / JOURNAL_NAME, history_owner, binding, body, key=key,
                                source="additional_input" if index and kind != "issue" else source)
-        console.raw_output("unrelated progress")
+        console.raw_output("Execution progress")
+        if kind == "issue":
+            for line in ("Work Group 1", "  agent execution", "VALIDATION_FAILED\n  missing input\n\n  retry detail",
+                         "VALIDATION_FAILED\n  conflicting revision", "Paused", "Recovery complete", "Resume", "Work Group 2"):
+                console.raw_output(line)
         answer = (storage.repo_root.parent / "signals" / "answer.md").read_text(encoding="utf-8")
         answer = "agent answer " + turn + "\n\n" + answer
         if mode == "direct-run" and turn == "latest" and (storage.repo_root.parent / "signals/registered.png").is_file():
@@ -136,13 +148,16 @@ def publish(runner, case, mode):
             history.note("published_revision", {"revision": "abcdef1234567890"})
         if kind == "issue":
             reporter(console, root)
-        console.emit_completion_boundary("original done", "17s")
+        if mode in advisors:
+            history.note("work_end", {})
+        else:
+            console.emit_completion_boundary("original done", "17s")
         history.retire()
         with evidence._lock:
             entry = evidence._restore(kind, identity, mode)
             if kind == "subagent_turn":
                 entry.work_id.update(role_id=owner["role_id"], original_session_id="fixture", workload_name=root.name)
-            evidence._started(entry, turn, kind)
+            evidence._started(entry, binding.get("invocation_id", turn), kind)
             evidence._change(entry, terminal=True, state="succeeded", outcome="succeeded")
     surface.start()
     assert surface.wait_until_first_render()

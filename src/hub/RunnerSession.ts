@@ -230,7 +230,7 @@ export class RunnerSession {
     const { recovery: _prior, detachedRecovery: _detached, failure, incidents, retiredRecoveryTargets, ...tab } = this.tabRecord;
     const { saved, lastDetached, retiredTargets } = this.control.recovery;
     const language = this.control.language.restoreProduct;
-    return { ...tab, lastPage: this.presentation.pages.latest,
+    return { ...tab, lastPage: this.presentation.pages.latest, workPages: this.presentation.pages.savedWorkPages,
       pageImages: this.presentation.pages.savedImages,
       ...(language && !saved && { initializingMode: language.mode, productRun: language }),
       incidents: this.presentation.notifications.retained,
@@ -437,7 +437,7 @@ export class RunnerSession {
     this.roles = new RunnerRoleSelection(control, this.quick);
     this.presentation.pages.bind(this.control, record?.lastPage, restored && !!record?.launchOnOpen && !retainedPresentation,
       () => { if (!this.disposed && this.tabRecord && !this.presentationTransferred) this.changed(); },
-      !retainedPresentation ? record?.pageImages : undefined);
+      !retainedPresentation ? record?.pageImages : undefined, !retainedPresentation ? record?.workPages : undefined);
     this.restoration.initialize(this.control.recovery, record);
     this.references = new RunnerReferenceSelection(this.control.attachments, () => { if (!this.disposed) this.changed(); },
       detail => this.showDiagnostic(detail));

@@ -10,8 +10,9 @@ type Verified = { image: GeneratedImage; bytes: number[] };
 type Inventory = { images: GeneratedImage[]; incomplete: { detail: string } | null };
 type State = 'loading' | 'available' | 'empty' | 'unsupported' | 'unavailable' | 'failed';
 export type RetainedImage = { executionId: string; page: PageSelector };
-export type Resource = {
-  image: GeneratedImage;
+export type Resource<T = GeneratedImage> = {
+  image: T;
+  imageId: string;
   retained?: RetainedImage;
   state: 'idle' | 'reading' | 'ready' | 'evicted' | 'failed' | 'unavailable';
   detail?: HubText;
@@ -19,10 +20,11 @@ export type Resource = {
   preview: Preview;
   changed: () => void;
 };
+export type OutputResource = Resource<GeneratedImage | undefined>;
 type View = { unpin?: () => void };
 type Placement = {
   retired?: boolean;
-  resource?: Resource;
+  resource?: OutputResource;
   retain?: (image: GeneratedImage) => RetainedImage | undefined;
   listeners: Set<() => void>;
   release: () => void;
@@ -51,9 +53,9 @@ const same = (a: GeneratedImage, b: GeneratedImage) => a.imageId === b.imageId &
   && a.byteLength === b.byteLength && a.width === b.width && a.height === b.height
   && a.sourceSequence === b.sourceSequence && a.outputIndex === b.outputIndex && a.source === b.source && a.mimeType === b.mimeType;
 
-function createResource(image: GeneratedImage, use: () => PreviewUse, changed: () => void): Resource {
-  const item: Resource = {
-    image, state: 'idle', changed,
+function createResource<T extends GeneratedImage | undefined>(imageId: string, image: T, use: () => PreviewUse, changed: () => void): Resource<T> {
+  const item: Resource<T> = {
+    imageId, image, state: 'idle', changed,
     get url() { return this.preview.url; },
     preview: new Preview(use, () => {
       if (item.state === 'ready') item.state = 'evicted';
@@ -63,7 +65,7 @@ function createResource(image: GeneratedImage, use: () => PreviewUse, changed: (
   return item;
 }
 
-export function rejectRendering(item: Resource, url: string) {
+export function rejectRendering(item: OutputResource, url: string) {
   if (item.url !== url) return;
   item.preview.release();
   item.state = 'failed';
@@ -78,7 +80,7 @@ export class RunnerImages {
   private readonly resources = new Map<string, Resource>();
   private readonly placements = new Map<string, Set<Placement>>();
   private readonly visible = new Map<string, Set<View>>();
-  private readonly retainedVisible = new Map<Resource, number>();
+  private readonly retainedVisible = new Map<OutputResource, number>();
   private epoch = 0;
   private retainedSupported = false;
   private scheduled = false;
@@ -89,7 +91,7 @@ export class RunnerImages {
   private supported = false;
   private ready = false;
   private blocked = false;
-  private operation?: 'list' | Resource;
+  private operation?: 'list' | OutputResource;
   private listing?: { promise: Promise<void>; finish: () => void; manual: boolean };
   private dirty = true;
   private redraw?: () => void;
@@ -248,7 +250,7 @@ export class RunnerImages {
 
   private create(image: GeneratedImage): Resource {
     const id = image.imageId;
-    return createResource(image, () => {
+    return createResource(id, image, () => {
       if (!this.active) return 'inactive';
       return this.selectedId === id || this.visible.has(id) ? 'required' : 'offscreen';
     }, () => {
@@ -258,13 +260,14 @@ export class RunnerImages {
   }
 
   resource(id: string) { return this.resources.get(id); }
-  placeHistory(entries: { content: object; image: GeneratedImage; retained: RetainedImage }[]) {
+  placeHistory(entries: { content: { contentId: string }; image?: GeneratedImage; retained: RetainedImage }[]) {
     const groups = new Map<string, Set<Placement>>();
     const releases = entries.map(({ content, image, retained }) => {
-      const key = JSON.stringify([retained.executionId, image.imageId]);
+      const key = JSON.stringify([retained.executionId, content.contentId]);
       const group = groups.get(key) ?? new Set<Placement>();
       groups.set(key, group);
-      const item = group.values().next().value?.resource ?? createResource(image, () => 'inactive', () => notify(group));
+      const item = group.values().next().value?.resource
+        ?? createResource(content.contentId, image, () => 'inactive', () => notify(group));
       item.retained = retained;
       const placement: Placement = { retired: true, resource: item, listeners: new Set(), release: () => {
         group.delete(placement);
@@ -487,33 +490,34 @@ export class RunnerImages {
     if (!this.listing) this.placements.forEach(notify);
   }
 
-  private async load(id: string, item: Resource, retained?: RetainedImage) {
+  private async load(id: string, item: OutputResource, retained?: RetainedImage) {
     const selected = item.image;
+    const imageId = item.imageId;
     const epoch = this.epoch;
     const current = () => epoch === this.epoch && this.id === id && (retained
-      ? item.retained === retained && this.retainedVisible.has(item) : this.resource(selected.imageId) === item);
+      ? item.retained === retained && this.retainedVisible.has(item) : this.resource(imageId) === item);
     item.state = 'reading';
     item.detail = msg('runtime.images.retrieving');
     if (retained) item.changed();
     try {
       const verified = await invoke<ArrayBuffer | Verified>('runner_image_read', {
-        id, imageId: selected.imageId, expected: selected, ...(retained && { retained }),
+        id, imageId, expected: selected, ...(retained && { retained }),
       });
       if (!current() || item.state !== 'reading') return;
       // Native binary delivery compares the full identity before returning bytes.
       // A structured reply still carries its own metadata for us to compare.
-      const matches = verified instanceof ArrayBuffer
-        ? verified.byteLength === selected.byteLength
-        : same(verified.image, selected) && verified.bytes.length === selected.byteLength;
-      if (!matches || !['image/png', 'image/gif'].includes(selected.mimeType))
+      const image = verified instanceof ArrayBuffer ? selected : verified.image;
+      const bytes = verified instanceof ArrayBuffer ? verified : new Uint8Array(verified.bytes);
+      if (!image || image.imageId !== imageId || bytes.byteLength !== image.byteLength
+        || selected && !same(image, selected) || !['image/png', 'image/gif'].includes(image.mimeType))
         throw { state: 'failed', detail: msg('runtime.images.mismatch') };
+      item.image = image;
       item.detail = undefined;
       if (!item.preview.pinned || !item.url) {
-        const bytes = verified instanceof ArrayBuffer ? verified : new Uint8Array(verified.bytes);
-        item.preview.publish(new Blob([bytes], { type: selected.mimeType }));
+        item.preview.publish(new Blob([bytes], { type: image.mimeType }));
       }
       item.state = item.url ? 'ready' : 'evicted';
-      if (!retained && this.selectedId !== selected.imageId && !this.placements.has(selected.imageId))
+      if (!retained && this.selectedId !== imageId && !this.placements.has(imageId))
         item.preview.revoke();
     } catch (reason) {
       if (current() && item.state === 'reading') {

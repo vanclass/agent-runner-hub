@@ -3,7 +3,7 @@ import { createContext, useLayoutEffect, useMemo, useReducer, useState } from 'r
 import { createPortal } from 'react-dom';
 import { FocusedViewer } from './FocusedViewer';
 import { ImageViewport } from './ImageViewport';
-import { rejectRendering, type GeneratedImage, type Resource, type RunnerImages } from './runnerImages';
+import { rejectRendering, type GeneratedImage, type OutputResource, type RunnerImages } from './runnerImages';
 import './runnerImages.css';
 
 export function RunnerImagePreviews({ images, inline }: { images: RunnerImages; inline: boolean }) {
@@ -45,11 +45,12 @@ export function imageWidth(image: GeneratedImage) {
 }
 
 export function ImageButton({ item, url, inline }: {
-  item: Resource; url: string; inline?: boolean;
+  item: OutputResource; url: string; inline?: boolean;
 }) {
   const { image } = item;
   const [enlarged, setEnlarged] = useState<Element | null>(null);
   useLayoutEffect(() => enlarged ? item.preview.pin() : undefined, [enlarged, item]);
+  if (!image) return null;
   return <>
     <button className={inline ? 'output-image-open' : 'generated-image-preview'} type="button"
       style={inline ? { width: imageWidth(image) } : undefined}

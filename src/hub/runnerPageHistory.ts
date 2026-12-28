@@ -11,14 +11,19 @@ export class HistoryReadError extends Error {
 }
 
 type Range = { start: number; end: number };
-export type HistoryMessage = Range & { code?: Range[]; framed?: boolean };
-export type HistoryPage = { text: string; incomplete: boolean; messages?: HistoryMessage[] };
+export type HistoryMessage = Range & { code?: Range[]; framed?: boolean;
+  markdown?: { source: string; contentId: string; executionId: string } };
+export type HistoryAttachment = { at: number; referenceId?: string; imageId?: string; executionId?: string;
+  startOffset?: number; endOffset?: number; messageStart?: number };
+export type HistoryPage = { text: string; incomplete: boolean; messages?: HistoryMessage[];
+  attachments?: HistoryAttachment[]; publishedRevision?: string };
 
 const historySgr = /\x1b\[[\d;]*m/g;
 
 // Only offsets recorded for the presenter's inline style can supply
 // missing delimiters. Coalesced slices may contain several Hub SGR runs.
 export function historySource({ text }: HistoryPage, message: HistoryMessage) {
+  if (message.markdown) return message.markdown.source;
   let cursor = message.start, source = '';
   for (const span of message.code ?? []) {
     const value = text.slice(span.start, span.end).replace(historySgr, '');
@@ -36,16 +41,14 @@ export function historySource({ text }: HistoryPage, message: HistoryMessage) {
   return source.replaceAll('\r\n', '\n');
 }
 
-// Each journal chunk has a transport final. Only the completed
-// presentation terminates the line, including across cursor responses.
+// Older retained messages can carry inline-code styles without source Markdown.
 class AgentRanges {
-  readonly messages: HistoryMessage[] = [];
   private current?: HistoryMessage;
   private invalid = false;
   private timing = false;
   private leading = true;
 
-  append(start: number, end: number, style: string, body: string, terminate: boolean, boundary: boolean) {
+  append(start: number, end: number, style: string, body: string, boundary: boolean) {
     if (!this.current) {
       this.current = { start, end: start };
       this.invalid = !boundary;
@@ -71,14 +74,11 @@ class AgentRanges {
       }
       message.end = end;
     }
-    if (terminate) {
-      if (!this.invalid && message.end > message.start) this.messages.push(message);
-      this.reset();
-    }
   }
 
-  reset() {
-    this.current = undefined;
+  range(explicit: boolean) {
+    const range = this.current;
+    if (range && range.end > range.start && (explicit || !this.invalid)) return range;
   }
 }
 
@@ -169,11 +169,14 @@ export function settledForHistory(control: RunnerControl, page: PageSelector) {
     || recovery.busy || recovery.adoptionUnresolved || work.writing
     || coversPage(page, recovery.lastDetached?.reference)) return false;
   const latest = latestPageAttempt(page, work.presentedAttempts);
-  if (latest && !settledPage(page, latest, control)) return false;
+  const allocation = work.latestLiveAllocation;
+  const returnedAdvisor = (page.run_mode === 'subagent-run' || page.run_mode === 'art-run')
+    && allocation?.terminal && allocation.work_id?.role_id === page.role_id && work.restartEvidence === 'settled';
+  if (latest && !settledPage(page, latest, control) && !returnedAdvisor) return false;
   const target = recovery.saved?.reference;
   if (target && recovery.outcome === 'recovered') return !coversPage(page, target);
   if (recovery.failure && recovery.outcome !== 'absent' || recovery.lastDetached
-    || work.latestLiveAllocation || observation.execution.owned_execution_alive
+    || allocation && !allocation.terminal || observation.execution.owned_execution_alive
     || observation.attention.suspension_status !== 'inactive'
     || observation.attention.foreground_interaction_active) return false;
   const evidence = work.restartEvidence;
@@ -203,23 +206,162 @@ const styles: Record<string, string> = {
   'activity-heading': '1;38;2;242;242;242',
   'activity-marker': '38;2;147;153;178',
   'activity-text': '38;2;204;204;204',
+  'activity-added-count': '38;2;19;161;14',
+  'activity-removed-count': '38;2;197;15;31',
+  'presentation-error': '1;38;2;243;139;168',
+  'presentation-diff-added': '38;2;205;214;244;48;2;33;58;43',
+  'presentation-diff-removed': '38;2;147;153;178;48;2;74;34;29',
+  'presentation-diff-context': '38;2;147;153;178',
+  'runner-executed-command': '38;2;205;214;244',
+  'runner-completion': '38;2;255;255;255',
+  'runner-completion-meta': '38;2;147;153;178',
+  'runner-success': '38;2;166;227;161',
+  'runner-failed': '38;2;243;139;168',
+  'runner-error': '38;2;243;139;168',
+  'runner-warning': '38;2;249;226;175',
+  'runner-info': '38;2;137;180;250',
+  'runner-muted': '38;2;147;153;178',
+  'usage-title': '1;38;2;205;214;244',
+  'usage-muted': '38;2;147;153;178',
+  'usage-value': '38;2;255;255;255',
 };
 
-export async function readHistory(page: PageSelector, request: (cursor: string) => Promise<FeatureResult>): Promise<HistoryPage> {
-  const allowed = new Set(['instruction', 'completion', page.run_mode === 'issue-run' ? 'reporter' : 'agent_message']);
-  if (page.run_mode === 'task-run') allowed.add('published_revision');
+const visibleKinds = ['instruction', 'agent_message', 'output', 'reporter', 'completion'];
+type TranscriptRecord = { kind: string; sequence: number; spans: { style: string; text: string }[];
+  data: Record<string, unknown>; terminate: boolean; markdown?: HistoryMessage['markdown'] };
+const identifier = (value: unknown) => typeof value === 'string' && value.length > 0 ? value : undefined;
+const plain = (value: string) => value.replace(/\r\n/g, '\n').replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '');
+const bodyOf = (item: TranscriptRecord) => item.spans.map(span => span.text).join('');
+
+class Transcript {
+  private records: TranscriptRecord[] = [];
+  private fragment?: TranscriptRecord;
+  private agent?: TranscriptRecord;
+  private incomplete = false;
+
+  append(item: unknown) {
+    if (!record(item) || typeof item.kind !== 'string' || !Number.isInteger(item.sequence)
+      || typeof item.text !== 'string' || typeof item.style !== 'string'
+      || typeof item.final_fragment !== 'boolean' || typeof item.terminate_line !== 'boolean'
+      || item.terminate_line && !item.final_fragment) {
+      this.flushPartial();
+      this.incomplete = true;
+      return;
+    }
+    if (this.fragment && (this.fragment.kind !== item.kind || this.fragment.sequence !== item.sequence)) this.flushPartial();
+    const current = this.fragment ??= { kind: item.kind, sequence: item.sequence as number, spans: [], data: item, terminate: false };
+    current.spans.push({ style: item.style.replace(/^class:/, ''), text: item.text });
+    if (item.final_fragment) this.commit(current, item.terminate_line);
+  }
+
+  private flushPartial() {
+    if (!this.fragment) return;
+    if (visibleKinds.includes(this.fragment.kind)) this.records.push(this.fragment);
+    this.fragment = this.agent = undefined;
+    this.incomplete = true;
+  }
+
+  private commit(item: TranscriptRecord, terminate: boolean) {
+    this.fragment = undefined;
+    item.terminate = terminate;
+    if (item.kind === 'markdown') {
+      const contentId = identifier(item.data.content_id), executionId = identifier(item.data.execution_id);
+      const source = bodyOf(item);
+      if (this.agent && !this.agent.markdown && contentId && executionId && source) {
+        // Runner can publish one accepted message in several committed chunks.
+        // A terminated or already attributed message is its own occurrence.
+        const end = this.records.length - 1;
+        let start = end;
+        while (start > 0) {
+          const previous = this.records[start - 1];
+          if (previous.kind !== 'agent_message' || previous.sequence !== this.agent.sequence
+            || previous.terminate || previous.markdown) break;
+          start--;
+        }
+        if (this.records[end] === this.agent && start < end) {
+          const chunks = this.records.splice(start, end - start);
+          this.agent.spans = [...chunks.flatMap(chunk => chunk.spans), ...this.agent.spans];
+        }
+        this.agent.markdown = { source, contentId, executionId };
+      }
+      return;
+    }
+    if (item.kind !== 'attachment') this.agent = item.kind === 'agent_message' ? item : undefined;
+    if (visibleKinds.includes(item.kind) || item.kind === 'attachment' || item.kind === 'published_revision')
+      this.records.push(item);
+  }
+
+  finish(incomplete: boolean, status: HistoryReadError['status'] = 'unverified'): HistoryPage {
+    this.flushPartial();
+    const page: HistoryPage = { text: '', incomplete: incomplete || this.incomplete };
+    const messages: HistoryMessage[] = [], attachments: HistoryAttachment[] = [];
+    const publicationRows = this.records.filter(item => item.kind === 'output' || item.kind === 'completion')
+      .flatMap(item => [...bodyOf(item).matchAll(/(?:Revision|리비전) · ([0-9a-f]{7,64})\b/g)].map(match => match[1]));
+    const shown = new Set(publicationRows);
+    let agent: HistoryMessage | undefined;
+    for (const item of this.records) {
+      if (item.kind === 'attachment') {
+        const attachment = historyAttachment(item.data, page.text.length, agent);
+        if (attachment) attachments.push(attachment);
+        continue;
+      }
+      if (item.kind === 'published_revision') {
+        const revision = plain(bodyOf(item)).trim();
+        if (!revision) continue;
+        page.publishedRevision = revision;
+        if (shown.has(revision)) continue;
+        shown.add(revision);
+      }
+      agent = appendRecord(page, item);
+      if (agent) messages.push(agent);
+    }
+    if (!page.text.replace(historySgr, '').trim() && !attachments.length) throw new HistoryReadError(status);
+    if (messages.length) page.messages = messages;
+    if (attachments.length) page.attachments = attachments;
+    return page;
+  }
+}
+
+function appendRecord(page: HistoryPage, item: TranscriptRecord) {
+  const ranges = item.kind === 'agent_message' ? new AgentRanges() : undefined;
+  const start = page.text.length;
+  const boundary = !start || page.text.endsWith('\r\n') || page.text.endsWith('\r\n\x1b[0m');
+  for (const { style, text } of item.spans) {
+    const at = page.text.length;
+    const body = plain(text).replaceAll('\n', '\r\n');
+    const sgr = Object.hasOwn(styles, style) ? styles[style] : '';
+    page.text += body && sgr ? '\x1b[' + sgr + 'm' + body + '\x1b[0m' : body;
+    ranges?.append(at, page.text.length, style, body, boundary);
+  }
+  const ended = item.terminate || /\n(?:\x1b\[0m)?$/.test(page.text.slice(-6));
+  const range = item.markdown ? ranges?.range(true) ?? { start, end: page.text.length }
+    : ended ? ranges?.range(false) : undefined;
+  if (item.terminate) page.text += '\r\n';
+  return range && item.markdown ? { ...range, markdown: item.markdown } : range;
+}
+
+function historyAttachment(data: Record<string, unknown>, at: number, message?: HistoryMessage): HistoryAttachment | undefined {
+  const referenceId = identifier(data.reference_id), executionId = identifier(data.execution_id);
+  if (referenceId) return { at, referenceId };
+  const imageId = identifier(data.image_id);
+  if (!imageId || !/^[a-f0-9]{32}$/.test(imageId) || !executionId) return;
+  const attachment = { at, imageId, executionId };
+  const { start_offset: start, end_offset: end } = data;
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || (start as number) < 0 || (start as number) >= (end as number))
+    return attachment;
+  return { ...attachment, startOffset: start as number, endOffset: end as number,
+    messageStart: message?.markdown?.executionId === executionId ? message.start : undefined };
+}
+
+export async function readHistory(_page: PageSelector, request: (cursor: string) => Promise<FeatureResult>): Promise<HistoryPage> {
   const cursors = new Set<string>();
-  let cursor = '', text = '', incomplete = false, sequence = -1, fragment = '', completed = false;
-  let visible = false, boundary = true;
-  const ranges = new AgentRanges();
-  const snapshot = (incomplete: boolean) => ranges.messages.length
-    ? { text, incomplete, messages: ranges.messages } : { text, incomplete };
-  const partial = (status: HistoryReadError['status'] = 'unverified') => {
-    if (!visible) throw new HistoryReadError(incomplete ? 'incomplete' : status);
-    return snapshot(true);
-  };
+  const transcript = new Transcript();
+  let cursor = '', incomplete = false;
+  const partial = (status?: HistoryReadError['status']) => transcript.finish(true, incomplete ? 'incomplete' : status);
   do {
-    const result = await request(cursor).catch(() => undefined);
+    let result: FeatureResult | undefined;
+    try { result = await request(cursor); }
+    catch { return partial(); }
     if (!result) return partial();
     const { state, phase, reply } = result;
     if (state === 'failure' || state === 'not-sent') return partial('failed');
@@ -230,30 +372,9 @@ export async function readHistory(page: PageSelector, request: (cursor: string) 
       || typeof reply.next_cursor !== 'string' || cursors.has(reply.next_cursor)
       || reply.coverage !== 'observed' && reply.coverage !== 'incomplete') return partial();
     incomplete ||= reply.coverage === 'incomplete';
-    for (const item of reply.items) {
-      if (completed || !item || !allowed.has(item.kind) || !Number.isSafeInteger(item.sequence) || item.sequence < sequence
-        || fragment && (item.kind !== fragment || sequence !== item.sequence)
-        || typeof item.text !== 'string' || typeof item.style !== 'string' || typeof item.final_fragment !== 'boolean'
-        || typeof item.terminate_line !== 'boolean' || item.terminate_line && !item.final_fragment)
-        return partial();
-      if (item.kind !== 'agent_message' || sequence !== item.sequence) ranges.reset();
-      sequence = item.sequence;
-      fragment = item.final_fragment ? '' : item.kind;
-      completed = item.kind === 'completion' && item.final_fragment;
-      const style = item.style.replace(/^class:/, '');
-      const sgr = Object.hasOwn(styles, style) ? styles[style] : '';
-      // Only the renderer can emit terminal controls. Authored text is never a PTY stream.
-      const body = item.text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '').replaceAll('\n', '\r\n');
-      visible ||= !!body.trim();
-      const start = text.length;
-      text += sgr ? '\x1b[' + sgr + 'm' + body + '\x1b[0m' : body;
-      if (item.kind === 'agent_message')
-        ranges.append(start, text.length, style, body, item.terminate_line, boundary);
-      boundary = item.terminate_line;
-      if (boundary) text += '\r\n';
-    }
+    for (const item of reply.items) transcript.append(item);
     cursor = reply.next_cursor;
     cursors.add(cursor);
   } while (cursor);
-  return completed && visible ? snapshot(incomplete) : partial();
+  return transcript.finish(incomplete, incomplete ? 'incomplete' : undefined);
 }

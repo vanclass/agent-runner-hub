@@ -581,27 +581,28 @@ test('parser rotates before payload, preserves modes and styles and accepts dela
     prior: ['original', 'partial'], color: 1, mode: true, id: '1' });
 });
 
-test('A B resumed A C stay separate while continuation and ordinary output stay live', async ({ page }) => {
+test('resumed A rejoins its original page while independent B and C remain separate', async ({ page }) => {
   await setup(page);
   const result = await page.evaluate(async () => {
     const { pages, terminal, send, packet, bind, lines } = window.pagesTest;
     await send(bind(1,'a') + packet('a','original') + bind(2,'b') + packet('b','other')
       + bind(1,'resume') + packet('resume','again') + bind(1,'follow')
       + packet('follow','later',{ occurrence:'resume' }) + 'outside\r\n');
+    const resumed = pages.capture.snapshot();
+    const prefix = resumed.lines.at(0).replace(/\x1b\[[\d;]*m/g, '');
     const direct = !pages.displayTerminal;
     pages.select(1);
-    const viewer = pages.viewer.terminal;
     await send(bind(3,'c') + packet('c','latest'));
     const stable = [pages.index, await lines(), await lines(terminal)];
     const content = [];
-    for (const i of [3,2,1,0]) {
+    for (const i of [2,1,0]) {
       pages.select(i);
       content.push([pages.selector(i).task_number, await lines()]);
     }
-    return { direct, stable, content, reused: viewer === pages.displayTerminal, live: !pages.viewer };
+    return { direct, stable, prefix, content, count: pages.count, live: !pages.viewer };
   });
-  expect(result).toEqual({ direct:true, stable:[2,['other'],['latest']], reused:true, live:true,
-    content:[['1',['original']],['2',['other']],['1',['again','later','outside']],['3',['latest']]] });
+  expect(result).toEqual({ direct:true, stable:[2,['other'],['latest']], prefix:'original', count:3, live:true,
+    content:[['2',['other']],['1',['original','again','later','outside']],['3',['latest']]] });
 });
 
 test('malformed or absent occurrence and replay ranges cannot erase or create pages', async ({ page }) => {
@@ -773,7 +774,7 @@ const richPage = [
   { kind: 'design', data: { title: 'Mockup', sections: cards.data.items } },
 ];
 
-test('cold agent messages use the mixed reader only on demand', async ({ page, context }) => {
+test('cold v2 transcript preserves progress, Markdown, and the mixed reader on demand', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   await setup(page, true);
   await page.evaluate(async markdown => {
@@ -785,9 +786,14 @@ test('cold agent messages use the mixed reader only on demand', async ({ page, c
     const item = (sequence, text, kind = 'agent_message', style = '', final_fragment = true, terminate_line = true) =>
       ({ sequence, text, kind, style, final_fragment, terminate_line });
     const items = [item(1, '**instruction**', 'instruction', 'runner-submitted-card'),
+      item(2, 'VALIDATION_FAILED\n  Details: missing input\n\n  Try again', 'output', 'presentation-failure'),
+      item(2, 'VALIDATION_FAILED\n  Details: different cause', 'output', 'presentation-failure'),
       item(2, '\n', undefined, '', false, false), item(2, 'marker', undefined, 'activity-marker', false, false),
-      item(2, '\n\n' + markdown + '\n'), item(3, '# 한글 😊\n\n> quote\n\n---\n\n~~~js\nlet a\n~~~'),
-      item(4, 'revision', 'published_revision'), item(5, '**done**', 'completion')];
+      item(2, '\n\n' + markdown + '\n'),
+      { ...item(2, markdown, 'markdown', '', true, false), content_id: 'msg', execution_id: 'first' },
+      item(3, '# 한글 😊\n\n> quote\n\n---\n\n~~~js\nlet a\n~~~'),
+      item(4, 'abcdef123456', 'published_revision'), item(4, 'Revision · abcdef123456', 'output'),
+      item(5, '**done**', 'completion')];
     const read = items => readHistory({ run_mode: 'task-run' }, async () => ({
       state: 'accepted', phase: 'completed', reply: { items, coverage: 'observed', next_cursor: '' },
     }));
@@ -812,6 +818,11 @@ test('cold agent messages use the mixed reader only on demand', async ({ page, c
   await expect(reader.locator('pre')).toContainText('let a');
   await expect(reader.locator('li')).toHaveCount(2);
   await expect(reader.locator('.terminal-line').first()).toContainText('**instruction**');
+  await expect(reader.locator('.terminal-line').first()).toContainText('Details: different cause');
+  const transcript = await reader.textContent();
+  expect(transcript.match(/VALIDATION_FAILED/g)).toHaveLength(2);
+  expect(transcript.match(/abcdef123456/g)).toHaveLength(1);
+  expect(transcript.replaceAll('\r\n', '\n')).toContain('missing input\n\n  Try again');
   await expect(reader.locator('.terminal-line').last()).toContainText('**done**');
   await expect(reader).not.toContainText('**WG4');
   await page.setViewportSize({ width: 900, height: 600 });
@@ -846,9 +857,9 @@ test('cold agent messages use the mixed reader only on demand', async ({ page, c
       item(1, '**first** ![local](file:///ignored) <img src=x>'),
       item(2, '**too large** ' + 'x '.repeat(140000)),
       item(3, 'literal **instruction**', 'instruction'),
-      item(4, '**after** ', undefined, '', true, false),
+      item(4, '**after** ', undefined, '', false, false),
       item(4, 'one', undefined, 'presentation-inline-code', false, false),
-      item(4, ' two', undefined, 'presentation-inline-code', true, false),
+      item(4, ' two', undefined, 'presentation-inline-code', false, false),
       item(4, '\n\n' + 'word '.repeat(800) + 'end'),
       item(5, 'done', 'completion'),
     ]);
@@ -3555,20 +3566,17 @@ test('a split commit survives resize and independent work recovers after a prefi
     presentation.terminal.reset();
     await send(bind(2, 'later') + packet('later', 'independent'));
     const after = await lines();
-    // The reset left no captured rows. Rotation retires the empty page and
-    // publishes a diagnostic. Do not read live rows as the missing history.
+    // The reset left no captured rows. Its observed selector still owns the
+    // historical page and its warning must be shown on that page.
     pages.select(1);
-    if (pages.viewer || pages.count !== 1 || pages.index !== 0) throw Error('Empty page retained');
-    const warning = presentation.notifications.entries.find(entry => entry.text.key === 'lifecycle.historyUnverified');
-    if (!warning) throw Error('Missing history diagnostic');
-    const { tr } = await import('/src/hub/i18n.ts');
-    const missing = [tr(warning.text), warning.output ?? ''];
+    if (!pages.viewer || pages.count !== 2 || pages.index !== 1) throw Error('Observed historical page lost');
+    const missing = await lines();
     window.pagesTest.settle(1);
     pages.delete(1, false);
     return { before, direct, count: pages.count, after, missing };
   });
   expect(result).toMatchObject({ before: 1, direct: ['styled'], count: 1, after: ['independent'] });
-  expect(result.missing.join('')).not.toMatch(/styled|independent/);
+  expect(result.missing.join('')).toBe('Terminal history restoration could not be confirmed.');
 });
 
 test('independent work follows the restored page and capacity retires the old selector', async ({ page }) => {
@@ -3622,6 +3630,25 @@ test('late cold history cannot replace a historical selection after rotation', a
     return [pages.count, pages.index, pages.viewer === viewer, await lines()];
   });
   expect(result).toEqual([2, 1, true, ['one']]);
+});
+
+test('an observed active selector survives eviction and additional input', async ({ page }) => {
+  await setup(page);
+  const result = await page.evaluate(async () => {
+    const { pages, control, send, bind, packet } = window.pagesTest;
+    const saved = [];
+    control.recovery = {};
+    pages.bind(control, undefined, false, () => saved.push(pages.savedWorkPages));
+    await send(bind(1, 'original') + packet('original', 'initial request', { end: false }));
+    const active = saved.at(-1)[0];
+    pages.connection.bindings.clear();
+    await send('  steering text\r\n' + 'continuing work\r\n'.repeat(1300));
+    const whileRunning = [pages.count, pages.selector(0) === active.selector];
+    await send(bind(2, 'other') + packet('other', 'independent request'));
+    return { active: active.completed, whileRunning, saved: saved.at(-1).map(row => row.selector.task_number),
+      pages: [pages.selector(0).task_number, pages.selector(1).task_number] };
+  });
+  expect(result).toEqual({ active: false, whileRunning: [1, true], saved: ['1', '2'], pages: ['2', '1'] });
 });
 
 test('workspace persists only the latest surviving selector and clears the last deletion', async ({ page }) => {

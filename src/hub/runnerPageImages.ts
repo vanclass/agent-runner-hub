@@ -2,7 +2,7 @@ import type { Content } from './runnerContent';
 import type { GeneratedImage, RetainedImage } from './runnerImages';
 import { selector, type PageSelector } from './runnerPageStream';
 import { historySource, type HistoryPage } from './runnerPageHistory';
-import { imageNodes, markdown, type InlineImage } from './agentImageReferences';
+import { imageNodes, markdown, resolveImages, type InlineImage } from './agentImageReferences';
 
 export type PageImage = {
   image: GeneratedImage;
@@ -11,9 +11,9 @@ export type PageImage = {
   inline?: { digest: string; node: number };
 };
 export type RetainedPageImages = { page: PageSelector; placements: PageImage[] };
-type Binding = { content: { contentId: string }; image: GeneratedImage; retained: RetainedImage };
+type Binding = { content: { contentId: string }; image?: GeneratedImage; retained: RetainedImage };
 export type HistoryImages = { bindings: Binding[]; inline: Map<number, Map<number, InlineImage>>;
-  figures: Binding['content'][]; unmatchedInline?: boolean };
+  figures: { content: Binding['content']; at: number }[]; protectedImages: Map<number, Set<string>>; unmatchedInline?: boolean };
 
 const digestPattern = /^[a-f0-9]{64}$/;
 const imageId = /^[a-f0-9]{32}$/;
@@ -28,7 +28,7 @@ async function messageDigest(text: string) {
 
 export function captureImages(page: PageSelector, content: Content, save: (placement: PageImage) => void) {
   const { executionId, contentId } = content;
-  if (!identity(executionId) || !identity(contentId) || page.invocation_id && page.invocation_id !== executionId
+  if (!identity(executionId) || !identity(contentId)
     || content.kind !== 'generated_image' && !content.images) return;
   // Hash only image-bearing messages. The workspace keeps the identity and
   // node index without copying the Markdown's original filesystem paths.
@@ -56,8 +56,7 @@ export function retainedPageImages(input: unknown): RetainedPageImages[] | undef
       if (!image || image.source !== 'codex.imageGeneration' || !matches(image.imageId, imageId)
         || !matches(image.sha256, digestPattern) || !['image/png', 'image/gif'].includes(image.mimeType)
         || !positive(image.byteLength) || !positive(image.sourceSequence) || image.outputIndex !== 0
-        || !positive(image.width) || !positive(image.height) || !identity(row.executionId) || !identity(row.contentId)
-        || page.invocation_id && page.invocation_id !== row.executionId) continue;
+        || !positive(image.width) || !positive(image.height) || !identity(row.executionId) || !identity(row.contentId)) continue;
       const inline = row.inline;
       if (inline ? !matches(inline.digest, digestPattern) || !Number.isSafeInteger(inline.node) || inline.node < 0
         : row.contentId !== image.imageId) continue;
@@ -70,8 +69,10 @@ export function retainedPageImages(input: unknown): RetainedPageImages[] | undef
   return pages.length ? pages : undefined;
 }
 
-export async function projectHistoryImages(page: PageSelector, history: HistoryPage, placements: PageImage[]): Promise<HistoryImages> {
-  const output: HistoryImages = { bindings: [], inline: new Map(), figures: [] };
+export async function projectHistoryImages(page: PageSelector, history: HistoryPage, placements: PageImage[] = []): Promise<HistoryImages> {
+  const output: HistoryImages = { bindings: [], inline: new Map(), figures: [], protectedImages: new Map() };
+  const supplied = projectAttachments(page, history, placements, output);
+  placements = placements.filter(row => !supplied.get(row.executionId)?.has(row.image.imageId));
   const wanted = new Set(placements.flatMap(row => row.inline ? [row.inline.digest] : []));
   const matched = new Map<string, { start: number; source: string } | null>();
   if (wanted.size && !history.incomplete) for (const message of history.messages ?? []) {
@@ -107,7 +108,7 @@ export async function projectHistoryImages(page: PageSelector, history: HistoryP
       }
       inline.add(row);
     }
-    if (images.size) output.inline.set(message.start, images);
+    if (images.size && !output.inline.has(message.start)) output.inline.set(message.start, images);
   }
 
   const figures = new Set<string>();
@@ -121,7 +122,41 @@ export async function projectHistoryImages(page: PageSelector, history: HistoryP
     figures.add(key);
     const content = { contentId: row.image.imageId };
     bind(row, content);
-    output.figures.push(content);
+    output.figures.push({ content, at: history.text.length });
   }
   return output;
+}
+
+function projectAttachments(page: PageSelector, history: HistoryPage, saved: PageImage[], output: HistoryImages) {
+  const supplied = new Map<string, Set<string>>();
+  const generated = (history.attachments ?? []).flatMap(row => row.imageId && row.executionId
+    ? [{ ...row, imageId: row.imageId, executionId: row.executionId }] : []);
+  const bind = (content: Binding['content'], executionId: string) => {
+    const image = saved.find(row => row.executionId === executionId && row.image.imageId === content.contentId)?.image;
+    output.bindings.push({ content, image, retained: { page, executionId } });
+    const ids = supplied.get(executionId) ?? new Set<string>();
+    ids.add(content.contentId);
+    supplied.set(executionId, ids);
+  };
+  for (const { start, markdown } of history.messages ?? []) {
+    if (!markdown) continue;
+    const refs = generated.flatMap(row => row.messageStart === start && row.startOffset !== undefined && row.endOffset !== undefined
+      ? [{ image_id: row.imageId, start_offset: row.startOffset, end_offset: row.endOffset }] : []);
+    if (!refs.length) continue;
+    const points = Array.from(markdown.source);
+    output.protectedImages.set(start, new Set(refs.filter(ref => ref.end_offset <= points.length)
+      .map(ref => points.slice(ref.start_offset, ref.end_offset).join(''))));
+    const nodes = resolveImages(markdown.source, refs);
+    if (!nodes) continue;
+    output.inline.set(start, new Map(nodes));
+    nodes.forEach(content => bind(content, markdown.executionId));
+  }
+  for (const row of generated) {
+    if (row.messageStart !== undefined && [...output.inline.get(row.messageStart)?.values() ?? []]
+      .some(content => content.contentId === row.imageId)) continue;
+    const content = { contentId: row.imageId };
+    bind(content, row.executionId);
+    output.figures.push({ content, at: row.at });
+  }
+  return supplied;
 }

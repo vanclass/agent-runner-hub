@@ -153,6 +153,7 @@ export class TaskOperations {
   }
 }
 export type WorkCapability = { version: 1; operations: string[]; run_modes: string[]; origins: string[];
+  history_version?: number;
   max_page_size: number; pending_publication_revision?: boolean;
   product_discussion?: boolean; discussion_run_id?: boolean };
 
@@ -597,7 +598,7 @@ export class RunnerWork {
     this.inventoryUnverified = false;
   }
   get busy() { return this.writing || this.waiting.has('query'); }
-  get historyReady() { return !this.busy && this.transport.available('work.history'); }
+  get historyReady() { return !this.reading && !this.busy && this.transport.available('work.history'); }
   private reading?: { page: PageSelector; result: ReturnType<typeof readHistory> };
   history(page: PageSelector, current: () => boolean) {
     if (this.reading && same(page, this.reading.page)) return this.reading.result;
@@ -665,6 +666,7 @@ export class RunnerWork {
   supports(operation: WorkRequest['operation'], mode: string | null | undefined = this.runMode) {
     const cap = this.capability;
     return !this.closed && cap?.version === 1
+      && (operation !== 'work.history' || cap.history_version === 2)
       && Array.isArray(cap.operations) && Array.isArray(cap.run_modes)
       && cap.operations.includes(operation)
       && (mode ? supportsRunMode(mode) && cap.run_modes.includes(mode)

@@ -44,15 +44,17 @@ async function observeImage(hub, selector, width) {
   return { ms: performance.now() - start, source };
 }
 
-export function historyCase(source, withImages = false) {
+export function historyCase(source, withImages = false, onlyArt = false) {
   let root, expectedImageBytes;
   const signal = (name, mode = '') => writeFile(path.join(root, 'signals', name), mode, { flag: 'wx' });
-  const modes = withImages ? ['direct-run'] : ['direct-run', 'pure-direct-run', 'subagent-run', 'task-run', 'issue-run'];
+  const modes = withImages ? ['direct-run'] : onlyArt ? ['art-run'] : ['direct-run', 'pure-direct-run', 'subagent-run', 'task-run', 'issue-run',
+    'design-run', 'language-run', 'art-run'];
   const inspect = browser => mountedRunner(browser, 'history-status');
   const diagnostic = async browser => console.log(await inspect(browser),
     await readFile(path.join(root, 'signals/error'), 'utf8').catch(() => 'no fixture exception'));
   return defineNativeCase({
-    id: withImages ? 'runner-image-history' : 'runner-page-history', presentation: 'nonactivating', replaceView: true,
+    id: withImages ? 'runner-image-history' : onlyArt ? 'runner-art-history' : 'runner-page-history',
+    presentation: 'nonactivating', replaceView: true,
     async ready(browser, { profile }) {
       if (root) {
         await browser.waitUntil(() => browser.execute(count => document.readyState === 'complete'
@@ -84,14 +86,25 @@ export function historyCase(source, withImages = false) {
       const tabs = [];
       for (const mode of modes) {
         await hub.addRunner();
-        await hub.wait(async () => (await inspect(browser))?.state === 'ready', 'Startup', 60000);
+        await hub.wait(async () => (await inspect(browser))?.state === 'ready', 'Startup', 60000).catch(async error => {
+          const state = await inspect(browser);
+          const status = await browser.execute(() => ({
+            launch: window.__wg3Observation?.launchFailure,
+            notices: [...document.querySelectorAll('.runner-status-stack [role="status"], .runner-status-stack [role="alert"]')]
+              .map(node => node.textContent),
+          }));
+          throw Error(`${error.message} (${mode}): ${JSON.stringify({ state: state?.state, ...status })}`);
+        });
         const { identity } = await inspect(browser);
         const assigned = (await view.activity()).find(row => row.tab === identity.tab);
         await signal(assigned.runner, mode);
         try {
           await hub.wait(async () => {
             const { selector } = await inspect(browser);
-            return selector?.run_mode === mode && (selector.invocation_id ?? selector.direct_turn_id ?? 'latest') === 'latest';
+            const selectorMode = ['design-run', 'language-run'].includes(mode) ? 'subagent-run' : mode;
+            return selector?.run_mode === selectorMode && (mode === 'art-run'
+              ? selector.role_id === 'art_surveyor' && selector.invocation_id === selector.subagent_run_id
+              : (selector.invocation_id ?? selector.direct_turn_id ?? 'latest') === 'latest');
           }, mode, 30000);
         } catch (error) { await diagnostic(browser); throw error; }
         if (withImages) await hub.wait(() => browser.execute(() => {
@@ -99,7 +112,7 @@ export function historyCase(source, withImages = false) {
           return checkpoint?.tabs.some(tab => tab.pageImages?.some(({ placements }) =>
             placements.some(row => row.inline) && placements.some(row => !row.inline)));
         }), 'Completed Direct Work did not record inline and figure placement', 30000);
-        tabs.push(await inspect(browser));
+        tabs.push({ ...await inspect(browser), mode });
       }
       await signal('relaunch');
       return tabs;
@@ -107,11 +120,13 @@ export function historyCase(source, withImages = false) {
     async afterRestart(browser, tabs) {
       const hub = new HubActions(browser);
       const results = [];
-      for (const { identity, selector } of tabs) {
+      for (const { identity, selector, mode } of tabs) {
+        const advisory = ['design-run', 'language-run', 'art-run'].includes(mode);
+        const count = ['direct-run', 'pure-direct-run', 'subagent-run'].includes(mode) ? 3 : 2;
         await hub.selectRunner(identity.tab);
         if (withImages) await watchImageIpc(browser);
         try {
-          await hub.wait(async () => (await inspect(browser))?.count === 2, 'Restored history', 90000);
+          await hub.wait(async () => (await inspect(browser))?.count === count, 'Restored history', 90000);
           const live = await inspect(browser);
           assert.equal(live.index, 0);
           assert.equal(live.current, '1');
@@ -122,7 +137,7 @@ export function historyCase(source, withImages = false) {
             await displayed(hub, 'progress step 11');
           }
           await hub.dom.click('.work-pages button:nth-of-type(4)');
-          await hub.wait(async () => (await inspect(browser))?.text?.includes('17s'), 'Cold page', 90000);
+          await hub.wait(async () => (await inspect(browser))?.text?.includes(advisory ? 'agent answer latest' : '17s'), 'Cold page', 90000);
         } catch (error) { await diagnostic(browser); throw error; }
         if (!results.length) {
           await signal('visible_progress');
@@ -154,19 +169,22 @@ export function historyCase(source, withImages = false) {
         assert.equal(result.identity.tab, identity.tab);
         assert.notEqual(result.identity.session, identity.session);
         assert.deepEqual(result.selector, selector);
-        assert.equal(result.count, 2);
+        assert.equal(result.count, count);
         assert.equal(result.index, 1);
         assert.equal(result.current, '2');
         assert.equal(result.visible, false);
         assert.equal(result.attempts, 0);
         assert.equal(result.card, true);
         assert.ok(result.text.startsWith('  ' + selector.run_mode + ' latest'));
-        assert.doesNotMatch(result.text, /earlier|superseded|unrelated progress/);
-        assert.match(result.text, /original done.*17s/);
+        assert.doesNotMatch(result.text, /earlier/);
+        assert.match(result.text, /Execution progress/);
+        if (advisory) assert.doesNotMatch(result.text, /original done/);
+        else assert.match(result.text, /original done.*17s/);
         if (selector.run_mode === 'issue-run') {
-          assert.match(result.text, /last Reporter/);
-          assert.doesNotMatch(result.text, /agent answer/);
-        } else {
+          assert.match(result.text, /Work Group 1[\s\S]*agent execution[\s\S]*VALIDATION_FAILED[\s\S]*missing input[\s\S]*VALIDATION_FAILED[\s\S]*conflicting revision[\s\S]*Paused[\s\S]*Recovery complete[\s\S]*Resume[\s\S]*Work Group 2/);
+          assert.match(result.text, /superseded[\s\S]*last Reporter/);
+        }
+        {
           assert.equal(result.cold, true);
           assert.match(result.text, /agent answer latest/);
           assert.equal(result.bold, 2);
@@ -184,10 +202,10 @@ export function historyCase(source, withImages = false) {
           }
         }
         if (selector.run_mode === 'task-run') assert.match(result.text, /abcdef1234567890/);
-        if (selector.run_mode !== 'subagent-run') assert.match(result.text, /additional input/);
+        if (!advisory && selector.run_mode !== 'subagent-run') assert.match(result.text, /additional input/);
         results.push(result);
       }
-      if (withImages) return results;
+      if (withImages || onlyArt) return results;
       const result = results[0];
       await hub.selectRunner(result.identity.tab);
       await hub.wait(async () => (await inspect(browser))?.text === result.text, 'History after tab switch');
@@ -229,7 +247,7 @@ export function historyCase(source, withImages = false) {
         await displayed(hub, output);
         const active = await inspect(browser);
         assert.equal(active.current, '1');
-        assert.equal(active.count, 2);
+        assert.equal(active.count, result.count);
         assert.equal(active.attempts, 0);
         await hub.dom.click('.work-pages button:nth-of-type(4)');
         await hub.wait(async () => (await inspect(browser))?.text === result.text, 'Immutable history');

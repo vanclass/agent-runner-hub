@@ -1,6 +1,7 @@
 import type { IBufferCell, Terminal } from '@xterm/xterm';
 import type { IMarker } from '@xterm/xterm';
-import { LiveLines } from './liveLines';
+import { chunkSize, LiveLines } from './liveLines';
+import type { PageSnapshot } from './pageContent';
 
 // 러너 로그에서 화면 위에 보존할 최대 행 수
 export const logScrollback = 10000;
@@ -90,10 +91,23 @@ export class PageCells {
   }
   private readonly scroll;
 
-  constructor(private readonly terminal: Terminal, column: number, private readonly replayStart = () => Infinity) {
+  constructor(private readonly terminal: Terminal, column: number, private readonly replayStart = () => Infinity, prior?: PageSnapshot) {
     this.left = column;
     this.next = terminal.registerMarker();
     this.scroll = terminal.onScroll(() => this.advance());
+    if (prior?.lines.length) {
+      // Continue the logical page without writing old bytes to the live PTY.
+      const lines = prior.lines.slice(-logScrollback);
+      const first = prior.first + prior.lines.length - lines.length;
+      const offset = first % chunkSize;
+      this.lines = new LiveLines([{ start: first - offset, chunks: [Array<string>(offset + 1).fill('')] }], first);
+      for (const [index, text] of lines.entries()) {
+        const hard = index > 0;
+        this.lines.append(text, hard);
+        this.frozen[this.through++] = { hard, length: text.length };
+      }
+      this.hard = first + lines.length;
+    }
   }
 
   advance() {

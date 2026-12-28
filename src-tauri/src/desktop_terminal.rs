@@ -246,8 +246,7 @@ async fn runner_image_read<R: Runtime>(window: Window<R>, state: State<'_, Arc<S
     expected: Option<serde_json::Value>, retained: Option<control::generated_images::RetainedSelector>)
     -> Result<tauri::ipc::InvokeResponseBody, control::generated_images::Failure> {
     let session = state.owned(&id, window.label()).map_err(|_| control::generated_images::Failure::unavailable())?;
-    let retained = retained.map(|selector| expected.clone().map(|image| (selector, image))
-        .ok_or_else(|| control::generated_images::Failure::failed("Missing retained image identity"))).transpose()?;
+    let retained = retained.map(|selector| (selector, expected.clone().unwrap_or(serde_json::Value::Null)));
     tauri::async_runtime::spawn_blocking(move || session.acquire_image(&image_id, retained)?.into_response(expected)).await
         .map_err(|_| control::generated_images::Failure::failed("Image retrieval failed"))?
 }

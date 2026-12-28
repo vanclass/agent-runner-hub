@@ -8,7 +8,7 @@ import type { RunnerLogViewportState } from './runnerLogViewportState';
 import { PageCells } from './runnerPageCells';
 import { retainedMatches } from './retainedMatches';
 import { ActivityStore } from './runnerStructuredActivity';
-import { boundaryLimit, RunnerPageStream, type PageSelector } from './runnerPageStream';
+import { boundaryLimit, RunnerPageStream, type PageSelector, type RetainedWorkPage } from './runnerPageStream';
 import type { RunnerControl } from './runnerControl';
 import { coversPage, HistoryReadError, latestPageAttempt, refersTo, settledForHistory, settledPage, type HistoryPage } from './runnerPageHistory';
 import { same } from './runnerConfigContract';
@@ -24,7 +24,8 @@ export type Cut = { boundary: string; index: number; divider?: string; key?: str
 type RecordState = { key?: string; selector?: PageSelector; completed: boolean; links: Link[];
   history?: HistoryPage; incomplete?: boolean; imageRecords?: PageImage[] };
 type Page = RecordState & { reference?: RecoveryReference; replayMode?: string;
-  top?: number; content?: PageContent; cells?: PageSnapshot; imageOutput?: HistoryImages; releaseImages?: () => void };
+  top?: number; content?: PageContent; cells?: PageSnapshot; imageOutput?: HistoryImages; releaseImages?: () => void;
+  historyAttempt?: string };
 type Span = { writer: string; batch: number; start: Cut; end?: Cut; page: Page };
 export type RunnerPageState = { pages: RecordState[]; selected: number; following: boolean;
   stream?: string; through: number; openings: Record<string, number> };
@@ -60,6 +61,7 @@ export class RunnerPages {
   private needsRead = false;
   private ready?: { stream: string; through: number };
   private live?: Page;
+  private liveOnly?: Page;
   private capture?: PageCells & { assignedTask?: Extract<RecoveryReference, { family: 'task-run' }> };
   private readonly seen = new Set<string>();
   private openings = new Map<string, number>();
@@ -70,6 +72,7 @@ export class RunnerPages {
   private pendingImages?: RetainedPageImages[];
   private savingImages = false;
   private fallback?: PageSelector;
+  private savedInventory?: string;
   private inventoryOwnsReference = false;
   private continuation?: Page;
   private directTurn?: { reference: RecoveryReference; turn: string };
@@ -89,19 +92,28 @@ export class RunnerPages {
     private readonly notifications: RunnerStatusNotifications, private readonly replayStart: () => number) {}
 
   bind(control: RunnerControl, saved: PageSelector | undefined, cold: boolean, save: () => void,
-    images?: RetainedPageImages[]) {
+    images?: RetainedPageImages[], workPages?: RetainedWorkPage[]) {
     this.owner = control;
     control.activityChanged = event => this.connection?.activityChanged(event);
     if (control.recovery) control.recovery.pageReplay = reference => this.preference(reference);
     this.save = save;
     this.pendingImages ??= images;
     this.fallback = saved ?? images?.at(-1)?.page;
-    this.cold = cold && this.fallback ? { selector: this.fallback } : undefined;
+    this.cold = cold && this.fallback && !workPages?.length ? { selector: this.fallback } : undefined;
+    if (workPages?.length && !this.records.length) {
+      this.records = workPages.map(row => ({ ...row, links: [], incomplete: true, cells: { first: 0, lines: [] } }));
+      this.savedInventory = JSON.stringify(workPages);
+    }
     if (!this.cold) this.restoreImagePages();
   }
 
   get latest() {
     return this.fallback;
+  }
+
+  get savedWorkPages() {
+    const pages = this.records.flatMap(({ selector, completed }) => selector ? [{ selector, completed }] : []);
+    return pages.length ? pages : undefined;
   }
 
   get savedImages() {
@@ -157,7 +169,7 @@ export class RunnerPages {
   }
 
   searchSource(identity: object) {
-    if (identity === (this.live ?? this.source)) {
+    if (identity === (this.live ?? this.source) && (!this.live?.history || this.live === this.liveOnly)) {
       const cells = this.live?.content?.active && this.capture?.snapshot();
       const mixed = cells ? this.live?.content?.project(cells) : undefined;
       return { terminal: this.source, mixed, warning: '' };
@@ -172,8 +184,10 @@ export class RunnerPages {
   }
 
   state(): RunnerPageState {
-    return { pages: this.records.map(({ key, selector, completed, links, history, incomplete, imageRecords }) =>
-      ({ key, selector, completed, links, history, incomplete, imageRecords })),
+    // The native attachment checkpoint has a shared size cap. Runner retains
+    // the transcript and can serve it again using the saved selector.
+    return { pages: this.records.map(({ key, selector, completed, links, incomplete, imageRecords }) =>
+      ({ key, selector, completed, links, incomplete, imageRecords })),
       selected: this.selected ? this.records.indexOf(this.selected) : -1,
       following: this.following, openings: Object.fromEntries(this.openings),
       stream: this.connection?.stream ?? this.restoredStream, through: this.through };
@@ -273,6 +287,7 @@ export class RunnerPages {
       this.publish();
     }
     if (this.settle(control)) this.publish();
+    this.loadSelectedHistory();
     const cold = this.cold;
     if (!cold || this.owner !== control) return;
     if (cold.current) {
@@ -292,10 +307,11 @@ export class RunnerPages {
   private async restoreHistory(control: RunnerControl, cold: NonNullable<RunnerPages['cold']>) {
     const { selector } = cold;
     const { sessionId, recovery, work } = control;
-    const generation = control.snapshot.features?.generation;
+    const { features, presentationGeneration, runnerSessionId } = control.snapshot;
     const reference = recovery.saved?.reference;
     const current = () => this.cold === cold && this.owner === control && this.latest === selector
-      && control.sessionId === sessionId && control.snapshot.features?.generation === generation
+      && control.sessionId === sessionId && control.snapshot.features?.generation === features?.generation
+      && control.snapshot.presentationGeneration === presentationGeneration && control.snapshot.runnerSessionId === runnerSessionId
       && same(recovery.saved?.reference, reference) && !control.tabClosing && !work.latestLiveAllocation
       && control.snapshot.state === 'ready' && !recovery.busy && !work.writing;
     cold.current = current;
@@ -303,7 +319,7 @@ export class RunnerPages {
     let history: HistoryPage | undefined;
     const cap = control.snapshot.features?.work;
     let diagnostic: HistoryStatus = !supported && cap?.version === 1 && Array.isArray(cap.operations)
-      && (!cap.operations.includes('work.history') || !cap.run_modes?.includes(selector.run_mode))
+      && (cap.history_version !== 2 || !cap.operations.includes('work.history') || !cap.run_modes?.includes(selector.run_mode))
       ? 'unsupported' : 'unverified';
     try {
       if (supported) history = await work.history(selector, current);
@@ -313,7 +329,7 @@ export class RunnerPages {
     if (!current()) return;
     this.cold = undefined;
     const imageRecords = this.pendingImages?.find(row => same(row.page, selector))?.placements;
-    if (!history?.text.trim()) {
+    if (!history?.text.trim() && !history?.attachments?.length) {
       presentHistory(this.notifications, cold, diagnostic);
       history = imageRecords?.length ? { text: '', incomplete: true } : undefined;
     }
@@ -331,7 +347,13 @@ export class RunnerPages {
     this.pendingImages = undefined;
     if (!saved?.length) return;
     for (const { page: selector, placements } of [...saved].reverse()) {
-      if (same(selector, except) || this.records.some(page => same(page.selector, selector) && page.imageRecords?.length)) continue;
+      if (same(selector, except)) continue;
+      const retained = this.records.find(page => same(page.selector, selector));
+      if (retained) {
+        retained.imageRecords ??= placements;
+        void this.projectImages(retained);
+        continue;
+      }
       const page = { selector, imageRecords: placements, history: { text: '', incomplete: true }, completed: true, links: [] };
       this.records.unshift(page);
       void this.projectImages(page);
@@ -339,15 +361,55 @@ export class RunnerPages {
   }
 
   private async projectImages(page: Page) {
-    if (!page.selector || !page.history || !page.imageRecords?.length) return;
-    const output = await projectHistoryImages(page.selector, page.history, page.imageRecords);
-    if (!this.records.includes(page) || !this.owner) return;
+    const { selector, history } = page;
+    const owner = this.owner;
+    if (!owner || !selector || !history || !page.imageRecords?.length && !history.attachments?.some(row => row.imageId)) return;
+    const output = await projectHistoryImages(selector, history, page.imageRecords);
+    if (this.owner !== owner || page.history !== history || !this.records.includes(page)) return;
     page.imageOutput = output;
     page.releaseImages?.();
-    page.releaseImages = this.owner.images.placeHistory(output.bindings);
+    page.releaseImages = owner.images.placeHistory(output.bindings);
     this.history.remove(page);
     this.refresh();
     this.notify();
+  }
+
+  private loadSelectedHistory() {
+    const page = this.selected, control = this.owner;
+    const selector = page?.selector;
+    const advisory = selector?.run_mode === 'art-run' || selector?.run_mode === 'subagent-run';
+    if (!control || control.tabClosing || control.snapshot.state !== 'ready' || !page || !selector
+      || page === this.live && (!page.completed && !advisory || page === this.liveOnly)
+      || page.history?.text.trim() || this.cold?.current
+      || !control.work.historyReady || !control.work.supports('work.history', selector.run_mode)) return;
+    if (!page.completed && (page.replayMode || page.key && !advisory || !settledForHistory(control, selector))) return;
+    const liveSettled = () => {
+      const allocation = control.work.latestLiveAllocation;
+      return (!allocation || allocation.terminal) && !control.work.writing
+        && (page.completed || advisory && settledForHistory(control, selector));
+    };
+    if (page === this.live && !liveSettled()) return;
+    const { sessionId, snapshot: { features, presentationGeneration, runnerSessionId } } = control;
+    const attempt = JSON.stringify([sessionId, features?.generation, presentationGeneration, runnerSessionId]);
+    if (page.historyAttempt === attempt) return;
+    page.historyAttempt = attempt;
+    const current = () => this.owner === control && this.records.includes(page) && page.selector === selector && page.historyAttempt === attempt
+      && (page !== this.live || liveSettled()) && control.sessionId === sessionId && control.snapshot.features?.generation === features?.generation
+      && control.snapshot.presentationGeneration === presentationGeneration && control.snapshot.runnerSessionId === runnerSessionId
+      && control.snapshot.state === 'ready' && !control.tabClosing;
+    void control.work.history(selector, current).then(history => {
+      if (!current()) return;
+      page.history = history;
+      page.completed = true;
+      void this.projectImages(page);
+      this.publish();
+    }, error => {
+      if (!current() || page.cells?.lines.length && !page.incomplete) return;
+      presentHistory(this.notifications, page, error instanceof HistoryReadError ? error.status : 'failed');
+    }).finally(() => {
+      if (!current() && page.historyAttempt === attempt) page.historyAttempt = undefined;
+      this.loadSelectedHistory();
+    });
   }
 
   private settle(control = this.owner) {
@@ -367,9 +429,20 @@ export class RunnerPages {
       if (page === this.live && latest.work && reference && !latest.uncertain && refersTo(page.selector, reference, latest.work)
         && (!page.reference || reference.family !== 'issue-run')) page.reference = reference;
       const completed = settledPage(page.selector, latest, control);
-      if (completed !== page.completed) { changed = true; page.completed = completed; }
+      if (completed !== page.completed) {
+        changed = true;
+        page.completed = completed;
+        if (!completed && page === this.live) this.clearHistory(page);
+      }
     }
     return changed;
+  }
+
+  private clearHistory(page: Page) {
+    page.history = page.imageOutput = page.historyAttempt = undefined;
+    page.releaseImages?.();
+    page.releaseImages = undefined;
+    if (this.liveOnly === page) this.liveOnly = undefined;
   }
 
   begin(stream?: string) {
@@ -398,9 +471,10 @@ export class RunnerPages {
     this.capture = undefined;
     this.live = this.continuation = undefined;
     this.history.dispose();
-    this.records = restored.filter(page => page.key || page.history?.text.trim() || page.imageRecords?.length);
+    this.records = restored.filter(page => page.key || page.selector || page.history?.text.trim() || page.imageRecords?.length);
     for (const page of this.records) {
       if (!page.key && page.imageRecords?.length) page.history ??= { text: '', incomplete: true };
+      if (!page.key && !page.history) Object.assign(page, { incomplete: true, cells: { first: 0, lines: [] } });
       void this.projectImages(page);
     }
     this.openings = new Map(Object.entries(saved.openings));
@@ -445,10 +519,15 @@ export class RunnerPages {
       this.live.content?.seal();
       this.live.cells = this.capture.finish();
       if (!this.live.cells?.lines.some(line => line.replace(/\x1b\[[\d;]*m/g, '').trim())) {
-        const empty = this.live;
-        this.remove(this.records.indexOf(empty));
-        this.notifications.publish(empty, { tone: 'warning', text: msg('lifecycle.historyUnverified') });
-        discarded = true;
+        if (this.live.selector) {
+          this.live.cells = { first: 0, lines: [] };
+          this.live.incomplete = true;
+        } else {
+          const empty = this.live;
+          this.remove(this.records.indexOf(empty));
+          this.notifications.publish(empty, { tone: 'warning', text: msg('lifecycle.historyUnverified') });
+          discarded = true;
+        }
       } else if (this.following && (this.live.content?.scrollTop !== undefined || this.liveViewport.awayFromLatest())) {
         this.live.top = this.source.buffer.normal.viewportY;
         this.following = false;
@@ -474,11 +553,10 @@ export class RunnerPages {
     const pendingReplay = !page && capture && (capture.assignedTask
       ?? (recovering?.family === 'task-run' || recovering?.family === 'issue-run' ? recovering : undefined));
     const startup = !this.owner?.work?.latestLiveAllocation && (this.cold || recovery?.busy
-      || this.continuation || page?.replayMode || !page && (recovery?.saved?.reference || this.fallback));
+      || this.continuation || page?.replayMode || !page && (recovery?.saved?.reference || this.records.some(record => record.selector) || this.fallback));
     if (!reader && startup) return;
-    if (!reader || !startup && !pendingReplay && (!page || !page.selector && !page.replayMode
-      || page !== this.continuation && (page.completed || !page.reference)))
-      return this.start(key, writer, batch);
+    if (!reader || !page && !startup && !pendingReplay && !this.records.some(record => record.selector))
+      return this.start(key, writer, batch, reader?.bindings.get(boundary)?.page);
     return reader.opening(boundary).then(selector => {
       if (reader !== this.connection) return;
       // A Direct generation can emit startup output before any turn is bound.
@@ -489,13 +567,14 @@ export class RunnerPages {
         && (!this.live || same(this.live.reference, pendingReplay))) {
         page = this.live ?? this.beginReplayPage(pendingReplay, pendingReplay.family);
       }
-      if (!page) return this.start(key, writer, batch);
+      if (!page) return this.start(key, writer, batch, selector);
       if (this.live !== page) return;
       if (selector && page.replayMode && page.reference?.family !== 'direct-run' && coversPage(selector, page.reference)) {
         page.selector = selector;
         page.content ??= new PageContent();
       }
-      if (!selector || !same(selector, page.selector)) return this.start(key, writer, batch);
+      if (!selector || !same(selector, page.selector)) return this.start(key, writer, batch, selector);
+      this.clearHistory(page);
       this.seen.add(key);
       this.openings.set(writer, Math.max(batch, this.openings.get(writer) ?? 0));
       page.key = key;
@@ -503,23 +582,34 @@ export class RunnerPages {
     });
   }
 
-  start(key: string, writer: string, batch: number) {
+  start(key: string, writer: string, batch: number, selector?: PageSelector) {
     if (this.seen.has(key)) return;
     this.cold = undefined;
     this.seen.add(key);
-    const prior = this.records.find(page => page.key === key);
+    const prior = this.records.find(page => page.key === key || selector && same(page.selector, selector));
     this.seal();
     if (this.liveViewport.search.snapshot().open) this.liveViewport.search.close();
     erase(this.source);
     // During attachment replay, cuts of deleted pages still separate bytes.
     if (!prior && batch <= (this.replay.get(writer) ?? 0)) return;
     this.openings.set(writer, Math.max(batch, this.openings.get(writer) ?? 0));
-    this.live = prior ?? { key, completed: false, links: [] };
+    this.live = prior ?? { key, selector, completed: false, links: [] };
     if (!prior) this.records.push(this.live);
-    this.live.content?.clear(this.connection);
-    this.live.content = new PageContent();
+    const continuation = prior && prior.key !== key;
+    const prefix = continuation ? prior.cells : undefined;
+    if (continuation && prior !== this.records.at(-1)) {
+      this.records.splice(this.records.indexOf(prior), 1);
+      this.records.push(prior);
+    }
+    if (!this.live.key) this.live.incomplete = false;
+    this.live.key = key;
+    this.clearHistory(this.live);
+    if (!prefix?.lines.length) {
+      this.live.content?.clear(this.connection);
+      this.live.content = new PageContent();
+    }
     this.live.cells = undefined;
-    this.capture = new PageCells(this.source, this.source.buffer.normal.cursorX, this.replayStart);
+    this.capture = new PageCells(this.source, this.source.buffer.normal.cursorX, this.replayStart, prefix);
     if (this.following && (!prior || prior === this.records.at(-1))) this.selected = this.live;
     this.publish();
   }
@@ -600,11 +690,12 @@ export class RunnerPages {
       const binding = reader?.bindings.get(boundary);
       let link = page.links.find(l => l.writer === writer && l.batch === batch && l.boundary === boundary);
       if (!link && binding && reader?.stream) {
-        if (links >= boundaryLimit || page.selector && JSON.stringify(page.selector) !== JSON.stringify(binding.page)) {
+        if (page.selector && !same(page.selector, binding.page)) {
           page.incomplete = true;
           return false;
         }
         page.selector ??= binding.page;
+        if (links >= boundaryLimit) { page.incomplete = true; return false; }
         link = { writer, batch, boundary, stream: reader.stream };
         page.links.push(link);
         links++;
@@ -618,7 +709,7 @@ export class RunnerPages {
         link.divider = end.divider;
       } else {
         const next = reader?.bindings.get(end.boundary);
-        if (!next || JSON.stringify(next.page) !== JSON.stringify(page.selector)) return true;
+        if (!next || !same(next.page, page.selector)) return true;
       }
       return false;
     });
@@ -691,7 +782,9 @@ export class RunnerPages {
 
   select(index: number) {
     const page = this.records[this.position(index)];
-    if ((!page && index !== 0) || page === this.selected && this.following === (page === this.live)) return;
+    const reviewLive = !!page && page === this.liveOnly;
+    if ((!page && index !== 0) || !reviewLive && page === this.selected && this.following === (page === this.live)) return;
+    if (reviewLive) this.liveOnly = undefined;
     this.selected = page;
     this.following = page === this.live;
     if (!this.source.element) return this.publish();
@@ -704,6 +797,7 @@ export class RunnerPages {
 
   follow() {
     if (this.live?.content) this.live.content.scrollTop = undefined;
+    if (this.live?.completed) this.liveOnly = this.live;
     this.following = true;
     this.selected = this.live;
     this.publish();
@@ -724,13 +818,16 @@ export class RunnerPages {
     let last: PageSelector | undefined;
     for (const page of this.records) if (page.completed && page.selector) last = page.selector;
     this.inventoryOwnsReference ||= !!last;
-    if (this.inventoryOwnsReference && last !== this.fallback) {
-      this.fallback = last;
+    const inventory = JSON.stringify(this.savedWorkPages);
+    if (this.inventoryOwnsReference && last !== this.fallback || inventory !== this.savedInventory) {
+      if (this.inventoryOwnsReference) this.fallback = last;
+      this.savedInventory = inventory;
       this.save?.();
     }
     if (this.slot && (this.records.length || this.through || this.inventoryOwnsReference)) void checkpoint(this.slot, this.state());
     this.refresh();
     this.notify();
+    this.loadSelectedHistory();
   }
 
   private cancelFrame() {
@@ -784,12 +881,13 @@ export class RunnerPages {
   }
 
   private refresh() {
-    this.history.show(this.source, this.selected === this.live ? undefined : this.selected);
+    const page = this.selected;
+    this.history.show(this.source, page === this.live && (!page?.history || page === this.liveOnly) ? undefined : page);
   }
 
   mixed() {
     const page = this.selected;
-    if (page !== this.live) return this.viewer?.mixed;
+    if (page !== this.live || this.viewer) return this.viewer?.mixed;
     if (!page?.content?.active) return;
     const cells = this.capture?.snapshot();
     return cells && page.content.project(cells);

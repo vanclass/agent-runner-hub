@@ -16,7 +16,7 @@ type Props = { content: Content; copy: (text: string) => void; fallback: React.R
   readMarkdown?: Block['readMarkdown'] };
 
 function agentDocument(source: string, copy: Props['copy'], images?: Content['images'],
-  tokens = parseDocument(source), blockOrdinaryImages?: boolean) {
+  tokens = parseDocument(source), blockOrdinaryImages?: boolean, protectedImages?: ReadonlySet<string>) {
   const document = renderParsedDocument(tokens, text =>
     <button type="button" className="code-copy" aria-label={t('preview.copy')} title={t('preview.copy')}
       onClick={() => copy(text)}>⧉</button>, images,
@@ -39,6 +39,7 @@ function agentDocument(source: string, copy: Props['copy'], images?: Content['im
         return reference?.kind === 'local' ? localReferenceKey(reference.target) : undefined;
       },
       image: blockOrdinaryImages ? undefined : (href, label, raw, protectedKeys) => {
+        if (protectedImages?.has(raw)) return <span>{raw}</span>;
         const reference = agentReference(href, raw);
         if (reference?.kind === 'local' && protectedKeys.has(localReferenceKey(reference.target))) return <span>{raw}</span>;
         return reference?.kind === 'local' && previewFormat(reference.target)?.category === 'image'
@@ -59,31 +60,40 @@ const AgentMessage = memo(function AgentMessage({ content, copy, fallback, readM
     [content, copy, readMarkdown]) ?? fallback;
 });
 
-export function historyOutput(history: HistoryPage, copy: Props['copy'], suffix: string, images?: HistoryImages) {
+export function historyOutput(history: HistoryPage, copy: Props['copy'], suffix: string, images?: HistoryImages, long = false) {
   const output: React.ReactNode[] = [];
   let cursor = 0;
+  let nextFigure = 0;
+  const figures = images?.figures ?? [];
   function ordinary(end: number, tail = '') {
     if (cursor >= end && !tail) return;
     // TerminalLine expects absolute, reset-prefixed styles. History SGR
     // comes exclusively from the sanitized assembly, never user input.
     const line = (history.text.slice(cursor, end) + tail).replace(/\x1b\[(?!0m)/g, '\x1b[0;');
     output.push(<TerminalLine key={'row' + cursor} line={line} theme={{}} />);
+    cursor = end;
+  }
+  function figuresThrough(end: number) {
+    while (nextFigure < figures.length && figures[nextFigure].at <= end) {
+      const { at, content } = figures[nextFigure];
+      if (at > cursor) ordinary(at);
+      output.push(<GeneratedImageOutput key={'figure' + nextFigure++} content={content} />);
+    }
   }
   for (const message of history.messages ?? []) {
     const source = historySource(history, message);
     const document = source?.trim() && agentDocument(source, copy, images?.inline.get(message.start),
-      undefined, images?.unmatchedInline);
+      undefined, images?.unmatchedInline, images?.protectedImages.get(message.start));
     if (!document) continue;
-    const start = message.start + (message.framed ? 4 : 0);
-    ordinary(start ? start - 2 : 0);
+    const start = message.start;
+    figuresThrough(start);
+    ordinary(start);
     output.push(<Fragment key={start}>{document}</Fragment>);
-    cursor = message.end + (message.framed ? 0 : 2);
+    cursor = message.end;
   }
-  if (!output.length && !images?.figures.length) return;
+  if (!long && !output.length && !figures.length) return;
+  figuresThrough(history.text.length);
   ordinary(history.text.length, suffix);
-  images?.figures.forEach((content, index) => {
-    output.push(<GeneratedImageOutput key={'figure' + index} content={content} />);
-  });
   return output;
 }
 

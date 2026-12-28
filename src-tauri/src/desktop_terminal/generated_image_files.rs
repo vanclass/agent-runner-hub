@@ -31,7 +31,7 @@ impl RetainedSelector {
             api_version: 1, page: self.page.clone(), cursor: String::new(),
         };
         if self.execution_id.is_empty() || self.execution_id.len() > 256
-            || self.page.get("invocation_id").is_some_and(|id| id != &self.execution_id)
+            || self.execution_id.chars().any(char::is_control)
             || request.validate().is_err() {
             return Err(Failure::failed("Invalid retained image selector"));
         }
@@ -59,7 +59,9 @@ pub fn locate_response(request: &Request, cap: &Capability, packet: &Value, stat
         });
     }
     let image = Metadata::read(packet, cap)?;
-    if &image.image_id != image_id || json!(image) != *expected
+    // History can supply just the page, producing execution and image ID. Its
+    // authenticated lookup supplies the registration used to verify the bytes.
+    if &image.image_id != image_id || ((!expected.is_null() || retained.is_none()) && json!(image) != *expected)
         || !binding_matches(&image, &packet["binding"], retained.as_ref(), session) {
         return Err(Failure::failed("Image metadata or binding did not match the requested identity"));
     }

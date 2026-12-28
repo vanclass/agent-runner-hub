@@ -1,6 +1,33 @@
 use super::*;
 
 #[test]
+fn work_history_v2_projects_cursor_and_metadata_without_reordering() {
+    let mut capability = cap();
+    capability["operations"] = json!(["work.history"]);
+    capability["history_version"] = json!(2);
+    let projected = json!(work::Capability::read(&capability).unwrap());
+    assert_eq!(projected["history_version"], 2);
+    let request: work::Request = serde_json::from_value(json!({"operation":"work.history", "api_version":1,
+        "page":{"run_mode":"issue-run", "issue_run_id":"exact"}, "cursor":"first"})).unwrap();
+    assert!(request.validate().is_ok());
+    let mut reply = packet(3, "accepted", "completed");
+    reply["coverage"] = json!("observed");
+    reply["next_cursor"] = json!("second");
+    reply["items"] = json!([
+        {"sequence":8,"kind":"markdown","style":"","text":"🚀 **source**",
+            "final_fragment":true,"terminate_line":false,"content_id":"message","execution_id":"successor"},
+        {"sequence":8,"kind":"attachment","style":"","text":"",
+            "final_fragment":true,"terminate_line":false,"image_id":"image","execution_id":"successor",
+            "start_offset":2,"end_offset":9},
+        {"sequence":7,"kind":"attachment","style":"","text":"",
+            "final_fragment":true,"terminate_line":false,"reference_id":"issue-reference"}
+    ]);
+    let result = json!(request.response(&reply, 3).unwrap());
+    assert_eq!(result["items"], reply["items"]);
+    assert_eq!(result["next_cursor"], reply["next_cursor"]);
+}
+
+#[test]
 fn product_observations_retain_binding_and_nullable_checkpoint() {
     let target = json!({"project":"Example","generation":"g","product":"Client","product_id":"p",
         "root":"Client","checkout":"D:/sample","settings_generation":4});
