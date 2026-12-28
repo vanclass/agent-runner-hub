@@ -38,6 +38,8 @@ async function mountStack(page) {
         if (name === 'plugin:event|listen') { listeners.set(args.handler, args.event); return args.handler; }
         if (name === 'plugin:event|unlisten') { listeners.delete(args.eventId); return; }
         if (name === 'desktop_notifications_ready') { window.toastFixture.ready = true; return; }
+        if (name === 'desktop_notifications_dismissing') return window.toastFixture.emit(
+          'desktop-notification-observation', { kind: 'dismiss', ...args });
         if (name === 'desktop_notifications_region') {
           window.toastFixture.regionCalls++;
           window.toastFixture.regions = args.regions;
@@ -282,6 +284,11 @@ test('Close follows queue eligibility without starting, retrying or capturing ac
   await expect(cards).toHaveCount(0);
   expect(await page.evaluate(() => window.queueProbe.captures)).toEqual(['active', 'cancel', 'next']);
   expect(await page.evaluate(() => window.queueProbe.runs)).toEqual(['active', 'next']);
+  const logs = await page.evaluate(() => window.queueProbe.log);
+  const cancelled = logs.find(row => row.code === 'WORK_POPUP_RESERVED' && row.target.endsWith('position/1')).target.split(' ')[0];
+  expect(logs.find(row => row.code === 'WORK_POPUP_REMOVED' && row.target === cancelled).actual).toMatch(/^cancelled /);
+  expect(logs.filter(row => row.code === 'WORK_POPUP_SETTLED').map(row => row.actual)).toEqual([
+    expect.stringMatching(/^failed unexpectedFailure retained /), expect.stringMatching(/^interrupted unexpectedFailure retained /)]);
 });
 
 test('losing an event retires the open menu even when promotion reuses its slot', async ({ page }) => {
@@ -361,7 +368,13 @@ for (const outcome of ['completed', 'failed', 'interrupted']) {
     await page.evaluate(value => window.queueProbe.finish(value), outcome);
     await expect.poll(() => page.evaluate(() => window.queueProbe.state.action)).toBeNull();
     expect(await page.evaluate(() => window.queueProbe.runs)).toEqual(['old']);
-    if (outcome === 'failed') expect(await page.evaluate(() => window.queueProbe.log[0].runner)).toBe('runner-old');
+    const retired = await page.evaluate(() => window.queueProbe.log.filter(row =>
+      ['WORK_POPUP_REMOVED', 'WORK_POPUP_SETTLED'].includes(row.code)));
+    expect(retired.map(row => row.actual)).toEqual([expect.stringMatching(/^replaced by\//),
+      expect.stringContaining('already-removed')]);
+    expect(retired[1].target).toBe(retired[0].target + ' attempt/1');
+    if (outcome === 'failed') expect(await page.evaluate(() =>
+      window.queueProbe.log.find(row => row.code === 'ACTION_FAILED').runner)).toBe('runner-old');
     await expect(card.locator('time')).toBeVisible();
     await card.click();
     await expect(card).toBeDisabled();
@@ -386,6 +399,7 @@ test('a fresh click during movement waits for the executing predecessor', async 
   await mountQueue(page);
   await page.evaluate(() => {
     const p = window.queueProbe;
+    p.log.push = () => { throw new Error('diagnostic sink unavailable'); };
     p.show('active', 1);
     p.show('peer');
     p.click('active');

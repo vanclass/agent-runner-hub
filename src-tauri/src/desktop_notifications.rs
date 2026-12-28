@@ -271,7 +271,7 @@ fn update_position<R: Runtime>(app: &AppHandle<R>, reset: bool) {
     succeeded(app, "update-window");
     if reset {
         let _ = toast.run_on_main_thread(menu::clear);
-        apply_shape(app, hwnd.0, Vec::new(), settings.display);
+        apply_shape(app, hwnd.0, Vec::new(), &settings, true);
     } else if unsafe { IsWindowVisible(hwnd.0) } != 0 {
         position(app, &settings, hwnd.0);
     }
@@ -369,7 +369,7 @@ pub fn desktop_notifications_region<R: Runtime>(window: Window<R>, regions: Vec<
         }) {
             close_menu(&toast, key, Err(error));
         }
-        apply_shape(app, hwnd.0, regions, settings.display);
+        apply_shape(app, hwnd.0, regions, &settings, false);
         if raise { order_topmost(app, hwnd.0, settings.display); }
     }).map_err(|e| e.to_string())
 }
@@ -399,8 +399,16 @@ fn order_topmost<R: Runtime>(app: &AppHandle<R>, hwnd: HWND, display: Option<u32
         cause: win32_cause("SetWindowPos topmost"), display, monitor });
 }
 
-fn apply_shape<R: Runtime>(app: &AppHandle<R>, hwnd: HWND, regions: Vec<CardRect>, display: Option<u32>) {
-    match shape(hwnd, regions) {
+fn apply_shape<R: Runtime>(app: &AppHandle<R>, hwnd: HWND, regions: Vec<CardRect>, settings: &PopupSettings, reset: bool) {
+    let display = settings.display;
+    let count = regions.len();
+    let hidden = || {
+        let Ok(time) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) else { return };
+        let _ = app.emit_to(EventTarget::webview_window(MAIN), "desktop-notification-observation",
+            serde_json::json!({ "kind": "hidden", "at": time.as_millis() as u64,
+                "generation": settings.generation, "regions": count, "reset": reset }));
+    };
+    match shape(hwnd, regions, hidden) {
         Ok(()) => succeeded(app, "apply-region"),
         Err(cause) => {
             let monitor = app.get_webview_window(TOASTS).and_then(|win| win.current_monitor().ok().flatten())
@@ -410,7 +418,7 @@ fn apply_shape<R: Runtime>(app: &AppHandle<R>, hwnd: HWND, regions: Vec<CardRect
     }
 }
 
-fn shape(hwnd: HWND, cards: Vec<CardRect>) -> Result<(), String> {
+fn shape(hwnd: HWND, cards: Vec<CardRect>, on_hidden: impl FnOnce()) -> Result<(), String> {
     let mut outer = RECT::default();
     let mut client = RECT::default();
     let mut origin = POINT::default();
@@ -466,7 +474,17 @@ fn shape(hwnd: HWND, cards: Vec<CardRect>) -> Result<(), String> {
         SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | visibility) } == 0 {
         return Err(win32_cause(if visible { "SetWindowPos show" } else { "SetWindowPos hide" }));
     }
+    if !visible && unsafe { IsWindowVisible(hwnd) } == 0 { on_hidden(); }
     result
+}
+
+#[tauri::command]
+pub fn desktop_notifications_dismissing<R: Runtime>(window: Window<R>, event_id: String,
+    generation: u32, remaining: u32, at: u64) -> Result<(), String> {
+    require_toast(&window)?;
+    window.emit_to(EventTarget::webview_window(MAIN), "desktop-notification-observation",
+        serde_json::json!({ "kind": "dismiss", "eventId": event_id, "generation": generation,
+            "remaining": remaining, "at": at })).map_err(|e| e.to_string())
 }
 
 #[derive(serde::Deserialize, serde::Serialize)]

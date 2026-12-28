@@ -45,6 +45,8 @@ export async function exportTransport(page, transport) {
       if (fixture.renderStack) {
         if (command === 'desktop_notifications_ready') { fixture.stackReady = true; return; }
         if (command === 'desktop_notifications_region') return;
+        if (command === 'desktop_notifications_dismissing') return window.exportEvent(
+          'desktop-notification-observation', { kind: 'dismiss', ...args });
         if (command === 'desktop_notifications_click') return window.exportEvent('desktop-notification-clicked', args);
       }
       if (command === 'desktop_notifications_open') return window.exportEvent('desktop-notifications-ready');

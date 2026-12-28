@@ -57,7 +57,7 @@ export function useWorkNotificationPopups(dismiss: DesktopNotificationQueue['dis
             return session && (category !== 'userRequest' || !session.view.closing && session.control.observationFresh
               && session.control.snapshot.runnerSessionId === work.runnerSessionId && work.requestActive?.());
           };
-          if (!currentTab()) return { outcome: 'completed' };
+          if (!currentTab()) return { outcome: 'completed', reason: 'inactive-tab' };
           let localResult: PopupActionOutcome = { outcome: 'completed' };
           let clipboardFailed = false;
           if (completion && (desktopWorkCopyRevision || sendRevision) && revision) {

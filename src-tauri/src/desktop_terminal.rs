@@ -45,7 +45,7 @@ pub fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
         desktop_notifications::desktop_notifications_open, desktop_notifications::desktop_notifications_ready,
         desktop_notifications::desktop_notification_displays, desktop_notifications::desktop_notifications_settings,
         desktop_notifications::desktop_notifications_region, desktop_notifications::desktop_notifications_click,
-        desktop_notifications::desktop_notifications_client_failure,
+        desktop_notifications::desktop_notifications_client_failure, desktop_notifications::desktop_notifications_dismissing,
         crate::work_completion_url::work_completion_url,
         shutdown_hub, video_export_exit, hub_window::configure_hub_tray, hub_window::activate_hub, project_management::project_management_open,
         project_management::project_management_appearance, project_management::project_management_destination,

@@ -1879,8 +1879,12 @@ test('resolution cancels a reserved Runner request and preserves the other incid
     });
   });
   await expect.poll(async () => (await cards())[1]?.waiting).toBe(1);
+  const reserved = (await cards())[1].eventId;
   await observe({ restart_confirmation_required: false });
   await expect.poll(cards).toMatchObject([{ id: first.id }]);
+  await expect.poll(() => page.evaluate(event => window.__nativeFixture.logRecords.find(row =>
+    row.code === 'WORK_POPUP_REMOVED' && row.target === 'event/' + event)?.actual, reserved))
+    .toMatch(/^feature-invalidated /);
   await page.evaluate(() => window.exportFixture.finishAction());
   await expect.poll(cards).toEqual([]);
   expect(await page.evaluate(() => window.exportFixture.actions)).toHaveLength(1);

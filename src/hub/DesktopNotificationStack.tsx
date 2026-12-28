@@ -159,6 +159,7 @@ function ToastCards({ state }: { state: DesktopToastState }) {
   const [{ height, scale }, setViewport] = useState(viewport);
   const [shown, setShown] = useState<DesktopNotificationCard[]>([]);
   const host = useRef<HTMLDivElement>(null);
+  const dismissingEvents = useRef(new Set<string>());
   const capacity = Math.max(0, Math.floor((height + gap) / (cardHeight + gap)));
   const processingId = state.action?.cardId;
   const time = new Intl.DateTimeFormat(state.language, { hour: 'numeric', minute: '2-digit' });
@@ -177,6 +178,19 @@ function ToastCards({ state }: { state: DesktopToastState }) {
   useLayoutEffect(() => {
     setShown(current => visibleCards(current, state.cards, capacity, processingId));
   }, [state.cards, capacity, processingId]);
+  useLayoutEffect(() => {
+    const current = new Set<string>();
+    for (const button of host.current!.querySelectorAll<HTMLElement>('.work-toast-card.dismissing')) {
+      const eventId = button.dataset.event;
+      if (!eventId) continue;
+      current.add(eventId);
+      if (!dismissingEvents.current.has(eventId)) {
+        void invoke('desktop_notifications_dismissing', { eventId, generation: state.generation,
+          remaining: state.cards.length, at: Date.now() }).catch(() => {});
+      }
+    }
+    dismissingEvents.current = current;
+  }, [shown, state.cards, state.generation]);
   useLayoutEffect(() => {
     const stack = host.current!;
     // React may reinsert a promoted slot. Resolve its old bottom before starting the move.
@@ -238,7 +252,7 @@ function ToastCards({ state }: { state: DesktopToastState }) {
           t('desktopNotifications.dismissHint')].join('\n');
       const presentation = processing ? ' processing' : waiting ? ' waiting' : '';
       return <div className="work-toast-slot" key={slot(card)}>
-        <button key={card.id} type="button" data-card={card.id}
+        <button key={card.id} type="button" data-card={card.id} data-event={card.eventId}
           className={'work-toast-card' + presentation + (dismissing ? ' dismissing' : '')}
           data-outcome={result?.outcome} title={tooltip} disabled={dismissing || processing}
           onClick={() => { if (!outsidePress.current && !waiting) click(card.id, 'execute'); }}

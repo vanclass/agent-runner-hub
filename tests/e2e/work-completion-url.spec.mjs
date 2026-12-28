@@ -784,6 +784,7 @@ for (const count of [2, 3]) test(`Send Revision keeps ${count} clicked cards vis
 
   const revisions = ['A', 'B', 'C'].slice(0, count);
   const cardIds = [];
+  const events = [];
   const card = index => page.locator('[data-card=' + JSON.stringify(cardIds[index]) + ']');
   const rendered = page.locator('[data-card]');
   const requests = () => page.evaluate(() => window.exportFixture.actions
@@ -792,6 +793,7 @@ for (const count of [2, 3]) test(`Send Revision keeps ${count} clicked cards vis
     await publish(page, id, (index + 1) * 10, revision);
     await expect(rendered).toHaveCount(index + 1);
     cardIds.push(await rendered.nth(index).getAttribute('data-card'));
+    events.push(await rendered.nth(index).getAttribute('data-event'));
     await expect(card(index)).toBeVisible();
   }
   // The visible popup drives the queue through the desktop click bridge.
@@ -813,6 +815,20 @@ for (const count of [2, 3]) test(`Send Revision keeps ${count} clicked cards vis
   }
   await expect(rendered).toHaveCount(0);
   expect(await requests()).toEqual(revisions);
+  await home(page);
+  const rows = page.locator('.hub-log-message.normal');
+  for (const [index, event] of events.entries()) {
+    const entry = code => rows.filter({ hasText: code }).filter({ hasText: 'event/' + event });
+    await expect(entry('WORK_POPUP_RESERVED')).toContainText('position/' + index);
+    if (index === 1) await expect(entry('WORK_POPUP_RESERVED')).toContainText(`head/${events[0]} next/${event}`);
+    await expect(entry('WORK_POPUP_EXECUTING')).toContainText('attempt/1');
+    await expect(entry('WORK_POPUP_SETTLED')).toContainText('completed removed/settlement head/' + (events[index + 1] ?? 'none'));
+    await expect(entry('WORK_POPUP_DISMISSING')).toContainText('remaining/' + (count - index - 1));
+    const codes = await page.evaluate(event => window.__nativeFixture.logRecords
+      .filter(row => row.target.includes('event/' + event)).map(row => row.code), event);
+    expect(codes).toEqual(['WORK_POPUP_RESERVED', 'WORK_POPUP_EXECUTING', 'WORK_POPUP_BROWSER_INVOKED',
+      'WORK_POPUP_SETTLED', 'WORK_POPUP_DISMISSING']);
+  }
 });
 
 test('Send Revision uses each replaced publication and ignores the interrupted event', async ({ page }) => {
@@ -1243,8 +1259,11 @@ test('completion URL popup uses click-time originating tab and captured publicat
     'revision send/invoked route/reused delivery/unknown',
     'url navigation/identity_mismatch route/reused',
   ]);
+  const lifecycle = await page.evaluate(() => window.__nativeFixture.logRecords.filter(
+    row => row.operation === 'desktop-work-popup/lifecycle'));
+  expect(lifecycle.length).toBeGreaterThan(0);
   for (const secret of [conversation, projectConversation, ordinary, revision, 'target-unavailable', 'private-']) {
-    expect(JSON.stringify(logs)).not.toContain(secret);
+    expect(JSON.stringify([...logs, ...lifecycle])).not.toContain(secret);
   }
   await click('dismiss');
   await expect.poll(cards).toEqual([]);

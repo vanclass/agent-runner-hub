@@ -393,10 +393,22 @@ export const desktopWorkToastsCase = defineNativeCase({
     assert.equal(await hubMonitor(), primary.name);
     await configure(browser, secondaryDisplay.number);
     await openToasts(browser);
-    await sendCards(browser, [{ id: 'work', title: 'Placement probe', heading: 'Task Published', marker: 'idle',
-      completedAt: Date.now() }, { id: 'project', title: 'Game · Settings · Partial', heading: 'Project Management',
-      marker: 'attention', completedAt: Date.now() }]);
+    const cards = [{ id: 'work', eventId: randomUUID(), title: 'Placement probe', heading: 'Task Published', marker: 'idle',
+      completedAt: Date.now() }, { id: 'project', eventId: randomUUID(), title: 'Game · Settings · Partial',
+      heading: 'Project Management', marker: 'attention', completedAt: Date.now() }];
+    await sendCards(browser, cards);
     const shownOnSecondary = await placement(browser, secondary);
+    await sendCards(browser, []);
+    await browser.waitUntil(async () => !await command(browser, 'plugin:window|is_visible', { label: toast }),
+      { timeout: commandMs });
+    await browser.waitUntil(async () => {
+      const { records } = await command(browser, 'hub_log', { request: { retentionDays: 30, event: null } });
+      const dismissing = records.filter(row => row.code === 'WORK_POPUP_DISMISSING');
+      return cards.every(card => dismissing.filter(row => row.target === 'event/' + card.eventId).length === 1)
+        && records.some(row => row.code === 'WORK_POPUP_HIDDEN' && row.actual.startsWith('region regions/0 clipped/empty '));
+    }, { timeout: commandMs });
+    await sendCards(browser, cards);
+    await placement(browser, secondary);
     assert.equal(secondaryDisplay.name, secondary.name.split('\\').at(-1));
     await configure(browser, primaryDisplay.number, true, 0, secondaryDisplay.name);
     await placement(browser, secondary);
@@ -455,7 +467,9 @@ export const desktopWorkToastsCase = defineNativeCase({
     await browser.waitUntil(async () => {
       const { records } = await command(browser, 'hub_log', { request: { retentionDays: 30, event: null } });
       return records.filter(record => record.code === 'WORK_POPUP_REGION_FAILED').length === 2
-        && records.filter(record => record.code === 'WORK_POPUP_REGION_DISPATCH_FAILED').length === 2;
+        && records.filter(record => record.code === 'WORK_POPUP_REGION_DISPATCH_FAILED').length === 2
+        && ['region regions/1', 'settings-reset regions/0'].every(detail => records.some(record =>
+          record.code === 'WORK_POPUP_HIDDEN' && record.actual.startsWith(detail + ' clipped/empty ')));
     }, { timeout: commandMs });
     assert.equal(await hubMonitor(), primary.name);
     return { primaryDisplay, secondaryDisplay, shownOnSecondary, movedToPrimary, unavailable, unavailableFallback,

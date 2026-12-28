@@ -29,10 +29,10 @@ type RetainedOutcome = {
   reason: 'browserDeparted' | 'checkConversation' | 'existingDraft' | 'browserFailed'
     | 'clipboardFailed' | 'activationFailed' | 'projectFailed' | 'archiveFailed' | 'unexpectedFailure';
 };
-export type PopupActionOutcome = { outcome: 'completed' } | RetainedOutcome;
+export type PopupActionOutcome = { outcome: 'completed'; reason?: 'stale-request' | 'inactive-tab' } | RetainedOutcome;
 
 export type DesktopNotificationCard = NotificationContent & {
-  id: string; completedAt: number; result?: RetainedOutcome; waiting?: number;
+  id: string; eventId: string; completedAt: number; result?: RetainedOutcome; waiting?: number;
   promotedSlot?: string;
 };
 
@@ -75,6 +75,23 @@ type QueueState = {
   cards: readonly QueuedNotification[];
   actions: readonly Action[];
 };
+
+function actionId(action?: Action) {
+  return action ? action.card?.event.id ?? 'open-page' : 'none';
+}
+
+function queueEvidence(queue: QueueState) {
+  return `head/${actionId(queue.actions[0])} next/${actionId(queue.actions[1])}`
+    + ` pending/${Math.max(0, queue.actions.length - 1)} cards/${queue.cards.length}`;
+}
+
+function lifecycle(log: HubLog, code: string, target: string, actual: string, at = Date.now()) {
+  try {
+    void Promise.resolve(log.record({ component: 'system', operation: 'desktop-work-popup/lifecycle',
+      code: 'WORK_POPUP_' + code, target, actual: actual + ' at/' + at, runner: '',
+      expected: 'confirmed-outcome', nextAction: 'none' })).catch(() => {});
+  } catch { /* Observation must never interrupt delivery. */ }
+}
 
 export type DesktopToastState = {
   theme: 'light' | 'black';
@@ -136,12 +153,13 @@ export function useDesktopNotifications(theme: DesktopToastState['theme'], langu
   }, [log]);
 
   const runPopup = useCallback(async ({ card, execute, isCurrent }: PopupRequest): Promise<PopupActionOutcome> => {
-    if (!isCurrent()) return { outcome: 'completed' };
+    if (!isCurrent()) return { outcome: 'completed', reason: 'stale-request' };
     const identity = `event/${card.event.id} attempt/${++card.event.attempt}`;
+    lifecycle(log, 'EXECUTING', identity, queueEvidence(currentQueue.current));
     const reportClick = (failure: PopupFailure) => {
       if (failure.operation !== 'completion-url') return report(failure, false, card.notice);
       try {
-        report({ ...failure, evidence: [`Chrome ${identity}`, failure.evidence].filter(Boolean).join(' ') }, false, card.notice);
+        report({ ...failure, evidence: [`Chrome ${identity} at/${Date.now()}`, failure.evidence].filter(Boolean).join(' ') }, false, card.notice);
       } catch { /* Diagnostic failures cannot change the popup result. */ }
     };
     try {
@@ -150,11 +168,13 @@ export function useDesktopNotifications(theme: DesktopToastState['theme'], langu
       reportClick({ operation: 'handle-click', code: 'WORK_POPUP_CLICK_ACTION_FAILED', cause: 'Notification action rejected' });
       return { outcome: 'failed', reason: 'unexpectedFailure' };
     }
-  }, [report]);
+  }, [report, log]);
 
   const enqueue = useCallback((request: Action) => {
     const current = currentQueue.current;
     updateQueue({ ...current, actions: [...current.actions, request] });
+    if (request.card) lifecycle(log, 'RESERVED', `event/${request.card.event.id} position/${current.actions.length}`,
+      queueEvidence(currentQueue.current));
     if (current.actions.length) return;
 
     // Only the empty-to-occupied transition starts a drain. Re-read the tail after each await.
@@ -166,17 +186,23 @@ export function useDesktopNotifications(theme: DesktopToastState['theme'], langu
         let next = cards;
         if (active.card) {
           const card = active.card;
-          const retained = result && result.outcome !== 'completed' && active.isCurrent() && !active.invalidated
+          const stale = result && result.outcome !== 'completed' && !active.isCurrent();
+          const retained = result && result.outcome !== 'completed' && !stale && !active.invalidated
             ? { ...card, result } : undefined;
           next = retained ? cards.map(item => item === card ? retained : item) : cards.filter(item => item !== card);
+          const disposition = !cards.includes(card) ? 'already-removed' : retained ? 'retained'
+            : active.invalidated ? 'removed/feature-invalidated' : stale ? 'removed/stale-request' : 'removed/settlement';
+          lifecycle(log, 'SETTLED', `event/${card.event.id} attempt/${card.event.attempt}`,
+            [result?.outcome, result?.reason, disposition,
+              queueEvidence({ cards: next, actions: pending })].filter(Boolean).join(' '));
         }
         updateQueue({ cards: next, actions: pending });
       }
     }
     void drain();
-  }, [runPopup, updateQueue]);
+  }, [runPopup, updateQueue, log]);
 
-  const dismiss = useCallback<DesktopNotificationQueue['dismiss']>(matches => {
+  const dismissCards = useCallback((matches: (notice: DesktopNotification) => boolean, cause: 'user' | 'feature-invalidated') => {
     const { cards, actions } = currentQueue.current;
     const executing = actions[0];
     let invalidate = false;
@@ -190,7 +216,17 @@ export function useDesktopNotifications(theme: DesktopToastState['theme'], langu
     const remaining = actions.filter((action, index) => !index || !action.card || retained.includes(action.card));
     if (invalidate && executing.card) remaining[0] = { ...executing, invalidated: true };
     updateQueue({ cards: retained, actions: remaining });
-  }, [updateQueue]);
+    for (const card of cards) {
+      if (retained.includes(card)) continue;
+      const position = actions.findIndex(item => item.card === card);
+      const reason = cause === 'user' && position > 0 ? 'cancelled' : cause;
+      lifecycle(log, 'REMOVED', `event/${card.event.id}`, reason + ' ' + queueEvidence(currentQueue.current));
+    }
+    if (invalidate && executing.card) lifecycle(log, 'INVALIDATED', 'event/' + executing.card.event.id,
+      queueEvidence(currentQueue.current));
+  }, [updateQueue, log]);
+  const dismiss = useCallback<DesktopNotificationQueue['dismiss']>(matches =>
+    dismissCards(matches, 'feature-invalidated'), [dismissCards]);
 
   useEffect(() => {
     if (!desktopNotificationsAvailable()) return;
@@ -212,7 +248,7 @@ export function useDesktopNotifications(theme: DesktopToastState['theme'], langu
         const card = cards.find(item => item.notice.id === payload.id);
         if (!card || actions[0]?.card === card) return;
         if (payload.intent === 'dismiss') {
-          dismiss(notice => notice === card.notice);
+          dismissCards(notice => notice === card.notice, 'user');
           return;
         }
         if (payload.intent !== 'execute' || actions.some(action => action.card === card)) return;
@@ -232,7 +268,28 @@ export function useDesktopNotifications(theme: DesktopToastState['theme'], langu
       readyTimer.current = undefined;
       for (const listener of listeners) void listener.then(stop => stop()).catch(() => {});
     };
-  }, [report, dismiss, enqueue]);
+  }, [report, dismissCards, enqueue]);
+
+  useEffect(() => {
+    if (!desktopNotificationsAvailable()) return;
+    type Observation = { at: number; generation: number } & (
+      { kind: 'dismiss'; eventId: string; remaining: number } |
+      { kind: 'hidden'; regions: number; reset: boolean });
+    const listener = listen<Observation>('desktop-notification-observation', ({ payload }) => {
+      const target = 'generation/' + payload.generation;
+      if (!Number.isSafeInteger(payload.generation) || !Number.isSafeInteger(payload.at)) return;
+      if (payload.kind === 'dismiss') {
+        if (!/^(?:[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}|[a-z0-9]{1,11}-[a-z0-9]{1,11})$/.test(payload.eventId)
+          || !Number.isSafeInteger(payload.remaining)) return;
+        lifecycle(log, 'DISMISSING', 'event/' + payload.eventId, target + ' remaining/' + payload.remaining, payload.at);
+      } else if (payload.kind === 'hidden' && Number.isSafeInteger(payload.regions)) {
+        lifecycle(log, 'HIDDEN', target, (payload.reset ? 'settings-reset' : 'region')
+          + ' regions/' + payload.regions + ' clipped/empty', payload.at);
+      }
+    }, { target: { kind: 'WebviewWindow', label: 'main' } });
+    void listener.catch(() => {});
+    return () => { void listener.then(stop => stop()).catch(() => {}); };
+  }, [log]);
 
   useEffect(() => {
     if (!listening) return;
@@ -256,7 +313,7 @@ export function useDesktopNotifications(theme: DesktopToastState['theme'], langu
           action: processing ? { cardId: cards.includes(processing) ? processing.notice.id : null } : null,
           cards: cards.map(card => {
             const { notice: { id, completedAt, content }, result } = card;
-            return { ...content(), id, completedAt, promotedSlot: card.promotedSlot,
+            return { ...content(), id, eventId: card.event.id, completedAt, promotedSlot: card.promotedSlot,
               result, waiting: positions.get(card) || undefined };
           }) };
         void emitTo({ kind: 'WebviewWindow', label: toastWindow }, toastState, state).then(() => {
@@ -302,13 +359,15 @@ export function useDesktopNotifications(theme: DesktopToastState['theme'], langu
       if (prior) {
         const promotedSlot = prior.promotedSlot ?? prior.notice.id;
         // Keep the running head. Its settlement only targets the retired object.
-        updateQueue({ cards: [...cards.filter(card => card !== prior), { notice, promotedSlot, event: popupEvent() }],
+        const event = popupEvent();
+        updateQueue({ cards: [...cards.filter(card => card !== prior), { notice, promotedSlot, event }],
           actions: actions.filter((action, index) => index === 0 || action.card !== prior) });
+        lifecycle(log, 'REMOVED', 'event/' + prior.event.id, `replaced by/${event.id} ` + queueEvidence(currentQueue.current));
         return;
       }
     }
     updateQueue({ cards: [...cards, { notice, event: popupEvent() }], actions });
-  }, [preferences, updateQueue]);
+  }, [preferences, updateQueue, log]);
   return {
     show, dismiss, settings, enabled,
     scheduleOpenPage<T>(open: () => Promise<T>) {
