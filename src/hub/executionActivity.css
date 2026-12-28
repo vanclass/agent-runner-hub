@@ -81,7 +81,31 @@
   border-width: 0 0 1px 1px;
   border-bottom-left-radius: 4px;
 }
-.execution-row[aria-expanded] { --node-radius: 7px; }
+.execution-row[aria-expanded], .execution-row:has(> .execution-disclosure) { --node-radius: 7px; }
+.execution-row .execution-disclosure {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+}
+.execution-row:has(> .execution-disclosure:hover) { background: var(--hover); }
+.execution-row .execution-resume {
+  position: relative;
+  z-index: 2;
+  /* 버튼을 키우면 클릭 영역이 넓어지고 줄이면 상세 내용 공간이 늘어난다. */
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 1px;
+  margin-left: auto;
+  background: transparent;
+  color: var(--accent);
+  border: none;
+  border-radius: 50%;
+  cursor: pointer;
+}
 .execution-node {
   position: absolute;
   width: 14px;
@@ -155,6 +179,28 @@
 .execution-row strong { font-size: 13px; font-weight: 600; color: var(--text); max-width: 38%; }
 .execution-id { flex-shrink: 0; max-width: 22%; }
 .execution-detail { flex: 1 1 0; }
+.execution-resume svg { display: block; width: 100%; }
+.execution-row .execution-resume:enabled:hover { background: var(--selected); }
+.execution-row :is(.execution-resume, .execution-disclosure):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -1px;
+}
+.execution-row .execution-resume + .execution-state { margin-left: 0; }
+.execution-spinner {
+  display: inline-block;
+  width: .75em;
+  height: .75em;
+  margin-right: .4em;
+  border: 1.5px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  /* 주기를 늘리면 회전이 느려지고 줄이면 빨라진다. */
+  animation: execution-spin .8s linear infinite;
+}
+@keyframes execution-spin { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) {
+  .execution-spinner { animation: none; }
+}
 .execution-warning, .execution-state { white-space: normal; overflow-wrap: anywhere; }
 .execution-warning { color: var(--attention); font-weight: 600; }
 .execution-state {

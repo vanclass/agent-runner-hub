@@ -1547,6 +1547,16 @@
     "enlargeAction": "확대"
   },
   "executionActivity": {
+    "resumeGroup": "{{group}} 재개 시도",
+    "requesting": "재개 요청 중",
+    "acceptedGroup": "재개 요청 수락",
+    "pendingGroup": "재개 대기",
+    "reserved": "재개 예약",
+    "capacity": "실행 가능한 자리가 생길 때까지 대기 중입니다",
+    "cancelledGroup": "재개 취소",
+    "failedGroup": "재개 실패",
+    "staleGroup": "재개 대상이 변경되었습니다. 현재 재개 가능 여부를 확인한 후 다시 시도하세요.",
+    "groupNotice": "{{group}} · {{reason}}",
     "materials": "자료 준비",
     "label": "실행 활동",
     "resize": "위아래 화살표로 활동 높이 조절. Enter 또는 두 번 클릭으로 자동 높이 복원.",

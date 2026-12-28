@@ -78,12 +78,13 @@ function Duration({ sample }: { sample: ActivitySample }) {
 }
 
 type RowProps = {
+  resume?: (sample: ActivitySample) => import('./GroupResumes').ResumeView | undefined;
   version: number;
   branch: Branch; depth: number; expanded?: boolean; toggle?: () => void;
   summary?: { partial: boolean; separate: Branch[] };
 };
 
-function Row({ branch, depth, expanded, toggle, summary, version }: RowProps) {
+function Row({ branch, depth, expanded, toggle, summary, version, resume }: RowProps) {
   const { sample, unresolved } = branch;
   const { title: label, identity: id, progress: detail, state, tooltip, subject, tone } = executionText(branch, version);
   const peers = expanded ? undefined : summary?.separate;
@@ -93,9 +94,14 @@ function Row({ branch, depth, expanded, toggle, summary, version }: RowProps) {
     : peers?.length ? t('executionActivity.separate', { count: peers.length }) : '';
   const title = [tooltip, unresolved && t('executionActivity.unresolved'),
     summary?.partial && t('executionActivity.partial'), peer].filter(Boolean).join(' · ');
-  const Tag = toggle ? 'button' : 'div';
-  return <Tag className="execution-row" title={title} aria-expanded={expanded} onClick={toggle}
-    style={{ '--depth': depth } as React.CSSProperties} data-child={depth > 0}>
+  const group = resume?.(sample);
+  const action = group?.action;
+  const Tag = toggle && !action ? 'button' : 'div';
+  const hint = action && t('executionActivity.resumeGroup', { group: sample.associations.work_group_id });
+  return <Tag className="execution-row" title={title} aria-expanded={action ? undefined : expanded}
+    onClick={action ? undefined : toggle} style={{ '--depth': depth } as React.CSSProperties} data-child={depth > 0}>
+    {toggle && action && <button className="execution-disclosure" aria-label={title}
+      aria-expanded={expanded} onClick={toggle} />}
     <svg className="execution-node" aria-hidden="true" viewBox="0 0 14 14">
       {toggle ? <>
         <circle cx="7" cy="7" r="6.25" fill="none" stroke="currentColor" />
@@ -110,12 +116,25 @@ function Row({ branch, depth, expanded, toggle, summary, version }: RowProps) {
     {summary?.partial && <span className="execution-warning">{t('executionActivity.partial')}</span>}
     {detail && <span className="execution-detail">{detail}</span>}
     {peer && <span className="execution-peer" data-status={single?.sample.status} data-tone={peerText?.tone}>{peer}</span>}
-    {state && <span className="execution-state" data-status={sample.status} data-tone={tone}>{state}</span>}
+    {action && <button type="button" className="execution-resume" title={hint} aria-label={hint}
+      disabled={group.disabled} onClick={action}>
+      <svg viewBox="0 0 20 20" aria-hidden="true">
+        <circle cx="10" cy="10" r="8.5" stroke="currentColor" fill="none" strokeWidth="1.5" />
+        <path d="M8 5.8 14.4 10 8 14.2Z" fill="currentColor" />
+      </svg>
+    </button>}
+    {(state || group?.label) && <span className="execution-state" data-status={sample.status}
+      title={group?.capacity ? t('executionActivity.capacity') : undefined}
+      data-tone={group?.label ? 'transition' : tone}>
+      {group?.loading && <span className="execution-spinner" aria-hidden="true" />}
+      {group?.label ? t(group.label) : state}
+    </span>}
     <Duration sample={sample} />
   </Tag>;
 }
 
-export const ExecutionActivity = memo(function ExecutionActivity({ activity, minimized }: {
+export const ExecutionActivity = memo(function ExecutionActivity({ activity, minimized, resume }: {
+  resume?: RowProps['resume'];
   activity: Source; minimized: boolean;
 }) {
   useHubTranslation();
@@ -182,7 +201,7 @@ export const ExecutionActivity = memo(function ExecutionActivity({ activity, min
       } : undefined;
       return <li key={id} style={{ '--depth': depth } as React.CSSProperties}
         className={depth > 0 && index < branches.length - 1 ? 'execution-continuing' : undefined}>
-        <Row branch={branch} version={version} depth={depth} expanded={toggle && open} toggle={toggle} />
+        <Row branch={branch} version={version} depth={depth} expanded={toggle && open} toggle={toggle} resume={resume} />
         {toggle && open && <ul>{rows(branch.children, depth + 1)}</ul>}
       </li>;
     });
@@ -191,7 +210,7 @@ export const ExecutionActivity = memo(function ExecutionActivity({ activity, min
   return <section className="execution-activity" aria-label={t('executionActivity.label')}
     style={{ '--levels': Math.max(1, tree.maxDepth) } as React.CSSProperties}>
     {expandable && view.open && <ActivityResize key={JSON.stringify([view.stream, view.primary])} session={activity} />}
-    <Row branch={tree.primary} version={version} depth={0} expanded={expandable ? view.open : undefined}
+    <Row branch={tree.primary} version={version} depth={0} expanded={expandable ? view.open : undefined} resume={resume}
       summary={{ partial: snapshot.coverage !== 'complete', separate: tree.separate }}
       toggle={expandable ? () => { view.open = !view.open; refresh(); } : undefined} />
     {showTree && <ul ref={list} className="execution-tree">

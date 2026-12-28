@@ -33,9 +33,12 @@ import type { TerminalTheme } from './terminalTheme';
 
 import { checkpoint, retained, sessionInvoke, type Member } from './hubAttachment';
 
+import { GroupResumes } from './GroupResumes';
+
 let nextPresentationKey = 0;
 
 export class RunnerSession {
+  readonly groupResumes: GroupResumes;
   // Replacement keeps the logical tab ID, and can inherit its xterm.
   readonly presentationKey = ++nextPresentationKey;
   readonly presentation: RunnerTerminalPresentation;
@@ -172,6 +175,7 @@ export class RunnerSession {
     else notifications.remove(this.communicationNotice);
     if (communication && key) notifications.publish(this.observationTimeout ??= { key },
       { text: communication, tone: 'warning' }, true);
+    this.groupResumes.observe();
     this.control.typedRun.presentInitiations(notifications);
     this.control.recovery.presentNotices(notifications, this.connected && !this.view.closing,
       this.control.recoveryExecutingMode);
@@ -398,6 +402,8 @@ export class RunnerSession {
       presentWorkFailure(notifications, this.control, attempt);
       observationApplied?.(attempt, success);
     }, token => this.ownsAssignment(token));
+    this.groupResumes = new GroupResumes(this.control, this.control.commands, notifications,
+      this.presentation.pages.activity, () => this.changed());
     this.process = new RunnerProcess(this.control, event => {
       if (this.disposed) return;
       if (event.kind === 'exit') this.processExited(event.exit);
@@ -735,6 +741,7 @@ export class RunnerSession {
     if (!this.terminationSettled || this.disposed || this.presentationTransferred)
       throw new HubError(msg('restart.cleanupFailed'));
     this.releaseTerminalBindings();
+    this.groupResumes.dispose();
     this.presentationTransferred = true;
     this.presentation.retireStream();
     return this.presentation;
@@ -753,6 +760,7 @@ export class RunnerSession {
     this.retiredTab = undefined;
     this.control.recovery.discard();
     this.control.stop(msg('runtime.control.workspaceClosed'));
+    this.groupResumes.dispose();
     this.submission.dispose();
     this.references.dispose();
     if (!this.presentationTransferred) {

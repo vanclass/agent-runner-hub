@@ -1547,6 +1547,16 @@
     "enlargeAction": "Enlarge"
   },
   "executionActivity": {
+    "resumeGroup": "Resume {{group}}",
+    "requesting": "Requesting resume",
+    "acceptedGroup": "Resume accepted",
+    "pendingGroup": "Awaiting dispatch",
+    "reserved": "Resume reserved",
+    "capacity": "Waiting for available execution capacity",
+    "cancelledGroup": "Resume cancelled",
+    "failedGroup": "Resume failed",
+    "staleGroup": "Resume target changed. Check the current offer before trying again.",
+    "groupNotice": "{{group}} · {{reason}}",
     "materials": "Preparing materials",
     "label": "Execution activity",
     "resize": "Resize activity with Up or Down. Enter or double-click restores automatic height.",

@@ -52,6 +52,7 @@ export type RunnerObservation = {
   issue_run_execution_ownership?: IssueRunExecutionOwnership;
   issue_run_pause_status?: 'inactive' | 'pending' | 'paused' | 'contained';
   issue_run_activity_groups?: IssueRunActivityGroups;
+  issue_run_group_resume?: import('./GroupResumes').GroupObservation;
   subagent_run?: { session_state: string; subagent_run_id: string;
     selection?: { profile: string; model: string; reasoning_effort: string; service_tier: string;
       target: { owner: string; project: string } | null; source: string } | null;
@@ -93,6 +94,9 @@ export type ControlResult = {
   ticket?: string;
   userPauseStatus?: 'pending';
   executionCompleted?: boolean;
+  executionOutcome?: string;
+  acceptedWorkGroupIds?: string[];
+  groupResults?: import('./GroupResumes').GroupResult[];
   state: 'sending' | 'queued' | 'pending-interaction' | 'accepted' | 'rejected' | 'failure' | 'not-sent' | 'outcome-unknown'; code?: string;
   ownerStatus?: string | null; changed?: boolean | number | null; settingsChangeCount?: boolean | number | null };
 type TaskTabAction = { settlement?: AuthenticatedRunnerConnection; requestId?: number };
@@ -552,6 +556,11 @@ export class RunnerControl {
       || this.work.writing || this.brief.busy || this.otherControlBusyWithoutRecovery(text))
       return { state: 'pending' } as const;
     return { state: 'available' } as const;
+  }
+  canResumeGroup(command: string) {
+    return !!this.authenticatedConnection && this.observationFresh && !this.assignmentLocked
+      && !this.attachments.locked && !this.recovery.busy && !this.config.busy
+      && !this.work.writing && !this.brief.busy && !this.otherControlBusyWithoutRecovery(command);
   }
   private get otherControlBusy() {
     return this.attachments.locked || this.otherControlBusyExceptAttachments;

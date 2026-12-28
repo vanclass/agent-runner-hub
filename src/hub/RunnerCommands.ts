@@ -23,6 +23,7 @@ type IssueCommand = {
 };
 
 const issueWorkCommand = (name: string) => name === '/run' || name === '/interrupt' || name === '/resume';
+const guardedGroup = (text: string) => /^\/resume --work-group-id ([^\s'"\\]+) --if-target \S+$/.exec(text)?.[1];
 
 export function flattenCommands(commands: RunnerCommand[]): RunnerCommand[] {
   return commands.flatMap(command => [command, ...flattenCommands(command.children)]);
@@ -153,6 +154,11 @@ export class RunnerCommands {
   private blocksCommand(tabCommand: string, state: CommandAttempt['state'], result?: ControlResult,
     issueCommand?: string, issueAcknowledged = false) {
     const name = runnerCommandName(tabCommand);
+    if (name === '/resume' && issueCommand === name && result &&
+      (result.state === 'queued' || result.state === 'accepted')) {
+      const next = guardedGroup(tabCommand), prior = guardedGroup(result.command);
+      if (next && prior && next !== prior) return false;
+    }
     if (issueCommand && issueWorkCommand(name)
       && (name === issueCommand || name === '/run' || issueCommand === '/run'
         || issueCommand === '/interrupt' && name === '/resume')) return true;
@@ -278,11 +284,13 @@ export class RunnerCommands {
     const name = runnerCommandName(text);
     const { observation, presentationGeneration } = this.connection.snapshot;
     const connection = this.issueConnection();
-    const binding = observation?.issue_run_execution_ownership ?? observation?.issue_run_execution;
+    const binding = (guardedGroup(text) && observation?.issue_run_group_resume)
+      || observation?.issue_run_execution_ownership || observation?.issue_run_execution;
     const issue: IssueCommand | undefined = observation?.run_mode === 'issue-run' && issueWorkCommand(name) && connection
       ? { text, name, ticket: ticket ?? crypto.randomUUID(), connection,
         issueId: binding?.issue_run_id || undefined, revision: binding?.state_revision } : undefined;
-    if (issue && (this.blocks(name) || name !== '/interrupt' && (this.typedRun.pending || this.typedRun.deliveryBlocked)))
+    if (issue && (this.blocks(name === '/resume' ? text : name)
+      || name !== '/interrupt' && (this.typedRun.pending || this.typedRun.deliveryBlocked)))
       throw new HubError(msg('runtime.control.finishPending'));
     const workDelivery = isWorkDeliveryCommand(text);
     const taskNumber = ['/resume', '/finalize'].includes(runnerCommandName(text)) ? this.taskNumber() : undefined;
@@ -343,8 +351,14 @@ export class RunnerCommands {
       return false;
     }
     if (state !== 'ready' || !observationCurrent || deliveryIncomplete || observationFailure
-      || !coverage?.includes('runner.observation.changed') || !coverage.includes('work.changed')
+      || !coverage?.includes('runner.observation.changed')
       || observationSerial <= issue.acknowledgedAt || !observation) return false;
+    // A guarded continuation has its own observation even when the aggregate
+    // interpreter and ownership fields are unavailable during live execution.
+    const groups = observation.issue_run_group_resume;
+    if (groups && guardedGroup(issue.text) && groups.issue_run_id === issue.issueId
+      && groups.state_revision >= (issue.revision ?? 0)) return true;
+    if (!coverage.includes('work.changed')) return false;
     const owner = observedIssueOwnership(observation);
     const interpreter = observation.issue_run_execution;
     const action = observation.issue_run_user_action;
@@ -420,7 +434,8 @@ export class RunnerCommands {
       } else if (result && (['rejected', 'failure'].includes(result.state)
         || result.state === 'accepted' && result.phase === 'completed')) {
         attempt.state = 'completed';
-        if (issue && result.state === 'accepted' && (result.userPauseStatus === 'pending' || result.executionCompleted === false)) {
+        if (issue && result.state === 'accepted' && (result.userPauseStatus === 'pending'
+          || (!result.executionOutcome || result.executionOutcome === 'accepted') && result.executionCompleted === false)) {
           issue.observed = this.observeIssueAcknowledgement(issue);
           if (!issue.observed) continue;
         }

@@ -79,7 +79,8 @@ export function Workspace({ returnToProduct, runner, session, ownsLog, installat
         inline={session.control.snapshot.presentationContent === true} />
     </div>}
     {!singleEntry && session?.supportsActivityPanel &&
-      <ExecutionActivity key={workspaceKey} activity={session.presentation.pages.activity} minimized={minimized} />}
+      <ExecutionActivity key={workspaceKey} activity={session.presentation.pages.activity} minimized={minimized}
+        resume={session.groupResumes.presentation()} />}
     </div>
     {singleEntry ? <SingleEntryQuickSettings entry={entry} onSelectRunner={onSelectRunner} installationRoot={installation?.root} />
       : retired ? <QuickSettings {...retired.display} unavailable onChange={() => {}} />

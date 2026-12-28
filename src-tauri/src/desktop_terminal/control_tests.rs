@@ -686,12 +686,16 @@ fn observation_events_publish_each_new_snapshot_and_keep_explicit_observe() {
     initial["observation"] = observation();
     initial["observation"]["activity"] = json!("mixed");
     initial["observation"]["issue_run_activity_groups"] = json!({"active":1,"suspended":2});
+    let offer = json!({"issue_run_id":"ir-9","state_revision":4,"groups":[
+        {"work_group_id":"WG3","generation":3,"target":"opaque.A","state":"available"}]});
+    initial["observation"]["issue_run_group_resume"] = offer.clone();
     initial["capabilities"]["event_delivery"] = json!({"version":1,
         "event_types":{"runner.observation.changed":{"kind":"runner","owner":"observation"}}});
     p.response(initial).unwrap();
     let initial = serde_json::to_value(&p.snapshot).unwrap();
     assert_eq!(initial["activity"], "mixed");
     assert_eq!(initial["observation"]["issue_run_activity_groups"], json!({"active":1,"suspended":2}));
+    assert_eq!(initial["observation"]["issue_run_group_resume"], offer);
     follow_up(&mut p, Instant::now()).unwrap();
     let mut subscribed = packet(2, "accepted", "completed");
     subscribed["api_version"] = json!(1);
@@ -705,10 +709,19 @@ fn observation_events_publish_each_new_snapshot_and_keep_explicit_observe() {
         "source":{"kind":"runner","owner":"observation"},"event_type":"runner.observation.changed",
         "payload":{"observation":observation()}})
         .as_object().unwrap().clone());
+    event["payload"]["observation"]["issue_run_group_resume"] = offer;
+    event["payload"]["observation"]["issue_run_group_resume"]["groups"][0]["state"] = json!("waiting_capacity");
+    event["payload"]["observation"]["issue_run_group_resume"]["group_results"] =
+        json!([{"work_group_id":"WG3","resume_target":"old","status":"FAILURE","actual_result":"token=fixture"}]);
     event["payload"]["observation"]["activity"] = json!("running");
     p.notification(event.clone()).unwrap();
     assert_eq!(p.snapshot.activity, Activity::Running);
     let serial = p.snapshot.observation_serial;
+    let changed = &serde_json::to_value(&p.snapshot).unwrap()["observation"]["issue_run_group_resume"];
+    assert_eq!(changed["state_revision"], 4);
+    assert_eq!(changed["groups"][0]["state"], "waiting_capacity");
+    assert_eq!(changed["group_results"][0]["resume_target"], "old");
+    assert_eq!(changed["group_results"][0]["actual_result"], "token=[redacted]");
     let mut full = packet(3, "accepted", "completed");
     full["observation"] = observation();
     full["observation"]["activity"] = json!("idle");
@@ -1462,9 +1475,18 @@ fn issue_control_acknowledgement_preserves_phase_separately_from_execution() {
     resume["owner_status"] = json!("SUCCESS");
     resume["execution_outcome"] = json!("accepted");
     resume["execution_completed"] = json!(false);
+    resume["accepted_work_group_ids"] = json!(["WG3"]);
+    resume["group_results"] = json!([{"work_group_id":"WG3","resume_target":"opaque.A",
+        "actual_result":"stopped","recommended_next_action":"check","live_resume_outcome":"cancelled",
+        "failure_code":"CANCELLED","status":"FAILURE","extra":"ignored"}]);
     p.response(resume).unwrap();
     let snapshot = serde_json::to_value(&p.snapshot).unwrap();
     assert_eq!(snapshot["results"][0]["executionCompleted"], false);
+    let result = &snapshot["results"][0];
+    assert_eq!(result["executionOutcome"], "accepted");
+    assert_eq!(result["acceptedWorkGroupIds"], json!(["WG3"]));
+    assert_eq!(result["groupResults"][0]["recommended_next_action"], "check");
+    assert!(result["groupResults"][0].get("extra").is_none());
     assert_eq!(snapshot["results"][0]["phase"], "completed");
 }
 

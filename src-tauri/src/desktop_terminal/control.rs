@@ -210,6 +210,8 @@ fn subagent_workload<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Opt
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Observation {
+    #[serde(default, deserialize_with = "group_resume", skip_serializing_if = "Option::is_none")]
+    pub issue_run_group_resume: Option<GroupResume>,
     #[serde(default, deserialize_with = "operations", skip_serializing_if = "Option::is_none")]
     pub task_operations: Option<Vec<work::TaskOperation>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -286,6 +288,12 @@ pub struct CommandResult {
     pub user_pause_status: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub execution_completed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub execution_outcome: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accepted_work_group_ids: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group_results: Option<Vec<GroupResult>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub diagnostics: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub stage: Option<String>,
@@ -532,6 +540,7 @@ impl Protocol {
         if let Some(text) = &command {
             self.snapshot.results.retain(|r| !matches!(r.state.as_str(), "accepted" | "rejected" | "failure"));
             self.snapshot.results.push(CommandResult { ticket: None, user_pause_status: None, execution_completed: None,
+                execution_outcome: None, accepted_work_group_ids: None, group_results: None,
                 diagnostics: Vec::new(), task_operation: None, id: self.next, command: text.clone(), state: "sending".into(), code: None, phase: None,
                 stage: None, availability: None, art: None,
                 domains: None, concepts: None, subjects: None, publication_revision: None, outcome: None, user_input_required: None,
@@ -759,9 +768,10 @@ impl Protocol {
             result.phase = phase.map(str::to_owned);
             if finished {
                 result.user_pause_status = (packet["user_pause_status"] == "pending").then(|| "pending".into());
-                result.execution_completed = if packet["execution_outcome"] == "accepted" {
-                    packet["execution_completed"].as_bool()
-                } else { None };
+                result.execution_completed = packet["execution_completed"].as_bool();
+                result.execution_outcome = packet["execution_outcome"].as_str().map(str::to_owned);
+                result.accepted_work_group_ids = serde_json::from_value(packet["accepted_work_group_ids"].clone()).ok();
+                result.group_results = serde_json::from_value(packet["group_results"].clone()).ok();
                 result.task_operation = work::TaskOperation::read(&packet["task_operation"]);
                 result.presentation_disposition = packet.get("presentation_disposition").cloned();
                 result.owner_status = packet["owner_status"].as_str().filter(|status|
@@ -992,7 +1002,7 @@ fn mask_diagnostic_fields(packet: &mut Value) {
             for key in DIAGNOSTIC_FIELDS.iter().copied().chain([
                 "results", "secondary_diagnostics", "task_operation", "warning", "plan", "errors", "reason",
                 "child_reason", "retained_reason", "first_unproven_effect", "expected_condition",
-                "reissue_diagnostics",
+                "reissue_diagnostics", "group_results",
             ]) {
                 if let Some(value) = fields.get_mut(key) {
                     mask_diagnostic_fields(value);
@@ -1001,6 +1011,41 @@ fn mask_diagnostic_fields(packet: &mut Value) {
         }
         _ => {}
     }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct GroupResult {
+    work_group_id: String,
+    issue_run_id: Option<String>,
+    resume_target: Option<String>,
+    status: Option<String>,
+    live_resume_outcome: Option<String>,
+    failure_code: Option<String>,
+    actual_result: Option<String>,
+    recommended_next_action: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct GroupResume {
+    issue_run_id: String,
+    state_revision: u64,
+    groups: Vec<ResumeOffer>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    group_results: Option<Vec<GroupResult>>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct ResumeOffer {
+    work_group_id: String,
+    generation: u64,
+    target: String,
+    state: String,
+}
+
+fn group_resume<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<GroupResume>, D::Error> {
+    let mut sample = Value::deserialize(d)?;
+    mask_diagnostic_fields(&mut sample);
+    Ok(serde_json::from_value(sample).ok())
 }
 
 fn diagnostics(packet: &Value) -> Vec<String> {

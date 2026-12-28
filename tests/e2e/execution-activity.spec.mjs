@@ -369,6 +369,203 @@ test('ir-197 preparation keeps parent progress without inventing a child executi
   await expect(marker).toHaveAccessibleName('Verified idle');
 });
 
+async function resumeFixture(page) {
+  const owner = await activePty(page);
+  const panel = page.locator('.execution-activity');
+  const run = { run_id: 'ir-9' };
+  const group = (id, state) => activity(id, 'work_group', id,
+    { ...run, work_group_id: id, candidate_generation_id: '3' }, 'Review changes', 'i', state);
+  await page.evaluate(async id => {
+    const f = window.__nativeFixture, { control, feature } = f.sessions.get(id);
+    feature.config.current.run_mode = control.observation.run_mode = 'issue-run';
+    control.activity = 'mixed';
+    const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    window.requests = [];
+    bridge.invoke = async (op, args) => {
+      if (op !== 'runner_command') return invoke(op, args);
+      window.requests.push(args);
+      const receipt = { id: 900 + window.requests.length, command: args.command,
+        ticket: args.ticket, state: 'queued', phase: 'queued' };
+      control.results.push(receipt);
+      await f.publish(id);
+      return { state: 'submitted', id: receipt.id, generation: control.features.generation };
+    };
+    window.publishResume = async ({ groups, results, receipt }) => {
+      control.observation.issue_run_group_resume = groups && {
+        issue_run_id: 'ir-9', state_revision: 9, groups, group_results: results,
+      };
+      if (receipt) Object.assign(control.results.at(-1), { phase: 'completed' }, receipt);
+      await f.publish(id);
+    };
+    await f.publish(id);
+  }, owner);
+  const push = patch => page.evaluate(patch => window.publishResume(patch), patch);
+  const offer = { work_group_id: 'WG3', generation: 3, state: 'available', target: 'opaque.A-9' };
+  return { owner, panel, run, group, push, offer };
+}
+
+test('Individual WG3 resume keeps WG7 live and correlates guarded outcomes', async ({ page }, info) => {
+  const { owner, panel, run, group, push, offer } = await resumeFixture(page);
+  const groups = [offer];
+  await install(page, [activity('i', 'issue', 'issue_run', run), group('WG3', 'interrupted'),
+    group('WG7', 'running'), activity('w', 'issue_role', 'worker', {}, '', 'WG3', 'paused')]);
+  await panel.locator(':scope > button').click();
+  const row = id => panel.locator('.execution-row').filter({ hasText: id });
+  const wg = row('WG3'), play = panel.locator('.execution-resume');
+  const time = id => row(id).locator('.execution-time');
+  await expect(wg).toBeVisible();
+  await expect(play).toHaveCount(0);
+  await push({ groups: [{ ...offer, generation: 4 }] });
+  await expect(play).toHaveCount(0);
+  await push({ groups });
+  await expect(play).toHaveAttribute('title', 'Resume WG3');
+  await expect(wg.locator('.execution-resume + .execution-state')).toBeVisible();
+  await expect(row('WG7').locator('.execution-resume')).toHaveCount(0);
+  await shot(panel, info, 'available');
+  await play.hover();
+  await expect(play).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  await wg.click();
+  await expect(panel.locator('.execution-tree .execution-row')).toHaveCount(2);
+  await wg.click();
+  const before = await time('WG7').innerText();
+  await play.press('Enter');
+  await expect(wg).toContainText('Requesting resume');
+  await expect(wg.locator('.execution-spinner')).toBeVisible();
+  await expect(panel.locator('.execution-tree .execution-row')).toHaveCount(3);
+  await shot(panel, info, 'requesting');
+  const sent = () => page.evaluate(() => window.requests.map(({ id, command }) => ({ id, command })));
+  expect(await sent()).toEqual([{ id: owner, command: '/resume --work-group-id WG3 --if-target opaque.A-9' }]);
+  expect(await page.evaluate(() => {
+    const [request] = window.requests;
+    return request.ticket.length === 36 &&
+      request.connectionGeneration === window.visibleSession.control.snapshot.presentationGeneration;
+  })).toBe(true);
+  await expect(time('WG7')).not.toHaveText(before);
+  const accepted = { state: 'accepted', ownerStatus: 'SUCCESS', executionOutcome: 'accepted',
+    executionCompleted: false, acceptedWorkGroupIds: ['WG3'] };
+  await push({ groups, receipt: accepted });
+  await expect(wg).toContainText('Resume accepted');
+  await push({ groups: [{ ...offer, state: 'pending' }] });
+  await expect(wg).toContainText('Awaiting dispatch');
+  await chooseAppPreference(page, 'settings', 'language', 'ko');
+  await page.keyboard.press('Escape');
+  await push({ groups: [{ ...offer, state: 'waiting_capacity' }] });
+  await expect(wg).toContainText('재개 예약');
+  await expect(wg.locator('.execution-state')).toHaveAttribute('title', /실행 가능한/);
+  await expect(time('WG3')).toHaveText('00:35');
+  await shot(panel, info, 'reserved');
+  await push({ groups: [] });
+  await expect(time('WG3')).toHaveText('00:35');
+  await commit(page, group('WG3', 'running'));
+  await expect(wg.locator('.execution-state')).toHaveAttribute('data-status', 'running');
+  await expect(time('WG3')).not.toHaveText('00:35');
+  await shot(panel, info, 'running');
+  expect(await sent()).toHaveLength(1);
+  const failure = { work_group_id: 'WG3', resume_target: offer.target, status: 'FAILURE',
+    live_resume_outcome: 'completed', actual_result: 'Checkpoint failed' };
+  await commit(page, group('WG3', 'failed'));
+  await push({ groups: [], results: [failure] });
+  await push({ groups: [], results: [failure] });
+  await expect(page.getByRole('button', { name: /WG3.*Checkpoint failed/ })).toHaveCount(1);
+  await expect(play).toHaveCount(0);
+  await push({ groups: [{ ...offer, target: 'opaque.B' }], results: [failure] });
+  await expect(play).toHaveAttribute('title', 'WG3 재개 시도');
+  await play.click();
+  await expect.poll(sent).toHaveLength(2);
+  const refreshes = () => page.evaluate(() => window.__nativeFixture.observationReads.length);
+  const priorReads = await refreshes();
+  await push({ groups: [], receipt: { state: 'rejected', code: 'ISSUE_RUN_RESUME_TARGET_CHANGED',
+    diagnostics: ['Refresh required'] } });
+  await expect(page.getByRole('button', { name: /WG3.*Refresh required/ })).toBeVisible();
+  await expect.poll(refreshes).toBeGreaterThan(priorReads);
+  await expect(play).toHaveCount(0);
+  await push({ groups: [{ ...offer, target: 'opaque.C' }] });
+  await play.click();
+  await expect.poll(sent).toHaveLength(3);
+  await push({ groups: [], receipt: accepted });
+  await push({ groups: [], results: [{ ...failure, resume_target: 'opaque.C',
+    live_resume_outcome: 'cancelled', actual_result: 'Pause requested' }] });
+  await expect(page.getByRole('button', { name: /WG3.*Pause requested/ })).toBeVisible();
+  await expect(wg).not.toContainText('재개 요청');
+  expect(await sent()).toHaveLength(3);
+});
+
+test('Individual WG3 and WG5 admissions remain independent across delayed receipts', async ({ page }) => {
+  const { owner, panel, run, group, push, offer } = await resumeFixture(page);
+  const other = { ...offer, work_group_id: 'WG5', target: 'other.5' };
+  const groups = [offer, other];
+  await install(page, [activity('i', 'issue', 'issue_run', run), group('WG3', 'failed'), group('WG5', 'failed')]);
+  await panel.locator(':scope > button').click();
+  await push({ groups });
+  const play = id => panel.getByRole('button', { name: 'Resume ' + id });
+  await expect(panel.locator('.execution-tree [aria-expanded]')).toHaveCount(0);
+  await play('WG3').evaluate(button => { button.click(); button.click(); });
+  await expect(panel).toContainText('Requesting resume');
+  await expect(play('WG5')).toBeEnabled();
+  expect(await page.evaluate(() => window.visibleSession.control.commands.blocks('/run'))).toBe(true);
+  await play('WG5').press('Space');
+  await expect(panel.locator('.execution-spinner')).toHaveCount(2);
+  await push({ groups, receipt: { state: 'accepted', ownerStatus: 'SUCCESS', executionCompleted: true } });
+  await expect(panel.locator('.execution-spinner')).toHaveCount(1);
+  await page.evaluate(async id => {
+    const f = window.__nativeFixture, { control } = f.sessions.get(id);
+    Object.assign(control.results[0], { state: 'accepted', phase: 'completed', ownerStatus: 'SUCCESS',
+      executionCompleted: false, executionOutcome: 'accepted', acceptedWorkGroupIds: ['WG3'] });
+    await f.publish(id);
+  }, owner);
+  await expect(panel).toContainText('Resume accepted');
+  await push({ groups });
+  await expect(play('WG5')).toBeEnabled();
+  await expect(play('WG3')).toHaveCount(0);
+  await page.evaluate(async id => {
+    const f = window.__nativeFixture, { control } = f.sessions.get(id);
+    control.presentationGeneration++;
+    delete control.observation.issue_run_group_resume;
+    await f.publish(id);
+  }, owner);
+  await expect(panel).not.toContainText('Resume accepted');
+  await expect(panel.locator('.execution-resume')).toHaveCount(0);
+  expect(await page.evaluate(() => window.requests.map(r => r.command))).toEqual([
+    '/resume --work-group-id WG3 --if-target opaque.A-9', '/resume --work-group-id WG5 --if-target other.5',
+  ]);
+});
+
+test('Individual WG3 reconciles uncertain delivery without replaying retained results', async ({ page }) => {
+  const { panel, run, group, push, offer } = await resumeFixture(page);
+  await install(page, [activity('i', 'issue', 'issue_run', run), group('WG3', 'failed')]);
+  await panel.locator(':scope > button').click();
+  const prior = { issue_run_id: run.run_id, work_group_id: 'WG3', resume_target: offer.target,
+    status: 'FAILURE', actual_result: 'Previous attempt' };
+  const sample = { groups: [offer], results: [prior] };
+  await push(sample);
+  await panel.locator('.execution-resume').click();
+  await expect(panel).toContainText('Requesting resume');
+  await push({ ...sample, receipt: { phase: 'queued', state: 'outcome-unknown',
+    code: 'CONTROL_COMPLETION_TIMEOUT' } });
+  await expect(panel.locator('.execution-spinner, .execution-resume')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /Previous attempt/ })).toHaveCount(0);
+  await push({ ...sample, receipt: { state: 'failure', code: 'DISPATCH_FAILED', groupResults: [
+    { ...prior, actual_result: 'Dispatch declined', live_resume_outcome: 'rejected' },
+    { ...prior, resume_target: 'another', actual_result: 'Different target' },
+  ] } });
+  await expect(page.getByRole('button', { name: /WG3.*Dispatch declined/ })).toHaveCount(1);
+  await expect(page.getByRole('button', { name: /Different target/ })).toHaveCount(0);
+  expect(await page.evaluate(() => window.requests.length)).toBe(1);
+});
+
+test('Individual WG3 offer is optional for manual named and bare IssueRun resume', async ({ page }) => {
+  const { push } = await resumeFixture(page);
+  const input = page.locator('.runner-composer textarea');
+  const commands = ['/resume --work-group-id WG3', '/resume'];
+  for (const [index, command] of commands.entries()) {
+    await input.fill(command);
+    await input.press('Enter');
+    await expect.poll(() => page.evaluate(() => window.requests.map(r => r.command)))
+      .toEqual(commands.slice(0, index + 1));
+    await push({ receipt: { state: 'accepted', ownerStatus: 'SUCCESS', executionCompleted: true } });
+  }
+});
+
 test('Issue ir-197, independent group generations and recovery wording', async ({ page }, info) => {
   const panel = page.locator('.execution-activity'), primary = panel.locator(':scope > button');
   const issue = activity('i', 'issue', 'issue_run', { run_id: 'ir-197' },
@@ -725,7 +922,8 @@ test('Role shapes follow structured subjects and statuses use localized text wit
       expect(await position()).toBe(left);
     }
   }
-  await expect(panel.locator('svg:not(.execution-icon)')).toHaveCount(0);
+  await expect(panel.locator('svg.execution-node > circle')).toHaveCount(1);
+  await expect(panel.locator('svg:not(.execution-icon, .execution-node)')).toHaveCount(0);
   await commit(page, activity('s', 'direct', 'direct', { operation_category: 'direct', execution_id: 'turn' },
     '', null, 'waiting_for_input'));
   await expect(state).toHaveText('Authorization required');
