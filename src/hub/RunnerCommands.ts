@@ -171,8 +171,9 @@ export class RunnerCommands {
   tabCommand(text: string) {
     const { snapshot } = this.connection;
     const commands = flattenCommands(snapshot.observation?.commands ?? []);
-    const exact = commands.find(command => command.text === text
-      && (text !== '/report' && text !== '/resume' && text !== '/finalize' || command.id === text.slice(1)));
+    const expectedId = text === '/report' ? 'issue_run.report'
+      : text === '/resume' || text === '/finalize' ? text.slice(1) : undefined;
+    const exact = commands.find(command => command.text === text && (!expectedId || command.id === expectedId));
     if (exact || text !== '/auto-resume' && text !== '/auto-resume off') return exact?.visible ? exact : undefined;
     return commands
       .find(command => command.id === 'auto_resume' && command.visible);

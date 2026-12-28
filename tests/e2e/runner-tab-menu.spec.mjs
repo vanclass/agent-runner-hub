@@ -1517,7 +1517,7 @@ test('IssueRun interim report in Korean preserves pending decisions and reconcil
     const { i18n } = await import('/src/hub/i18n.ts');
     await i18n.changeLanguage('ko');
     const c = window.__nativeFixture.sessions.get(window.__tabMenuTarget).control;
-    c.observation.commands.push({ id: 'report', text: '/report', visible: true, enabled: true, aliases: [], children: [] });
+    c.observation.commands.push({ id: 'issue_run.report', text: '/report', visible: true, enabled: true, aliases: [], children: [] });
   });
   await issueControlState(page, { revision: 4, pause: 'paused', ownership: 'absent', resume: true });
   await state(page, { foreground: true });
@@ -1547,7 +1547,7 @@ test('IssueRun interim report targets the interrupted background tab once and le
   await page.evaluate(() => {
     const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
     const id = window.__tabMenuTarget, c = window.__nativeFixture.sessions.get(id).control;
-    c.observation.commands.push({ id: 'report', text: '/report', visible: true, enabled: false, aliases: [], children: [] });
+    c.observation.commands.push({ id: 'issue_run.report', text: '/report', visible: true, enabled: false, aliases: [], children: [] });
     c.features.issueReports = { version: 1, operations: ['issue_reports.list'] };
     window.reportLists = [];
     bridge.invoke = async (name, args) => {
