@@ -1,0 +1,29 @@
+# Task Report
+
+## Task Info
+- Task Number: 922
+- Task Title: Trace consecutive notification cards during foreground Chrome Send
+- Task Title (KR): Chrome 전경 전송 중 연속 알림 카드 추적
+- Summary: Two Runner tabs kept their cards through ordered foreground Chrome clicks on non-delivering pages. The probe substituted Hub’s browser command result. The production closure remains unresolved.
+- Summary (KR): 두 Runner 탭의 알림 카드가 실제 Chrome 전경의 로컬 전송 실험에서 순서대로 유지됐습니다. Hub 브라우저 명령 결과는 시험에서 대체했습니다. 제품 경로의 조기 닫힘은 미해결입니다.
+
+## Purpose
+- Task 921 verified controlled queue transitions but did not reproduce or resolve the reported premature popup closure during consecutive Chrome actions. Users must retain visible processing and reservation feedback throughout execution.
+
+## Work
+- Traced captured tab, destination and revision through `HubWorkNotifications.ts`, `useWorkNotificationPopups.ts` and `desktopNotifications.ts`, then renderer dismissal in `DesktopNotificationStack.tsx` and HWND region and visibility in `desktop_notifications.rs`. The AgentRunnerHub Product owns the Windows notification WebView and popup. The shared surface serves Runner completion and attention, Project Management and Workload Management notifications. The Product has no registered design domains. The Workspace AgentRunnerHub policy index had no matching leaf.
+- Task 921 held simulated browser responses in Chromium and controlled clipboard replies in a real Windows popup. Its read-only Chrome check stopped at Send readiness. Task 894 made one successful UI Automation Invoke sufficient for the clicked card’s settlement. Its queue-layer diff changed the success diagnostic, and the same card-specific settlement remains in use. The live contribution of that timing change remains unconfirmed.
+- Inspected the foreground Hub fixture, Chrome composer tests and production submission boundary. The Hub fixture owns its process and nonactivating display. The ignored Chrome composer test can invoke a one-use loopback button below destination eligibility. Browser Control owns foreground input in its own Chrome window, with only inspect, click, key and text steps. Its request interception is scoped to an owned background page, while Hub’s production adapter can select its primary Chrome window or open a destination. The authorized fixtures could exercise real Chrome foreground changes during the native queue through a temporary test-boundary substitution. A supported route joining the production adapter to the owned non-delivering Chrome window was unavailable.
+- 제품 변경은 없습니다. 기존 알림 대기열과 렌더러를 사용하고, 시험용 경계에서만 클립보드와 브라우저 명령 응답을 제어했습니다. 작업 894의 단일 Invoke 성공 기준과 목적지 검증은 그대로 유지했습니다.
+
+## Validation
+- On Windows, injected two completion events through the mounted Work receivers of distinct Runner tabs. DOM clicks in the actual popup WebView used native click IPC, the real Hub queue and the native region and visibility commands. The test disabled optional Hub activation and intercepted clipboard and browser calls. Runner Browser Control opened each loopback page in a fresh owned foreground Chrome window and used native input to enter the revision and click Send. Each matching loopback receipt released that card’s simulated `send_invoked` result. The real native command separately rejected a loopback revision request with `WORK_POPUP_BROWSER_URL`.
+- Runner 1 processed while Runner 2 showed Waiting #1 with Chrome foreground and the native popup visible. Runner 1 began dismissal after its receipt as Runner 2 entered Processing. Runner 2 remained rendered and the HWND stayed visible during the second Chrome action. After its receipt, Runner 2 dismissed and the HWND hid. Both captured URL and revision pairs reached the test boundary exactly once in click order. The two loopback pages each received one matching Send. No real conversation received test content. The renderer recorded status and dismissal transitions, and native samples distinguished HWND hiding from DOM removal. Compositor occlusion was unmeasured.
+- The initial Windows probe failed during readiness when direct replacement of Tauri’s protected invoke entry did not take effect. The retry used the existing fetch and WebView IPC interception pattern. Both probes released resources. The passing probe is `5c45ff40-4c1d-475e-90da-838304bcec23`. Both owned Chrome windows and desktop input leases settled. A separate background Chrome interception check passed after recovering from a navigation-context error. A standalone foreground input check delivered one exact revision to its loopback page.
+- Seven focused Chromium tests passed, including task 921’s two- and three-card reservations, single-card success and uncertain retry, publication replacement and originating-tab destination capture. The prior Z-order probe used synthetic cards and competing fixture windows with no Chrome action. Its foreground assertion observed HWND 61152212 where it expected 44965056. The current probe observed foreground changes with both cards retained through reservation and processing, leaving the earlier failure’s causal relevance unresolved.
+- 실제 팝업에서 두 번째 카드가 대기 1번으로 표시됐고 첫 번째 작업이 끝나자 처리 중으로 전환됐습니다. 두 번째 작업이 끝난 뒤 창이 숨겨졌습니다. 로컬 페이지 두 곳에서 각 리비전을 한 번씩 받았고 Chromium 집중 테스트 7개가 통과했습니다. 제품의 UI Automation Invoke와 실제 화면 가림은 검증되지 않았습니다.
+
+## Findings
+
+- No premature dismissal was observed in the controlled integration, so the first incorrect production transition and the repair remain unresolved. The smallest missing observation is a failing two-card run through Hub’s actual Chrome worker, with timestamps for reservation and promotion, each native Invoke result, each card’s renderer dismissal and the popup’s HWND visibility and Z-order at the first disappearance. The controlled run cannot establish the effect of primary-window reuse or optional Hub activation.
+- 확장 범위 검증 필요. 제품 Chrome 작업 경로에서 처음 카드가 사라지는 시점의 예약·처리 상태, Invoke 결과, 렌더러 닫힘 상태, 팝업 창 표시 여부와 창 순서를 함께 확인해야 합니다.
