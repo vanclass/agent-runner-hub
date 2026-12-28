@@ -108,6 +108,14 @@ On selection the historical viewer builds [shared Markdown](../../src/hub/output
 
 See [page checks](../../tests/e2e/work-pages.spec.mjs), [history checks](../../tests/e2e/page-history.spec.mjs), [idle interactions after restart](../../tests/e2e/runner-auto-recovery.spec.mjs), [Windows attachment](../../tests/native/webdriver/work-pages.mjs) and [Windows restart](../../tests/native/webdriver/page-history.mjs).
 
+#### Agent Markdown references
+
+Live and restored Agent messages add actions for explicit absolute local paths, local file URIs and HTTP(S) links. Labels retain their Markdown formatting. Angle destinations allow literal spaces and punctuation in paths. Plain absolute paths become actionable only in unambiguous file references, such as a standalone absolute file path or a path introduced by “See” or “Path:”. Inline code and fenced examples stay inert. The current message and history contracts supply no per-message base directory, so a relative file reference can be copied after activation.
+
+[Agent reference presentation](../../src/hub/AgentReferenceView.tsx) shares the [local preview reader](../../src/hub/localPreviews.ts) and focused viewer with attachments. Supported documents and image links open in Hub. Directories open in the file explorer, supported external document and media formats open in the default application, and HTTP(S) links open in the default browser on activation. The [native reference adapter](../../src-tauri/src/local_reference.rs) accepts paths for ordinary local files outside the workload. An unavailable file shows feedback and its copyable path.
+
+Ordinary local Markdown images begin reading when their placement enters view or the user explicitly opens them. Repeated references and enlargement in the active reader share the pending read and its Blob URL. The local preview budget and reader lifetime bound residency. Remote images stay inert. Authenticated placements continue through the generated-image owner. An unresolved or retired association keeps ordinary automatic image reads disabled where the placement cannot be safely distinguished. Attachment and Language Markdown previews use the inert renderer. Retained search uses the same link text and ignores transient image controls.
+
 ### Structured Activity
 
 [Execution Activity](../../src/hub/ExecutionActivity.tsx) reads the selected Runner's Activity store directly. Its [tree projection](../../src/hub/executionTree.ts) keeps independent roots separate from unresolved links. Expansion leaves the primary row in place and adds its descendants and the remaining roots. A retained parent keeps its identity and frozen sample until retirement without claiming an execution state. Disclosures belong to the session store and stream, never the saved workspace. Only visible running durations subscribe to a shared clock. Unavailable or empty snapshots occupy no space.

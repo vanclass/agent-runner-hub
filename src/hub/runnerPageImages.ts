@@ -12,7 +12,8 @@ export type PageImage = {
 };
 export type RetainedPageImages = { page: PageSelector; placements: PageImage[] };
 type Binding = { content: { contentId: string }; image: GeneratedImage; retained: RetainedImage };
-export type HistoryImages = { bindings: Binding[]; inline: Map<number, Map<number, InlineImage>>; figures: Binding['content'][] };
+export type HistoryImages = { bindings: Binding[]; inline: Map<number, Map<number, InlineImage>>;
+  figures: Binding['content'][]; unmatchedInline?: boolean };
 
 const digestPattern = /^[a-f0-9]{64}$/;
 const imageId = /^[a-f0-9]{32}$/;
@@ -112,6 +113,7 @@ export async function projectHistoryImages(page: PageSelector, history: HistoryP
   const figures = new Set<string>();
   for (const row of placements) {
     if (inline.has(row)) continue;
+    if (row.inline) output.unmatchedInline = true;
     // Ordinary history omits image completion rows. Preserve their figure
     // separately and keep an unmatched inline image available for inspection.
     const key = JSON.stringify([row.executionId, row.image.imageId]);

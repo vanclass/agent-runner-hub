@@ -62,7 +62,8 @@ export class MixedSearch {
     };
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       const parent = node.parentElement!;
-      if (parent.closest(retained ? 'button,.output-image' : 'button')) continue;
+      if (parent.closest(retained ? 'button:not(.agent-reference),.output-image,.agent-local-image'
+        : 'button:not(.agent-reference),.agent-local-image')) continue;
       const group = parent.closest('div,p,pre,li,th,td,h1,h2,h3,h4,h5,h6,blockquote');
       if (block !== group) scan();
       block = group;

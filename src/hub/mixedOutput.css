@@ -21,5 +21,13 @@
 }
 .output-message .code-copy:hover { background: var(--hover); }
 .output-message :is(th,pre,code) { color: var(--text); }
+.output-message .agent-reference {
+  display: inline; padding: 0; border: 0; background: none;
+  font: inherit; color: var(--accent); text-align: inherit; overflow-wrap: anywhere;
+  text-decoration: underline; cursor: pointer;
+}
+.hub .output-image-open.agent-image-open { width: auto; }
+.output-image-open.agent-image-open img { width: auto; max-width: 100%; max-height: var(--image-limit); }
+.agent-reference-path { overflow-wrap: anywhere; white-space: pre-wrap; }
 ::highlight(log-match) { background: #ffd677; color: #161616; }
 ::highlight(log-current) { background: #3267ab; color: white; }

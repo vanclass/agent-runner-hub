@@ -37,6 +37,8 @@ mod image_validation;
 #[cfg(all(feature = "desktop-terminal", any(target_os = "windows", target_os = "macos")))]
 mod local_preview;
 #[cfg(all(feature = "desktop-terminal", any(target_os = "windows", target_os = "macos")))]
+mod local_reference;
+#[cfg(all(feature = "desktop-terminal", any(target_os = "windows", target_os = "macos")))]
 mod notification_sounds;
 
 #[cfg(all(feature = "native-webdriver", not(debug_assertions)))]

@@ -799,6 +799,12 @@
     "nativeRequired": "Project Management requires the Windows desktop Hub."
   },
   "preview": {
+    "referenceUnavailable": "Could not open the reference",
+    "relativeReference": "This message has no folder for resolving the relative path.",
+    "copyPath": "Copy path",
+    "openReference": "Open preview for {{name}}",
+    "openAssociated": "Open with default application",
+    "associatedUnavailable": "The default application could not open this file.",
     "tableView": "Table View",
     "changesView": "Changes View",
     "changesInvalid": "This file could not be shown as a unified diff. Switch to Raw View to see the complete source.",

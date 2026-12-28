@@ -12,8 +12,10 @@ export type Content = Readonly<{
   id: string; contentId: string; kind: string; sequence: number; text: string; rich?: RichContent;
   executionId?: string;
   images?: AgentImages;
+  blockOrdinaryImages?: boolean;
 }>;
 type Pending = { value: Content; offset: number; last: number; complete: boolean;
+  rejectedReferences?: boolean;
   references?: ReturnType<typeof collectReferences> };
 
 export function address({ stream_id, writer_id, batch, index }: Anchor) {
@@ -61,9 +63,13 @@ export class RunnerContent {
     if ((prior?.offset ?? 0) !== start_offset || !prior && this.identities.has(id)) return;
     this.identities.set(id, key);
     this.size += text.length;
+    const previousReferences = prior?.references?.length ?? 0;
     const references = kind === 'agent_message'
       ? collectReferences(prior?.references, event.image_references, start_offset, end_offset) : undefined;
-    this.pending.set(key, { references, value: { id, contentId: content_id, kind, sequence: prior?.value.sequence ?? sequence,
+    const rejectedReferences = kind === 'agent_message' && event.image_references !== undefined &&
+      (!Array.isArray(event.image_references) || event.image_references.length !== (references?.length ?? 0) - previousReferences);
+    this.pending.set(key, { references, rejectedReferences: prior?.rejectedReferences || rejectedReferences,
+      value: { id, contentId: content_id, kind, sequence: prior?.value.sequence ?? sequence,
       executionId: execution_id, text: (prior?.value.text ?? '') + text },
     offset: end_offset, last: sequence, complete: event.final_fragment });
     while (this.size > windowLimit || this.pending.size > 2048) this.drop(this.pending.keys().next().value!);
@@ -75,7 +81,11 @@ export class RunnerContent {
     if (!item?.complete) return;
     this.drop(key);
     const { value } = item;
-    if (value.kind === 'agent_message') return { ...value, images: resolveImages(value.text, item.references ?? []) };
+    if (value.kind === 'agent_message') {
+      const images = resolveImages(value.text, item.references ?? []);
+      return { ...value, images, blockOrdinaryImages: item.rejectedReferences ||
+        (images?.size ?? 0) !== (item.references?.length ?? 0) };
+    }
     if (value.kind === 'generated_image') return value;
     const rich = parseRich(value.kind, value.text);
     if (rich) return { ...value, rich };

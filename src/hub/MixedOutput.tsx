@@ -1,4 +1,4 @@
-import { memo, useLayoutEffect, useRef, type RefObject, type ReactNode } from 'react';
+import { memo, useLayoutEffect, useMemo, useRef, type RefObject, type ReactNode } from 'react';
 import type { ITerminalOptions, ITheme } from '@xterm/xterm';
 import type { Block, PageContent } from './pageContent';
 import { chunkSize, groupSize, type LineGroup } from './liveLines';
@@ -6,6 +6,7 @@ import type { RunnerLogViewportState } from './runnerLogViewportState';
 import { bindLogTextDrag } from './logTextDrag';
 import { logKeyAction } from './runnerLogKeys';
 import { outputRenderers } from './outputRenderers';
+import { AgentReferencePreviews, AgentReferenceScope } from './AgentReferenceView';
 import { TerminalLine } from './TerminalLine';
 import './mixedOutput.css';
 
@@ -107,6 +108,7 @@ export const ProjectedLines = memo(function ProjectedLines({ blocks, lines, firs
 export function MixedOutput({ page, historical, options, viewport, host, onAway, inactive }: Props) {
   const { owner } = page;
   const { copy, search } = viewport;
+  const previews = useMemo(() => inactive ? undefined : new AgentReferencePreviews(), [inactive, owner]);
   const latest = useRef<number>();
   const wheelFrame = useRef<number>();
   function clearWheel() {
@@ -215,6 +217,8 @@ export function MixedOutput({ page, historical, options, viewport, host, onAway,
       if (node.scrollTop !== before) remember(node);
       event.preventDefault();
       event.stopPropagation();
-    }}><div>{'output' in page ? page.output : <ProjectedLines lines={page.lines} blocks={page.blocks} first={page.first}
-      theme={options.theme!} copy={copy} historical={historical} />}</div></div>;
+    }}><div><AgentReferenceScope.Provider value={previews}>
+      {'output' in page ? page.output : <ProjectedLines lines={page.lines} blocks={page.blocks} first={page.first}
+        theme={options.theme!} copy={copy} historical={historical} />}
+    </AgentReferenceScope.Provider></div></div>;
 }

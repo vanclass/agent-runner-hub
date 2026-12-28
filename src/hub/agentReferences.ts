@@ -1,0 +1,55 @@
+export type AgentReference = { kind: 'web' | 'local' | 'relative'; target: string; original: string };
+
+const drive = /^[a-z]:[\\/](?![\\/])/i;
+const absolute = (value: string) => drive.test(value) || /^\/(?![\\/])/.test(value);
+const control = /[\x00-\x1f\x7f]/;
+
+export function localReferenceKey(path: string) {
+  return drive.test(path) ? path[0].toUpperCase() + path.slice(1).replaceAll('\\', '/') : path;
+}
+
+export function agentReference(original: string, raw: string): AgentReference | undefined {
+  if (!original || control.test(original)) return;
+  if (absolute(original)) {
+    let target = original;
+    // Angle destinations carry literal filesystem spelling. Ordinary Markdown
+    // destinations can use URL escapes to represent spaces and punctuation.
+    if (!raw.includes('](<') && /%[\da-f]{2}/i.test(original)) {
+      try { target = decodeURIComponent(original); } catch { /* Literal percent in the filename. */ }
+    }
+    if (absolute(target) && !control.test(target)) return { kind: 'local', original: target, target };
+    return;
+  }
+  if (/^(?:https?:\/\/|file:\/\/)/i.test(original)) {
+    try {
+      const url = new URL(original);
+      if (url.protocol !== 'file:') return { kind: 'web', original, target: url.href };
+      if (url.host || url.search || url.hash || /%2f|%5c/i.test(url.pathname)) return;
+      const path = decodeURIComponent(url.pathname).replace(/^\/(?=[a-z]:\/)/i, '');
+      if (absolute(path) && !control.test(path)) return { kind: 'local', original, target: path };
+    } catch {
+      return;
+    }
+    return;
+  }
+  // The presentation stream and cold history have no message-scoped CWD.
+  if (!/^(?:[\\/]|[#?~]|[a-z][a-z\d+.-]*:)/i.test(original))
+    return { kind: 'relative', original, target: original };
+}
+
+export function plainAgentPath(text: string) {
+  // Deliberately omit shell arguments, spaces and ambiguous
+  // punctuation. Explicit Markdown destinations handle those cases.
+  if (!/[\\/]/.test(text) || /(?:--\w|[|;&=<>])/u.test(text)) return;
+  for (const match of text.matchAll(/(?:^|\s)((?:[a-z]:[\\/]|\/[\p{L}\p{N}_.-]+\/)(?:[\p{L}\p{N}_.-]+[\\/])*[\p{L}\p{N}_-][\p{L}\p{N}_.-]*\.[a-z\d]{1,10})(?=$|[,.!?]?(?:\s|$))/giu)) {
+    const target = match[1];
+    const start = match.index + match[0].length - target.length;
+    const before = text.slice(0, start).trim();
+    const after = text.slice(start + target.length).trim();
+    if (before ? !/(?:^|\s)(?:see|file:|path:|saved to|available at|파일:|경로:|참고:)$/iu.test(before)
+      : after && !/^[.!?]$/.test(after)) continue;
+    // Do not open a prefix of a path containing unquoted spaces.
+    if (after && !/^[,.!?](?:\s|$)/.test(after)) continue;
+    return { start, end: start + target.length, reference: { kind: 'local' as const, original: target, target } };
+  }
+}

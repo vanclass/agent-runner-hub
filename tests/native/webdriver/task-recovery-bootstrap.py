@@ -699,6 +699,9 @@ def publish_mixed(runner, encoded, signals):
         markdown += (f"## {name}\n\n![{name}](<{path.as_posix()}>)\n\n"
                      f"> 캐릭터 {index} 🌟\n\n| Ability | Score |\n| --- | --- |\n| Speed | {index} |\n\n")
     markdown += "\n".join(f"- result {n}" for n in range(60))
+    ordinary = signals / "ordinary-references.md"
+    if ordinary.is_file():
+        markdown += "\n\n" + ordinary.read_text(encoding="utf-8")
     references = observe.references("thread", "turn", markdown)
     assert [ref.image_id for ref in references] == outputs
     publish(PresentationContent("agent_message", "summary", "task-7", "turn", markdown, references), markdown, 0)

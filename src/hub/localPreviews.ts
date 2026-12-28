@@ -13,22 +13,23 @@ type NativePreview = { path: string } & ({ kind: 'image'; base64: string; mime: 
   | { kind: 'text'; text: string } | { kind: 'unavailable'; reason: string });
 // One bounded sequential reader per selection avoids competing decoders and large IPC fan-out.
 // Preview bytes have no submission semantics; cancellation invalidates the entry before completion.
-export class LocalPreviews {
-  private entries = new Map<number, { value: LocalPreview; release?: () => void }>();
+export class LocalPreviews<Key = number> {
+  private entries = new Map<Key, { value: LocalPreview; release?: () => void }>();
   private images = new LocalImageResources();
   private queue = Promise.resolve();
   private disposed = false;
-  get(key: number) { return this.entries.get(key)?.value; }
-  constructor(private readonly changed: () => void) {}
-  load(key: number, path: string) {
+  get(key: Key) { return this.entries.get(key)?.value; }
+  constructor(private readonly changed: (key: Key) => void, private readonly agentReference = false) {}
+  load(key: Key, path: string) {
     if (this.disposed || this.entries.has(key)) return;
     const entry: { value: LocalPreview; release?: () => void } = { value: { kind: 'loading' } };
     this.entries.set(key, entry);
-    this.changed();
+    this.changed(key);
     this.queue = this.queue.then(async () => {
       if (this.entries.get(key) !== entry) return;
       try {
-        const result = await invoke<NativePreview>('local_file_preview', { path });
+        const result = await invoke<NativePreview>('local_file_preview',
+          this.agentReference ? { path, agentReference: true } : { path });
         if (this.entries.get(key) !== entry || this.disposed) return;
         if (result.path !== path) throw new Error('Preview source identity mismatch');
         if (result.kind === 'image') {
@@ -47,10 +48,10 @@ export class LocalPreviews {
           entry.value = { kind: 'archive', entries: result.entries };
         } else entry.value = result;
       } catch { if (this.entries.get(key) === entry) entry.value = { kind: 'unavailable', reason: 'unreadable' }; }
-      finally { if (!this.disposed && this.entries.get(key) === entry) this.changed(); }
+      finally { if (!this.disposed && this.entries.get(key) === entry) this.changed(key); }
     });
   }
-  release(key: number) {
+  release(key: Key) {
     const entry = this.entries.get(key);
     this.entries.delete(key);
     entry?.release?.();

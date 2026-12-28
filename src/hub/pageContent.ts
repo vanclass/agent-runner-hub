@@ -176,7 +176,7 @@ export class PageContent {
           this.forgetMarkdown(item.content);
           item.release?.();
           item.release = undefined;
-          item.content = { ...item.content, images: undefined };
+          item.content = { ...item.content, images: undefined, blockOrdinaryImages: true };
           item.readMarkdown = undefined;
           item.frozen = undefined;
           this.checking.delete(item);

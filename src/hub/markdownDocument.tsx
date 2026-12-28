@@ -15,9 +15,15 @@ const MAX_SOURCE_CHARS = 256 * 1024;
 const MAX_RENDER_ITEMS = 20_000;
 const MAX_DEPTH = 64;
 
-export function renderDocument(source: string, codeAction?: (text: string) => ReactNode,
-  images?: AgentImages, renderImage?: (image: InlineImage) => ReactNode): ReactNode {
-  return renderParsedDocument(parseDocument(source), codeAction, images, renderImage);
+type ReferenceRendering = {
+  link: (href: string, label: ReactNode, raw: string) => ReactNode;
+  text: (text: string) => ReactNode;
+  image?: (href: string, label: string, raw: string, protectedKeys: ReadonlySet<string>) => ReactNode;
+  imageKey?: (href: string, raw: string) => string | undefined;
+};
+
+export function renderDocument(source: string): ReactNode {
+  return renderParsedDocument(parseDocument(source));
 }
 
 export function parseDocument(source: string): Token[] | null {
@@ -30,9 +36,12 @@ export function parseDocument(source: string): Token[] | null {
 }
 
 export function renderParsedDocument(tokens: Token[] | null, codeAction?: (text: string) => ReactNode,
-  images?: AgentImages, renderImage?: (image: InlineImage) => ReactNode): ReactNode {
+  images?: AgentImages, renderImage?: (image: InlineImage) => ReactNode,
+  references?: ReferenceRendering): ReactNode {
   if (!tokens) return null;
   const placements = new Map<Token, InlineImage>();
+  const protectedKeys = new Set<string>();
+  let rejectedPlacement = false;
 
   let remaining = MAX_RENDER_ITEMS;
   const spend = (count = 1) => {
@@ -60,15 +69,15 @@ export function renderParsedDocument(tokens: Token[] | null, codeAction?: (text:
     </>;
   }
 
-  function renderTokens(tokens: Token[], depth: number): ReactNode {
+  function renderTokens(tokens: Token[], depth: number, actions = true): ReactNode {
     if (depth > MAX_DEPTH) throw new RangeError('Markdown nesting limit');
     spend(tokens.length);
     return tokens.map((token, index) =>
-      <Fragment key={index}>{renderToken(token as MarkedToken, depth)}</Fragment>);
+      <Fragment key={index}>{renderToken(token as MarkedToken, depth, actions, tokens.length === 1)}</Fragment>);
   }
 
-  function renderToken(token: MarkedToken, depth: number): ReactNode {
-    const children = (tokens: Token[]) => renderTokens(tokens, depth + 1);
+  function renderToken(token: MarkedToken, depth: number, actions: boolean, singleToken: boolean): ReactNode {
+    const children = (tokens: Token[]) => renderTokens(tokens, depth + 1, actions);
     const cells = (row: Tokens.TableCell[]) => {
       spend(row.length);
       return row.map(({ header, align, tokens }, index) => {
@@ -109,12 +118,20 @@ export function renderParsedDocument(tokens: Token[] | null, codeAction?: (text:
             <tbody>{token.rows.map((row, index) => <tr key={index}>{cells(row)}</tr>)}</tbody>
           </table>
         </div>;
-      case 'text': return token.tokens ? children(token.tokens) : token.text;
+      case 'text': return token.tokens ? children(token.tokens)
+        : singleToken && actions && references ? references.text(token.text) : token.text;
       case 'escape': return token.text;
-      case 'link': return <span>{children(token.tokens)}</span>;
+      case 'link': {
+        // Image labels may already contain an enlargement control.
+        if (token.text.includes('![')) return <span>{children(token.tokens)}</span>;
+        const label = renderTokens(token.tokens, depth + 1, false);
+        return actions && references ? references.link(token.href, label, token.raw) : <span>{label}</span>;
+      }
       case 'image': {
         const placement = placements.get(token);
-        return placement && renderImage ? renderImage(placement) : <span>{token.raw}</span>;
+        if (placement && renderImage) return renderImage(placement);
+        return actions && !rejectedPlacement && references?.image
+          ? references.image(token.href, token.text, token.raw, protectedKeys) : <span>{token.raw}</span>;
       }
       case 'html': {
         const Tag = token.block ? 'div' : 'span';
@@ -130,8 +147,12 @@ export function renderParsedDocument(tokens: Token[] | null, codeAction?: (text:
     // Keep the shared tokens inert. Placement belongs to this presentation.
     if (images) imageNodes(tokens).forEach((node, index) => {
       const image = images.get(index);
-      if (image?.raw === node.raw) placements.set(node, image);
+      if (node.type !== 'image' || image?.raw !== node.raw) return;
+      placements.set(node, image);
+      const key = references?.imageKey?.((node as Tokens.Image).href, node.raw);
+      if (key) protectedKeys.add(key);
     });
+    rejectedPlacement = !!images && placements.size !== images.size;
     return renderTokens(tokens, 0);
   } catch {
     return null;

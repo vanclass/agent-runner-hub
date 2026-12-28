@@ -37,7 +37,8 @@ pub fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
         process_window::hub_process_pin, process_window::hub_process_settings, pty::process_snapshot::hub_process_snapshot,
         pty::process_snapshot::hub_process_details,
         hub_attach, hub_rendered, hub_detach, hub_checkpoint, pty_attach, pty_release, pty_promote,
-        pty_resize, pty_ack, pty_close, local_file_preview, crate::hub_log::hub_log, crate::hub_instance::hub_instance_language,
+        pty_resize, pty_ack, pty_close, local_file_preview, crate::local_reference::agent_reference_open,
+        crate::hub_log::hub_log, crate::hub_instance::hub_instance_language,
         crate::notification_sounds::list_notification_sounds, crate::notification_sounds::read_notification_sound,
         crate::notification_sounds::open_notification_sound_folder,
         desktop_notifications::desktop_notifications_open, desktop_notifications::desktop_notifications_ready,
@@ -65,7 +66,8 @@ pub fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
         process_window::hub_process_update, process_window::hub_process_open, process_window::hub_process_subscribe,
         process_window::hub_process_pin, process_window::hub_process_settings, pty::process_snapshot::hub_process_snapshot,
         pty::process_snapshot::hub_process_details,
-        hub_attach, hub_detach, hub_checkpoint, pty_attach, pty_release, pty_promote, local_file_preview, crate::hub_log::hub_log,
+        hub_attach, hub_detach, hub_checkpoint, pty_attach, pty_release, pty_promote, local_file_preview,
+        crate::local_reference::agent_reference_open, crate::hub_log::hub_log,
         crate::hub_instance::hub_instance_language,
         crate::notification_sounds::list_notification_sounds, crate::notification_sounds::read_notification_sound,
         crate::notification_sounds::open_notification_sound_folder];
@@ -141,9 +143,16 @@ async fn shutdown_hub<R: Runtime>(window: Window<R>, epoch: u64) -> Result<(), S
 }
 
 #[tauri::command]
-async fn local_file_preview<R: Runtime>(window: Window<R>, path: String) -> Result<crate::local_preview::Preview, String> {
+async fn local_file_preview<R: Runtime>(window: Window<R>, path: String, agent_reference: Option<bool>) -> Result<crate::local_preview::Preview, String> {
     if window.label() != "main" { return Err("Local previews are available only to the main window".into()); }
-    tauri::async_runtime::spawn_blocking(move || crate::local_preview::read(path)).await.map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        if agent_reference == Some(true) {
+            if let Err(reason) = crate::local_reference::preview(&path) {
+                return crate::local_preview::Preview::Unavailable { path, reason };
+            }
+        }
+        crate::local_preview::read(path)
+    }).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]

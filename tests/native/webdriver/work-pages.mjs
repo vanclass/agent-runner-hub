@@ -37,9 +37,17 @@ async function markdownState(browser) {
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     const root = document.querySelector('.mixed-output');
     const table = [...root.querySelectorAll('article table')].at(-1);
+    const viewport = root.getBoundingClientRect();
+    const bold = [...root.querySelectorAll('article strong')];
+    const headers = [...table.querySelectorAll('th')];
     return {
-      bold: [...root.querySelectorAll('article strong')].map(node => node.innerText),
-      headers: [...table.querySelectorAll('th')].map(node => node.innerText),
+      bold: bold.map(node => node.textContent),
+      headers: headers.map(node => node.textContent),
+      visibleText: [...bold, ...headers].flatMap(node => {
+        const rect = node.getBoundingClientRect();
+        return rect.height && rect.bottom > viewport.top && rect.top < viewport.bottom
+          ? [[node.textContent, node.innerText]] : [];
+      }),
       columns: [...table.querySelectorAll('tbody tr')].map(row => row.cells.length),
       emphasis: root.innerText.includes('**'),
       alignment: root.innerText.includes('|---|'),
@@ -54,6 +62,32 @@ function verifyMarkdown(state) {
   assert.deepEqual(state.columns, [3, 3, 3, 3]);
   assert.equal(state.emphasis, false);
   assert.equal(state.alignment, false);
+  for (const [expected, actual] of state.visibleText) assert.equal(actual, expected);
+}
+
+async function verifyLocalReferences(browser, hub) {
+  const viewer = hub.attachments.viewer;
+  const open = label => browser.execute(label => {
+    const button = [...document.querySelectorAll('.mixed-output .agent-reference')]
+      .find(node => node.textContent === label);
+    button.scrollIntoView({ block: 'center' });
+    button.click();
+  }, label);
+  await open('Local notes');
+  await hub.wait(async () => (await viewer.state())?.text?.includes('Native local reference'),
+    'Native local Markdown document did not open');
+  await viewer.close();
+  await open('Local photo');
+  await hub.wait(async () => (await viewer.state())?.image?.naturalWidth === 2,
+    'Native local Markdown image did not open');
+  const photo = (await viewer.state()).image;
+  assert.equal(photo.naturalHeight, 1);
+  await viewer.close();
+  await browser.execute(() => {
+    const root = document.querySelector('.mixed-output');
+    root.scrollTop = root.scrollHeight;
+  });
+  return { document: 'Native local reference', image: [photo.naturalWidth, photo.naturalHeight] };
 }
 
 async function observeMixed(browser, snapshot) {
@@ -148,6 +182,14 @@ export function pageCase(source, coverage = false, mixed = false, latency = fals
       if (coverage) await signal('coverage');
       if (mixed) await writeFile(path.join(root, 'signals/answer'), completedMarkdown(true));
       if (mixed) await writeFile(path.join(root, 'signals/mixed'), Buffer.from(generatedFixture().generatedPng).toString('base64'));
+      if (mixed) {
+        const text = path.join(profile, '한글 notes (WG3) & #50%.txt');
+        const photo = path.join(profile, '한글 photo (WG3) & #50%.png');
+        await writeFile(text, 'Native local reference\n');
+        await writeFile(photo, Buffer.from(generatedFixture().generatedPng));
+        await writeFile(path.join(root, 'signals/ordinary-references.md'),
+          '[Local notes](<' + text + '>)\n\n[Local photo](<' + photo + '>)');
+      }
       await readyInstalledHub(browser, root);
     },
     async run(browser, view) {
@@ -219,7 +261,8 @@ export function pageCase(source, coverage = false, mixed = false, latency = fals
         afterOutput = await markdownState(browser);
         const followup = await mountedRunner(browser, 'markdown-followup');
         assert.deepEqual(followup, { valid: true, changes: [] });
-        return { identity, synthetic: true, before, cut, atCut, afterOutput };
+        const local = await verifyLocalReferences(browser, hub);
+        return { identity, synthetic: true, before, cut, atCut, afterOutput, local };
       }
       try {
         await hub.wait(async () => (await inspect(browser)).current === '1' &&
@@ -380,7 +423,18 @@ export function pageCase(source, coverage = false, mixed = false, latency = fals
           }), 'Missing retained Markdown or images');
           verifyMarkdown(await markdownState(browser));
         }
-        return { ...live, revisited: true };
+        // Offscreen Markdown can be layout-skipped. Bring each final status
+        // line into view and verify what the reader can actually see.
+        const displayed = [];
+        for (const index of [1, 2]) {
+          await browser.execute(index => document.querySelectorAll('.mixed-output article strong')[index]
+            .scrollIntoView({ block: 'center' }), index);
+          const state = await markdownState(browser);
+          verifyMarkdown(state);
+          assert.ok(state.visibleText.some(([, actual]) => actual === state.bold[index]));
+          displayed.push(state.bold[index]);
+        }
+        return { ...live, revisited: true, displayed };
       }
       if (coverage) {
         const visible = () => browser.execute(() => {

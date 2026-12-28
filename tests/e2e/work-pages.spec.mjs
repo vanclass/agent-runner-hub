@@ -1023,14 +1023,16 @@ test('Agent images follow exact fragmented Unicode spans and share completion pr
   const names = ['솔', '미라', '루나'];
   const traits = ['햇빛을 모으는 숲의 수호자', '별을 따라 길을 찾는 탐험가', '달빛으로 상처를 돌보는 치유사'];
   const portraits = ['![sun](C:/a.png)', '![moon](<C:/b b.png>)', '![star](/tmp/c(3).png)'];
+  const unbound = '![unbound](file:///C:/a.png)';
   const markdown = names.map((name, i) => [
     '## ⭐ ' + name, '', portraits[i], '', '> **설명** ' + traits[i], '', '- 💪 공격', '',
     '| 능력 | 점수 |', '| --- | --- |', '| 속도 | ' + i + ' |',
-  ].join('\n')).join('\n\n') + '\n\n|비교|최고|\n|---|---|\n|속도|루나|\n\n' + portraits[0];
+  ].join('\n')).join('\n\n') + '\n\n|비교|최고|\n|---|---|\n|속도|루나|\n\n' + portraits[0] + '\n\n' + unbound;
   const references = portraits.flatMap((expr, index) => occurrences(markdown, expr, index)).reverse();
   await imagePage(page, [2, null, 0, 1], { markdown, references, split: references.at(-2)[0] + 4,
     characters: [0, 1, 2].map(portrait) });
   const article = page.locator('.output-message');
+  await expect(article).toContainText(unbound);
   const placements = article.locator('.output-image');
   await expect(placements).toHaveCount(4);
   for (const placement of await placements.all()) {
@@ -1042,7 +1044,7 @@ test('Agent images follow exact fragmented Unicode spans and share completion pr
     nodes.map(img => img.getBoundingClientRect().width))).toEqual([240, 272, 304]);
   await expect(article.locator('table')).toHaveCount(4);
   await expect(article.locator('blockquote strong')).toHaveCount(3);
-  await expect(article).not.toContainText('![');
+  for (const expression of portraits) await expect(article).not.toContainText(expression);
   await page.evaluate(() => {
     const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
     bridge.invoke = (name, args) => name === 'plugin:clipboard-manager|write_text'
@@ -1112,7 +1114,7 @@ test('Agent images keep a visible sibling when a placement leaves before invento
 
 test('file-backed Work placements survive the workspace round trip and read on demand', async ({ page }) => {
   const expression = '![portrait](C:/fixture/original.png)';
-  const markdown = '# Saved result\n\n' + expression;
+  const markdown = '# Saved result\n\n' + expression + '\n\n[Saved notes](<D:/outside/saved notes.txt>)';
   const { pty } = await imagePage(page, [null, 0], {
     markdown, references: occurrences(markdown, expression, 0), fileBacked: true,
   });
@@ -1131,6 +1133,8 @@ test('file-backed Work placements survive the workspace round trip and read on d
     const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
     window.retainedReads = [];
     bridge.invoke = (name, args) => {
+      if (name === 'local_file_preview' && args.path === 'D:/outside/saved notes.txt')
+        return { kind: 'text', path: args.path, text: 'Reopened from the original reference' };
       if (name !== 'runner_image_read' || args.id !== pty || !args.retained) return invoke(name, args);
       window.retainedReads.push(args.retained);
       return Promise.resolve(Uint8Array.from(bytes).buffer);
@@ -1145,6 +1149,9 @@ test('file-backed Work placements survive the workspace round trip and read on d
   const restored = page.locator('.mixed-output');
   await expect(restored.locator('.output-message img')).toHaveJSProperty('naturalWidth', 2);
   await expect(restored.locator('figure img')).toHaveJSProperty('naturalWidth', 2);
+  await restored.getByRole('button', { name: 'Saved notes' }).click();
+  await expect(page.locator('dialog[open]')).toContainText('Reopened from the original reference');
+  await page.keyboard.press('Escape');
   expect(await page.evaluate(() => window.retainedReads)).toEqual([{
     executionId: '1', page: { run_mode: 'task-run', repository_namespace: 'repo', task_number: '1', task_workload_id: '1' },
   }]);
@@ -1185,7 +1192,16 @@ test('Agent images leave identical code, ambiguous and unsupported nodes inert',
   const [code, first, second, conflict, partial, fence, quote, list] = occurrences(markdown, expr, 0);
   const references = [code, second, conflict, [...conflict.slice(0, 2), 1], ...occurrences(markdown, remote, 0),
     [partial[0], partial[1] - 1, 0], fence, quote, list, [...first.slice(0, 2), 'invalid']];
-  await imagePage(page, [0, null, 1], { markdown, references });
+  await imagePage(page, [0, null, 1], { markdown, references, delayed: true });
+  await page.evaluate(async () => {
+    const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    window.unverifiedImageReads = [];
+    bridge.invoke = (name, args) => {
+      if (name === 'local_file_preview') window.unverifiedImageReads.push(args.path);
+      return invoke(name, args);
+    };
+    await window.pagesTest.send(window.pagesTest.publishImages());
+  });
   const article = page.locator('.output-message');
   await expect(article.locator('strong')).toHaveText('Safe');
   await expect(article.locator('img')).toHaveCount(3);
@@ -1193,6 +1209,106 @@ test('Agent images leave identical code, ambiguous and unsupported nodes inert',
   await expect(article.locator('code')).toHaveCount(2);
   await expect(article).toContainText(remote);
   expect((await article.textContent()).split(expr).length - 1).toBe(5);
+  expect(await page.evaluate(() => window.unverifiedImageReads)).toEqual([]);
+});
+
+test('Agent references open local previews and dispatch only explicit system actions', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  const image = 'D:\\외부 자료\\사진 (1) & #50%.png';
+  const document = 'D:\\외부 자료\\보고서 #50%.txt';
+  const missing = 'D:\\외부 자료\\누락 (1).txt';
+  const markdown = [
+    '[**Report**](<' + document + '>)',
+    '[Photo](file:///D:/%EC%99%B8%EB%B6%80%20%EC%9E%90%EB%A3%8C/%EC%82%AC%EC%A7%84%20(1)%20%26%20%2350%25.png)',
+    '[Folder](<D:\\외부 자료>)',
+    '[Office document](D:/outside/Office%20report.docx)',
+    '[Missing](<' + missing + '>)',
+    '[Relative](report.md)',
+    '[HTTPS](https://example.invalid), [HTTP](http://example.invalid/page)',
+    '[Unsafe](javascript:alert(1))',
+    '[Unsupported](D:/outside/unknown.xyz)',
+    'See D:\\outside\\notes.txt.',
+    'notepad D:\\outside\\example.txt',
+    'Ordinary prose mentions example.txt.',
+    'See ' + '\u0060D:\\outside\\inline.txt\u0060',
+    '\u0060\u0060\u0060ps1\nD:\\outside\\fenced.txt\n\u0060\u0060\u0060',
+    '![Remote](https://example.invalid/remote.png)',
+    'Details. '.repeat(40), ...Array.from({ length: 110 }, (_, index) => 'Line ' + index),
+    '![First photo](<' + image + '>)',
+    '![Second photo](<' + image.replaceAll('\\', '/') + '>)',
+    'Tail. '.repeat(40), ...Array.from({ length: 110 }, (_, index) => 'Tail ' + index),
+  ].join('\n\n');
+  await imagePage(page, [null], { markdown, delayed: true });
+  await page.evaluate(async ({ image, document, missing, base64 }) => {
+    const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    window.referenceCalls = { previews: [], opens: [] };
+    bridge.invoke = (name, args) => {
+      if (name === 'local_file_preview') {
+        window.referenceCalls.previews.push(args);
+        if (args.path.replaceAll('/', '\\') === image) return { path: args.path, kind: 'image', mime: 'image/png', base64 };
+        if (args.path === document || args.path.endsWith('notes.txt'))
+          return { path: args.path, kind: 'text', text: 'Verified local report' };
+        if (args.path === missing) return { path: args.path, kind: 'unavailable', reason: 'unreadable' };
+      } else if (name === 'agent_reference_open') {
+        window.referenceCalls.opens.push(args.reference);
+        if (args.reference.target.endsWith('.xyz')) return Promise.reject('unsupported');
+        return;
+      } else if (name === 'plugin:clipboard-manager|write_text') return navigator.clipboard.writeText(args.text);
+      return invoke(name, args);
+    };
+    await window.pagesTest.send(window.pagesTest.publishImages());
+  }, { image, document, missing, base64: Buffer.from(generatedFixture().generatedPng).toString('base64') });
+  const article = page.locator('.output-message');
+  const actions = (label) => article.getByRole('button', { name: label, exact: true });
+  const dialog = page.locator('dialog[open]');
+  const requests = () => page.evaluate(() => window.referenceCalls);
+  await expect(actions('Report').locator('strong')).toHaveText('Report');
+  await expect(actions('D:\\outside\\notes.txt')).toHaveCount(1);
+  await expect(article.getByRole('button', { name: /Unsafe|example\.txt|inline\.txt|fenced\.txt|Remote/ })).toHaveCount(0);
+  await expect(article.locator('img')).toHaveCount(0);
+  expect(await requests()).toEqual({ previews: [], opens: [] });
+
+  await actions('Report').click();
+  await expect(dialog).toContainText('Verified local report');
+  await page.keyboard.press('Escape');
+  await actions('D:\\outside\\notes.txt').press('Enter');
+  await expect(dialog).toContainText('Verified local report');
+  await page.keyboard.press('Escape');
+  for (const name of ['Folder', 'Office document', 'HTTPS', 'HTTP', 'Unsupported']) await actions(name).click();
+  await expect(dialog).toContainText('Could not open the reference');
+  await page.keyboard.press('Escape');
+  expect((await requests()).opens).toEqual([
+    { kind: 'local', target: 'D:\\외부 자료' },
+    { kind: 'local', target: 'D:/outside/Office report.docx' },
+    { kind: 'web', target: 'https://example.invalid/' },
+    { kind: 'web', target: 'http://example.invalid/page' },
+    { kind: 'local', target: 'D:/outside/unknown.xyz' },
+  ]);
+  await actions('Missing').click();
+  await dialog.getByRole('button', { name: 'Copy path' }).click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(missing);
+  await page.keyboard.press('Escape');
+  await actions('Relative').click();
+  await expect(dialog).toContainText('no folder for resolving the relative path');
+  await page.keyboard.press('Escape');
+
+  await actions('Open preview for First photo').scrollIntoViewIfNeeded();
+  const first = article.locator('img[alt="First photo"]');
+  await expect(first).toHaveJSProperty('naturalWidth', 2);
+  const url = await first.getAttribute('src');
+  await first.click();
+  await expect(dialog.locator('img')).toHaveAttribute('src', url);
+  await page.keyboard.press('Escape');
+  await actions('Photo').click();
+  await expect(dialog.locator('img')).toHaveAttribute('src', url);
+  await page.keyboard.press('Escape');
+  await page.setViewportSize({ width: 920, height: 640 });
+  await expect(first).toHaveAttribute('src', url);
+  await actions('Open preview for Second photo').scrollIntoViewIfNeeded();
+  await expect(article.locator('img[alt="Second photo"]')).toHaveAttribute('src', url);
+  expect((await requests()).previews.map(args => ({ ...args, path: args.path.replaceAll('/', '\\') }))
+    .filter(({ path }) => path === image))
+    .toEqual([{ path: image, agentReference: true }]);
 });
 
 test('live mixed placements follow terminal reflow without releasing images', async ({ page }) => {
@@ -2061,6 +2177,26 @@ for (const scenario of ['combined', 'standalone', 'delayed']) test('completed Ta
     if (n === '2') await verify();
     else await expect(mixed).toHaveCount(0);
   }
+});
+
+test('completed Markdown status lines remain readable when revisited after resize', async ({ page }) => {
+  await completedAnswer(page, false, false);
+  const mixed = page.locator('.mixed-output');
+  const statuses = mixed.locator('article strong');
+  const expected = ['WG4 Runner is implemented and partially verified.', 'Authenticated validation remains incomplete.'];
+  await expect(statuses).toHaveText(expected);
+  await page.evaluate(async () => {
+    const { send, mounted } = window.pagesTest;
+    await send('ordinary output\r\n'.repeat(220));
+    await mounted.drained();
+    mounted.resize(53, 17);
+  });
+  await expect.poll(() => mixed.evaluate(node => node.scrollTop)).toBeGreaterThan(2000);
+  await expect(statuses.first()).not.toBeInViewport();
+  await expect(statuses).toHaveText(expected);
+  await mixed.press('Control+Home');
+  await expect(statuses.first()).toBeInViewport();
+  await expect(statuses).toHaveText(expected, { useInnerText: true });
 });
 
 async function message(page, delayed = false, physical = 'single', mounted = true, issue = false) {
