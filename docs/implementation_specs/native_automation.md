@@ -158,6 +158,8 @@ and is secured here by test-only compilation and local runtime isolation, not AC
 
 The Windows [mixed-resize case](../../tests/native/webdriver/work-pages.mjs) uses the isolated work-page producer with `--producer-source`. Its [fixture](../../tests/native/webdriver/task-recovery-bootstrap.py) registers synthetic saved PNGs through the producer observer and publishes its reference spans with the Markdown and separate completions. The case exercises ordinary document and image links through native previews using files outside the fixture Runner installation. The displayed WebView2 check compares image positions and decoded URLs, retained Markdown structure, and scroll position across fitted ConPTY sizes, including OS maximize and restore. It checks the displayed status lines after scrolling them into view because offscreen Markdown can skip layout. Live Provider provenance requires separate evidence.
 
+The Windows `runner-image-history` case uses the existing restart fixture with one completed Direct Work page. It checks Hub checkpoint metadata, full Hub exit, a fresh authenticated Runner connection, generated images at their inline and figure placements, and an ordinary local reference from the restored message. The isolated producer supplies synthetic Provider items and uses the same Runner-owned history storage for retained image lookup. [Restart case](../../tests/native/webdriver/page-history.mjs), [producer fixture](../../tests/native/webdriver/page_history_fixture.py)
+
 ## Windows file-drop acceptance boundary
 
 The debug WebDriver build has no OLE source plugin or source-startup command.

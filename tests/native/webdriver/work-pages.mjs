@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { PNG } from 'pngjs';
 import { defineNativeCase } from '../../../tools/native-probe/case.mjs';
 import { HubActions } from './hub-actions.mjs';
+import { watchImageIpc } from './image-observations.mjs';
 import { stageProducer } from './issue-sidebar-lifecycle.mjs';
 import { readyInstalledHub } from './runner-flow.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
@@ -65,8 +68,76 @@ function verifyMarkdown(state) {
   for (const [expected, actual] of state.visibleText) assert.equal(actual, expected);
 }
 
-async function verifyLocalReferences(browser, hub) {
+function imageCounters(pid) {
+  assert.ok(Number.isInteger(pid) && pid > 0);
+  const script = `$root = ${pid}
+    $cohort = [Collections.Generic.HashSet[int]]::new()
+    [void]$cohort.Add($root)
+    $tree = @(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId)
+    do {
+      $previous = $cohort.Count
+      foreach ($row in $tree) { if ($cohort.Contains($row.ParentProcessId)) { [void]$cohort.Add($row.ProcessId) } }
+    } while ($cohort.Count -ne $previous)
+    $samples = @(foreach ($member in $cohort) {
+      $process = Get-Process -Id $member -ErrorAction SilentlyContinue
+      $group = if ($member -eq $root) { 'hub' } elseif ($process.ProcessName -eq 'msedgewebview2') { 'webview' }
+        elseif ($process.ProcessName -eq 'python') { 'runner' }
+      if ($process -and $group) { [pscustomobject]@{ id = "$member/$($process.StartTime.Ticks)"; group = $group
+        cpuMs = $process.TotalProcessorTime.TotalMilliseconds; privateBytes = $process.PrivateMemorySize64 } }
+    })
+    ConvertTo-Json -InputObject $samples -Compress`;
+  return JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-Command', script],
+    { windowsHide: true, encoding: 'utf8', timeout: 8000 }));
+}
+
+async function measureLocalImage(browser, label, pid) {
+  await watchImageIpc(browser);
+  const sample = () => {
+    try { return imageCounters(pid); }
+    catch (error) { return { unavailable: String(error.message) }; }
+  };
+  const before = sample();
+  const result = await browser.execute(label => new Promise(done => {
+    const { calls, restore } = window.imageIpc;
+    let loadedAt;
+    const button = [...document.querySelectorAll('.mixed-output .agent-reference')].find(node => node.textContent === label);
+    button.scrollIntoView({ block: 'center' });
+    const start = performance.now();
+    button.click();
+    function frame() {
+      const now = performance.now();
+      const dialog = document.querySelector('dialog[open]');
+      const image = dialog?.querySelector('img');
+      const width = image?.checkVisibility() ? image.naturalWidth : 0;
+      if (width) loadedAt ??= now - start;
+      const pending = calls.some(call => call.ms === undefined);
+      if (now - start < 7500 && (pending || !width && !calls.some(call => call.reason))) return requestAnimationFrame(frame);
+      restore();
+      done({ width, height: image?.naturalHeight ?? 0, visibleMs: loadedAt, calls });
+    }
+    requestAnimationFrame(frame);
+  }), label);
+  const after = sample();
+  if (!Array.isArray(before) || !Array.isArray(after)) return { ...result, counters: { before, after } };
+  const counters = {};
+  for (const process of after) {
+    const previous = before.find(sample => sample.id === process.id && sample.group === process.group);
+    if (!previous) continue;
+    const delta = counters[process.group] ??= { count: 0, cpuMs: 0, privateBytes: 0 };
+    delta.count++;
+    delta.cpuMs += process.cpuMs - previous.cpuMs;
+    delta.privateBytes += process.privateBytes - previous.privateBytes;
+  }
+  return { ...result, counters };
+}
+
+async function verifyLocalReferences(browser, hub, pid) {
   const viewer = hub.attachments.viewer;
+  const close = async () => {
+    await browser.execute(() => document.querySelector('dialog[open]')
+      .dispatchEvent(new Event('cancel', { bubbles: true, cancelable: true })));
+    await hub.wait(async () => !(await viewer.state()), 'Local reference viewer did not dismiss');
+  };
   const open = label => browser.execute(label => {
     const button = [...document.querySelectorAll('.mixed-output .agent-reference')]
       .find(node => node.textContent === label);
@@ -76,18 +147,30 @@ async function verifyLocalReferences(browser, hub) {
   await open('Local notes');
   await hub.wait(async () => (await viewer.state())?.text?.includes('Native local reference'),
     'Native local Markdown document did not open');
-  await viewer.close();
+  await close();
   await open('Local photo');
   await hub.wait(async () => (await viewer.state())?.image?.naturalWidth === 2,
     'Native local Markdown image did not open');
   const photo = (await viewer.state()).image;
   assert.equal(photo.naturalHeight, 1);
-  await viewer.close();
+  await close();
+  const cold = await measureLocalImage(browser, 'Local benchmark photo', pid);
+  assert.deepEqual([cold.width, cold.height], [2048, 1280], JSON.stringify(cold));
+  assert.equal(cold.calls.length, 1, 'Expected one observed native image acquisition');
+  await close();
+  const warm = await measureLocalImage(browser, 'Local benchmark photo', pid);
+  assert.equal(warm.width, cold.width, JSON.stringify(warm));
+  if (cold.calls[0].command === 'agent_reference_image') assert.deepEqual(warm.calls.map(call => call.bytes), [0]);
+  await close();
+  const large = await measureLocalImage(browser, 'Large local photo', pid);
+  if (cold.calls[0].command === 'agent_reference_image') assert.deepEqual([large.width, large.height], [2304, 1440]);
+  else assert.deepEqual(large.calls.map(call => call.reason), ['oversize']);
+  await close();
   await browser.execute(() => {
     const root = document.querySelector('.mixed-output');
     root.scrollTop = root.scrollHeight;
   });
-  return { document: 'Native local reference', image: [photo.naturalWidth, photo.naturalHeight] };
+  return { document: 'Native local reference', image: [photo.naturalWidth, photo.naturalHeight], cold, warm, large };
 }
 
 async function observeMixed(browser, snapshot) {
@@ -163,6 +246,33 @@ async function observeMixed(browser, snapshot) {
   return { stages, retained: urls.length };
 }
 
+async function measureTabReturn(browser) {
+  const result = await browser.execute(() => new Promise(done => {
+    const runner = document.querySelector('.runner-row .nav-row[aria-current="page"]');
+    const single = document.querySelector('.nav-row.single-entry');
+    if (!runner || !single) return done({ timedOut: true });
+    const start = performance.now();
+    let away, returning;
+    single.click();
+    function frame() {
+      const now = performance.now();
+      if (now - start > 5000) return done({ timedOut: true });
+      const reader = document.querySelector('.mixed-output[aria-hidden="false"]');
+      if (away === undefined && single.classList.contains('active') && !reader) {
+        away = now - start;
+        returning = performance.now();
+        runner.click();
+      } else if (away !== undefined && reader?.querySelector('article h1')?.textContent === 'Results') {
+        return done({ awayMs: away, returnMs: now - returning });
+      }
+      requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+  }));
+  assert.ok(!result.timedOut, 'Work reader did not return after the tab switch');
+  return result;
+}
+
 export function pageCase(source, coverage = false, mixed = false, latency = false) {
   let root, identity, atCut, afterOutput;
   const signal = name => writeFile(path.join(root, 'signals', name), '', { flag: 'wx' });
@@ -185,10 +295,18 @@ export function pageCase(source, coverage = false, mixed = false, latency = fals
       if (mixed) {
         const text = path.join(profile, '한글 notes (WG3) & #50%.txt');
         const photo = path.join(profile, '한글 photo (WG3) & #50%.png');
+        const benchmark = path.join(profile, 'Local benchmark photo.png');
+        const large = path.join(profile, 'Large local photo.png');
+        for (const [file, width, height] of [[benchmark, 2048, 1280], [large, 2304, 1440]]) {
+          const png = new PNG({ width, height });
+          png.data.fill(127);
+          await writeFile(file, PNG.sync.write(png, { colorType: 2, deflateLevel: 0 }));
+        }
         await writeFile(text, 'Native local reference\n');
         await writeFile(photo, Buffer.from(generatedFixture().generatedPng));
         await writeFile(path.join(root, 'signals/ordinary-references.md'),
-          '[Local notes](<' + text + '>)\n\n[Local photo](<' + photo + '>)');
+          [[text, 'Local notes'], [photo, 'Local photo'], [benchmark, 'Local benchmark photo'], [large, 'Large local photo']]
+            .map(([file, label]) => `[${label}](<${file}>)`).join('\n\n'));
       }
       await readyInstalledHub(browser, root);
     },
@@ -204,17 +322,19 @@ export function pageCase(source, coverage = false, mixed = false, latency = fals
       if (mixed) {
         await hub.wait(() => browser.execute(() => document.querySelectorAll('.mixed-output figure.output-image').length === 3),
           'Missing generated-image figure slots', 60000);
-        // The final Markdown can leave the figures outside the viewport.
-        // Use the same visibility demand that a reader creates by scrolling.
-        await browser.execute(() => {
-          const root = document.querySelector('.mixed-output');
-          root.querySelector('figure.output-image').scrollIntoView({ block: 'center' });
-        });
-        await hub.wait(async () => {
-          const error = await readFile(path.join(root, 'signals/error'), 'utf8').catch(() => '');
-          if (error) throw new Error(error);
-          return browser.execute(() => document.querySelectorAll('.mixed-output figure img').length === 3);
-        }, 'Missing mixed image placements', 60000).catch(async error => {
+        // Drive each figure's demand even when the fitted viewport shows only one.
+        await (async () => {
+          for (let index = 0; index < 3; index++) {
+            await browser.execute(index => document.querySelectorAll('.mixed-output figure.output-image')[index]
+              .scrollIntoView({ block: 'center' }), index);
+            await hub.wait(async () => {
+              const error = await readFile(path.join(root, 'signals/error'), 'utf8').catch(() => '');
+              if (error) throw new Error(error);
+              return browser.execute(index => document.querySelectorAll('.mixed-output figure.output-image')[index]
+                ?.querySelector('img')?.naturalWidth === 2, index);
+            }, 'Missing decoded mixed image figure ' + index, 60000);
+          }
+        })().catch(async error => {
           const media = await browser.execute(async id => {
             const invoke = window.__TAURI_INTERNALS__.invoke;
             const images = [...document.querySelectorAll('.mixed-output .output-image')];
@@ -261,7 +381,7 @@ export function pageCase(source, coverage = false, mixed = false, latency = fals
         afterOutput = await markdownState(browser);
         const followup = await mountedRunner(browser, 'markdown-followup');
         assert.deepEqual(followup, { valid: true, changes: [] });
-        const local = await verifyLocalReferences(browser, hub);
+        const local = await verifyLocalReferences(browser, hub, (await view.snapshot()).pid);
         return { identity, synthetic: true, before, cut, atCut, afterOutput, local };
       }
       try {
@@ -434,7 +554,7 @@ export function pageCase(source, coverage = false, mixed = false, latency = fals
           assert.ok(state.visibleText.some(([, actual]) => actual === state.bold[index]));
           displayed.push(state.bold[index]);
         }
-        return { ...live, revisited: true, displayed };
+        return { ...live, revisited: true, displayed, tabSwitch: await measureTabReturn(browser) };
       }
       if (coverage) {
         const visible = () => browser.execute(() => {

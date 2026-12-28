@@ -1114,7 +1114,8 @@ test('Agent images keep a visible sibling when a placement leaves before invento
 
 test('file-backed Work placements survive the workspace round trip and read on demand', async ({ page }) => {
   const expression = '![portrait](C:/fixture/original.png)';
-  const markdown = '# Saved result\n\n' + expression + '\n\n[Saved notes](<D:/outside/saved notes.txt>)';
+  const ordinary = '![Ordinary photo](<D:/outside/photo.png>)';
+  const markdown = '# Saved result\n\n' + expression + '\n\n' + ordinary + '\n\n[Saved notes](<D:/outside/saved notes.txt>)';
   const { pty } = await imagePage(page, [null, 0], {
     markdown, references: occurrences(markdown, expression, 0), fileBacked: true,
   });
@@ -1135,6 +1136,11 @@ test('file-backed Work placements survive the workspace round trip and read on d
     bridge.invoke = (name, args) => {
       if (name === 'local_file_preview' && args.path === 'D:/outside/saved notes.txt')
         return { kind: 'text', path: args.path, text: 'Reopened from the original reference' };
+      if (name === 'agent_reference_image' && args.path === 'D:/outside/photo.png') {
+        const body = new Uint8Array(bytes.length + 8);
+        body.set(bytes);
+        return body.buffer;
+      }
       if (name !== 'runner_image_read' || args.id !== pty || !args.retained) return invoke(name, args);
       window.retainedReads.push(args.retained);
       return Promise.resolve(Uint8Array.from(bytes).buffer);
@@ -1147,7 +1153,8 @@ test('file-backed Work placements survive the workspace round trip and read on d
     pages.select(1);
   }, { markdown, pty, bytes: generatedFixture().generatedPng });
   const restored = page.locator('.mixed-output');
-  await expect(restored.locator('.output-message img')).toHaveJSProperty('naturalWidth', 2);
+  await expect(restored.locator('.output-message img').first()).toHaveJSProperty('naturalWidth', 2);
+  await expect(restored.getByAltText('Ordinary photo')).toHaveJSProperty('naturalWidth', 2);
   await expect(restored.locator('figure img')).toHaveJSProperty('naturalWidth', 2);
   await restored.getByRole('button', { name: 'Saved notes' }).click();
   await expect(page.locator('dialog[open]')).toContainText('Reopened from the original reference');
@@ -1197,7 +1204,7 @@ test('Agent images leave identical code, ambiguous and unsupported nodes inert',
     const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
     window.unverifiedImageReads = [];
     bridge.invoke = (name, args) => {
-      if (name === 'local_file_preview') window.unverifiedImageReads.push(args.path);
+      if (name === 'agent_reference_image' || name === 'local_file_preview') window.unverifiedImageReads.push(args.path);
       return invoke(name, args);
     };
     await window.pagesTest.send(window.pagesTest.publishImages());
@@ -1239,13 +1246,20 @@ test('Agent references open local previews and dispatch only explicit system act
     'Tail. '.repeat(40), ...Array.from({ length: 110 }, (_, index) => 'Tail ' + index),
   ].join('\n\n');
   await imagePage(page, [null], { markdown, delayed: true });
-  await page.evaluate(async ({ image, document, missing, base64 }) => {
+  await page.evaluate(async ({ image, document, missing, png }) => {
     const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
-    window.referenceCalls = { previews: [], opens: [] };
+    window.referenceCalls = { previews: [], opens: [], images: [] };
     bridge.invoke = (name, args) => {
-      if (name === 'local_file_preview') {
+      if (name === 'agent_reference_image' && args.path.replaceAll('/', '\\') === image) {
+        const unchanged = args.knownRevision === '1';
+        window.referenceCalls.images.push({ path: args.path, bytes: unchanged ? 0 : png.length });
+        if (unchanged) return new ArrayBuffer(0);
+        const body = new Uint8Array(png.length + 8);
+        body.set(png);
+        new DataView(body.buffer).setBigUint64(png.length, 1n, true);
+        return body.buffer;
+      } else if (name === 'local_file_preview') {
         window.referenceCalls.previews.push(args);
-        if (args.path.replaceAll('/', '\\') === image) return { path: args.path, kind: 'image', mime: 'image/png', base64 };
         if (args.path === document || args.path.endsWith('notes.txt'))
           return { path: args.path, kind: 'text', text: 'Verified local report' };
         if (args.path === missing) return { path: args.path, kind: 'unavailable', reason: 'unreadable' };
@@ -1257,7 +1271,7 @@ test('Agent references open local previews and dispatch only explicit system act
       return invoke(name, args);
     };
     await window.pagesTest.send(window.pagesTest.publishImages());
-  }, { image, document, missing, base64: Buffer.from(generatedFixture().generatedPng).toString('base64') });
+  }, { image, document, missing, png: [...generatedFixture().generatedPng] });
   const article = page.locator('.output-message');
   const actions = (label) => article.getByRole('button', { name: label, exact: true });
   const dialog = page.locator('dialog[open]');
@@ -1266,7 +1280,7 @@ test('Agent references open local previews and dispatch only explicit system act
   await expect(actions('D:\\outside\\notes.txt')).toHaveCount(1);
   await expect(article.getByRole('button', { name: /Unsafe|example\.txt|inline\.txt|fenced\.txt|Remote/ })).toHaveCount(0);
   await expect(article.locator('img')).toHaveCount(0);
-  expect(await requests()).toEqual({ previews: [], opens: [] });
+  expect(await requests()).toEqual({ previews: [], opens: [], images: [] });
 
   await actions('Report').click();
   await expect(dialog).toContainText('Verified local report');
@@ -1306,9 +1320,103 @@ test('Agent references open local previews and dispatch only explicit system act
   await expect(first).toHaveAttribute('src', url);
   await actions('Open preview for Second photo').scrollIntoViewIfNeeded();
   await expect(article.locator('img[alt="Second photo"]')).toHaveAttribute('src', url);
-  expect((await requests()).previews.map(args => ({ ...args, path: args.path.replaceAll('/', '\\') }))
-    .filter(({ path }) => path === image))
-    .toEqual([{ path: image, agentReference: true }]);
+  await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
+  await expect(page.locator('.agent-local-image img')).toHaveCount(0);
+  const inactive = (await requests()).images.length;
+  await page.setViewportSize({ width: 960, height: 680 });
+  expect((await requests()).images.length).toBe(inactive);
+  await page.locator('.runner-row .nav-row').first().click();
+  await actions('Open preview for First photo').scrollIntoViewIfNeeded();
+  await expect(first).toHaveAttribute('src', url);
+  const { previews, images } = await requests();
+  expect(previews.every(({ path }) => path !== image)).toBe(true);
+  expect(images.filter(({ bytes }) => bytes > 0).map(({ path }) => path.replaceAll('/', '\\'))).toEqual([image]);
+});
+
+test('ordinary Markdown images share resident bytes and recover under encoded pressure', async ({ page }) => {
+  const count = 24;
+  const paths = Array.from({ length: count }, (_, index) => `D:/outside/photo-${index}.png`);
+  const context = Array.from({ length: 16 }, (_, row) => `- Image context ${row + 1}`).join('\n');
+  const tail = Array.from({ length: 80 }, (_, row) => `- Final notes ${row + 1}`).join('\n');
+  const markdown = [...paths.map((path, index) => `![Local ${index}](<${path}>)\n\n${context}`), tail].join('\n\n');
+  await imagePage(page, [null], { markdown, delayed: true });
+  const bytes = await page.evaluate(async () => {
+    const canvas = document.createElement('canvas');
+    const side = canvas.width = canvas.height = 1792;
+    const ctx = canvas.getContext('2d');
+    const pixels = ctx.createImageData(side, side);
+    for (let i = 0; i < pixels.data.length; i += 65536)
+      crypto.getRandomValues(pixels.data.subarray(i, i + 65536));
+    ctx.putImageData(pixels, 0, 0);
+    const png = await new Promise(resolve => canvas.toBlob(resolve));
+    const body = new Uint8Array(png.size + 8);
+    body.set(new Uint8Array(await png.arrayBuffer()));
+    const stamp = new DataView(body.buffer);
+    stamp.setBigUint64(png.size, 1n, true);
+    const live = new Map(), reads = [], times = [];
+    const create = URL.createObjectURL.bind(URL), revoke = URL.revokeObjectURL.bind(URL);
+    URL.createObjectURL = blob => {
+      const url = create(blob);
+      if (blob.size === png.size) live.set(url, blob.size);
+      return url;
+    };
+    URL.revokeObjectURL = url => { live.delete(url); revoke(url); };
+    const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    bridge.invoke = (name, args) => {
+      if (name !== 'agent_reference_image') return invoke(name, args);
+      const revision = args.path.endsWith('photo-2.png') && window.replaceImage ? 2n : 1n;
+      const unchanged = args.knownRevision === revision.toString(16);
+      reads.push({ path: args.path, bytes: unchanged ? 0 : png.size });
+      times.push(performance.now());
+      if (unchanged) return new ArrayBuffer(0);
+      stamp.setBigUint64(png.size, revision, true);
+      return body.buffer;
+    };
+    window.localPressure = { live, reads, times };
+    await window.pagesTest.send(window.pagesTest.publishImages());
+    return png.size;
+  });
+  expect(bytes).toBeGreaterThan(8 * 1024 ** 2);
+  expect(bytes).toBeLessThanOrEqual(16 * 1024 ** 2);
+  const slots = page.locator('.output-message .agent-local-image');
+  await expect(slots).toHaveCount(count);
+  const inspect = async index => {
+    const slot = slots.nth(index);
+    await slot.evaluate(node => node.scrollIntoView({ block: 'center' }));
+    await expect(slot.locator('img')).toHaveJSProperty('naturalWidth', 1792);
+    return slot.locator('img').getAttribute('src');
+  };
+  const usage = () => page.evaluate(() => {
+    const { live, reads } = window.localPressure;
+    return { bytes: [...live.values()].reduce((total, size) => total + size, 0), reads };
+  });
+  const first = await inspect(0), second = await inspect(1), third = await inspect(2);
+  for (let index = 3; index < 11; index++) await inspect(index);
+  const warm = await usage();
+  expect(warm.bytes).toBeGreaterThan(64 * 1024 ** 2);
+  expect(warm.reads.find(({ path }) => path.endsWith('photo-15.png'))).toBeUndefined();
+  await page.evaluate(() => { window.replaceImage = true; });
+  await inspect(2);
+  await expect(slots.nth(2).locator('img')).not.toHaveAttribute('src', third);
+  expect(await inspect(0)).toBe(first);
+  await slots.first().locator('button').click();
+  const viewer = page.locator('.focused-image-viewport img');
+  await expect(viewer).toHaveAttribute('src', first);
+  for (let index = 11; index < count; index++) await inspect(index);
+  await expect(viewer).toHaveAttribute('src', first);
+  const full = await usage();
+  expect(new Set(full.reads.filter(read => read.bytes).map(read => read.path)).size).toBe(count);
+  expect(count * bytes).toBeGreaterThan(256 * 1024 ** 2);
+  expect(full.bytes).toBeLessThanOrEqual(256 * 1024 ** 2);
+  expect(await page.evaluate(url => window.localPressure.live.has(url), second)).toBe(false);
+  await page.keyboard.press('Escape');
+  expect(await inspect(1)).not.toBe(second);
+  expect((await usage()).reads.filter(read => read.path === paths[1] && read.bytes)).toHaveLength(2);
+  const reacquireMs = await page.evaluate(path => {
+    const { reads, times } = window.localPressure;
+    return performance.now() - times[reads.findLastIndex(read => read.path === path && read.bytes)];
+  }, paths[1]);
+  console.log('Ordinary Markdown cache (simulated transport)', { bytes, warm: warm.bytes, retained: full.bytes, reacquireMs });
 });
 
 test('live mixed placements follow terminal reflow without releasing images', async ({ page }) => {

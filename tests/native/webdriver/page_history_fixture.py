@@ -1,7 +1,11 @@
 """Retained journal producer for the isolated Windows restart probe."""
+import base64
+from dataclasses import replace
+from pathlib import Path
 import sys
 from unittest.mock import patch
 
+from runner.presentation.presentation_batch import PresentationContent
 from runner.presentation.presentation_journal import JOURNAL_NAME, record_instruction
 from runner.presentation.realtime_pipeline import agent_message
 from runner.storage import RunnerStoragePaths
@@ -10,7 +14,17 @@ from tests.test_recovery_replay import MainBufferTerminalSurface, RecordingScope
 
 
 def connect(runner, signals, case):
-    runner._work_history.storage = RunnerStoragePaths(signals.parent / "history")
+    storage = RunnerStoragePaths(signals.parent / "history")
+    runner._work_history.storage = storage
+    if (signals / "registered.png").is_file():
+        handle_image = runner._generated_images.handle
+
+        def read_image(request, session_id, **options):
+            if request.page is not None:
+                options["storage"] = storage
+            return handle_image(request, session_id, **options)
+
+        case.enterContext(patch.object(runner._generated_images, "handle", read_image))
     if (signals / "relaunch").exists():
         surface = attach_surface(runner, case)
         surface.start()
@@ -25,6 +39,38 @@ def attach_surface(runner, case):
     history = console.terminal_history
     surface.output_queue.terminal_history = history
     return surface
+
+
+def publish_images(runner, root, execution, answer):
+    from runner.session.direct_generation import DirectGenerationPaths
+
+    signals = runner._work_history.storage.repo_root.parent / "signals"
+    artifacts = DirectGenerationPaths(root).exec_run_events_path(execution).parent
+    artifacts.mkdir(parents=True, exist_ok=True)
+    observe = runner._generated_images.observer(runtime_version="fixture", instance_id="history-fixture",
+                                                launch_generation=1, execution_id=execution, artifact_root=artifacts)
+
+    def publish(content, text, sequence):
+        batch = agent_message(execution, text)
+        append, = batch.history_appends
+        append = replace(append, content=content, sequence=sequence)
+        runner.console.emit_presentation_batch(replace(batch, history_appends=(append,)))
+
+    inline = signals / "registered.png"
+    for sequence, file in enumerate((inline, signals / "figure.png"), 1):
+        item = dict(type="imageGeneration", id=file.stem, status="completed", savedPath=str(file),
+                    result=base64.b64encode(file.read_bytes()).decode("ascii"))
+        event = dict(threadId="thread", turnId="turn", completedAtMs=sequence, item=item)
+        image_id = observe(dict(method="item/completed", params=event), sequence)
+        proof = observe.registration_proof("thread", "turn", file.stem)
+        assert image_id and proof
+        publish(PresentationContent("generated_image", image_id, execution, "turn", image_registration_sha256=proof),
+                f"Completed {file.stem}", sequence)
+    ordinary = Path((signals / "ordinary-image-path").read_text(encoding="utf-8"))
+    text = answer + f"\n\n![Bound preview](<{inline.as_posix()}>)\n\n![Ordinary restored photo](<{ordinary.as_posix()}>)"
+    refs = observe.references("thread", "turn", text)
+    assert len(refs) == 1
+    publish(PresentationContent("agent_message", "final", execution, "turn", text, refs), text, 3)
 
 
 def publish(runner, case, mode):
@@ -81,7 +127,11 @@ def publish(runner, case, mode):
                                source="additional_input" if index and kind != "issue" else source)
         console.raw_output("unrelated progress")
         answer = (storage.repo_root.parent / "signals" / "answer.md").read_text(encoding="utf-8")
-        console.emit_presentation_batch(agent_message(turn, "agent answer " + turn + "\n\n" + answer))
+        answer = "agent answer " + turn + "\n\n" + answer
+        if mode == "direct-run" and turn == "latest" and (storage.repo_root.parent / "signals/registered.png").is_file():
+            publish_images(runner, root, turn, answer)
+        else:
+            console.emit_presentation_batch(agent_message(turn, answer))
         if kind == "task":
             history.note("published_revision", {"revision": "abcdef1234567890"})
         if kind == "issue":

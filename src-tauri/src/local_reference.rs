@@ -26,6 +26,15 @@ pub fn preview(path: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
+#[tauri::command]
+pub(crate) async fn agent_reference_image<R: Runtime>(window: Window<R>, path: String, known_revision: Option<String>)
+    -> Result<tauri::ipc::Response, String> {
+    if window.label() != "main" { return Err("Expected Hub window".into()); }
+    tauri::async_runtime::spawn_blocking(move || crate::local_preview::agent_image::read(&path, known_revision.as_deref()))
+        .await.map_err(|error| error.to_string())?
+        .map(tauri::ipc::Response::new).map_err(str::to_owned)
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub(crate) enum Target {

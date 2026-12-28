@@ -1,0 +1,121 @@
+import { invoke } from '@tauri-apps/api/core';
+import { localReferenceKey } from './agentReferences';
+import type { LocalPreview } from './localPreviews';
+import { previewFormat } from './previewCatalog';
+import { Preview, trimPreviews } from './runnerImageCache';
+
+const resources = new Map<string, ReferenceImage>();
+const pending = new Set<ReferenceImage>();
+let reading: ReferenceImage | undefined;
+
+// One ordinary native decode at a time, shared by active readers. Prefer a
+// waiting viewer and drop queued work as soon as its last placement hides.
+function readNext() {
+  if (reading) return;
+  const item = [...pending].find(candidate => candidate.preview.pinned) ?? pending.values().next().value;
+  if (!item) return;
+  pending.delete(item);
+  reading = item;
+  void item.read().finally(() => {
+    reading = undefined;
+    item.prune();
+    readNext();
+  });
+}
+
+class ReferenceImage {
+  private readonly listeners = new Set<() => void>();
+  private visible = 0;
+  private revision?: string;
+  value?: LocalPreview;
+  readonly preview = new Preview(() => this.visible ? 'required' : this.listeners.size ? 'offscreen' : 'inactive',
+    () => {
+      this.revision = undefined;
+      this.update(undefined);
+      this.prune();
+    });
+
+  constructor(private readonly key: string, private readonly path: string) {}
+
+  subscribe(notify: () => void) {
+    this.listeners.add(notify);
+    return () => {
+      this.listeners.delete(notify);
+      this.prune();
+    };
+  }
+
+  show(viewer: boolean) {
+    const check = viewer || this.visible === 0;
+    this.visible++;
+    const unpin = viewer ? this.preview.pin() : undefined;
+    if (!viewer) this.preview.touch();
+    if (check && reading !== this) {
+      pending.add(this);
+      readNext();
+    }
+    return () => {
+      this.visible--;
+      if (!this.visible) pending.delete(this);
+      if (unpin) unpin();
+      else trimPreviews();
+      this.prune();
+    };
+  }
+
+  async read() {
+    if (!this.preview.url) this.update({ kind: 'loading' });
+    try {
+      const format = previewFormat(this.path);
+      const mime = format?.previewMime ?? format?.mime;
+      if (format?.category !== 'image' || !mime) throw 'unsupported';
+
+      const bytes = await invoke<ArrayBuffer>('agent_reference_image', {
+        path: this.path, knownRevision: this.revision,
+      });
+      if (!this.visible) return;
+      if (!(bytes instanceof ArrayBuffer)) throw 'decoding';
+      if (!bytes.byteLength && this.preview.url && this.revision) return;
+      const length = bytes.byteLength - 8;
+      if (length <= 0) throw 'decoding';
+      const revision = new DataView(bytes).getBigUint64(length, true);
+      this.preview.publish(new Blob([new Uint8Array(bytes, 0, length)], { type: mime }));
+      this.revision = revision ? revision.toString(16) : undefined;
+      this.update({ kind: 'image', url: this.preview.url! });
+    } catch (error) {
+      if (!this.visible) return;
+      this.preview.release();
+      this.revision = undefined;
+      this.update({ kind: 'unavailable', reason: typeof error === 'string' ? error : 'unreadable' });
+    }
+  }
+
+  prune() {
+    if (!this.visible && !this.listeners.size && !this.preview.url && reading !== this)
+      resources.delete(this.key);
+  }
+
+  private update(value: LocalPreview | undefined) {
+    this.value = value;
+    this.listeners.forEach(notify => notify());
+  }
+}
+
+function resource(path: string) {
+  const key = localReferenceKey(path);
+  let item = resources.get(key);
+  if (!item) resources.set(key, item = new ReferenceImage(key, path));
+  return item;
+}
+
+export function readReferenceImage(path: string) {
+  return resources.get(localReferenceKey(path))?.value;
+}
+
+export function subscribeReferenceImage(path: string, notify: () => void) {
+  return resource(path).subscribe(notify);
+}
+
+export function showReferenceImage(path: string, viewer = false) {
+  return resource(path).show(viewer);
+}

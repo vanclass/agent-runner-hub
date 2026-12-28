@@ -1,11 +1,12 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore,
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore,
   type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { invoke } from '@tauri-apps/api/core';
+import { readReferenceImage, showReferenceImage, subscribeReferenceImage } from './agentReferenceImages';
 import { localReferenceKey, type AgentReference } from './agentReferences';
 import { FocusedViewer } from './FocusedViewer';
 import { t } from './i18n';
-import { LocalPreviews } from './localPreviews';
+import { LocalPreviews, type LocalPreview } from './localPreviews';
 import { LocalPreviewViewer } from './LocalPreviewViewer';
 import { attachmentName, previewFormat } from './previewCatalog';
 
@@ -34,6 +35,11 @@ function usePreview(scope: AgentReferencePreviews, path: string) {
   const key = localReferenceKey(path);
   return useSyncExternalStore(useCallback(notify => scope.subscribe(key, notify), [scope, key]),
     () => scope.previews.get(key));
+}
+
+function useImagePreview(path: string) {
+  return useSyncExternalStore(useCallback(notify => subscribeReferenceImage(path, notify), [path]),
+    () => readReferenceImage(path));
 }
 
 type Props = { reference: AgentReference; copy: (text: string) => void; children: ReactNode; inline?: boolean };
@@ -71,27 +77,37 @@ function ReferenceLink({ reference, copy, children, scope }: Props & { scope: Ag
 
 function InlineImage({ reference, copy, children, scope }: Props & { scope: AgentReferencePreviews }) {
   const { target, original } = reference;
-  const preview = usePreview(scope, target);
+  const preview = useImagePreview(target);
   const node = useRef<HTMLSpanElement>(null);
   const [host, setHost] = useState<Element>();
   const [broken, setBroken] = useState<string>();
+  const [size, setSize] = useState<{ width: number; height: number }>();
   useEffect(() => {
-    if (preview || !node.current) return;
+    if (!node.current) return;
+    let hide: (() => void) | undefined;
+    let disposed = false;
     const observer = new IntersectionObserver(entries => {
-      if (node.current && entries.some(entry => entry.isIntersecting)) {
-        observer.disconnect();
-        scope.load(target);
+      if (disposed) return;
+      if (entries.at(-1)?.isIntersecting) hide ??= showReferenceImage(target);
+      else {
+        hide?.();
+        hide = undefined;
       }
     });
     observer.observe(node.current);
-    return () => observer.disconnect();
-  }, [scope, target, !!preview]);
+    return () => { disposed = true; observer.disconnect(); hide?.(); };
+  }, [target]);
   const image = preview?.kind === 'image' && preview.url !== broken ? preview.url : undefined;
+  const placeholder = !image && (!preview || preview.kind === 'loading') ? size : undefined;
   return <span className="output-image agent-local-image" ref={node}>
-    <button type="button" className={image ? 'output-image-open agent-image-open' : 'agent-reference'}
+    <button type="button" className={image ? 'output-image-open agent-image-open' :
+      placeholder ? 'agent-reference output-image-pending' : 'agent-reference'}
+      style={placeholder && { width: `min(${placeholder.width}px, calc(var(--image-limit) * ${placeholder.width} / ${placeholder.height}))`,
+        aspectRatio: `${placeholder.width} / ${placeholder.height}` }}
       aria-label={t('preview.openReference', { name: typeof children === 'string' && children || attachmentName(target) })}
       title={original} onClick={event => setHost(event.currentTarget.closest('.hub') ?? document.body)}>
-      {image ? <><img src={image} alt={typeof children === 'string' ? children : ''} draggable={false}
+      {image ? <><img src={image} alt={typeof children === 'string' ? children : ''} draggable={false} loading="lazy"
+        onLoad={({ currentTarget }) => setSize({ width: currentTarget.naturalWidth, height: currentTarget.naturalHeight })}
         onError={() => setBroken(image)} /><span aria-hidden="true" /></> : children || attachmentName(target)}
     </button>
     {!image && preview && preview.kind !== 'loading' && <span role="status"> · {t('preview.unavailable')}</span>}
@@ -106,15 +122,36 @@ function openReference({ kind, target }: AgentReference) {
 
 type DialogProps = { reference: AgentReference; copy: Props['copy']; close: () => void };
 
-function ReferencePreview({ reference, copy, close, scope, broken, inline }: DialogProps & {
+type ReferencePreviewProps = DialogProps & {
   scope: AgentReferencePreviews; broken?: string; inline?: boolean;
+};
+
+function ReferencePreview(props: ReferencePreviewProps) {
+  return previewFormat(props.reference.target)?.category === 'image' ? <ImageReferencePreview {...props} /> :
+    <DocumentReferencePreview {...props} />;
+}
+
+function ImageReferencePreview(props: Omit<ReferencePreviewProps, 'scope'>) {
+  const { target } = props.reference;
+  const preview = useImagePreview(target);
+  useLayoutEffect(() => showReferenceImage(target, true), [target]);
+  return <ReferenceResult {...props} preview={preview} />;
+}
+
+function DocumentReferencePreview({ scope, ...props }: ReferencePreviewProps) {
+  const { target } = props.reference;
+  const preview = usePreview(scope, target);
+  useEffect(() => scope.load(target), [scope, target]);
+  return <ReferenceResult {...props} preview={preview} />;
+}
+
+function ReferenceResult({ reference, copy, close, broken, inline, preview }: Omit<ReferencePreviewProps, 'scope'> & {
+  preview?: LocalPreview;
 }) {
   const { target } = reference;
-  const preview = usePreview(scope, target);
   const directory = !inline && preview?.kind === 'unavailable' && preview.reason === 'directory';
   const [directoryFailed, setDirectoryFailed] = useState(false);
   const attempted = useRef(false);
-  useEffect(() => scope.load(target), [scope, target]);
   useEffect(() => {
     if (!directory || attempted.current) return;
     attempted.current = true;

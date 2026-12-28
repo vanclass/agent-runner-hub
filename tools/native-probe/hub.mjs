@@ -198,7 +198,8 @@ export async function runProbe(args, { smoke = false } = {}) {
   cases.push(controlledReplacementCase(values.get('--producer-source')));
   if (process.platform === 'win32') for (const mode of ['direct-run', 'pure-direct-run'])
     cases.push(directRecovery(values.get('--producer-source'), mode));
-  cases.push(pageCase(values.get('--producer-source')), historyCase(values.get('--producer-source')));
+  cases.push(pageCase(values.get('--producer-source')), historyCase(values.get('--producer-source')),
+    historyCase(values.get('--producer-source'), true));
   cases.push(pageCase(values.get('--producer-source'), true));
   if (process.platform === 'win32') cases.push(pageCase(values.get('--producer-source'), false, true));
   if (process.platform === 'win32') cases.push(pageCase(values.get('--producer-source'), false, false, true));

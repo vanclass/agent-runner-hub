@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 
 #[path = "local_archive.rs"]
 mod archive;
+#[path = "agent_reference_image.rs"]
+pub(crate) mod agent_image;
 #[path = "local_image.rs"]
 mod image;
 #[path = "local_pdf.rs"]
@@ -75,9 +77,13 @@ pub(crate) enum BoundedReadError { Io(std::io::Error), NotFile, Oversize }
 pub(crate) fn read_file(path: &Path, limit: usize) -> Result<Vec<u8>, BoundedReadError> {
     let file = File::open(path).map_err(BoundedReadError::Io)?;
     let metadata = file.metadata().map_err(BoundedReadError::Io)?;
+    read_open_file(&file, &metadata, limit, 0)
+}
+
+fn read_open_file(file: &File, metadata: &std::fs::Metadata, limit: usize, reserve: usize) -> Result<Vec<u8>, BoundedReadError> {
     if !metadata.is_file() { return Err(BoundedReadError::NotFile); }
     if metadata.len() > limit as u64 { return Err(BoundedReadError::Oversize); }
-    let mut bytes = Vec::with_capacity(metadata.len() as usize + 1);
+    let mut bytes = Vec::with_capacity(metadata.len() as usize + 1 + reserve);
     file.take(limit as u64 + 1).read_to_end(&mut bytes).map_err(BoundedReadError::Io)?;
     if bytes.len() > limit { return Err(BoundedReadError::Oversize); }
     Ok(bytes)
@@ -85,11 +91,15 @@ pub(crate) fn read_file(path: &Path, limit: usize) -> Result<Vec<u8>, BoundedRea
 
 fn read_bounded(path: &str, limit: usize) -> Result<Vec<u8>, &'static str> {
     if Path::new(path).is_dir() { return Err("unsupported"); }
-    read_file(Path::new(path), limit).map_err(|error| match error {
+    read_file(Path::new(path), limit).map_err(preview_read_error)
+}
+
+fn preview_read_error(error: BoundedReadError) -> &'static str {
+    match error {
         BoundedReadError::Io(_) => "unreadable",
         BoundedReadError::NotFile => "unsupported",
         BoundedReadError::Oversize => "oversize",
-    })
+    }
 }
 
 fn read_text(path: &str) -> Result<Preview, &'static str> {

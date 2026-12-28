@@ -18,6 +18,36 @@ fn catalog_dispatches_all_declared_names() {
 }
 
 #[test]
+fn agent_image_binary_preserves_large_bytes_and_checks_warm_revision() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("ordinary.png");
+    let identity = path.to_str().unwrap();
+    let (width, height) = (2048, 1280);
+    let mut png = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut png, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_deflate_compression(png::DeflateCompression::NoCompression);
+        encoder.write_header().unwrap()
+            .write_image_data(&vec![32; (width * height * 4) as usize]).unwrap();
+    }
+    fs::write(&path, &png).unwrap();
+    assert!(png.len() > MAX_FILE_BYTES);
+    assert!(matches!(read(identity.into()), Preview::Unavailable { reason: "oversize", .. }));
+    let first = agent_image::read(identity, None).unwrap();
+    assert_eq!(&first[..png.len()], png);
+    let stamp = u64::from_le_bytes(first[png.len()..].try_into().unwrap());
+    let known = format!("{stamp:x}");
+    assert!(agent_image::read(identity, Some(&known)).unwrap().is_empty());
+    File::options().write(true).open(&path).unwrap().set_modified(UNIX_EPOCH).unwrap();
+    let updated = agent_image::read(identity, Some(&known)).unwrap();
+    assert_eq!(&updated[..png.len()], png);
+    assert_ne!(first[png.len()..], updated[png.len()..]);
+    fs::remove_file(&path).unwrap();
+    assert_eq!(agent_image::read(identity, Some(&known)), Err("unreadable"));
+}
+
+#[test]
 fn selected_originals_and_failures() {
     let root = std::env::temp_dir().join(format!("hub-local-preview-{}-{}", std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
