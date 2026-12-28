@@ -160,8 +160,9 @@ export class HubLog {
   private queue: Promise<void> = Promise.resolve();
   private started = false;
   private revision = 0;
-  private faulted = false;
-  issue = '';
+  private storageIssue = '';
+  rejection?: { code: string; operation: 'append' | 'restore/prune' };
+  get issue() { return this.storageIssue || this.rejection?.code || ''; }
   pending: readonly HubEvent[] = [];
   loading = true;
   constructor(private days: number) {}
@@ -171,17 +172,23 @@ export class HubLog {
   private changed() { this.revision++; this.listeners.forEach(listener => listener()); }
   private schedule(event?: HubEvent) {
     this.queue = this.queue.then(async () => {
-      if (this.faulted) return;
+      if (this.storageIssue) return;
       try {
         const history = await invoke<History>('hub_log', { request: { retentionDays: this.days, event: event ?? null } });
         this.records = history.records;
-        this.issue = history.issue ?? '';
-        this.faulted = !!history.issue;
-        if (event && !this.faulted) this.pending = this.pending.filter(item => item !== event);
+        this.storageIssue = history.issue ?? '';
       } catch (reason) {
-        this.issue = typeof reason === 'string' && /^HUB_LOG_[A-Z_]+$/.test(reason) ? reason : 'HUB_LOG_UNAVAILABLE';
-        this.faulted = true;
-      } finally { this.loading = false; this.changed(); }
+        if (typeof reason === 'string' && /^HUB_LOG_INVALID_REQUEST(:(shape|retentionDays|component|operation|runner|target|expected|actual|code|nextAction))?$/.test(reason)) {
+          this.rejection = { code: reason, operation: event ? 'append' : 'restore/prune' };
+        } else {
+          this.storageIssue = typeof reason === 'string' && /^HUB_LOG_[A-Z_]+$/.test(reason) ? reason
+            : event ? 'HUB_LOG_UNCONFIRMED' : 'HUB_LOG_UNAVAILABLE';
+        }
+      }
+      // Each serialized append owns exactly one FIFO slot, even for repeated object references.
+      if (event && !this.storageIssue) this.pending = this.pending.slice(1);
+      this.loading = false;
+      this.changed();
     });
     return this.queue;
   }

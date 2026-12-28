@@ -1,6 +1,29 @@
 import { openAppEntry } from './application-menu.mjs';
 import { test, expect } from '../../.project-config/managed/web-app-testing/fixture.mjs';
 
+test('rejections settle only their own queue slots and preserve confirmed order', async ({ page }) => {
+  await page.goto('/');
+  const state = await page.evaluate(async () => {
+    const { HubLog } = await import('/src/hub/HubLog.ts');
+    const log = new HubLog(30), disk = [], pending = [];
+    const event = code => ({ component: 'system', operation: 'connection', runner: '', target: '',
+      actual: 'ready', expected: 'confirmed-outcome', code, nextAction: '' });
+    const bad = event('BAD!');
+    window.__TAURI_INTERNALS__ = { invoke: async (_, { request }) => {
+      if (request.event === bad) {
+        pending.push(log.pending.length);
+        throw pending.length === 1 ? 'HUB_LOG_INVALID_REQUEST' : 'HUB_LOG_INVALID_REQUEST:code';
+      }
+      if (request.event) disk.push({ ...request.event, sequence: disk.length + 1, timestamp: 1 });
+      return { records: structuredClone(disk), issue: null };
+    } };
+    await Promise.all([log.record(event('FIRST')), log.record(bad), log.prune(), log.record(bad),
+      log.retention(7), log.record(event('LAST'))]);
+    return { pending: [...pending, log.pending.length], codes: log.history.map(r => r.code), issue: log.issue };
+  });
+  expect(state).toEqual({ pending: [3, 2, 0], codes: ['FIRST', 'LAST'], issue: 'HUB_LOG_INVALID_REQUEST:code' });
+});
+
 test('Hub log restores before queued live events, serializes writes and exposes unconfirmed saves', async ({ page }) => {
   await page.goto('/');
   const observed = await page.evaluate(async () => {

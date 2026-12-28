@@ -42,6 +42,49 @@ export function pageRetentionCase(runnerRoot) {
   });
 }
 
+// Project synthetic session facts through the same frontend adapters shipped by the app.
+async function projectedEvents() {
+  const { createServer } = await import('vite');
+  const vite = await createServer({ server: { middlewareMode: true, hmr: false, watch: null },
+    optimizeDeps: { noDiscovery: true } });
+  try {
+    const { createHubLogCapture, captureProjectResults } = await vite.ssrLoadModule('/src/hub/HubLogCapture.ts');
+    const { invocationDiagnostic } = await vite.ssrLoadModule('/src/hub/workCompletionUrl.ts');
+    const rows = [], log = { start() {}, record(event) { rows.push(event); } };
+    const view = { id: 'one', name: '러너', status: 'running', detail: { key: 'runner.title',
+      values: { code: 'A'.repeat(128), cause: { key: 'runner.failed', values: { code: 'B'.repeat(128) } } } } };
+    const session = { control: {
+      config: { applications: [{ receipt: { id: 1, state: 'accepted' }, result: { apply_status: 'applied' } }] },
+      snapshot: { state: 'ready', results: [{ id: 2, state: 'failure', code: 'CONTROL_FAILED' }],
+        observation: { target: { binding_state: 'bound', owner: 'Project', project: '한'.repeat(256) } } },
+      recovery: { failure: { outcome: 'failed', code: 'RECOVERY_FAILED' } },
+      typedRun: { settlement: { state: 'accepted' } },
+      work: { attempts: [{ work: { admission: 'admitted', started_event_id: 1, terminal: true,
+        state: 'succeeded', outcome: 'succeeded' } }] },
+    } };
+    const previous = globalThis.window;
+    try {
+      globalThis.window = {};
+      const subscribe = () => () => {};
+      const stop = createHubLogCapture(log)({ subscribe, subscribeLifecycle: subscribe,
+        getSnapshot: () => [view], get: () => session, failures: [] });
+      stop();
+    } finally {
+      if (previous === undefined) delete globalThis.window;
+      else globalThis.window = previous;
+    }
+    captureProjectResults(log)({ project: '한글', operationId: 'op', effect: 'settings', outcome: 'failed',
+      guidance: 'PRIVATE!', code: 'SETTINGS_FAILED' });
+    const sample = { raw: 1, eligible: 1, check: 'invoke', document: true };
+    const send = invocationDiagnostic({ outcome: 'send_invoked', diagnostic: { route: 'dispatched', build: 42,
+      evidence: { phase: 'post', last: sample, terminal: sample }, url: 'PRIVATE!' } });
+    rows.push({ ...rows[0], operation: 'desktop-work-popup/completion-url', actual: send.cause, code: send.code,
+      target: 'Chrome event/00000000-0000-4000-8000-000000000000 attempt/1 at/1234567890123 ' + send.evidence, nextAction: 'none' });
+    assert.ok(rows[0].code.length > 256);
+    assert.ok(!JSON.stringify(rows).includes('PRIVATE'));
+    return rows;
+  } finally { await vite.close(); }
+}
 export function hubLogCase(runnerRoot, displayed = false) {
   return defineNativeCase({
     id: displayed ? 'hub-log-presentation' : 'hub-log',
@@ -78,12 +121,42 @@ export function hubLogCase(runnerRoot, displayed = false) {
         disk = await logs.history();
         return !disk.issue && disk.records.some(r => r.component === 'system' && r.operation === 'connection'
           && r.runner && r.runner !== 'Overflow fixture');
-      }, { timeout: browser.options.waitforTimeout });
+      }, { timeout: startupMs, timeoutMsg: 'No Runner connection captured in the background' });
       await tabs.selectSingleEntry();
       await browser.waitUntil(async () => browser.execute(() => document.querySelectorAll('.hub-log-row').length > 0),
-        { timeout: browser.options.waitforTimeout });
+        { timeout: startupMs, timeoutMsg: 'Initial history did not mount' });
+      if (!displayed) {
+        assert.equal(await browser.execute(() => {
+          const region = document.querySelector('.hub-log');
+          return region.querySelector('.hub-log-records').getBoundingClientRect().top - region.getBoundingClientRect().top;
+        }), 0, 'No header before the injected rejection');
+        const events = await projectedEvents();
+        const result = await browser.execute(async events => {
+          const node = document.querySelector('.hub-log');
+          let fiber = node[Object.keys(node).find(key => key.startsWith('__reactFiber$'))];
+          while (fiber && !fiber.memoizedProps?.log) fiber = fiber.return;
+          const log = fiber?.memoizedProps.log;
+          if (!log) throw Error('Mounted Hub Log unavailable');
+          const bad = { ...events[0], code: 'INVALID!' };
+          await Promise.all([log.record(events[0]), log.record(bad), log.prune(), log.record(bad),
+            ...events.slice(1).map(event => log.record(event))]);
+          await log.settled();
+          return { issue: log.issue, pending: log.pending.includes(bad),
+            rows: log.history.filter(row => row.runner === '러너' || row.target === '한글')
+              .map(({ sequence, timestamp, ...event }) => event) };
+        }, events);
+        assert.equal(result.issue, 'HUB_LOG_INVALID_REQUEST:code');
+        assert.equal(result.pending, false);
+        assert.deepEqual(result.rows, events);
+      }
       disk = await logs.history();
       const latest = Math.max(...disk.records.map(r => r.sequence));
+      if (!displayed) {
+        await browser.waitUntil(async () => browser.execute(() =>
+          document.querySelector('.hub-log > [role="alert"]')?.textContent.includes('HUB_LOG_INVALID_REQUEST:code')),
+        { timeoutMsg: 'Rejection missing from the mounted log' });
+        assert.ok(!disk.records.some(row => row.code === 'INVALID!'));
+      }
       await browser.waitUntil(async () => (await logs.rows()).at(-1)?.sequence >= latest,
         { timeout: browser.options.waitforTimeout, timeoutMsg: 'Native history did not reach the log viewport' });
       // Establish the following-reader state before observing an independent live append.
@@ -142,12 +215,21 @@ export function hubLogCase(runnerRoot, displayed = false) {
       const expandedGeometry = await browser.execute(() => {
         const region = document.querySelector('.hub-log'), node = region.querySelector('.hub-log-records');
         node.scrollTop = 0;
+        const alert = region.querySelector(':scope > [role="alert"]');
+        const alertSpace = alert ? alert.getBoundingClientRect().height
+          + parseFloat(getComputedStyle(alert).marginTop) + parseFloat(getComputedStyle(alert).marginBottom) : 0;
         return { headerAbsent: !region.querySelector('.terminal-tools, button'),
+          alertSpace,
           topGap: node.getBoundingClientRect().top - region.getBoundingClientRect().top,
           sequences: [...node.children].map(row => Number(row.dataset.sequence)) };
       });
       assert.ok(expandedGeometry.headerAbsent);
-      assert.equal(expandedGeometry.topGap, 0);
+      if (displayed) assert.equal(expandedGeometry.topGap, 0);
+      else {
+        assert.ok(expandedGeometry.alertSpace > 0);
+        assert.ok(Math.abs(expandedGeometry.topGap - expandedGeometry.alertSpace) < 1,
+          'Only the request rejection alert precedes the history');
+      }
       assert.deepEqual(expandedGeometry.sequences, disk.records.map(row => row.sequence));
       await logs.scrollToBottom();
       await settings.edit('retentionDays', 7);
@@ -171,7 +253,7 @@ export function hubLogCase(runnerRoot, displayed = false) {
       await browser.waitUntil(async () => {
         disk = await logs.history();
         return disk.records.length > before.disk.records.length;
-      }, { timeout: browser.options.waitforTimeout, timeoutMsg: 'Fresh startup events append after old history' });
+      }, { timeout: startupMs, timeoutMsg: 'Fresh startup events append after old history' });
       assert.equal(disk.issue, null);
       for (const old of before.disk.records) assert.deepEqual(disk.records.find(r => r.sequence === old.sequence), old);
       while (await browser.execute(() => document.querySelectorAll('.hub-log-row').length) < disk.records.length) {

@@ -78,6 +78,45 @@ test('Hub log preserves its DOM selection when copying by drag', async ({ page }
   expect(await page.evaluate(() => window.getSelection().toString())).toBe(text);
 });
 
+test('repeated rejections show one localized alert, keep confirmed rows and yield to storage faults', async ({ page }) => {
+  await mount(page, 1);
+  await page.evaluate(async () => {
+    const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    bridge.invoke = async () => { throw 'HUB_LOG_INVALID_REQUEST:actual'; };
+    await window.appendLog(2, { actual: 'PRIVATE!' });
+    bridge.invoke = invoke;
+    await window.appendLog(1, { runner: '러너' });
+  });
+  const alert = page.locator('.hub-log > [role="alert"]');
+  await expect(alert).toHaveCount(1);
+  await expect(alert).toContainText('Hub log request rejected (append, HUB_LOG_INVALID_REQUEST:actual)');
+  await expect(page.locator('.hub-log-row')).toHaveCount(2);
+  await expect(page.locator('.hub-log-row').last()).toContainText('러너');
+  await expect(page.locator('.hub-log')).not.toContainText('PRIVATE');
+  await page.evaluate(async () => {
+    const { initializeHubLanguage } = await import('/src/hub/i18n.ts');
+    initializeHubLanguage('ko'); window.renderLog();
+  });
+  await expect(alert).toContainText('허브 로그 요청이 거부되었습니다');
+  await page.evaluate(() => window.failLog());
+  await expect(alert).toContainText('HUB_LOG_WRITE_FAILED');
+  expect(await page.evaluate(() => window.logState())).toEqual({ pending: 1, saved: 2, issue: 'HUB_LOG_WRITE_FAILED' });
+});
+
+test('an unknown bridge outcome pauses without replay or private diagnostic text', async ({ page }) => {
+  await mount(page, 1);
+  const attempts = await page.evaluate(async () => {
+    let calls = 0;
+    window.__TAURI_INTERNALS__.invoke = async () => { calls++; throw Error('PRIVATE!'); };
+    await window.appendLog(2);
+    return calls;
+  });
+  expect(attempts).toBe(1);
+  await expect(page.locator('.hub-log > [role="alert"]')).toContainText('HUB_LOG_UNCONFIRMED');
+  await expect(page.locator('.hub-log')).not.toContainText('PRIVATE');
+  expect(await page.evaluate(() => window.logState())).toEqual({ pending: 2, saved: 1, issue: 'HUB_LOG_UNCONFIRMED' });
+});
+
 test('storage loading remains visible until retained history arrives', async ({ page }) => {
   await mount(page, 450, true);
   await expect(page.locator('.hub-log > [role="status"]')).toBeVisible();

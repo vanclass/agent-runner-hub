@@ -16,13 +16,14 @@ export function captureProjectResults(log: HubLog) {
   };
 }
 
+const identifier = (value: unknown) => typeof value === 'string' && /^[\p{L}\p{N}_.:/ -]{1,256}$/u.test(value) ? value : '';
 const token = (value: unknown) => typeof value === 'string' && /^[a-zA-Z0-9_.:/ -]{1,256}$/.test(value) ? value : '';
 const diagnosticCode = (value: unknown) => typeof value === 'string' && /^[A-Z][A-Z0-9_]{0,127}$/.test(value) ? value : '';
 // Raw error text, translated interpolation, instructions, account and file data never cross this projection.
 function code(value: HubText | undefined): string {
   if (!value || typeof value === 'string') return value ? 'DETAIL_REDACTED' : '';
   const nested = Object.values(value.values ?? {}).filter(item => item && typeof item === 'object') as HubText[];
-  return [value.key, diagnosticCode(value.values?.code), ...nested.map(code)].filter(Boolean).join('/').slice(0, 256);
+  return [token(value.key), diagnosticCode(value.values?.code), ...nested.map(code)].filter(Boolean).join('/');
 }
 type Source = Pick<RunnerSessions, 'subscribe' | 'subscribeLifecycle' | 'getSnapshot' | 'get' | 'getFailure' | 'failures'>;
 export function createHubLogCapture(log: HubLog) {
@@ -36,7 +37,7 @@ export function createHubLogCapture(log: HubLog) {
     for (const view of [...changed ? tabs.filter(tab => changed.has(tab.id)) : tabs, ...source.failures]) {
       const id = view.id, session = source.get(id) ?? source.getFailure(id);
       if (!session) continue;
-      const runner = token(view.name);
+      const runner = identifier(view.name);
       let capture = captures.get(session);
       if (!capture) {
         capture = { events: new WeakMap() };
@@ -58,7 +59,9 @@ export function createHubLogCapture(log: HubLog) {
         code: diagnostic, nextAction: 'inspect-operation-status' });
       const snapshot = session.control.snapshot;
       const target = snapshot.observation?.target;
-      const destination = target?.binding_state === 'bound' ? token(`${target.owner}/${target.project}`) : '';
+      const project = identifier(target?.project);
+      const destination = target?.binding_state === 'bound' && (project || target.owner === 'Workspace')
+        ? `${target.owner}/${project}` : '';
       if (['running', 'failed', 'exited'].includes(view.status))
         once(`lifetime:${view.status}`, event('system', 'runner-lifecycle', view.status, code(view.detail) || view.status));
       if (snapshot.state !== 'connecting') {
@@ -168,7 +171,7 @@ export function createHubLogCapture(log: HubLog) {
     }
   };
   const stopLifecycle = source.subscribeLifecycle(event => {
-    void log.record({ component: 'system', operation: event.operation, runner: token(event.runner), target: '',
+    void log.record({ component: 'system', operation: event.operation, runner: identifier(event.runner), target: '',
       expected: 'confirmed-outcome', actual: event.actual ?? (event.operation.endsWith('failed') ? 'failed' : 'succeeded'),
       code: code(event.detail) || event.operation, nextAction: 'inspect-runner-status' });
   });

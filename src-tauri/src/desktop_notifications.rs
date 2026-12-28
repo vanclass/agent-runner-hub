@@ -379,10 +379,10 @@ fn close_menu<R: Runtime>(toast: &Window<R>, key: Option<(u32, u32)>, result: io
     if settings(toast).generation != generation { return; }
     let app = toast.app_handle();
     let message = serde_json::json!({ "generation": generation, "token": token });
-    if let Err(error) = toast.emit_to(EventTarget::webview_window(TOASTS), "desktop-notification-outside", message) {
-        failed(app, "watch-menu", "WORK_POPUP_MENU_NOTIFY_FAILED", error.to_string());
+    if toast.emit_to(EventTarget::webview_window(TOASTS), "desktop-notification-outside", message).is_err() {
+        failed(app, "watch-menu", "WORK_POPUP_MENU_NOTIFY_FAILED", "Menu notification rejected");
     } else if let Err(error) = result {
-        failed(app, "watch-menu", "WORK_POPUP_MENU_WATCH_FAILED", error.to_string());
+        failed(app, "watch-menu", "WORK_POPUP_MENU_WATCH_FAILED", io_cause("Menu watch failed", &error));
     } else {
         succeeded(app, "watch-menu");
     }

@@ -52,15 +52,21 @@ impl Store {
     }
 }
 
-fn safe(value: &str) -> bool {
-    value.len() <= 256 && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"._:/ -".contains(&b))
-}
-fn valid(event: &Event) -> bool {
-    let target = safe(&event.target) || (event.component == "project"
-        && event.target.chars().count() <= 256
-        && event.target.chars().all(|c| c.is_alphanumeric() || "_. /-".contains(c)));
-    target && [&event.component, &event.operation, &event.runner, &event.expected,
-        &event.actual, &event.code, &event.next_action].iter().all(|s| safe(s))
+fn invalid_field(event: &Event) -> Option<&'static str> {
+    let fields = [("component", &event.component), ("operation", &event.operation),
+        ("runner", &event.runner), ("target", &event.target), ("expected", &event.expected),
+        ("actual", &event.actual), ("code", &event.code), ("nextAction", &event.next_action)];
+    fields.into_iter().find_map(|(field, value)| {
+        let identifier = matches!(field, "runner" | "target");
+        let activation = field == "actual" && event.operation == "desktop-work-popup/activate-hub";
+        let allowed = value.chars().all(|c| c.is_ascii_alphanumeric() || "._:/ -".contains(c)
+            || identifier && c.is_alphanumeric() || activation && matches!(c, '(' | ')'));
+        // Diagnostic chains and popup evidence combine several independently projected values.
+        let composite = field == "code" || field == "target" && event.operation.starts_with("desktop-work-popup/");
+        let name = if field == "target" { value.strip_prefix("Project/").or_else(|| value.strip_prefix("Workspace/")).unwrap_or(value) }
+            else { value };
+        (!allowed || !composite && name.chars().count() > 256).then_some(field)
+    })
 }
 
 fn restore(root: &Path) -> Result<History, String> {
@@ -75,7 +81,7 @@ fn restore(root: &Path) -> Result<History, String> {
     let mut damaged = false;
     for line in bytes.split(|b| *b == b'\n').filter(|line| !line.is_empty()) {
         match serde_json::from_slice::<Record>(line) {
-            Ok(record) if valid(&record.event) && record.sequence > records.last().map_or(0, |r: &Record| r.sequence) => records.push(record),
+            Ok(record) if invalid_field(&record.event).is_none() && record.sequence > records.last().map_or(0, |r: &Record| r.sequence) => records.push(record),
             _ => damaged = true,
         }
     }
@@ -106,8 +112,11 @@ fn append(root: &Path, record: &Record) -> std::io::Result<()> {
 
 impl Storage {
     fn transact(&mut self, request: Request, now: u64) -> Result<History, String> {
-        if request.retention_days == 0 || request.event.as_ref().is_some_and(|event| !valid(event)) {
-            return Err("HUB_LOG_INVALID_REQUEST".into());
+        if request.retention_days == 0 {
+            return Err("HUB_LOG_INVALID_REQUEST:retentionDays".into());
+        }
+        if let Some(field) = request.event.as_ref().and_then(invalid_field) {
+            return Err(format!("HUB_LOG_INVALID_REQUEST:{field}"));
         }
         let mut history = match self {
             Self::Persistent(root) => restore(root)?,
@@ -144,8 +153,9 @@ impl Storage {
 }
 
 #[tauri::command]
-pub async fn hub_log<R: Runtime>(window: Window<R>, store: State<'_, std::sync::Arc<Store>>, request: Request) -> Result<History, String> {
+pub async fn hub_log<R: Runtime>(window: Window<R>, store: State<'_, std::sync::Arc<Store>>, request: serde_json::Value) -> Result<History, String> {
     if window.label() != "main" { return Err("HUB_LOG_MAIN_WINDOW_ONLY".into()); }
+    let request = serde_json::from_value(request).map_err(|_| "HUB_LOG_INVALID_REQUEST:shape")?;
     let store = store.inner().clone();
     tauri::async_runtime::spawn_blocking(move || store.transact(request))
         .await.map_err(|_| "HUB_LOG_WORKER_FAILED")?

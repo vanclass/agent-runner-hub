@@ -8,7 +8,7 @@ import { managementWindow, projectManagementAvailable, projectOperationId, subsc
 import { effects, liveProjectUpdateResult, projectCancelEvent, projectFailure, projectResultKey, projectResultText,
   projectUpdateEvent, trackProjectUpdates, type ProjectAttention, type ProjectResult, type ProjectUpdate } from './projectManagementResults';
 import type { DesktopNotificationQueue } from './desktopNotifications';
-import { errorText, msg, t, tr } from './i18n';
+import { msg, t } from './i18n';
 import type { ReviseHubOperation } from './HubOperations';
 
 const notificationId = (identity: string) => JSON.stringify(['project', identity]);
@@ -66,8 +66,8 @@ export function useHubProjectManagement(log: HubLog, dispatch: DispatchNotificat
         try {
           await openNotice(item);
           return { outcome: 'completed' };
-        } catch (error) {
-          report({ operation: 'project-navigation', code: 'WORK_POPUP_PROJECT_NAVIGATION_FAILED', cause: tr(errorText(error)) });
+        } catch {
+          report({ operation: 'project-navigation', code: 'WORK_POPUP_PROJECT_NAVIGATION_FAILED', cause: 'Project navigation failed' });
           return { outcome: 'failed', reason: 'projectFailed' };
         }
       } } });
@@ -128,8 +128,13 @@ export function useHubProjectManagement(log: HubLog, dispatch: DispatchNotificat
     const live = subscribeProjectManagement<ProjectUpdateSettlement>(notice => {
       if (disposed) return;
       if (notice.kind === 'update_watch_failure') {
+        const detail = notice.detail;
+        const actual = /^[A-Z0-9_]{1,128}$/.test(detail)
+          || /^Runner management exited with status -?\d+$/.test(detail)
+          || detail === 'Runner did not confirm the Project Update subscription' ? detail
+          : /^Runner closed \(exit -?\d+\)$/.test(detail) ? detail.replace(/[()]/g, ' ').trim() : 'failed';
         void log.record({ component: 'project', operation: 'watch-project-updates', runner: '', target: '',
-          expected: 'watching', actual: notice.detail.replace(/[^a-zA-Z0-9._:/ -]/g, ' ').trim().slice(0, 256),
+          expected: 'watching', actual,
           code: 'PROJECT_MANAGEMENT_UPDATE_WATCH_FAILED',
           nextAction: 'inspect-project-management-log' });
       } else if (notice.kind === 'event') {

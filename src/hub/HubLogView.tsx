@@ -59,7 +59,11 @@ export function HubLogView({ log, bookmark }: { log: HubLog; bookmark?: ReactNod
   });
   return <section className="runner-terminal hub-log" aria-label={t('hubLog.label')}>
     {log.loading && <p role="status">{t('hubLog.loading')}</p>}
-    {log.issue && <p role="alert">{t('hubLog.storageFailed', { code: log.issue })}</p>}
+    {log.issue && <p role="alert">{log.rejection?.code === log.issue
+      ? t('hubLog.requestRejected', { operation: log.rejection.operation, code: log.issue })
+      : ['HUB_LOG_UNCONFIRMED', 'HUB_LOG_WORKER_FAILED'].includes(log.issue)
+      ? t('hubLog.unconfirmed', { code: log.issue })
+      : t('hubLog.storageFailed', { code: log.issue })}</p>}
     <div className="hub-log-viewport">
       <div className="hub-log-records" tabIndex={0} ref={viewport} onScroll={() => {
         const node = viewport.current!;

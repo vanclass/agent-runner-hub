@@ -150,7 +150,8 @@ export function trackProjectUpdates() {
 export function projectLogEvent(result: ProjectResult | ProjectRequestResult): HubEvent {
   return { component: 'project', operation: result.effect, runner: '', target: result.project,
     expected: 'requestNoticeId' in result ? 'request-admission' : 'confirmed-outcome',
-    actual: result.outcome, code: result.code ?? '', nextAction: result.guidance ?? result.presentationCode ?? '' };
+    actual: result.outcome, code: safeCode(result.code) ?? '',
+    nextAction: safeCode(result.presentationCode) ?? (result.guidance ? 'inspect-project-operation' : '') };
 }
 
 export const effects: Record<ProjectEffect, MessageKey> = {

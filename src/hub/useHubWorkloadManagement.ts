@@ -6,7 +6,7 @@ import type { HubLog } from './HubLog';
 import type { ReviseHubOperation, UpdateHubOperations } from './HubOperations';
 import { useWorkloadManagementFeed } from './WorkloadManagementPresentation';
 import type { DesktopNotification } from './desktopNotifications';
-import { errorText, t, tr } from './i18n';
+import { t } from './i18n';
 import type { DispatchNotification } from './notificationDispatch';
 import { projectManagementAvailable, type Appearance } from './projectManagement';
 import { actionError, RunnerWorkloadAction } from './RunnerWorkloadAction';
@@ -26,8 +26,11 @@ export function useHubWorkloadManagement(log: HubLog, dispatch: DispatchNotifica
     if (!root || !projectManagementAvailable()) return;
     configuration.current = configuration.current.then(() =>
       invoke<void>('external_work_configure', { root, count: externalRunnerCount })).catch(async error => {
+      const kind = error?.kind;
+      const code = ['startup', 'transport', 'process_exit', 'shutdown', 'request', 'cancelled'].includes(kind)
+        ? 'EXTERNAL_WORK_' + kind.toUpperCase() : 'EXTERNAL_WORK_CONFIGURE_FAILED';
       await log.record({ component: 'workload', operation: 'configure-external-runners', runner: '', target: '',
-        expected: 'configured', actual: tr(errorText(error)), code: '', nextAction: 'inspect-workload-management-log' });
+        expected: 'configured', actual: 'failed', code, nextAction: 'inspect-workload-management-log' });
     });
   }, [root, externalRunnerCount, log]);
   useEffect(() => {
@@ -63,8 +66,8 @@ export function useHubWorkloadManagement(log: HubLog, dispatch: DispatchNotifica
           try {
             await invoke('workload_management_select_archive', { path: archive });
             return { outcome: 'completed' };
-          } catch (error) {
-            report({ operation: 'select-archive', code: 'WORKLOAD_ARCHIVE_OPEN_FAILED', cause: tr(errorText(error)) });
+          } catch {
+            report({ operation: 'select-archive', code: 'WORKLOAD_ARCHIVE_OPEN_FAILED', cause: 'Archive selection failed' });
             return { outcome: 'failed', reason: 'archiveFailed' };
           }
         },

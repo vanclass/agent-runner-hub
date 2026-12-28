@@ -76,7 +76,8 @@ export function useWorkNotificationPopups(dismiss: DesktopNotificationQueue['dis
               if (!clipboardFailed) localResult = { outcome: 'failed', reason: 'activationFailed' };
               const cause = failure && typeof failure === 'object' && 'cause' in failure && typeof failure.cause === 'string'
                 ? failure.cause : 'Could not activate the Hub window';
-              report({ operation: 'activate-hub', code: 'WORK_POPUP_ACTIVATE_FAILED', cause });
+              report({ operation: 'activate-hub', code: 'WORK_POPUP_ACTIVATE_FAILED',
+                cause: cause.startsWith('Hub window restoration failed (') ? 'Hub window restoration failed' : cause });
             }
             if (isCurrent() && currentTab()) select(tabId);
           }

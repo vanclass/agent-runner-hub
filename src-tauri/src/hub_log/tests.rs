@@ -18,6 +18,33 @@ fn event(code: &str) -> Event {
         code: code.into(), next_action: "inspect-configuration-receipt".into() }
 }
 #[test]
+fn activation_failure_preserves_foreground_evidence() {
+    let entry = Event { component: "system".into(), operation: "desktop-work-popup/activate-hub".into(),
+        actual: "SetForegroundWindow returned 0 (a different window still foreground)".into(),
+        ..event("WORK_POPUP_ACTIVATE_FAILED") };
+    let fixture = Fixture::new();
+    fixture.call(1, Some(entry.clone()), 1).unwrap();
+    assert_eq!(fixture.call(1, None, 2).unwrap().records[0].event, entry);
+}
+#[test]
+fn projected_fields_round_trip_without_truncation() {
+    let fixture = Fixture::new();
+    let entries = [
+        Event { runner: "러너".into(), ..event("STARTED") },
+        Event { target: format!("Project/{}", "한".repeat(256)), ..event("BOUND") },
+        Event { code: ["A".repeat(128), "B".repeat(128)].join("/"), ..event("NESTED") },
+        Event { component: "project".into(), next_action: "inspect-project-operation".into(), ..event("GUIDANCE") },
+        Event { operation: "desktop-work-popup/watch-menu".into(),
+            actual: "Menu watch failed / Win32 5".into(), ..event("MENU") },
+    ];
+    for entry in &entries {
+        fixture.call(u32::MAX, Some(entry.clone()), 1).unwrap();
+    }
+    let history = fixture.call(1, None, 2).unwrap();
+    assert!(history.issue.is_none());
+    assert_eq!(history.records.into_iter().map(|r| r.event).collect::<Vec<_>>(), entries);
+}
+#[test]
 fn work_completion_url_diagnostics_survive_native_storage() {
     let fixture = Fixture::new();
     for (operation, actual) in [
@@ -45,6 +72,53 @@ fn work_completion_url_diagnostics_survive_native_storage() {
     }
     let history = fixture.call(1, None, 101).unwrap();
     assert_eq!(history.records.len(), 6);
+}
+
+#[test]
+fn rejected_append_does_not_prune_or_advance_the_sequence() {
+    let fixture = Fixture::new();
+    let day = 86_400_000;
+    fixture.call(30, Some(event("FIRST")), day).unwrap();
+    let path = fixture.0.join("events.jsonl");
+    let before = fs::read(&path).unwrap();
+    for (bad, field) in [
+        (event("BAD!"), "code"),
+        (Event { runner: "한".repeat(257), ..event("NAME") }, "runner"),
+        (Event { actual: "private\ntext".into(), ..event("RAW") }, "actual"),
+    ] {
+        assert_eq!(fixture.call(1, Some(bad), 3 * day).err(), Some(format!("HUB_LOG_INVALID_REQUEST:{field}")));
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    fixture.call(30, Some(event("LAST")), day).unwrap();
+    let records = fixture.call(30, None, day).unwrap().records;
+    assert_eq!(records.iter().map(|r| (r.sequence, r.event.code.as_str())).collect::<Vec<_>>(),
+        [(day, "FIRST"), (day + 1, "LAST")]);
+}
+#[cfg(windows)]
+#[test]
+fn recovery_and_concurrent_requests_share_one_persistent_order() {
+    let fixture = Fixture::new();
+    let store = Store::new(Some(&fixture.0));
+    store.record_native(Event { component: "system".into(), operation: "view-recovery".into(),
+        target: "main".into(), actual: "reload rendered epoch 2".into(), ..event("HUB_VIEW_RESTORED") }).unwrap();
+    std::thread::scope(|scope| {
+        for index in 0..8 {
+            let store = &store;
+            scope.spawn(move || {
+                let code = if index % 2 == 0 { format!("EXPORT_{index}") } else { "BAD!".into() };
+                let event = Event { component: "workload".into(), operation: "export.start".into(),
+                    actual: "success".into(), ..event(&code) };
+                let result = store.transact(Request { retention_days: 1, event: Some(event) });
+                if index % 2 == 0 { assert!(result.unwrap().issue.is_none()); }
+                else { assert_eq!(result.err().as_deref(), Some("HUB_LOG_INVALID_REQUEST:code")); }
+            });
+        }
+    });
+    drop(store);
+    let history = Store::new(Some(&fixture.0)).transact(Request { retention_days: 1, event: None }).unwrap();
+    assert!(history.issue.is_none());
+    assert_eq!(history.records.len(), 5);
+    assert!(history.records.windows(2).all(|pair| pair[0].sequence < pair[1].sequence));
 }
 
 #[test]
