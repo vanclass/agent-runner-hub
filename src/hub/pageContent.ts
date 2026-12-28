@@ -166,6 +166,22 @@ export class PageContent {
     }
   }
 
+  removeLines(start: number, count: number) {
+    const end = start + count;
+    for (const item of this.receipts.values()) {
+      if (item.end <= start) continue;
+      if (item.start < end) this.drop(item.key);
+      else {
+        item.start -= count;
+        item.end -= count;
+        for (const guard of item.guards) guard.end -= count;
+        item.frozen = undefined;
+      }
+    }
+    this.confirmed = undefined;
+    this.earliest = Math.min(this.earliest, start);
+  }
+
   disconnect() {
     this.partial = undefined;
     for (const item of this.receipts.values()) {

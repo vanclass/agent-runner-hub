@@ -65,13 +65,15 @@ async function setup(page, mounted = false, quick = false, viewportFixture = fal
       events.push({ type: 'work', sequence: events.length + 1, after_sequence: events.length, boundary_id: boundary, page });
       return frame('work_ready', { presentation_stream_id: 'stream', sequence: events.length });
     };
-    const packet = (boundary, body, { start = true, end = true, bad = false, occurrence = boundary } = {}) => {
+    const packet = (boundary, body,
+      { start = true, end = true, bad = false, occurrence = boundary, source = null, origin = 'live' } = {}) => {
       batch++;
       const fields = { occurrence_id: occurrence, boundary_id: boundary, index: 0, batch };
       if (end) events.push({ type: 'log', boundary: 'work_completion', presentation_id: boundary,
         sequence: events.length + 1, start_offset: 0, end_offset: 4, final_fragment: true });
       return (start ? frame('work_start', fields) : '') +
-        frame('range', { index: 0, batch, placed: false, source: null, origin: 'live' }) + body + '\r\n' +
+        frame('range', { index: 0, batch, placed: !!source, source, origin }) + body + '\r\n' +
+        (source ? frame('end', { index: 0, batch }) : '') +
         (end ? frame('work_end', { ...fields, presentation_id: boundary }) : '') +
         frame('commit', { batch, count: 1, work_count: bad ? 0 : Number(start) + Number(end) });
     };
@@ -255,6 +257,56 @@ test('retired Runner keeps selected page and navigable original history until re
   await expect(page.locator('.termination-failures')).toHaveCount(0);
 });
 
+test('Issue Resume follows live output and preserves the previous work page', async ({ page }) => {
+  await setup(page, true);
+  await page.evaluate(async () => {
+    const { send, bind, packet, pty } = window.pagesTest;
+    const native = window.__nativeFixture;
+    const { control, feature } = native.sessions.get(pty);
+    const issue = { run_mode: 'issue-run', issue_run_id: 'fixture' };
+    feature.config.current.run_mode = control.observation.run_mode = issue.run_mode;
+    control.observation.commands.find(item => item.text === '/resume').enabled = true;
+    await native.publish(pty);
+    await send(bind(1, 'older') + packet('older', 'Previous work diagnostic')
+      + bind(2, 'issue', issue) + packet('issue', 'Suspended: account_exhaustion', { end: false }));
+  });
+  const nav = page.locator('.work-pages');
+  await nav.getByText('2', { exact: true }).click();
+  await expect(page.locator('.work-page-output')).toContainText('Previous work diagnostic');
+  await tabAction(page.locator('.runner-row.active'), 'resume');
+  await expect(nav.locator('[aria-current]')).toHaveText('1');
+  await expect(page.locator('.terminal-host .xterm-rows')).toContainText('Suspended: account_exhaustion');
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.commands.map(item => item.command)))
+    .toContain('/resume');
+  await page.evaluate(() => {
+    const { send, packet } = window.pagesTest;
+    return send(packet('issue', '\x1b[1;31mISSUE_RUN_RETRY_AUTHORITY_MISMATCH\x1b[0m\r\n'
+      + 'M2: retry_in_progress; grant_status=consumed\r\n'
+      + '\x1b[1;31mISSUE_RUN_RETRY_AUTHORITY_MISMATCH\x1b[0m\r\n'
+      + 'B3: retry_in_progress; grant_status=consumed\r\n'
+      + 'Operation: resume Work Group\r\nInspect C:/fixture/terminal_result.json', { start: false, end: false }));
+  });
+  const rows = page.locator('.terminal-host .xterm-rows');
+  await expect(rows.getByText('ISSUE_RUN_RETRY_AUTHORITY_MISMATCH', { exact: true })).toHaveCount(2);
+  await expect(rows).toContainText('M2: retry_in_progress; grant_status=consumed');
+  await expect(rows).toContainText('B3: retry_in_progress; grant_status=consumed');
+  await expect(rows).toContainText('Operation: resume Work Group');
+  await expect(rows).toContainText('Inspect C:/fixture/terminal_result.json');
+  await nav.getByText('2', { exact: true }).click();
+  await expect(page.locator('.work-page-output')).toContainText('Previous work diagnostic');
+  await nav.getByText('1', { exact: true }).click();
+  await expect(rows.getByText('ISSUE_RUN_RETRY_AUTHORITY_MISMATCH', { exact: true })).toHaveCount(2);
+  await page.evaluate(() => {
+    const { send, bind, packet } = window.pagesTest;
+    return send(bind(3, 'next') + packet('next', 'Independent work'));
+  });
+  await nav.getByText('2', { exact: true }).click();
+  const history = page.locator('.work-page-output');
+  await expect(history.getByText('ISSUE_RUN_RETRY_AUTHORITY_MISMATCH', { exact: true })).toHaveCount(2);
+  await expect(history).toContainText('Operation: resume Work Group');
+  await expect(history).toContainText('Inspect C:/fixture/terminal_result.json');
+});
+
 test('attachment restores selected cells before Local Control without reviving a deleted occurrence', async ({ page }) => {
   await setup(page);
   const result = await page.evaluate(async () => {
@@ -281,36 +333,132 @@ test('attachment restores selected cells before Local Control without reviving a
   expect(result).toEqual({ count: 3, selected: ['body 3'], earlier: ['body 1'], live: ['body 4'] });
 });
 
-for (const timing of ['early', 'late']) test('cold Task replay survives ' + timing + ' receipt', async ({ page }) => {
+for (const [mode, timing] of [['task-run', 'early'], ['task-run', 'late'], ['issue-run', 'early'], ['issue-run', 'late']])
+test('cold ' + mode + ' replay survives ' + timing + ' receipt', async ({ page }) => {
   await setup(page);
-  const result = await page.evaluate(async timing => {
+  const result = await page.evaluate(async ({ mode, timing }) => {
     const { pages, control, bind, packet, send, lines } = window.pagesTest;
-    const reference = { family: 'task-run', repository_namespace: 'repo', task_number: '1', task_workload_id: '1' };
+    const identity = mode === 'issue-run' ? { issue_run_id: 'fixture-issue' }
+      : { repository_namespace: 'repo', task_number: '1', task_workload_id: '1' };
+    const reference = { family: mode, ...identity };
     const recovery = control.recovery = { saved: { reference }, busy: true };
     pages.bind(control, undefined, true, () => {});
     recovery.pageReplay(reference);
-    const history = Array.from({ length: 42 }, (_, i) => 'Step ' + i);
-    await send(packet('history', history.join('\r\n'), { start: false, end: false }).replace('"live"', '"replay"'));
+    const history = [
+      ...Array.from({ length: 30 }, (_, i) => 'Step ' + i),
+      'D1: SCM admission failed', 'B2-R: SCM admission failed',
+      'D1: ISSUE_RUN_CANDIDATE_EVIDENCE_CORRECTION_SCOPE_INVALID',
+      'M2: ISSUE_RUN_ROLE_CHILD_FAILED (account_exhaustion)',
+      'B3: ISSUE_RUN_ROLE_CHILD_FAILED (account_exhaustion)',
+      'Suspended: /resume --work-group-id M2',
+      'ISSUE_RUN_RETRY_AUTHORITY_MISMATCH',
+      'M2: status=retry_in_progress;grant_status=consumed',
+      'ISSUE_RUN_RETRY_AUTHORITY_MISMATCH',
+      'B3: status=retry_in_progress;grant_status=consumed',
+      'Operation: resume Work Group',
+      'Inspect C:/fixture/terminal_result.json before retrying',
+    ];
+    await send(packet('history', '\x1b[1;31m' + history.join('\r\n') + '\x1b[0m',
+      { start: false, end: false }).replace('"live"', '"replay"'));
     const before = await lines();
     const receipt = () => {
       Object.assign(recovery, { history: 'incomplete', outcome: 'recovered', busy: false,
-        connectedReference: reference, connectedRunMode: 'task-run' });
+        connectedReference: reference, connectedRunMode: mode });
       pages.observe(control);
     };
     if (timing === 'early') receipt();
-    await send(bind(1, 'resume') + packet('resume', 'Paused', { end: false }));
+    await send(bind(1, 'resume', { run_mode: mode, ...identity }) + packet('resume', 'Paused', { end: false }));
     if (timing === 'late') receipt();
     const after = await lines();
     await send(bind(2, 'next') + packet('next', 'Other task'));
     const next = await lines();
     pages.select(1);
-    return { before, after, next, count: pages.count, previous: await lines() };
-  }, timing);
+    const previous = await lines();
+    const cell = pages.viewer.terminal.buffer.normal.getLine(30).getCell(0);
+    return { before, after, next, count: pages.count, previous, styled: !!cell.isBold() && cell.getFgColor() === 1 };
+  }, { mode, timing });
   expect(result.before).toHaveLength(42);
   expect(result.after).toEqual([...result.before, 'Paused']);
   expect(result.next).toEqual(['Other task']);
   expect(result.count).toBe(2);
+  expect(result.styled).toBe(true);
   expect(result.previous).toEqual([...result.after, 'Terminal history restoration could not be confirmed.']);
+});
+
+test('replacement preserves a bound Issue page before the Work observation arrives', async ({ page }) => {
+  await setup(page);
+  const result = await page.evaluate(async () => {
+    const { pages, control, bind, packet, send, restart, lines } = window.pagesTest;
+    const selector = { run_mode: 'issue-run', issue_run_id: 'fixture' };
+    const reference = { family: 'issue-run', issue_run_id: 'fixture',
+      created_by_runner_session_id: 'original', creation_provenance_digest: 'proof' };
+    control.recovery = { saved: { reference } };
+    await send(bind(1, 'issue', selector) + packet('issue', 'Original suspension diagnostic', { end: false }));
+    const before = await lines();
+    restart({ reference, runMode: 'issue-run', state: 'eligible' });
+    const replay = control.recovery.pageReplay(reference);
+    await send(bind(1, 'resumed', selector) + packet('resumed', 'Retry failure', { end: false }));
+    return { before, replay, after: await lines(), count: pages.count };
+  });
+  expect(result).toEqual({ before: ['Original suspension diagnostic'], replay: { intact: true },
+    after: ['Original suspension diagnostic', 'Retry failure'], count: 1 });
+});
+
+test('replay coverage does not invalidate the current live work boundary', async ({ page }) => {
+  await setup(page);
+  const result = await page.evaluate(async () => {
+    const { pages, bind, packet, send, frame, lines, control } = window.pagesTest;
+    const selector = { run_mode: 'issue-run', issue_run_id: 'fixture' };
+    await send(bind(1, 'issue', selector) + packet('issue', 'Original work', { end: false }));
+    control.recovery = {};
+    await send(frame('coverage', { status: 'observed' })
+      + packet('history', 'Earlier diagnostic', { start: false, end: false }).replace('"live"', '"replay"'));
+    await send(packet('issue', '\x1b[1;31mISSUE_RUN_RETRY_AUTHORITY_MISMATCH\x1b[0m', { start: false }));
+    const live = await lines();
+    const limited = pages.liveCoverageLimited;
+    await send(bind(2, 'next') + packet('next', 'Independent work'));
+    pages.select(1);
+    return { limited, live, previous: await lines() };
+  });
+  expect(result.live).toEqual(['Original work', 'Earlier diagnostic', 'ISSUE_RUN_RETRY_AUTHORITY_MISMATCH']);
+  expect(result.limited).toBe(false);
+  expect(result.previous).toEqual(result.live);
+});
+
+for (const combined of [false, true]) test('compacted replay stays deduplicated at the next work cut (combined=' + combined + ')', async ({ page }) => {
+  await setup(page, false, false, false, true);
+  const result = await page.evaluate(async combined => {
+    const { pages, terminal, bind, packet, send, lines, events } = window.pagesTest;
+    terminal.options.windowsPty = { backend: 'conpty' };
+    const issue = { run_mode: 'issue-run', issue_run_id: 'fixture' };
+    const diagnostic = 'ISSUE_RUN_RETRY_AUTHORITY_MISMATCH';
+    const source = { owner: issue, binding: { issue_run_id: issue.issue_run_id },
+      publication_identity: 'attempt-one', start_offset: 0, end_offset: diagnostic.length,
+      final_fragment: true, acceptance_sequence: 1, journal_sequence: null };
+    await send(bind(1, 'issue', issue) + packet('issue', diagnostic, { end: false, source }));
+    await send(packet('issue', diagnostic, { start: false, end: false, origin: 'replay',
+      source: { ...source, journal_sequence: 994 } }));
+    const markdown = '# Diagnostic follow-up';
+    events.push({ anchor: { stream_id: window.pagesTest.stream.streamId, writer_id: 'writer', batch: 4, index: 0 },
+      execution_id: '1', turn_id: 't', content_id: 'follow-up', kind: 'agent_message',
+      sequence: events.length + 1, type: 'content', text: markdown, start_offset: 0,
+      end_offset: markdown.length, final_fragment: true });
+    const output = packet('issue', diagnostic, { start: false, end: false,
+      source: { ...source, publication_identity: 'attempt-two', acceptance_sequence: 2 } })
+      + packet('issue', markdown, { start: false, end: false, source: { ...source,
+        publication_identity: 'follow-up', acceptance_sequence: 3, end_offset: markdown.length } })
+      + 'Details\r\n'.repeat(16);
+    if (!combined) await send(output);
+    const live = combined ? undefined : await lines();
+    await send((combined ? output : '') + bind(2, 'next') + packet('next', 'Independent work'));
+    pages.select(1);
+    const { cells, mixed } = pages.searchSource(pages.identity(1));
+    const previous = cells.lines.map(line => line.replace(/\x1b\[[\d;]*m/g, '')).filter(Boolean);
+    return { live, previous, diagnostic, markdown, placement: mixed?.blocks[0]?.content.text };
+  }, combined);
+  expect(result.previous).toEqual([result.diagnostic, result.diagnostic, result.markdown, ...Array(16).fill('Details')]);
+  if (!combined) expect(result.live).toEqual(result.previous);
+  expect(result.placement).toBe(result.markdown);
 });
 
 test('generation startup cuts without a turn keep cold replay on the main page', async ({ page }) => {

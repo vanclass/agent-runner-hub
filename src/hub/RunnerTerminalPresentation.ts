@@ -25,7 +25,8 @@ export class RunnerTerminalPresentation {
     theme: terminalPalettes.light,
   });
   readonly logViewport = new RunnerLogViewportState(this.terminal);
-  readonly pages = new RunnerPages(this.terminal, this.logViewport, this.notifications);
+  readonly pages = new RunnerPages(this.terminal, this.logViewport, this.notifications,
+    (): number => this.provenance.replayStart);
   private readonly provenance = new RunnerPtyProvenance(this.terminal, this.pages);
   private readonly fit = new FitAddon();
   private host?: HTMLElement;
@@ -82,6 +83,7 @@ export class RunnerTerminalPresentation {
     terminal.write('\x18\x1b[?1049l\x1b[!p\x1b[?25l'
       + '\x1b[' + terminal.rows + ';1H' + '\n'.repeat(occupied) + '\x1b[H', () => {
       this.provenance.parsed();
+      this.pages.parsed();
       boundary();
     });
   }

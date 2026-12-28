@@ -57,6 +57,13 @@ export class RunnerReplayRows {
   private readonly spans = new Set<RowSpan>();
   private readonly guards = new WeakMap<Row, IMarker>();
 
+  get replayStart() {
+    let first = Infinity;
+    for (const { span } of this.possibleReplays)
+      if (!span.marker.isDisposed) first = Math.min(first, span.marker.line);
+    return first;
+  }
+
   constructor(private readonly terminal: Terminal) {
     const core = (terminal as unknown as { _core?: XtermCore })._core;
     if (core) {
@@ -252,7 +259,7 @@ export class RunnerReplayRows {
     });
   }
 
-  parsed() {
+  parsed(beforeRemoval?: (first: number, end: number, hardLines: number) => boolean) {
     this.checkBuffer();
     for (const span of this.mutable) {
       if (this.stillRetained(span) && span.marker.line + span.rows.length <= span.buffer.ybase)
@@ -275,6 +282,10 @@ export class RunnerReplayRows {
       if (end > buffer.ybase) continue;
       this.possibleReplays.delete(projection);
       if (span.rows[0].isWrapped || buffer.lines.get(end)?.isWrapped !== false || !this.covers(source)) {
+        this.retain(projection);
+        continue;
+      }
+      if (beforeRemoval && !beforeRemoval(first, end, span.rows.filter(row => !row.isWrapped).length)) {
         this.retain(projection);
         continue;
       }

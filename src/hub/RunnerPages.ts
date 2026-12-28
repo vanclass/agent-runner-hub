@@ -86,7 +86,7 @@ export class RunnerPages {
   get liveCoverageLimited() { return !!this.live?.incomplete && !this.viewer; }
 
   constructor(private readonly source: Terminal, private readonly liveViewport: RunnerLogViewportState,
-    private readonly notifications: RunnerStatusNotifications) {}
+    private readonly notifications: RunnerStatusNotifications, private readonly replayStart: () => number) {}
 
   bind(control: RunnerControl, saved: PageSelector | undefined, cold: boolean, save: () => void,
     images?: RetainedPageImages[]) {
@@ -210,8 +210,13 @@ export class RunnerPages {
       this.capture = undefined;
       return;
     }
-    if (saved?.reference && same(this.live.reference, saved.reference)
+    const reference = saved?.reference;
+    // Work observations and presentation bindings arrive independently.
+    // A Task or Issue selector can already identify the saved workload.
+    if (reference && (same(this.live.reference, reference) || !this.live.reference
+      && reference.family !== 'direct-run' && this.live.selector && coversPage(this.live.selector, reference))
       && (!saved.runMode || saved.runMode === (this.live.selector?.run_mode ?? this.live.replayMode))) {
+      this.live.reference = reference;
       this.continuation = this.live;
       return;
     }
@@ -262,7 +267,7 @@ export class RunnerPages {
         this.capture = undefined;
       }
     }
-    if (this.live?.replayMode === 'task-run' && !this.live.incomplete && same(reference, this.live.reference)
+    if (this.live?.replayMode && !this.live.incomplete && same(reference, this.live.reference)
       && control.recovery.outcome === 'recovered' && control.recovery.history === 'incomplete') {
       this.live.incomplete = true;
       this.publish();
@@ -412,7 +417,7 @@ export class RunnerPages {
   private preference(reference: RecoveryReference) {
     const page = this.live;
     if (!page) {
-      this.capture ??= new PageCells(this.source, this.source.buffer.normal.cursorX);
+      this.capture ??= new PageCells(this.source, this.source.buffer.normal.cursorX, this.replayStart);
       // Workload Manager owns the assignment while adoption runs outside automatic recovery.
       if (reference.family === 'task-run' && this.owner?.assignmentLocked) this.capture.assignedTask = reference;
     }
@@ -464,22 +469,25 @@ export class RunnerPages {
     let page = this.live;
     const reader = this.connection;
     const recovery = this.owner?.recovery;
-    const pendingTask = !page && this.capture && (this.capture.assignedTask
-      ?? (recovery?.busy && recovery.saved?.reference?.family === 'task-run' ? recovery.saved.reference : undefined));
+    const capture = this.capture;
+    const recovering = recovery?.busy ? recovery.saved?.reference : undefined;
+    const pendingReplay = !page && capture && (capture.assignedTask
+      ?? (recovering?.family === 'task-run' || recovering?.family === 'issue-run' ? recovering : undefined));
     const startup = !this.owner?.work?.latestLiveAllocation && (this.cold || recovery?.busy
       || this.continuation || page?.replayMode || !page && (recovery?.saved?.reference || this.fallback));
     if (!reader && startup) return;
-    if (!reader || !startup && !pendingTask && (!page || !page.selector && !page.replayMode
+    if (!reader || !startup && !pendingReplay && (!page || !page.selector && !page.replayMode
       || page !== this.continuation && (page.completed || !page.reference)))
       return this.start(key, writer, batch);
     return reader.opening(boundary).then(selector => {
       if (reader !== this.connection) return;
       // A Direct generation can emit startup output before any turn is bound.
       if (startup && !selector && !this.owner?.work?.latestLiveAllocation) return;
-      // The first live Task boundary can follow replay bytes before the control
-      // receipt, or the receipt can create the page during the binding read.
-      if (pendingTask && selector && coversPage(selector, pendingTask) && this.capture) {
-        page = this.live ?? this.beginReplayPage(pendingTask, pendingTask.family);
+      // The first live boundary can follow replay before the recovery receipt.
+      // Join it only to the authenticated Task or Issue that owns the replay.
+      if (pendingReplay && selector && coversPage(selector, pendingReplay) && this.capture === capture
+        && (!this.live || same(this.live.reference, pendingReplay))) {
+        page = this.live ?? this.beginReplayPage(pendingReplay, pendingReplay.family);
       }
       if (!page) return this.start(key, writer, batch);
       if (this.live !== page) return;
@@ -511,7 +519,7 @@ export class RunnerPages {
     this.live.content?.clear(this.connection);
     this.live.content = new PageContent();
     this.live.cells = undefined;
-    this.capture = new PageCells(this.source, this.source.buffer.normal.cursorX);
+    this.capture = new PageCells(this.source, this.source.buffer.normal.cursorX, this.replayStart);
     if (this.following && (!prior || prior === this.records.at(-1))) this.selected = this.live;
     this.publish();
   }
@@ -754,7 +762,15 @@ export class RunnerPages {
     if (this.live?.content?.active) this.presentLive();
   }
 
+  prepareReplayRemoval(first: number, end: number, hardLines: number) {
+    const start = this.capture?.prepareReplayRemoval(first, end);
+    if (start === false) return false;
+    if (start !== undefined) this.live?.content?.removeLines(start, hardLines);
+    return true;
+  }
+
   parsed() {
+    this.capture?.advance();
     const visible = this.live?.content?.active && this.selected === this.live;
     if (this.capture) this.live?.content?.seal(this.capture.frozenThrough, this.capture.first);
     if (visible) this.presentLive();

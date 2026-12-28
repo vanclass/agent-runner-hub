@@ -99,7 +99,7 @@ export class RunnerPtyProvenance {
 
   write(bytes: Uint8Array, parsed: () => void) {
     if (!this.extents) {
-      this.terminal.write(bytes, () => { this.rows.parsed(); parsed(); });
+      this.terminal.write(bytes, () => { this.parsed(); parsed(); });
       return;
     }
     const { frames, previousTerminated } = this.extents.scan(bytes);
@@ -118,14 +118,33 @@ export class RunnerPtyProvenance {
         if (previousTerminated) for (const effect of this.split) effect();
         this.split = write.split;
         for (const effect of write.effects) effect();
-        for (const { source, span, replay } of write.committed) this.rows.settle(source, span, replay);
+        this.settleRows(write);
       }
-      this.rows.parsed();
+      this.parsed();
       parsed();
     });
   }
 
-  parsed() { this.rows.parsed(); }
+  get replayStart() {
+    if (this.terminal.options.windowsPty?.backend !== 'conpty') return Infinity;
+    let first = this.rows.replayStart;
+    const open = this.batch?.open;
+    if (open?.replay && open.start && !open.start.marker.isDisposed) first = Math.min(first, open.start.marker.line);
+    for (const ranges of [this.batch?.placed, this.writes[0]?.committed]) {
+      for (const { span, replay } of ranges ?? [])
+        if (replay && !span.marker.isDisposed) first = Math.min(first, span.marker.line);
+    }
+    return first;
+  }
+
+  parsed() {
+    this.rows.parsed((first, end, hardLines) => this.pages?.prepareReplayRemoval(first, end, hardLines) ?? true);
+  }
+
+  private settleRows(write: OrderedWrite) {
+    for (const { source, span, replay } of write.committed) this.rows.settle(source, span, replay);
+    write.committed.length = 0;
+  }
 
   resize(cols: number, rows: number) {
     this.resizing = true;
@@ -184,7 +203,9 @@ export class RunnerPtyProvenance {
         effects.push(() => this.pages?.wake(identity, sequence));
       return;
     }
-    if (event !== 'coverage' && event !== 'range' && event !== 'end' && event !== 'commit'
+    // Runner's coverage marker describes the replay projection. The recovery
+    // receipt reports it to the page; it cannot revoke a live work boundary.
+    if (event !== 'range' && event !== 'end' && event !== 'commit'
       && event !== 'work_start' && event !== 'work_end') return;
 
     if (writer !== this.writer) {
@@ -192,13 +213,6 @@ export class RunnerPtyProvenance {
       this.writer = writer;
       this.lastBatch = 0;
       this.discardBatch(effects);
-    }
-    if (event === 'coverage') {
-      if (frame.status !== 'complete') {
-        const cuts = this.batch?.cuts.slice();
-        effects.push(() => this.pages?.gap(cuts));
-      }
-      return;
     }
     if (!ordinal(id) || id <= 0 || id < this.lastBatch) return;
     if (id > this.lastBatch) {
@@ -232,6 +246,12 @@ export class RunnerPtyProvenance {
           && this.terminal.buffer.active.type === 'normal') {
           const key = JSON.stringify([stream.streamId, writer, occurrence]);
           this.onTerminated = () => {
+            // A native chunk may contain a completed replay and the next page
+            // cut. Settle those rows before the old page takes its snapshot.
+            if (this.replayStart !== Infinity) {
+              this.settleRows(write);
+              this.parsed();
+            }
             cut.key = key;
             return this.pages?.opening(key, writer, id, boundary);
           };
