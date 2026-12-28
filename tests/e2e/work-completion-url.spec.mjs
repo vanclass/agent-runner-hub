@@ -507,9 +507,9 @@ const attempts = page => page.evaluate(() => window.__nativeFixture.deliveredSet
 const preferences = page => page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.preferences.v1')));
 
 for (const [scenario, disabled, newer] of [
-  ['enabled recovery', false, '  Independent B\nsecond line  '],
-  ['disabled recovery', true, '  Independent B\nsecond line  '],
-  ['disabled recovery with URL only', true, ''],
+  ['enabled integration', false, '  Independent B\nsecond line  '],
+  ['disabled integration', true, '  Independent B\nsecond line  '],
+  ['disabled integration with URL only', true, ''],
 ]) test(`uncaptured instruction isolates the newer draft during ${scenario}`, async ({ page }) => {
   const editor = await rejectedEntry(page);
   await editor.fill('Instruction A');
@@ -520,37 +520,33 @@ for (const [scenario, disabled, newer] of [
   await editor.fill(newer);
   await configureUrl(page, projectConversation, 'send-revision');
   if (disabled) await toggleIntegration(page);
-  await page.getByRole('button', { name: 'Recover draft' }).click();
+  if (newer) await editor.press('Control+z');
+  await editor.press('Control+z');
   await expect(editor).toHaveValue('Instruction A');
   if (disabled) {
     await expect(button(page)).toHaveCount(0);
     expect((await preferences(page)).workCompletionUrlEnabled).toBe(false);
     await toggleIntegration(page);
   }
-  const recovered = await readConfiguration(page);
+  const current = await readConfiguration(page);
   const saved = await preferences(page);
   expect(await attempts(page)).toEqual(['Instruction A']);
-  await editor.press('Enter');
-  await expect.poll(() => attempts(page)).toEqual(['Instruction A', 'Instruction A']);
-  const assigned = (await storedTabs(page)).map(tab => tab.workCompletionUrl);
-  await home(page);
-  await page.getByRole('button', { name: 'Switch drafts' }).click();
+  await editor.press('Control+y');
+  if (newer) await editor.press('Control+y');
   await expect(editor).toHaveValue(newer);
   const restored = await readConfiguration(page);
-  expect(await attempts(page)).toEqual(['Instruction A', 'Instruction A']);
+  expect(await attempts(page)).toEqual(['Instruction A']);
   expect(await page.evaluate(() => window.exportFixture.clipboardReads ?? 0)).toBe(0);
   expect(await page.evaluate(() => window.exportFixture.actions)).toEqual([]);
-  const neutral = { url: '', trigger: 'none' };
-  expect({ recovered, assigned, restored }).toEqual({
-    recovered: neutral, assigned: [undefined, neutral], restored: { url: projectConversation, trigger: 'send-revision' },
-  });
+  expect(current).toEqual({ url: projectConversation, trigger: 'send-revision' });
+  expect(restored).toEqual(current);
   expect(saved).toMatchObject({ workCompletionUrlEnabled: true, workCompletionLastTrigger: 'send-revision',
-    singleEntryCompletionUrl: neutral });
-  expect((await preferences(page)).singleEntryCompletionUrl).toEqual(restored);
+    singleEntryCompletionUrl: current });
+  expect((await preferences(page)).singleEntryCompletionUrl).toEqual(current);
 });
 
 
-test('toggling integration without recovery keeps the Single Entry configuration', async ({ page }) => {
+test('toggling integration keeps the Single Entry configuration', async ({ page }) => {
   await rejectedEntry(page);
   await toggleIntegration(page);
   await configureUrl(page, projectConversation, 'send-revision');
@@ -564,7 +560,7 @@ test('toggling integration without recovery keeps the Single Entry configuration
   expect(await page.evaluate(() => window.exportFixture.actions)).toEqual([]);
 });
 
-test('disabled recovery retains both saved configurations without transferring either', async ({ page }) => {
+test('disabled integration preserves newer settings across Undo and manual resubmission', async ({ page }) => {
   const editor = await rejectedEntry(page);
   await toggleIntegration(page);
   await configureUrl(page, ordinary, 'none');
@@ -575,11 +571,12 @@ test('disabled recovery retains both saved configurations without transferring e
   await editor.fill('Saved B');
   await configureUrl(page, projectConversation, 'send-revision');
   await toggleIntegration(page);
-  await page.getByRole('button', { name: 'Recover draft' }).click();
+  await editor.press('Control+z');
+  await editor.press('Control+z');
   await expect(editor).toHaveValue('Enabled A');
   await expect(button(page)).toHaveCount(0);
   expect(await preferences(page)).toMatchObject({ workCompletionUrlEnabled: false,
-    workCompletionLastTrigger: 'send-revision', singleEntryCompletionUrl: { url: ordinary, trigger: 'none' } });
+    workCompletionLastTrigger: 'send-revision', singleEntryCompletionUrl: { url: projectConversation, trigger: 'send-revision' } });
   await editor.press('Enter');
   await expect.poll(() => attempts(page)).toEqual(['Enabled A', 'Enabled A']);
   expect((await storedTabs(page)).map(tab => tab.workCompletionUrl)).toEqual([
@@ -587,15 +584,13 @@ test('disabled recovery retains both saved configurations without transferring e
   ]);
   await home(page);
   await toggleIntegration(page);
-  expect(await readConfiguration(page)).toEqual({ url: ordinary, trigger: 'none' });
-  await page.getByRole('button', { name: 'Switch drafts' }).click();
-  await expect(editor).toHaveValue('Saved B');
+  await expect(editor).toHaveValue('');
   expect(await readConfiguration(page)).toEqual({ url: projectConversation, trigger: 'send-revision' });
   expect(await attempts(page)).toEqual(['Enabled A', 'Enabled A']);
   expect(await page.evaluate(() => window.exportFixture.actions)).toEqual([]);
 });
 
-for (const captured of [false, true]) test(`URL-only edits survive recovery with ${captured ? 'empty' : 'absent'} capture`, async ({ page }) => {
+for (const captured of [false, true]) test(`URL-only edits survive Undo with ${captured ? 'empty' : 'absent'} capture`, async ({ page }) => {
   const editor = await rejectedEntry(page);
   if (captured) {
     await toggleIntegration(page);
@@ -607,9 +602,10 @@ for (const captured of [false, true]) test(`URL-only edits survive recovery with
   await home(page);
   if (!captured) await toggleIntegration(page);
   await configureUrl(page, projectConversation, 'send-revision');
-  await page.getByRole('button', { name: 'Recover draft' }).click();
-  expect(await readConfiguration(page)).toEqual({ url: '', trigger: captured ? 'send-revision' : 'none' });
-  await page.getByRole('button', { name: 'Switch drafts' }).click();
+  await editor.press('Control+z');
+  await expect(editor).toHaveValue('Original');
+  expect(await readConfiguration(page)).toEqual({ url: projectConversation, trigger: 'send-revision' });
+  await editor.press('Control+y');
   await expect(editor).toHaveValue('');
   expect(await readConfiguration(page)).toEqual({ url: projectConversation, trigger: 'send-revision' });
   expect(await attempts(page)).toEqual(['Original']);
@@ -617,7 +613,7 @@ for (const captured of [false, true]) test(`URL-only edits survive recovery with
 });
 
 
-test('completion URL Single Entry swaps the trigger and address with each unsent draft', async ({ page }) => {
+test('Single Entry completion trigger and address stay independent of text history', async ({ page }) => {
   await runnerTransport(page, undefined, { work: true, auto: true, workMode: 'rejected-before-work' });
   await configure(page);
   await settings(page);
@@ -631,18 +627,11 @@ test('completion URL Single Entry swaps the trigger and address with each unsent
   await home(page);
   await editor.fill('Independent draft');
   await configureUrl(page, ordinary, 'none');
-  await expect(page.locator('.entry-recovery')).not.toContainText(projectConversation);
-  for (const [action, text, url, selection] of [
-    ['Recover draft', 'Original instruction', projectConversation, 'send-revision'],
-    ['Switch drafts', 'Independent draft', ordinary, 'none'],
-  ]) {
-    await page.getByRole('button', { name: action }).click();
+  for (const [key, text] of [['z', ''], ['z', 'Original instruction'], ['y', ''], ['y', 'Independent draft']]) {
+    await editor.press('Control+' + key);
     await expect(editor).toHaveValue(text);
     await expect(editor).toBeFocused();
-    await button(page).click();
-    await expect(field(page)).toHaveValue(url);
-    await expect(trigger(page)).toHaveValue(selection);
-    await page.keyboard.press('Escape');
+    expect(await readConfiguration(page)).toEqual({ url: ordinary, trigger: 'none' });
   }
   expect(await page.evaluate(() => window.__nativeFixture.deliveredSets.length)).toBe(1);
 });

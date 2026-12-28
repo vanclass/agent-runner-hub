@@ -31,7 +31,6 @@ export class RunnerReferenceSelection {
   private sequence = 0;
   private picking = 0;
   private disposed = false;
-  private registeredCount = 0;
   private submission?: { lease: symbol; pending: boolean };
   readonly previews: LocalPreviews;
   constructor(private owner: RunnerAttachments | undefined, private readonly changed: () => void,
@@ -77,22 +76,6 @@ export class RunnerReferenceSelection {
     const selection = new RunnerReferenceSelection(this.owner, this.changed, this.report);
     selection.takeFrom(this, false);
     return selection;
-  }
-  detachUnregistered(destination?: RunnerReferenceSelection, originalConnection = true) {
-    const held: number[] = [], available: number[] = [], missing: number[] = [];
-    const registered = Array.from({ length: this.registeredCount }, (_, i) => i + 1);
-    const items: ReturnType<RunnerReferenceSelection['checkpoint']> = [];
-    this.checkpoint().forEach(item => {
-      // takeDraft numbers this submission in order. A cancelled item leaves a gap.
-      const index = item.key;
-      if (item.phase === 'outcome-unknown') held.push(index);
-      else if (item.imageData || item.path) {
-        available.push(index);
-        items.push({ ...item, sessionId: undefined, path: item.imageData ? '' : item.path });
-      } else missing.push(index);
-    });
-    if (originalConnection) destination?.retainUncertain(this);
-    return { items, available, registered, held, missing };
   }
   retainUncertain(source: RunnerReferenceSelection) {
     this.takeFrom(source, true, true);
@@ -248,7 +231,6 @@ export class RunnerReferenceSelection {
     }
     const outcome = this.outcome(item);
     if (outcome === 'registered') {
-      this.registeredCount++;
       this.discard(item);
       this.changed();
       return;

@@ -70,19 +70,45 @@ export function acceptedInputs(runnerRoot, issue, brief, authority = '', include
   }));
 }
 
-export function singleEntryLocationCase(source) {
+export function singleEntryLocationCase(source, interrupted = false) {
   let installation, producer;
   return {
-    id: 'single-entry-issue-location', presentation: 'background',
+    id: interrupted ? 'single-entry-interrupted' : 'single-entry-issue-location', presentation: 'background',
     async ready(browser, { profile }) {
       installation = path.join(profile, 'issue-location');
       producer = await stageProducer(source, installation, true);
-      await fs.writeFile(path.join(installation, 'signals/settings'), '', { flag: 'wx' });
+      const signal = interrupted ? 'exit-before-connect' : 'settings';
+      await fs.writeFile(path.join(installation, 'signals', signal), '', { flag: 'wx' });
       await readyInstalledHub(browser, installation);
     },
     async run(browser) {
       const hub = new HubActions(browser);
       try {
+        const gap = () => browser.execute(() => {
+          const settings = document.querySelector('.runner-quick-settings');
+          const area = settings.nextElementSibling;
+          if (!area.matches('.composer-area')) throw Error('Unexpected content below Quick Settings');
+          return area.getBoundingClientRect().top - settings.getBoundingClientRect().bottom;
+        });
+        if (interrupted) {
+          await hub.selectSingleEntry();
+          const normalGap = await gap();
+          const text = '  연결 중단\nInterrupted delivery  ';
+          await hub.draft('single-entry', text);
+          await hub.submit('single-entry');
+          await hub.wait(() => hub.dom.state('.runner-output-diagnostic'), 'Missing startup diagnostic');
+          const runnerGap = await gap();
+          await hub.selectSingleEntry();
+          const failureGap = await gap();
+          assert.equal(normalGap, runnerGap);
+          assert.equal(failureGap, runnerGap);
+          assert.equal((await hub.instructionState('single-entry')).value, '');
+          await hub.dom.key(input, 'z', { ctrlKey: true });
+          assert.equal((await hub.instructionState('single-entry')).value, text);
+          await hub.dom.key(input, 'y', { ctrlKey: true });
+          assert.equal((await hub.instructionState('single-entry')).value, '');
+          return { normalGap, runnerGap, failureGap, textUndoRedo: true };
+        }
         await hub.addRunner();
         const connection = await visibleConnection(browser, installation);
         assert.equal(connection.snapshot.observation.run_mode, 'issue-run');
@@ -118,8 +144,9 @@ export function singleEntryLocationCase(source) {
         await hub.dom.changeValue('.quick-popover input', root);
         await hub.dom.click('.quick-popover button[type="submit"]');
         await hub.wait(async () => (await hub.field('directRoot'))?.value === root, 'Missing retained Root');
-        await hub.selectEntrySetting('mode', desired.run_mode);
+        await hub.selectEntrySetting('mode', 'issue-run');
         await hub.selectEntrySetting('location', desired.target);
+        const normalGap = await gap();
         const body = 'Discuss the fixture goal.';
         await hub.draft('single-entry', body);
         await hub.attachments.pasteImage('single-entry', { bytes: png, name: 'issue.png', type: 'image/png' });
@@ -134,8 +161,9 @@ export function singleEntryLocationCase(source) {
         let state;
         await wait(browser, async () => {
           state = await snapshot(browser, assigned);
-          return !!state.observation.issue_run_execution?.issue_run_id;
-        }, 'Missing assigned IssueRun').catch(async error => {
+          const execution = state.observation.issue_run_execution;
+          return !!execution?.issue_run_id && !!execution.interpreter?.invocation_id;
+        }, 'Missing assigned IssueRun discussion invocation').catch(async error => {
           console.log(await mountedRunner(browser, 'config-trace', connection.session),
             await browser.execute(() => document.querySelector('.runner-output-diagnostic')?.textContent));
           throw error;
@@ -152,32 +180,40 @@ export function singleEntryLocationCase(source) {
         const deliveries = acceptedInputs(installation, issue, false, '', false, ready.root);
         assert.deepEqual(deliveries.map(d => d.bodies), [[body]]);
         assert.equal(deliveries[0].referenceIds.length, 1);
+        assert.equal(deliveries[0].actionId, state.observation.issue_run_execution.interpreter.invocation_id);
         assert.deepEqual(evidence, { desired, impact: 'unchanged', applied: 'applied',
           verification: 'verified', submissions: [body] });
         assert.ok(rejection.errors?.includes('DIRECT_WORKING_PATH_INVALID'), JSON.stringify(rejection));
+        const runnerGap = await gap();
+        assert.equal(normalGap, runnerGap);
         await hub.settings.edit('allocationPolicy', 'always-new');
         await hub.selectSingleEntry();
+        await hub.dom.key(input, 'z', { ctrlKey: true });
+        assert.equal((await hub.instructionState('single-entry')).value, body);
+        assert.equal((await hub.attachments.inventory('single-entry')).items.length, 0);
+        await hub.dom.key(input, 'y', { ctrlKey: true });
+        assert.equal((await hub.instructionState('single-entry')).value, '');
         await hub.selectEntrySetting('mode', 'direct-run');
         await hub.wait(async () => (await hub.field('directRoot'))?.value === root, 'Missing Direct Root');
         const unsent = '  Invalid Direct Root\nkeep this draft  ';
         await hub.draft('single-entry', unsent);
         await hub.attachments.pasteImage('single-entry', { bytes: png, name: 'unsent.png', type: 'image/png' });
         await wait(browser, async () => (await hub.attachments.inventory('single-entry'))?.items.length === 1,
-          'Missing recovery image');
+          'Missing submitted image');
         await hub.submit('single-entry');
         await wait(browser, () => browser.execute(() => !!document.querySelector('.runner-output-diagnostic')),
           'Missing failed assignment notice');
         await hub.selectSingleEntry();
-        const recover = '.entry-recovery .recovery-row button:first-of-type';
-        await hub.wait(() => hub.dom.state(recover), 'Missing recovery control');
-        await hub.draft('single-entry', 'Newer text');
-        await hub.dom.click(recover);
+        const failureGap = await gap();
+        assert.equal(failureGap, runnerGap);
+        assert.equal((await hub.instructionState('single-entry')).value, '');
+        await hub.dom.key(input, 'z', { ctrlKey: true });
         assert.equal((await hub.instructionState('single-entry')).value, unsent);
-        assert.equal((await hub.attachments.inventory('single-entry')).items.length, 1);
-        await hub.dom.click(recover);
-        assert.equal((await hub.instructionState('single-entry')).value, 'Newer text');
         assert.equal((await hub.attachments.inventory('single-entry')).items.length, 0);
-        return { revision: producer.revision, mode, issue, rejection, evidence, deliveries, recoveredImage: true };
+        await hub.dom.key(input, 'y', { ctrlKey: true });
+        assert.equal((await hub.instructionState('single-entry')).value, '');
+        return { revision: producer.revision, mode, issue, rejection, evidence, deliveries,
+          normalGap, runnerGap, failureGap, textOnlyUndo: true };
       } finally { await stopWatching(browser); }
     }
   };

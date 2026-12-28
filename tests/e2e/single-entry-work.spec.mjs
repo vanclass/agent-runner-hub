@@ -272,9 +272,9 @@ test('Single Entry keeps a fresh instruction unsent after a Provider consent req
   await expect(editor).toHaveValue('');
   await editor.press('Control+z');
   await expect(editor).toHaveValue('Leave this instruction unsent');
-  await expect(page.locator('.entry-recovery')).toContainText('Execution settings');
-  await page.getByRole('button', { name: 'Recover draft' }).click();
-  await expect(editor).toHaveValue('Leave this instruction unsent');
+  await expect(page.locator('.runner-quick-settings + .composer-area')).toBeVisible();
+  await editor.press('Control+y');
+  await expect(editor).toHaveValue('');
   expect(await page.evaluate(() => [...window.__nativeFixture.sessions.values()].flatMap(session => [
     ...session.feature.config.requests.filter(r => /\.apply$/.test(r.operation)),
     ...session.feature.requests.filter(r => r.operation === 'work.submit'),
@@ -469,9 +469,9 @@ test('Single Entry leaves the editor clear after partial configuration without r
   await expect(page.locator('textarea[data-instruction]')).toHaveValue('');
   await page.locator('textarea[data-instruction]').press('Control+z');
   await expect(page.locator('textarea[data-instruction]')).toHaveValue('Unsent after a partial apply');
-  await page.getByRole('button', { name: 'Recover draft' }).click();
+  await expect(page.locator('.attachment-chip')).toHaveCount(0);
+  await drop(page, ['/fixture/not-admitted.png']);
   await expect(page.getByRole('button', { name: 'Open attachment not-admitted.png' })).toBeVisible();
-  await expect(page.locator('textarea[data-instruction]')).toHaveValue('Unsent after a partial apply');
 });
 
 for (const mode of ['design-run', 'art-run']) test('Single Entry transfers an unbound ' + mode + ' draft', async ({ page }) => {
@@ -954,7 +954,7 @@ test('work Single Entry confirmed-unsent rejection keeps the composer empty with
   await expect(input).toHaveValue('independent tab draft');
 });
 
-test('Single Entry leaves uncertain registration on the Runner and recovers untouched items', async ({ page }) => {
+test('Single Entry leaves uncertain registration on the Runner and requires manual reattachment', async ({ page }) => {
   await ready(page, { unknownAdmission: true });
   const editor = page.locator('textarea[data-instruction]');
   await drop(page, ['/fixture/unknown.txt', '/fixture/never-registered.txt']);
@@ -963,17 +963,17 @@ test('Single Entry leaves uncertain registration on the Runner and recovers unto
   await expect(page.locator('.runner-output-diagnostic')).toContainText('Attachment registration did not complete');
   await expect(page.locator('.attachment-chip')).toContainText('unknown.txt');
   await home(page);
-  await expect(page.locator('.recovery-row')).toContainText('Check items 1');
-  await expect(page.locator('.recovery-row')).toContainText('Recoverable attachments 2');
-  await page.getByRole('button', { name: 'Recover draft' }).click();
+  await expect(page.locator('.runner-quick-settings + .composer-area')).toBeVisible();
+  await editor.press('Control+z');
   await expect(editor).toHaveValue('Unsent after registration');
-  await expect(page.locator('.attachment-chip')).toHaveCount(1);
+  await expect(page.locator('.attachment-chip')).toHaveCount(0);
+  await drop(page, ['/fixture/never-registered.txt']);
   await expect(page.locator('.attachment-chip')).toContainText('never-registered.txt');
   expect(await page.evaluate(() => window.__nativeFixture.referenceRequests.filter(
     row => row.request.operation === 'references.register'))).toHaveLength(1);
 });
 
-test('Single Entry cancellation preserves the order of unattempted attachments after a registration', async ({ page }) => {
+test('Single Entry cancellation discards unattempted attachments after a registration', async ({ page }) => {
   await ready(page, { auto: false });
   await drop(page, ['/fixture/first.txt', '/fixture/cancel.png', '/fixture/third.txt']);
   await page.locator('textarea[data-instruction]').fill('Cancelled preparation');
@@ -989,10 +989,9 @@ test('Single Entry cancellation preserves the order of unattempted attachments a
     return f.publish(id);
   }, (await registrations())[1]);
   await home(page);
-  const row = page.locator('.recovery-row');
-  await expect(row).toContainText('Registered in Runner 1');
-  await expect(row).toContainText('Recoverable attachments 3');
-  await row.getByRole('button', { name: 'Recover draft' }).click();
+  await expect(page.locator('.runner-quick-settings + .composer-area')).toBeVisible();
+  await expect(page.locator('.attachment-chip')).toHaveCount(0);
+  await drop(page, ['/fixture/third.txt']);
   await expect(page.locator('.attachment-name')).toHaveText(['third.txt']);
   expect(await registrations()).toHaveLength(2);
   expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
@@ -1022,19 +1021,18 @@ test('Single Entry partial preparation keeps registration with the destination a
   await expect(editor).toHaveValue('later');
   await expect(page.locator('.attachment-chip')).toHaveCount(1);
   await expect(page.locator('.attachment-chip')).toContainText('later.txt');
-  const row = page.locator('.recovery-row');
-  await expect(row).toContainText('Registered in Runner 1');
-  await expect(row).toContainText('Recoverable attachments 2');
-  await row.getByRole('button', { name: 'Recover draft' }).click();
+  await expect(page.locator('.runner-quick-settings + .composer-area')).toBeVisible();
+  await editor.press('Control+z');
+  await expect(editor).toHaveValue('');
+  await editor.press('Control+z');
   await expect(editor).toHaveValue('first');
-  await expect(page.locator('.attachment-chip')).toHaveCount(1);
-  await expect(page.locator('.attachment-chip')).toContainText('two.txt');
-  await row.getByRole('button', { name: 'Switch drafts' }).click();
-  await expect(editor).toHaveValue('later');
   await expect(page.locator('.attachment-chip')).toContainText('later.txt');
-  await row.getByRole('button', { name: 'Discard draft' }).click();
-  await expect(row).toHaveCount(0);
+  await editor.press('Control+y');
+  await editor.press('Control+y');
+  await expect(editor).toHaveValue('later');
   expect(await registrations()).toHaveLength(2);
+  expect(await page.evaluate(id => window.__nativeFixture.sessions.get(id).items.map(item => item.display_name),
+    (await registrations())[0].id)).toEqual(['one.txt']);
 });
 
 test('confirmed-unsent Single Entry keeps the registered image on its Runner without replay', async ({ page }) => {
@@ -1064,8 +1062,7 @@ test('confirmed-unsent Single Entry keeps the registered image on its Runner wit
   await home(page);
   await input.press('Control+z');
   await expect(input).toHaveValue('Keep the rejected origin');
-  await expect(page.locator('.entry-recovery')).toContainText('Runner rejected');
-  await page.getByRole('button', { name: 'Recover draft' }).click();
+  await expect(page.locator('.runner-quick-settings + .composer-area')).toBeVisible();
   await expect(selected).toHaveCount(0);
   const evidence = await page.evaluate(() => {
     const fixture = window.__nativeFixture;
@@ -1077,6 +1074,22 @@ test('confirmed-unsent Single Entry keeps the registered image on its Runner wit
   });
   expect(evidence.selected).toHaveLength(1);
   expect(evidence).toEqual({ requestCount: 1, admission: 'rejected', selected: evidence.inventory, inventory: evidence.inventory });
+
+  await drop(page, ['/fixture/selected.png']);
+  await expect(selected).toHaveCount(1);
+  await input.press('Enter');
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.deliveredSets.length)).toBe(2);
+  const retry = await page.evaluate(() => {
+    const { deliveredSets, referenceRequests, sessions } = window.__nativeFixture;
+    const [original, next] = deliveredSets;
+    return { sameRunner: original.id === next.id, next,
+      registrations: referenceRequests.filter(row => row.request.operation === 'references.register').length,
+      original: sessions.get(original.id).items.map(item => item.reference_id) };
+  });
+  expect(retry).toMatchObject({ sameRunner: false, registrations: 2, original: evidence.inventory,
+    next: { instruction: 'Keep the rejected origin' } });
+  expect(retry.next.ids).toHaveLength(1);
+  expect(retry.next.ids).not.toEqual(evidence.inventory);
 });
 
 test('Single Entry persists allocation choices independently of instructions', async ({ page }) => {
@@ -1185,8 +1198,15 @@ test('Single Entry startup failure preserves the instruction without delivery', 
   await expect(page.locator('.runner-output-diagnostic').filter({ hasText: 'Instruction not sent' }))
     .toContainText('Runner launch failed');
   await home(page);
-  await expect(page.locator('.entry-recovery')).toContainText('Runner startup');
-  await page.getByRole('button', { name: 'Recover draft' }).click();
+  await expect(page.locator('.runner-quick-settings + .composer-area')).toBeVisible();
+  await editor.press('Control+z');
+  await expect(editor).toHaveValue('  preserve at startup  ');
+  await editor.press('Control+y');
+  await expect(editor).toHaveValue('');
+  await page.evaluate(async () => (await import('/src/hub/i18n.ts')).initializeHubLanguage('ko'));
+  await expect(editor).toHaveAccessibleName('Single Entry 지시문');
+  await expect(page.locator('.runner-quick-settings + .composer-area')).toBeVisible();
+  await editor.press('Control+z');
   await expect(editor).toHaveValue('  preserve at startup  ');
   expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
 });
@@ -1221,7 +1241,7 @@ test('Single Entry process exit during readiness leaves the instruction unsent',
   await page.evaluate(() => window.__nativeFixture.exit('pty-2', 7));
   await expect(page.locator('.hub-activity')).toContainText(/unsent/i);
   await home(page);
-  await page.getByRole('button', { name: 'Recover draft' }).click();
+  await page.locator('textarea[data-instruction]').press('Control+z');
   await expect(page.locator('textarea[data-instruction]')).toHaveValue('Wait for startup');
   expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([]);
   expect(await page.evaluate(() => window.__nativeFixture.writes)).toEqual([]);

@@ -1,16 +1,10 @@
-import type { WorkCompletionUrl } from './workCompletionUrl';
 import { rejectedBeforeWork } from './runnerWork';
 import { inventory } from './hubAttachment';
 import type { RunnerControl } from './runnerControl';
-import type { RunnerReferenceSelection } from './referenceSelection';
 
 export type Input = {
-  completionUrl?: WorkCompletionUrl;
   brief?: boolean;
-  number?: number;
-  text: string;
   ticket: string;
-  items: ReturnType<RunnerReferenceSelection['checkpoint']> | undefined;
   connection?: RunnerControl['authenticatedConnection'];
   tab?: string;
   designBinding?: string;
@@ -76,26 +70,26 @@ export class PendingInputs {
   private restored: Input[] = [];
   get uncertain() { return this.restored.length > 0; }
   get blocksInstruction() { return this.restored.some(input => !input.designBinding); }
-  begin(text: string, selection?: RunnerReferenceSelection) {
-    // Serialize the remaining selection only when a handoff actually takes place.
-    const input: Input = { text, ticket: crypto.randomUUID(), get items() { return selection?.checkpoint(); } };
+  begin(brief = false) {
+    const input: Input = { ticket: crypto.randomUUID(), brief: brief || undefined };
     this.active.add(input);
     return input;
   }
   finish(input: Input) { this.active.delete(input); }
   checkpoint() { return [...this.restored, ...this.active]; }
-  hydrate(inputs: Input[]) { this.restored = inputs; }
+  hydrate(inputs: Input[]) {
+    this.restored = inputs.map(({ ticket, connection, tab, designBinding, brief }) =>
+      ({ ticket, connection, tab, designBinding, brief }));
+  }
   reconcile(lookup: (tab?: string) => RunnerControl | undefined) {
-    const rejected: Input[] = [];
     const invocationFailures: Input[] = [];
     this.restored = this.restored.filter(input => {
       const control = lookup(input.tab);
       const state = !input.connection ? 'rejected' : control && outcome(input, control);
-      if (state === 'rejected') rejected.push(input);
       if (state === 'invocation-failed') invocationFailures.push(input);
       return state !== 'delivered' && state !== 'rejected' && state !== 'invocation-failed' && state !== 'retired';
     });
-    return { rejected, invocationFailures };
+    return invocationFailures;
   }
   holds(tab: string) { return this.restored.some(input => input.tab === tab); }
 }

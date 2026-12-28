@@ -106,7 +106,7 @@ Hub Log records the merge decision once per attempt and outcome. `WORK_SUCCESS_L
 
 For Task Run, one Work observation must carry `run_mode: task-run`, `admission: admitted`, `outcome: failed` and `result.execution_outcome: not_started` together. This pre-execution exception needs no allocated Task ID. The shared dispatcher pairs Work Interrupted sound with a localized Task Preparation Failed card. The card shows the available Runner code and distinguishes ended Work from a suspended attempt requiring manual Resume. Clicking follows the originating Runner activation preference, without completion actions.
 
-Both submission surfaces use the same merge path. The interruption set keys preparation by Runner identity and observation ID across allocation. A pending `instruction_admitted` observation with the attempt result cleared rearms delivery. Repeated failures without that progression, presentation-only updates and historical results stay silent. This notification leaves submission delivery and draft recovery unchanged.
+Both submission surfaces use the same merge path. The interruption set keys preparation by Runner identity and observation ID across allocation. A pending `instruction_admitted` observation with the attempt result cleared rearms delivery. Repeated failures without that progression, presentation-only updates and historical results stay silent. This notification leaves submission delivery and text history unchanged.
 
 ## Desktop notifications
 
@@ -170,7 +170,7 @@ Each owner is initialized once from the last explicitly saved trigger, initially
 
 When enabled, Single Entry snapshots the configuration with the instruction and clears its own URL while retaining the trigger. The dispatch path applies that snapshot to the assigned tab before submission. An empty snapshot clears a reused tab's URL and still initializes the recipient.
 
-Disabled submissions capture and transfer no configuration. When [Single Entry](../../src/hub/singleEntry.ts) recovers an instruction without a capture, the editor starts with an empty address and None, even while the controls are hidden. An explicit snapshot restores its own trigger even for an empty address. [Draft switching](../../src/hub/entryRecovery.ts) keeps the displaced draft's address and trigger with that draft, including URL-only edits. Recovery leaves the global toggle and last explicitly saved trigger unchanged. See [draft switching and assigned tab checks](../../tests/e2e/work-completion-url.spec.mjs).
+Disabled submissions capture and transfer no configuration. [Single Entry](../../src/hub/singleEntry.ts) keeps the current address and trigger independent of text Undo and Redo, even while the controls are hidden. See [editor and assigned tab checks](../../tests/e2e/work-completion-url.spec.mjs).
 
 At admission the Runner popup captures the originating tab, URL, trigger, publication revision and copy, activation and integration preferences. Subsequent edits apply to new admissions. Clipboard writes, Hub activation, Runner selection and Chrome navigation wait for the request's turn, even when Open Page started first. Send Revision without a publication opens the URL. With a publication it copies the captured revision even if the independent copy toggle is off. A required copy failure still allows Hub activation and prevents browser submission. The card remains available for retry. The browser receives the captured revision after clipboard, activation and Runner selection. The popup action waits for the terminal browser result.
 

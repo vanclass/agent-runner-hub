@@ -1,6 +1,6 @@
 import { HubError, msg, type HubText } from './i18n';
 import type { RunnerStatusNotifications } from './RunnerStatusNotifications';
-import { failedBeforeExecution, isInputDelivery, matchesWorkReference, operationFailed, rejectedBeforeWork, type WorkAttempt } from './runnerWork';
+import { failedBeforeExecution, isInputDelivery, matchesWorkReference, operationFailed, type WorkAttempt } from './runnerWork';
 import type { RunnerControl, RunnerObservation } from './runnerControl';
 import type { CommandAttempt } from './RunnerCommands';
 import type { BriefResult } from './RunnerBrief';
@@ -53,17 +53,6 @@ export function awaitingAdmission(receipt: SubmissionReceipt) {
     && (!receipt.work || receipt.work.admission === 'pending');
 }
 
-export function rejectedInstruction(receipt: SubmissionReceipt) {
-  if (!('notSent' in receipt) || receipt.notSent || receipt.uncertain) return false;
-  const { submission, work } = receipt;
-  if (rejectedBeforeWork(submission) && !work) return true;
-  return submission?.phase === 'completed' && submission.state === 'accepted'
-    && work?.origin === 'api' && work.submission_request_id === submission.id
-    && work.admission === 'rejected' && work.state === 'rejected' && work.terminal
-    && !isInputDelivery(work) && work.started_event_id === 0;
-}
-
-
 function submissionDisposition(control: RunnerControl, receipt: SubmissionReceipt) {
   if ('brief' in receipt) {
     const request = receipt.runRequest ?? receipt.stagingRequest;
@@ -102,7 +91,7 @@ export function submissionOutcome(control: RunnerControl, receipt: SubmissionRec
     const admission = receipt.runRequest ?? receipt.stagingRequest;
     if (receipt.staged && (admission?.state === 'not-sent' || !receipt.runRequest && receipt.status === 'rejected'))
       return { state: 'rejected' as const, detail: admission?.state === 'not-sent'
-        ? msg('quick.outcome', { status: msg('recovery.staged'), code: admission.detail }) : msg('recovery.staged') };
+        ? msg('quick.outcome', { status: msg('brief.runNotSent'), code: admission.detail }) : msg('brief.runNotSent') };
     if (admission?.state === 'not-sent') return {
       state: 'not-sent' as const, detail: msg('runtime.entry.unsent', { reason: admission.detail }),
     };

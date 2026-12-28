@@ -100,7 +100,7 @@ export class RunnerBrief {
     if (state === 'completed') attempt.staged = true;
     attempt.status = 'rejected';
     attempt.code = undefined;
-    this.detail = msg(runRequest ? 'brief.runRejected' : attempt.staged ? 'recovery.staged' : 'brief.stageRejected');
+    this.detail = msg(runRequest ? 'brief.runRejected' : attempt.staged ? 'brief.runNotSent' : 'brief.stageRejected');
   }
   private current(identity: ConfigIdentity) {
     return same(identity, this.port.identity()) && this.snapshot?.state === 'ready';

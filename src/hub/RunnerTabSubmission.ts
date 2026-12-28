@@ -224,7 +224,7 @@ export class RunnerTabSubmission {
       return;
     }
     this.presentation.pages.follow();
-    const input = this.inputs.begin(text, selection);
+    const input = this.inputs.begin();
     this.latestTicket = input.ticket;
     this.clearSubmittedDraft(text);
     const revision = this.draftRevision;
@@ -383,7 +383,7 @@ export class RunnerTabSubmission {
   private async runAfterDiscussion(context: InstructionRoute, delivered: ReturnType<PendingInputs['begin']>,
     attempt: WorkAttempt) {
     const { control } = this;
-    const input = this.inputs.begin('');
+    const input = this.inputs.begin();
     input.connection = delivered.connection;
     input.designBinding = control.typedRun.currentDesignBinding;
     try {

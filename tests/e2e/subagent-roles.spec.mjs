@@ -218,7 +218,7 @@ test('Single Entry unavailable discovery offers no fabricated roles', async ({ p
   await expect(quickMenu(page).locator('.quick-option')).toHaveCount(1);
 });
 
-test('Single Entry recovers unsent references after unavailable Provider definition', async ({ page }) => {
+test('Single Entry keeps only text history after unavailable Provider definition', async ({ page }) => {
   const mode = await entryRole(page, 4);
   const input = page.locator('textarea[data-instruction]');
   await input.fill('Unsatisfied definition');
@@ -231,9 +231,9 @@ test('Single Entry recovers unsent references after unavailable Provider definit
   await expect(mode).toHaveText('Choice 4');
   await expect(input).toHaveValue('');
   await expect(page.locator('.attachment-chip')).toHaveCount(0);
-  await page.getByRole('button', { name: 'Recover draft' }).click();
+  await input.press('Control+z');
   await expect(input).toHaveValue('Unsatisfied definition');
-  await expect(page.locator('.attachment-chip')).toContainText('image.png');
+  await expect(page.locator('.attachment-chip')).toHaveCount(0);
   expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
 });
 

@@ -1488,6 +1488,7 @@
     "unavailable": "Brief → Run unavailable. Select IssueRun and use a Runner advertising Brief staging and independent Run initiation.",
     "staging": "Staging Brief…",
     "staged": "Brief staged.",
+    "runNotSent": "Brief staged. Run was not sent. Check the original Runner before invoking.",
     "requesting": "Brief staged · requesting Run…",
     "requested": "Brief staged · IssueRun start confirmed by committed Runner authority. Execution remains with Runner.",
     "pending": "Run request accepted · waiting for committed IssueRun start evidence…",
@@ -1864,33 +1865,6 @@
   "entry": {
     "instructions": "Single Entry instructions",
     "placeholder": "Write an instruction…"
-  },
-  "recovery": {
-    "allocation": "Runner allocation",
-    "startup": "Runner startup or connection",
-    "configuration": "Execution settings or role",
-    "routing": "Destination check",
-    "attachments": "Attachment preparation",
-    "delivery": "Dispatch",
-    "admission": "Runner rejected the instruction",
-    "staging": "Brief staging",
-    "interrupted": "Interrupted before dispatch",
-    "failure": "{{stage}} · {{reason}} Open Single Entry to recover.",
-    "unsent": "Unsent #{{number}}",
-    "saved": "Saved draft #{{number}}",
-    "open": "Recover draft",
-    "switch": "Switch drafts",
-    "discard": "Discard draft",
-    "available": "Recoverable attachments {{items}}",
-    "held": "Check items {{items}} in the original Runner before resending.",
-    "registered": "Registered in Runner {{items}}",
-    "missing": "Reattach items {{items}}",
-    "url": "Includes completion URL",
-    "staged": "Brief staged. Run was not sent. Check the original Runner before invoking.",
-    "swap": "Opening a draft saves your current edits here.",
-    "brief": "Issue Run Brief",
-    "auto": {
-    }
   },
   "references": {
     "clipboardPreview": "Clipboard image {{index}} preview",

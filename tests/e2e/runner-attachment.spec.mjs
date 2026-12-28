@@ -93,7 +93,7 @@ test('Single Entry ignores obsolete checkpoint data and settles only confirmed r
   const saved = await page.evaluate(async () => {
     const { checkpoint, retained } = await import('/src/hub/hubAttachment.ts');
     const { SingleEntry } = await import('/src/hub/singleEntry.ts');
-    await checkpoint('entry', { draft: 'current', failed: { invalid: true },
+    await checkpoint('entry', { draft: 'current', recovery: { drafts: [{ text: 'obsolete' }] },
       references: [{ path: '/fixture/keep.txt', phase: 'staged' }],
       inputs: [{ ticket: 'queued', text: 'unsent' },
         { ticket: 'waiting', text: 'pending', tab: 'busy', connection: { id: 'live' } }] });
@@ -109,9 +109,10 @@ test('Single Entry ignores obsolete checkpoint data and settles only confirmed r
     return { ...original, before, after: entry.detail.key };
   });
   expect(saved).toMatchObject({ before: 'lifecycle.submissionUnverified', after: 'runtime.entry.unsent' });
-  expect(saved).not.toHaveProperty('failed');
+  expect(saved).not.toHaveProperty('recovery');
   expect(saved).toMatchObject({ draft: 'current', references: [{ path: '/fixture/keep.txt' }],
-    inputs: [{ ticket: 'waiting', text: 'pending' }] });
+    inputs: [{ ticket: 'waiting', tab: 'busy', connection: { id: 'live' } }] });
+  expect(saved.inputs[0]).not.toHaveProperty('text');
 });
 
 test('a replacement reconciles the original command without dispatching the draft or answering replay queries', async ({ page }) => {

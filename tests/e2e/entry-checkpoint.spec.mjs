@@ -2,7 +2,7 @@ import { test, expect, transport, configure, useRunnerTestSettings } from './run
 
 useRunnerTestSettings();
 
-test('allocation failures keep independent editable drafts and URL triggers through checkpoint replacement', async ({ page }) => {
+test('allocation failures preserve the current editor checkpoint and independent URL settings', async ({ page }) => {
   await transport(page);
   await configure(page);
   const result = await page.evaluate(async () => {
@@ -23,27 +23,21 @@ test('allocation failures keep independent editable drafts and URL triggers thro
     const immediate = [entry.draft, entry.attachments.hasDraft, saved.url, saved.trigger];
     entry.setWorkCompletionUrl(urls[2]);
     entry.setDraft('new');
+    entry.attachments.select(['/fixture/current.txt']);
     await Promise.all(pending);
     await entry.checkpoint();
     const restored = make();
     restored.restoreEdits();
-    const read = i => [restored.draft, restored.attachments.candidates.map(item => item.path),
-      saved.url === urls[i].url && saved.trigger === urls[i].trigger];
-    const [first, second] = restored.recovery.entries;
-    const newer = read(2);
-    restored.recover(second.ticket);
-    const two = read(1);
-    restored.recover(first.ticket);
-    const one = read(0);
-    restored.recover(restored.recovery.entries.find(row => row.text === 'new').ticket);
-    return { immediate, newer, one, two, latest: read(2), stages: [first.stage, second.stage] };
+    const { retained } = await import('/src/hub/hubAttachment.ts');
+    return { immediate, draft: restored.draft, paths: restored.attachments.candidates.map(item => item.path),
+      latest: saved.url === urls[2].url && saved.trigger === urls[2].trigger,
+      pending: retained('entry').inputs, keys: Object.keys(retained('entry')).sort() };
   });
-  expect(result).toEqual({ immediate: ['', false, '', 'none'], stages: ['allocation', 'allocation'],
-    newer: ['new', [], true], latest: ['new', [], true],
-    one: ['  text\n0  ', ['/fixture/0.txt'], true], two: ['  text\n1  ', ['/fixture/1.txt'], true] });
+  expect(result).toEqual({ immediate: ['', false, '', 'none'], draft: 'new', paths: ['/fixture/current.txt'],
+    latest: true, pending: [], keys: ['draft', 'inputs', 'references'] });
 });
 
-test('only confirmed restored negatives allow recovery, and committed Brief stays on its Runner', async ({ page }) => {
+test('restored inputs release confirmed failures and keep uncertain assignments without replay', async ({ page }) => {
   await transport(page);
   await configure(page);
   const result = await page.evaluate(async () => {
@@ -59,7 +53,10 @@ test('only confirmed restored negatives allow recovery, and committed Brief stay
       items: [{ path: '/fixture/already-registered.txt', phase: 'staged' }], connection }));
     inputs.push({ ticket: 'lost', tab: 'lost', connection, text: 'lost' });
     await checkpoint('entry', { draft: 'keep', references: [], inputs });
-    const sessions = inputs.map(({ ticket }) => ({ view: { id: ticket }, showDiagnostic() {},
+    const diagnostics = [];
+    const sessions = inputs.map(({ ticket }) => ({ view: { id: ticket }, showDiagnostic(detail) {
+      diagnostics.push([ticket, detail.key]);
+    },
       control: { snapshot: {}, work: { attempts: [] }, authenticatedConnection: ticket === 'stale'
         ? { ...connection, generation: 5 } : connection } }));
     const entry = new SingleEntry(() => sessions, () => { throw Error('no launch'); }, () => {});
@@ -68,9 +65,11 @@ test('only confirmed restored negatives allow recovery, and committed Brief stay
     entry.observe();
     await entry.checkpoint();
     return { draft: entry.draft, held: sessions.filter(s => s.restoredAssignment).map(s => s.view.id),
-      available: entry.recovery.entries.map(d => [d.ticket, d.items.length]),
+      diagnostics, attachments: entry.attachments.hasDraft,
+      retainedContent: retained('entry').inputs.some(item => 'items' in item || 'text' in item),
       pending: retained('entry').inputs.map(item => item.ticket) };
   });
   const held = ['staged', 'stale', 'unknown', 'lost'];
-  expect(result).toEqual({ draft: 'keep', held, pending: held, available: [['stage', 0], ['work', 0]] });
+  expect(result).toEqual({ draft: 'keep', held, pending: held, attachments: false, retainedContent: false,
+    diagnostics: [['invoke', 'brief.runRejected']] });
 });

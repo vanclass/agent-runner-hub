@@ -211,6 +211,8 @@ def continuation(harness, expected, signals, save_json):
 
 
 if __name__ == "__main__":
+    if (Path(__file__).resolve().parents[2] / "signals/exit-before-connect").exists():
+        raise SystemExit(7)
     try:
         main()
     except Exception:

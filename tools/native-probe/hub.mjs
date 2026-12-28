@@ -126,7 +126,8 @@ export async function runProbe(args, { smoke = false } = {}) {
     cases.push(semanticWorkCase(runnerRoot, root, surface));
     cases.push(semanticWorkCase(runnerRoot, root, surface, true));
   }
-  if (process.platform === 'win32') cases.push(singleEntryLocationCase(values.get('--producer-source')));
+  if (process.platform === 'win32') cases.push(singleEntryLocationCase(values.get('--producer-source')),
+    singleEntryLocationCase(values.get('--producer-source'), true));
   cases.push(singleEntryIssueCase(runnerRoot, values.get('--issue-target'), false));
   cases.push(singleEntryIssueCase(runnerRoot, values.get('--issue-target'), true));
   cases.push(issueSidebarLifecycle(values.get('--producer-source')));

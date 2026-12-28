@@ -181,14 +181,12 @@ export function registerAttachmentOutcomes({ test, expect, ready, paste, request
       await expect(input).toHaveValue('Independent newer draft');
       await expect(page.locator('.attachment-open')).toHaveAttribute('title', '/fixture/next.txt');
       if (entry) {
-        const recovery = page.locator('.entry-recovery');
-        await expect(recovery).toContainText('Attachment preparation');
-        await recovery.getByRole('button', { name: 'Recover draft' }).click();
+        await input.press('Control+z');
+        await input.press('Control+z');
         await expect(input).toHaveValue(failed);
-        await expect(page.locator('.attachment-chip')).toHaveCount(2);
-        await expect(page.locator('.attachment-open').first()).toHaveAttribute('title', '/fixture/original.txt');
-        await expect(page.locator('.attachment-chip').last().locator('img')).toBeVisible();
-        await recovery.getByRole('button', { name: 'Switch drafts' }).click();
+        await expect(page.locator('.attachment-open')).toHaveAttribute('title', '/fixture/next.txt');
+        await input.press('Control+y');
+        await input.press('Control+y');
         await expect(input).toHaveValue('Independent newer draft');
         await expect(page.locator('.attachment-open')).toHaveAttribute('title', '/fixture/next.txt');
       }
