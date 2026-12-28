@@ -39,9 +39,14 @@
   max-height: 40cqh;
   flex-shrink: 0;
 }
-.execution-activity .execution-row {
+.execution-activity :is(li, .execution-row) {
   /* 들여쓰기를 늘리면 단계 간 거리가 넓어지고 줄이면 이름 공간이 늘어난다. */
-  --indent: min(calc(var(--depth) * 26px), 22cqw);
+  --step: min(20px, calc(22cqw / var(--levels)));
+  --axis: calc(16px + var(--depth) * var(--step));
+  position: relative;
+}
+.execution-activity .execution-row {
+  --end-padding: 12px;
   box-sizing: border-box;
   display: flex;
   align-items: center;
@@ -49,8 +54,7 @@
   width: 100%;
   /* 행 높이를 키우면 여백이 늘어나고 줄이면 더 많은 활동이 보인다. */
   min-height: 36px;
-  padding: 3px 12px 3px calc(9px + var(--indent));
-  position: relative;
+  padding: 3px var(--end-padding) 3px calc(var(--axis) + 11px);
   border: 0;
   background: transparent;
   color: var(--muted);
@@ -59,21 +63,48 @@
   text-align: left;
   white-space: nowrap;
 }
-.execution-activity > .execution-row { min-height: 38px; flex: none; }
+.execution-activity > .execution-row {
+  min-height: 38px;
+  flex: none;
+  padding-right: calc(var(--end-padding) + var(--scrollbar, 0px));
+}
 .execution-activity button.execution-row:hover { background: var(--hover); }
 .execution-activity button.execution-row:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .execution-row[data-child="true"]::before {
   content: '';
   position: absolute;
-  left: calc(var(--indent) - 6px);
+  left: calc(var(--axis) - var(--step));
   top: 0;
-  height: 50%;
-  width: 10px;
+  bottom: calc(50% - .5px);
+  right: calc(100% - var(--axis) + var(--node-radius, 2.5px));
   border: solid var(--border);
   border-width: 0 0 1px 1px;
   border-bottom-left-radius: 4px;
 }
-.execution-chevron { display: flex; flex: 0 0 12px; }
+.execution-row[aria-expanded] { --node-radius: 7px; }
+.execution-node {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  left: var(--axis);
+  top: 50%;
+  transform: translate(-50%, -50%);
+  color: var(--muted);
+}
+.execution-continuing::after, .execution-stem {
+  position: absolute;
+  width: 1px;
+  bottom: 0;
+  background: var(--border);
+  pointer-events: none;
+}
+.execution-continuing::after {
+  content: '';
+  left: calc(var(--axis) - var(--step));
+  top: 0;
+}
+.execution-continuing > .execution-row::before { border-bottom-left-radius: 0; }
+.execution-stem { left: var(--axis); top: calc(50% + 7px); }
 .execution-resize {
   position: absolute;
   z-index: 3;
@@ -123,12 +154,12 @@
 }
 .execution-row strong { font-size: 13px; font-weight: 600; color: var(--text); max-width: 38%; }
 .execution-id { flex-shrink: 0; max-width: 22%; }
-.execution-detail { flex: 0 2 auto; max-width: 45%; }
+.execution-detail { flex: 1 1 0; }
 .execution-warning, .execution-state { white-space: normal; overflow-wrap: anywhere; }
 .execution-warning { color: var(--attention); font-weight: 600; }
 .execution-state {
   /* 상태 폭을 늘리면 줄바꿈이 줄고 줄이면 상세 내용이 더 보인다. */
-  flex: 0 0 10em;
+  flex: 0 0 auto;
   max-width: 24%;
   font-weight: 600;
   margin-left: auto;
@@ -144,7 +175,6 @@
 .execution-row :not(.execution-state) + .execution-time { margin-left: auto; }
 .execution-peer { flex-shrink: 0; max-width: 22%; margin-left: 6px; }
 .execution-row strong { flex-shrink: 1; min-width: 5ch; }
-.execution-row .execution-detail { min-width: 0; flex-shrink: 6; }
 .execution-time {
   /* 시간 폭을 늘리면 긴 시간도 정렬되고 줄이면 이름 공간이 넓어진다. */
   flex: 0 0 9ch;
@@ -153,15 +183,17 @@
   font-variant-numeric: tabular-nums;
 }
 @container (max-width: 580px) {
+  .execution-activity :is(li, .execution-row) {
+    --step: min(14px, calc(12cqw / var(--levels)));
+    --axis: calc(12px + var(--depth) * var(--step));
+  }
   .execution-activity .execution-row {
-    --indent: min(calc(var(--depth) * 14px), 12cqw);
+    --end-padding: 6px;
     gap: 4px;
-    padding-inline: calc(5px + var(--indent)) 6px;
     flex-wrap: wrap;
   }
   .execution-row strong { max-width: 30%; }
   .execution-detail { display: none; }
   .execution-peer { order: 1; width: 100%; max-width: 100%; margin-left: 0; }
   .execution-state { max-width: 36%; }
-  .execution-row[data-child="true"]::before { width: 7px; }
 }

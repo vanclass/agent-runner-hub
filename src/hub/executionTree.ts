@@ -26,7 +26,9 @@ export function executionTree(records: ReadonlyMap<string, ActivitySample>) {
   }
 
   const visited = new Set<Branch>();
-  function visit(branch: Branch) {
+  let maxDepth = 0;
+  function visit(branch: Branch, depth: number) {
+    maxDepth = Math.max(maxDepth, depth);
     visited.add(branch);
     branch.children = branch.children.filter(child => !visited.has(child));
     const { associations } = branch.sample;
@@ -34,16 +36,16 @@ export function executionTree(records: ReadonlyMap<string, ActivitySample>) {
       child.ancestorTask = associations.task_number || branch.ancestorTask;
       child.ancestorGroup = associations.work_group_id || branch.ancestorGroup;
       child.ancestorIssue = branch.sample.kind === 'issue' ? associations.run_id : branch.ancestorIssue;
-      visit(child);
+      visit(child, depth + 1);
     }
   }
-  roots.forEach(visit);
+  roots.forEach(root => visit(root, 0));
   // A cycle has no entry point. Surface the broken link without duplicating its subtree.
   for (const branch of nodes.values()) {
     if (visited.has(branch)) continue;
     branch.unresolved = true;
     roots.push(branch);
-    visit(branch);
+    visit(branch, 0);
   }
 
   const candidates = roots.filter(root => !root.unresolved && needsActivityPresentation(root.sample));
@@ -51,5 +53,5 @@ export function executionTree(records: ReadonlyMap<string, ActivitySample>) {
     ?? candidates[0] ?? roots.find(root => !root.unresolved) ?? roots[0];
   const others = roots.filter(root => root !== primary);
   const separate = candidates.filter(root => root !== primary);
-  return { primary, others, separate };
+  return { primary, others, separate, maxDepth };
 }

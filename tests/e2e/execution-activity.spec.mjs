@@ -195,6 +195,91 @@ test('Issue roots, repeated roles, frozen caller and exact retirement', async ({
   await expect(panel).toHaveCount(0);
 });
 
+const classicScrollbarTest = test.extend({
+  launchOptions: { ignoreDefaultArgs: ['--hide-scrollbars'], args: ['--disable-features=OverlayScrollbar'] },
+});
+
+classicScrollbarTest('Circular Activity branches align through descendants and use available row width', async ({ page }, info) => {
+  const detail = 'Inspect execution details '.repeat(5).trim();
+  const issue = activity('i', 'issue', 'issue_run', { run_id: 'ir-9' }, detail);
+  const group = activity('d', 'work_group', 'D1', { work_group_id: 'D1' }, '', 'i');
+  const worker = activity('w', 'issue_role', 'worker', {}, '', 'd');
+  const research = activity('r', 'specialist', 'research', {}, '', 'w');
+  const sibling = activity('b', 'work_group', 'B3', { work_group_id: 'B3' }, '', 'i');
+  sibling.order = 2;
+  await install(page, [issue, group, worker, research, sibling]);
+  const panel = page.locator('.execution-activity');
+  const primary = panel.locator(':scope > .execution-row');
+  const detailText = primary.locator('.execution-detail');
+  const metrics = () => detailText.evaluate(el => ({
+    width: el.clientWidth, full: el.scrollWidth, row: el.parentElement.clientWidth,
+  }));
+  const size = await metrics();
+  console.log('detail', size);
+  expect(size.width).toBeGreaterThan(size.row * .45);
+  expect(size.width).toBe(size.full);
+  await commit(page, { ...issue, detail: detail.repeat(5) });
+  expect((await metrics()).full).toBeGreaterThan((await metrics()).width);
+  expect(await primary.locator('strong').evaluate(el => el.scrollWidth === el.clientWidth)).toBe(true);
+  await expect(primary).toHaveAttribute('title', new RegExp(detail.repeat(5)));
+  await expect(primary.locator('.execution-node path')).toHaveAttribute('d', /v6/);
+  await primary.press('Enter');
+  const tree = panel.locator('.execution-tree');
+  const rows = tree.locator('.execution-row');
+  const d1 = rows.nth(0), b3 = rows.nth(3);
+  const box = (row, selector) => row.locator(selector).boundingBox();
+  for (const selector of ['.execution-icon', 'strong', '.execution-node']) {
+    expect((await box(d1, selector)).x).toBe((await box(b3, selector)).x);
+  }
+  const centers = await panel.locator('.execution-node').evaluateAll(nodes => nodes.map(node => {
+    const { x, width } = node.getBoundingClientRect();
+    return x + width / 2;
+  }));
+  const rail = await tree.locator(':scope > li').first().evaluate(li => {
+    const style = getComputedStyle(li, '::after'), rect = li.getBoundingClientRect();
+    return { x: rect.x + parseFloat(style.left), bottom: rect.y + parseFloat(style.height) };
+  });
+  console.log('node axes and continuing guide', centers, rail);
+  expect(rail.x).toBe(centers[0]);
+  expect(rail.bottom).toBe((await b3.boundingBox()).y);
+  expect(centers[2] - centers[1]).toBe(centers[3] - centers[2]);
+  await expect(b3).not.toHaveAttribute('aria-expanded');
+  await expect(b3.locator('circle')).toHaveAttribute('r', '2.5');
+  await d1.hover();
+  expect(await d1.evaluate(el => getComputedStyle(el).backgroundColor)).not.toBe('rgba(0, 0, 0, 0)');
+  await d1.press('Space');
+  await expect(rows).toHaveCount(2);
+  await expect(d1.locator('path').first()).toHaveAttribute('d', /v6/);
+  await d1.press('Enter');
+  await expect(rows).toHaveCount(4);
+  await expect(d1.locator('.execution-node path')).toHaveAttribute('d', 'M4 7h6');
+  // Use a classic scrollbar in headless Chromium to exercise consumed layout space.
+  await page.addStyleTag({ content: '.execution-tree::-webkit-scrollbar { width: 13px; display: block }' });
+  const separator = panel.getByRole('separator');
+  for (const [key, overflow] of [['End', false], ['Home', true]]) {
+    await separator.press(key);
+    if (overflow) await separator.press('ArrowUp');
+    await expect.poll(() => tree.evaluate(el => el.offsetWidth - el.clientWidth)).toBe(overflow ? 13 : 0);
+    for (const selector of ['.execution-state', '.execution-time']) {
+      const right = async row => { const { x, width } = await box(row, selector); return x + width; };
+      expect(await right(primary)).toBeCloseTo(await right(d1), 1);
+    }
+  }
+  await separator.press('End');
+  await commit(page, { ...group, name: 'WG5', associations: { work_group_id: 'WG5' } });
+  await expect(d1.locator('strong')).toHaveText('WG5');
+  await rows.nth(1).press('Enter');
+  await expect(rows).toHaveCount(3);
+  await rows.nth(1).press('Space');
+  await expect(rows.nth(2)).toContainText('Researcher');
+  await shot(panel, info, 'branch-guides');
+  await chooseAppPreference(page, 'view', 'theme', 'black');
+  await page.keyboard.press('Escape');
+  await shot(panel, info, 'branch-guides-dark');
+  await page.setViewportSize({ width: 626, height: 450 });
+  await expect(detailText).toBeHidden();
+});
+
 test('Issue delegation follows each elapsed basis through collection, delivery and successor execution', async ({ page }) => {
   await chooseAppPreference(page, 'settings', 'language', 'ko');
   await page.keyboard.press('Escape');

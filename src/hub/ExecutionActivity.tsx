@@ -96,11 +96,13 @@ function Row({ branch, depth, expanded, toggle, summary, version }: RowProps) {
   const Tag = toggle ? 'button' : 'div';
   return <Tag className="execution-row" title={title} aria-expanded={expanded} onClick={toggle}
     style={{ '--depth': depth } as React.CSSProperties} data-child={depth > 0}>
-    <span className="execution-chevron" aria-hidden="true">
-      {toggle && <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5">
-        <path d={expanded ? 'M2 4l4 4 4-4' : 'M4 2l4 4-4 4'} />
-      </svg>}
-    </span>
+    <svg className="execution-node" aria-hidden="true" viewBox="0 0 14 14">
+      {toggle ? <>
+        <circle cx="7" cy="7" r="6.25" fill="none" stroke="currentColor" />
+        <path d={expanded ? 'M4 7h6' : 'M4 7h6 M7 4v6'} stroke="currentColor" />
+      </> : <circle cx="7" cy="7" r="2.5" fill="currentColor" />}
+    </svg>
+    {expanded && branch.children.length > 0 && <span className="execution-stem" aria-hidden="true" />}
     <RoleIcon kind={sample.kind} subject={subject} />
     <strong>{label}</strong>
     {id && id !== label && <span className="execution-id">{id}</span>}
@@ -141,6 +143,21 @@ export const ExecutionActivity = memo(function ExecutionActivity({ activity, min
   }, [activity, snapshot, view]);
 
   const visible = !!tree?.primary && snapshot?.presenting !== false;
+  const list = useRef<HTMLUListElement>(null);
+  const showTree = visible && !!snapshot && snapshot.records.size > 1 && view.open;
+  useLayoutEffect(() => {
+    const element = list.current;
+    const panel = element?.parentElement;
+    if (!element || !panel) return;
+    const align = () => panel.style.setProperty('--scrollbar', `${element.offsetWidth - element.clientWidth}px`);
+    align();
+    const observer = new ResizeObserver(align);
+    observer.observe(element);
+    return () => {
+      observer.disconnect();
+      panel.style.removeProperty('--scrollbar');
+    };
+  }, [showTree]);
   useLayoutEffect(() => {
     if (!visible) return;
     const sync = () => clock.setVisible(!minimized && !document.hidden);
@@ -155,7 +172,7 @@ export const ExecutionActivity = memo(function ExecutionActivity({ activity, min
   if (!tree?.primary || !snapshot || !visible) return null;
   const version = snapshot.version;
   function rows(branches: Branch[], depth: number): React.ReactNode {
-    return branches.map(branch => {
+    return branches.map((branch, index) => {
       const id = branch.sample.activity_id;
       const open = !view.closed.has(id);
       const toggle = branch.children.length ? () => {
@@ -163,19 +180,21 @@ export const ExecutionActivity = memo(function ExecutionActivity({ activity, min
         else view.closed.delete(id);
         refresh();
       } : undefined;
-      return <li key={id}>
+      return <li key={id} style={{ '--depth': depth } as React.CSSProperties}
+        className={depth > 0 && index < branches.length - 1 ? 'execution-continuing' : undefined}>
         <Row branch={branch} version={version} depth={depth} expanded={toggle && open} toggle={toggle} />
         {toggle && open && <ul>{rows(branch.children, depth + 1)}</ul>}
       </li>;
     });
   }
   const expandable = snapshot.records.size > 1;
-  return <section className="execution-activity" aria-label={t('executionActivity.label')}>
+  return <section className="execution-activity" aria-label={t('executionActivity.label')}
+    style={{ '--levels': Math.max(1, tree.maxDepth) } as React.CSSProperties}>
     {expandable && view.open && <ActivityResize key={JSON.stringify([view.stream, view.primary])} session={activity} />}
     <Row branch={tree.primary} version={version} depth={0} expanded={expandable ? view.open : undefined}
       summary={{ partial: snapshot.coverage !== 'complete', separate: tree.separate }}
       toggle={expandable ? () => { view.open = !view.open; refresh(); } : undefined} />
-    {expandable && view.open && <ul className="execution-tree">
+    {showTree && <ul ref={list} className="execution-tree">
       {rows(tree.primary.children, 1)}
       {rows(tree.others, 0)}
     </ul>}
