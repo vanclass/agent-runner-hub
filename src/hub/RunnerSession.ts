@@ -1,3 +1,4 @@
+import { RunnerReports } from './RunnerReports';
 import { t, tr, msg, errorText, HubError, type HubText } from './i18n';
 import { RunnerTerminalPresentation } from './RunnerTerminalPresentation';
 import type { PtyExit } from '../../.project-config/managed/web-app-desktop/terminal/bridge';
@@ -72,6 +73,7 @@ export class RunnerSession {
   readonly input: RunnerInput;
   private readonly parsed: { dispose(): void };
   readonly control: RunnerControl;
+  readonly reports: RunnerReports;
   readonly quick: RunnerQuickConfig;
   readonly roles: RunnerRoleSelection;
   readonly references: RunnerReferenceSelection;
@@ -236,6 +238,7 @@ export class RunnerSession {
     const language = this.control.language.restoreProduct;
     return { ...tab, lastPage: this.presentation.pages.latest, workPages: this.presentation.pages.savedWorkPages,
       pageImages: this.presentation.pages.savedImages,
+      reportMarks: this.reports.saved,
       ...(language && !saved && { initializingMode: language.mode, productRun: language }),
       incidents: this.presentation.notifications.retained,
       retiredRecoveryTargets: [...retiredTargets],
@@ -395,6 +398,7 @@ export class RunnerSession {
         this.submission.observe();
         this.geometry.observe();
         this.presentation.pages.observe(this.control);
+        this.reports.observe();
         if (!this.supportsActivityPanel) this.presentation.pages.activity.unavailable();
         return this.changed();
       }
@@ -441,6 +445,7 @@ export class RunnerSession {
         if (!this.disposed) { this.captureVerified(); this.changed(); }
       }, () => this.canRestoreSelections(), token => this.ownsAssignment(token), notifications);
     this.roles = new RunnerRoleSelection(control, this.quick);
+    this.reports = new RunnerReports(this.control, this.presentation.pages, () => this.changed(), record?.reportMarks);
     this.presentation.pages.bind(this.control, record?.lastPage, restored && !!record?.launchOnOpen && !retainedPresentation,
       () => { if (!this.disposed && this.tabRecord && !this.presentationTransferred) this.changed(); },
       !retainedPresentation ? record?.pageImages : undefined, !retainedPresentation ? record?.workPages : undefined);
@@ -743,6 +748,7 @@ export class RunnerSession {
     this.releaseTerminalBindings();
     this.groupResumes.dispose();
     this.presentationTransferred = true;
+    this.reports.dispose();
     this.presentation.retireStream();
     return this.presentation;
   }
@@ -758,6 +764,7 @@ export class RunnerSession {
     const closing = this.closeTab();
     this.disposed = true;
     this.retiredTab = undefined;
+    this.reports.dispose();
     this.control.recovery.discard();
     this.control.stop(msg('runtime.control.workspaceClosed'));
     this.groupResumes.dispose();

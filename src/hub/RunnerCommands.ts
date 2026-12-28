@@ -22,7 +22,7 @@ type IssueCommand = {
   acknowledgedAt?: number; observed?: boolean;
 };
 
-const issueWorkCommand = (name: string) => name === '/run' || name === '/interrupt' || name === '/resume';
+const issueWorkCommand = (name: string) => name === '/run' || name === '/interrupt' || name === '/resume' || name === '/report';
 const guardedGroup = (text: string) => /^\/resume --work-group-id ([^\s'"\\]+) --if-target \S+$/.exec(text)?.[1];
 
 export function flattenCommands(commands: RunnerCommand[]): RunnerCommand[] {
@@ -172,7 +172,7 @@ export class RunnerCommands {
     const { snapshot } = this.connection;
     const commands = flattenCommands(snapshot.observation?.commands ?? []);
     const exact = commands.find(command => command.text === text
-      && (text !== '/resume' && text !== '/finalize' || command.id === text.slice(1)));
+      && (text !== '/report' && text !== '/resume' && text !== '/finalize' || command.id === text.slice(1)));
     if (exact || text !== '/auto-resume' && text !== '/auto-resume off') return exact?.visible ? exact : undefined;
     return commands
       .find(command => command.id === 'auto_resume' && command.visible);
@@ -434,7 +434,15 @@ export class RunnerCommands {
       } else if (result && (['rejected', 'failure'].includes(result.state)
         || result.state === 'accepted' && result.phase === 'completed')) {
         attempt.state = 'completed';
-        if (issue && result.state === 'accepted' && (result.userPauseStatus === 'pending'
+        if (issue?.name === '/report' && result.state === 'accepted') {
+          if (result.ownerStatus === 'SUCCESS' && (!issue.issueId || result.issueRunId !== issue.issueId
+            || !result.reportId?.trim())) {
+            attempt.result = { ...result, code: 'REPORT_RECEIPT_UNVERIFIED', presentation_disposition: undefined };
+            attempt.state = 'unknown';
+            continue;
+          }
+          if (result.ownerStatus !== 'SUCCESS') attempt.result = { ...result, state: 'failure' };
+        } else if (issue && result.state === 'accepted' && (result.userPauseStatus === 'pending'
           || (!result.executionOutcome || result.executionOutcome === 'accepted') && result.executionCompleted === false)) {
           issue.observed = this.observeIssueAcknowledgement(issue);
           if (!issue.observed) continue;

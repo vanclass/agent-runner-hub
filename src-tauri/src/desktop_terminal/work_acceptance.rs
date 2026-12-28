@@ -17,6 +17,36 @@ fn call(harness: &mut Harness, session: &Arc<Session>, request: work::Request) -
         harness.pump_for(Duration::from_millis(20));
     }
 }
+#[test]
+#[ignore = "Read-only capability probe on HUB_RUNNER_ACCEPTANCE_ROOT"]
+fn installed_issue_reports_missing_page() {
+    let mut harness = Harness::new();
+    let id = harness.open_runner(&std::env::var("HUB_RUNNER_ACCEPTANCE_ROOT").unwrap());
+    let session = harness.sessions.owned(&id, "main").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while session.control_snapshot().unwrap().state == "connecting" {
+        assert!(Instant::now() < deadline);
+        harness.pump_for(Duration::from_millis(30));
+    }
+    let request = serde_json::from_value(serde_json::json!({"feature":"issue_reports","request":{
+        "operation":"issue_reports.list","api_version":1,"offset":0,
+        "page":{"run_mode":"issue-run","issue_run_id":"ir-929999999999"}}})).unwrap();
+    let features::Admission::Submitted { id: seq, .. } = session.control_feature(request).unwrap()
+        else { panic!("Reports unavailable") };
+    loop {
+        let snapshot = session.control_snapshot().unwrap();
+        if let Some(r) = snapshot.features.results.iter().find(|r| r.id == seq && r.code.is_some()) {
+            assert_eq!(r.state, "rejected");
+            assert_eq!(r.code.as_deref(), Some("REPORT_EVIDENCE_MISSING"));
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        harness.pump_for(Duration::from_millis(30));
+    }
+    session.close().unwrap();
+    harness.exited(&id);
+}
+
 fn observed(result: &features::ResultView) -> &work::Response {
     match result.reply.as_ref().unwrap() { features::Response::Work(r) => r, other => panic!("{other:?}") }
 }

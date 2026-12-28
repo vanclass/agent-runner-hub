@@ -97,6 +97,8 @@ export type ControlResult = {
   executionOutcome?: string;
   acceptedWorkGroupIds?: string[];
   groupResults?: import('./GroupResumes').GroupResult[];
+  issueRunId?: string;
+  reportId?: string;
   state: 'sending' | 'queued' | 'pending-interaction' | 'accepted' | 'rejected' | 'failure' | 'not-sent' | 'outcome-unknown'; code?: string;
   ownerStatus?: string | null; changed?: boolean | number | null; settingsChangeCount?: boolean | number | null };
 type TaskTabAction = { settlement?: AuthenticatedRunnerConnection; requestId?: number };

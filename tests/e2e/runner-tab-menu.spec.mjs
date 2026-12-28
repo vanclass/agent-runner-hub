@@ -1510,6 +1510,77 @@ for (const lostAdmission of [false, true]) test(
   await expect(menu.locator('[data-context-item="interrupt"], [data-context-item="resume"]')).toHaveCount(0);
 });
 
+test('IssueRun interim report in Korean preserves pending decisions and reconciles a late receipt', async ({ page }) => {
+  const id = await setup(page);
+  await advertiseRun(page);
+  await page.evaluate(async () => {
+    const { i18n } = await import('/src/hub/i18n.ts');
+    await i18n.changeLanguage('ko');
+    const c = window.__nativeFixture.sessions.get(window.__tabMenuTarget).control;
+    c.observation.commands.push({ id: 'report', text: '/report', visible: true, enabled: true, aliases: [], children: [] });
+  });
+  await issueControlState(page, { revision: 4, pause: 'paused', ownership: 'absent', resume: true });
+  await state(page, { foreground: true });
+  const menu = await openTabMenu(row(page));
+  const report = menu.locator('[data-context-item="report"]');
+  await expect(report).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await state(page, { foreground: false });
+  await openTabMenu(row(page));
+  await expect(report).toHaveText('중간 보고서 작성');
+  await report.click();
+  await expect.poll(() => commandLog(page)).toEqual([{ id, command: '/report' }]);
+  await state(page, { receipt: null, result: { state: 'outcome-unknown', phase: 'queued', code: 'CONTROL_COMPLETION_TIMEOUT' } });
+  await openTabMenu(row(page));
+  await expect(report).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await state(page, { receipt: 'SUCCESS', result: { issueRunId: 'ir-199', reportId: 'late', code: null } });
+  await openTabMenu(row(page));
+  await expect(report).toBeVisible();
+  expect(await commandLog(page)).toEqual([{ id, command: '/report' }]);
+});
+
+test('IssueRun interim report targets the interrupted background tab once and leaves Resume intact', async ({ page }) => {
+  const id = await setup(page, 2);
+  await advertiseRun(page);
+  await draft(page).fill('Keep my draft');
+  await page.evaluate(() => {
+    const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    const id = window.__tabMenuTarget, c = window.__nativeFixture.sessions.get(id).control;
+    c.observation.commands.push({ id: 'report', text: '/report', visible: true, enabled: false, aliases: [], children: [] });
+    c.features.issueReports = { version: 1, operations: ['issue_reports.list'] };
+    window.reportLists = [];
+    bridge.invoke = async (name, args) => {
+      if (name !== 'runner_feature' || args.request.feature !== 'issue_reports') return invoke(name, args);
+      window.reportLists.push([args.id, args.request.request.page.issue_run_id,
+        c.results.some(r => r.reportId === 'first')]);
+      return { state: 'not-sent', detail: 'fixture unavailable' };
+    };
+  });
+  const paused = { revision: 2, pause: 'paused', ownership: 'absent', resume: true, interrupt: false };
+  await issueControlState(page, paused);
+  const menu = await openTabMenu(row(page));
+  const report = menu.locator('[data-context-item="report"]');
+  await expect(report).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await row(page, 1).locator('.nav-row').click();
+  await issueControlState(page, { ...paused, report: true });
+  await openTabMenu(row(page));
+  await expect(report).toHaveText('Create interim report');
+  await expect(report.locator('xpath=following-sibling::*[@data-context-item]')).toHaveCount(0);
+  await report.click();
+  await expect.poll(() => commandLog(page)).toEqual([{ id, command: '/report' }]);
+  await expect(row(page, 1)).toHaveClass(/active/);
+  await openTabMenu(row(page));
+  await expect(report).toHaveCount(0);
+  await row(page).locator('.nav-row').click();
+  await state(page, { command: '/report', receipt: 'SUCCESS', result: { issueRunId: 'ir-199', reportId: 'first' } });
+  await expect(draft(page)).toHaveValue('Keep my draft');
+  await expect.poll(() => page.evaluate(() => window.reportLists)).toContainEqual([id, 'ir-199', true]);
+  await tabAction(row(page), 'resume');
+  await expect.poll(() => commandLog(page)).toEqual([{ id, command: '/report' }, { id, command: '/resume' }]);
+});
+
 async function issueControlState(page, { revision, pause, ownership, ...availability }) {
   await page.evaluate(async ({ revision, pause, ownership, availability }) => {
     const f = window.__nativeFixture, id = window.__tabMenuTarget, c = f.sessions.get(id).control;

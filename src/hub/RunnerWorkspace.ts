@@ -1,3 +1,4 @@
+import { reportMarks, type ReportMark } from './RunnerReports';
 import { msg, errorText, HubError, type HubText } from './i18n';
 import { productRun, type ProductRun } from './productRun';
 import { hubStorage, transientHub } from './hubStorage';
@@ -18,6 +19,7 @@ export type RunnerTabRecord = {
   lastPage?: PageSelector;
   workPages?: RetainedWorkPage[];
   pageImages?: RetainedPageImages[];
+  reportMarks?: ReportMark[];
   id: string;
   name: string;
   createdOrder: number;
@@ -78,6 +80,7 @@ function record(value: unknown): RunnerTabRecord | undefined {
     ...(lastPage ? { lastPage } : {}),
     ...(workPages?.length ? { workPages } : {}),
     ...(pageImages ? { pageImages } : {}),
+    reportMarks: reportMarks(value.reportMarks),
     ...(failure ? { failure } : {}),
     ...(initializingMode ? { initializingMode } : {}),
     ...(pending ? { productRun: pending } : {}),

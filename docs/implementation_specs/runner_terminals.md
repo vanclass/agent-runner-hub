@@ -108,6 +108,14 @@ The historical viewer uses the [same Markdown and image renderers](../../src/hub
 
 See [page checks](../../tests/e2e/work-pages.spec.mjs), [history checks](../../tests/e2e/page-history.spec.mjs), [idle interactions after restart](../../tests/e2e/runner-auto-recovery.spec.mjs), [Windows attachment](../../tests/native/webdriver/work-pages.mjs) and [Windows restart](../../tests/native/webdriver/page-history.mjs).
 
+#### IssueRun reports
+
+The last Work Control item in [RunnerTabMenu](../../src/hub/RunnerTabMenu.tsx) binds the invoking session, authenticated connection and IssueRun identity. [Tab actions](../../src/hub/runnerTabWork.ts) trust Runner's enabled, visible report command for persisted, nonterminal eligibility. [RunnerCommands](../../src/hub/RunnerCommands.ts) tracks the ticket through uncertainty and checks the completed IssueRun and report identifiers. Reporting leaves the composer, decision owner, page selection and original execution alone. The [native control adapter](../../src-tauri/src/desktop_terminal/pty.rs) supports authenticated commands and features on Windows.
+
+Each session exposes [reports.state, copy and dismiss](../../src/hub/RunnerReports.ts) for its selected IssueRun page. The workspace retains copied and dismissed identities per tab, page, purpose and report ID. Attachment, selection, recovery, relevant observation changes and report receipts trigger discovery. A missing capability, uncertain request, incomplete coverage, unaccepted interim count and final status remain distinguishable from verified absence. Completion status is independent of final Reporter acceptance.
+
+The [native feature](../../src-tauri/src/desktop_terminal/issue_reports.rs) admits advertised version 1 operations. The [transfer adapter](../../src/hub/issueReportTransport.ts) reconciles offset pages and orders exact decimal stamps numerically, keeping diagnostics for ties. Only an explicit copy reads bytes. It checks selection, offsets, byte count and digest before a single strict UTF-8 decode and desktop clipboard write. Only confirmed writes mark the report. Dismissal has no Runner effect.
+
 #### Agent Markdown references
 
 Live and restored Agent messages add actions for explicit absolute local paths, local file URIs and HTTP(S) links. Labels retain their Markdown formatting. Angle destinations allow literal spaces and punctuation in paths. Plain absolute paths become actionable only in unambiguous file references, such as a standalone absolute file path or a path introduced by “See” or “Path:”. Inline code and fenced examples stay inert. The current message and history contracts supply no per-message base directory, so a relative file reference can be copied after activation.

@@ -254,6 +254,7 @@ fn late_admission_reaches_only_the_replacement_attachment() {
     snapshot.features.generation = 4;
     snapshot.results.push(control::CommandResult {
         execution_outcome: None, accepted_work_group_ids: None, group_results: None,
+        issue_run_id: None, report_id: None,
         ticket: None, user_pause_status: None, execution_completed: None,
         diagnostics: Vec::new(),
         task_operation: None,

@@ -24,6 +24,7 @@ pub mod work;
 pub mod recovery;
 pub mod workload_actions;
 pub mod workload_detach;
+pub mod issue_reports;
 #[path = "brief.rs"]
 pub mod brief;
 #[path = "run.rs"]
@@ -294,6 +295,10 @@ pub struct CommandResult {
     pub accepted_work_group_ids: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub group_results: Option<Vec<GroupResult>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issue_run_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub report_id: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub diagnostics: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub stage: Option<String>,
@@ -541,6 +546,7 @@ impl Protocol {
             self.snapshot.results.retain(|r| !matches!(r.state.as_str(), "accepted" | "rejected" | "failure"));
             self.snapshot.results.push(CommandResult { ticket: None, user_pause_status: None, execution_completed: None,
                 execution_outcome: None, accepted_work_group_ids: None, group_results: None,
+                issue_run_id: None, report_id: None,
                 diagnostics: Vec::new(), task_operation: None, id: self.next, command: text.clone(), state: "sending".into(), code: None, phase: None,
                 stage: None, availability: None, art: None,
                 domains: None, concepts: None, subjects: None, publication_revision: None, outcome: None, user_input_required: None,
@@ -768,6 +774,10 @@ impl Protocol {
             result.phase = phase.map(str::to_owned);
             if finished {
                 result.user_pause_status = (packet["user_pause_status"] == "pending").then(|| "pending".into());
+                if result.command.trim() == "/report" {
+                    result.issue_run_id = packet["issue_run_id"].as_str().map(str::to_owned);
+                    result.report_id = packet["report_id"].as_str().map(str::to_owned);
+                }
                 result.execution_completed = packet["execution_completed"].as_bool();
                 result.execution_outcome = packet["execution_outcome"].as_str().map(str::to_owned);
                 result.accepted_work_group_ids = serde_json::from_value(packet["accepted_work_group_ids"].clone()).ok();

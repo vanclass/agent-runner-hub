@@ -19,6 +19,7 @@ const icons = {
   interrupt: 'M6 6h12v12H6z',
   resume: 'M8 5l12 7-12 7z',
   finalize: 'M5 12l4 4L19 6M5 21h14',
+  report: 'M5 3h10l4 4v14H5zM14 3v5h5M8 12h8M8 16h6',
   settle: 'M4 12h4l2 3h4l2-3h4M4 12l3-6h10l3 6v7H4z',
   detach: 'M8 5H4v14h4m8-14h4v14h-4M8 12h8m-3-3 3 3-3 3',
   copyTermination: 'M9 9h12v12H9zM5 15H3V3h12v2',
@@ -133,7 +134,7 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
   const candidate = session?.actions.recoveryIdle
     ? session.control.recovery.recoverableLast : undefined;
   const authenticated = session?.control.authenticatedConnection;
-  const origin = useMemo(() => ({ session, authenticated, binding: session?.control.typedRun.currentDesignBinding }), [anchor, id]);
+  const origin = useMemo(() => ({ session, authenticated, report: session?.actions.work?.report, binding: session?.control.typedRun.currentDesignBinding }), [anchor, id]);
   const recoveryConnection = authenticated && JSON.stringify(authenticated);
   const connection = anchor && !session?.control.detachments.pending && session?.control.detachments.key;
   useEffect(() => {
@@ -245,6 +246,10 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
       if (detached) settlement = item('settle', 'tabMenu.settle', () => selectTaskAction(() =>
         onSettle({ tab: id, connection: authenticated, detached })));
     }
+    if (work.report && origin.session === session && origin.report === work.report && same(origin.authenticated, authenticated))
+      workItems.push(item('report', 'tabMenu.report', () => {
+        if (current() && session.actions.work?.report === origin.report) void runTabWork(session, 'report');
+      }));
   }
   const owner = session?.control.detachments;
   if (session && owner?.applicable) {

@@ -763,6 +763,25 @@ fn observation_events_publish_each_new_snapshot_and_keep_explicit_observe() {
     assert!(p.snapshot.observation_current && p.observed_at.is_some());
 }
 #[test]
+fn issue_reports_command_retains_receipt_without_resuming_work() {
+    let mut p = ready();
+    p.request(Some("/report".into()), "private-key").unwrap();
+    let request = p.next;
+    p.written_bytes = p.queued_bytes;
+    p.response(packet(request, "accepted", "queued")).unwrap();
+    let mut result = packet(request, "accepted", "completed");
+    result["owner_status"] = json!("SUCCESS");
+    result["issue_run_id"] = json!("ir-199");
+    result["report_id"] = json!("interim-id");
+    result["observation"] = observation();
+    p.response(result).unwrap();
+    let receipt = p.snapshot.results.last().unwrap();
+    assert_eq!(receipt.issue_run_id.as_deref(), Some("ir-199"));
+    assert_eq!(receipt.report_id.as_deref(), Some("interim-id"));
+    assert_eq!(receipt.execution_completed, None);
+}
+
+#[test]
 fn queued_resume_waits_for_activity_and_late_receipt_cannot_restore_suspension() {
     let mut p = event_control();
     let subscribe = follow_up(&mut p, Instant::now()).unwrap();

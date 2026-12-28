@@ -1207,6 +1207,7 @@
     "interrupt": "Interrupt",
     "resume": "Resume Work",
     "finalize": "Finalize",
+    "report": "Create interim report",
     "finalizeTitle": "End and publish this Task?",
     "targetRunner": "Target Runner",
     "targetTask": "Target Task",

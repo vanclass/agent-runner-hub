@@ -1207,6 +1207,7 @@
     "interrupt": "작업 중단",
     "resume": "작업 재개",
     "finalize": "게시",
+    "report": "중간 보고서 작성",
     "finalizeTitle": "작업을 종결하고 게시하시겠습니까?",
     "targetRunner": "대상 러너",
     "targetTask": "대상 작업",

@@ -191,7 +191,7 @@ export type ConfigAction = ConfigRequest['operation'] extends `session_config.${
 export type DetachSelection = Readonly<{ run_mode: 'task-run' | 'issue-run'; workload_id: string; claim_id: string }>;
 export type DetachRequest = { operation: 'workload.detach.inspect' }
   | { operation: 'workload.detach'; selection: DetachSelection };
-export type FeatureResult = { id: number; feature: 'language' | 'startup_defaults' | 'account_usage' | 'recovery' | 'session_config' | 'work' | 'brief' | 'run' | 'interaction' | 'workload_actions' | 'workload_detach'; operation: `language.${string}` | import('./startupDefaults').DefaultRequest['operation'] | import('./accountUsageContract').UsageOperation | RecoveryRequest['operation'] | ConfigRequest['operation'] | WorkRequest['operation'] | RunRequest['operation'] | InteractionRequest['operation'] | WorkloadOperation | DetachRequest['operation'] | 'brief.stage';
+export type FeatureResult = { id: number; feature: 'issue_reports' | 'language' | 'startup_defaults' | 'account_usage' | 'recovery' | 'session_config' | 'work' | 'brief' | 'run' | 'interaction' | 'workload_actions' | 'workload_detach'; operation: 'issue_reports.list' | 'issue_reports.read' | `language.${string}` | import('./startupDefaults').DefaultRequest['operation'] | import('./accountUsageContract').UsageOperation | RecoveryRequest['operation'] | ConfigRequest['operation'] | WorkRequest['operation'] | RunRequest['operation'] | InteractionRequest['operation'] | WorkloadOperation | DetachRequest['operation'] | 'brief.stage';
   decodeError?: string; diagnostics?: string[];
   stateBeforeDecode?: 'accepted' | 'rejected' | 'failure' | 'outcome-unknown';
   presentation_disposition?: unknown;
@@ -230,6 +230,7 @@ export type FeatureSnapshot = { generation: number; runnerRoot?: string | null; 
   accountUsage?: import('./accountUsageContract').UsageCapability | null;
   recovery?: RecoveryCapability | null;
   workloadActions?: { version: 1; operations: WorkloadOperation[] } | null;
+  issueReports?: { version: 1; operations: string[] } | null;
   workloadDetach?: { version: 1; operations: DetachRequest['operation'][]; run_modes: DetachSelection['run_mode'][] } | null;
   languageRun?: import('./languageRun').LanguageCapability | null;
   interaction?: InteractionCapability | null;

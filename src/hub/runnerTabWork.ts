@@ -14,6 +14,7 @@ const commands = {
   run: '/run',
   interrupt: '/interrupt',
   resume: '/resume',
+  report: '/report',
   finalize: '/finalize',
   configure: '/auto-resume',
   cancel: '/auto-resume off',
@@ -91,6 +92,8 @@ export function projectTabWork(control: Pick<RunnerSession['control'], 'snapshot
         || control.commands.productReady && !control.work.hasUnresolvedAttempts),
     interrupt: enabled('interrupt'),
     resume: observation?.run_mode !== 'language-run' && !designBusy && (observation?.run_mode !== 'task-run' || taskFree) && enabled('resume'),
+    report: observation?.run_mode === 'issue-run' && !!control.authenticatedConnection && taskFree && enabled('report')
+      && (observation.issue_run_execution_ownership ?? observation.issue_run_execution)?.issue_run_id || undefined,
     finalize: !!control.authenticatedConnection && taskFree && enabled('finalize') && approvalAvailable(control),
     settle: taskFree && recoveryIdle && control.snapshot.features?.workloadActions?.operations.includes('workload.settle')
       ? control.recovery.lastDetachedTask : undefined,
@@ -207,7 +210,8 @@ export async function runTabFinalize(session: RunnerSession, connection: Authent
 
 export async function runTabWork(session: RunnerSession, action: Exclude<TabWorkAction, 'finalize'>) {
   if (!session.actions.work?.[action]) return;
-  session.presentation.pages.follow();
+  const target = session.actions.work[action];
+  if (action !== 'report') session.presentation.pages.follow();
   if (action === 'configure') return session.quick.confirmation.configureAutoResume();
   const { control, quick } = session;
   const generation = control.snapshot.features?.generation;
@@ -219,7 +223,7 @@ export async function runTabWork(session: RunnerSession, action: Exclude<TabWork
       session.presentSubmission(attempt);
       return quick.feedback.showCommandDetail('');
     }
-    const attempt = await control.commands.command(commands[action], () => !!session.actions.work?.[action]);
+    const attempt = await control.commands.command(commands[action], () => session.actions.work?.[action] === target);
     if (attempt.issue) {
       // Reuse the same notice for the queue, timeout, acknowledgement and late receipt.
       void control.when(() => {

@@ -193,6 +193,28 @@ fn language_projection_keeps_nullable_evidence_and_exact_pages_separate() {
     assert!(projected.get("session_id").is_none());
 }
 
+#[test]
+fn issue_reports_v1_requires_advertised_operation_and_exact_selection() {
+    let mut p = ready();
+    let page = json!({"run_mode":"issue-run","issue_run_id":"ir-199"});
+    let request: features::Request = serde_json::from_value(json!({"feature":"issue_reports","request":{
+        "operation":"issue_reports.read","api_version":1,"page":page,"offset":0,
+        "purpose":"final","report_id":"exact","sha256":""}})).unwrap();
+    p.snapshot.features.discover(&json!({"issue_reports":{"version":1,"operations":["issue_reports.list"]}}));
+    assert!(p.feature_request(request.clone(), "private-key").is_err());
+    p.snapshot.features.discover(&json!({"issue_reports":{"version":1,"operations":["issue_reports.read"]}}));
+    let bytes = p.feature_request(request.clone(), "private-key").unwrap();
+    let wire: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(wire["page"], page);
+    assert_eq!(wire["operation"], "issue_reports.read");
+    let mut result = json!({"status":"accepted","offset":0,"report":{"page":page,"purpose":"final",
+        "report_id":"exact","creation_order":"9007199254740993"},"data_base64":"e30=",
+        "next_offset":null,"total_bytes":2,"sha256":"a".repeat(64)});
+    assert!(request.response(&result, 2).is_ok());
+    result["report"]["report_id"] = json!("other");
+    assert!(request.response(&result, 2).is_err());
+}
+
 fn configured() -> Protocol {
     let mut p = ready();
     p.snapshot.features.discover(&json!({"work":cap()}));
