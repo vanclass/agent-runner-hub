@@ -1,4 +1,4 @@
-import { activeStates, type Branch } from './executionTree';
+import type { Branch } from './executionTree';
 import { t, type MessageKey } from './i18n';
 
 type Label = Extract<MessageKey, `executionActivity.${string}`>;
@@ -36,7 +36,29 @@ const recoveryPhases = new Map<string, Label>([
   ['Restoring historical presentation', 'executionActivity.restoreHistory'], ['과거 표시 기록 복원 중', 'executionActivity.restoreHistory'],
 ]);
 const states = new Map<string, MessageKey>([
-  ...activeStates,
+  ['admitted', 'executionActivity.admitted'],
+  ['starting', 'executionActivity.starting'],
+  ['preparing', 'executionActivity.preparing'],
+  ['running', 'executionActivity.running'],
+  ['verified_live', 'executionActivity.verified_live'],
+  ['pending', 'executionActivity.pending'],
+  ['waiting', 'executionActivity.waiting'],
+  ['waiting_for_delegated_results', 'executionActivity.waiting_for_delegated_results'],
+  ['waiting_for_input', 'executionActivity.waiting_for_input'],
+  ['waiting_result', 'executionActivity.waiting_result'],
+  ['checking', 'executionActivity.checking'],
+  ['waiting_for_retry', 'executionActivity.waiting_for_retry'],
+  ['resume_ready', 'executionActivity.resume_ready'],
+  ['resuming', 'executionActivity.resuming'],
+  ['interrupt_pending', 'executionActivity.interrupt_pending'],
+  ['stopping', 'executionActivity.stopping'],
+  ['paused', 'executionActivity.paused'],
+  ['suspended', 'executionActivity.suspended'],
+  ['blocked', 'executionActivity.blocked'],
+  ['unverified', 'executionActivity.unverified'],
+  ['unsettled', 'executionActivity.unsettled'],
+  ['settling', 'executionActivity.settling'],
+  ['terminated', 'executionActivity.terminated'],
   ['sending', 'executionActivity.sending'],
   ['requested', 'executionActivity.requested'],
   ['eligible', 'executionActivity.eligible'],
@@ -54,6 +76,7 @@ const states = new Map<string, MessageKey>([
   ['completed', 'executionActivity.completed'],
   ['failed', 'executionActivity.failed'],
   ['cancelled', 'executionActivity.cancelled'],
+  ['aborted', 'executionActivity.aborted'],
   ['interrupted', 'executionActivity.interrupted'],
   ['stopped', 'executionActivity.stopped'],
   ['settled', 'executionActivity.settled'],
@@ -69,12 +92,13 @@ function statusTone({ kind, settlement, associations }: Branch['sample'], status
     case 'running': case 'verified_live': case 'continued': case 'resumed': case 'completed':
       return 'success';
     case 'starting': case 'preparing': case 'resuming': case 'settling': case 'sending':
-    case 'checking': case 'waiting_result': case 'writing': case 'selected': case 'checkpointed':
+    case 'checking': case 'waiting_result': case 'waiting_for_delegated_results':
+    case 'writing': case 'selected': case 'checkpointed':
       return 'transition';
     case 'stopping':
       // Auto-resume also stops for independent account exhaustion.
       return associations.operation_category === 'auto_resume' ? 'neutral' : 'control';
-    case 'waiting_for_input': case 'paused': case 'interrupt_pending':
+    case 'waiting_for_input': case 'paused': case 'interrupt_pending': case 'aborted':
       return 'control';
     case 'cancelled':
       // A specialist can also be revoked automatically when its parent ends.
@@ -85,7 +109,7 @@ function statusTone({ kind, settlement, associations }: Branch['sample'], status
     case 'blocked': case 'unverified': case 'unsettled': case 'terminated':
     case 'authorization_required': case 'expired':
       return 'exception';
-    default: return 'neutral';
+    default: return states.has(status) || status === 'retained' ? 'neutral' : 'exception';
   }
 }
 
@@ -117,7 +141,7 @@ export function executionText(branch: Branch, version: number) {
     ? t('executionActivity.task', { id: a.task_number }) : '';
   const issue = a.run_id?.trim() && (kind === 'issue' || a.run_mode === 'issue-run')
     ? t('executionActivity.issue', { id: a.run_id }) : '';
-  const role = kind === 'issue_role' || kind === 'specialist' || kind === 'subagent_run';
+  const role = kind === 'agent' || kind === 'issue_role' || kind === 'specialist' || kind === 'subagent_run';
   const direct = kind === 'direct' || kind === 'operation' && category === 'direct';
   const materials = kind === 'subagent_run' &&
     ['Finding and validating role inputs', '역할 입력 검색 및 검증 중'].includes(detail);
@@ -133,6 +157,7 @@ export function executionText(branch: Branch, version: number) {
   else if (kind === 'work_group') title = group || display || t('executionActivity.group');
   else if (role) title = display || t(materials ? 'executionActivity.materials' : 'executionActivity.agent');
   else if (action) title = t(action);
+  else if (direct) title = t('workloads.direct');
   else title = !a.operation_category && display ? display : t('executionActivity.operation');
 
   if (kind === 'task' || kind === 'work_group') identity = '';
@@ -147,10 +172,10 @@ export function executionText(branch: Branch, version: number) {
   const tone = statusTone(sample, displayStatus, recovering);
   const statusLabel = recovering ? 'executionActivity.recovering'
     : direct && status === 'waiting_result' ? 'executionActivity.checking'
-    : tone === 'exception' && status === 'interrupted' ? 'executionActivity.disrupted'
+    : (kind === 'issue' || kind === 'work_group') && status === 'interrupted' ? 'executionActivity.disrupted'
     : states.get(displayStatus) ?? 'executionActivity.unverified';
   const current = status === 'retained' ? '' : t(statusLabel);
-  const state = current && settlement === 'unsettled' && status !== 'unsettled' && status !== 'terminated'
+  const state = current && settlement === 'unsettled' && status !== 'unsettled'
     ? join(current, t('executionActivity.unsettled')) : current;
 
   const redundant = new Set([title, base, group, ancestorGroup, task, issue, current, state]);

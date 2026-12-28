@@ -195,6 +195,67 @@ test('Issue roots, repeated roles, frozen caller and exact retirement', async ({
   await expect(panel).toHaveCount(0);
 });
 
+test('Issue delegation follows each elapsed basis through collection, delivery and successor execution', async ({ page }) => {
+  await chooseAppPreference(page, 'settings', 'language', 'ko');
+  await page.keyboard.press('Escape');
+  await page.setViewportSize({ width: 1280, height: 1200 });
+  await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+  await page.clock.pauseAt(new Date('2026-01-01T00:01:00Z'));
+  const wait = 'waiting_for_delegated_results';
+  const issue = activity('i', 'issue', 'issue_run', { run_id: 'ir-9' }, 'Published 2 · Active 2 · Pending 18');
+  const group = activity('g', 'work_group', 'WG3', { work_group_id: 'WG3' }, '', 'i', 'running', 22);
+  const worker = activity('w', 'issue_role', 'worker', {}, '위임 결과 대기 중', 'g', wait, 12);
+  const child = activity('r', 'specialist', 'research', {}, '', 'w', 'verified_live', 10);
+  await install(page, [issue, group, worker, child]);
+  const panel = page.locator('.execution-activity');
+  await expect(panel).toContainText(issue.detail);
+  await panel.getByRole('button').click();
+  const rows = panel.locator('.execution-tree > li');
+  const groupRow = rows.locator(':scope > .execution-row');
+  const workerRow = rows.locator(':scope > ul > li > .execution-row');
+  const childRow = rows.locator(':scope > ul > li > ul > li > .execution-row');
+  const durations = panel.locator('.execution-tree .execution-time');
+  await expect(groupRow).toHaveAttribute('title', 'WG3 · 실행 중');
+  await expect(groupRow.locator('.execution-state')).toHaveCSS('color', 'rgb(35, 115, 71)');
+  await expect(workerRow).toHaveAttribute('title', 'Worker · 위임 결과 대기 중');
+  await expect(workerRow.locator('.execution-state')).toHaveCSS('color', 'rgb(40, 95, 165)');
+  await expect(childRow).toHaveAttribute('title', 'Researcher · 실행 중');
+  await expect(childRow.locator('.execution-state')).toHaveCSS('color', 'rgb(35, 115, 71)');
+  await expect(durations).toHaveText(['00:22', '00:12', '00:10']);
+  await page.clock.runFor(2000);
+  await expect(durations).toHaveText(['00:24', '00:12', '00:12']);
+  const aggregate = 'Published 2 · Active 3 · Pending 17';
+  await commit(page, { ...issue, detail: aggregate }, { ...worker, detail: 'Results delivered · Waiting for Worker execution' },
+    { ...child, status: 'completed', settlement: 'unsettled', elapsed: { active_seconds: 12, running: false } });
+  await expect(panel).toContainText(aggregate);
+  await expect(workerRow).toContainText('Results delivered · Waiting for Worker execution');
+  await expect(workerRow.locator('.execution-state')).toHaveText('위임 결과 대기 중');
+  await expect(childRow.locator('.execution-state')).toHaveAttribute('data-tone', 'exception');
+  await page.clock.runFor(2000);
+  await expect(durations).toHaveText(['00:26', '00:12', '00:12']);
+  await commit(page, 'r', { ...worker, status: 'running', detail: '', elapsed: { active_seconds: 12, running: true } });
+  await expect(workerRow).toHaveAttribute('title', 'Worker · 실행 중');
+  await page.clock.runFor(2000);
+  await expect(durations).toHaveText(['00:28', '00:14']);
+});
+
+test('waiting Task and Direct roots retain independent timers and theme colors', async ({ page }) => {
+  const wait = 'waiting_for_delegated_results';
+  const direct = activity('a', 'direct', 'direct', {}, '', null, wait, 8);
+  const task = { ...activity('t', 'task', 'Main', { task_number: '9' }, '', null, wait),
+    elapsed: { active_seconds: 30, running: true } };
+  await install(page, [direct, task], 1);
+  const panel = page.locator('.execution-activity'), header = panel.locator(':scope > button');
+  await expect(header.locator('strong')).toHaveText('Task 9');
+  await expect(header.locator('.execution-peer')).toHaveText('Direct Run · Waiting for delegated results');
+  await chooseAppPreference(page, 'view', 'theme', 'black');
+  await page.keyboard.press('Escape');
+  await expect(header.locator('.execution-peer')).toHaveCSS('color', 'rgb(166, 202, 255)');
+  await header.click();
+  await expect(header.locator('.execution-time')).not.toHaveText('00:30');
+  await expect(panel.locator('.execution-tree .execution-time')).toHaveText('00:08');
+});
+
 test('ir-197 preparation keeps parent progress without inventing a child execution', async ({ page }) => {
   const issue = activity('i', 'issue', 'issue_run', { run_id: 'ir-197' }, 'Work Group preparation');
   await install(page, [issue]);
@@ -554,6 +615,11 @@ test('Role shapes follow structured subjects and statuses use localized text wit
   }
 
   const state = panel.locator('.execution-state');
+  await commit(page, { ...worker('Reviewer'), status: 'future_status' });
+  await expect(state).toHaveText('Status unverified');
+  await expect(state).toHaveAttribute('data-tone', 'exception');
+  await commit(page, activity('s', 'agent', 'research', { operation_category: 'usage' }));
+  await expect(panel.locator('.execution-row strong')).toHaveText('Researcher');
   const time = panel.locator('.execution-time');
   const position = () => time.evaluate(el => el.getBoundingClientRect().left);
   const left = await position();
@@ -586,6 +652,8 @@ test('Role shapes follow structured subjects and statuses use localized text wit
   const specialist = activity('s', 'specialist', 'Researcher', {}, '', null, 'completed');
   await commit(page, { ...specialist, settlement: 'unsettled' });
   await expect(state).toHaveText('Completed · Unsettled');
+  await commit(page, { ...specialist, status: 'terminated', settlement: 'unsettled' });
+  await expect(state).toHaveText('Terminated · Unsettled');
   await expect(state).toHaveAttribute('data-tone', 'exception');
   await commit(page, { ...specialist, status: 'failed', settlement: 'unsettled' });
   await expect(state).toHaveText('Failed · Unsettled');

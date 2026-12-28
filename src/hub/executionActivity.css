@@ -113,7 +113,7 @@
   color: var(--accent);
 }
 .execution-icon[data-kind="work_group"] { color: var(--attention); }
-.execution-row:has([data-status="running"], [data-status="verified_live"]) .execution-icon[data-kind="specialist"] {
+.execution-row:has(> .execution-state[data-tone="success"]) .execution-icon[data-kind="specialist"] {
   color: var(--running);
 }
 .execution-row strong, .execution-id, .execution-detail, .execution-peer {
@@ -124,7 +124,6 @@
 .execution-row strong { font-size: 13px; font-weight: 600; color: var(--text); max-width: 38%; }
 .execution-id { flex-shrink: 0; max-width: 22%; }
 .execution-detail { flex: 0 2 auto; max-width: 45%; }
-.execution-peer[data-status="running"], .execution-peer[data-status="verified_live"] { color: var(--running); }
 .execution-warning, .execution-state { white-space: normal; overflow-wrap: anywhere; }
 .execution-warning { color: var(--attention); font-weight: 600; }
 .execution-state {
@@ -137,11 +136,11 @@
 }
 .execution-activity { --control-text: #806500; --exception-text: #ae4900; }
 .hub[data-theme='black'] .execution-activity { --control-text: #f6d74b; --exception-text: #ffa05c; }
-.execution-state[data-tone="success"] { color: var(--running); }
-.execution-state[data-tone="transition"] { color: var(--accent); }
-.execution-state[data-tone="control"] { color: var(--control-text); }
-.execution-state[data-tone="exception"] { color: var(--exception-text); }
-.execution-state[data-tone="failure"] { color: var(--termination); }
+.execution-row [data-tone="success"] { color: var(--running); }
+.execution-row [data-tone="transition"] { color: var(--accent); }
+.execution-row [data-tone="control"] { color: var(--control-text); }
+.execution-row [data-tone="exception"] { color: var(--exception-text); }
+.execution-row [data-tone="failure"] { color: var(--termination); }
 .execution-row :not(.execution-state) + .execution-time { margin-left: auto; }
 .execution-peer { flex-shrink: 0; max-width: 22%; margin-left: 6px; }
 .execution-row strong { flex-shrink: 1; min-width: 5ch; }

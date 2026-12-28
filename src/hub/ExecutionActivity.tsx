@@ -88,7 +88,8 @@ function Row({ branch, depth, expanded, toggle, summary, version }: RowProps) {
   const { title: label, identity: id, progress: detail, state, tooltip, subject, tone } = executionText(branch, version);
   const peers = expanded ? undefined : summary?.separate;
   const single = peers?.length === 1 ? peers[0] : undefined;
-  const peer = single ? executionText(single, version).tooltip
+  const peerText = single && executionText(single, version);
+  const peer = peerText ? peerText.tooltip
     : peers?.length ? t('executionActivity.separate', { count: peers.length }) : '';
   const title = [tooltip, unresolved && t('executionActivity.unresolved'),
     summary?.partial && t('executionActivity.partial'), peer].filter(Boolean).join(' · ');
@@ -106,7 +107,7 @@ function Row({ branch, depth, expanded, toggle, summary, version }: RowProps) {
     {unresolved && <span className="execution-warning">{t('executionActivity.unresolved')}</span>}
     {summary?.partial && <span className="execution-warning">{t('executionActivity.partial')}</span>}
     {detail && <span className="execution-detail">{detail}</span>}
-    {peer && <span className="execution-peer" data-status={single?.sample.status}>{peer}</span>}
+    {peer && <span className="execution-peer" data-status={single?.sample.status} data-tone={peerText?.tone}>{peer}</span>}
     {state && <span className="execution-state" data-status={sample.status} data-tone={tone}>{state}</span>}
     <Duration sample={sample} />
   </Tag>;

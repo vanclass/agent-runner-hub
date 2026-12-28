@@ -188,6 +188,26 @@ test('a lagging first reply cannot take over, catch-up and retirement use the sa
     requests: [[5, true], [6, true], [8, false]] });
 });
 
+test('specialist outcome and result checks retain the grant until disposition', async ({ page }) => {
+  const flags = await page.evaluate(async () => {
+    const { attach, reply, record, snapshot, read, calls, pages, delta, wake } = window.fixture;
+    pages.activity.mount();
+    attach(1, 1, 15);
+    const child = { ...record('r'), status: 'failed', settlement: 'unsettled' };
+    await reply({ structured_activity: snapshot([child]) });
+    await read(5);
+    await reply({ ready: true, presenting: true });
+    wake(6);
+    await read(6, [delta(6, 6, { ...child, status: 'waiting_result', settlement: 'settled' })]);
+    await reply({ ready: true, presenting: true });
+    wake(7);
+    await read(7, [delta(7, 7, { ...child, status: 'completed', settlement: 'settled' })]);
+    await reply({ ready: true, presenting: false });
+    return calls.filter(call => call.synchronized).map(call => call.presentation_ready);
+  });
+  expect(flags).toEqual([true, true, false]);
+});
+
 test('expiry while a background renewal is stalled restores fallback without losing data', async ({ page }) => {
   await page.clock.install();
   await page.clock.pauseAt(new Date(Date.now() + 1000));

@@ -1,5 +1,4 @@
-import type { MessageKey } from './i18n';
-import { activityOrder, type ActivitySample } from './runnerStructuredActivity';
+import { activityOrder, needsActivityPresentation, type ActivitySample } from './runnerStructuredActivity';
 
 export type Branch = {
   sample: ActivitySample;
@@ -9,35 +8,6 @@ export type Branch = {
   ancestorGroup?: string;
   ancestorIssue?: string;
 };
-
-export const activeStates = new Map<string, MessageKey>([
-  ['admitted', 'executionActivity.admitted'],
-  ['starting', 'executionActivity.starting'],
-  ['preparing', 'executionActivity.preparing'],
-  ['running', 'executionActivity.running'],
-  ['verified_live', 'executionActivity.verified_live'],
-  ['pending', 'executionActivity.pending'],
-  ['waiting', 'executionActivity.waiting'],
-  ['waiting_for_input', 'executionActivity.waiting_for_input'],
-  ['waiting_result', 'executionActivity.waiting_result'],
-  ['checking', 'executionActivity.checking'],
-  ['waiting_for_retry', 'executionActivity.waiting_for_retry'],
-  ['resume_ready', 'executionActivity.resume_ready'],
-  ['resuming', 'executionActivity.resuming'],
-  ['interrupt_pending', 'executionActivity.interrupt_pending'],
-  ['stopping', 'executionActivity.stopping'],
-  ['paused', 'executionActivity.paused'],
-  ['suspended', 'executionActivity.suspended'],
-  ['blocked', 'executionActivity.blocked'],
-  ['unverified', 'executionActivity.unverified'],
-  ['unsettled', 'executionActivity.unsettled'],
-  ['settling', 'executionActivity.settling'],
-  ['terminated', 'executionActivity.terminated'],
-]);
-
-function active(item: ActivitySample) {
-  return item.settlement !== 'settled' && activeStates.has(item.status);
-}
 
 export function executionTree(records: ReadonlyMap<string, ActivitySample>) {
   const nodes = new Map<string, Branch>();
@@ -76,10 +46,10 @@ export function executionTree(records: ReadonlyMap<string, ActivitySample>) {
     visit(branch);
   }
 
-  const candidates = roots.filter(root => !root.unresolved && active(root.sample));
+  const candidates = roots.filter(root => !root.unresolved && needsActivityPresentation(root.sample));
   const primary = candidates.find(({ sample }) => sample.kind === 'issue' || sample.kind === 'task')
     ?? candidates[0] ?? roots.find(root => !root.unresolved) ?? roots[0];
   const others = roots.filter(root => root !== primary);
-  const separate = others.filter(root => !root.unresolved && active(root.sample));
+  const separate = candidates.filter(root => root !== primary);
   return { primary, others, separate };
 }

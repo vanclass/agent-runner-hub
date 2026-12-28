@@ -73,6 +73,14 @@ fn structured_page_and_ack_use_bound_projection() {
     let reply = page.response(&packet, 1).unwrap();
     assert_eq!(reply["structured_activity"], packet["structured_activity"]);
     assert!(reply.get("key").is_none());
+    for schema in [1, 2] {
+        let mut waiting = packet.clone();
+        let snapshot = &mut waiting["structured_activity"];
+        snapshot["version"] = json!(schema);
+        snapshot["records"][0]["status"] = json!("waiting_for_delegated_results");
+        let projected = page.response(&waiting, schema).unwrap();
+        assert_eq!(projected["structured_activity"], waiting["structured_activity"]);
+    }
     let mut v2 = packet.clone();
     let row = &mut v2["structured_activity"]["records"][0];
     row["invocation_ordinal"] = json!(2);

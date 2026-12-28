@@ -84,7 +84,18 @@ function unchanged(a: ActivitySample | undefined, b: ActivityRecord) {
     a.kind === b.kind && a.status === b.status && a.settlement === b.settlement && equalFields(a.associations, b.associations);
 }
 
-const finished = new Set(['completed', 'failed', 'cancelled', 'stopped', 'exited', 'settled', 'retained']);
+const finished = new Set(['completed', 'failed', 'cancelled', 'aborted', 'stopped', 'exited', 'settled']);
+
+export function needsActivityPresentation(item: ActivityRecord) {
+  if (item.status === 'retained' || item.status === 'retired') return false;
+  if (item.settlement === 'unsettled' || item.status === 'waiting_result') return true;
+  if (item.settlement === 'settled') return false;
+  // A specialist outcome alone proves neither terminal execution nor resource settlement.
+  if (item.kind === 'specialist') return true;
+  if (item.status === 'failed' && (item.kind === 'issue' || item.kind === 'work_group' ||
+      item.associations.operation_category === 'auto_resume')) return true;
+  return !finished.has(item.status);
+}
 
 export class ActivitySync {
   private stopped = false;
@@ -124,7 +135,7 @@ export class ActivitySync {
     if (!this.seconds || this.current?.coverage !== 'complete' ||
       !this.store.canPresent(!!this.current.presenting && this.expires > performance.now())) return false;
     for (const item of this.current.records.values()) {
-      if (item.settlement !== 'settled' && !finished.has(item.status)) return true;
+      if (needsActivityPresentation(item)) return true;
     }
     return false;
   }
