@@ -168,9 +168,15 @@ Both use the authenticated startup Provider and Account. The probes select a
 different Reasoning value for the startup Model when available. If only an
 alternate Model is available, they select it explicitly in the Model menu.
 Provider and Account remain unset in Single Entry.
-Fresh allocation prefers Task Run and uses a standby in a different
-mode, applying a session-only mode change to the owned standby when needed.
+Fresh allocation prefers Task Run and consumes the prepared standby with Add
+before submitting during replenishment.
 Promotion uses the exact authenticated standby and leaves Run Mode unset.
+
+The Windows cases `entry-pure-promotion` and `entry-pure-fresh` require a
+Task Run startup, a configured Codex account with Latest, medium effort and
+Fast, and an existing saved Direct Root. Each sends one real read-only
+Provider instruction and checks the assigned Runner, settings, work start
+and completion. Use the same explicit `--runner-root` option.
 
 Task Run uses the existing disposable Project fixture, a report-only
 instruction and a local Git peer. The probe selects the registered Target in

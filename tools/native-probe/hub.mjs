@@ -18,7 +18,7 @@ import { parallelRecoveryCase, runnerToastCase, semanticWorkCase } from '../../t
 import { replayProvenanceCase } from '../../tests/native/webdriver/runner-replay-provenance.mjs';
 import { claudeResumptionCase } from '../../tests/native/webdriver/claude-resumption.mjs';
 import { singleEntryIssueCase, singleEntryLocationCase } from '../../tests/native/webdriver/single-entry-issue.mjs';
-import { singleEntrySettingsCase } from '../../tests/native/webdriver/single-entry-settings.mjs';
+import { directEntryCase, singleEntrySettingsCase } from '../../tests/native/webdriver/single-entry-settings.mjs';
 import { issueSidebarLifecycle } from '../../tests/native/webdriver/issue-sidebar-lifecycle.mjs';
 import { taskPreparationToast, taskRecoveryToast } from '../../tests/native/webdriver/task-recovery-toast.mjs';
 import { domInteractions } from '../../tests/native/webdriver/dom-interactions.mjs';
@@ -83,6 +83,7 @@ export async function runProbe(args, { smoke = false } = {}) {
     cases.push(accountReservationPresentation(runnerRoot, values.get('--direct-root')), configurationActivity(runnerRoot),
       composerNotIdle(runnerRoot), composerRejections(runnerRoot), terminalShortcut(runnerRoot));
     cases.push(composerClipboardCase(runnerRoot));
+    cases.push(directEntryCase(runnerRoot, false), directEntryCase(runnerRoot, true));
     cases.push(...['fresh', 'promotion', 'target-mismatch'].map(allocation => singleEntrySettingsCase(runnerRoot, allocation)));
     cases.push(hubModalInteractions(runnerRoot), reasoningFit(runnerRoot));
     cases.push(usageOrderCase(runnerRoot, 'light'), usageOrderCase(runnerRoot, 'black'));

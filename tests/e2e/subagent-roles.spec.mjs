@@ -1,5 +1,5 @@
 import { test, expect, useRunnerTestSettings, transport, configure, create } from './runner-test-setup.mjs';
-import { entry } from './single-entry-fixture.mjs';
+import { entry, roleInteraction } from './single-entry-fixture.mjs';
 import { drop } from './composer-drop.mjs';
 import { quickField, quickMenu } from './quick-settings-actions.mjs';
 
@@ -418,30 +418,6 @@ test('Single Entry compares retained execution at allocation and admission', asy
     absent: 'excluded', latest: 'handoff', changed: 'excluded', unresolved: 'excluded',
     formal: 'blocked', work: ['original', '', [], false] });
 });
-
-async function roleInteraction(page, outcome) {
-  await page.evaluate(outcome => {
-    const fixture = window.__nativeFixture, bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
-    fixture.answers = [];
-    bridge.invoke = async (command, args) => {
-      if (command !== 'runner_command' || !args.command.startsWith('/subject ')) return invoke(command, args);
-      fixture.answers.push(args.command);
-      const { control } = fixture.sessions.get(args.id);
-      const id = fixture.answers.length + 1000;
-      const result = { id, command: args.command, state: 'accepted', phase: 'completed', ownerStatus: 'SUCCESS' };
-      control.results = [result];
-      if (outcome === 'cancelled') result.ownerStatus = 'CANCELLED';
-      else if (outcome === 'unknown') result.state = 'outcome-unknown';
-      else if (outcome === 'pending') Object.assign(result, { state: 'queued', phase: 'queued' });
-      else control.observation.subagent_run = {
-        role_id: outcome === 'wrong' ? 'role-1' : args.command.split(' ').at(-1),
-        session_state: 'awaiting_input', subagent_run_id: '', invocation_id: '', input_ready: true,
-      };
-      await fixture.publish(args.id);
-      return { state: 'submitted', id, generation: control.features.generation };
-    };
-  }, outcome);
-}
 
 test('queued selection waits for completion and ignores a changed target', async ({ page }) => {
   const mode = await open(page, 'pending');

@@ -230,7 +230,7 @@ test('Brief Run Single Entry retires only its original attachments on late initi
   const original = await readDelivery();
   expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.config.requests
     .filter(r => r.operation === 'session_config.apply').map(r => r.desired)))
-    .toEqual([{ run_mode: 'issue-run', target: 'project:Exact' }]);
+    .toEqual([{ target: 'project:Exact' }]);
   expect(original.ids).toHaveLength(1);
   await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-1').run.mode = 'crossed'; });
   await feedback(page, false, 'brief.runUnknown');

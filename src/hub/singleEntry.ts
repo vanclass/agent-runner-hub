@@ -9,7 +9,7 @@ import type { RunnerObservation } from './runnerControl';
 import { commandNamed } from './RunnerCommands';
 import { submissionIntent } from './instructionInput';
 import { instructionRoute, submissionDestination, verifyRoute } from './instructionRoute';
-import { awaitingAdmission, SubmissionQueue, submitInstruction, takeSubmissionDraft, withPreparedReferences,
+import { awaitingAdmission, deliveryReady, SubmissionQueue, submitInstruction, takeSubmissionDraft, withPreparedReferences,
   submissionOutcome, type SubmissionReceipt } from './runnerSubmission';
 import { copy, isSessionProvider, same, sameInstallation, type ConfigAccount, type SessionProvider } from './runnerConfigContract';
 import { modelCapabilities, type EntryCatalog } from './RunnerOptionCatalogs';
@@ -151,11 +151,12 @@ export class SingleEntry {
     }, this.affiliation);
     if (session) {
       if (submission.roleId) submission.retainedRun = session.roles.live?.subagent_run_id ?? '';
-      return { session, reused: true };
+      return { session, reused: true, connection: session.control.authenticatedConnection };
     }
     if (!location) throw new HubError(blocked || msg('runtime.entry.noEligible'));
     const placement = runModes.find(candidate => candidate === mode);
-    return { ...this.create(location, token, provider, placement, mode, command, compatible), reused: false };
+    const allocated = this.create(location, token, provider, placement, mode, command, compatible);
+    return { ...allocated, reused: false, connection: allocated.session.control.authenticatedConnection };
   }
   private compatibleRole(submission: EntrySubmission, session: RunnerSession) {
     const live = session.roles.live;
@@ -264,7 +265,7 @@ export class SingleEntry {
       ...submissionIntent('', false), defaults, roleId: defaults.roleId,
       revision: this.draftRevision, token: Symbol('Single Entry handoff'),
     };
-    await this.submissions.enqueue(() => this.deliver(submission, location, focus));
+    await this.deliver(submission, location, focus);
   }
 
   async submit(location?: string, focus: (id: string) => void = () => {}, brief = false) {
@@ -298,13 +299,27 @@ export class SingleEntry {
       revision: this.draftRevision, token: Symbol('Single Entry submission'),
     };
     if (!command) this.recovery.capture(submission.input!, brief, completionUrl);
-    const pending = this.submissions.enqueue(() => this.deliver(submission, location, focus));
+    const pending = this.deliver(submission, location, focus);
     this.changed();
     await pending;
     this.changed();
   }
 
   private async deliver(submission: EntrySubmission, location: string | undefined, focus: (id: string) => void) {
+    submission.stage = 'allocation';
+    const allocation = this.allocate(submission, location).then(assigned => {
+      submission.stage = 'startup';
+      if (submission.input) submission.input.tab = assigned.session.view.id;
+      if ('launched' in assigned) void assigned.launched.catch(() => {});
+      return assigned;
+    });
+    // Allocation starts immediately. Observe failures even while an earlier dispatch holds the FIFO.
+    void allocation.catch(() => {});
+    return this.submissions.enqueue(() => this.deliverAssigned(submission, allocation, focus));
+  }
+
+  private async deliverAssigned(submission: EntrySubmission,
+    allocation: ReturnType<SingleEntry['allocate']>, focus: (id: string) => void) {
     const { token } = submission;
     let session: RunnerSession | undefined;
     let settlePlacement: ((verifiedMode?: string) => void) | undefined;
@@ -313,22 +328,20 @@ export class SingleEntry {
     this.runnerId = undefined;
     this.detail = msg('runtime.entry.checking'); this.changed();
     try {
-      submission.stage = 'allocation';
-      const assigned = await this.allocate(submission, location);
-      submission.stage = 'startup';
+      const assigned = await allocation;
       session = assigned.session;
       if ('settlePlacement' in assigned) settlePlacement = assigned.settlePlacement;
       this.runnerId = session.view.id;
-      if (submission.input) submission.input.tab = this.runnerId;
       if (this.draftRevision === submission.revision) focus(this.runnerId);
       if ('launched' in assigned) await assigned.launched;
       if (session.view.status !== 'running') throw new HubError(session.view.detail || msg('runtime.entry.launchFailed'));
       const control = session.control;
-      const ready = await control.when(() => control.tabClosing || control.snapshot.state === 'disconnected'
-        || control.snapshot.state === 'connecting' && control.observationFailed ? false
-        : control.snapshot.state === 'ready' ? true : undefined);
-      if (!ready) throw new HubError(msg('runtime.control.unavailable'));
+      const destination = session;
+      await deliveryReady(control, !submission.command, () =>
+        destination.ownsAssignment(token) ? 'available' : 'unavailable');
       const connection = control.authenticatedConnection;
+      if (assigned.connection && !same(assigned.connection, connection))
+        throw new HubError(msg('runtime.session.ownershipChanged'));
       verifiedMode = control.snapshot.observation?.run_mode;
       submission.stage = 'configuration';
       if (!submission.command) {
@@ -400,27 +413,54 @@ export class SingleEntry {
       if (!session.ownsAssignment(token) || !this.compatibleRole(submission, session)) throw mismatch();
       return;
     }
+    const connection = control.authenticatedConnection;
+    if (!connection || !session.ownsAssignment(token)) throw mismatch();
     if (provider && control.snapshot.observation?.selection.agent_id !== provider
       && !await quick.selectAssignedProvider(provider, token)) throw new HubError(quick.detail || msg('config.notSent'));
-    const current = config.settings;
-    const { desired, execution, selected } = entrySettings(defaults, brief, current?.run_mode);
+    const revision = config.providerRevision;
+    const owned = () => session.ownsAssignment(token) && same(connection, control.authenticatedConnection)
+      && revision === config.providerRevision && (!provider || provider === config.observedAgentId)
+      && !session.foregroundInteraction && !config.uncertain && !config.reservationPending;
+    if (!owned() || submission.roleId && !this.compatibleRole(submission, session)) throw mismatch();
+    const initial = config.settings;
+    const { desired, execution, selected } = entrySettings(defaults, brief, initial?.run_mode);
     if (!selected) return;
-    if (!session.ownsAssignment(token) || config.uncertain
-      || submission.roleId && !this.compatibleRole(submission, session)) throw mismatch();
-    const changes = settingChanges(desired, current ?? {});
-    const needsApply = Object.keys(changes).length > 0;
     if (desired.model?.id === 'Latest' && !desired.model.restore && !config.capability?.latest_model_selection)
       throw new HubError(msg('config.unsupported'));
-    if (needsApply) {
-      if (desired.model?.id === 'Latest' && !changes.model && !changes.account) delete desired.model;
-      const result = await quick.change(desired, execution.modelProvider, token);
+    const reconcile = async (replan: boolean): Promise<void> => {
+      const current = config.settings;
+      const changes = settingChanges(desired, current ?? {});
+      if (changes.root && current?.root && sameInstallation(changes.root, current.root)) delete changes.root;
+      if (!Object.keys(changes).length) return;
+      if (changes.account) {
+        if (desired.model) changes.model = desired.model;
+        if (desired.service_tier) changes.service_tier = desired.service_tier;
+      }
+      const result = await quick.change(changes, execution.modelProvider, token);
+      const application = result?.application;
+      const reply = application?.result;
+      if (replan && application?.receipt.state === 'rejected' && application.receipt.phase === 'completed'
+        && !application.receipt.decodeError
+        && reply?.apply_status === 'rejected' && !reply.results.length && !reply.outcome_unknown
+        && (reply.code === 'CONFIG_REVISION_STALE' || reply.code === 'CONFIG_PLAN_MISMATCH')) {
+        if (!owned()) throw mismatch();
+        await control.fresh();
+        if (!owned() || !control.observationFresh
+          || control.freshWork.state !== 'available' && control.snapshot.observation?.execution.work_disposition !== 'configuration')
+          throw mismatch();
+        if (!same(initial, config.settings)) return;
+        return reconcile(false);
+      }
       if (result?.failure || !result?.application || result.application.verification !== 'verified'
         || result.application.result?.apply_status !== 'applied') throw new HubError(quick.detail
         || (result?.failure ? msg(modeAssignmentMessages[result.failure.status]) : msg('config.receiptUnknown')));
       const committedRoot = confirmedSettings(result.application).root;
-      if (desired.root && (!committedRoot || !sameInstallation(desired.root, committedRoot))) throw mismatch();
+      if (changes.root && (!committedRoot || !sameInstallation(changes.root, committedRoot))) throw mismatch();
+      if (!owned()) throw mismatch();
       await control.fresh();
-    }
+    };
+    await reconcile(true);
+    if (!owned()) throw mismatch();
     this.assertSettings(submission, session);
   }
 
@@ -461,7 +501,7 @@ export class SingleEntry {
         throw new HubError(msg('runtime.entry.selectionMismatch'));
       return;
     }
-    if (config.uncertain || !settings
+    if (config.uncertain || config.reservationPending || !settings
       || provider && (snapshot.observation?.selection.agent_id !== provider
         || config.reservedProvider && config.reservedProvider !== provider)
       || account && (!same(settings.account, account)

@@ -532,7 +532,7 @@ for (const initial of ['task-run', 'issue-run']) test('Single Entry assigns Issu
   await expect(page.locator('.runner-row .nav-row[aria-current="page"]')).toContainText('Runner 1');
   await expect.poll(() => page.evaluate(() => [...window.__nativeFixture.sessions.values()]
     .flatMap(s => s.feature.config.requests.filter(r => r.operation === 'session_config.plan').map(r => r.desired))))
-    .toEqual([{ run_mode: 'issue-run', target: 'project:Exact' }]);
+    .toEqual([initial === 'issue-run' ? { target: 'project:Exact' } : { run_mode: 'issue-run', target: 'project:Exact' }]);
   await expect(quickField(page, 'Run Mode')).toHaveText('Issue Run');
   await expect.poll(() => page.evaluate(() => window.__nativeFixture.deliveredSets.length)).toBe(1);
   const evidence = await page.evaluate(() => {
@@ -543,9 +543,10 @@ for (const initial of ['task-run', 'issue-run']) test('Single Entry assigns Issu
       applied: feature.config.requests.filter(r => r.operation === 'session_config.apply').map(r => r.desired) };
   });
   expect(evidence.mode).toBe('issue-run');
-  expect(evidence.applied).toEqual([{ run_mode: 'issue-run', target: 'project:Exact' }]);
+  expect(evidence.applied).toEqual([initial === 'issue-run'
+    ? { target: 'project:Exact' } : { run_mode: 'issue-run', target: 'project:Exact' }]);
   expect(evidence.ids).toHaveLength(1);
-  expect(evidence.deliveries).toEqual([{ id: initial === 'issue-run' ? 'pty-1' : 'pty-2', instruction, ids: evidence.ids }]);
+  expect(evidence.deliveries).toEqual([{ id: 'pty-1', instruction, ids: evidence.ids }]);
   expect(evidence.submissions).toEqual([instruction]);
 });
 
@@ -583,7 +584,7 @@ test('Single Entry still rejects an applicable inaccessible Direct Root before d
     const f = window.__nativeFixture, { config, requests } = f.sessions.get('pty-1').feature;
     return { desired: config.requests.filter(r => /\.(plan|apply)$/.test(r.operation)).map(r => r.desired),
       submissions: requests.filter(r => r.operation === 'work.submit'), deliveries: f.deliveredSets };
-  })).toEqual({ desired: [{ run_mode: 'direct-run', root: 'D:/inaccessible' }], submissions: [], deliveries: [] });
+  })).toEqual({ desired: [{ root: 'D:/inaccessible' }], submissions: [], deliveries: [] });
 });
 
 test('Single Entry preserves independently configured Direct Root and Target across mode changes', async ({ page }) => {

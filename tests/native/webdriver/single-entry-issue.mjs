@@ -93,7 +93,7 @@ export function singleEntryLocationCase(source) {
         assert.equal(ready.runnerSession, session);
         assert.equal(await fs.realpath(ready.root), await fs.realpath(path.join(child, 'owner')));
         const root = path.join(child, 'missing-directory');
-        const desired = { run_mode: 'issue-run', target: 'project:alpha' };
+        const desired = { target: 'project:alpha' };
         assert.ok(await mountedRunner(browser, 'retain-work-session', connection));
         await hub.wait(async () => {
           const catalog = await mountedRunner(browser, 'quick-state', connection.session);
@@ -108,7 +108,7 @@ export function singleEntryLocationCase(source) {
           const errors = config.plan?.errors;
           config.resetDraft();
           return { state, errors };
-        }, { ...desired, root });
+        }, { ...desired, run_mode: 'issue-run', root });
         console.log('Invalid combined Issue plan', rejection);
         await hub.settings.edit('domainDisplay', 'custom');
         await hub.settings.edit('allocationPolicy', 'reuse-idle');

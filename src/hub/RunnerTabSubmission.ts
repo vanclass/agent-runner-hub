@@ -13,7 +13,7 @@ import type { RunnerProcess } from './RunnerProcess';
 import type { RunnerConfigRestoration } from './RunnerConfigRestoration';
 import type { RunnerTerminalPresentation } from './RunnerTerminalPresentation';
 import type { RunnerView } from './model';
-import { awaitingAdmission, presentSubmission, SubmissionQueue, submitInstruction,
+import { awaitingAdmission, deliveryReady, presentSubmission, SubmissionQueue, submitInstruction,
   submissionOutcome, takeSubmissionDraft, withPreparedReferences, type SubmissionReceipt } from './runnerSubmission';
 
 import { isDesignMode, productCheckpoint } from './runnerRunContract';
@@ -152,16 +152,6 @@ export class RunnerTabSubmission {
     selection.dispose();
   }
 
-  private async deliveryReady(instruction: boolean) {
-    const { control } = this;
-    const ready = await control.when(() => {
-      const state = this.host.delivery(instruction);
-      if (state !== 'pending') return state === 'available';
-    });
-    if (ready) return;
-    throw new HubError(control.snapshot.detail || msg('runtime.session.inputUnavailable'));
-  }
-
   async submit(briefRun: boolean, foreground: boolean) {
     const intent = submissionIntent(this.host.read().view.draft ?? '', briefRun);
     const { text, command, name, workCommand } = intent;
@@ -195,8 +185,8 @@ export class RunnerTabSubmission {
     const productRun = briefRun && isDesignMode(this.control.snapshot.observation?.run_mode);
     if (productRun && (intent.kind === 'whitespace' || this.hasPendingWork)) return;
     const { observation, presentationGeneration, features } = this.control.snapshot;
-    if (!command && this.control.snapshot.state === 'ready'
-      && (!observation || this.host.read().connected && !this.control.observationFresh)) {
+    if (!command && this.host.read().connected && this.control.snapshot.state === 'ready'
+      && (!observation || !this.control.observationFresh)) {
       this.submissionBlocked(new HubError(msg('runtime.control.freshUnavailable')));
       return;
     }
@@ -244,7 +234,7 @@ export class RunnerTabSubmission {
     const deliver = async () => {
       let checkpointing = false;
       try {
-        await this.deliveryReady(!command);
+        await deliveryReady(this.control, !command, () => this.host.delivery(!command));
         if (connection && !same(connection, this.control.authenticatedConnection)
           || generation !== undefined && generation !== this.control.snapshot.features?.generation
           || presentationGeneration && presentationGeneration !== this.control.snapshot.presentationGeneration

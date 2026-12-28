@@ -499,6 +499,10 @@ for (const single of [false, true]) test(`queued drafts stay editable in ${singl
   if (single) await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
   await expect(input).toBeEditable();
   await input.fill(second); await input.press('Enter');
+  if (single) {
+    await expect(page.locator('.runner-row')).toHaveCount(3);
+    await expect(page.getByRole('main', { name: 'Single Entry workspace' })).toBeVisible();
+  }
   await input.fill('new unsent draft');
   expect(await trace()).toEqual([first]);
   await page.evaluate(() => window.__releaseFirstInstruction());

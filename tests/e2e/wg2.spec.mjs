@@ -91,7 +91,7 @@ for (const theme of ['Light', 'Black']) test(`WG2 ${theme} rendered allocation p
   await openAppEntry(page, 'runner', 'allocation');
   const policy = appItem(page, 'allocation');
   await expect(page.getByRole('menuitemradio').locator('span:not([aria-hidden])')).toHaveText(
-    ['Always create a new Runner', 'Reuse idle Runner in the same Run Mode', 'Reuse any idle Runner']);
+    ['Always create a new Runner', 'Reuse an idle Runner in the same mode', 'Reuse an idle Runner from any mode']);
   await appItem(page, 'reuse-same-mode').click();
   await info.attach(`${theme}-allocation`, { body: await page.screenshot(), contentType: 'image/png' });
   await page.keyboard.press('Escape'); await page.reload();
@@ -105,10 +105,10 @@ for (const theme of ['Light', 'Black']) test(`WG2 ${theme} rendered allocation p
   await expect.poll(() => page.evaluate(() => [...window.__nativeFixture.sessions.values()].flatMap(s =>
     s.feature.requests).filter(r => r.operation === 'work.submit').length)).toBe(1);
   await openAppMenu(page, 'runner');
-  await expect(policy).toContainText('Reuse idle Runner in the same Run Mode'); await expect(policy).toBeEnabled();
+  await expect(policy).toContainText('Reuse an idle Runner in the same mode'); await expect(policy).toBeEnabled();
   await chooseAppPreference(page, 'settings', 'language', 'ko');
   await openAppEntry(page, 'runner', 'allocation');
   await expect(page.getByRole('menuitemradio').locator('span:not([aria-hidden])')).toHaveText(
-    ['항상 새 러너 생성', '동일 실행 모드에서 유휴 러너 재사용', '실행 모드 무관하게 유휴 러너 재사용']);
+    ['항상 새 러너 생성', '동일 모드의 유휴 러너 재사용', '모든 모드의 유휴 러너 재사용']);
   await info.attach(`${theme}-korean-locked`, { body: await page.screenshot(), contentType: 'image/png' });
 });

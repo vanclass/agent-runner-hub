@@ -255,7 +255,9 @@ export class RunnerConfigService {
     this.observation = observation;
     const previousCapability = this.capability, previousAgentId = this.observedAgentId;
     this.agentId = state === 'ready' ? agentId : undefined;
-    if (previousAgentId !== this.observedAgentId) {
+    const connection = this.transport.connection?.();
+    const replaced = state === 'ready' && this.catalogConnection !== undefined && connection !== this.catalogConnection;
+    if (previousAgentId !== this.observedAgentId || replaced) {
       this.effectiveRevision++;
       this.draftVersion++;
       this.actual = undefined;
@@ -305,10 +307,8 @@ export class RunnerConfigService {
     this.inspectionUnsupported = !!identity && !this.supports('inspect');
     const scope = this.scope;
     if (scope) {
-      const connection = this.transport.connection?.();
       if (previousAgentId !== this.observedAgentId && this.needsProviderInspection)
         this.optionCatalogs.retry(scope, this.reservedProvider === null ? this.optionKey() : this.reservationKey);
-      const replaced = this.catalogConnection !== undefined && connection !== this.catalogConnection;
       this.catalogConnection = connection;
       if (replaced || !previousCapability
         || !!previousCapability.latest_model_selection !== !!this.capability?.latest_model_selection) {
@@ -376,7 +376,7 @@ export class RunnerConfigService {
     if (this.backgroundWait) this.deliver(this.backgroundWait);
     if (state === 'disconnected') this.close();
     else if (applicationChanged || this.waiting || previousUnsupported !== this.inspectionUnsupported
-      || previousAgentId !== this.observedAgentId || !same(previousCapability, this.capability)) this.changed();
+      || replaced || previousAgentId !== this.observedAgentId || !same(previousCapability, this.capability)) this.changed();
   }
   private deliver(wait = this.waiting) {
     if (!wait || wait.id === undefined || !same(wait.identity, this.identity)) return;

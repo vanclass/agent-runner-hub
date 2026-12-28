@@ -1,4 +1,4 @@
-import { msg, type HubText } from './i18n';
+import { HubError, msg, type HubText } from './i18n';
 import type { RunnerStatusNotifications } from './RunnerStatusNotifications';
 import { failedBeforeExecution, isInputDelivery, matchesWorkReference, operationFailed, rejectedBeforeWork, type WorkAttempt } from './runnerWork';
 import type { RunnerControl, RunnerObservation } from './runnerControl';
@@ -241,8 +241,19 @@ export function presentSubmission(notifications: RunnerStatusNotifications, cont
   } else notifications.remove(receipt);
 }
 
-/** One FIFO per composer owner. Items can settle later in their feature owners. */
+export async function deliveryReady(control: RunnerControl, instruction: boolean,
+  availability: () => 'available' | 'pending' | 'blocked' | 'unavailable') {
+  const ready = await control.when(() => {
+    const state = availability();
+    if (state === 'blocked' || state === 'unavailable' || control.tabClosing
+      || control.snapshot.state === 'disconnected' || instruction && control.observationFailed) return false;
+    if (state === 'available' && control.authenticatedConnection
+      && (!instruction || control.observationFresh)) return true;
+  });
+  if (!ready) throw new HubError(control.snapshot.detail || msg('runtime.session.inputUnavailable'));
+}
 
+/** One FIFO per composer owner. Items can settle later in their feature owners. */
 export class SubmissionQueue {
   private tail?: Promise<void>;
   get pending() { return !!this.tail; }

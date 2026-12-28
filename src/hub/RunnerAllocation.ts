@@ -34,6 +34,18 @@ function matchesEntryMode(session: RunnerSession, mode?: string) {
   return !mode || session.control.snapshot.observation?.run_mode === mode;
 }
 
+function standbyMode(session: RunnerSession, mode?: string) {
+  if (matchesEntryMode(session, mode)) return true;
+  const { config, snapshot } = session.control;
+  const observation = snapshot.observation;
+  const role = session.roles.live;
+  return config.supports('plan') && config.supports('apply')
+    && config.settingApplication('run_mode') === 'immediate'
+    && !observation?.brief_staging?.count && !role?.role_id && !role?.subagent_run_id
+    && !role?.selection && !role?.invocation_id && !observation?.design_run?.domain
+    && !observation?.art_run?.domain && observation?.run_mode !== 'language-run';
+}
+
 function matchesInstallation(session: RunnerSession, request: EntryCandidate) {
   const { command, location, defaults, brief, roleId } = request;
   if (command || !location) return true;
@@ -100,7 +112,7 @@ export class RunnerAllocation {
     compatible?: AllocationRequest['eligible']) {
     const allocated = this.allocate({ location, token, provider, placement: mode ? { kind: 'provisional', mode } : undefined,
       eligible: session => session.actions.reuse(command) && (!compatible || compatible(session))
-        && matchesEntryMode(session, executionMode) });
+        && standbyMode(session, executionMode) });
     const { session } = allocated;
     const id = session.view.id;
     return { ...allocated, settlePlacement: (verifiedMode?: string) => {
