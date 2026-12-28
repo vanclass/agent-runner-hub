@@ -24,7 +24,7 @@ export type ResumeView = {
 type Request = {
   binding: string; run: string; offer: Offer; activity: string; previous: string[];
   attempt?: CommandAttempt; phase: 'sending' | 'accepted' | 'unknown' | 'running' | 'settled';
-  settledAt?: number;
+  blockedAt?: number;
   runningAt?: number;
 };
 
@@ -96,18 +96,22 @@ export class GroupResumes {
       const request = this.requests.get(id);
       const current = request && matches(row, request.run, request.offer)
         && (!offer || offer.target === request.offer.target) ? request : undefined;
-      if (current?.phase === 'settled' && current.settledAt === this.control.snapshot.observationSerial) return;
       if (offer?.state === 'pending') return { label: 'executionActivity.pendingGroup' };
       if (offer?.state === 'waiting_capacity') return { label: 'executionActivity.reserved', capacity: true };
       if (current?.phase === 'sending') return { label: 'executionActivity.requesting', loading: true };
       if (current?.phase === 'accepted') return { label: 'executionActivity.acceptedGroup' };
-      if (current?.phase === 'unknown' || current?.phase === 'running') return;
+      if (current && this.blocksResume(current)) return;
       if (!sample || !binding || offer?.state !== 'available'
         || !offer.target || !Number.isSafeInteger(offer.generation)) return;
       const command = '/resume --work-group-id ' + argument(offer.work_group_id) + ' --if-target ' + argument(offer.target);
       return { disabled: !this.control.canResumeGroup(command),
         action: () => this.submit(binding, sample.issue_run_id, row.activity_id, offer, command) };
     };
+  }
+
+  private blocksResume(request: Request) {
+    return request.phase !== 'settled' || (request.blockedAt !== undefined
+      && request.blockedAt === this.control.snapshot.observationSerial);
   }
 
   private async submit(binding: string, run: string, activity: string, offer: Offer, command: string) {
@@ -121,8 +125,7 @@ export class GroupResumes {
         && this.control.canResumeGroup(command);
     };
     const prior = this.requests.get(id);
-    if (!valid() || prior && prior.offer.target === offer.target && (prior.phase !== 'settled'
-      || prior.settledAt === this.control.snapshot.observationSerial)) return;
+    if (!valid() || prior && prior.offer.target === offer.target && this.blocksResume(prior)) return;
     if (prior) this.notices.remove(prior);
     const previous = results(this.observation?.group_results, run, offer).map(row => JSON.stringify(row));
     const request: Request = { binding, run, activity, offer, previous, phase: 'sending' };
@@ -131,14 +134,14 @@ export class GroupResumes {
     try {
       request.attempt = await this.commands.command(command, () => this.requests.get(id) === request && !!valid());
     } catch (reason) {
-      if (this.requests.get(id) === request) this.finish(request, errorText(reason));
+      if (this.requests.get(id) === request) this.finish(request, 'failed', errorText(reason));
     }
     if (this.requests.get(id) === request) this.changed();
   }
 
-  private finish(request: Request, reason?: HubText) {
+  private finish(request: Request, outcome: 'success' | 'stale' | 'failed', reason?: HubText) {
     request.phase = 'settled';
-    request.settledAt = this.control.snapshot.observationSerial;
+    if (outcome !== 'failed') request.blockedAt = this.control.snapshot.observationSerial;
     if (!reason) this.notices.remove(request);
     else this.warn(request, reason);
   }
@@ -188,7 +191,8 @@ export class GroupResumes {
           result?.recommended_next_action, ...reply?.diagnostics ?? []].filter(Boolean))].join(' · ');
         const reason = msg(stale ? 'executionActivity.staleGroup'
           : cancelled ? 'executionActivity.cancelledGroup' : 'executionActivity.failedGroup');
-        this.finish(request, success ? undefined : detail
+        if (success) this.finish(request, 'success');
+        else this.finish(request, stale ? 'stale' : 'failed', detail
           ? msg('executionActivity.groupNotice', { group: reason, reason: detail }) : reason);
         if (stale) void this.control.fresh().catch(() => {});
         continue;
@@ -203,11 +207,11 @@ export class GroupResumes {
       }
       if (!attempt) continue;
       if (attempt.state === 'not-sent') {
-        this.finish(request, attempt.admission.state === 'not-sent' ? attempt.admission.detail
+        this.finish(request, 'failed', attempt.admission.state === 'not-sent' ? attempt.admission.detail
           : msg('runtime.entry.unsent', { reason: reply?.code }));
       } else if (attempt.state === 'completed' && reply?.state === 'accepted') {
         if (reply.executionOutcome !== 'accepted' && reply.executionCompleted !== false) {
-          this.finish(request);
+          this.finish(request, 'success');
         } else if (reply.executionOutcome === 'accepted' && reply.executionCompleted === false
           && reply.acceptedWorkGroupIds?.includes(id)) {
           request.phase = 'accepted';

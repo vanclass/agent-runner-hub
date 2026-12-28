@@ -384,6 +384,8 @@ async function resumeFixture(page) {
     bridge.invoke = async (op, args) => {
       if (op !== 'runner_command') return invoke(op, args);
       window.requests.push(args);
+      if (window.rejectAdmission && window.requests.length === 1)
+        return { state: 'not-sent', detail: 'Command not sent' };
       const receipt = { id: 900 + window.requests.length, command: args.command,
         ticket: args.ticket, state: 'queued', phase: 'queued' };
       control.results.push(receipt);
@@ -489,6 +491,49 @@ test('Individual WG3 resume keeps WG7 live and correlates guarded outcomes', asy
   await expect(wg).not.toContainText('재개 요청');
   expect(await sent()).toHaveLength(3);
 });
+
+for (const outcome of ['failure', 'not-sent']) {
+  test(`Individual WG3 retries the current offer after ${outcome}`, async ({ page }) => {
+    const { panel, run, group, push, offer } = await resumeFixture(page);
+    await install(page, [activity('i', 'issue', 'issue_run', run), group('WG3', 'interrupted')]);
+    await panel.locator(':scope > button').click();
+    const groups = [offer];
+    await push({ groups });
+    const play = panel.getByRole('button', { name: 'Resume WG3' });
+    const failure = { work_group_id: 'WG3', resume_target: offer.target, status: 'FAILURE',
+      live_resume_outcome: 'completed', actual_result: 'Checkpoint failed' };
+    const results = outcome === 'failure' ? [failure] : [];
+    if (outcome === 'not-sent') await page.evaluate(() => { window.rejectAdmission = true; });
+    await play.click();
+    if (outcome === 'failure') {
+      await expect(panel).toContainText('Requesting resume');
+      await push({ groups: [], receipt: { state: 'accepted', executionOutcome: 'accepted',
+        executionCompleted: false, acceptedWorkGroupIds: ['WG3'] } });
+      await expect(panel).toContainText('Resume accepted');
+      await commit(page, group('WG3', 'running'));
+      const wg = panel.locator('.execution-row').filter({ hasText: 'WG3' });
+      await expect(wg.locator('.execution-state')).toHaveAttribute('data-status', 'running');
+      await commit(page, group('WG3', 'failed'));
+      await push({ groups, results });
+    }
+    const notice = page.getByRole('button', { name: outcome === 'failure'
+      ? /WG3.*Checkpoint failed/ : /WG3.*Command not sent/ });
+    await expect(notice).toHaveCount(1);
+    expect(await play.isVisible()).toBe(true);
+    await expect(play).toBeEnabled();
+    expect(await page.evaluate(() => window.requests.length)).toBe(1);
+    await play.click();
+    await expect(panel).toContainText('Requesting resume');
+    await push({ groups, results });
+    await expect(panel).toContainText('Requesting resume');
+    await expect(notice).toHaveCount(0);
+    const requests = await page.evaluate(() => window.requests);
+    const command = '/resume --work-group-id WG3 --if-target opaque.A-9';
+    expect(requests.map(r => r.command)).toEqual([command, command]);
+    expect(requests[1].ticket).toBeTruthy();
+    expect(requests[1].ticket).not.toBe(requests[0].ticket);
+  });
+}
 
 test('Individual WG3 and WG5 admissions remain independent across delayed receipts', async ({ page }) => {
   const { owner, panel, run, group, push, offer } = await resumeFixture(page);
