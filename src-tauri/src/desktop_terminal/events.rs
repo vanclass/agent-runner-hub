@@ -18,6 +18,7 @@ const TOPICS: &[(&str, &str, &str)] = &[
     ("work.operation.changed", "runner", "work"),
     ("recovery.changed", "runner", "recovery"),
     ("generated_images.changed", "runner", "generated_images"),
+    ("generated_images.inventory_changed", "runner", "generated_images"),
     ("brief.changed", "runner", "brief"),
     ("run.changed", "runner", "run"),
     (account_usage::TOPIC, "runner", "account"),
@@ -95,7 +96,13 @@ impl Protocol {
         let capability = &capabilities["event_delivery"];
         if self.events.discovered && capabilities.get("event_delivery").is_none() { return; }
         self.events.discovered = true;
+        #[cfg(windows)]
+        let inventory = self.snapshot.generated_image_inventory.is_some();
+        #[cfg(not(windows))]
+        let inventory = false;
         let topics: Vec<String> = TOPICS.iter().filter(|(topic, kind, owner)|
+            (*topic != "generated_images.changed" || !inventory) &&
+            (*topic != "generated_images.inventory_changed" || inventory) &&
             capability["version"] == 1 &&
             capability["event_types"][*topic] == json!({"kind":kind, "owner":owner}))
             .map(|(topic, _, _)| (*topic).into()).collect();
@@ -375,6 +382,12 @@ impl Protocol {
             }
             self.complete_observation();
             return Some(None);
+        }
+        #[cfg(windows)]
+        if topic == "generated_images.inventory_changed" {
+            let revision = payload["revision"].as_str()?;
+            self.images.invalidate_inventory();
+            return Some(Some(Notification { topic: topic.into(), payload: json!({"revision":revision}) }));
         }
         #[cfg(windows)]
         if topic == "generated_images.changed" {

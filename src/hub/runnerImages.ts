@@ -1,5 +1,6 @@
 import { msg, errorText, type HubText } from './i18n';
 import { invoke } from '@tauri-apps/api/core';
+import { RunnerImageCollection, pageKey, type Discovery, type ImagePage } from './runnerImageCollection';
 import type { Content } from './runnerContent';
 import type { PageSelector } from './runnerPageStream';
 import { Preview, trimPreviews, type PreviewUse } from './runnerImageCache';
@@ -14,6 +15,7 @@ export type Resource<T = GeneratedImage> = {
   image: T;
   imageId: string;
   retained?: RetainedImage;
+  owner?: string;
   state: 'idle' | 'reading' | 'ready' | 'evicted' | 'failed' | 'unavailable';
   detail?: HubText;
   readonly url?: string;
@@ -81,6 +83,11 @@ export class RunnerImages {
   private readonly placements = new Map<string, Set<Placement>>();
   private readonly visible = new Map<string, Set<View>>();
   private readonly retainedVisible = new Map<OutputResource, number>();
+  private readonly history = new Map<string, { item: OutputResource; listeners: Set<() => void>; uses: number }>();
+  readonly collection = new RunnerImageCollection(this.resources, (id, retained, image) => this.retain(id, retained, image));
+  private inventory = false;
+  private retainedInventory = false;
+  private invalidation?: string;
   private epoch = 0;
   private retainedSupported = false;
   private scheduled = false;
@@ -91,7 +98,7 @@ export class RunnerImages {
   private supported = false;
   private ready = false;
   private blocked = false;
-  private operation?: 'list' | OutputResource;
+  private operation?: 'list' | 'history' | OutputResource;
   private listing?: { promise: Promise<void>; finish: () => void; manual: boolean };
   private dirty = true;
   private redraw?: () => void;
@@ -112,6 +119,7 @@ export class RunnerImages {
       this.visible.clear();
     }
     this.resources.clear();
+    this.collection.changed();
     this.options = undefined;
     this.warning = this.selectedId = undefined;
     trimPreviews();
@@ -150,8 +158,16 @@ export class RunnerImages {
     notify(placements);
   }
 
+  renewCoverage() {
+    this.ready = false;
+    this.cancelListing();
+    this.dirty = true;
+  }
+
   invalidate(retainPlaced = false) {
     this.epoch++;
+    this.invalidation = undefined;
+    this.collection.reset(this.retainedInventory);
     this.cancelListing();
     this.dirty = true;
     this.clear(retainPlaced);
@@ -161,6 +177,19 @@ export class RunnerImages {
   private cancelListing() {
     this.listing?.finish();
     this.listing = undefined;
+  }
+
+  syncPages(pages: ImagePage[]) {
+    if (this.stopped) return;
+    this.collection.sync(pages);
+    if (this.collection.pending) this.schedule();
+  }
+
+  inventoryChanged(revision: unknown) {
+    if (this.stopped || typeof revision !== 'string') return;
+    this.invalidation = revision;
+    this.dirty = true;
+    this.schedule();
   }
 
   receive(payload: Record<string, unknown>) {
@@ -254,51 +283,68 @@ export class RunnerImages {
       if (!this.active) return 'inactive';
       return this.selectedId === id || this.visible.has(id) ? 'required' : 'offscreen';
     }, () => {
+      this.collection.changed();
       notify(this.placements.get(id));
       if (this.active && this.selectedId === id) this.changed();
     });
   }
 
   resource(id: string) { return this.resources.get(id); }
-  placeHistory(entries: { content: { contentId: string }; image?: GeneratedImage; retained: RetainedImage }[]) {
-    const groups = new Map<string, Set<Placement>>();
-    const releases = entries.map(({ content, image, retained }) => {
-      const key = JSON.stringify([retained.executionId, content.contentId]);
-      const group = groups.get(key) ?? new Set<Placement>();
-      groups.set(key, group);
-      const item = group.values().next().value?.resource
-        ?? createResource(content.contentId, image, () => 'inactive', () => notify(group));
+  private retain(id: string, retained: RetainedImage, image?: GeneratedImage) {
+    const key = JSON.stringify([pageKey(retained.page), retained.executionId, id]);
+    let group = this.history.get(key);
+    if (!group || image && group.item.image && !same(image, group.item.image)) {
+      const listeners = new Set<() => void>();
+      const item = createResource<GeneratedImage | undefined>(id, image, () => 'inactive', () => {
+        listeners.forEach(listener => listener());
+        this.collection.changed();
+      });
       item.retained = retained;
-      const placement: Placement = { retired: true, resource: item, listeners: new Set(), release: () => {
-        group.delete(placement);
-        if (!group.size) {
-          item.retained = undefined;
-          item.preview.release();
-        }
-      } };
-      group.add(placement);
+      group = { item, listeners, uses: 0 };
+      this.history.set(key, group);
+    }
+    group.item.image ??= image;
+    const lease = group;
+    lease.uses++;
+    return { resource: lease.item, listeners: lease.listeners, release: () => {
+      if (--lease.uses) return;
+      if (this.history.get(key) === lease) this.history.delete(key);
+      lease.item.retained = undefined;
+      lease.item.preview.release();
+    } };
+  }
+
+  placeHistory(entries: { content: { contentId: string }; image?: GeneratedImage; retained: RetainedImage }[]) {
+    const releases = entries.map(({ content, image, retained }) => {
+      const lease = this.retain(content.contentId, retained, image);
+      const placement = { retired: true, resource: lease.resource, listeners: lease.listeners, release: lease.release };
       placementsByContent.set(content, placement);
       return releasePlacement(content, placement);
     });
     return () => releases.forEach(release => release());
   }
+  showGallery(item: OutputResource) {
+    if (this.resource(item.imageId) === item) return this.show(item.imageId);
+    if (item.retained) return this.showRetained(item);
+  }
+
+  private showRetained(item: OutputResource) {
+    const hadUrl = !!item.url;
+    const unpin = item.preview.pin();
+    if (!hadUrl && item.url) item.changed();
+    if (!item.retained) return unpin;
+    this.retainedVisible.set(item, (this.retainedVisible.get(item) ?? 0) + 1);
+    this.tick();
+    return () => {
+      const count = this.retainedVisible.get(item);
+      if (count === 1) this.retainedVisible.delete(item);
+      else if (count) this.retainedVisible.set(item, count - 1);
+      unpin();
+    };
+  }
+
   show(id: string, placement?: Placement) {
-    if (placement?.retired) {
-      const item = placement.resource;
-      if (!item) return;
-      const hadUrl = !!item.url;
-      const unpin = item.preview.pin();
-      if (!hadUrl && item.url) item.changed();
-      if (!item.retained) return unpin;
-      this.retainedVisible.set(item, (this.retainedVisible.get(item) ?? 0) + 1);
-      this.tick();
-      return () => {
-        const count = this.retainedVisible.get(item);
-        if (count === 1) this.retainedVisible.delete(item);
-        else if (count) this.retainedVisible.set(item, count - 1);
-        unpin();
-      };
-    }
+    if (placement?.retired) return placement.resource && this.showRetained(placement.resource);
     const views = this.visible.get(id) ?? new Set<View>();
     const view: View = {};
     views.add(view);
@@ -328,13 +374,22 @@ export class RunnerImages {
   }
   get canReadRetained() { return this.ready && this.retainedSupported; }
 
-  observe(supported: boolean, ready: boolean, blocked: boolean, retainedSupported = false) {
+  observe(supported: boolean, ready: boolean, blocked: boolean, retainedSupported = false,
+    inventory = false, retainedInventory = false) {
+    if (this.inventory !== inventory) {
+      this.inventory = inventory;
+      this.dirty = true;
+    }
+    if (this.retainedInventory !== retainedInventory) {
+      this.retainedInventory = retainedInventory;
+      this.collection.reset(retainedInventory);
+    }
     const retainedBefore = this.canReadRetained;
     this.supported = supported; this.ready = ready; this.blocked = blocked;
     this.retainedSupported = retainedSupported;
     if (retainedBefore !== this.canReadRetained) this.retainedVisible.forEach((_, item) => item.changed());
     if (!ready || !supported) {
-      if (this.resources.size || !this.dirty) this.invalidate();
+      if (!inventory && (this.resources.size || !this.dirty)) this.invalidate();
       const state = !ready ? 'unavailable' : 'unsupported';
       if (this.discovery === state) return;
       this.discovery = state;
@@ -347,14 +402,14 @@ export class RunnerImages {
 
   private readonly tick = () => {
     waitingForRead.delete(this.tick);
-    if (this.stopped || !this.active || !this.id || !this.ready || !this.supported || this.blocked || this.operation) return;
+    if (this.stopped || !this.active && !this.inventory || !this.id || !this.ready || !this.supported || this.blocked || this.operation) return;
     if (this.listing || this.dirty) {
       this.operation = 'list';
       void this.discover(this.id, this.listing ?? this.requestList(false)).finally(this.complete);
       return;
     }
-    for (const id of [this.selectedId, ...this.visible.keys()]) {
-      if (!id || id !== this.selectedId && !this.placements.has(id)) continue;
+    if (this.active) for (const id of [this.selectedId, ...this.visible.keys()]) {
+      if (!id) continue;
       const item = this.resources.get(id);
       if (item?.state === 'ready' && !item.url) {
         item.preview.touch();
@@ -370,7 +425,7 @@ export class RunnerImages {
       void this.load(this.id, item).finally(this.complete);
       return;
     }
-    if (this.retainedSupported) for (const item of this.retainedVisible.keys()) {
+    if (this.active && this.retainedSupported) for (const item of this.retainedVisible.keys()) {
       if (!item.retained || item.state !== 'idle' && item.state !== 'evicted') continue;
       if (reads >= concurrentReads) {
         waitingForRead.add(this.tick);
@@ -381,10 +436,19 @@ export class RunnerImages {
       void this.load(this.id, item, item.retained).finally(this.complete);
       return;
     }
+    const page = this.collection.pending;
+    if (page && this.retainedInventory) {
+      this.operation = 'history';
+      const epoch = this.epoch;
+      void invoke<Discovery>('runner_images_inventory', { id: this.id, page: page.selector })
+        .catch(() => undefined).then(result => {
+          if (epoch === this.epoch) this.collection.settle(page, result);
+        }).finally(this.complete);
+    }
   };
 
   private readonly complete = () => {
-    const read = this.operation !== 'list';
+    const read = typeof this.operation === 'object';
     this.operation = undefined;
     if (read) {
       reads--;
@@ -440,9 +504,17 @@ export class RunnerImages {
     this.diagnostic = msg('runtime.images.discovering');
     this.changed();
     try {
-      const inventory = await invoke<Inventory>('runner_images_list', { id });
-      if (this.listing !== request) return;
-      this.applyInventory(inventory);
+      if (this.inventory) {
+        this.invalidation = undefined;
+        const result = await invoke<Discovery>('runner_images_inventory', { id });
+        if (this.listing !== request || this.invalidation && result.revision !== this.invalidation) return;
+        const owners = new Map(result.images.map(row => [row.image.imageId, row.page && pageKey(row.page)]));
+        this.applyInventory({ images: result.images.map(row => row.image), incomplete: result.incomplete ?? null }, owners);
+      } else {
+        const inventory = await invoke<Inventory>('runner_images_list', { id });
+        if (this.listing !== request) return;
+        this.applyInventory(inventory);
+      }
       if (request.manual && this.selected) this.selected.state = 'idle';
     } catch (reason) {
       if (this.listing === request) {
@@ -456,7 +528,7 @@ export class RunnerImages {
       }
     }
   }
-  private applyInventory(inventory: Inventory) {
+  private applyInventory(inventory: Inventory, owners?: Map<string, string | null>) {
     this.dirty = false;
     const items = inventory.images;
     this.warning = inventory.incomplete ? msg('runtime.images.incomplete', { diagnostic: inventory.incomplete.detail }) : undefined;
@@ -478,7 +550,8 @@ export class RunnerImages {
     }
     for (const item of old.values()) item.preview.release();
     for (const image of items) {
-      const item = this.resources.get(image.imageId);
+      const item = this.resources.get(image.imageId)!;
+      item.owner = owners?.get(image.imageId) ?? undefined;
       this.placements.get(image.imageId)?.forEach(placement => this.retainSource(item, placement));
     }
     if (!this.selected) this.selectedId = this.items[0]?.imageId;
@@ -487,6 +560,7 @@ export class RunnerImages {
     trimPreviews();
     this.discovery = items.length ? 'available' : inventory.incomplete ? 'unavailable' : 'empty';
     this.diagnostic = msg(items.length ? 'runtime.images.previews' : 'runtime.images.empty');
+    this.collection.changed();
     if (!this.listing) this.placements.forEach(notify);
   }
 
@@ -517,7 +591,7 @@ export class RunnerImages {
         item.preview.publish(new Blob([bytes], { type: image.mimeType }));
       }
       item.state = item.url ? 'ready' : 'evicted';
-      if (!retained && this.selectedId !== imageId && !this.placements.has(imageId))
+      if (!retained && this.selectedId !== imageId && !this.placements.has(imageId) && !this.visible.has(imageId))
         item.preview.revoke();
     } catch (reason) {
       if (current() && item.state === 'reading') {
@@ -545,6 +619,7 @@ export class RunnerImages {
 
   stop(ownerEnded = false) {
     this.invalidate(true);
+    this.collection.sync([]);
     this.stopped = true; this.ready = false; this.active = false;
     this.discovery = 'unavailable';
     this.diagnostic = msg(ownerEnded ? 'runtime.images.ownerEnded' : 'runtime.images.connectionUnavailable');

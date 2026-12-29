@@ -97,6 +97,13 @@ impl Session {
         }
     }
     #[cfg(windows)]
+    pub fn images_inventory(&self, page: Option<control::generated_images::Page>)
+        -> Result<control::generated_images::Collection, control::generated_images::Failure> {
+        let client = self.control.lock().unwrap().clone().ok_or_else(control::generated_images::Failure::unavailable)?;
+        if self.closing.load(Ordering::Acquire) { return Err(control::generated_images::Failure::unavailable()); }
+        client.images_inventory(page)
+    }
+    #[cfg(windows)]
     pub fn images_list(&self) -> Result<control::generated_images::Inventory, control::generated_images::Failure> {
         let client = self.control.lock().unwrap().clone().ok_or_else(control::generated_images::Failure::unavailable)?;
         if self.closing.load(Ordering::Acquire) { return Err(control::generated_images::Failure::unavailable()); }

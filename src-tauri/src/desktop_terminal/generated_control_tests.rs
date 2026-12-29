@@ -25,6 +25,43 @@ fn extension_discovery_requires_authenticated_completed_observe_and_preserves_le
     assert!(generated_images::Capability::read(&invalid).is_none());
 }
 #[test]
+fn inventory_subscribes_before_seed_and_renews_lost_coverage() {
+    let mut protocol = capable();
+    protocol.request(None, "private").unwrap();
+    let mut sample = observed(3, "idle");
+    let source = json!({"kind":"runner","owner":"generated_images"});
+    let topic = "generated_images.inventory_changed";
+    sample["capabilities"] = json!({"generated_images":capability(),
+        "generated_image_inventory":{"version":1,"operations":["generated_images.inventory"],"retained_work_page":true},
+        "event_delivery":{"version":1,"event_types":{(topic):source,"generated_images.changed":source}}});
+    protocol.response(sample.clone()).unwrap();
+    assert!(protocol.snapshot.generated_image_inventory.unwrap().retained_work_page);
+    let request = Request::Inventory { offset: 0, page: None };
+    assert!(protocol.image_request(request.clone(), mpsc::channel().0, "private").is_err());
+    let subscribe = next_retry(&mut protocol);
+    assert_eq!(subscribe["event_types"], json!([topic]));
+    protocol.response(subscription_accepted(&subscribe)).unwrap();
+    let id = subscribe["request_id"].as_u64().unwrap();
+    next_retry(&mut protocol);
+    let mut baseline = ordered(protocol.next, id, 0, "idle");
+    baseline["capabilities"] = sample["capabilities"].clone();
+    protocol.response(baseline).unwrap();
+    let (send, _receive) = mpsc::channel();
+    protocol.image_request(request, send, "private").unwrap();
+    let mut event = hello();
+    event["subscription_id"] = json!(id);
+    event["sequence"] = json!(1);
+    event["source"] = source;
+    event["event_type"] = json!(topic);
+    event["payload"] = json!({"revision":"successor"});
+    assert!(protocol.notification(event.clone()).unwrap().is_some());
+    event["sequence"] = json!(3);
+    assert!(protocol.notification(event).unwrap().is_none());
+    assert!(protocol.snapshot.delivery_incomplete);
+    assert_eq!(next_retry(&mut protocol)["event_types"], json!([topic]));
+}
+
+#[test]
 fn retained_file_lookup_requires_completed_capability_and_sends_the_exact_selector() {
     let mut protocol = capable();
     assert!(protocol.snapshot.generated_image_files.is_none());

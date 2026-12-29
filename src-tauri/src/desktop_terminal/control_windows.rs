@@ -146,6 +146,16 @@ impl Client {
         receive.recv_timeout(super::COMPLETION_TIMEOUT + super::DELIVERY_GRACE)
             .unwrap_or_else(|_| Err(generated_images::Failure::unavailable()))
     }
+    pub fn images_inventory(&self, page: Option<generated_images::Page>)
+        -> Result<generated_images::Collection, generated_images::Failure> {
+        let snapshot = self.snapshot();
+        self.images.inventory(page, |request| self.image_reply(request), || {
+            let state = self.state.lock().unwrap();
+            !self.stopped.load(Ordering::Acquire) && state.0.state == "ready"
+                && state.0.presentation_generation == snapshot.presentation_generation
+                && state.0.subscription == snapshot.subscription && !state.0.delivery_incomplete
+        })
+    }
     pub fn images_list(&self) -> Result<generated_images::Inventory, generated_images::Failure> {
         self.images.list(|request| self.image_reply(request), || self.image_alive())
     }

@@ -182,6 +182,54 @@ test('explicit Runner image rejection revokes the verified preview', async ({ pa
   await expect(preview).toHaveCount(0);
 });
 
+test('inventory coverage gates discovery, coalesces changes and preserves the last verified result', async ({ page }) => {
+  await transport(page, undefined, generatedFixture());
+  await configure(page);
+  await create(page);
+  const options = page.locator('.generated-images option');
+  await expect(options).toHaveCount(2);
+  await page.evaluate(async () => {
+    const fixture = window.__nativeFixture, session = fixture.sessions.get('pty-1');
+    const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    window.seeds = 0;
+    bridge.invoke = async (name, args) => {
+      if (name !== 'runner_images_inventory') return invoke(name, args);
+      const attempt = ++window.seeds;
+      if (attempt === 1) await new Promise(resolve => { window.finishSeed = resolve; });
+      if (attempt === 3) throw Error('inventory unavailable');
+      const images = session.images.slice(0, attempt === 2 ? 1 : 2);
+      return { revision: String(attempt), images: images.map(image => ({ image, executionId: '', page: null })) };
+    };
+    session.control.generatedImageInventory = { retainedWorkPage: true };
+    window.imageCoverage = async subscription => {
+      const snapshot = await invoke('runner_observe', { id: 'pty-1' });
+      snapshot.coverage = snapshot.coverage.filter(name => name !== 'generated_images.changed');
+      snapshot.subscription = subscription;
+      if (subscription) snapshot.coverage.push('generated_images.inventory_changed');
+      session.channel.onmessage({ type: 'control', id: 'pty-1', update: { kind: 'snapshot', snapshot } });
+    };
+    await window.imageCoverage(null);
+  });
+  expect(await page.evaluate(() => window.seeds)).toBe(0);
+  await page.evaluate(() => window.imageCoverage(2));
+  await page.waitForFunction(() => !!window.finishSeed);
+  await page.evaluate(() => {
+    window.invalidateImages = revision =>
+      window.__nativeFixture.notify('pty-1', 'generated_images.inventory_changed', { revision });
+    window.invalidateImages('intermediate');
+    window.invalidateImages('2');
+    window.finishSeed();
+  });
+  await expect(options).toHaveCount(1);
+  expect(await page.evaluate(() => window.seeds)).toBe(2);
+  await page.evaluate(() => window.invalidateImages('3'));
+  await page.waitForFunction(() => window.seeds === 3);
+  await expect(options).toHaveCount(1);
+  await page.evaluate(() => window.imageCoverage(3));
+  await expect(options).toHaveCount(2);
+  expect(await page.evaluate(() => window.seeds)).toBe(4);
+});
+
 test('a pushed inventory fences a held list and a read for reused image IDs', async ({ page }) => {
   await transport(page, undefined, generatedFixture()); await configure(page); await create(page);
   const preview = page.locator('.generated-image-preview img');

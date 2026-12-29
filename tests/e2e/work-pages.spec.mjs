@@ -100,6 +100,109 @@ async function setup(page, mounted = false, quick = false, viewportFixture = fal
   }, [mounted ? await activePty(page) : undefined, content]);
 }
 
+test('generated collection follows page identity, deletion, capacity and restoration', async ({ page }) => {
+  await setup(page);
+  await page.evaluate(async fixture => {
+    const { RunnerImages } = await import('/src/hub/runnerImages.ts');
+    const { pages, control } = window.pagesTest;
+    const selector = n => ({ run_mode: 'task-run', repository_namespace: 'repo',
+      task_number: String(n), task_workload_id: String(n) });
+    const images = control.images = new RunnerImages(() => {});
+    const row = (n, id) => ({ page: n ? selector(n) : null, executionId: 'execution-' + n,
+      image: { ...fixture.generatedImages[0], imageId: String(id).padStart(32, '0') } });
+    const live = [row(1, 1), row(1, 2), row(1, 1), row(null, 3)];
+    const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+    const calls = [], reads = [];
+    native.invoke = async (command, args) => {
+      if (command === 'runner_images_inventory') {
+        const n = args.page?.task_number;
+        calls.push([args.id, n]);
+        if (!n) return { images: args.id === 'replacement' ? [] : live, revision: 'live' };
+        if (n === '2') throw Error('missing journal');
+        if (n === '1') await new Promise(resolve => { window.finishPage = resolve; });
+        return { images: n === '3' ? [row(3, 4)] : n === '1' ? [row(1, 1)] : [] };
+      }
+      if (command === 'runner_image_read') {
+        reads.push(args);
+        return { image: args.expected, bytes: fixture.generatedPng };
+      }
+      return invoke(command, args);
+    };
+    const frames = live.slice(0, 3).map(({ image }) =>
+      images.place({ kind: 'generated_image', contentId: image.imageId }));
+    pages.bind(control, undefined, false, () => {}, undefined,
+      [1, 2, 3].map(n => ({ selector: selector(n), completed: true })));
+    images.start('first');
+    images.observe(true, true, false, true, true, true);
+    Object.assign(window.pagesTest, { images, reads, calls, live, frames, row });
+  }, generatedFixture());
+  await page.waitForFunction(() => !!window.finishPage);
+  const before = await page.evaluate(() => {
+    const { images, pages, reads } = window.pagesTest;
+    const { groups, unattributed } = images.collection.value;
+    window.pagesTest.selected = pages.identity(1);
+    pages.select(1);
+    return [groups.map(g => [g.number, g.count, g.status]), unattributed.length,
+      images.items.length, reads.length, groups[2].items.map(item => item.imageId.slice(-1))];
+  });
+  expect(before).toEqual([[[2, 1, 'available'], [3, 0, 'unavailable'], [4, 2, 'pending']], 1, 1, 0, ['1', '2']]);
+  await page.evaluate(async () => {
+    const { images, pages, live, row, send, bind, packet } = window.pagesTest;
+    pages.delete(3, false);
+    await send(bind(4, 'four') + packet('four', 'four'));
+    await send(bind(5, 'five') + packet('five', 'five'));
+    live.push({ ...row(3, 6), image: { ...row(3, 6).image, source: 'design-run.mockup' } },
+      row(3, 4), row(5, 5));
+    images.inventoryChanged('live');
+    images.inventoryChanged('live');
+    window.finishPage();
+  });
+  await page.waitForFunction(() => !window.pagesTest.images.busy);
+  expect(await page.evaluate(() => {
+    const { images, pages, selected, calls } = window.pagesTest;
+    const groups = images.collection.value.groups;
+    expectOrder(groups[2].items);
+    function expectOrder(items) {
+      if (items.map(item => item.imageId.slice(-1)).join() !== '6,4' || items.some(item => item.retained))
+        throw Error('Live and journal overlap changed order or retrieval ownership');
+    }
+    pages.setCapacity(3);
+    return [groups.map(g => [g.number, g.selector.task_number, g.count]), groups[2].identity === selected,
+      calls.filter(([, n]) => !n).length, pages.savedWorkPages.map(p => p.selector.task_number)];
+  })).toEqual([[[1, '5', 1], [2, '4', 0], [3, '3', 2], [4, '2', 0]], true, 2, ['3', '4', '5']]);
+  await page.evaluate(async () => {
+    const { RunnerTerminalPresentation } = await import('/src/hub/RunnerTerminalPresentation.ts');
+    const { RunnerImages } = await import('/src/hub/runnerImages.ts');
+    const { pages, control } = window.pagesTest;
+    const replacement = window.pagesTest.replacement = new RunnerImages(() => {});
+    const restored = window.pagesTest.restored = new RunnerTerminalPresentation().pages;
+    const stale = window.pagesTest.row(1, 1);
+    restored.bind({ ...control, images: replacement }, pages.latest, true, () => {},
+      [{ page: stale.page, placements: [{ ...stale, contentId: stale.image.imageId }] }], pages.savedWorkPages);
+    replacement.start('replacement');
+    replacement.observe(true, true, false, true, true, true);
+  });
+  await page.waitForFunction(() => !window.pagesTest.replacement.busy);
+  expect(await page.evaluate(() => {
+    const { images, replacement } = window.pagesTest;
+    const { groups, items } = replacement.collection.value;
+    replacement.mount();
+    window.pagesTest.hide = replacement.showGallery(items[0]);
+    return [groups.map(g => g.count), images.collection.value.count, items.length];
+  })).toEqual([[0, 0, 1], 4, 1]);
+  await page.waitForFunction(() => !window.pagesTest.replacement.busy);
+  expect(await page.evaluate(() => {
+    const { reads, replacement, restored, hide } = window.pagesTest;
+    const item = replacement.collection.value.items[0];
+    const url = item.url;
+    hide();
+    replacement.showGallery(item)();
+    restored.setCapacity(2);
+    return [reads.length, reads[0].id, reads[0].retained, !!url, item.preview.size, replacement.collection.value.count];
+  })).toEqual([1, 'replacement', { executionId: 'execution-3', page: { run_mode: 'task-run',
+    task_number: '3', task_workload_id: '3', repository_namespace: 'repo' } }, true, 0, 0]);
+});
+
 test('retained search follows open tab order, exact historical hits and origin', async ({ page }) => {
   await setup(page, true);
   await page.evaluate(() => {
@@ -3761,7 +3864,7 @@ test('an observed active selector survives eviction and additional input', async
   expect(result).toEqual({ active: false, whileRunning: [1, true], saved: ['1', '2'], pages: ['2', '1'] });
 });
 
-test('workspace persists only the latest surviving selector and clears the last deletion', async ({ page }) => {
+test('workspace persists active pages and the latest surviving selector and clears the last deletion', async ({ page }) => {
   await setup(page);
   const result = await page.evaluate(async () => {
     const { RunnerWorkspace } = await import('/src/hub/RunnerWorkspace.ts');
@@ -3771,8 +3874,10 @@ test('workspace persists only the latest surviving selector and clears the last 
     const tab = { id: crypto.randomUUID(), name: 'Runner', createdOrder: 1, installationRoot: '/runner', launchOnOpen: true };
     const saved = [];
     pages.bind(window.pagesTest.control, undefined, false, () => {
-      if (!workspace.save([{ ...tab, lastPage: pages.latest }])) throw Error('save failed');
-      saved.push(new RunnerWorkspace().load()[0].lastPage?.task_number ?? null);
+      if (!workspace.save([{ ...tab, lastPage: pages.latest, workPages: pages.savedWorkPages }])) throw Error('save failed');
+      const restored = new RunnerWorkspace().load()[0];
+      saved.push([restored.lastPage?.task_number ?? null,
+        restored.workPages?.map(row => [row.selector.task_number, row.completed]) ?? []]);
     });
     for (const id of [1, 2]) {
       await send(bind(id, String(id)) + packet(String(id), 'private page ' + id));
@@ -3786,7 +3891,11 @@ test('workspace persists only the latest surviving selector and clears the last 
     pages.delete(0, true);
     return saved;
   });
-  expect(result).toEqual(['1', '2', '1', null]);
+  expect(result).toEqual([
+    [null, [['1', false]]], ['1', [['1', true]]],
+    ['1', [['1', true], ['2', false]]], ['2', [['1', true], ['2', true]]],
+    ['1', [['1', true]]], [null, []],
+  ]);
 });
 
 test('selected work survives renumbering and completed marker eviction', async ({ page }) => {

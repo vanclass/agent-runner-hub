@@ -32,7 +32,7 @@ pub fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
     #[cfg(windows)]
     let commands: fn(tauri::ipc::Invoke<R>) -> bool = tauri::generate_handler![runner_resolve, runner_observe, runner_refresh_observation, runner_command,
         installation_location::runner_location_read, installation_location::runner_location_save,
-        runner_presentation, runner_terminal_geometry, runner_feature, runner_reference, runner_images_list, runner_image_read, runner_stage_clipboard, pty_open, pty_write,
+        runner_presentation, runner_terminal_geometry, runner_feature, runner_reference, runner_images_list, runner_images_inventory, runner_image_read, runner_stage_clipboard, pty_open, pty_write,
         process_window::hub_process_update, process_window::hub_process_open, process_window::hub_process_subscribe,
         process_window::hub_process_pin, process_window::hub_process_settings, pty::process_snapshot::hub_process_snapshot,
         pty::process_snapshot::hub_process_details,
@@ -229,6 +229,16 @@ async fn runner_stage_clipboard<R: Runtime>(window: Window<R>, state: State<'_, 
     #[cfg(not(windows))]
     let root = std::path::PathBuf::new();
     tauri::async_runtime::spawn_blocking(move || session.stage_clipboard(&png, &root)).await.map_err(|e| e.to_string())?
+}
+
+#[cfg(windows)]
+#[tauri::command]
+async fn runner_images_inventory<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>, id: String,
+    page: Option<control::generated_images::Page>)
+    -> Result<control::generated_images::Collection, control::generated_images::Failure> {
+    let session = state.owned(&id, window.label()).map_err(|_| control::generated_images::Failure::unavailable())?;
+    tauri::async_runtime::spawn_blocking(move || session.images_inventory(page)).await
+        .map_err(|_| control::generated_images::Failure::failed("Image discovery failed"))?
 }
 
 #[cfg(windows)]

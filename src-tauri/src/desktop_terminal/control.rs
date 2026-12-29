@@ -361,6 +361,8 @@ pub struct Snapshot {
     pub clipboard_staging: bool,
     pub generated_images_supported: bool,
     #[cfg(windows)]
+    pub generated_image_inventory: Option<generated_images::InventoryCapability>,
+    #[cfg(windows)]
     pub generated_image_files: Option<generated_images::FileCapability>,
     pub features: features::Features,
     pub presentation_supported: bool,
@@ -381,6 +383,7 @@ impl Default for Snapshot {
             references: References::default(),
             clipboard_staging: false, generated_images_supported: false, features: features::Features::default(),
             #[cfg(windows)] generated_image_files: None,
+            #[cfg(windows)] generated_image_inventory: None,
             structured_activity: None,
             activity_presentation_seconds: None,
             presentation_content: false, presentation_supported: false, presentation_generation: 0, terminal_geometry_supported: false,
@@ -481,6 +484,7 @@ impl Protocol {
             self.image_capability = None;
             self.snapshot.generated_image_files = None;
             self.snapshot.generated_images_supported = false;
+            self.snapshot.generated_image_inventory = None;
         }
         self.snapshot.terminal_geometry_supported = verified.snapshot.terminal_geometry_supported;
         self.snapshot.terminal_geometry_recovery_supported = verified.snapshot.terminal_geometry_recovery_supported;
@@ -566,6 +570,14 @@ impl Protocol {
     fn image_request(&mut self, mut request: generated_images::Request, completion: ImageCompletion, key: &str) -> Result<Vec<u8>, &'static str> {
         let cap = self.image_capability.as_ref().filter(|_| self.snapshot.state == "ready")
             .ok_or("Generated images are unsupported or disconnected")?;
+        if let generated_images::Request::Inventory { page, .. } = &request {
+            if !self.snapshot.generated_image_inventory.is_some_and(|cap| match page {
+                Some(_) => cap.retained_work_page,
+                None => self.snapshot.coverage.iter().any(|name| name == "generated_images.inventory_changed"),
+            }) || self.snapshot.delivery_incomplete {
+                return Err("Image inventory coverage unavailable");
+            }
+        }
         if let generated_images::Request::Locate { retained, .. } = &request {
             if !self.snapshot.generated_image_files.is_some_and(|files| retained.is_none() || files.retained_work_page) {
                 return Err("Generated-image file lookup is unsupported");
@@ -878,6 +890,8 @@ impl Protocol {
         #[cfg(windows)] {
             self.image_capability = generated_images::Capability::read(&capabilities["generated_images"]);
             self.snapshot.generated_images_supported = self.image_capability.is_some();
+            self.snapshot.generated_image_inventory = self.image_capability.as_ref()
+                .and_then(|_| generated_images::InventoryCapability::read(&capabilities["generated_image_inventory"]));
             self.snapshot.generated_image_files = self.image_capability.as_ref()
                 .and_then(|_| generated_images::FileCapability::read(&capabilities["generated_image_files"]));
         }
@@ -976,6 +990,7 @@ impl Protocol {
         #[cfg(windows)] {
             self.image_capability = None;
             self.snapshot.generated_image_files = None;
+            self.snapshot.generated_image_inventory = None;
             for pending in self.pending.values() {
                 if let Some((_, completion)) = &pending.image { let _ = completion.send(Err(generated_images::Failure::unavailable())); }
             }

@@ -10,6 +10,10 @@ use crate::image_validation::{validate_gif, validate_png};
 mod files;
 pub use files::{FileCapability, RetainedSelector};
 
+#[path = "generated_inventory.rs"]
+mod inventory;
+pub use inventory::{Collection, InventoryCapability, Page};
+
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_IMAGES: u64 = 128;
 const MAX_PIXELS: u64 = 16 * 1024 * 1024;
@@ -87,12 +91,18 @@ impl Metadata {
 #[derive(Clone, Debug)]
 pub enum Request {
     List { offset: u64 },
+    Inventory { offset: u64, page: Option<Page> },
     Read { image: Metadata, offset: u64, length: u64 },
     Locate { image_id: String, expected: Value, retained: Option<RetainedSelector> },
 }
 impl Request {
     pub fn fields(&self) -> Value {
         match self {
+            Self::Inventory { offset, page } => {
+                let mut fields = json!({"operation":"generated_images.inventory", "offset":offset});
+                if let Some(page) = page { fields["page"] = json!(page); }
+                fields
+            }
             Self::List { offset } => json!({"operation":"generated_images.list", "offset":offset}),
             Self::Read { image, offset, length } => json!({"operation":"generated_images.read",
                 "image_id":image.image_id, "offset":offset, "length":length}),
@@ -108,6 +118,7 @@ impl Request {
     }
 }
 pub enum Reply {
+    Inventory(inventory::Batch),
     Page { images: Vec<Metadata>, total: u64, next: Option<u64>, incomplete: Option<Failure> },
     Chunk { bytes: Vec<u8>, next: Option<u64> },
     File(files::Located),
@@ -117,6 +128,9 @@ fn nullable_offset(value: &Value) -> Result<Option<u64>> {
     if value.is_null() { Ok(None) } else { value.as_u64().map(Some).ok_or_else(|| Failure::failed("Malformed image continuation")) }
 }
 pub fn response(request: &Request, cap: &Capability, packet: &Value, state: &str) -> Result<Reply> {
+    if let Request::Inventory { offset, page } = request {
+        return inventory::batch(*offset, page.as_ref(), cap, packet, state);
+    }
     let partial = matches!(request, Request::List { .. }) && collection_rejected(packet, state);
     if state != "accepted" && !partial {
         return Err(if packet["code"] == "GENERATED_IMAGE_UNAVAILABLE" {
@@ -161,7 +175,7 @@ pub fn response(request: &Request, cap: &Capability, packet: &Value, state: &str
             }
             Ok(Reply::Chunk { bytes, next })
         }
-        Request::Locate { .. } => Err(Failure::failed("Unexpected file lookup response")),
+        Request::Inventory { .. } | Request::Locate { .. } => Err(Failure::failed("Unexpected file lookup response")),
     }
 }
 pub use files::locate_response;

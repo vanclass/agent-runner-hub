@@ -97,14 +97,25 @@ export class RunnerPages {
     control.activityChanged = event => this.connection?.activityChanged(event);
     if (control.recovery) control.recovery.pageReplay = (reference, existing) => this.preference(reference, existing);
     this.save = save;
-    this.pendingImages ??= images;
-    this.fallback = saved ?? images?.at(-1)?.page;
+    // Placement receipts from older workspaces can reconstruct pages only
+    // when no authoritative work-page inventory was saved.
+    this.pendingImages ??= workPages?.length
+      ? images?.filter(row => workPages.some(work => same(work.selector, row.page)))
+      : images;
+    this.fallback = saved ?? this.pendingImages?.at(-1)?.page;
     this.cold = cold && this.fallback && !workPages?.length ? { selector: this.fallback } : undefined;
     if (workPages?.length && !this.records.length) {
       this.records = workPages.map(row => ({ ...row, links: [], incomplete: true, cells: { first: 0, lines: [] } }));
       this.savedInventory = JSON.stringify(workPages);
     }
     if (!this.cold) this.restoreImagePages();
+    this.syncImagePages();
+  }
+
+  private syncImagePages() {
+    this.owner?.images?.syncPages(this.records.map((identity, index) => ({
+      identity, number: this.position(index) + 1, selector: identity.selector, completed: identity.completed,
+    })).reverse());
   }
 
   get latest() {
@@ -372,6 +383,7 @@ export class RunnerPages {
       this.records.unshift(page);
       void this.projectImages(page);
     }
+    this.syncImagePages();
   }
 
   private async projectImages(page: Page) {
@@ -790,6 +802,10 @@ export class RunnerPages {
 
   private remove(index: number) {
     const [page] = this.records.splice(index, 1);
+    if (page.selector) {
+      if (same(page.selector, this.fallback)) this.inventoryOwnsReference = true;
+      this.pendingImages = this.pendingImages?.filter(row => !same(row.page, page.selector));
+    }
     this.history.remove(page);
     page.content?.clear(this.connection);
     page.releaseImages?.();
@@ -853,6 +869,7 @@ export class RunnerPages {
       if (index < 0) break;
       this.remove(index);
     }
+    this.syncImagePages();
     let last: PageSelector | undefined;
     for (const page of this.records) if (page.completed && page.selector) last = page.selector;
     this.inventoryOwnsReference ||= !!last;
@@ -945,6 +962,7 @@ export class RunnerPages {
 
   dispose() {
     if (this.owner) this.owner.activityChanged = undefined;
+    this.owner?.images?.syncPages([]);
     this.activityStore.dispose();
     this.cancelFrame();
     this.listeners.clear();

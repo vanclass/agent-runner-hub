@@ -115,6 +115,7 @@ export type ControlSnapshot = { task_operations?: TaskOperation[]; state: 'conne
   deliveryIncomplete?: boolean; controlFailure?: string | null;
   structuredActivity?: import('./runnerStructuredActivity').ActivityCapability;
   activityPresentationSeconds?: number;
+  generatedImageInventory?: { retainedWorkPage: boolean };
   generatedImagesSupported?: boolean; presentationContent?: boolean; presentationSupported?: boolean; presentationGeneration?: number;
   generatedImageFiles?: { retainedWorkPage: boolean };
   terminalGeometrySupported?: boolean; terminalGeometryRecoverySupported?: boolean; features?: FeatureSnapshot };
@@ -477,7 +478,8 @@ export class RunnerControl {
       !!previous.presentationGeneration && snapshot.presentationGeneration !== previous.presentationGeneration;
     if (disconnected || subscriptionChanged || snapshot.runnerSessionId !== previous.runnerSessionId ||
       snapshot.presentationGeneration !== previous.presentationGeneration) {
-      this.images.invalidate(this.tabClosing || disconnected || replaced);
+      if (!disconnected && !replaced && snapshot.generatedImageInventory) this.images.renewCoverage();
+      else this.images.invalidate(this.tabClosing || disconnected || replaced);
     }
     this.language.observe();
     this.commands.observe();
@@ -505,8 +507,11 @@ export class RunnerControl {
     if (brief?.status === 'unknown') void this.brief.reconcile(brief, this.attachments.lease);
     this.detachments.observe();
     if (!snapshot.deliveryIncomplete) this.work.syncInventory();
-    this.images.observe(snapshot.generatedImagesSupported === true, snapshot.state === 'ready' && !snapshot.deliveryIncomplete,
-      this.busy || !!observation?.attention.foreground_interaction_active, snapshot.generatedImageFiles?.retainedWorkPage);
+    const inventory = snapshot.generatedImageInventory;
+    this.images.observe(snapshot.generatedImagesSupported === true,
+      snapshot.state === 'ready' && !snapshot.deliveryIncomplete && (!inventory || this.covers('generated_images.inventory_changed')),
+      this.busy || !!observation?.attention.foreground_interaction_active, snapshot.generatedImageFiles?.retainedWorkPage,
+      !!inventory, inventory?.retainedWorkPage && snapshot.generatedImageFiles?.retainedWorkPage);
     this.config.prepareOptions();
   }
   private receiveEvent({ topic, payload }: RunnerNotification) {
@@ -516,6 +521,7 @@ export class RunnerControl {
       case 'work.changed': this.work.receive(payload); break;
       case 'work.operation.changed': this.operations.receive(payload.operation); break;
       case 'recovery.changed': this.recovery.receive(payload); break;
+      case 'generated_images.inventory_changed': this.images.inventoryChanged(payload.revision); break;
       case 'generated_images.changed': this.images.receive(payload); break;
       case 'brief.changed': this.brief.receiveBrief(payload); break;
       case 'run.changed': this.typedRun.receive(payload.run); this.brief.updateRun(); break;

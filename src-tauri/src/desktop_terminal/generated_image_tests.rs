@@ -2,6 +2,53 @@ use super::*;
 use std::io::Cursor;
 
 #[test]
+fn inventory_restarts_short_pages_and_publishes_only_a_complete_revision() {
+    let images = Images::default();
+    let (image, bytes) = fixture();
+    let mut offsets = Vec::new();
+    let result = images.inventory(None, |request| {
+        let Request::Inventory { offset, page: None } = request else { panic!() };
+        assert!(request.fields().get("page").is_none());
+        offsets.push(offset);
+        if offsets.len() == 3 { images.invalidate_inventory(); }
+        let revision = if offsets.len() == 1 { "old" } else { "new" };
+        let mut row = wire(&image);
+        row["image_id"] = json!(format!("{offset:032x}"));
+        row["execution_id"] = json!("");
+        row["page"] = Value::Null;
+        let packet = json!({"phase":"completed", "offset":offset, "revision":revision,
+            "total_count":130, "next_offset":(offset < 129).then_some(offset + 1),
+            "images":[row], "code":"GENERATED_IMAGE_SOURCE_UNVERIFIED"});
+        response(&request, &cap(), &packet, "rejected")
+    }, || true).unwrap();
+    assert_eq!(&offsets[..4], &[0, 1, 0, 0]);
+    assert_eq!(result.images.len(), 130);
+    let page = std::collections::BTreeMap::from([
+        ("run_mode".into(), "issue-run".into()), ("issue_run_id".into(), "issue".into()),
+    ]);
+    let retained = images.inventory(Some(page.clone()), |request| {
+        assert_eq!(request.fields()["page"], json!(page));
+        let mut row = wire(&image);
+        row["page"] = json!(page);
+        row["execution_id"] = json!("exec");
+        response(&request, &cap(), &json!({"phase":"completed","revision":"history",
+            "offset":0,"next_offset":null,"total_count":1,"images":[row]}), "accepted")
+    }, || true).unwrap();
+    assert_eq!(retained.images[0].execution_id, "exec");
+    assert!(images.inventory(None, |request|
+        response(&request, &cap(), &json!({"phase":"completed","code":"UNAVAILABLE"}), "rejected"),
+        || true).is_err());
+    let last = format!("{:032x}", 129);
+    let verified = images.read(&last, |request| {
+        let Request::Read { image, offset, .. } = request else { panic!() };
+        let packet = chunk(&image, &bytes, offset, 17);
+        response(&Request::Read { image, offset, length: 17 }, &cap(), &packet, "accepted")
+    }, || true).unwrap();
+    assert_eq!(verified.bytes, bytes);
+    assert!(result.incomplete.is_some());
+}
+
+#[test]
 fn file_acquisition_uses_original_bytes_once_and_rejects_changed_or_missing_files() {
     let dir = tempfile::tempdir().unwrap();
     let mut capability = cap();
