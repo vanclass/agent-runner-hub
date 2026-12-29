@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 from threading import Thread
 from unittest.mock import patch
 
@@ -43,8 +44,11 @@ class HubControl(LanguageControl):
         if method.startswith("interaction."):
             reply = self.client.completed(self.client.send(method, **data))
             if method == "interaction.respond" and reply["status"] == "accepted":
+                print(f"{time.time_ns() // 1000000} interaction accepted for {self.pending}", file=sys.stderr, flush=True)
+                # The original request owns publication and can outlive the confirmation by minutes.
+                remaining = max(0, self.deadline - time.time())
+                reply["original"] = self.client.completed(self.pending, timeout=remaining)
                 self.worker.join(120)
-                reply["original"] = self.client.completed(self.pending)
                 self.worker = None
             return reply
         number = self.client.send(method, **data)
@@ -68,6 +72,7 @@ class HubControl(LanguageControl):
 
 def main():
     test = HubControl()
+    test.deadline = int(sys.argv[1]) / 1000
     native = bool(os.environ.get("RUNNER_LANGUAGE_NATIVE"))
     if native:
         os.environ["RUNNER_ART_NATIVE_ROOT"] = os.environ["RUNNER_LANGUAGE_NATIVE"]

@@ -1,5 +1,5 @@
 // Deterministic control replies for Hub-only interaction and layout checks.
-export async function exerciseDecisions(page, bridge, expect) {
+export async function startDiscussion(page, bridge, work) {
   const target = { project: 'local', product: 'side', product_id: 'b'.repeat(32) };
   const concept = { name: '첫 이름 | 🚀', id: 'existing', revision: 2 };
   const features = {
@@ -22,6 +22,7 @@ export async function exerciseDecisions(page, bridge, expect) {
     const { operation, action } = request;
     const reply = { request_id: ++next, status: 'accepted', phase: 'completed' };
     calls.push(request);
+    if (operation === 'work.submit' || operation === 'work.status') return work(request, reply);
     if (operation === 'language.resume') set('ready_for_review');
     if (operation === 'language.leave') return { ...reply, run_mode: 'task-run' };
     if (operation === 'observe') return { observation: { language_run: view } };
@@ -62,6 +63,11 @@ export async function exerciseDecisions(page, bridge, expect) {
     return { ...reply, language_run: view };
   });
   await bridge(page, features);
+  return { calls, set };
+}
+
+export async function exerciseDecisions(page, bridge, expect) {
+  const { calls, set } = await startDiscussion(page, bridge);
   const click = name => page.getByRole('button', { name, exact: true }).click();
   const decision = async name => {
     const dialog = page.locator('.workload-confirmation');

@@ -77,6 +77,72 @@ test('Language decisions and sibling copy with simulated foreground interactions
   await exerciseDecisions(page, bridge, expect);
 });
 
+test('Language routes advertised dialogue input and preserves the independent draft', async ({ page }) => {
+  const { startDiscussion } = await import('../fixtures/language-decisions.mjs');
+  const { HubActions } = await import('../native/webdriver/hub-actions.mjs');
+  const { testBrowser } = await import('./test-browser.mjs');
+  const { mountedRunner } = await import('../native/webdriver/mounted-runner.mjs');
+  const browser = testBrowser(page);
+  const messages = [];
+  const { promise, resolve } = Promise.withResolvers();
+  let delivered;
+  await startDiscussion(page, bridge, (request, reply) => {
+    if (request.operation === 'work.status') return promise.then(() => ({ ...reply, work: delivered }));
+    messages.push(request);
+    if (messages.length === 1)
+      return { ...reply, status: 'rejected', code: 'LANGUAGE_REFRESH_REQUIRED' };
+    const id = reply.request_id;
+    const work = { observation_id: 'api:' + id, origin: 'api', submission_request_id: id, run_mode: 'language-run',
+      admission: 'admitted', event_id: 1, started_event_id: 0, owner_revision: 0, execution_id: '', code: '',
+      owner: 'input_delivery', work_id: { kind: 'dialogue_input', id: 'message' },
+      state: 'pending', terminal: false, outcome: 'pending' };
+    delivered = { ...work, state: 'delivered', event_id: 2, terminal: true, outcome: 'succeeded' };
+    return { ...reply, receipt: 'dispatch_received', work };
+  });
+  await expect(page.locator('.quick-grid [name=product]')).toContainText('Ready for review');
+  const input = page.locator('.runner-composer textarea');
+  const identity = await mountedRunner(browser, 'identity');
+  const generation = await page.evaluate(id => {
+    window.__wg3Observation = {};
+    return window.__nativeFixture.sessions.get(id).feature.features.generation;
+  }, identity.session);
+  expect(await mountedRunner(browser, 'retain-work-session', { ...identity, generation })).toBe(true);
+  await new HubActions(browser).attachments.dropPaths('runner', ['/fixture/later.txt']);
+  const chip = page.locator('.attachment-chip');
+  await expect(chip).toHaveCount(1);
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture, { control } = f.sessions.get('pty-1');
+    control.activity = 'running';
+    Object.assign(control.observation.execution, { fresh_work_eligible: false, owned_execution_alive: true,
+      work_disposition: 'dialogue_input' });
+    Object.assign(control.observation.language_run, { consultation_ready: false, state: 'consulting', checkpoint: 'active' });
+    await f.publish('pty-1');
+  });
+  const text = 'Review the second heading';
+  await input.fill(text);
+  await input.press('Enter');
+  await expect.poll(() => messages.length).toBe(1);
+  await expect(input).toHaveValue(text);
+  await expect(chip).toHaveCount(1);
+  await input.press('Enter');
+  await expect.poll(() => messages.length).toBe(2);
+  const receipt = () => mountedRunner(browser, 'retained-work', {
+    ...identity, generation, requestId: delivered.submission_request_id,
+  });
+  try {
+    await expect.poll(receipt).toMatchObject({ state: 'pending', terminal: false });
+    await input.fill('Independent draft');
+  } finally {
+    resolve();
+  }
+  await expect.poll(receipt).toMatchObject({ state: 'delivered', terminal: true });
+  for (const request of messages) expect(request).toMatchObject({ instruction: text, checkpoint: 'active' });
+  await expect(input).toHaveValue('Independent draft');
+  await expect(chip).toHaveCount(1);
+  expect(await page.evaluate(() => window.__nativeFixture.referenceRequests.filter(
+    r => r.request.operation === 'references.register'))).toEqual([]);
+});
+
 for (const scenario of live ? ['registration'] : ['registration', 'refinement', 'restore']) test(
   scenario === 'restore' ? 'Language restores a saved discussion from another session' :
   scenario === 'refinement' ? 'Language refinement and rejection through the private pipe' : 'Language Run through authenticated disposable Git Product',
@@ -84,7 +150,9 @@ for (const scenario of live ? ['registration'] : ['registration', 'refinement', 
   test.skip(!root || live && !process.env.LKL_REFERENCE_ROOT, 'Requires Runner source and, for live work, reviewed LKL');
   test.setTimeout(scenario === 'registration' ? 1800000 : 900000);
   page.setDefaultTimeout(90000);
-  const child = spawn('python', ['-B', '-X', 'utf8', fileURLToPath(new URL('../fixtures/language_control.py', import.meta.url))],
+  const deadline = Date.now() + info.timeout;
+  const child = spawn('python', ['-B', '-X', 'utf8', fileURLToPath(new URL('../fixtures/language_control.py', import.meta.url)),
+    String(deadline)],
     { cwd: root, windowsHide: true, env: { ...process.env, PYTHONPATH: [root + '/src', root].join(process.platform === 'win32' ? ';' : ':') } });
   const closed = once(child, 'close');
   child.stderr.pipe(process.stderr);
@@ -93,7 +161,9 @@ for (const scenario of live ? ['registration'] : ['registration', 'refinement', 
     child.stdin.write(JSON.stringify(data) + '\n');
     const reply = JSON.parse((await lines.next()).value);
     console.log([Date.now(), data.operation, data.action, reply.status, reply.code, reply.language_run?.state,
-      reply.work?.discussion?.state, reply.work?.execution_id, reply.original?.publication?.revision].filter(Boolean).join(' '));
+      reply.work?.discussion?.state, reply.work?.execution_id, reply.original?.status, reply.original?.code,
+      reply.original?.language_run?.state, reply.original?.publication?.revision,
+      reply.observation?.language_run?.state].filter(Boolean).join(' '));
     return reply;
   };
   const click = name => page.getByRole('button', { name, exact: true }).click({ timeout: 100000 });
@@ -101,6 +171,7 @@ for (const scenario of live ? ['registration'] : ['registration', 'refinement', 
   const trigger = page.locator('.quick-grid [name=product]');
   const bar = page.locator('.quick-popover');
   const check = expect.configure({ timeout: 120000 });
+  const registration = expect.configure({ timeout: info.timeout });
   try {
     const { capabilities } = await call({ operation: 'observe' });
     await page.exposeFunction('languageCall', call);
@@ -170,32 +241,32 @@ for (const scenario of live ? ['registration'] : ['registration', 'refinement', 
     await capture('proposal');
     if (live) return;
     await click('Register proposal');
-    await check(page.locator('.workload-confirmation')).toBeVisible();
+    await registration(page.locator('.workload-confirmation')).toBeVisible();
     await capture('confirmation');
     const choice = async decision => {
       const index = await page.evaluate(key => window.__nativeFixture.sessions.get('pty-1').feature.features.results
         .filter(r => r.operation === 'interaction.observe').at(-1).reply.interaction.choices.findIndex(c => c.decision === key), decision);
       expect(index).toBeGreaterThanOrEqual(0);
       await page.locator('.workload-confirm-choice').nth(index).click();
-      await check(page.locator('.workload-confirmation')).toHaveCount(0);
+      await registration(page.locator('.workload-confirmation')).toHaveCount(0);
     };
     await choice('no');
     await click('Back to consultation');
     await click('Language Concepts');
     await page.getByLabel('Concept name').fill('Discard candidate');
     await click('Begin · New concept');
-    await check(page.locator('.workload-confirmation')).toBeVisible();
+    await registration(page.locator('.workload-confirmation')).toBeVisible();
     await capture('unfinished');
     await choice('no');
     await click('Back to consultation');
     await click('Proposal and changes');
     await click('Register proposal');
-    await check(page.locator('.workload-confirmation')).toBeVisible();
+    await registration(page.locator('.workload-confirmation')).toBeVisible();
     await choice('yes');
-    await check(bar).toContainText('Registration complete');
+    await registration(bar).toContainText('Registration complete');
     await click('Language Concepts');
     await click('Registered concepts · side');
-    await page.getByRole('radio').check();
+    await page.getByRole('radio').check({ timeout: info.timeout });
     await capture('selection');
     await click('Committed original');
     await check(page.locator('.language-sheet details')).toContainText('Alpha');
