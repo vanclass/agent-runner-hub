@@ -9,6 +9,8 @@ type Notice = {
   kind?: 'termination' | 'truncation' | 'replacement' | 'recovery';
   output?: string;
   recoveryTarget?: string;
+  uncertainty?: 'detach' | 'manual' | 'adoption' | 'current';
+  workloadTarget?: string;
   historyTarget?: string;
   resumeTarget?: string;
   superseded?: boolean;
@@ -40,6 +42,9 @@ export function statusIncidents(value: unknown): StatusIncident[] | undefined {
       ...(['termination', 'replacement', 'truncation', 'recovery'].includes(kind) ? { kind } : {}),
       ...(kind === 'termination' && typeof output === 'string' ? { output: output.slice(-64 * 1024) } : {}),
       ...(kind === 'recovery' && typeof recoveryTarget === 'string' ? { recoveryTarget } : {}),
+      ...(['detach', 'manual', 'adoption', 'current'].includes(candidate.uncertainty)
+        && typeof candidate.workloadTarget === 'string'
+        ? { uncertainty: candidate.uncertainty, workloadTarget: candidate.workloadTarget } : {}),
       ...(typeof candidate.historyTarget === 'string' ? { historyTarget: candidate.historyTarget } : {}),
       ...(typeof candidate.resumeTarget === 'string' ? { resumeTarget: candidate.resumeTarget,
         superseded: candidate.superseded === true } : {}),
@@ -68,17 +73,22 @@ export class RunnerStatusNotifications {
   bindDismissal(save: (incident: StatusIncident) => boolean) { this.saveDismissal = save; }
 
   publish(source: object, notice: Notice, transient?: true, redundant?: () => boolean) {
+    if (!transient && typeof notice.text !== 'string' && notice.text.key === 'runtime.entry.observeTimeout') return;
     const known = this.sources.get(source);
     const prior = notice.historyTarget && !known
       ? this.entries.find(entry => entry.historyTarget === notice.historyTarget) : undefined;
     const id = known ?? prior?.id ?? crypto.randomUUID();
     if (!known) this.sources.set(source, id);
     const current = this.incidents.get(id);
-    if (!known || current && (!current.kind || notice.kind)) this.update(id, notice, transient, redundant);
+    if (!known || current && (!current.kind || notice.kind)) this.write(id, notice, transient, redundant);
     return id;
   }
 
-  update(id: string, notice: Notice, transient?: true, redundant?: () => boolean) {
+  update(id: string, notice: Notice) {
+    if (this.incidents.has(id)) this.write(id, notice);
+  }
+
+  private write(id: string, notice: Notice, transient?: true, redundant?: () => boolean) {
     this.incidents.set(id, { ...notice, id, expanded: this.incidents.get(id)?.expanded ?? false, transient, redundant });
   }
 

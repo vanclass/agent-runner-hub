@@ -27,12 +27,14 @@ export async function verifyTabDetach(hub, runnerRoot, workloadId) {
   const priorReceipts = new Set(original.snapshot.features.results.map(result => result.id));
   if (original.snapshot.features.workloadDetach?.version !== 1)
     throw new BlockedPrerequisite('The installed Runner did not advertise workload_detach v1.');
-  let retained = await terminal.buffer();
-  if (!retained.full.split('\n').slice(0, retained.baseY).some(line => line.trim())) {
+  const initial = await terminal.buffer();
+  if (!initial.full.split('\n').slice(0, initial.baseY).some(line => line.trim())) {
     await hub.draft('runner', '/help');
     await hub.submit('runner');
-    await hub.wait(async () => (await terminal.buffer()).baseY > 0, 'The disposable Runner had no scrollback to verify');
-    retained = await terminal.buffer();
+    await hub.wait(async () => {
+      const buffer = await terminal.buffer();
+      return buffer.baseY > 0 && buffer.full.includes('/troubleshoot');
+    }, 'The disposable Runner had no help scrollback to verify');
   }
   const menu = '.hub-context-menu', item = menu + ' [data-context-item="detach"]';
   await tabs.openMenu(original.tab);
@@ -48,6 +50,8 @@ export async function verifyTabDetach(hub, runnerRoot, workloadId) {
   const confirm = '.tab-close-dialog[open] .tab-close-confirm';
   await hub.wait(() => dom.state(confirm), 'Detach confirmation was absent');
   assert.equal((await dom.state(confirm)).text, 'Detach Workload');
+  // Compare the committed buffer at confirmation, after any preceding recovery replay.
+  const retained = await terminal.buffer();
   const started = performance.now();
   await dom.click(confirm);
   return settleTabDetach(hub, original, retained, workloadId, priorReceipts, started);

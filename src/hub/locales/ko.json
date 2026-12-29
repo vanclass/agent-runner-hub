@@ -1435,6 +1435,7 @@
     "entry": {
       "freshUnavailable": "최신 인증된 관측값을 사용할 수 없습니다",
       "observeFailed": "Runner 관측 요청 {{request}} 실패 ({{code}})",
+      "observeTimeout": "Runner 관측 요청 {{request}} 시간이 초과되었습니다({{code}}). 최신 관측 결과를 기다리는 중입니다.",
       "commandFailed": "Runner 명령 전달 실패 ({{code}})",
       "referencesPrepared": "다른 Runner 상호작용을 위한 참조가 준비되어 있습니다",
       "attentionUnsettled": "Runner의 주의 필요 또는 일시 중단 상태가 해결되지 않았습니다",

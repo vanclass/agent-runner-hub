@@ -317,8 +317,8 @@ export function taskRecoveryToast(source, restartTab = false, coldTask = false) 
     async observe(browser) {
       const hub = new HubActions(browser);
       if (coverage) {
-        await hub.wait(async () => (await hub.terminal.buffer()).full.includes('User action required'),
-          'Recovery guidance', settlementMs);
+        await hub.wait(async () => (await hub.terminal.buffer()).full.includes('Auto Resume monitoring enabled'),
+          'Recovered capacity supervision', settlementMs);
         const buffer = await hub.terminal.buffer();
         const status = await mountedRunner(browser, 'page-status');
         const trace = await mountedRunner(browser, 'cold-output');
@@ -327,7 +327,7 @@ export function taskRecoveryToast(source, restartTab = false, coldTask = false) 
         console.log('Cold replay', coverage, status.viewport, trace, warning, buffer.baseY,
           buffer.full.match(/Record \d{4}/g)?.length);
         if (coverage === 'incomplete') assert.ok(trace.opening.busy && !trace.opening.page);
-        assert.ok(/Record 2395[\s\S]+Recovery complete[\s\S]+Paused[\s\S]+\/resume[\s\S]+User action required/.test(buffer.full),
+        assert.ok(/Record 2395[\s\S]+Task \d+ recovery complete[\s\S]+TASK_SUSPENDED\/capacity_rate_limit[\s\S]+\/resume[\s\S]+Auto Resume monitoring enabled/.test(buffer.full),
           'History missing before recovery guidance');
         assert.deepEqual(status.work, ['suspended']);
         assert.equal(trace.negotiated, true);

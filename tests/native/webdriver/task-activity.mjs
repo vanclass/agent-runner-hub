@@ -552,16 +552,29 @@ export function taskActivity(source, id = 'task-activity') {
         }
         mark('task-submit');
         await submit(goal);
-        if (id === 'task-control-fault') {
-          // The fault targets an executing Turn. Preparation can itself publish Running.
+        if (id === 'task-control-fault' || id === 'task-menu-resume') {
+          // Both probes need an executing Turn. Preparation can itself publish Running.
           await hub.wait(async () => {
             const { work } = await mountedRunner(browser, 'state');
             return work?.admission === 'admitted' && work.started_event_id > 0;
-          }, 'Missing admitted Task execution before control fault', settlementMs);
+          }, 'Missing admitted Task execution', settlementMs);
           mark('execution-started');
         }
         await capture('running');
         mark('task-running');
+        if (id === 'task-menu-resume') {
+          await interruptTask(hub, read);
+          await capture('suspended');
+          await hub.tabs.openMenu(connection.tab);
+          const resume = '.hub-context-menu [data-context-item="resume"]';
+          await hub.wait(async () => (await hub.dom.state(resume))?.disabled === false, 'Resume unavailable');
+          await hub.dom.click(resume);
+          await capture('running');
+          assert.equal(samples[2].published.workload, samples[1].published.workload);
+          await interruptTask(hub, read);
+          await capture('suspended');
+          return { directory, samples };
+        }
         if (id === 'task-live-output') {
           const marker = path.join(root, 'signals', 'output-' + samples[0].runner);
           const send = async token => {

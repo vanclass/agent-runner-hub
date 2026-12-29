@@ -149,8 +149,7 @@ export class RunnerSession {
   get recoveryFailureDetail() {
     return recoveryDetail(this.control.recovery.failure);
   }
-  private readonly communicationNotice = {};
-  private observationTimeout?: { key: string };
+  private observationNotice?: { key: string };
   private get connectionDiagnostic() {
     return this.control.connectionNotice(this.view.status === 'running' && !this.view.closing, this.installationRoot);
   }
@@ -159,24 +158,17 @@ export class RunnerSession {
     const notifications = this.presentation.notifications;
     if (!this.view.id) return this.process.presentTerminationIssue(notifications);
     const connection = this.connectionDiagnostic;
-    const timeout = this.control.snapshot.state === 'ready'
-      && this.control.snapshot.observationFailure?.code === 'CONTROL_COMPLETION_TIMEOUT';
-    if (connection && !timeout) notifications.publish(connection.source, { text: connection.text });
+    if (connection) notifications.publish(connection.source, { text: connection.text });
     else if (this.replacementReady) notifications.reconcilePresentation(entry =>
       entry.kind === 'replacement' || typeof entry.text === 'object' && entry.text.key === 'lifecycle.connection');
-    const communication = this.view.status === 'running' && !this.view.closing && (!connection || timeout)
-      && (connection?.text ?? this.control.observationDiagnostic);
-    const { features, observationFailure } = this.control.snapshot;
-    const key = timeout && communication ? JSON.stringify([this.control.snapshot.presentationGeneration,
-      this.control.snapshot.runnerSessionId, features?.generation, observationFailure?.requestId]) : undefined;
-    if (this.observationTimeout && this.observationTimeout.key !== key) {
-      notifications.remove(this.observationTimeout);
-      this.observationTimeout = undefined;
+    const observation = !connection && this.view.status === 'running' && !this.view.closing
+      && this.control.observationNotice;
+    if (this.observationNotice && (!observation || this.observationNotice.key !== observation.key)) {
+      notifications.remove(this.observationNotice);
+      this.observationNotice = undefined;
     }
-    if (communication && !timeout) notifications.publish(this.communicationNotice, { text: communication }, true);
-    else notifications.remove(this.communicationNotice);
-    if (communication && key) notifications.publish(this.observationTimeout ??= { key },
-      { text: communication, tone: 'warning' }, true);
+    if (observation) notifications.publish(this.observationNotice ??= { key: observation.key },
+      { text: observation.text, tone: observation.tone }, true);
     this.groupResumes.observe();
     this.control.typedRun.presentInitiations(notifications);
     this.control.recovery.presentNotices(notifications, this.connected && !this.view.closing,
@@ -747,6 +739,7 @@ export class RunnerSession {
       throw new HubError(msg('restart.cleanupFailed'));
     this.releaseTerminalBindings();
     this.groupResumes.dispose();
+    if (this.observationNotice) this.presentation.notifications.remove(this.observationNotice);
     this.presentationTransferred = true;
     this.reports.dispose();
     this.presentation.retireStream();

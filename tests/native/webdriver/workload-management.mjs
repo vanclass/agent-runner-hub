@@ -979,13 +979,21 @@ async function verifyIssueDetachAndRecover(hub, root, tab, record, secondFixture
         + JSON.stringify(readiness));
     return readiness.reference;
   };
-  const next = await secondFixture('selected-actions', 'issue-tab-detach');
+  const next = await secondFixture('selected-actions', 'issue-tab-neighbor');
   const neighbor = await hub.tabs.add('runner');
   await recoverExactInTab(hub, root, exact(next));
   await verifyTabDetach(hub, root, next.original);
   assert.notEqual(tab, neighbor);
   await hub.tabs.select(tab);
   await recoverExactInTab(hub, root, exact(record));
+  const before = await visibleConnection(hub.browser, root);
+  assert.equal(before.snapshot.observation.issue_run_execution_ownership?.status, 'absent');
+  assert.equal(before.snapshot.activity, 'suspended');
+  await hub.tabs.openMenu(tab);
+  const ready = '.hub-context-menu [data-context-item="ready"]';
+  await hub.wait(() => hub.dom.state(ready), 'Retry checkpoint did not offer immediate restart');
+  assert.equal((await hub.dom.state(ready)).text, 'Restart');
+  await hub.dom.key('.hub-context-menu', 'Escape');
   const detached = await verifyTabDetach(hub, root, record.original);
   const exportLabel = async () => {
     await hub.tabs.openMenu(tab);
@@ -997,6 +1005,11 @@ async function verifyIssueDetachAndRecover(hub, root, tab, record, secondFixture
   await recoverLastInTab(hub, root, exact(record));
   const stopped = await visibleConnection(hub.browser, root);
   assert.equal(stopped.snapshot.observation.issue_run_execution_ownership?.status, 'absent');
+  assert.equal(stopped.session, before.session);
+  assert.equal(stopped.snapshot.presentationGeneration, before.snapshot.presentationGeneration);
+  assert.equal(stopped.snapshot.observationFailure ?? null, null);
+  console.log('Retry recovery', { tab, session: stopped.session, generation: stopped.snapshot.presentationGeneration,
+    workload: record.original, activity: stopped.snapshot.activity, serial: stopped.snapshot.observationSerial });
   await hub.wait(async () => (await hub.observations.active())?.sidebar === 'suspended',
     'Recovered Issue was not shown as suspended');
   await hub.tabs.openMenu(tab);

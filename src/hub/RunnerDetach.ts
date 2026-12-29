@@ -10,7 +10,7 @@ export type DetachDecision = { kind: 'eligible'; inspection: DetachInspection; d
   | { kind: 'failed' | 'unavailable'; detail: HubText };
 
 type DetachDelivery = { result: FeatureResult } | { state: 'not-sent' | 'unknown'; requestId?: number; detail?: HubText; recoveryFailure?: true };
-export function detachOutcome(delivery: DetachDelivery, selection: DetachSelection) {
+function detachOutcome(delivery: DetachDelivery, selection: DetachSelection) {
   if (!('result' in delivery)) return delivery.state === 'not-sent' ? 'rejected' : 'unknown';
   const { result } = delivery;
   const reply = record(result.reply) ? result.reply : undefined;
@@ -110,13 +110,15 @@ export class RunnerDetach {
     if (!this.matches(inspection)) return { kind: 'failed', detail: msg('tabMenu.detachStale') };
     return { kind: 'eligible', inspection, detail };
   }
-  async detach(inspection: DetachInspection, recent?: ExportSelection): Promise<DetachDelivery> {
-    if (!this.canDetachInspected(inspection)) return { state: 'not-sent', detail: msg('tabMenu.detachStale') };
+  async detach(inspection: DetachInspection, recent?: ExportSelection):
+    Promise<{ delivery: DetachDelivery; outcome: ReturnType<typeof detachOutcome> }> {
+    let delivery: DetachDelivery = { state: 'not-sent', detail: msg('tabMenu.detachStale') };
+    let outcome: ReturnType<typeof detachOutcome> = 'rejected';
+    if (!this.canDetachInspected(inspection)) return { delivery, outcome };
     this.detachPending = true;
     this.detachInspection = undefined;
     try {
       const { connection, selection } = inspection;
-      let delivery: DetachDelivery = { state: 'not-sent', detail: msg('tabMenu.detachStale') };
       const current = () => same(this.connection.authenticated, connection);
       const started = await this.recovery.release(selection, current, async () => {
         // The opaque claim has no expiry signal in the observation stream.
@@ -127,7 +129,7 @@ export class RunnerDetach {
           return 'rejected';
         }
         delivery = await this.sendDetachFeature(connection, { operation: 'workload.detach', selection });
-        const outcome = detachOutcome(delivery, selection);
+        outcome = detachOutcome(delivery, selection);
         this.uncertainDetach = outcome === 'unknown' ? inspection : undefined;
         const id = 'result' in delivery ? delivery.result.id : delivery.requestId;
         if (outcome !== 'unknown' || id === undefined
@@ -141,8 +143,8 @@ export class RunnerDetach {
         };
       }, recent, inspection.reconcile);
       if (!started && this.recovery.code === 'RECOVERY_SAVE_FAILED')
-        return { state: 'not-sent', detail: recoveryDetail(this.recovery.failure), recoveryFailure: true };
-      return delivery;
+        delivery = { state: 'not-sent', detail: recoveryDetail(this.recovery.failure), recoveryFailure: true };
+      return { delivery, outcome };
     } finally { this.detachPending = false; this.changed(); }
   }
   private async sendDetachFeature(connection: AuthenticatedRunnerConnection, request: DetachRequest): Promise<DetachDelivery> {

@@ -808,6 +808,28 @@ async function detachProjectTask(page, prepare = false) {
   await expect(page.locator('.quick-feedback')).toHaveCount(0);
 }
 
+test('dismissed manual recovery stays dismissed through observation timeout and late rejection', async ({ page }) => {
+  await detachProjectTask(page);
+  await page.evaluate(() => { window.__detach.delayed = true; });
+  await tabAction(row(page), 'recoverLast');
+  const warning = page.locator('.runner-output-diagnostic').filter({ hasText: 'Recovery outcome is unknown' });
+  await warning.locator('.runner-status-toggle').click();
+  await warning.locator('.runner-status-dismiss').click();
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture, id = window.__tabMenuTarget, c = f.sessions.get(id).control;
+    c.observationFailure = { requestId: 501, status: 'timeout', code: 'CONTROL_COMPLETION_TIMEOUT' };
+    await f.publish(id);
+    Object.assign(c.features.results.find(r => r.operation === 'recovery.recover'), {
+      phase: 'completed', state: 'rejected', reply: { reference: window.__detach.reference,
+        recovery_status: 'blocked', outcome_unknown: false, code: 'RECOVERY_IN_USE' },
+    });
+    await f.publish(id);
+  });
+  await expect.poll(async () => (await detachedTask(page))?.state).toBe('detached');
+  await expect(warning).toHaveCount(0);
+  await expect(page.locator('.runner-output-diagnostic')).toContainText('CONTROL_COMPLETION_TIMEOUT');
+});
+
 test('A late Task recovery receipt settles once without a second recovery or reconnect', async ({ page }) => {
   await detachProjectTask(page);
   await page.evaluate(() => { window.__detach.delayed = true; });
@@ -827,6 +849,7 @@ test('A late Task recovery receipt settles once without a second recovery or rec
     await f.publish(id);
   });
   await expect.poll(() => detachedTask(page)).toBeUndefined();
+  await expect(page.locator('.runner-output-diagnostic').filter({ hasText: 'Recovery outcome is unknown' })).toHaveCount(0);
   expect(await page.evaluate(() => window.__detach.recovery.filter(r => r.operation === 'recovery.recover'))).toHaveLength(1);
   await expect(row(page).locator('.status-dot.suspended')).toBeVisible();
 });
@@ -1308,6 +1331,7 @@ for (const [mode, outcome] of [['task-run', 'detached'], ['issue-run', 'detached
       await expect(draft(page)).toHaveValue(instruction);
       await expect(page.getByText('retained.txt', { exact: true })).toBeVisible();
       await expect(target.locator('.status-dot')).toHaveClass(/suspended/);
+      await expect(page.locator('.runner-output-diagnostic').filter({ hasText: 'Recovery outcome is unknown' })).toHaveCount(0);
       expect(await commandLog(page)).toEqual([]);
       await tabAction(target, 'resume');
       await expect.poll(() => commandLog(page)).toEqual([{ id, command: '/resume' }]);
@@ -1333,6 +1357,8 @@ for (const outcome of ['detached', 'not_detached', 'replacement']) test(
     await expect.poll(() => page.evaluate(() => window.__detach.recovery.slice(window.__detach.before)
       .map(r => r.operation))).toEqual(['recovery.current', 'recovery.observe']);
     expect((await saved()).detachedRecovery.state).toBe('detaching');
+    const warning = page.locator('.runner-output-diagnostic').filter({ hasText: 'Detach outcome is unknown' });
+    await expect(warning).toHaveCount(1);
     const menu = await openTabMenu(row(page));
     await expect(menu.locator('[data-context-item="recoverLast"]')).toHaveCount(0);
     await page.keyboard.press('Escape');
@@ -1355,6 +1381,9 @@ for (const outcome of ['detached', 'not_detached', 'replacement']) test(
       await expect.poll(async () => (await saved()).detachedRecovery?.state)
         .toBe(outcome === 'replacement' ? 'detaching' : undefined);
     }
+    await expect(warning).toHaveCount(outcome === 'replacement' ? 1 : 0);
+    if (outcome === 'not_detached')
+      await expect(page.locator('.runner-output-diagnostic')).toContainText(/detach/i);
     expect((await saved()).recovery.reference.issue_run_id).toBe(selection.workload_id);
     expect(await page.evaluate(() => window.__detach.calls.filter(c => c.request.operation === 'workload.detach'))).toHaveLength(1);
   });

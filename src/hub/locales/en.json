@@ -1435,6 +1435,7 @@
     "entry": {
       "freshUnavailable": "Fresh authenticated observation unavailable",
       "observeFailed": "Runner observation {{request}} failed ({{code}})",
+      "observeTimeout": "Runner observation {{request}} timed out ({{code}}). Waiting for a current observation.",
       "commandFailed": "Runner command dispatch failed ({{code}})",
       "referencesPrepared": "References are prepared for another Runner interaction",
       "attentionUnsettled": "Runner attention or suspension is unsettled",

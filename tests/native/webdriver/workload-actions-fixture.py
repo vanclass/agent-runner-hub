@@ -182,6 +182,63 @@ def seed(root, identity, *, include_settlement, project_only=False, recovery_acc
     return record
 
 
+def seed_issue_retry(issue_root, target):
+    from runner.configuration.target_scm import TargetScmIdentity
+    from runner.issue_run.owners import IssueRunArtifactStore, IssueRunPathAuthority
+    from runner.issue_run.state import digest_json, load_issue_run_state
+    from runner.issue_run.state_codec import encode_issue_run_state
+    from runner.issue_run.state_model import IssueRunArtifactRef, IssueRunLease, IssueRunRoleInvocationRecord, IssueRunWorkGroup
+    from runner.issue_run.worker_reasoning import resolve_groups
+
+    state = load_issue_run_state(issue_root)
+    state.lifecycle.stage, state.lifecycle.status = "work_groups_audited", "work_groups_ready"
+    state.front_end.phase = "WORK_GROUPS_READY"
+    state.persistence.state_revision = 1980
+    groups = state.work_group_collection.work_groups
+    for index in range(1, 23):
+        group = IssueRunWorkGroup(f"WG{index}", worker_reasoning_tier="medium", target=TargetScmIdentity(**target))
+        group.instruction_digest = "a" * 64
+        groups.append(group)
+    authorities = resolve_groups(state.worker_reasoning, groups)
+    for group in groups:
+        group.worker_reasoning = authorities[group.work_group_id]
+    execution = groups[2].execution
+    control = execution.stage_control
+    control.status = "retry_in_progress"
+    payload = {"schema_version": "issue-run-stage-suspension-v2", "issue_run_id": issue_root.name,
+               "work_group_id": "WG3", "candidate_generation": 1, "operation": "candidate_review",
+               "cause": "network_transport", "classification": "network_transport",
+               "execution_terminal_evidence": {"failure_detail": "Connection reset"}}
+    control.suspension_id = payload["suspension_id"] = digest_json(payload)
+    payload["authority_digest"] = digest_json(payload)
+    store = IssueRunArtifactStore(issue_root, IssueRunPathAuthority())
+    path, digest = store.write_json("hub/WG3.json", payload)
+    control.suspension_path, control.suspension_digest = path, digest
+    state.artifact_registry.artifacts["issue_run_stage_suspension:" + control.suspension_id] = IssueRunArtifactRef(
+        "issue_run_stage_suspension", path, digest, payload["schema_version"])
+    execution.persistence.state_revision = 116
+    action = execution.action_authority
+    action.work_group_id, action.candidate_generation = "WG3", 1
+    action.status, action.action, action.action_id = "reserved", "INVOKE_REVISION_REVIEW", "review"
+    active = execution.active_operation
+    active.active_invocation_id, active.active_role = "prepared", "reviewer_revision"
+    active.active_owner_id = "issue-run-mutation:" + issue_root.name
+    active.active_lease_stage, active.active_lease_token = "role_invocation:prepared", "token"
+    active.leases[active.active_lease_stage] = IssueRunLease(
+        stage=active.active_lease_stage, token="token", owner_id=active.active_owner_id, holder_id="prepared")
+    state.ownership.lineage.append({"claim_id": "prior", "event": "released", "runner_session_id": "historical-issue-1"})
+    state.role_execution.role_invocations.append(IssueRunRoleInvocationRecord(
+        "v1", "prepared", "reviewer_revision", "reviewer_revision", work_group_id="WG3",
+        delivery_action_id="review", delivery_claim_id="prior", candidate_generation=1,
+        prepared_state_revision=116, lease_stage=active.active_lease_stage,
+        lease_holder_id="prepared", fencing_token="token"))
+    dump_json(IssueRunPaths(issue_root).state_path, encode_issue_run_state(state))
+    restored = load_issue_run_state(issue_root)
+    assert len(restored.work_group_collection.work_groups) == 22
+    prepared = restored.role_execution.role_invocations[-1]
+    assert not prepared.delivery_admitted and not prepared.started_at
+
+
 def seed_issue_pause(issue_root, session_id):
     from runner.issue_run.aggregate import claim_issue_run, release_issue_run_claim
     from runner.issue_run.mutation import IssueRunMutationAuthority
@@ -325,12 +382,16 @@ def run(root, identity, operation, args):
             seed_issue_pause(issue, identity)
             (issue / "terminal_history.txt").write_bytes(
                 "".join(f"Earlier diagnostic {index:03d}\n" for index in range(100)).encode())
-        if args == ["issue-tab-detach"]:
+        if args in (["issue-tab-detach"], ["issue-tab-neighbor"]):
             from runner.recovery.lifecycle import observe_lifecycle
             from runner.workload_management.actions import WorkloadActionDiscovery
 
             storage = RunnerStoragePaths(root)
-            seed_issue_pause(storage.resolve_issue_run_root(record["original"]), identity)
+            issue = storage.resolve_issue_run_root(record["original"])
+            if args == ["issue-tab-detach"]:
+                seed_issue_retry(issue, record["target"])
+            else:
+                seed_issue_pause(issue, identity)
             rows, diagnostics, complete = WorkloadActionDiscovery(storage).recover("issue_runs", None, None)
             candidate = next((row for row in rows if row["workload"]["identity"] == record["original"]), {})
             reference = candidate.get("reference") if candidate.get("eligible") else None

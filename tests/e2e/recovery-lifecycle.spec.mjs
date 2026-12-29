@@ -33,6 +33,32 @@ test('Direct successor retains the outstanding recovery receipt through startup'
     saved: { reference: observed.reference, runMode: 'pure-direct-run', state: 'eligible' } });
 });
 
+for (const status of ['recovered', 'blocked']) test('late startup receipt settles the original uncertainty ' + status, async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async status => {
+    const { RunnerRecovery } = await import('/src/hub/RunnerRecovery.ts');
+    const { RunnerStatusNotifications } = await import('/src/hub/RunnerStatusNotifications.ts');
+    const notes = new RunnerStatusNotifications();
+    const reference = { version: 1, family: 'task-run', repository_namespace: 'repo', task_number: '4', task_workload_id: 't4' };
+    const recovery = new RunnerRecovery({ reference, runMode: 'task-run', state: 'eligible' }, true, {
+      completionMs: 1000, submit: async () => ({ state: 'submitted', generation: 5, id: 12 }),
+    }, () => recovery.presentNotices(notes, true));
+    const receipt = { id: 12, operation: 'recovery.recover', feature: 'recovery', phase: 'queued',
+      state: 'outcome-unknown', code: 'CONTROL_COMPLETION_TIMEOUT' };
+    const snapshot = { generation: 5, recovery: { version: 1, operations: [receipt.operation],
+      families: ['task-run'] }, results: [receipt] };
+    recovery.observe(snapshot, true, true);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const before = notes.entries.filter(e => e.uncertainty).length;
+    Object.assign(receipt, { phase: 'completed', state: status === 'blocked' ? 'rejected' : 'accepted',
+      reply: { reference, run_mode: 'task-run', recovery_status: status, outcome_unknown: false, code: 'RECOVERY_IN_USE' } });
+    recovery.observe(snapshot, true, true);
+    await Promise.resolve();
+    return { before, outcome: recovery.outcome, after: notes.entries.filter(e => e.uncertainty).length };
+  }, status);
+  expect(result).toEqual({ before: 1, after: 0, outcome: status });
+});
+
 test('Pure Direct distinguishes the same code on current and recover', async ({ page }) => {
   await page.goto('/');
   const results = await page.evaluate(async () => {

@@ -166,9 +166,16 @@ export class RunnerControl {
   get observationDiagnostic(): HubText {
     const failure = this.snapshot.observationFailure;
     if (failure?.decodeError) return failure.decodeError;
-    return failure ? msg('runtime.entry.observeFailed', {
+    return failure ? msg(failure.status === 'timeout' ? 'runtime.entry.observeTimeout' : 'runtime.entry.observeFailed', {
       request: failure.requestId, code: failure.code ?? failure.status,
     }) : this.refreshDiagnostic;
+  }
+  get observationNotice() {
+    const { state, presentationGeneration, runnerSessionId, features, observationFailure } = this.snapshot;
+    const text = this.observationDiagnostic;
+    if (!text || state !== 'ready') return;
+    return { text, key: JSON.stringify([presentationGeneration, runnerSessionId, features?.generation,
+      observationFailure?.requestId]), tone: observationFailure?.status === 'timeout' ? 'warning' as const : undefined };
   }
   get communicationDiagnostic(): HubText {
     const { state, detail } = this.snapshot;

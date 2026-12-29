@@ -414,6 +414,40 @@ test('failed tab retains its exit and output after Hub reload before Recover', a
   await expect(page.getByRole('button', { name: 'Recover', exact: true })).toBeEnabled();
 });
 
+test('restored adoption settles only the exact workload while live observation remains independent', async ({ page }) => {
+  const target = 'task-run:project-exact:1:exact-work-1';
+  const other = 'task-run:project-exact:2:exact-work-2';
+  const incidents = [
+    { id: 'a'.repeat(36), text: 'First uncertain', uncertainty: 'adoption', workloadTarget: target },
+    { id: 'b'.repeat(36), text: 'Second uncertain', uncertainty: 'adoption', workloadTarget: other },
+    { id: 'c'.repeat(36), text: 'Definitive failure', recoveryTarget: target, kind: 'recovery' },
+    { id: 'd'.repeat(36), text: 'Pending release', uncertainty: 'detach', workloadTarget: target },
+  ];
+  await seed(page, [restoreRecords[2]], { recoveryContexts: contexts }, [{ incidents }]);
+  await page.locator('.runner-row .nav-row').click();
+  const card = hasText => page.locator('.runner-output-diagnostic').filter({ hasText });
+  await expect.poll(() => calls(page)).toHaveLength(1);
+  await expect(card('First uncertain')).toHaveCount(0);
+  for (const { text } of incidents.slice(1)) await expect(card(text)).toHaveCount(1);
+  await expect.poll(async () => (await saved(page)).tabs[0].incidents.map(i => i.id))
+    .toEqual(incidents.slice(1).map(i => i.id));
+  const observe = requestId => page.evaluate(async requestId => {
+    const f = window.__nativeFixture, c = f.sessions.get('pty-1').control;
+    c.observationFailure = requestId ? { requestId, status: 'timeout', code: 'CONTROL_COMPLETION_TIMEOUT' } : null;
+    await f.publish('pty-1');
+  }, requestId);
+  await observe(801);
+  await card('801').locator('.runner-status-toggle').click();
+  await card('801').locator('.runner-status-dismiss').click();
+  await observe(801);
+  await expect(card('801')).toHaveCount(0);
+  await observe(802);
+  await expect(card('802')).toHaveCount(1);
+  await observe(null);
+  await expect(card('802')).toHaveCount(0);
+  for (const { text } of incidents.slice(1)) await expect(card(text)).toHaveCount(1);
+});
+
 test('manual Task recovery admits publication without another instruction', async ({ page }) => {
   const task = contexts[2];
   await seed(page, [restoreRecords[2]], { recoveryContexts: [task], captureHubLog: true });
@@ -1143,7 +1177,11 @@ for (const state of ['detached', 'detaching', 'recovering']) test(
   const exact = { ...contexts[2], observation: { terminal: false } };
   const detachedRecovery = { reference: exact.reference, state };
   const connected = { runMode: 'task-run', state: 'eligible', ...(state === 'detaching' && { reference: exact.reference }) };
-  await seed(page, [connected], { recoveryContexts: [exact] }, [{ detachedRecovery }]);
+  const incidents = state === 'detached' ? [] : [{
+    id: 'e'.repeat(36), text: 'Unconfirmed operation', workloadTarget: 'task-run:project-exact:1:exact-work-1',
+    uncertainty: state === 'detaching' ? 'detach' : 'manual',
+  }];
+  await seed(page, [connected], { recoveryContexts: [exact] }, [{ detachedRecovery, incidents }]);
   const initial = (await saved(page)).tabs[0];
   const settled = { ...detachedRecovery, state: state === 'detaching' ? 'detached' : state };
   await expect.poll(async () => (await saved(page)).tabs[0]).toMatchObject({
@@ -1154,13 +1192,14 @@ for (const state of ['detached', 'detaching', 'recovering']) test(
   const target = page.locator('.runner-row');
   await expect(target.locator('.status-dot')).toHaveClass(/idle/);
   expect((await saved(page)).tabs[0]).toMatchObject({ id: initial.id, installationRoot: initial.installationRoot,
-    detachedRecovery: settled });
+    detachedRecovery: settled, incidents: state === 'recovering' ? incidents : [] });
   expect(await calls(page)).toEqual([]);
   await tabAction(target, 'recoverLast');
   await expect.poll(() => calls(page)).toEqual([{ operation: 'recovery.recover', api_version: 1,
     reference: exact.reference, connection_generation: 1 }]);
   await expect.poll(async () => (await saved(page)).tabs[0].recovery?.reference).toEqual(exact.reference);
   expect((await saved(page)).tabs[0].detachedRecovery).toBeUndefined();
+  expect((await saved(page)).tabs[0].incidents.some(i => i.uncertainty)).toBe(false);
 });
 
 for (const [disposition, terminal, authoritative, ownership, eligibility] of [

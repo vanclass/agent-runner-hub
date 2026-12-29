@@ -3,7 +3,7 @@ import { autoResumeOff } from './runnerControl';
 import { controlTiming, submitRunnerFeature, type AuthenticatedRunnerConnection } from './runnerControlTransport';
 import type { FeatureResult, FinalizeRequest } from './runnerConfigContract';
 import { operationFailed } from './runnerWork';
-import { detachOutcome, type DetachInspection } from './RunnerDetach';
+import type { DetachInspection } from './RunnerDetach';
 import { record, same, workloadDetail } from './runnerConfigContract';
 import type { RunnerSession } from './RunnerSession';
 import { runnerOwnsPresentation, submissionOutcome } from './runnerSubmission';
@@ -23,24 +23,18 @@ export type TabWorkAction = keyof typeof commands;
 
 export async function detachTabWork(session: RunnerSession, inspection: DetachInspection, recent?: ExportSelection) {
   const { control, quick } = session;
-  const { selection, connection } = inspection;
+  const { connection } = inspection;
   const reference = control.detachments.reference;
-  const exact = reference?.family === 'task-run' && selection.run_mode === reference.family
-    ? reference.task_workload_id === selection.workload_id
-    : reference?.family === 'issue-run' && selection.run_mode === reference.family
-      && reference.issue_run_id === selection.workload_id;
   const serial = control.snapshot.observationSerial;
-  const delivery = await control.detachments.detach(inspection, recent);
+  const { delivery, outcome } = await control.detachments.detach(inspection, recent);
   const sameConnection = () => same(connection, control.authenticatedConnection);
-  if (!sameConnection() && ('result' in delivery || delivery.state !== 'not-sent')) return;
+  if (!sameConnection()) return;
   const result = 'result' in delivery ? delivery.result : undefined;
   const detail = result ? workloadDetail(result) : 'detail' in delivery ? delivery.detail : undefined;
-  const outcome = detachOutcome(delivery, selection);
   if (outcome === 'detached') {
-    session.presentation.notifications.remove(control.detachments);
     quick.feedback.showCommandDetail('');
     const detached = control.recovery.lastDetachedTask;
-    if (detached?.project && same(detached.reference, reference) && same(connection, control.authenticatedConnection)
+    if (detached?.project && same(detached.reference, reference)
       && control.snapshot.features?.workloadActions?.operations.includes('workload.settle'))
       void settlementCandidate(detached, connection, session.installationRoot);
     return;
@@ -51,18 +45,19 @@ export async function detachTabWork(session: RunnerSession, inspection: DetachIn
     return quick.feedback.showCommandDetail(detail ? msg('tabMenu.detachFailedDetail', { detail })
       : (notSent && delivery.detail) || msg('tabMenu.detachFailed'));
   }
-  const notice = control.detachments;
-  quick.feedback.showCommandDetail(detail ? msg('tabMenu.detachUnknownDetail', { detail }) : msg('tabMenu.detachUnknown'), notice);
-  if (!sameConnection() || control.snapshot.state !== 'ready') return;
+  const intent = control.recovery.lastDetached;
+  if (intent?.state !== 'detaching' || !same(intent.reference, reference)) return;
+  const message = detail ? msg('tabMenu.detachUnknownDetail', { detail }) : msg('tabMenu.detachUnknown');
+  control.recovery.reportDetach(intent, message);
   if (!control.observationFresh || serial === control.snapshot.observationSerial)
     await control.fresh().catch(() => {});
-  if (!sameConnection() || !exact || !reference) return;
-  const ownership = await control.recovery.inspectOwnership(reference);
+  if (!sameConnection() || control.recovery.lastDetached !== intent) return;
+  const ownership = await control.recovery.inspectOwnership(intent.reference);
   if (!sameConnection() || !ownership) return;
-  quick.feedback.showCommandDetail(msg('tabMenu.detachOwnership', {
-    result: detail ? msg('tabMenu.detachUnknownDetail', { detail }) : msg('tabMenu.detachUnknown'),
+  control.recovery.reportDetach(intent, msg('tabMenu.detachOwnership', {
+    result: message,
     ownership: msg(ownership === 'available' ? 'tabMenu.detachRecoveryAvailable' : 'tabMenu.detachRecoveryInUse'),
-  }), notice);
+  }));
 }
 
 function approvalAvailable(control: Pick<RunnerSession['control'], 'snapshot' | 'recovery'>) {
