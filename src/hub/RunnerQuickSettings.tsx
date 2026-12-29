@@ -19,7 +19,8 @@ function setupSetting({ pendingProduct, quick, control, view }: Pick<RunnerSessi
     contents: <div className="quick-startup-note">
       <p role="status">{pendingProduct.product} · {status}</p>
       {pendingProduct.mode === 'language-run' && quick.initializationFailed && <>
-        <p>{t(language.available ? 'language.setup' : 'language.unsupported')} {language.error}</p>
+        <p>{t(language.available ? 'language.setup' : 'language.unsupported')}</p>
+        {language.error && <details><summary>{t('workloads.technicalDetails')}</summary>{language.error}</details>}
         {snapshot.observationFailure && <p>{t('lifecycle.observationDiagnostic', {
           request: snapshot.observationFailure.requestId,
           code: snapshot.observationFailure.code ?? snapshot.observationFailure.status,
@@ -30,8 +31,9 @@ function setupSetting({ pendingProduct, quick, control, view }: Pick<RunnerSessi
           try { if (await releaseForLanguage(control)) quick.retryMode(); }
           catch (error) { language.report(error); }
         }}>{t('quick.releaseContext')}</button>}
-        <button disabled={control.busy} onClick={() => quick.retryMode()}>{t('language.refresh')}</button>
       </>}
+      {quick.initializationFailed && <button disabled={control.busy}
+        onClick={() => quick.retryMode()}>{t('language.refresh')}</button>}
     </div> };
 }
 
@@ -40,7 +42,7 @@ export function RunnerQuickSettings({ session, returnToProduct }: { session: Run
   const { control, quick } = session, { config } = control, { confirmation } = quick;
   const follow = () => session.presentation.pages.follow();
   const language = control.snapshot.observation?.run_mode === 'language-run' || control.language.confirming;
-  const readOnly = !!session.pendingProduct || language;
+  const readOnly = !!session.pendingProduct || control.language.confirming;
   useEffect(() => {
     if (!readOnly && config.supportsRoles && !config.roles) config.prepareOptions();
   }, [config, readOnly, i18n.language]);
@@ -77,6 +79,7 @@ export function RunnerQuickSettings({ session, returnToProduct }: { session: Run
         void session.roles.select(row, restart);
       } } : undefined}
     product={product} design={product ? undefined : design} locationLabel={locationLabel}
+    boundLanguage={language}
     busy={pending || session.roles.pending || !!setup?.busy} unavailable={readOnly || !session.actions.quickSettings || session.roles.pending}
     releaseNotice={key => config.capability?.reservation_consent === true && config.settingApplication(key) === 'reservation'}
     blocked={key => tr(session.actions.setting(key).reason) || undefined}

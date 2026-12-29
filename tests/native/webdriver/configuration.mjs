@@ -498,8 +498,20 @@ export function designSelection(runnerRoot, project = 'AgentRunnerHub', discuss 
           }, 'Design Advisor work', subagentCompletionMs);
           assert.equal(work.outcome, 'succeeded', work.code);
           assert.equal(work.work_id?.role_id, 'design_advisor');
-          await hub.wait(() => browser.execute(() => document.querySelector('.xterm-rows')
-            ?.textContent.includes('Navigation:')), 'Advisor response in terminal');
+          const terminal = () => browser.execute(() => document.querySelector('.xterm-rows').textContent);
+          const completed = await hub.wait(async () => {
+            const output = await terminal();
+            return /(?:턴\s*완료|Turn\s*completed)/i.test(output) && output;
+          }, 'Advisor completion in terminal', 65000);
+          await open();
+          await hub.chooseQuickLabel('Refresh domains');
+          const refreshed = await hub.wait(async () => (await snapshot()).results.find(item =>
+            item.command === '/subject --list' && item.id > receipt.id && item.phase === 'completed'),
+            'Discovery after consultation', 65000);
+          assert.equal(refreshed.state, 'accepted', refreshed.code);
+          await close();
+          assert.equal(await terminal(), completed, 'Refreshing Design appended terminal output');
+          assert.match(completed, /Navigation[：:][\s\S]*(?:사용량|Usage)/i);
           await hub.draft('runner', '/brief');
           await hub.submit('runner');
           const brief = await hub.wait(async () => (await snapshot()).results.find(item =>

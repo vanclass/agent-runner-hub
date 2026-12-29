@@ -46,7 +46,7 @@
   "language": {
     "responseHint": "No separate answer was retained. Check the proposal and preparation review.",
     "title": "Language Concepts",
-    "input": "Choose a concept operation, then send ordinary text to the Advisor. Use the buttons for decisions.",
+    "input": "Open Language Concepts in Quick Settings to choose a concept, review or restore a discussion.",
     "unsupported": "Restart Runner with Language Run v1, Product Work and Interaction support.",
     "setup": "Check the Codex account, Git Product registration and reviewed Korean library.",
     "domain": "Korean system copy",
@@ -1756,7 +1756,7 @@
     "productStarting": "Verifying the registered Product in Runner…",
     "productOpened": "Check setup in the new Hub tab",
     "productUnknown": "Tab creation is unconfirmed. Check Hub before retrying.",
-    "productFailed": "Could not verify the Project and Product. Close this tab, check the registration and try again from Product Settings.",
+    "productFailed": "Could not verify the Project and Product. Check the registration and refresh the setup.",
     "productUnavailable": "Open a registered Product after settings finish loading. Pending registrations cannot run.",
     "existingDesign": "Existing",
     "newDesign": "New",

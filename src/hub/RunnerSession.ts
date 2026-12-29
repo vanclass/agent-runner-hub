@@ -257,8 +257,7 @@ export class RunnerSession {
       get compose() {
         return (!session.pendingProduct || session.pendingProduct.mode === 'language-run'
           && (session.control.config.progress?.state === 'pending-interaction' || session.foregroundInteraction))
-          && !(session.control.snapshot.observation?.run_mode === 'language-run'
-            && (session.foregroundInteraction || session.control.language.confirming))
+          && !control.language.confirming
           && session.submission.canCompose;
       },
       get brief() {

@@ -134,6 +134,10 @@ export function submissionOutcome(control: RunnerControl, receipt: SubmissionRec
     }
     const rejected = receipt.state === 'completed' && (receipt.result?.state !== 'accepted'
       || operationFailed(receipt.result.task_operation));
+    if (rejected && receipt.result?.code === 'LANGUAGE_TYPED_REQUEST_REQUIRED')
+      return { state: 'rejected' as const, detail: msg('language.input') };
+    if (rejected && receipt.result?.code === 'DESIGN_SUBJECT_REQUIRED')
+      return { state: 'rejected' as const, detail: msg('quick.designDraft') };
     const task = receipt.result?.task_operation?.task_number ?? receipt.taskNumber;
     return { state: rejected ? 'rejected' as const
       : receipt.state === 'completed' ? 'delivered' as const : receipt.state,

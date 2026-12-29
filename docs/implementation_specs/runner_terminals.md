@@ -362,6 +362,8 @@ Work admission is per advertised operation and selected known mode, including su
 
 ### Design Run
 
+Sending ordinary text before selecting a Design or Art subject opens the existing selector. The composer retains text and attachments. Selection does not submit them. Opening and refreshing the inventory use Runner's local control listing, which returns rows without printing a successful summary. Explicit terminal commands retain their own results.
+
 Use the [Project row menu](project_management.md#product-execution) to start either Product mode. The tab keeps its own ID and editable name. Its additional [label](../../src/hub/RunnerTabIdentity.ts) follows the authenticated Product, domain, selected concepts and operation. For a registered concept, Runner owns the choice between a fresh design and modification.
 
 The session's [Design selection](../../src/hub/DesignSelection.tsx) uses [Quick Settings](runner_session_config.md#runner-quick-settings) for a registered Project. Opening Design requests `/subject --list` on demand. [RunnerCommands](../../src/hub/RunnerCommands.ts) retains the completed subject rows within the authenticated session, connection generation, Provider, mode and Project binding. Refresh after changing DKL or concepts externally. Quick Settings shows registered concepts with their applicability. Select a domain for initial registration or an individual concept for Runner's operation prompt. Add concept sends `/subject DOMAIN +ID` with optional `from SOURCE`. A proposal remains provisional through discussion. Review the affected concepts and any scope-only change before Run. The authenticated `design_run` supplies binding, selection, inheritance, scope, registration and reference integrity. Runner can decline a change to a bound discussion. Inspect changed, missing or unsupported references in Design before choosing a repair in the composer.
@@ -381,6 +383,10 @@ After interruption use `/resume` in the original discussion or an empty one with
 See [mounted interaction fixtures](../../tests/e2e/design-run.spec.mjs), [native receipts](../../src-tauri/src/desktop_terminal/run_tests.rs) and the [installed Runner probe](../../tests/native/webdriver/configuration.mjs).
 
 ### Language Run
+
+The current authenticated discussion supplies consultation readiness and the checkpoint for Work submission. A saved discussion can have an identity before its documents are available. Use Restore discussion to load it. While restoration is required the selector withholds unavailable detail requests. A review or interruption that still permits consultation accepts ordinary input. The Hub sends decisions through structured Language operations and checks approval again before requesting confirmation.
+
+During a bound discussion, Runner can advertise `dialogue_input` even when fresh work is unavailable. The composer sends text with the current Language checkpoint and leaves draft attachments for a fresh turn. [Work delivery](../../src/hub/runnerWork.ts) handles these message receipts in Subagent, Design, Art and Language tabs separately from Advisor execution. Delivery alone cannot authorize Run or registration.
 
 Restart the serving Runner after installing Language Run v1 with superseded-document protection. [Product entry](project_management.md#product-execution) checks discovery, Work discussion identities and Interaction support before configuration. Codex account, Git registration and the reviewed Korean library are independent runtime requirements. [Binding](../../src/hub/RunnerLanguage.ts) verifies the selected key and registration, echoes the opaque Product binding and checks the resulting observation. A replacement Runner needs the same Product binding again.
 

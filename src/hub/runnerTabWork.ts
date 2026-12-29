@@ -81,7 +81,9 @@ export function projectTabWork(control: Pick<RunnerSession['control'], 'snapshot
       && (observation?.run_mode !== 'design-run' && observation?.run_mode !== 'art-run'
         || control.commands.productReady && !control.work.hasUnresolvedAttempts),
     interrupt: enabled('interrupt'),
-    resume: observation?.run_mode !== 'language-run' && !designBusy && (observation?.run_mode !== 'task-run' || taskFree) && enabled('resume'),
+    resume: observation?.run_mode !== 'language-run' && !designBusy && (observation?.run_mode !== 'task-run' || taskFree)
+      && (observation?.run_mode !== 'design-run' || !!observation.design_run?.domain)
+      && (observation?.run_mode !== 'art-run' || !!observation.art_run?.operation) && enabled('resume'),
     report: observation?.run_mode === 'issue-run' && !!control.authenticatedConnection && taskFree && enabled('report')
       && (observation.issue_run_execution_ownership ?? observation.issue_run_execution)?.issue_run_id || undefined,
     finalize: !!control.authenticatedConnection && taskFree && enabled('finalize') && approvalAvailable(control),

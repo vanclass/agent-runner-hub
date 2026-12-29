@@ -110,7 +110,7 @@ const outcome = (page, id, value) => page.evaluate(({ id, value }) => {
   window.__nativeFixture.sessions.get(id).design.outcome = value;
 }, { id, value });
 
-test('Design messages reach Runner without a Hub subject prerequisite', async ({ page }) => {
+test('Design opens selection and preserves an unsent draft until a subject is ready', async ({ page }) => {
   await transport(page, undefined, { auto: true, work: true, quick: true, brief: true,
     runResult: 'pending', workMode: 'succeeded', design: {} });
   await configure(page);
@@ -119,9 +119,12 @@ test('Design messages reach Runner without a Hub subject prerequisite', async ({
   await send(page, 'Start with typography');
   await expect(quickField(page, 'Design')).toHaveText('—');
   const instructions = () => page.evaluate(() => window.__nativeFixture.deliveredSets.map(r => r.instruction));
-  await expect.poll(instructions).toEqual(['Start with typography']);
-  await expect(input(page)).toHaveValue('');
+  await expect(quickMenu(page)).toBeVisible();
+  await expect(input(page)).toHaveValue('Start with typography');
+  expect(await instructions()).toEqual([]);
+  await page.keyboard.press('Escape');
   await chooseQuick(page, 'Design', 'web-app-ui New');
+  await input(page).press('Enter');
   await send(page, 'Review');
   await expect.poll(instructions).toEqual(['Start with typography', 'Review']);
   await expect(page.locator('.xterm-rows')).toContainText('Advisor response');

@@ -17,7 +17,6 @@ export class RunnerLanguage {
     if (!this.target) return;
     return { mode: 'language-run', product: this.target.product, registration: this.target.product_id, members: this.members };
   }
-  private verified?: LanguageView;
   private turn?: { attempt: WorkAttempt; view: LanguageView };
   private pending?: symbol;
   private waiting = false;
@@ -39,20 +38,15 @@ export class RunnerLanguage {
   get capability() { return this.connection.snapshot.features?.languageRun; }
   get busy() { return !!this.pending; }
   get confirming() { return this.waiting; }
-  get current() {
+  get view() {
     if (!this.session || this.connection.authenticated?.runnerSessionId !== this.session) return;
     return languageView(this.connection.snapshot, this.target);
   }
-  get view() {
-    const current = this.current;
-    if (current && this.verified && sameDraft(current, this.verified) && current.state === this.verified.state)
-      return { ...current, consultation_ready: current.consultation_ready ?? this.verified.consultation_ready };
-    return current;
-  }
   get canConsult() {
     const view = this.view;
-    return !this.busy && this.progress !== 'accepted' && this.progress !== 'executing'
-      && !!view?.operation && view.consultation_ready === true && !this.connection.snapshot.observation?.attention.account_setup_required;
+    const observation = this.connection.snapshot.observation;
+    return !!view && !this.confirming && !observation?.attention.account_setup_required
+      && (view.consultation_ready === true || observation?.execution.work_disposition === 'dialogue_input');
   }
   get progress() {
     const turn = this.turn, view = this.view;
@@ -75,21 +69,17 @@ export class RunnerLanguage {
   }
 
   observe() {
-    if (this.verified && (!sameDraft(this.verified, this.current) || this.verified.state !== this.current?.state))
-      this.verified = undefined;
     if (!this.connection.authenticated || this.connection.authenticated.runnerSessionId !== this.session) {
-      this.verified = undefined;
       this.prompt = undefined;
       this.turn = undefined;
     }
   }
 
   private async reobserve() {
-    this.verified = undefined;
     const origin = this.connection.authenticated;
     await this.fresh();
     if (!origin || !same(origin, this.connection.authenticated)) throw Error(refresh);
-    return this.verified = this.current;
+    return this.view;
   }
 
   async bind(project: string, request: ProductRun, current: () => boolean) {
@@ -220,7 +210,7 @@ export class RunnerLanguage {
 
   read(view: LanguageView, request: LanguageRequest) {
     return this.perform(async () => {
-      const current = () => sameDraft(view, this.current) && view.state === this.current?.state;
+      const current = () => sameDraft(view, this.view) && view.state === this.view?.state;
       if (!current()) throw Error(refresh);
       const origin = this.connection.authenticated;
       const doc = await readLanguageDocument(view, request, page => this.send(page), () =>
@@ -252,14 +242,10 @@ export class RunnerLanguage {
   async consult(submit: (checkpoint: string) => Promise<WorkAttempt>) {
     const view = this.view;
     if (!view || !this.canConsult) throw Error(refresh);
-    const attempt = await this.perform(async () => {
-      const fresh = await this.reobserve();
-      if (!fresh || !sameDraft(view, fresh) || !fresh.consultation_ready) throw Error(refresh);
-      const attempt = await submit(fresh.checkpoint);
-      this.turn = { view, attempt };
-      return attempt;
-    });
-    if (!attempt) throw Error(this.error || refresh);
+    if (this.connection.snapshot.observation?.execution.work_disposition === 'dialogue_input')
+      return submit(view.checkpoint);
+    const attempt = await submit(view.checkpoint);
+    this.turn = { view, attempt };
     void this.finishTurn(attempt);
     return attempt;
   }

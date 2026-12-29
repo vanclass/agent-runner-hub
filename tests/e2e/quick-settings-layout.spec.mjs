@@ -26,7 +26,7 @@ test('Quick Settings keep a crowded Runner composer reachable at narrow native-s
 });
 
 test('Quick Settings use the same seven menus on both surfaces for equivalent selections', async ({ page }) => {
-  const extraAccount = { extraAccount: 'another' };
+  const extraAccount = { extraAccount: 'another', current: { automatic_art_director: true } };
   await restore(page, [null], { startupConfig: { 'pty-1': extraAccount, 'pty-2': extraAccount },
     singleEntry: { provider: 'codex', runMode: 'task-run',
     execution: { account: { agent_id: 'codex', profile_name: 'first' }, model: 'm0', modelProvider: 'codex',

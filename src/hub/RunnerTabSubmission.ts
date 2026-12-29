@@ -39,7 +39,7 @@ export class RunnerTabSubmission {
   private workSubmissionsPending = 0;
   private executingProduct: boolean | WorkAttempt = false;
   private readonly receipts = new Map<SubmissionReceipt, { input: ReturnType<PendingInputs['begin']>; selection?: RunnerReferenceSelection;
-    detail: RunnerView['detail'] }>();
+    detail: RunnerView['detail']; draftRevision?: number }>();
   private draftRevision = 0;
   private latestTicket?: string;
 
@@ -95,6 +95,16 @@ export class RunnerTabSubmission {
       presentSubmission(this.presentation.notifications, this.control, receipt, view.name);
   }
 
+  private readonly blocked = new Map<string, { resolved: () => boolean }>();
+
+  private unavailable(operation: string, reason: HubError, resolved: () => boolean) {
+    const condition = this.blocked.get(operation) ?? { resolved };
+    this.blocked.set(operation, condition);
+    this.presentation.notifications.publish(condition,
+      { text: msg('lifecycle.submissionBlocked', { reason: reason.text }) }, true);
+    this.host.changed();
+  }
+
   private submissionBlocked(reason: unknown, input?: ReturnType<PendingInputs['begin']>) {
     const { disposed, view } = this.host.read();
     if (!disposed && !this.process.exited && !view.closing && view.status !== 'failed') {
@@ -114,6 +124,11 @@ export class RunnerTabSubmission {
     } catch (reason) { this.submissionBlocked(reason); }
   }
   observe() {
+    for (const [key, condition] of this.blocked) {
+      if (!condition.resolved()) continue;
+      this.presentation.notifications.remove(condition);
+      this.blocked.delete(key);
+    }
     if (this.inputs.uncertain) {
       this.inputs.reconcile(() => this.control);
       if (this.inputs.uncertain) this.presentation.notifications.publish(this.inputs,
@@ -135,6 +150,13 @@ export class RunnerTabSubmission {
       if (this.control.typedRun.holdsDesign(submission.input.ticket)) continue;
       this.inputs.finish(submission.input);
       this.receipts.delete(receipt);
+      if ('notSent' in receipt && receipt.instruction && submission.draftRevision === this.draftRevision
+        && (state === 'not-sent' || state === 'rejected' && receipt.work?.admission !== 'admitted')) {
+        this.setDraft(receipt.instruction);
+        selection?.finishSubmission();
+        this.releaseSelection(selection, this.draftRevision);
+        continue;
+      }
       if (this.latestTicket === submission.input.ticket) this.host.patch({ detail });
       selection?.finishSubmission();
       selection?.dispose();
@@ -157,13 +179,19 @@ export class RunnerTabSubmission {
     const { text, command, name, workCommand } = intent;
     const empty = intent.kind === 'empty';
     if (!this.canCompose) { this.submissionBlocked(new HubError(msg('runtime.session.inputUnavailable'))); return; }
-    if (!foreground && this.control.snapshot.observation?.run_mode === 'language-run'
-      && (briefRun || (!command && !this.control.language.canConsult))) {
-      this.submissionBlocked(new HubError(msg('language.input')));
-      return;
+    const mode = this.control.snapshot.observation?.run_mode;
+    if (!foreground && mode === 'language-run') {
+      if (this.control.language.confirming || briefRun || empty || intent.kind === 'whitespace') return;
+      if (!command && !this.control.language.canConsult) return 'product' as const;
+    }
+    if (!foreground && !command && !empty && isDesignMode(mode) && this.control.observationFresh
+      && this.control.snapshot.observation?.execution.work_disposition !== 'dialogue_input'
+      && !this.control.commands.productReady) {
+      return 'design' as const;
     }
     if (!briefRun && !foreground && empty && this.references.hasUncertainMutation) {
-      this.submissionBlocked(new HubError(msg('runtime.references.unresolved')));
+      this.unavailable('references', new HubError(msg('runtime.references.unresolved')),
+        () => !this.references.hasUncertainMutation);
       return;
     }
     if (!foreground && empty && (this.executingProduct || this.control.typedRun.pending || this.uncertain
@@ -178,7 +206,8 @@ export class RunnerTabSubmission {
       return;
     }
     if (this.control.snapshot.state === 'disconnected') {
-      this.submissionBlocked(new HubError(this.control.snapshot.detail || msg('runtime.control.unavailable')));
+      this.unavailable('connection', new HubError(this.control.snapshot.detail || msg('runtime.control.unavailable')),
+        () => this.control.snapshot.state !== 'disconnected');
       return;
     }
     if (briefRun && empty) return;
@@ -187,7 +216,8 @@ export class RunnerTabSubmission {
     const { observation, presentationGeneration, features } = this.control.snapshot;
     if (!command && this.host.read().connected && this.control.snapshot.state === 'ready'
       && (!observation || !this.control.observationFresh)) {
-      this.submissionBlocked(new HubError(msg('runtime.control.freshUnavailable')));
+      this.unavailable('observation', new HubError(msg('runtime.control.freshUnavailable')),
+        () => this.control.observationFresh || this.control.snapshot.state === 'disconnected');
       return;
     }
     const error = command && this.control.commands.artCommandError(text);
@@ -226,6 +256,7 @@ export class RunnerTabSubmission {
     this.presentation.pages.follow();
     const input = this.inputs.begin();
     this.latestTicket = input.ticket;
+    const productInstruction = !command && (mode === 'language-run' || isDesignMode(mode));
     this.clearSubmittedDraft(text);
     const revision = this.draftRevision;
     const deliversWork = !command || workCommand;
@@ -248,11 +279,15 @@ export class RunnerTabSubmission {
         checkpointing = false;
         if (this.host.delivery(!command) !== 'available' || !same(input.connection, this.control.authenticatedConnection))
           throw new HubError(msg('runtime.session.ownershipChanged'));
-        await this.deliverSubmission(intent, destination, captured, selection, input);
+        await this.deliverSubmission(intent, destination, captured, selection, input,
+          productInstruction ? revision : undefined);
       } catch (reason) {
         selection?.finishSubmission();
         this.inputs.finish(input);
-        this.releaseSelection(selection, checkpointing || startup || reason instanceof RouteError ? undefined : revision);
+        const restore = productInstruction && revision === this.draftRevision;
+        if (restore) this.setDraft(text);
+        this.releaseSelection(selection, restore ? this.draftRevision
+          : checkpointing || startup || reason instanceof RouteError ? undefined : revision);
         this.submissionBlocked(reason, input);
       }
     };
@@ -269,7 +304,7 @@ export class RunnerTabSubmission {
   private async deliverSubmission(intent: ReturnType<typeof submissionIntent>,
     destination: SubmissionDestination | undefined, captured: InstructionRoute | undefined,
     selection: RunnerReferenceSelection | undefined,
-    input: ReturnType<PendingInputs['begin']>) {
+    input: ReturnType<PendingInputs['begin']>, draftRevision?: number) {
     const { control } = this;
     const { text, run: brief } = intent;
     let receipt: SubmissionReceipt;
@@ -332,7 +367,7 @@ export class RunnerTabSubmission {
       receipt = result;
     }
     const { detail } = submissionOutcome(this.control, receipt, this.host.read().view.name);
-    this.receipts.set(receipt, { input, selection, detail });
+    this.receipts.set(receipt, { input, selection, detail, draftRevision });
     if (this.latestTicket === input.ticket) this.update({ detail });
     this.observe();
     this.host.changed();

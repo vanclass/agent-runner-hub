@@ -197,6 +197,7 @@ impl Observation {
         let input = self.work_id.as_ref().is_some_and(|work| matches!(
             (work.kind.as_str(), self.run_mode.as_str()),
             ("direct_input", "direct-run" | "pure-direct-run") | ("task_input", "task-run")
+            | ("dialogue_input", "subagent-run" | "design-run" | "art-run" | "language-run")
         ));
         let valid_state = if issue_input {
             self.started_event_id == 0 && matches!(

@@ -134,7 +134,7 @@ export class RunnerQuickConfig {
 
   retryMode() {
     if (this.modeAttempt?.failed) this.modeAttempt = undefined;
-    this.feedback.showCommandDetail(msg('assignment.initializeMode'));
+    this.feedback.changed();
   }
 
   get initializationFailed() { return !!this.modeAttempt?.failed; }
@@ -156,7 +156,8 @@ export class RunnerQuickConfig {
     const fail = () => {
       if (!current()) return;
       attempt.failed = true;
-      this.feedback.showCommandDetail(msg(product ? 'quick.productFailed' : 'assignment.initializeMode'));
+      if (product) this.feedback.changed();
+      else this.feedback.showCommandDetail(msg('assignment.initializeMode'));
     };
     void config.serializeSelection(async () => {
       if (!current()) return;
@@ -195,6 +196,9 @@ export class RunnerQuickConfig {
   private settingAccess(key: SettingKey, assignment?: symbol) {
     const { config } = this.control;
     const application = config.settingApplication(key);
+    if (this.control.snapshot.observation?.run_mode === 'language-run'
+      && (key === 'target' || key === 'run_mode' || key === 'root'))
+      return { state: 'blocked', application, reason: msg('language.leave') } as const;
     const reason = this.selectionBlocked(assignment, key);
     if (reason) return { state: config.uncertain ? 'unverified' : 'blocked', application, reason } as const;
     if (this.confirmation.pendingConfigInteraction !== undefined || this.confirmation.interactionBusy)

@@ -74,7 +74,14 @@ export async function exerciseDecisions(page, bridge, expect) {
   await page.setViewportSize({ width: 980, height: 700 });
   const trigger = page.locator('.quick-grid [name=product]');
   await expect(trigger).toContainText('Ready for review');
-  await expect(page.locator('.quick-grid > button[aria-disabled=true]')).toHaveCount(7);
+  for (const field of ['mode', 'location'])
+    await expect(page.locator(`.quick-grid [name=${field}]`)).toHaveAttribute('aria-disabled', 'true');
+  for (const field of ['provider', 'account', 'model', 'reasoning', 'fast']) {
+    const button = page.locator(`.quick-grid [name=${field}]`);
+    await button.click();
+    await expect(button).toHaveAttribute('aria-expanded', 'true');
+    await page.keyboard.press('Escape');
+  }
   await expect(page.locator('.runner-quick-settings + .runner-composer')).toBeVisible();
   await page.evaluate(() => {
     const store = window.languageActivity;

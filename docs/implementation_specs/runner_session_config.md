@@ -146,7 +146,9 @@ See [browser checks](../../tests/e2e/startup-defaults.spec.mjs), the [terminal-s
 
 ### Runner quick settings
 
-[Workspace](../../src/hub/Workspace.tsx) keeps output and paging above execution activity, followed by one Quick Settings row and the composer. [RunnerQuickSettings](../../src/hub/RunnerQuickSettings.tsx) keeps the seven common fields visible during Product setup. They stay read-only until binding succeeds and throughout Language Run, where leaving requires Runner confirmation of the resulting mode. The final selector shows setup progress or failure and opens diagnostics and applicable recovery actions. After binding it offers Design or Art selection or [Language discussion](runner_terminals.md#language-run). [Product cases](../../tests/e2e/product-run.mjs) exercise delayed and mismatched binding.
+[Workspace](../../src/hub/Workspace.tsx) keeps output and paging above execution activity, followed by one Quick Settings row and the composer. [RunnerQuickSettings](../../src/hub/RunnerQuickSettings.tsx) keeps the seven common fields visible and read-only during Product setup. The final selector shows progress, failure diagnostics and recovery actions. After binding it offers Design or Art selection or [Language discussion](runner_terminals.md#language-run). [Product cases](../../tests/e2e/product-run.mjs) exercise delayed and mismatched binding.
+
+In Language Run, changing the target or mode requires explicit leave and verification of the resulting mode. Provider, account, model, reasoning and service tier use the normal per-setting availability, reservation and confirmation rules. The Language decision prompt retains control during confirmation.
 
 Runner supplies the ordered mode catalog. [supportsRunMode](../../src/hub/runnerWork.ts) identifies modes implemented by Hub. Runner tabs and Single Entry show unfamiliar IDs with an explanation and disable both selection and startup stars. The active mode trigger remains available. [Startup tests](../../tests/e2e/quick-settings-startup.spec.mjs) cover reconnect and explicit recovery, and [star tests](../../tests/e2e/startup-defaults.spec.mjs) cover both menus.
 

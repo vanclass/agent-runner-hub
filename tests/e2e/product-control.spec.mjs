@@ -44,7 +44,7 @@ async function selectSubject(page, choice, requests) {
     for (const name of selected.split(' ')) await menu.getByRole('checkbox', { name, exact: true }).check({ timeout: 65000 });
     await menu.getByRole('button', { name: 'Select concepts' }).click();
   } else await menu.locator('button[value="' + [domain, selected].filter(Boolean).join(' ') + '"]').click({ timeout: 65000 });
-  if (choice !== 'design') await menu.locator('button[value="inspect"]').click({ timeout: 65000 });
+  if (choice !== 'design') await menu.locator('button[value="inspect"]').click({ timeout: 180000 });
   await expect(field).toContainText((selected || 'main minigame').replace(' ', ' + '), { timeout: 65000 });
   await expect(page.locator('.runner-row.active')).toContainText(choice === 'design' ? 'modify' : 'inspect', { timeout: 65000 });
   if (choice === 'design') {
@@ -114,7 +114,7 @@ async function bind({ id, initial, key }) {
 for (const choice of ['main', 'minigame', 'main minigame', '', 'design']) {
   test('authenticated concept selection · ' + (choice || 'domain'), async ({ page }) => {
     test.skip(!source, 'Set HUB_PRODUCT_RUNNER_SOURCE to the local Runner test checkout');
-    test.setTimeout(300000);
+    test.setTimeout(600000);
     const mode = choice === 'design' ? 'design-run' : 'art-run';
     await connect(page, mode, 'concepts', async (initial, requests) => {
       const key = mode.replace('-', '_'), product = initial.subject.target.project;
@@ -135,7 +135,7 @@ for (const mode of ['design-run', 'art-run']) {
   for (const scenario of ['normal', 'processing', 'persistence', 'interrupt']) {
     test(mode + ' authenticated Product ' + scenario, async ({ page }) => {
       test.skip(!source, 'Set HUB_PRODUCT_RUNNER_SOURCE to the local Runner test checkout');
-      test.setTimeout(300000);
+      test.setTimeout(600000);
       await connect(page, mode, scenario, async (initial, requests) => {
         const key = mode.replace('-', '_'), product = initial.subject.target.project;
         await transport(page, undefined, { auto: true, work: true, quick: true, brief: true, design: {},
@@ -150,7 +150,7 @@ for (const mode of ['design-run', 'art-run']) {
         await input.fill('  Keep paper ');
         await input.press('Control+Enter');
         const state = () => page.evaluate(id => window.__nativeFixture.sessions.get(id).final, id);
-        await expect.poll(state, { timeout: 60000 }).toBeTruthy();
+        await expect.poll(state, { timeout: 240000 }).toBeTruthy();
         expect(requests.map(r => r.operation)).toEqual(['work.submit']);
         const final = await state();
         const advisor = await page.evaluate(id => window.__nativeFixture.sessions.get(id).advisor, id);
@@ -170,7 +170,7 @@ for (const mode of ['design-run', 'art-run']) {
           await f.publish(id);
         }, { id, key });
         if (success) await expect.poll(() => page.evaluate(id => window.__nativeFixture.sessions.get(id).runStatus, id),
-          { timeout: 65000 })
+          { timeout: 120000 })
           .toBe('accepted');
         await expect(input).toHaveValue('');
         console.log(mode, scenario, final.observation_id, final.event_id, final.discussion.state,

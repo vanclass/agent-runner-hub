@@ -83,6 +83,17 @@ def serve(case, mode, scenario):
             [(w["event_id"], w["state"], w["discussion"]["state"]) for w in changes],
             final["event_id"], final["state"], final["discussion"]["state"], final["code"])
         current = request("observe")["observation"][key]
+        if mode == "design-run" and scenario == "normal":
+            before = case.output.getvalue()
+            for _ in range(2):
+                listing = request("command", command="/subject --list")
+                assert listing["owner_status"] == "SUCCESS" and listing["subjects"]
+                output = case.output.getvalue()
+                assert output.startswith(before)
+                delta = output[len(before):]
+                print("Design listing output:", repr(delta[:240]), file=sys.stderr)
+                heading = case.app._design_discussion.summary().splitlines()[0]
+                assert heading not in delta and "/subject" not in delta and "/run" not in delta, delta
         emit(id=original, status=receipt["status"], receipt=receipt["receipt"],
              work=receipt["work"], changes=changes, subject=current)
 

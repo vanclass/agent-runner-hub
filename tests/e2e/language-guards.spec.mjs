@@ -1,5 +1,52 @@
 import { test, expect } from './runner-test-setup.mjs';
 
+test('Repeated observation failures resolve in the originating tab only', async ({ page }) => {
+  await page.goto('/');
+  const counts = await page.evaluate(async () => {
+    const { RunnerTabSubmission } = await import('/src/hub/RunnerTabSubmission.ts');
+    const { RunnerStatusNotifications } = await import('/src/hub/RunnerStatusNotifications.ts');
+    const tab = () => {
+      const notifications = new RunnerStatusNotifications();
+      const control = { snapshot: { state: 'ready', observation: { run_mode: 'design-run' } } };
+      const host = { read: () => ({ connected: true, view: { status: 'running', draft: 'Keep' } }),
+        changed() {}, patch() {} };
+      const submission = new RunnerTabSubmission(control, {}, {}, { notifications }, {}, {}, host);
+      return { notifications, control, submission };
+    };
+    const a = tab(), b = tab();
+    a.notifications.publish({}, { text: 'Unrelated' });
+    for (const { submission } of [a, b, a, b]) await submission.submit(false, false);
+    const sizes = () => [a.notifications.entries.length, b.notifications.entries.length];
+    const before = sizes();
+    a.control.observationFresh = true;
+    a.submission.observe();
+    return [before, sizes(), a.notifications.entries[0]?.text];
+  });
+  expect(counts).toEqual([[2, 1], [1, 1], 'Unrelated']);
+});
+
+test('Language accepts a checkpointed follow-up only under the current dialogue disposition', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { RunnerLanguage } = await import('/src/hub/RunnerLanguage.ts');
+    const { isWork, isInputDelivery } = await import('/src/hub/runnerWork.ts');
+    const execution = { work_disposition: 'dialogue_input' };
+    const connection = { snapshot: { observation: { execution, attention: {} } } };
+    const language = new RunnerLanguage(connection);
+    Object.defineProperty(language, 'view', { value: { consultation_ready: false, checkpoint: 'active' } });
+    const calls = [];
+    await language.consult(async checkpoint => calls.push(checkpoint));
+    execution.work_disposition = 'blocked';
+    const receipt = { observation_id: 'api:1', origin: 'api', submission_request_id: 1,
+      admission: 'admitted', event_id: 2, started_event_id: 0, owner_revision: 0,
+      code: '', owner: 'input_delivery', execution_id: '', work_id: { kind: 'dialogue_input', id: 'message' },
+      state: 'delivered', outcome: 'succeeded', terminal: true };
+    const modes = ['language-run', 'art-run', 'design-run', 'subagent-run', 'task-run'];
+    return [calls, language.canConsult, isInputDelivery(receipt), modes.map(run_mode => isWork({ ...receipt, run_mode }))];
+  });
+  expect(result).toEqual([['active'], false, true, [true, true, true, true, false]]);
+});
+
 test('Language pages reject delayed identity, digest and cursor changes before presentation', async ({ page }) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {
@@ -81,7 +128,6 @@ test('Language disconnect drops pending consent and unverified eligibility witho
     const language = new RunnerLanguage(connection, { request: async request => calls.push(request) }, null, () => {});
     language.target = target;
     language.session = 'A';
-    language.verified = { ...view, approval_eligible: true };
     const eligible = language.view.approval_eligible;
     const prompt = language.prompt = { menu: { actions: ['confirm'], choices: [{ choice_id: 'Y', enabled: true }] } };
     language.waiting = true;

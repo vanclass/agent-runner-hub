@@ -118,7 +118,7 @@ function Concepts({ language, view, close }: Props & { close: () => void }) {
           select(item.id); show(undefined);
           if (action === 'new') choose('modify');
         }} />
-        <span><strong>{item.name}</strong> · r{item.revision} · {display(item.subject)}
+        <span><strong>{item.name}</strong>{item.revision != null && ' · r' + item.revision} · {display(item.subject)}
           <small>{display(item.scope)} · {item.id}</small></span>
       </label>)}
       {selected && !copy && <div className="language-actions">{['inspect', 'exact'].filter(supports).map(op =>
@@ -146,7 +146,10 @@ function Concepts({ language, view, close }: Props & { close: () => void }) {
 }
 
 function Status({ language }: Pick<Props, 'language'>) {
-  return language.error ? <p role="alert">{language.error} · {label('refresh')}</p>
+  return language.error ? <details role="alert">
+    <summary>{label(language.error.includes('LANGUAGE_RESUME_REQUIRED') ? 'resume' : 'refresh')}</summary>
+    {language.error}
+  </details>
     : language.busy && !language.confirming ? <span role="status">{label('waiting')}</span> : null;
 }
 
@@ -159,12 +162,16 @@ function Discussion({ language, view, leave, status }: Props & { leave: () => vo
   const run = (action: string) => language.act(view, { operation: 'language.run', action });
   const has = (action: string) => language.capability?.decisions.includes(action);
   const details: Detail[] = ['response','summary','exact','review'];
+  const restore = view.next_action === 'resume' || language.error.includes('LANGUAGE_RESUME_REQUIRED');
+  const readable = !pending && !['idle', 'recoverable', 'stale', 'completed', 'selected'].includes(state)
+    && !(restore && !view.consultation_ready && !proposal);
   const blocked = language.busy || ['consulting','publishing','awaiting_confirmation'].includes(state)
     || language.progress === 'accepted' || language.progress === 'executing';
   return <div className="language-discussion">
     <div className="language-actions">
       <strong>{target.product}</strong>
-      {concept && <span>{concept.name} · r{concept.revision} {concept.subdomain} · {label(view.operation!)}</span>}
+      {concept && <span>{[concept.name, concept.revision != null && 'r' + concept.revision,
+        concept.subdomain, view.operation && label(view.operation)].filter(Boolean).join(' · ')}</span>}
       <span role="status">{status}{language.progress && ' · ' + label(language.progress)}</span>
       <details><summary>{label('identity')}</summary>
         <code>{[target.project, target.product_id, concept?.id, view.discussion_run_id, proposal,
@@ -174,15 +181,14 @@ function Discussion({ language, view, leave, status }: Props & { leave: () => vo
     {view.blocker && <p role="alert">{view.blocker}</p>}
     <fieldset className="language-actions" disabled={blocked}>
       <button onClick={() => manage(true)}>{label('title')}</button>
-      {view.discussion_run_id && details.filter(action => language.capability?.details.includes(action)
+      {readable && view.discussion_run_id && details.filter(action => language.capability?.details.includes(action)
         && (action !== 'summary' || proposal)).map(action =>
         <button key={action} onClick={async event => {
           const invoker = event.currentTarget;
           const doc = await language.read(view, { operation: 'language.detail', action });
           if (doc) show({ action, doc, invoker });
         }}>{label(action)}</button>)}
-      {(view.next_action === 'resume' || view.recoverable && ['stale','recoverable','interrupted'].includes(state)
-        || language.error.includes('LANGUAGE_RESUME_REQUIRED')) &&
+      {restore &&
         <button onClick={() => language.act(view, { operation: 'language.resume' })}>{label(pending ? 'recover' : 'resume')}</button>}
       {view.next_action === 'renew' && has('renew') && <button onClick={() => run('renew')}>{label('renew')}</button>}
       {view.withdrawal_available && has('withdraw') && <button onClick={() => run('withdraw')}>{label('withdraw')}</button>}

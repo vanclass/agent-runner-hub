@@ -119,12 +119,16 @@ async function assertRecovery(page, id, select) {
   expect(await page.evaluate(() => window.__nativeFixture.commands.filter(c => c.command === '/resume'))).toHaveLength(2);
 }
 
-test('Art instructions reach Runner before and after selection without starting inspection', async ({ page }) => {
+test('Art retains instructions until operation selection without starting inspection', async ({ page }) => {
   const id = await open(page, [], true);
   const instructions = () => page.evaluate(() => window.__nativeFixture.deliveredSets.map(r => r.instruction));
-  await expect.poll(instructions).toEqual(['Preserve controls']);
-  await expect(input(page)).toHaveValue('');
+  await expect(quickMenu(page)).toBeVisible();
+  await expect(input(page)).toHaveValue('Preserve controls');
+  expect(await instructions()).toEqual([]);
+  await page.keyboard.press('Escape');
   await select(page);
+  await input(page).press('Enter');
+  await expect.poll(instructions).toEqual(['Preserve controls']);
   await send(page, 'Discuss the selection');
   await expect.poll(instructions).toEqual(['Preserve controls', 'Discuss the selection']);
   await expect(page.locator('.xterm-rows')).toContainText('Advisor response');

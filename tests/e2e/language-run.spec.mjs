@@ -77,13 +77,14 @@ test('Language decisions and sibling copy with simulated foreground interactions
   await exerciseDecisions(page, bridge, expect);
 });
 
-for (const refinement of live ? [false] : [false, true]) test(
-  refinement ? 'Language refinement and rejection through the private pipe' : 'Language Run through authenticated disposable Git Product',
+for (const scenario of live ? ['registration'] : ['registration', 'refinement', 'restore']) test(
+  scenario === 'restore' ? 'Language restores a saved discussion from another session' :
+  scenario === 'refinement' ? 'Language refinement and rejection through the private pipe' : 'Language Run through authenticated disposable Git Product',
   async ({ page }, info) => {
-  test.skip(!root || !process.env.LKL_REFERENCE_ROOT, 'Requires Runner source and reviewed LKL');
-  test.setTimeout(900000);
+  test.skip(!root || live && !process.env.LKL_REFERENCE_ROOT, 'Requires Runner source and, for live work, reviewed LKL');
+  test.setTimeout(scenario === 'registration' ? 1800000 : 900000);
   page.setDefaultTimeout(90000);
-  const child = spawn('python', ['-B', fileURLToPath(new URL('../fixtures/language_control.py', import.meta.url))],
+  const child = spawn('python', ['-B', '-X', 'utf8', fileURLToPath(new URL('../fixtures/language_control.py', import.meta.url))],
     { cwd: root, windowsHide: true, env: { ...process.env, PYTHONPATH: [root + '/src', root].join(process.platform === 'win32' ? ';' : ':') } });
   const closed = once(child, 'close');
   child.stderr.pipe(process.stderr);
@@ -104,7 +105,10 @@ for (const refinement of live ? [false] : [false, true]) test(
     const { capabilities } = await call({ operation: 'observe' });
     await page.exposeFunction('languageCall', call);
     await bridge(page, { languageRun: capabilities.language_run, interaction: capabilities.interaction, work: capabilities.work });
-    await expect(trigger).toHaveAccessibleName(/Language Concepts/);
+    await check(trigger).toHaveAccessibleName(/Language Concepts/).catch(async error => {
+      await trigger.click();
+      throw new Error(error.message + '\n' + await bar.textContent());
+    });
     await trigger.click();
     await click('Language Concepts');
     await page.getByLabel('Concept name').fill('Alpha 🚀 | 저녁');
@@ -117,7 +121,7 @@ for (const refinement of live ? [false] : [false, true]) test(
     await input.press('Enter');
     await expect(trigger).toContainText('Response incorporated', { timeout: live ? 340000 : 120000 });
     await trigger.click();
-    if (refinement) {
+    if (scenario === 'refinement') {
       const identity = async () => page.evaluate(() =>
         window.__nativeFixture.sessions.get('pty-1').control.observation.language_run.discussion_run_id);
       const original = await identity();
@@ -133,6 +137,23 @@ for (const refinement of live ? [false] : [false, true]) test(
       expect(await identity()).toBe(original);
       await click('Complete proposal');
       await check(page.locator('.language-sheet')).toContainText('달라진 점을 먼저 말해요.');
+      return;
+    }
+    if (scenario === 'restore') {
+      await call({ operation: 'peer' });
+      await click('Refresh state');
+      await check(bar).toContainText('Beta');
+      await expect(bar.getByRole('button', { name: 'Preparation review' })).toHaveCount(0);
+      await expect(bar).not.toContainText('LANGUAGE_RESUME_REQUIRED');
+      await expect(page.locator('.language-sheet')).toHaveCount(0);
+      await click('Restore discussion');
+      await check(bar).toContainText('Ready for review');
+      await click('Preparation review');
+      await check(page.locator('.language-sheet')).toContainText('Beta');
+      await expect(page.locator('.language-sheet')).not.toContainText('Alpha');
+      await click('Back to consultation');
+      await click('Return to Product Settings');
+      await check(bar).toHaveCount(0);
       return;
     }
     await click('Advisor response');
@@ -186,18 +207,6 @@ for (const refinement of live ? [false] : [false, true]) test(
     await input.press('Enter');
     await check(trigger).toContainText('Response incorporated');
     await trigger.click();
-    await call({ operation: 'peer' });
-    await click('Refresh state');
-    await check(bar).toContainText('Beta');
-    await click('Preparation review');
-    await check(bar).toContainText('LANGUAGE_RESUME_REQUIRED');
-    await expect(page.locator('.language-sheet')).toHaveCount(0);
-    await click('Restore discussion');
-    await check(bar).toContainText('Ready for review');
-    await click('Preparation review');
-    await check(page.locator('.language-sheet')).toContainText('Beta');
-    await expect(page.locator('.language-sheet')).not.toContainText('Alpha');
-    await click('Back to consultation');
     await click('Return to Product Settings');
     await check(bar).toHaveCount(0);
   } finally {

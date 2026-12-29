@@ -45,7 +45,14 @@ export function RunnerComposer({ session }: { session: RunnerSession }) {
     return true;
   }
   async function submit(briefRun = false) {
-    try { await session.submit(briefRun); }
+    const workspace = document.activeElement?.closest('main');
+    try {
+      const field = await session.submit(briefRun);
+      if (field && workspace?.isConnected) {
+        const trigger = workspace.querySelector<HTMLButtonElement>(`.quick-grid button[name="${field}"]`);
+        if (trigger?.getAttribute('aria-expanded') === 'false') trigger.click();
+      }
+    }
     catch { /* The session publishes delivery failures to the Hub log. */ }
   }
   return <ComposerPresentation text={text} compact={session.composerCompact} className="runner-composer">

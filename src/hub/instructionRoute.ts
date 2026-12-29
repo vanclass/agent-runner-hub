@@ -38,7 +38,8 @@ export function instructionRoute(control: Evidence) {
   const paused = activity === 'suspended' || attention.suspension_status === 'active';
   const bound = task && (execution.task_phase_active || execution.task_authority_retained
     || execution.lifecycle_state === 'TASK_STARTING' || !!owner || !!reference && fresh.state === 'blocked');
-  const followup = (task || direct) && (bound || live || !!auth || !!owner?.started
+  const followup = execution.work_disposition === 'dialogue_input'
+    || (task || direct) && (bound || live || !!auth || !!owner?.started
     || direct && !!reference && paused);
   const observedId = action?.issue_run_id || (issue && observation.issue_run_execution?.status === 'running'
     ? observation.issue_run_execution.issue_run_id : undefined);

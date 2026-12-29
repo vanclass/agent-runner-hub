@@ -268,7 +268,7 @@ function publishedRevision(work?: WorkObservation) {
 }
 export function isInputDelivery(work?: WorkObservation) {
   const kind = work?.work_id?.kind;
-  return kind === 'direct_input' || kind === 'task_input' || kind === 'issue_input';
+  return kind === 'direct_input' || kind === 'task_input' || kind === 'issue_input' || kind === 'dialogue_input';
 }
 export function isIssueInputAttempt(attempt: WorkAttempt) {
   const work = attempt.work;
@@ -382,6 +382,8 @@ function validWork(value: unknown, original?: number, allowUnknown = false): val
       || !validDiscussion(value.discussion))
     || !allowUnknown && !supportsRunMode(value.run_mode)) return false;
   const input = record(value.work_id) && (value.work_id.kind === 'task_input' && value.run_mode === 'task-run'
+    || value.work_id.kind === 'dialogue_input' && (isDesignMode(value.run_mode)
+      || value.run_mode === 'language-run' || value.run_mode === 'subagent-run')
     || value.work_id.kind === 'direct_input' && ['direct-run', 'pure-direct-run'].includes(value.run_mode));
   const issueInput = record(value.work_id) && value.work_id.kind === 'issue_input' && value.run_mode === 'issue-run';
   const deliveryState = { accepted: 'pending', pending: 'pending', delivered: 'succeeded',

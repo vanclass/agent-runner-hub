@@ -180,6 +180,7 @@ type QuickSettingsProps = {
   effectiveTier?: string;
   locationLabel?: string;
   unavailable?: boolean;
+  boundLanguage?: boolean;
   busy?: boolean;
   releaseNotice?: (field: 'account' | 'provider') => boolean;
   blocked?: (field: SettingKey) => string | undefined;
@@ -205,7 +206,7 @@ const distinct = <T,>(values: readonly T[], key: (value: T) => string) =>
   [...new Map(values.map(value => [key(value), value])).values()];
 
 export function QuickSettings({ catalog, startupControl = catalog.startupControl, selection, onChange, installationRoot, avatarPreview, preconfigure,
-  startupFailure, reserved = {}, effectiveTier, nextModel, locationLabel, unavailable, busy, blocked, releaseNotice, releaseTarget, roles, design, product }: QuickSettingsProps) {
+  startupFailure, reserved = {}, effectiveTier, nextModel, locationLabel, unavailable, boundLanguage, busy, blocked, releaseNotice, releaseTarget, roles, design, product }: QuickSettingsProps) {
   useHubTranslation();
   const popover = useQuickPopover();
   const { open, close } = popover;
@@ -213,8 +214,9 @@ export function QuickSettings({ catalog, startupControl = catalog.startupControl
   useLayoutEffect(() => { if (open?.field !== 'mode') showRoles(false); }, [open]);
   const [directory, setDirectory] = useState<string>();
   useLayoutEffect(() => {
-    if (open?.field === 'product' ? !product : unavailable) close();
-  }, [open, close, unavailable, product]);
+    if (open?.field === 'product' ? !product : unavailable
+      || boundLanguage && (open?.field === 'mode' || open?.field === 'location')) close();
+  }, [open, close, unavailable, product, boundLanguage]);
   const { provider, account, model, modelProvider, run_mode, target, root, service_tier } = selection;
   const unsupported = !!run_mode && !supportsRunMode(run_mode);
   const location = locationFields(run_mode);
@@ -455,12 +457,14 @@ export function QuickSettings({ catalog, startupControl = catalog.startupControl
         modelLabel(catalog.models, reserved.model?.id, scopeProvider, tuningAccount)),
       reasoning: view(preconfigure ? model?.reasoning_effort : nextModel?.reasoning_effort, reserved.model?.reasoning_effort),
       mode: { ...view(unsupported ? `⚠ ${run_mode}` : roles?.committed?.label || run_mode && runModeLabel(run_mode), reserved.run_mode && runModeLabel(reserved.run_mode)),
+        unavailable: unavailable || boundLanguage,
         reason: unsupported ? t('quick.unsupportedMode') : roles?.committed && [runModeLabel('subagent-run'), roles.committed.id].join(' · ') },
       design: design && { ...view(design.value), reason: design.reason },
       product: product && { value: product.value },
-      location: view(direct ? root : locationLabel ?? (labelTarget(target) || (location.root ? root : undefined)),
+      location: { ...view(direct ? root : locationLabel ?? (labelTarget(target) || (location.root ? root : undefined)),
         [location.target && labelTarget(reserved.target), location.root &&
           (direct && reserved.root === '' ? t('quick.unsetRoot') : reserved.root)].filter(Boolean).join(' · ')),
+        unavailable: unavailable || boundLanguage },
     }} />;
 }
 

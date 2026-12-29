@@ -337,7 +337,8 @@ fn every_status_completion_must_correlate_the_original_submission() {
 #[test]
 fn followup_delivery_receipts_keep_their_message_identity_without_a_work_start() {
     for (mode, kind) in [("direct-run", "direct_input"), ("pure-direct-run", "direct_input"),
-        ("task-run", "task_input")] {
+        ("task-run", "task_input"), ("subagent-run", "dialogue_input"),
+        ("design-run", "dialogue_input"), ("art-run", "dialogue_input"), ("language-run", "dialogue_input")] {
         for (state, outcome, terminal) in [("accepted", "pending", false),
             ("pending", "pending", false), ("uncertain", "unknown", false),
             ("delivered", "succeeded", true), ("rejected", "rejected", true)] {

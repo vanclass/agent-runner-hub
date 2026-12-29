@@ -72,6 +72,16 @@ def main():
     if native:
         os.environ["RUNNER_ART_NATIVE_ROOT"] = os.environ["RUNNER_LANGUAGE_NATIVE"]
     try:
+        if not native:
+            from tempfile import TemporaryDirectory
+            from tests.test_language_library import fixture, git
+            scratch = Path(__file__).resolve().parents[2] / "temp"
+            scratch.mkdir(exist_ok=True)
+            folder = test.enterContext(TemporaryDirectory(dir=scratch))
+            library = fixture(Path(folder) / "library", "sample")
+            test.enterContext(patch.dict(os.environ, LKL_REFERENCE_ROOT=str(library)))
+            revision = git(library, "rev-parse", "HEAD").strip()
+            test.enterContext(patch.object(test_language_proposal, "PIN", revision))
         with patch.object(test_subagent_run, "ROOT", Path(__file__).resolve().parents[2]):
             test.prepare(native=native)
         for line in sys.stdin:

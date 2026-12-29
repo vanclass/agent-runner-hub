@@ -7,7 +7,7 @@ export type LanguageCapability = {
 export type ProductTarget = { project: string; product: string; product_id: string };
 export type LanguageView = {
   mode: 'language-run'; target: ProductTarget; checkpoint: string; operation?: string | null;
-  concept?: { name: string; revision: number; id: string; subdomain?: string };
+  concept?: { name: string; revision?: number; id: string; subdomain?: string | null };
   domain: 'system'; discussion_run_id?: string | null; proposal_id?: string | null;
   approval_eligible?: boolean | null; consultation_ready?: boolean | null; recoverable: boolean;
   state: string; next_action?: string; blocker?: string; withdrawal_available?: boolean;
@@ -16,7 +16,7 @@ export type LanguageView = {
 };
 export type LanguageRequest = { operation: `language.${string}`; action?: string; [field: string]: unknown };
 export type LanguageDocument = { raw: string; value: Record<string, unknown>; digest: string };
-export type Concept = { id: string; name: string; revision: number; subject: unknown; scope: unknown; sha256: string };
+export type Concept = { id: string; name: string; revision?: number; subject: unknown; scope: unknown; sha256: string };
 export type Decision = 'replace' | 'approve' | 'withdraw';
 
 const includes = (items: unknown, ...names: string[]) =>
