@@ -1107,16 +1107,149 @@ test('logs folder opening failures only', async ({ page }) => {
   await expect(page.locator('.workload-problem')).toContainText('The Runner folder is unavailable');
 });
 
+for (const [action, kind, scope, name] of [
+  ['reissue', 'issue_runs', 'Issue Run', 'Reissue'], ['settle', 'task-run', 'Task Run', 'Force Publish'],
+]) test(`shares the history decision for ${action} with its original delivery`, async ({ page }) => {
+  await boot(page);
+  const fields = { api_version: 1, selection: action === 'settle' ? { candidate_id: 'original@7' } : { issue_run_id: 'ir-7' } };
+  await page.evaluate(({ kind, action, fields }) => {
+    const f = window.fixture;
+    const workload = { kind, identity: kind === 'task-run' ? '7' : 'ir-7' };
+    f.rows = [{ ...f.rows[0], workload, title: 'Original history' }];
+    f.reply = method => method === 'actions.resolve' ? { outcome: 'success', result: {
+      complete: true, diagnostics: [], rows: [{ workload, title: 'Original history', eligible: true,
+        selection: fields.selection, delivery: { operation: 'workload.' + action, fields } }],
+    } } : undefined;
+  }, { action, kind, fields });
+  await page.locator('.workload-scopes').getByRole('button', { name: scope }).click();
+  await expect(page.locator('.workload-row')).toContainText('Original history');
+  await additional(page, name);
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.locator('details[open]')).toHaveCount(0);
+  await dialog.getByRole('button', { name, exact: true }).click();
+  expect(await page.evaluate(() => window.fixture.actions[0].payload.candidate.delivery))
+    .toEqual({ operation: 'workload.' + action, fields });
+});
+
+test('keeps translated warnings and footer reachable with long nested evidence', async ({ page }) => {
+  await boot(page);
+  await page.evaluate(() => {
+    const f = window.fixture;
+    const workload = { kind: 'direct-run', identity: 'long-id-'.repeat(30) };
+    f.rows = [{ ...f.rows[0], workload, title: 'LongTitle'.repeat(36), classification: null }];
+    f.reply = method => method === 'actions.resolve' ? { outcome: 'success', result: {
+      complete: true, diagnostics: [], rows: [{ workload, title: '', eligible: true,
+        origin: { owner: 'Project', project: 'Example' }, display: { warning: 'Inspect before continuing' },
+        reference: { nested: { id: 'Z'.repeat(320) } },
+        delivery: { operation: 'recovery.adopt', fields: { api_version: 1 } } }],
+    } } : undefined;
+  });
+  await page.getByRole('button', { name: 'Refresh' }).click();
+  const row = page.locator('.workload-row');
+  await expect(row).toContainText('LongTitle');
+  await row.focus();
+  await page.keyboard.press('Shift+F10');
+  await page.getByRole('menuitem', { name: 'Recover', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.locator('.workload-incomplete')).toHaveText('Inspect before continuing');
+  await expect(dialog.locator('.workload-incomplete')).toBeVisible();
+  await expect(dialog.locator('time')).toHaveCount(0);
+  await page.setViewportSize({ width: 480, height: 360 });
+  await page.evaluate(() => window.fixture.updates('workload-management-appearance', { language: 'ko', theme: 'black' }));
+  const body = dialog.locator('.workload-candidate-options');
+  const footer = dialog.locator('footer');
+  await expect(footer).toBeInViewport({ ratio: 1 });
+  await dialog.getByText('기술 세부 정보').click();
+  const nested = dialog.getByText('Z'.repeat(320), { exact: true });
+  await nested.scrollIntoViewIfNeeded();
+  await expect(nested).toBeInViewport();
+  expect(await nested.evaluate(node => {
+    const selection = window.getSelection();
+    selection.selectAllChildren(node);
+    return selection.toString();
+  })).toBe('Z'.repeat(320));
+  expect(await body.evaluate(node => node.scrollTop > 0 && node.scrollWidth === node.clientWidth)).toBe(true);
+  await expect(footer).toBeInViewport({ ratio: 1 });
+  await expect(footer.getByRole('button', { name: '복구' })).toBeEnabled();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(row).toBeFocused();
+  expect(await page.evaluate(() => window.fixture.actions)).toEqual([]);
+});
+
+test('localizes an unavailable Issue Run stage and keeps original evidence', async ({ page }) => {
+  await boot(page);
+  await page.evaluate(() => {
+    const f = window.fixture;
+    const workload = { kind: 'issue_runs', identity: 'ir-4' };
+    f.rows = [{ ...f.rows[0], workload, title: 'Plan review', title_kr: '계획 검토' }];
+    f.reply = method => method === 'actions.resolve' ? { outcome: 'success', result: {
+      complete: true, diagnostics: [], rows: [{ workload, eligible: false, title: workload.identity,
+        display: { lifecycle_stage: 'candidate_review_pending' },
+        unavailable: { reason: 'Release the active claim', code: 'CLAIMED' } }],
+    } } : undefined;
+  });
+  await page.locator('.workload-scopes').getByRole('button', { name: 'Issue Run' }).click();
+  await expect(page.locator('.workload-row')).toContainText('Plan review');
+  await additional(page, 'Recover');
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.locator('.workload-reason')).toHaveText('Release the active claim');
+  await expect(dialog.getByText('Awaiting candidate review')).toBeVisible();
+  await expect(dialog.locator('.workload-primary')).toHaveCount(0);
+  await page.evaluate(() => window.fixture.updates('workload-management-appearance', { language: 'ko', theme: 'black' }));
+  await expect(dialog.locator('h3')).toHaveText('계획 검토');
+  await expect(dialog.getByText('후보 검토 대기')).toBeVisible();
+  await dialog.locator('summary').click();
+  await expect(dialog.getByText('candidate_review_pending')).toBeVisible();
+  await dialog.getByRole('button').click();
+  expect(await page.evaluate(() => window.fixture.actions)).toEqual([]);
+});
+
+test('shows one eligible history candidate without an extra selection', async ({ page }) => {
+  await boot(page);
+  await page.evaluate(() => {
+    const f = window.fixture;
+    f.reply = method => method === 'actions.resolve' ? { outcome: 'success', result: {
+      complete: true, diagnostics: [], rows: [{ workload: f.rows[0].workload, eligible: true, title: f.rows[0].workload.identity,
+        display: { run_mode: 'pure-direct-run', last_used: '2026-12-26T14:31:00Z' },
+        reference: { generation: 'a'.repeat(96) },
+        delivery: { operation: 'recovery.adopt', fields: { api_version: 1, reference: { generation: 'a'.repeat(96) } } } }],
+    } } : undefined;
+  });
+  await additional(page, 'Recover');
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.locator('h2')).toBeFocused();
+  await expect(dialog.locator('details[open],input[type=radio]')).toHaveCount(0);
+  await expect(dialog.getByText('Saved Direct workload', { exact: true })).toBeVisible();
+  await expect(dialog.getByText('Pure Direct Run', { exact: true })).toBeVisible();
+  await expect(dialog.locator('.workload-candidate-option').getByText('saved-direct-workload', { exact: true })).toBeHidden();
+  await expect(dialog.locator('time')).toHaveAttribute('datetime', '2026-12-26T14:31:00Z');
+  expect(await page.evaluate(() => window.fixture.actions)).toEqual([]);
+  const box = await dialog.boundingBox();
+  expect(box.width).toBeGreaterThanOrEqual(560);
+  expect(box.width).toBeLessThanOrEqual(620);
+  expect(box.height).toBeLessThan(400);
+  await page.keyboard.press('Tab');
+  await expect(dialog.locator('summary')).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Enter');
+  expect(await page.evaluate(() => window.fixture.actions[0].payload.candidate.reference.generation)).toBe('a'.repeat(96));
+});
+
 test('distinguishes incomplete discovery and preserves multiple exact action candidates', async ({ page }) => {
   await boot(page);
   await expect(page.getByText('Incomplete inventory', { exact: true })).toBeVisible();
   await additional(page, 'Recover');
   const dialog = page.getByRole('dialog');
-  await expect(dialog.locator('summary').filter({ hasText: 'Saved Direct workload' })).toHaveCount(2);
-  await dialog.locator('summary').filter({ hasText: 'Unavailable' }).click();
+  await expect(dialog.locator('h3')).toHaveText('Saved Direct workload');
+  await expect(dialog.getByText('Source is unavailable', { exact: true }).first()).toBeVisible();
+  await expect(dialog.getByRole('radio')).toHaveCount(0);
+  await dialog.locator('summary').last().click();
   await expect(dialog.getByText('SOURCE_UNAVAILABLE')).toBeVisible();
-  await expect(dialog.getByRole('button', { name: 'Recover', exact: true })).toHaveCount(1);
-  await dialog.getByRole('button', { name: 'Close' }).click();
+  await expect(dialog.getByRole('button', { name: 'Recover', exact: true })).toBeEnabled();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
   await page.evaluate(() => { window.fixture.rows = []; });
   await page.getByRole('button', { name: 'Refresh' }).click();
   await expect(page.getByText('No rows returned. Some workload records could not be inspected.')).toBeVisible();
@@ -1125,7 +1258,24 @@ test('distinguishes incomplete discovery and preserves multiple exact action can
 test('delivers the exact candidate and binds confirmation and result to its request', async ({ page }) => {
   await boot(page);
   const panel = await mountPanel(page);
+  await page.evaluate(() => {
+    const f = window.fixture;
+    f.reply = method => method === 'actions.resolve' ? { outcome: 'success', result: {
+      complete: false, diagnostics: ['Index unavailable'], rows: ['two', 'one'].map(generation => ({
+        workload: f.rows[0].workload, eligible: true, title: 'Same title', reference: { generation },
+        delivery: { operation: 'recovery.adopt', fields: { api_version: 1, reference: { generation } } },
+      })),
+    } } : undefined;
+  });
   await additional(page, 'Recover');
+  const selection = page.getByRole('dialog');
+  await expect(selection.getByText('Index unavailable')).toBeVisible();
+  await expect(selection.getByText('Some candidates could not be inspected.')).toBeVisible();
+  await expect(selection.locator('.workload-primary')).toBeDisabled();
+  await selection.getByRole('radio', { name: /two/ }).check();
+  await page.keyboard.press('ArrowDown');
+  await expect(selection.getByRole('radio', { name: /one/ })).toBeChecked();
+  await expect(selection.locator('.workload-primary')).toBeEnabled();
   const operation = panel.locator('[data-operation-id]');
   await expect(operation).toHaveAttribute('data-status', 'decision');
   const id = await operation.getAttribute('data-operation-id');
@@ -1382,11 +1532,12 @@ test('keeps one history batch across candidate resolution, independent decisions
     ['Choose how to continue', 'Choose how to continue', 'Unavailable', 'Finding candidates']);
   const dialog = page.getByRole('dialog');
   const decide = async (expected, choose) => {
-    await expect(dialog.locator('.workload-decision-label')).toHaveText(expected.toLowerCase() + ' · ' + expected);
+    await expect(dialog.locator('.workload-decision-label')).toHaveText(expected);
+    await expect(dialog.locator('.candidate-identity')).toContainText(expected.toLowerCase());
     await dialog.getByRole('button', { name: choose, exact: true }).click();
   };
   await decide('ALPHA', 'Recover');
-  await decide('BRAVO', 'Close');
+  await decide('BRAVO', 'Cancel');
   await decide('CHARLIE', 'Close');
   await expect(dialog).toHaveCount(0);
   await expect(count).toHaveText('2 / 4');

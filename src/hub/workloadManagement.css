@@ -138,13 +138,7 @@
 .workload-dialog .workload-badges { margin-bottom: 8px; }
 .workload-dialog-buttons { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 6px; margin-top: 14px; }
 .workload-tag-input { display: grid; gap: 4px; margin-bottom: 5px; }
-.workload-candidate-options { display: grid; gap: 8px; }
-.workload-candidate-option {
-  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 10px;
-  border-bottom: 1px solid var(--border); padding-block: 6px;
-}
-.workload-candidate-option summary { padding-block: 4px; }
-.workload-candidate-option, .workload-confirmation { overflow-wrap: anywhere; }
+.workload-confirmation { overflow-wrap: anywhere; }
 .workload-action-status {
   display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px;
   padding: 8px 14px; background: var(--inset); border-top: 1px solid var(--border);

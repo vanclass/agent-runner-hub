@@ -1,0 +1,57 @@
+.workload-dialog[open]:has(> .workload-candidate-options) {
+  display: flex; flex-direction: column; overflow: hidden; padding: 0;
+  width: min(590px, 94vw); max-height: calc(100dvh - 32px); border-radius: 14px;
+  overflow-wrap: anywhere;
+}
+.workload-dialog:has(> .workload-candidate-options) h2 {
+  margin: 0; padding: 16px 22px; border-bottom: 1px solid var(--border);
+}
+.workload-candidate-options {
+  overflow: auto; overscroll-behavior: contain; padding: 18px 22px 12px;
+  user-select: text; line-height: 1.45;
+}
+.workload-candidate-options h3 { margin: 0; font-size: 18px; }
+.candidate-identity, .candidate-heading {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px;
+}
+.candidate-identity { margin: 4px 0 14px; color: var(--muted); }
+.candidate-heading { margin-bottom: 6px; }
+.workload-candidate-option + section { border-top: 1px solid var(--border); padding-top: 10px; }
+.workload-candidate-option label {
+  display: grid; align-items: start; grid-template-columns: auto minmax(0, 1fr); gap: 10px;
+  padding: 10px 12px; border: 1px solid var(--border); border-radius: 9px; cursor: pointer;
+}
+.workload-candidate-option label:hover { background: var(--hover); }
+.workload-candidate-option label:has(:checked) { border-color: var(--accent); background: var(--selected); }
+.workload-candidate-option label:has(:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
+.workload-management .workload-candidate-option input[type=radio] {
+  min-height: 0; margin: 3px 0; accent-color: var(--focus); width: 15px; height: 15px;
+}
+.workload-candidate-option > strong, .workload-candidate-option label strong { display: block; }
+.workload-candidate-option dl.candidate-facts {
+  display: flex; flex-wrap: wrap; gap: 8px 24px; margin: 8px 0;
+}
+.workload-candidate-option .candidate-facts:empty { display: none; }
+.candidate-facts dt, .workload-candidate-option details dt { color: var(--muted); font-size: 12px; }
+.workload-management .candidate-facts dd { margin: 0; font-weight: 550; }
+.workload-candidate-option summary { cursor: pointer; color: var(--accent); padding: 8px 0; font-weight: 550; }
+.workload-candidate-option details > dl {
+  padding: 10px 14px; border-radius: 8px; background: var(--inset); white-space: pre-wrap;
+}
+.workload-candidate-option details dd { margin-block-end: 4px; }
+.workload-candidate-options + footer.workload-dialog-buttons {
+  margin: 0; padding: 12px 22px; border-top: 1px solid var(--border); background: var(--inset); gap: 8px;
+}
+.workload-management .workload-candidate-options + footer button {
+  padding-inline: 16px; font-weight: 550; overflow-wrap: anywhere;
+}
+.workload-management .workload-candidate-options + footer button.workload-primary {
+  background: var(--accent); color: var(--surface); border-color: transparent;
+}
+.workload-management .workload-candidate-options + footer button.workload-primary:hover:not(:disabled) {
+  background: var(--focus);
+}
+.workload-management .workload-candidate-options + footer button.workload-primary:disabled {
+  background: var(--disabled-bg); color: var(--disabled);
+}
+.workload-management .workload-candidate-options + footer button:focus-visible { outline-offset: 2px; }

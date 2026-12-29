@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { initializeHubLanguage, useHubTranslation } from './i18n';
-import { Review } from './ProjectDiagnostic';
+import { WorkloadCandidates } from './WorkloadCandidates';
 import { agentDisplayName } from './runnerConfigContract';
 import type { Appearance, Diagnostic } from './projectManagement';
-import { WorkloadManagementLog, WorkloadStatus } from './WorkloadManagementLog';
+import { WorkloadManagementLog } from './WorkloadManagementLog';
 import { useWorkloadManagementPresentation } from './WorkloadManagementPresentation';
 import { submitWorkloadBatch, useWorkloadOperations, type Activity } from './useWorkloadOperations';
 import { WorkloadActionStatus, WorkloadConfirmation } from './WorkloadActionPresentation';
@@ -12,13 +12,13 @@ import { useWorkloadExport } from './useWorkloadExport';
 import { useWorkloadInventory } from './useWorkloadInventory';
 import { filterWorkloadRows, WorkloadCleanup, WorkloadFilters, WorkloadKinds, useWorkloadDiscovery } from './WorkloadDiscovery';
 import { WorkloadInventoryList, presentWorkload } from './WorkloadInventoryList';
-import { CandidateEvidence, WorkloadDetails } from './WorkloadDetails';
+import { WorkloadDetails } from './WorkloadDetails';
 import { rowActionGroups, type RowCommand, type WorkloadTarget } from './WorkloadRowActions';
 import { WorkloadIcon } from './WorkloadIcons';
 import { workloadTarget } from './WorkloadOperationPresentation';
 import { WorkloadDiagnostics, WorkloadUnavailable } from './WorkloadDiagnostics';
 import {
-  actionDelivery, actionLabels, actionOperations, candidateKey, candidateStatus, connectWorkloads, identityKey, kindLabels, listenWorkload, openWorkloadFolder,
+  actionDelivery, actionLabels, actionOperations, connectWorkloads, identityKey, kindLabels, listenWorkload, openWorkloadFolder,
   matchesDetachedSettlement, readWorkloadAppearance, readWorkloadDestination, workloadDiagnostic,
   type Action, type Candidate, type Candidates, type SettlementSource, type WorkloadCatalog, type Selector, type Target,
 } from './workloadManagement';
@@ -303,8 +303,8 @@ export function WorkloadManagement() {
       }} />}
     {decision && !details && <DecisionDialog key={decision.requestId} title={decision.kind === 'resolve' ? t(actionLabels[decision.action])
       : t(decision.kind === 'cleanup' ? 'workloads.cleanup' : decision.kind === 'delete' ? deletionLabel : 'workloads.editTag')}
-      close={closeDecision}>
-      {'label' in decision && <p className="workload-decision-label">
+      close={closeDecision} focusHeading={decision.kind === 'resolve'}>
+      {'label' in decision && decision.kind !== 'resolve' && <p className="workload-decision-label">
         {decision.target.workload && decision.target.workload.identity !== decision.label &&
           <span className="workload-identity">{decision.target.workload.identity} · </span>}
         {decision.label}
@@ -354,36 +354,13 @@ export function WorkloadManagement() {
         <div className="workload-dialog-buttons"><button type="button" onClick={closeDecision}>{t('workloads.cancel')}</button>
           <button className="workload-primary" type="submit" data-hub-primary>{t('workloads.saveTag')}</button></div>
       </form>}
-      {decision.kind === 'resolve' && <>
-        {!decision.result.complete && <p className="workload-incomplete">{t('workloads.incomplete')}</p>}
-        {!decision.result.rows.length && <>
-          <p>{t(decision.result.complete ? 'workloads.noCandidates' : 'workloads.incompleteEmpty')}</p>
-          {decision.result.code && <small className="workload-path">{decision.result.code}</small>}
-        </>}
-        <div className="workload-candidate-options">
-          {decision.result.rows.map((item, index) => {
-            const exact = item.workload && decision.target.workload
-              && identityKey(item.workload) === identityKey(decision.target.workload);
-            const label = exact ? decision.label : item.title || item.workload?.identity || t('workloads.noTitle');
-            return <div className="workload-candidate-option" key={candidateKey(item) + ':' + index}>
-              <details open={decision.result.rows.length === 1}>
-                <summary>{label} <WorkloadStatus status={candidateStatus(item)} />
-                  {item.unavailable?.reason && <span className="workload-reason">{item.unavailable.reason}</span>}
-                </summary>
-                <CandidateEvidence candidate={item} />
-              </details>
-              {actionDelivery(decision.action, item) && <button type="button" className="workload-primary"
-                disabled={!actionReady}
-                onClick={() => {
-                  takeDecision();
-                  execute(decision.action, item, decision.target.scope, label, decision.requestId, decision.background);
-                }}>{t(actionLabels[decision.action])}</button>}
-            </div>;
-          })}
-        </div>
-        {decision.result.diagnostics && <details><summary>{t('project.diagnostics')}</summary><Review value={decision.result.diagnostics} /></details>}
-        <div className="workload-dialog-buttons"><button onClick={closeDecision}>{t('workloads.close')}</button></div>
-      </>}
+      {decision.kind === 'resolve' && <WorkloadCandidates action={decision.action} target={decision.target}
+        label={decision.label} result={decision.result} language={appearance.language} ready={actionReady}
+        history={decision.target.workload && records.history.get(identityKey(decision.target.workload))}
+        close={closeDecision} submit={(item, label) => {
+          takeDecision();
+          execute(decision.action, item, decision.target.scope, label, decision.requestId, decision.background);
+        }} />}
     </DecisionDialog>}
   </main>;
 }

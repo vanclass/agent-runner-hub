@@ -690,7 +690,18 @@ export const workloadManagementCase = (root, id = 'workload-management') => defi
       await hub.wait(() => hub.dom.state('.workload-candidate-options'), 'Resolved candidates unavailable');
       const resolution = await hub.dom.state('.workload-dialog');
       assert.match(resolution.text, /eligible|unavailable|blocked|incomplete/i);
-      await press(browser, '.workload-dialog', 'Close');
+      const decision = await browser.execute(() => {
+        const dialog = document.querySelector('.workload-dialog[open]');
+        const body = dialog.querySelector('.workload-candidate-options');
+        const footer = dialog.querySelector('footer').getBoundingClientRect();
+        return { text: body.innerText, expanded: !!body.querySelector('details[open]'),
+          width: dialog.offsetWidth, overflow: body.scrollWidth - body.clientWidth,
+          visible: footer.bottom <= innerHeight && footer.top >= body.getBoundingClientRect().bottom - 1,
+          actionable: !!dialog.querySelector('.workload-primary') };
+      });
+      assert.ok(decision.text.includes(identity) && !decision.expanded && decision.visible &&
+        decision.overflow === 0 && decision.width <= 620, JSON.stringify(decision));
+      await press(browser, '.workload-dialog', decision.actionable ? 'Cancel' : 'Close');
       await fs.rename(record.workload, record.workload + '-missing');
       try {
         await additional(browser, 'Open Workload Folder');
