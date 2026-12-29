@@ -845,15 +845,19 @@ export class RunnerWork {
       const missed = source === 'baseline' && pending && work.event_id > pending.event
         && (!pending.start || pending.start === work.started_event_id)
         && (!pending.id || pending.id === workKey(attempt, work));
+      // A first page can race a live update. Reconcile only newer evidence for
+      // the same observation, including another stop while one is still active.
+      const trackedStop = source === 'baseline' && work.outcome === 'interrupted'
+        && work.interruption_event_id !== undefined && (previous || missed);
+      if (trackedStop) attempt.historicalInterruption = Math.max(previous?.event_id ?? 0, missed ? pending.event : 0);
       const success = this.observeSuccess(attempt, work, previous, missed ? 'inventory' : source);
       // The initial inventory can race a submission or a live Resume.
       const trackedPreparation = (attempt.instruction || previous?.admission === 'admitted')
         && (taskPreparationFailed(work) || previous && taskPreparationFailed(previous));
-      if (live || missed || success || trackedPreparation) this.observationApplied?.(attempt, success);
-      // Progress can advance event_id without changing the incident in the initial inventory.
-      else if (work.outcome === 'interrupted' && work.interruption_event_id)
-        attempt.historicalInterruption = work.interruption_event_id;
-      if (!work.terminal && !publishedRevision(work) && work.admission === 'admitted' && work.outcome === 'pending') {
+      if (live || missed || success || trackedPreparation || trackedStop) this.observationApplied?.(attempt, success);
+      else attempt.historicalInterruption = work.event_id;
+      if (!work.terminal && !publishedRevision(work) && work.admission === 'admitted'
+        && (work.outcome === 'pending' || work.outcome === 'interrupted' && work.interruption_event_id !== undefined)) {
         void checkpoint(slot, { id: work.work_id && work.started_event_id ? workKey(attempt, work) : undefined,
           event: work.event_id, start: work.started_event_id });
       } else if ((work.terminal || publishedRevision(work)) && pending) void checkpoint(slot, undefined);

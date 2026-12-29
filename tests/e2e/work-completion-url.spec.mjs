@@ -1,6 +1,6 @@
 import { evidence, restore, saved, preferences as storedPreferences, tabId } from './quick-settings-fixture.mjs';
 import { chooseQuick, quickField } from './quick-settings-actions.mjs';
-import { exportTransport } from './work-notification-fixture.mjs';
+import { exportTransport, mountNotificationStack } from './work-notification-fixture.mjs';
 import { appItem, chooseAppPreference, openAppEntry } from './application-menu.mjs';
 import { activeFixtureSession, tabAction } from './runner-tab-actions.mjs';
 import { test, expect, useRunnerTestSettings, configure, create, transport as runnerTransport } from './runner-test-setup.mjs';
@@ -687,20 +687,6 @@ async function publish(page, first, id, published) {
   }, { first, id, published });
 }
 
-async function mountCompletionPopups(page) {
-  await page.evaluate(async () => {
-    const resources = performance.getEntriesByType('resource').map(entry => entry.name);
-    const { default: React } = await import(resources.find(url => /\/react\.js\?/.test(url)));
-    const { default: { createRoot } } = await import(resources.find(url => /\/react-dom_client\.js\?/.test(url)));
-    const { DesktopNotificationStack } = await import('/src/hub/DesktopNotificationStack.tsx');
-    const host = document.body.appendChild(document.createElement('div'));
-    host.style.cssText = 'position:fixed;inset:0 0 auto auto;width:320px;height:320px;z-index:99999';
-    window.exportFixture.renderStack = true;
-    createRoot(host).render(React.createElement(DesktopNotificationStack));
-  });
-  await expect.poll(() => page.evaluate(() => window.exportFixture.stackReady)).toBe(true);
-}
-
 test('Send Revision closes the visible popup on Send invocation alone and retains uncertain attempts', async ({ page }) => {
   await transport(page);
   await configure(page);
@@ -711,7 +697,7 @@ test('Send Revision closes the visible popup on Send invocation alone and retain
   await create(page);
   const id = await activeFixtureSession(page);
   await configureUrl(page, conversation, 'send-revision');
-  await mountCompletionPopups(page);
+  await mountNotificationStack(page, expect);
   await publish(page, id, 10, 'controlled-revision');
   const card = page.locator('[data-card]');
   await expect(card).toBeVisible();
@@ -768,7 +754,7 @@ for (const count of [2, 3]) test(`Send Revision keeps ${count} clicked cards vis
   await create(page);
   const id = await activeFixtureSession(page);
   await configureUrl(page, conversation, 'send-revision');
-  await mountCompletionPopups(page);
+  await mountNotificationStack(page, expect);
   await page.evaluate(() => { window.exportFixture.holdAction = 'work_completion_url'; });
 
   const revisions = ['A', 'B', 'C'].slice(0, count);

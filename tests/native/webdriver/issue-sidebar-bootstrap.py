@@ -100,6 +100,30 @@ def main():
             return save(path, value)
 
         resources.enter_context(patch.object(system_acceptance, "save_json", side_effect=provide))
+        if (installation / "signals/validation").exists():
+            from runner.issue_run.candidate.execution import IssueRunCandidateExecutionService
+            validate = IssueRunCandidateExecutionService._validate_worker_result
+            stops = 0
+
+            def fail_twice(*args, **kwargs):
+                nonlocal stops
+                if stops >= 2:
+                    return validate(*args, **kwargs)
+                stops += 1
+                state = args[1]
+                group, = state.work_group_collection.work_groups
+                action = group.execution.action_authority
+                worker, = [role for role in state.role_execution.role_invocations
+                           if role.role_id == "worker" and role.delivery_action_id == action.action_id]
+                save_json(signals / f"worker-{stops}.json", dict(
+                    action=action.action, actionId=action.action_id, reservation=action.status,
+                    worker=worker.status, invocation=worker.invocation_id))
+                return dict(status="FAILURE", failure_code="FIXTURE_RESULT_VALIDATION_FAILED",
+                            operation="validate_worker_result", actual_result="Verification input unavailable",
+                            recommended_next_action="Restore verification input and resume.")
+
+            resources.enter_context(patch.object(IssueRunCandidateExecutionService,
+                                                 "_validate_worker_result", fail_twice))
     controller.retain_context(harness.state, None, None)
     harness.process.retain_history = True
     release = repository.root / "local/profiles/codex/accounts/selected-account/fixture-turn-release"

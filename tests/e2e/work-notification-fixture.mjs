@@ -1,5 +1,19 @@
 import { externalWorkFixture } from '../fixtures/external-work.mjs';
 
+export async function mountNotificationStack(page, expect) {
+  await page.evaluate(async () => {
+    const resources = performance.getEntriesByType('resource').map(entry => entry.name);
+    const { default: React } = await import(resources.find(url => /\/react\.js\?/.test(url)));
+    const { default: { createRoot } } = await import(resources.find(url => /\/react-dom_client\.js\?/.test(url)));
+    const { DesktopNotificationStack } = await import('/src/hub/DesktopNotificationStack.tsx');
+    const host = document.body.appendChild(document.createElement('div'));
+    host.style.cssText = 'position:fixed;inset:0 0 auto auto;width:320px;height:320px;z-index:99999';
+    window.exportFixture.renderStack = true;
+    createRoot(host).render(React.createElement(DesktopNotificationStack));
+  });
+  await expect.poll(() => page.evaluate(() => window.exportFixture.stackReady)).toBe(true);
+}
+
 export async function exportTransport(page, transport) {
   await transport(page, undefined, { work: true, auto: true, captureHubLog: true, recoveryContexts: true });
   await page.addInitScript({ content: `(${(makeTransport => {

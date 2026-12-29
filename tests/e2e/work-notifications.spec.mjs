@@ -1917,6 +1917,47 @@ test('a new execution keeps its predecessor and publication cancels only its own
   expect(await page.evaluate(() => window.exportFixture.actions.map(([name]) => name))).toEqual(['activate_hub']);
 });
 
+test('IssueRun admits every current scope once across partial resume and recurrence', async ({ page }) => {
+  const id = await setupTaskNotifications(page);
+  const send = (event, ...ids) => publishExportWork(page, id, event, ids.length ? 'suspended' : 'active', {
+    run_mode: 'issue-run', work_id: { kind: 'issue', id: 'ir-parallel' }, execution_id: 'execution',
+    owner: 'issue_lifecycle', owner_revision: event, outcome: ids.length ? 'interrupted' : 'pending',
+    interruption_event_id: Math.max(0, ...ids),
+    result: { interruptions: ids.map(n => ({ work_group_id: n === 2 || n === 8 ? 'B3-D' : '',
+      action_id: 'validation', candidate_generation: 9, interruption_event_id: n })) },
+  });
+  const counts = () => page.evaluate(() => [window.exportFixture.cards.length, window.exportFixture.sounds.length]);
+  await send(1);
+  await send(4, 3, 2);
+  await expect.poll(counts).toEqual([2, 2]);
+  await send(4, 3, 2);
+  await send(5, 2);
+  await send(6);
+  await send(4, 3, 2);
+  await send(7, 2);
+  await send(8, 8);
+  await expect.poll(counts).toEqual([2, 3]);
+  await page.evaluate(async id => {
+    const fixture = window.__nativeFixture, session = fixture.sessions.get(id);
+    Object.assign(session, { subscription: null, incomplete: true });
+    await fixture.publish(id);
+    const { terminalWork } = await import('/tests/fixtures/work.ts');
+    const work = terminalWork(1, 11, { started_event_id: 1, state: 'suspended', outcome: 'interrupted',
+      run_mode: 'issue-run', work_id: { kind: 'issue', id: 'ir-parallel' }, execution_id: 'execution',
+      owner: 'issue_lifecycle', owner_revision: 11, interruption_event_id: 10,
+      result: { interruptions: [['B3-D', 8], ['A', 9], ['B', 10], ['restored', 0]]
+        .map(([work_group_id, interruption_event_id]) => ({ work_group_id, interruption_event_id })) } });
+    session.feature.observations.set(work.observation_id, work);
+    Object.assign(session, { subscription: 2, incomplete: false });
+    await fixture.publish(id);
+  }, id);
+  await expect.poll(counts).toEqual([4, 5]);
+  await publishExportWork(page, id, 12, 'succeeded', { run_mode: 'issue-run',
+    work_id: { kind: 'issue', id: 'ir-parallel' }, execution_id: 'execution', owner_revision: 12,
+    terminal: true, outcome: 'succeeded', interruption_event_id: 0 });
+  await expect.poll(counts).toEqual([1, 6]);
+});
+
 test('inventory interruption stays historical on progress updates until another stop', async ({ page }) => {
   const work = { observation_id: 'terminal:1', origin: 'terminal', submission_request_id: null,
     run_mode: 'issue-run', state: 'suspended', admission: 'admitted', work_id: { kind: 'issue', id: 'ir-1' },
@@ -1956,10 +1997,13 @@ test('Work v1 interruption identities survive duplicate updates and Resume in ev
   await page.keyboard.press('Tab');
   await create(page);
   const id = await activeFixtureSession(page);
-  const modes = ['task-run', 'issue-run', 'subagent-run', 'direct-run', 'pure-direct-run'];
+  const modes = ['task-run', 'issue-run', 'subagent-run', 'direct-run', 'pure-direct-run',
+    'design-run', 'art-run', 'language-run'];
   for (const [index, run_mode] of modes.entries()) {
     const start = 10 * index + 1;
-    const work_id = { kind: ['task', 'issue', 'subagent_turn'][index] ?? 'direct_turn', id: run_mode };
+    const work_id = index < 5 ? { kind: ['task', 'issue', 'subagent_turn'][index] ?? 'direct_turn', id: run_mode }
+      : { kind: 'subagent_turn', id: run_mode, original_session_id: 'origin',
+        role_id: run_mode === 'language-run' ? 'language_advisor' : 'design_advisor' };
     const send = (offset, state, outcome, incident = 0) => publishExportWork(page, id, start + offset, state, {
       observation_id: 'terminal:' + (index + 1), started_event_id: start, run_mode, work_id, outcome,
       interruption_event_id: incident, termination_action: '', operation_id: '',
@@ -1978,6 +2022,11 @@ test('Work v1 interruption identities survive duplicate updates and Resume in ev
       observation_id: 'terminal:' + (index + 1), started_event_id: start, run_mode, work_id,
       outcome: 'succeeded', terminal: true, ...(index === 0 ? { result: { published_revision: 'abc' } } : {}),
     });
+    if (run_mode === 'language-run') {
+      await expect.poll(() => page.evaluate(() => window.exportFixture.cards.at(-1).heading))
+        .toBe('Work Interrupted');
+      continue;
+    }
     await expect.poll(() => page.evaluate(() => window.exportFixture.cards.at(-1).heading))
       .toBe(index === 0 ? 'Task Published' : 'Work Completed');
   }

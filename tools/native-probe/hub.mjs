@@ -78,7 +78,8 @@ export async function runProbe(args, { smoke = false } = {}) {
     designSelection(runnerRoot, values.get('--task-target')), designSelection(runnerRoot, values.get('--task-target'), true),
     configurationPresentation(runnerRoot), domInteractions, notificationSoundsCase, notificationSoundEventsCase(runnerRoot)];
   if (process.platform === 'win32') {
-    cases.push(pageRetentionCase(runnerRoot), desktopReplacementCase, issueInterruptionCase(runnerRoot), subagentBindingCase(runnerRoot));
+    cases.push(pageRetentionCase(runnerRoot), desktopReplacementCase,
+      issueInterruptionCase(runnerRoot, runnerRoot ? undefined : values.get('--producer-source')), subagentBindingCase(runnerRoot));
     for (const shape of ['multiline', 'wrapped']) cases.push(semanticWorkCase(runnerRoot, root, 'runner', true, shape));
     cases.push(accountReservationPresentation(runnerRoot, values.get('--direct-root')), configurationActivity(runnerRoot),
       composerNotIdle(runnerRoot), composerRejections(runnerRoot), terminalShortcut(runnerRoot));
@@ -133,6 +134,7 @@ export async function runProbe(args, { smoke = false } = {}) {
   cases.push(singleEntryIssueCase(runnerRoot, values.get('--issue-target'), true));
   cases.push(issueSidebarLifecycle(values.get('--producer-source')));
   if (process.platform === 'win32') cases.push(issueSidebarLifecycle(values.get('--producer-source'), 'activity'));
+  if (process.platform === 'win32') cases.push(issueSidebarLifecycle(values.get('--producer-source'), 'validation'));
   if (process.platform === 'win32') cases.push(taskRecoveryToast(values.get('--producer-source')),
     taskRecoveryToast(values.get('--producer-source'), true),
     taskRecoveryToast(values.get('--producer-source'), false, 'observed'),

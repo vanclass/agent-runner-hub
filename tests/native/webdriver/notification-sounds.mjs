@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { defineNativeCase } from '../../../tools/native-probe/case.mjs';
 import { HubActions } from './hub-actions.mjs';
-import { commandMs } from '../../../tools/native-probe/limits.mjs';
+import { commandMs, subagentCompletionMs } from '../../../tools/native-probe/limits.mjs';
 import { readyInstalledHub, visibleConnection, stopWatching } from './runner-flow.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
 import { prepareRunnerToast, verifyRunnerToast } from './desktop-work-toasts.mjs';
@@ -86,33 +86,55 @@ export const subagentBindingCase = runnerRoot => defineNativeCase({
   },
 });
 
-export const issueInterruptionCase = runnerRoot => defineNativeCase({
+export const issueInterruptionCase = (runnerRoot, source) => defineNativeCase({
   id: 'issue-interruption-events',
-  presentation: 'background',
+  presentation: 'nonactivating',
   async ready(browser, { profile }) {
+    if (!runnerRoot && source) {
+      const { stageProducer } = await import('./issue-sidebar-lifecycle.mjs');
+      runnerRoot = path.join(profile, 'issue-interruption');
+      await stageProducer(source, runnerRoot, true);
+    }
     await readyInstalledHub(browser, runnerRoot);
     await prepareSoundFiles(browser, profile);
   },
-  async run(browser) {
+  async run() {},
+  async observe(browser) {
     const hub = new HubActions(browser);
     await hub.addRunner();
-    const { session, generation, tab } = await visibleConnection(browser, runnerRoot);
-    await browser.execute(observePlayback, true);
+    const { session, generation, tab } = await visibleConnection(browser, runnerRoot, subagentCompletionMs);
+    await browser.execute(observePlayback, false);
     const playback = index => browser.execute(i => window.notificationProbe.playbacks[i], index);
     const bundled = await bundledSoundNames();
-    await selectSound(browser, hub, 'workInterrupted', addedName(bundled), bundled, () => playback(0));
+    const soundName = bundled[1];
+    const others = [...bundled.filter(name => name !== soundName), addedName(bundled)];
+    await selectSound(browser, hub, 'workInterrupted', soundName, others, () => playback(0));
     const popup = await prepareRunnerToast(browser, hub, 'background', true);
     const tabName = await browser.execute(() => document.querySelector('.runner-row.active .runner-name').textContent);
-    const card = event => verifyRunnerToast(browser, popup, { tabName, heading: 'Work Interrupted',
+    const card = (event, count = 1) => verifyRunnerToast(browser, popup, { tabName, count, heading: 'Work Interrupted',
       id: JSON.stringify(['work', tab, event]) });
     const starts = () => browser.execute(() => window.notificationProbe.starts);
-    async function send(event, activity, incident = 0) {
+    const windowState = key => browser.execute(key => window.__TAURI_INTERNALS__.invoke('plugin:window|is_' + key), key);
+    async function activate() {
+      await browser.switchToWindow('desktop-notifications');
+      try {
+        await hub.dom.click('.work-toast-card:not(:disabled)');
+      } finally {
+        await browser.switchToWindow('main');
+      }
+      await hub.wait(async () => await windowState('visible') && !await windowState('minimized')
+        && await browser.execute(tab => document.querySelector('.runner-row.active')?.dataset.runnerId === tab, tab),
+      'The popup did not restore its originating Runner', commandMs);
+    }
+    async function send(event, activity, incident = 0, groups = []) {
       const work = { observation_id: 'terminal:1', origin: 'terminal', submission_request_id: null,
         run_mode: 'issue-run', state: incident ? 'suspended' : 'active', admission: 'admitted',
         terminal: false, outcome: incident ? 'interrupted' : 'pending',
         work_id: { kind: 'issue', id: 'fixture-issue' }, execution_id: 'fixture-exec',
         event_id: event, started_event_id: 1, owner_revision: event, interruption_event_id: incident,
-        owner: incident === 2 ? 'issue_lifecycle' : 'issue_stage_control', code: '' };
+        owner: incident === 2 ? 'issue_lifecycle' : 'issue_stage_control', code: '',
+        result: groups.length ? { interruptions: groups.map(([work_group_id, interruption_event_id]) =>
+          ({ work_group_id, interruption_event_id, action: 'EXECUTE_WORKER', candidate_generation: 9 })) } : null };
       assert.equal(await mountedRunner(browser, 'notification-probe', { session, generation, observations: [work],
         activity, groups: activity === 'mixed' ? { active: 1, suspended: 1 } : undefined }), true);
       await hub.wait(() => hub.dom.state('.runner-row.active .status-dot.' + activity),
@@ -127,16 +149,40 @@ export const issueInterruptionCase = runnerRoot => defineNativeCase({
       await card(1);
       assert.equal(await starts(), 2); // Includes selector preview.
       await send(4, 'running');
+      await browser.minimizeWindow();
+      await hub.wait(() => windowState('minimized'), 'Window did not minimize');
       await send(5, 'mixed', 5);
       await hub.wait(() => playback(2), 'Second interruption sound', commandMs);
       const second = await card(2);
+      assert.equal(second.main.minimized, true);
       assert.equal(await starts(), 3);
-      const sounds = [await playback(1), await playback(2)];
+      await activate();
+      await send(6, 'running');
+      await hub.settings.edit('closeBehavior', 'tray');
+      await browser.closeWindow();
+      await hub.wait(async () => !await windowState('visible'), 'Window did not hide to tray');
+      await send(9, 'suspended', 9, [['B3-D', 9], ['', 8]]);
+      await hub.wait(() => playback(4), 'Both scoped sounds must finish', commandMs);
+      const parallel = await card(4, 2);
+      assert.equal(parallel.main.visible, false);
+      await send(10, 'mixed', 8, [['', 8]]);
+      await card(3, 2);
+      assert.equal(await starts(), 5);
+      await activate();
+      if (source) {
+        await hub.addRunner();
+        const other = await visibleConnection(browser, runnerRoot, subagentCompletionMs);
+        assert.notEqual(other.tab, tab);
+        await activate();
+      }
+      const sounds = await browser.execute(() => window.notificationProbe.playbacks.slice(1));
       for (const sound of sounds) {
+        assert.ok(sound.hasSignal);
         assert.equal(sound.duration, (await playback(0)).duration);
         assert.ok(sound.duration > 0 && sound.elapsed >= sound.duration && sound.state === 'running');
       }
-      return { first, second, sounds, audibleOutput: 'not exercised (muted graph)' };
+      return { first, second, parallel, soundName, sounds, source: 'controlled Work on the mounted session',
+        output: 'Unmodified WebView audio destination', audibleOutput: 'unobserved' };
     } finally {
       await stopWatching(browser);
     }

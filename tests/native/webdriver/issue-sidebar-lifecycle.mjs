@@ -312,7 +312,8 @@ async function restartDuringWork(browser, hub, installation, idle) {
 }
 
 export function issueSidebarLifecycle(source, removalPresentation = false) {
-  const activity = removalPresentation === 'activity';
+  const validation = removalPresentation === 'validation';
+  const activity = removalPresentation === 'activity' || validation;
   if (activity) removalPresentation = false;
   const soundOnly = removalPresentation === 'sound';
   const startupDefaults = removalPresentation === 'startup-defaults';
@@ -324,7 +325,8 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
   if (completion || domainContinuity) removalPresentation = false;
   let installation, producer, executableSha256, sound;
   return defineNativeCase({
-    id: activity ? 'issue-activity' : startupDefaults ? 'startup-defaults' : repeatRestart ? 'restart-all-again' : tabRun ? 'issue-tab-run' : settingsReservation ? 'issue-settings-reservation' : soundOnly ? 'issue-completion-sound' : completion ? 'issue-completion-toast'
+    id: validation ? 'issue-validation-notifications'
+      : activity ? 'issue-activity' : startupDefaults ? 'startup-defaults' : repeatRestart ? 'restart-all-again' : tabRun ? 'issue-tab-run' : settingsReservation ? 'issue-settings-reservation' : soundOnly ? 'issue-completion-sound' : completion ? 'issue-completion-toast'
       : domainContinuity ? 'domain-work-continuity'
         : removalPresentation ? 'runner-removal-presentation' : 'issue-sidebar-lifecycle',
     presentation: removalPresentation || activity ? 'nonactivating' : 'background',
@@ -339,21 +341,22 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
       const hash = createHash('sha256');
       for await (const chunk of createReadStream(executable)) hash.update(chunk);
       executableSha256 = hash.digest('hex');
-      if (soundOnly) {
+      if (validation) await fs.writeFile(path.join(installation, 'signals/validation'), '', { flag: 'wx' });
+      if (soundOnly || validation) {
         sound = (await bundledSoundNames())[0];
         assert.ok(sound, 'A bundled notification sound is required');
         await browser.waitUntil(() => browser.execute(() => !!document.querySelector('.installation-setup[open]')));
-        await browser.execute(name => {
+        await browser.execute((name, category) => {
           const key = 'agent-runner-hub.preferences.v1';
           const current = JSON.parse(localStorage.getItem(key) ?? '{}');
           localStorage.setItem(key, JSON.stringify({ version: 1, language: 'en', theme: 'light', singleEntry: {},
             ...current, desktopWorkPopups: false,
-            notificationSounds: { workCompleted: name } }));
-        }, sound);
+            notificationSounds: { [category]: name } }));
+        }, sound, validation ? 'workInterrupted' : 'workCompleted');
         await browser.refresh();
       }
       await readyInstalledHub(browser, installation);
-      if (soundOnly) await browser.execute(observePlayback, false);
+      if (soundOnly || validation) await browser.execute(observePlayback, false);
     },
     async run(browser, displayed = false) {
       if (activity && displayed !== true) return {};
@@ -491,7 +494,7 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
           }
           return { executableSha256, producer, binding, first, reservation, action };
         }
-        if (completion) {
+        if (completion || validation) {
           const hub = new HubActions(browser);
           const toast = soundOnly ? undefined : await prepareRunnerToast(browser, hub, 'background', true);
           if (soundOnly) {
@@ -503,12 +506,65 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
           const tabName = await browser.execute(() => document.querySelector('.runner-row.active .runner-name').textContent);
           await hub.draft('runner', 'Implement the fixture goal.');
           await hub.submit('runner', { brief: true });
+          const interruptions = [];
+          // Allow one existing role deadline per serial phase, including repository preparation.
+          const executionMs = validation ? 4 * subagentCompletionMs : subagentCompletionMs;
+          if (validation) {
+            assert.equal((await settings.saved()).notificationSounds.workInterrupted, sound);
+            for (let pass = 1; pass <= 2; pass++) {
+              let stop;
+              let last, progressed = performance.now();
+              await hub.wait(async () => {
+                stop = await mountedRunner(browser, 'state');
+                const status = JSON.stringify({ sidebar: stop.sidebar, event: stop.work?.event_id,
+                  outcome: stop.work?.outcome, incident: stop.work?.interruption_event_id,
+                  revision: stop.observation?.issue_run_execution?.state_revision });
+                if (status !== last) {
+                  observed('validation-progress', JSON.parse(status));
+                  progressed = performance.now();
+                  last = status;
+                }
+                if (performance.now() - progressed > subagentCompletionMs) return true;
+                return stop.work?.outcome === 'interrupted' && stop.sidebar === 'suspended'
+                  && stop.work.interruption_event_id > (interruptions.at(-1)?.incident ?? 0);
+              }, 'Expected a fresh suspended Work after validation', executionMs);
+              assert.ok(performance.now() - progressed <= subagentCompletionMs, 'Validation stopped advancing: ' + last);
+              const work = stop.work, incident = work.interruption_event_id;
+              const [scope] = work.result.interruptions;
+              assert.equal(scope.interruption_event_id, incident);
+              assert.equal(scope.action, 'EXECUTE_WORKER');
+              assert.equal(scope.failure_code, 'FIXTURE_RESULT_VALIDATION_FAILED');
+              assert.ok(work.started_event_id > 0 && incident > work.started_event_id);
+              observed('stop-' + pass, { work, sidebar: stop.sidebar, activity: stop.activity });
+              const worker = await record(root, 'worker-' + pass);
+              observed('worker-' + pass, worker);
+              const playback = () => browser.execute(i => window.notificationProbe.playbacks[i], pass - 1);
+              const card = await verifyRunnerToast(browser, toast, { tabName, heading: 'Work Interrupted' });
+              observed('card-' + pass, card);
+              await hub.wait(playback, 'Interruption sound did not finish', commandMs);
+              const audio = await playback();
+              observed('sound-' + pass, audio);
+              assert.equal(worker.worker, 'completed');
+              assert.equal(worker.actionId, scope.action_id);
+              assert.equal(worker.reservation, 'reserved');
+              assert.ok(audio.hasSignal && audio.state === 'running' && audio.duration > 0 && audio.elapsed >= audio.duration);
+              await hub.wait(async () => (await mountedRunner(browser, 'activity')).panel?.includes('Work interrupted'),
+                'Missing structured interruption', commandMs);
+              const panel = (await mountedRunner(browser, 'activity')).panel;
+              if (pass === 2) assert.equal(scope.action_id, interruptions[0].action);
+              interruptions.push({ incident, action: scope.action_id, card, audio, panel });
+              observed('delivery-' + pass, interruptions.at(-1));
+              assert.equal(await browser.execute(() => window.notificationProbe.starts), pass);
+              await hub.draft('runner', '/resume');
+              await hub.submit('runner');
+            }
+          }
           let final;
           await hub.wait(async () => {
             const runs = await mountedRunner(browser, 'typed-run-observation', binding);
             final = runs?.find(run => run.initiation_status === 'started' && run.lifecycle_terminal);
             return !!final;
-          }, 'Missing committed IssueRun terminal receipt', subagentCompletionMs);
+          }, 'Missing committed IssueRun terminal receipt', executionMs);
           assert.equal(final.lifecycle_status, 'finalized');
           assert.equal(final.terminal_reason, 'issue_run_finalized');
           if (soundOnly) {
@@ -524,7 +580,8 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
               output: 'Unmodified WebView audio destination', audibleOutput: 'unobserved' };
           }
           const card = await verifyRunnerToast(browser, toast, { tabName, heading: 'Work Completed' });
-          return { executableSha256, producer, binding, final, card };
+          if (validation) assert.equal(await browser.execute(() => window.notificationProbe.starts), 2);
+          return { executableSha256, producer, binding, final, card, interruptions };
         }
 
         const navigate = domainContinuity ? await prepareDomainNavigation(new HubActions(browser), connection) : undefined;

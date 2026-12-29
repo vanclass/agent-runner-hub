@@ -1,11 +1,12 @@
 import { checkpoint, retained } from './hubAttachment';
+import { record } from './runnerConfigContract';
 import { requestLabel, type RequestKind } from './runModeLabel';
 import type { RunnerObservation } from './runnerControl';
 import type { RunnerSession } from './RunnerSession';
 import type { ChangedTabs, RunnerSessions } from './RunnerSessions';
 import {
   bindsSubagent, browserAuthentication, issueUserAction, provisionalSubagentInvocation, taskPreparationFailed, workKey,
-  type TaskOperation, type WorkAttempt, type WorkSuccess,
+  type TaskOperation, type WorkAttempt, type WorkObservation, type WorkSuccess,
 } from './runnerWork';
 import type { DesktopNotification } from './desktopNotifications';
 import type { DispatchNotification } from './notificationDispatch';
@@ -15,6 +16,7 @@ type Request = { scope: string; keys: string[]; revision?: number; workId?: stri
 type WorkProgress = {
   event: number; owner: number; start: number; workId?: string; execution?: string;
   provisionalInvocation?: string; incident?: number; slot?: string;
+  groupSlots?: string[];
 };
 type RequestCard = { id: string; keys: string[]; scope?: string; slot?: string };
 type TabState = { completed: Set<string>; interruptions: Set<string>; nextCard: number;
@@ -84,6 +86,23 @@ function workRequest(attempt: WorkAttempt | undefined, observation: RunnerObserv
     && signal.subagent_run_id === work.work_id.id && signal.invocation_id === work.execution_id)
     return { scope: workKey(attempt, work), workId: workKey(attempt, work),
       keys: signal.session_state === 'output_correction_required' ? ['output_correction_required'] : [] };
+}
+
+function interruptions(work: WorkObservation, after: number) {
+  const latest = work.interruption_event_id;
+  const events = new Map<number, string>();
+  if (!latest || latest <= after || work.outcome !== 'interrupted') return events;
+  if (work.run_mode === 'issue-run' && record(work.result) && Array.isArray(work.result.interruptions)) {
+    for (const item of work.result.interruptions) {
+      if (!record(item) || typeof item.work_group_id !== 'string') continue;
+      const id = item.interruption_event_id;
+      if (typeof id === 'number' && Number.isSafeInteger(id) && id > after && id <= latest)
+        events.set(id, item.work_group_id);
+    }
+  }
+  // The row also represents the newest remaining scope, including unscoped pauses.
+  if (!events.has(latest)) events.set(latest, '');
+  return events;
 }
 
 function progressFor(state: TabState, attempt: WorkAttempt) {
@@ -224,11 +243,17 @@ export class HubWorkNotifications {
     }
     if (!control.work.hasConfirmedStart(attempt) || work.termination_action || work.operation_id) return;
     if (work.interruption_event_id !== undefined) {
-      if (work.interruption_event_id > Math.max(progress.incident ?? 0, work.started_event_id, attempt.historicalInterruption ?? 0)
-        && work.outcome === 'interrupted') {
-        progress.incident = work.interruption_event_id;
+      const after = Math.max(progress.incident ?? 0, work.started_event_id, attempt.historicalInterruption ?? 0);
+      for (const [id, group] of [...interruptions(work, after)].sort(([a], [b]) => a - b)) {
+        progress.incident = id;
+        const slot = group ? JSON.stringify([transition.slot, group]) : transition.slot;
+        if (work.run_mode === 'issue-run') {
+          const slots = progress.groupSlots ??= [];
+          if (!slots.includes(slot)) slots.push(slot);
+          progress.slot = slot;
+        }
         this.interrupt(session, work.run_mode, JSON.stringify(['interrupt', attempt.identity,
-          control.snapshot.runnerSessionId, work.observation_id, work.interruption_event_id]), { transition });
+          control.snapshot.runnerSessionId, work.observation_id, id]), { transition });
       }
       if (work.outcome === 'interrupted') return;
     }
@@ -278,6 +303,9 @@ export class HubWorkNotifications {
     const matching = resolves ? state.cards?.filter(card => card.scope === key) : undefined;
     // Keep the predecessor in the queue until show() can replace it. The others resolve normally.
     const slot = progress?.slot ?? matching?.at(-1)?.slot;
+    const siblings = progress?.groupSlots?.filter(other => other !== slot)
+      .map(other => JSON.stringify(['runner-work', session.view.id, other]));
+    if (siblings?.length) this.dismiss(notice => !!notice.replacement && siblings.includes(notice.replacement.key));
     if (matching?.length) {
       for (const card of matching) card.keys = [];
       state.cards = state.cards?.filter(card => !matching.includes(card));
