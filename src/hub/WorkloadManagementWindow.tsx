@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { initializeHubLanguage, useHubTranslation } from './i18n';
 import { WorkloadCandidates } from './WorkloadCandidates';
+import type { RecoveryDestination } from './workloadManagement';
 import { agentDisplayName } from './runnerConfigContract';
 import type { Appearance, Diagnostic } from './projectManagement';
 import { WorkloadManagementLog } from './WorkloadManagementLog';
@@ -175,13 +176,23 @@ export function WorkloadManagement() {
     });
   }
 
-  function execute(action: Action, candidate: Candidate, scope: Selector['scope'], label: string, requestId?: string, background = false) {
+  function chooseRunner(candidate: Candidate, scope: Selector['scope'], label: string) {
+    if (!candidate.workload) return;
+    const target = { scope, workload: candidate.workload };
+    const requestId = crypto.randomUUID();
+    presentation.submit(actionOperations.recover, [{ target, requestId, label }]);
+    offerDecision({ kind: 'resolve', label, target, action: 'recover', background: false, requestId,
+      result: { rows: [candidate], complete: true, diagnostics: [] } });
+  }
+
+  function execute(action: Action, candidate: Candidate, scope: Selector['scope'], label: string, requestId?: string,
+    background = false, destination?: RecoveryDestination) {
     if (!candidate.workload) {
       if (requestId) presentation.resolveUnavailable(requestId);
       return;
     }
     const source = action === 'settle' ? origin : undefined;
-    startAction(action, candidate, { scope, workload: candidate.workload }, requestId, label, background, source);
+    startAction(action, candidate, { scope, workload: candidate.workload }, requestId, label, background, source, destination);
     if (source) setSettlementSource(undefined);
   }
 
@@ -220,6 +231,10 @@ export function WorkloadManagement() {
         break;
       }
       case 'deliver': {
+        if (command.choose) {
+          const { candidate, label } = command.candidates[0];
+          return chooseRunner(candidate, command.scope, label);
+        }
         const members = command.candidates.flatMap(({ candidate, label }) => candidate.workload
           ? [{ candidate, label, requestId: crypto.randomUUID(), target: { scope: command.scope, workload: candidate.workload } }]
           : []);
@@ -266,6 +281,8 @@ export function WorkloadManagement() {
     </div>
     {!!actions.length && <div className="workload-action-results">
       {actions.map(item => <WorkloadActionStatus key={item.update.id} item={item.item} update={item.update}
+        retry={item.update.destinationUnavailable && item.item.target ? () => chooseRunner(item.candidate, item.item.target!.scope,
+          item.item.displayTarget ?? item.item.identity) : undefined}
         showDetails={() => showDetails({ id: item.item.id })} />)}
     </div>}
     <WorkloadManagementLog log={log} groups={presentation.groups} detailRequest={detailRequest}
@@ -357,9 +374,9 @@ export function WorkloadManagement() {
       {decision.kind === 'resolve' && <WorkloadCandidates action={decision.action} target={decision.target}
         label={decision.label} result={decision.result} language={appearance.language} ready={actionReady}
         history={decision.target.workload && records.history.get(identityKey(decision.target.workload))}
-        close={closeDecision} submit={(item, label) => {
+        background={decision.background} close={closeDecision} submit={(item, label, destination) => {
           takeDecision();
-          execute(decision.action, item, decision.target.scope, label, decision.requestId, decision.background);
+          execute(decision.action, item, decision.target.scope, label, decision.requestId, decision.background, destination);
         }} />}
     </DecisionDialog>}
   </main>;

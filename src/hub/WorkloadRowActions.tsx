@@ -13,7 +13,7 @@ export type RowCommand =
   | { kind: 'folder' | 'export' | 'delete' | 'cancel'; targets: WorkloadTarget[] }
   | { kind: 'tag'; item: WorkloadTarget; tag: string }
   | { kind: 'resolve'; action: Action; targets: WorkloadTarget[] }
-  | { kind: 'deliver'; action: Action; scope: Scope; candidates: { candidate: Candidate; label: string }[] };
+  | { kind: 'deliver'; action: Action; scope: Scope; choose?: boolean; candidates: { candidate: Candidate; label: string }[] };
 
 function exactTargets(rows: PresentedWorkload[], scope: Scope, source: (row: PresentedWorkload) => PresentedWorkload['inventory']) {
   const targets = new Map<string, WorkloadTarget>();
@@ -57,6 +57,9 @@ export function rowActionGroups(rows: PresentedWorkload[], context: {
         ? [{ candidate: row.candidate, label: row.title || row.identity || t('workloads.noTitle') }] : []);
       if (candidates.length)
         runner.push(item(next, actionLabels[next], { kind: 'deliver', action: next, scope, candidates }, !actionReady));
+      if (row && next === 'recover' && candidates.length)
+        runner.push({ ...item(next, 'workloads.chooseRunner', { kind: 'deliver', action: next, scope, candidates, choose: true },
+          !actionReady), id: 'choose-runner' });
     } else if (history.length && supportsScope(next, scope.kind) && allows('actions.resolve')) {
       const resolvable = exactTargets(rows, scope, row => row.history && row.inventory);
       runner.push(item(next, actionLabels[next], { kind: 'resolve', action: next, targets: resolvable }));

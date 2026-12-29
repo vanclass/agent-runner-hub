@@ -1,0 +1,30 @@
+# Task Report
+
+## Task Info
+- Task Number: 945
+- Task Title: Recover one workload into an idle Runner tab
+- Task Title (KR): 유휴 Runner 탭으로 단일 작업 복구
+- Summary: Single recovery now offers sidebar-ordered Runner tabs, checks the chosen connection before delivery and keeps earlier work pages. Automatic allocation remains the default.
+- Summary (KR): 단일 작업을 복구할 때 사이드바 순서대로 Runner 탭을 선택할 수 있습니다. 전송 전에 연결을 다시 확인하고 이전 작업 페이지를 보존합니다. 기본값은 자동 할당입니다.
+
+## Purpose
+- Users currently have to consume a spare Runner or create another Runner when recovering work, even when an existing idle tab is available and preferred. Users need direct destination control with the same recognizable tab order as the Hub sidebar.
+
+## Work
+- WorkloadCandidates keeps automatic recovery ready for a single eligible candidate. A discovered candidate retains one-click Recover and gains Choose Runner. Batch, Reissue and Settle retain their routes.
+- Hub.tsx supplies visibleRunners from the active RunnerNavigation projection. A scoped Tauri event subscription sends changed display rows to RecoveryDestinationPicker while it is open. Search filters by name and account in place. Native radio buttons keep keyboard navigation. A separate registry or sort would duplicate Hub state.
+- WorkloadManagementWindow and useWorkloadOperations send tab and connection identity beside the unchanged candidate on workload-action-start. RunnerWorkloadDelivery synchronously checks RunnerSession assignment and recoveryIdle, connection and RunnerWorkloadAction.supportedBy before reserve. The owner token then covers delivery, confirmation and any outstanding final receipt. No pool acquisition, settings request or reassignment follows a stale choice.
+- RunnerPages keeps completed work during confirmation and separates unrelated replay before its first rows. RunnerRecovery retains matching replay preferences. The authenticated Task or Issue opening can join the pending capture before the receipt. Successful delivery follows the current page and activates the original tab.
+- Checked AgentRunnerHub/PROJECT_POLICY_INDEX.md and applied runner_information_retrieval_policy.md. Updated existing docs/implementation_specs/{workload_management,runner_navigation,runner_terminals}.md for selection, placement and page ownership. Existing IMPLEMENTATION_SPEC_INDEX.md routes still apply. Verified changed links and compared the descriptions with src/hub delivery, navigation and page owners and tests/e2e/{workload-management,workload-placement,work-pages}.spec.mjs.
+- 기존 후보 메뉴의 즉시 복구를 유지하고 Runner 선택을 추가했습니다. 메인 Hub가 탭 순서와 예약을 관리합니다. 선택한 탭을 사용할 수 없으면 재선택을 안내하며, 복구에 성공하면 해당 탭에서 이전 작업 기록을 탐색할 수 있습니다.
+
+## Validation
+- npm.cmd run build passed with a bundle size warning. git diff --check passed. A separate 12-case Playwright regression run passed for translated warnings, compact evidence, typed receipts, Reissue, Settle, Design, Art and Force Publish. Two receipt checks also ran in the 79-case suite. npm.cmd run test:i18n failed with the same 45 findings as the HEAD catalog comparison, including DesignSelection text and unused dynamic keys. The new English and Korean entries introduced no additional findings.
+- 빌드와 추가 회귀 검사 12건이 통과했습니다. 번들 크기 경고가 있었으며 번역 검사는 기존과 같은 45건으로 실패했습니다. 새 번역으로 추가된 오류는 없습니다.
+- The combined Playwright run reached its time limit after 74 passes. Split runs passed all 79 selected tests. The 38 management and placement cases included simulated recovery into a spare, a new Runner and an existing tab, unchanged batches, Reissue and Settle, all six recovery families, Direct successor handoff, closure, stale connection, competing assignment, rejection, cancellation, timeout, lost connection and late success. No extra Runner was dispatched for explicit recovery.
+- Isolated Windows WebView2 and Runner probe workload-existing-recovery passed. In temp/native-probe/970f3f25-4755-4822-a7e9-23c85d14a8ae/workload-existing-recovery/evidence.json the selected tab 788b5631-83c7-4734-b43a-6666886eb042 recovered paused Issue ir-1 with recovery.adopt on the same session and unchanged tab IDs. All 100 diagnostics were in order with baseY 111 and 23 visible rows. Scrolled to 000, 099 and completion. User action remained required, with zero submissions and no executing work. The filtered PowerShell wrapper returned 1, while the native test summary reported zero failures and retained evidence recorded passed, resources released and fixture cleanup.
+- The first fixture lacked an account. Added a disposable empty profile. The next run reached recovery but lost replay at the work boundary. Preserved pending replay at unbound openings and reran successfully. Native coverage used one idle destination and a seeded Issue. Prior A/B pages, other families, allocation alternatives and race conditions used simulated delivery to avoid modifying live projects or starting provider work.
+- Windows 격리 환경에서 기존 탭과 세션을 유지한 채 일시 중지된 Issue를 복구했습니다. 진단 100줄과 사용자 조치 안내를 확인했고 실행을 재개하지 않았습니다. 이전 A/B 페이지, 다른 복구 유형, 자동 할당 및 경합은 모의 전송으로 검증했습니다.
+- Playwright with a simulated transport and real xterm passed 41 focused work-pages cases. After completed A and B, Issue C showed earlier diagnosis, completion, pending user action and continued output. Page indices 1, 2 and 0 showed B, A and C respectively with both receipt timings. An unbound opening before the authenticated boundary retained the pending rows. Matching B suppressed replay and cancellation preserved B and A.
+- Compared the emitted tab IDs to .runner-row in Unified, By Execution Mode and Custom after dragging tabs, moving a tab to a new domain and moving the domain. For example, dragging the first of two tabs past the second changed both sequences from [A, B] to [B, A]. Duplicate Twin names remained distinguishable by account. Inspected English automatic and Korean existing selection, including a 540 × 410 dialog with long names, 26 rows, search, keyboard selection and reachable controls.
+- 실제 xterm과 모의 전송을 사용한 페이지 테스트 41건이 통과했습니다. C 복구 후 B, A 순서로 이동하고 C로 돌아와 이전 출력과 후속 내용을 확인했습니다. 탭과 도메인을 이동한 뒤 사이드바와 선택 목록의 탭 ID 순서를 비교했습니다.

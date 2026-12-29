@@ -137,7 +137,8 @@ export class RunnerWorkloadAction {
       return { outcome: 'not_sent', diagnostic: { failure_code: 'WORKLOAD_ACTION_UNSUPPORTED' } };
 
     const target = action === 'recover' && isRecoveryReference(reference) ? reference : undefined;
-    const options = target ? control.recovery.replayOptions(target, initial.features?.recovery) : {};
+    const options = target ? control.recovery.replayOptions(target, initial.features?.recovery,
+      !!this.start.destination && !this.start.background) : {};
     // Keep the discovered API version and all nested identity/evidence values intact.
     const admission = await invoke<FeatureAdmission>('runner_feature', {
       id, request: { feature, request: { ...delivery.fields, ...options, operation: delivery.operation } },
@@ -173,7 +174,7 @@ export class RunnerWorkloadAction {
         }).then(late => {
           if (!late) return;
           if (target && confirmedMode(late, delivery) && record(late.reply)
-            && same(control.recovery.connectedReference, target))
+            && (this.start.destination && current() || same(control.recovery.connectedReference, target)))
             control.recovery.replayReceipt(target, options, late.reply.historical_replay);
           return resultOf(late, action);
         });

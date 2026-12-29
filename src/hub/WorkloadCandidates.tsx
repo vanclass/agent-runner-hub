@@ -8,7 +8,10 @@ import { CandidateEvidence } from './WorkloadDetails';
 import { WorkloadStatus } from './WorkloadManagementLog';
 import { actionDelivery, actionLabels, candidateStatus, identityKey, kindLabels, statusLabels,
   type Action, type Candidate, type Candidates, type InventoryRow, type Selector } from './workloadManagement';
+import { useRecoveryDestination } from './RecoveryDestinationPicker';
+import type { RecoveryDestination } from './workloadManagement';
 import './workloadCandidates.css';
+import './recoveryDestination.css';
 
 function value(...items: unknown[]) {
   return items.find((item): item is string => typeof item === 'string' && !!item.trim());
@@ -48,14 +51,18 @@ function Warnings({ warnings }: { warnings?: Json }) {
   return <div className="workload-incomplete"><Review value={warnings} /></div>;
 }
 
-export function WorkloadCandidates({ action, target, label, result, history, language, ready, close, submit }: {
+export function WorkloadCandidates({ action, target, label, result, history, language, ready, close, submit, background }: {
+  background: boolean;
   action: Action; target: Selector; label: string; result: Candidates; history?: InventoryRow;
-  language: string; ready: boolean; close: () => void; submit: (candidate: Candidate, label: string) => void;
+  language: string; ready: boolean; close: () => void;
+  submit: (candidate: Candidate, label: string, destination?: RecoveryDestination) => void;
 }) {
   const { t } = useHubTranslation();
   const [choice, setChoice] = useState<Candidate>();
   const options = result.rows.filter(item => item.workload && actionDelivery(action, item));
   const selected = options.length === 1 ? options[0] : choice;
+  const single = action === 'recover' && !background && !!options.length;
+  const targetTab = useRecoveryDestination(single ? selected : undefined);
   const exact = (item: Candidate) => item.workload && target.workload
     && identityKey(item.workload) === identityKey(target.workload);
   const itemLabel = (item: Candidate) => exact(item) ? label : item.title || item.workload?.identity || t('workloads.noTitle');
@@ -106,11 +113,13 @@ export function WorkloadCandidates({ action, target, label, result, history, lan
           </details>
         </section>;
       })}
+      {single && targetTab.picker}
     </div>
     <footer className="workload-dialog-buttons">
+      {single && targetTab.summary}
       <button type="button" onClick={close}>{t(options.length ? 'workloads.cancel' : 'workloads.close')}</button>
-      {!!options.length && <button type="button" className="workload-primary" disabled={!ready || !selected}
-        onClick={() => selected && submit(selected, itemLabel(selected))}>{t(actionLabels[action])}</button>}
+      {!!options.length && <button type="button" className="workload-primary" disabled={!ready || !selected || !targetTab.ready}
+        onClick={() => selected && submit(selected, itemLabel(selected), targetTab.destination)}>{t(actionLabels[action])}</button>}
     </footer>
   </>;
 }

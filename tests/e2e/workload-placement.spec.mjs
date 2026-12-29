@@ -1,5 +1,6 @@
 import { test, expect, useRunnerTestSettings, transport, configure, createPrepared as create } from './runner-test-setup.mjs';
 import { domain, presentation, display } from './runner-navigation-fixture.mjs';
+import { hoverDrop } from './runner-drag-fixture.mjs';
 
 useRunnerTestSettings();
 
@@ -18,9 +19,12 @@ async function workloadPlacementFixture(page, promoted, action) {
       await fixture.publish(state.standby);
     }
     native.invoke = async (command, args) => {
+      if (command === 'plugin:event|emit_to' && args.event === 'workload-recovery-list')
+        state.tabs = args.payload.tabs;
       if (command === 'plugin:event|emit_to' && args.event === 'workload-action-update')
         state.updates.push(args.payload);
       if (command === 'runner_feature' && ['recovery.adopt', 'workload.reissue', 'workload.settle'].includes(args.request.request.operation)) {
+        state.dispatches = (state.dispatches ?? 0) + 1;
         state.dispatched = structuredClone(args);
         return { state: 'submitted', id: 7900, generation: fixture.sessions.get(args.id).control.features.generation };
       }
@@ -30,6 +34,158 @@ async function workloadPlacementFixture(page, promoted, action) {
     };
   }, { promoted, action });
 }
+
+test('existing recovery rechecks the exact visible session and excludes the spare', async ({ page }) => {
+  await transport(page, undefined, { auto: true, work: true, tray: true });
+  await configure(page);
+  await create(page);
+  await create(page);
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.count())).toBe(3);
+  await workloadPlacementFixture(page, true, 'recover');
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture;
+    for (const id of ['pty-1', 'pty-2']) {
+      f.sessions.get(id).control.features.recovery = f.sessions.get('pty-3').control.features.recovery;
+      await f.publish(id);
+    }
+    const reference = { version: 1, family: 'issue-run', issue_run_id: 'ir-41',
+      created_by_runner_session_id: 'origin', creation_provenance_digest: 'a'.repeat(64) };
+    const delivery = { operation: 'recovery.adopt', fields: { api_version: 1, reference } };
+    const candidate = window.__workloadPlacement.candidate = { eligible: true, delivery };
+    f.nativeEvent('workload-recovery-watch', { id: 'watch', candidate });
+  });
+  const sidebar = () => page.locator('.runner-row').evaluateAll(rows => rows.map(r => r.dataset.runnerId));
+  const tabs = () => page.evaluate(() => window.__workloadPlacement.tabs);
+  const check = async () => {
+    const expected = await sidebar();
+    await expect.poll(async () => (await tabs())?.map(row => row.tab)).toEqual(expected);
+  };
+  await check();
+  const [first] = await tabs();
+  expect(first.reason).toBeUndefined();
+  const rows = page.locator('.runner-row');
+  const original = await sidebar();
+  await hoverDrop(page, rows.first(), rows.last(), true);
+  await page.mouse.up();
+  await expect.poll(sidebar).toEqual([...original].reverse());
+  await check();
+  await display(page, 'run-mode');
+  await check();
+  await display(page, 'custom');
+  await check();
+  await rows.first().click({ button: 'right' });
+  await page.locator('[data-context-item="move"]').press('ArrowRight');
+  await page.getByRole('menuitem', { name: 'Move to New Domain' }).click();
+  await page.getByRole('textbox', { name: 'Domain name' }).fill('Destination');
+  await page.keyboard.press('Enter');
+  await check();
+  const before = await sidebar();
+  await page.locator('.custom-domain-label').first().press('Shift+F10');
+  await page.getByRole('menuitem', { name: 'Move', exact: true }).press('ArrowRight');
+  await page.getByRole('menuitem', { name: 'Bottom', exact: true }).click();
+  await expect.poll(sidebar).toEqual([...before].reverse());
+  await check();
+  await display(page, 'unified');
+  await check();
+  const proof = await page.evaluate(first => {
+    const { candidate } = window.__workloadPlacement;
+    const send = (id, connection) => window.__nativeFixture.nativeEvent('workload-action-start', {
+      id, action: 'recover', candidate, destination: { tab: first.tab, connection },
+    });
+    send('stale', { ...first.connection, generation: -1 });
+    send('selected', first.connection);
+    send('competing', first.connection);
+    return { reference: candidate.delivery.fields.reference };
+  }, first);
+  const state = () => page.evaluate(() => window.__workloadPlacement);
+  await expect.poll(async () => (await state()).updates.filter(u => u.destinationUnavailable).map(u => u.id))
+    .toEqual(['stale', 'competing']);
+  expect((await state()).dispatched.id).toBe(first.connection.id);
+  await finishWorkloadPlacement(page, 'existing', 'recover', proof, false);
+  await expect(page.locator('.runner-row.active')).toHaveAttribute('data-runner-id', first.tab);
+  expect((await state()).dispatches).toBe(1);
+  expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(3);
+});
+
+for (const ending of ['late', 'lost', 'cancelled', 'rejected', 'closed', 'direct-run', 'task-run',
+  'subagent-run', 'design-run', 'art-run'])
+test('explicit recovery settlement ' + ending, async ({ page }) => {
+  await transport(page, undefined, { auto: true, work: true, tray: true });
+  await configure(page);
+  await create(page);
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.count())).toBe(2);
+  await workloadPlacementFixture(page, true, 'recover');
+  const family = ending.endsWith('-run') ? ending : 'issue-run';
+  await page.evaluate(async family => {
+    const f = window.__nativeFixture;
+    f.sessions.get('pty-1').control.features.recovery = {
+      ...f.sessions.get('pty-2').control.features.recovery, families: [family],
+    };
+    await f.publish('pty-1');
+    const fields = family === 'issue-run' ? { issue_run_id: 'ir-7',
+      created_by_runner_session_id: 'origin', creation_provenance_digest: 'b'.repeat(64) }
+      : family === 'task-run' ? { repository_namespace: 'repo', task_number: '7', task_workload_id: 'task' }
+      : family === 'direct-run' ? { session_id: 'successor', generation_id: 'gen', thread_id: 't',
+        resume_id: '', source_exec_run_id: 'prior' } : { run_id: '1'.repeat(32), digest: 'a'.repeat(64) };
+    const reference = { version: 1, family, ...fields };
+    const delivery = { operation: 'recovery.adopt', fields: { api_version: 1, reference } };
+    const candidate = window.__workloadPlacement.candidate = { eligible: true, delivery };
+    f.nativeEvent('workload-recovery-watch', { id: 'pick', candidate });
+  }, family);
+  const state = () => page.evaluate(() => window.__workloadPlacement);
+  await expect.poll(async () => (await state()).tabs?.[0]?.connection?.id).toBe('pty-1');
+  const [{ tab, connection }] = (await state()).tabs;
+  const submit = id => page.evaluate(({ tab, connection, id }) => {
+    window.__nativeFixture.nativeEvent('workload-action-start', {
+      action: 'recover', id, candidate: window.__workloadPlacement.candidate, destination: { tab, connection },
+    });
+  }, { tab, connection, id });
+  if (ending === 'closed') {
+    await page.locator('.runner-row .nav-row').click({ button: 'right' });
+    await page.locator('[data-context-item="close"]').click();
+    await page.getByRole('dialog').locator('.tab-close-confirm').click();
+    await expect(page.locator('.runner-row')).toHaveCount(0);
+    await submit('closed');
+    await expect.poll(async () => (await state()).updates.at(-1)?.destinationUnavailable).toBe(true);
+    expect((await state()).dispatches).toBeUndefined();
+    return;
+  }
+  await submit('existing');
+  await expect.poll(async () => (await state()).dispatched?.id).toBe('pty-1');
+  const receipt = stage => page.evaluate(async stage => {
+    const f = window.__nativeFixture, { control } = f.sessions.get('pty-1');
+    const { reference } = window.__workloadPlacement.candidate.delivery.fields;
+    const identity = { id: 7900, operation: 'recovery.adopt', feature: 'recovery', admission: 'queued' };
+    if (stage === 'direct-run') {
+      control.runnerSessionId = reference.session_id;
+      control.presentationGeneration++;
+    }
+    if (stage === 'lost') {
+      control.presentationGeneration++;
+      control.runnerSessionId = 'replacement';
+    }
+    else control.features.results = [...control.features.results.filter(r => r.id !== 7900),
+      stage === 'timeout' ? { ...identity, state: 'outcome-unknown', phase: 'queued', code: 'CONTROL_COMPLETION_TIMEOUT' }
+        : { ...identity, state: stage === 'rejected' ? 'rejected' : 'accepted', phase: 'completed',
+          reply: { outcome_unknown: false, reference, run_mode: reference.family,
+            ...(stage !== 'rejected' && { recovery_status: stage === 'cancelled' ? stage : 'recovered' }) } }];
+    await f.publish('pty-1');
+  }, stage);
+  const finished = async () => (await state()).updates.filter(u => u.id === 'existing' && u.stage === 'finished');
+  if (ending === 'late' || ending === 'lost') {
+    await receipt('timeout');
+    await expect.poll(async () => (await finished())[0]?.awaitingReceipt).toBe(true);
+    await submit('competing');
+    await expect.poll(async () => (await state()).updates.at(-1)?.destinationUnavailable).toBe(true);
+  }
+  await receipt(ending);
+  const outcome = ending === 'late' || family !== 'issue-run' ? 'recovered' : ending === 'lost' ? 'outcome_unknown' : ending;
+  await expect.poll(async () => (await finished()).at(-1)).toMatchObject({ outcome });
+  await expect.poll(async () => (await finished()).at(-1)?.awaitingReceipt).toBeUndefined();
+  expect((await state()).dispatches).toBe(1);
+  if (ending === 'cancelled' || ending === 'rejected')
+    await expect.poll(async () => (await state()).tabs[0].reason).toBeUndefined();
+});
 
 async function startWorkloadPlacement(page, action, family = 'issue-run') {
   const reference = family !== 'issue-run' ? { version: 1, family, run_id: '1'.repeat(32), digest: 'a'.repeat(64) }

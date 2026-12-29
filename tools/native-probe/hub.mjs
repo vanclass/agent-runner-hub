@@ -94,6 +94,7 @@ export async function runProbe(args, { smoke = false } = {}) {
       workloadActionsCase(runnerRoot), workloadActionsCase(runnerRoot, 'workload-reissue'), workloadRunnerBatchesCase(runnerRoot),
       workloadSettlementBatchCase(runnerRoot), workloadSettlementBatchCase(runnerRoot, { single: true }),
       workloadActionsCase(runnerRoot, 'workload-recovery'), workloadActionsCase(runnerRoot, 'workload-issue-recovery'),
+      workloadActionsCase(runnerRoot, 'workload-existing-recovery'),
       workloadActionsCase(runnerRoot, 'issue-tab-detach'),
       workloadActionsCase(runnerRoot, 'recovered-direct-run-tab-zip', verifyRecoveredDirectZip),
       projectManagementCase(runnerRoot), projectManagementCase(runnerRoot, false),

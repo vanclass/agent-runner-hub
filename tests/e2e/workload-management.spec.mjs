@@ -74,6 +74,7 @@ async function boot(page) {
           case 'plugin:event|listen': listeners.set(args.handler, args); return args.handler;
           case 'plugin:event|unlisten': listeners.delete(args.eventId); return;
           case 'plugin:event|emit_to':
+            if (args.event === 'workload-recovery-watch') fixture.watch = args.payload;
             if (args.event.startsWith('workload-action-')) fixture.actions.push(args);
             if (args.event === 'workload-management-result') (fixture.results ??= []).push(args.payload);
             if (args.event === 'workload-management-operation' || args.event === 'workload-management-operation-cancel' || args.event === 'workload-management-operation-retry') {
@@ -1205,6 +1206,53 @@ test('localizes an unavailable Issue Run stage and keeps original evidence', asy
   expect(await page.evaluate(() => window.fixture.actions)).toEqual([]);
 });
 
+test('existing destination selection keeps identity and reachable controls', async ({ page }, info) => {
+  await boot(page);
+  await additional(page, 'Recover');
+  const dialog = page.getByRole('dialog');
+  const primary = dialog.locator('.workload-primary');
+  await expect(primary).toBeEnabled();
+  await dialog.getByText('Existing Runner').click();
+  await expect.poll(() => page.evaluate(() => window.fixture.watch?.id)).toBeTruthy();
+  const update = state => page.evaluate(state => {
+    const f = window.fixture;
+    const tabs = Array.from({ length: 26 }, (_, i) => ({
+      name: i < 2 ? 'Twin' : 'Long Runner '.repeat(15), tab: 'tab' + i, activity: 'idle', provider: 'codex',
+      account: 'profile' + i, mode: 'issue-run', connection: { id: 'pty' + i },
+      reason: state === 'busy' || state === 'stale' && i === 1 ? 'workloads.tabBusy' : undefined,
+    }));
+    f.updates('workload-recovery-list', { id: f.watch.id, tabs });
+  }, state);
+  await update('busy');
+  await expect(dialog.getByText(/No idle Runner/)).toBeVisible();
+  await expect(primary).toBeDisabled();
+  await update('idle');
+  const search = dialog.getByRole('searchbox');
+  await search.fill('twin');
+  const radios = dialog.getByRole('radio');
+  await expect(radios).toHaveCount(2);
+  await radios.first().press('Space');
+  await radios.first().press('ArrowDown');
+  await expect(radios.last()).toBeChecked();
+  await update('stale');
+  await expect(primary).toBeDisabled();
+  await update('idle');
+  await search.fill('profile1');
+  await expect(radios.first()).toBeChecked();
+  await search.clear();
+  await page.setViewportSize({ width: 540, height: 410 });
+  await page.evaluate(() => window.fixture.updates('workload-management-appearance', { language: 'ko', theme: 'black' }));
+  await expect(dialog.getByText('기존 Runner')).toBeVisible();
+  await radios.first().scrollIntoViewIfNeeded();
+  await info.attach('destination', { body: await page.screenshot({ path: info.outputPath('destination.png') }),
+    contentType: 'image/png' });
+  await dialog.locator('summary').first().click();
+  await expect(primary).toBeInViewport();
+  await primary.click();
+  expect(await page.evaluate(() => window.fixture.actions[0].payload.destination))
+    .toEqual({ tab: 'tab1', connection: { id: 'pty1' } });
+});
+
 test('shows one eligible history candidate without an extra selection', async ({ page }) => {
   await boot(page);
   await page.evaluate(() => {
@@ -1231,6 +1279,10 @@ test('shows one eligible history candidate without an extra selection', async ({
   expect(box.height).toBeLessThan(400);
   await page.keyboard.press('Tab');
   await expect(dialog.locator('summary')).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(dialog.getByRole('button', { name: 'Automatic', pressed: true })).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(dialog.getByRole('button', { name: 'Existing Runner' })).toBeFocused();
   await page.keyboard.press('Tab');
   await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
   await page.keyboard.press('Tab');

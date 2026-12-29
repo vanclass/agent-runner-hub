@@ -95,7 +95,7 @@ export class RunnerPages {
     images?: RetainedPageImages[], workPages?: RetainedWorkPage[]) {
     this.owner = control;
     control.activityChanged = event => this.connection?.activityChanged(event);
-    if (control.recovery) control.recovery.pageReplay = reference => this.preference(reference);
+    if (control.recovery) control.recovery.pageReplay = (reference, existing) => this.preference(reference, existing);
     this.save = save;
     this.pendingImages ??= images;
     this.fallback = saved ?? images?.at(-1)?.page;
@@ -240,6 +240,7 @@ export class RunnerPages {
   }
 
   private beginReplayPage(reference: RecoveryReference, replayMode: string, replayWarning = false) {
+    if (this.capture) this.capture.requested = undefined;
     this.live = { reference, replayMode, links: [], completed: false, replayWarning };
     this.records.push(this.live);
     if (this.following) this.selected = this.live;
@@ -275,6 +276,10 @@ export class RunnerPages {
     const adopted = recovery?.replayReference ?? (recovery?.outcome === 'recovered' ? reference : undefined);
     const status = recovery?.history;
     const uncertain = status !== 'displayed' && status !== 'uncorrelated';
+    if (this.capture?.requested && this.live && !recovery.busy && !control.assignmentLocked) {
+      if (same(recovery.replayReference, this.capture.requested)) this.separateReplay(this.capture.requested);
+      else this.capture.requested = undefined;
+    }
     if (this.capture?.requested && !this.live && !recovery.busy && !control.assignmentLocked) {
       const requested = this.capture.requested;
       if (same(adopted, requested) && (this.capture.received || !uncertain
@@ -497,8 +502,15 @@ export class RunnerPages {
     this.publish();
   }
 
-  private preference(reference: RecoveryReference) {
+  private preference(reference: RecoveryReference, existing = false) {
     const page = this.live;
+    if (existing && page) {
+      if (!page.reference && page.selector && reference.family !== 'direct-run' && coversPage(page.selector, reference))
+        page.reference = reference;
+      // Keep the current capture through confirmation. Only replay or a verified
+      // adoption may separate the new output from this tab's completed work.
+      if (!same(page.reference, reference) && this.capture) this.capture.requested = reference;
+    }
     if (!page) {
       if (this.capture?.received && !same(this.capture.requested, reference)) this.seal();
       this.capture ??= new PageCells(this.source, this.source.buffer.normal.cursorX, this.replayStart);
@@ -519,7 +531,17 @@ export class RunnerPages {
     return {};
   }
 
+  private separateReplay(reference: RecoveryReference) {
+    this.seal();
+    erase(this.source);
+    this.preference(reference);
+    this.following = true;
+    this.selected = undefined;
+    this.publish();
+  }
+
   receivedReplay() {
+    if (this.live && this.capture?.requested) this.separateReplay(this.capture.requested);
     if (this.capture?.requested) this.capture.received = true;
   }
 
@@ -568,13 +590,15 @@ export class RunnerPages {
     const pendingReplay = !page && capture?.requested?.family !== 'direct-run' && capture?.requested;
     const startup = !this.owner?.work?.latestLiveAllocation && (this.cold || recovery?.busy
       || this.continuation || page?.replayMode || !page && (recovery?.saved?.reference || this.records.some(record => record.selector) || this.fallback));
-    if (!reader && startup) return;
+    if (!reader && (startup || pendingReplay)) return;
     if (!reader || !page && !startup && !pendingReplay && !this.records.some(record => record.selector))
       return this.start(key, writer, batch, reader?.bindings.get(boundary)?.page);
     return reader.opening(boundary).then(selector => {
       if (reader !== this.connection) return;
       // A Direct generation can emit startup output before any turn is bound.
-      if (startup && !selector && !this.owner?.work?.latestLiveAllocation) return;
+      // An unbound opening cannot establish that replay belongs to different work.
+      if (!selector && (pendingReplay || page?.replayMode && !page.key
+        || startup && !this.owner?.work?.latestLiveAllocation)) return;
       // The first live boundary can follow replay before the recovery receipt.
       // Join it only to the authenticated Task or Issue that owns the replay.
       if (pendingReplay && selector && coversPage(selector, pendingReplay) && this.capture === capture

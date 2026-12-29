@@ -5,7 +5,8 @@ import { methodLabels, type WorkloadActionUpdate } from './workloadManagement';
 import type { Activity } from './useWorkloadOperations';
 import type { InteractionAction, StructuredInteraction } from './runnerConfigContract';
 
-export function WorkloadActionStatus({ item, update, showDetails }: {
+export function WorkloadActionStatus({ item, update, showDetails, retry }: {
+  retry?: () => void;
   item: Activity; update: WorkloadActionUpdate; showDetails: () => void;
 }) {
   const { t } = useHubTranslation();
@@ -40,6 +41,7 @@ export function WorkloadActionStatus({ item, update, showDetails }: {
       </div>
       <p>{detail}</p>
     </div>
+    {retry && <button type="button" onClick={retry}>{t('workloads.chooseRunner')}</button>}
     {update.stage === 'finished' && <button type="button" onClick={showDetails}>{t('workloads.resultDetails')}</button>}
   </section>;
 }

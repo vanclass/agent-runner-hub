@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
+import type { RunnerView } from './model';
+import { recoveryList, recoveryWatch, type RecoveryWatch } from './workloadManagement';
 import { invoke } from '@tauri-apps/api/core';
 import { emitTo, listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -16,8 +18,27 @@ import { methodLabels, mainWindow, showWorkloadManagement, syncWorkloadAppearanc
   type WorkloadActionStart, type WorkloadActionUpdate, type WorkloadResultNotice } from './workloadManagement';
 
 export function useHubWorkloadManagement(log: HubLog, dispatch: DispatchNotification, { language, theme }: Appearance,
-  delivery: Pick<RunnerWorkloadDelivery, 'deliverWorkloadAction'>, select: (tab: string) => void, revise: ReviseHubOperation,
-  update: UpdateHubOperations, root: string | undefined, externalRunnerCount: number) {
+  delivery: Pick<RunnerWorkloadDelivery, 'deliverWorkloadAction' | 'recoveryTabs'>, select: (tab: string) => void, revise: ReviseHubOperation,
+  update: UpdateHubOperations, root: string | undefined, externalRunnerCount: number, runners: readonly RunnerView[]) {
+  const visible = useRef(runners);
+  const watch = useRef<RecoveryWatch>();
+  const previous = useRef('');
+  const project = useCallback(() => {
+    const request = watch.current;
+    if (!request?.candidate) return;
+    const tabs = delivery.recoveryTabs(visible.current, request.candidate);
+    const result = { id: request.id, tabs };
+    const key = JSON.stringify(result);
+    if (previous.current === key) return;
+    previous.current = key;
+    void emitTo(workloadActionWindow, recoveryList, result).catch(() => {
+      if (watch.current === request) watch.current = undefined;
+    });
+  }, [delivery]);
+  useLayoutEffect(() => {
+    visible.current = runners;
+    project();
+  }, [project, runners]);
   useWorkloadManagementFeed(revise, update, root
     ? () => showWorkloadManagement({ root }, { language, theme }, {}) : undefined);
   const delivered = useRef(new Set<string>());
@@ -81,11 +102,18 @@ export function useHubWorkloadManagement(log: HubLog, dispatch: DispatchNotifica
     if (!projectManagementAvailable()) return;
     const active = new Map<string, RunnerWorkloadAction>();
     let live = true;
+    const destinations = listen<RecoveryWatch>(recoveryWatch, ({ payload }) => {
+      if (!live) return;
+      if (payload.candidate) {
+        watch.current = payload;
+        project();
+      } else if (payload.id === watch.current?.id) watch.current = undefined;
+    }, { target: mainWindow });
     const input = listen<WorkloadActionInput>(workloadActionInput, ({ payload }) => {
       if (live) active.get(payload.id)?.respond(payload);
     }, { target: mainWindow });
     const start = listen<WorkloadActionStart>(workloadActionStart, ({ payload }) => {
-      if (!live) return;
+      if (!live || active.has(payload.id)) return;
       const publish = (update: Omit<WorkloadActionUpdate, 'id'>) => {
         if (live && payload.settlementSource && update.stage === 'allocating') {
           select(payload.settlementSource.tab);
@@ -96,19 +124,27 @@ export function useHubWorkloadManagement(log: HubLog, dispatch: DispatchNotifica
       const flow = new RunnerWorkloadAction(payload, publish);
       active.set(payload.id, flow);
       void delivery.deliverWorkloadAction(payload, flow, publish).catch(actionError).then(result => {
-        active.delete(payload.id);
         const { finalReceipt } = flow;
+        if (!finalReceipt) active.delete(payload.id);
         if (live) publish({ stage: 'finished', ...result, ...(finalReceipt && { awaitingReceipt: true }) });
         // A lost connection or closed tab ends observation and leaves the outcome unknown.
-        void finalReceipt?.then(late => { if (live) publish({ stage: 'finished', ...(late ?? result) }); });
+        void finalReceipt?.then(late => {
+          active.delete(payload.id);
+          if (!live) return;
+          publish({ stage: 'finished', ...(late ?? result) });
+          if (payload.destination && late?.outcome === 'recovered' && 'tab' in result && typeof result.tab === 'string') {
+            select(result.tab);
+            void getCurrentWindow().setFocus().catch(() => {});
+          }
+        });
         if (live && !payload.background && 'tab' in result && typeof result.tab === 'string' && result.outcome === 'recovered') {
           select(result.tab);
           void getCurrentWindow().setFocus().catch(() => {});
         }
       });
     }, { target: mainWindow });
-    return () => { live = false; for (const sub of [input, start]) void sub.then(stop => stop()).catch(() => {}); };
-  }, [delivery, select]);
+    return () => { live = false; for (const sub of [input, start, destinations]) void sub.then(stop => stop()).catch(() => {}); };
+  }, [delivery, select, project]);
   const settle = useCallback(async () => {
     if (!projectManagementAvailable()) return;
     await configuration.current;

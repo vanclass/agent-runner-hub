@@ -736,7 +736,7 @@ export const workloadManagementCase = (root, id = 'workload-management') => defi
   },
 });
 
-async function selectActionCandidate(hub, open, record, action, identity) {
+async function selectActionCandidate(hub, open, record, action, identity, destination) {
   await open(action);
   if (action === 'recover') await press(hub.browser, '.workload-scopes', 'Issue Run');
   if (action === 'settle') {
@@ -752,7 +752,19 @@ async function selectActionCandidate(hub, open, record, action, identity) {
   await hub.wait(() => hub.dom.state(row + ' [data-status="eligible"]'), 'Exact ' + action + ' candidate was unavailable');
   await hub.browser.execute(row => document.querySelector(row).scrollIntoView({ block: 'nearest' }), row);
   await hub.dom.click(row);
-  await additional(hub.browser, { recover: 'Recover', reissue: 'Reissue', settle: 'Force Publish' }[action]);
+  if (destination) {
+    await additional(hub.browser, 'Choose Runner…');
+    await press(hub.browser, '.recovery-switch', 'Existing Runner');
+    const selector = '.recovery-tabs [data-runner-id="' + destination + '"]';
+    try {
+      await hub.wait(() => hub.dom.state(selector + ' input:enabled'), 'Expected idle tab was not available');
+    } catch (error) {
+      error.message += ' ' + (await hub.dom.state('.recovery-picker'))?.text;
+      throw error;
+    }
+    await hub.dom.click(selector);
+    await hub.dom.click('.workload-dialog .workload-primary');
+  } else await additional(hub.browser, { recover: 'Recover', reissue: 'Reissue', settle: 'Force Publish' }[action]);
   return row;
 }
 
@@ -924,11 +936,17 @@ async function selectedAction({ hub, root, open, record, action, identity, start
     receipt: receipts[0], rendering, screenshot };
 }
 
-async function selectedIssueRecovery({ hub, root, open, record }) {
+async function selectedIssueRecovery({ hub, root, open, record, destination }) {
   const { browser } = hub;
   await browser.switchToWindow('main');
-  await hub.settings.edit('domainDisplay', 'run-mode');
-  await selectActionCandidate(hub, open, record, 'recover', record.original);
+  await hub.settings.edit('domainDisplay', destination ? 'unified' : 'run-mode');
+  const before = await hub.tabs.inventory();
+  let prior;
+  if (destination) {
+    await hub.wait(async () => (prior = await hub.observations.active())?.fresh, 'Destination not ready');
+    await mountedRunner(browser, 'trace-cold-output');
+  }
+  await selectActionCandidate(hub, open, record, 'recover', record.original, destination);
   const status = '.workload-action-status[aria-label="Recover"]';
   const rendering = await waitForAction(hub, status);
   assert.ok(await hub.dom.state(status + ' [data-status="recovered"]'), JSON.stringify(rendering));
@@ -937,9 +955,16 @@ async function selectedIssueRecovery({ hub, root, open, record }) {
   await hub.wait(async () => {
     active = await hub.observations.active();
     const { active: id, domains } = await hub.tabs.inventory();
-    placed = domains.find(domain => domain.id === 'issue-run')?.tabs.find(tab => tab.id === id);
+    placed = domains.filter(domain => destination || domain.id === 'issue-run')
+      .flatMap(domain => domain.tabs).find(tab => tab.id === id);
     return !!placed && active?.fresh && active.observation.run_mode === 'issue-run';
   }, 'The active recovered tab did not appear under Issue Run');
+  if (destination) {
+    const ids = inventory => inventory.domains.flatMap(domain => domain.tabs.map(tab => tab.id));
+    assert.equal(placed.id, destination);
+    assert.equal(active.identity.session, prior.identity.session);
+    assert.deepEqual(ids(await hub.tabs.inventory()), ids(before));
+  }
   const connection = await ownedConnection(browser, root, active.identity.session);
   const native = await hub.observations.snapshot(connection);
   const receipt = native.features.results.find(result => result.operation === 'recovery.adopt'
@@ -955,7 +980,8 @@ async function selectedIssueRecovery({ hub, root, open, record }) {
   const { full, baseY, rows } = terminal;
   const diagnostics = full.match(/Earlier diagnostic \d{3}/g) ?? [];
   assert.deepEqual(diagnostics, Array.from({ length: 100 }, (_, i) => 'Earlier diagnostic ' + String(i).padStart(3, '0')),
-    JSON.stringify({ replay: receipt.reply.historical_replay, count: diagnostics.length, tail: full.slice(-350) }));
+    JSON.stringify({ replay: receipt.reply.historical_replay, count: diagnostics.length, tail: full.slice(-350),
+      trace: destination && await mountedRunner(browser, 'cold-output') }));
   assert.ok(baseY > 0 && full.lastIndexOf(record.original) > full.indexOf('Earlier diagnostic 099'));
   const displayed = async phrase => {
     const buffer = await hub.terminal.buffer();
@@ -1133,7 +1159,8 @@ export const workloadWarningsCase = root => {
 };
 
 export const workloadActionsCase = (root, id = 'workload-actions', exportProbe) => {
-  const fixtureOperation = workloadFixture(root);
+  let fixtureOperation = workloadFixture(root);
+  let existingRecord;
   let seedStarted = false;
   const secondFixture = id === 'issue-tab-detach' ? workloadFixture(root) : undefined;
   let fresh;
@@ -1141,7 +1168,15 @@ export const workloadActionsCase = (root, id = 'workload-actions', exportProbe) 
     if ((await fixtureOperation('check-settlement-notifications')).configured)
       throw new BlockedPrerequisite('Settle could send through the installed Runner Telegram integration.');
   }
-  const ready = async browser => {
+  const ready = async (browser, context) => {
+    if (id === 'workload-existing-recovery') {
+      const { disposableInstallation } = await import('./project-management.mjs');
+      const staged = await disposableInstallation(root, path.dirname(context.profile), { configureProject: false });
+      root = staged.root;
+      fixtureOperation = workloadFixture(root, { timeout: settlementMs });
+      seedStarted = true;
+      existingRecord = await fixtureOperation('selected-actions', id);
+    }
     await workloadManagementCase(root).ready(browser);
     if (id === 'workload-actions') await verifySettlementIsolation();
   };
@@ -1177,6 +1212,7 @@ export const workloadActionsCase = (root, id = 'workload-actions', exportProbe) 
       return { snapshots, recovery };
     }
     seedStarted = true;
+    if (existingRecord) return selectedIssueRecovery({ hub, root, open, record: existingRecord, destination: tab });
     const record = await fixtureOperation('selected-actions', id);
     if (secondFixture) return verifyIssueDetachAndRecover(hub, root, tab, record, secondFixture);
     if (id === 'workload-issue-recovery') return selectedIssueRecovery({ hub, root, open, record });

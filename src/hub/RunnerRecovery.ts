@@ -163,11 +163,11 @@ export class RunnerRecovery {
     return !this.startupTarget || this.startupTarget !== referenceKey(this.saved?.reference);
   }
   private replay?: { reference: RecoveryReference; status: HistoryStatus; target: string; reason?: string; presented?: boolean };
-  pageReplay?: (reference: RecoveryReference) => { intact?: boolean; turn?: string; unscoped?: boolean };
+  pageReplay?: (reference: RecoveryReference, existing?: boolean) => { intact?: boolean; turn?: string; unscoped?: boolean };
 
-  replayOptions(reference: RecoveryReference, cap?: RecoveryCapability | null): ReplayOptions {
+  replayOptions(reference: RecoveryReference, cap?: RecoveryCapability | null, existing = false): ReplayOptions {
     this.replay = undefined;
-    const retained = this.pageReplay?.(reference);
+    const retained = this.pageReplay?.(reference, existing);
     if (cap?.replay_history !== true) return {};
     if (retained?.intact || retained?.unscoped) return { replay_history: false };
     if (retained?.turn) return cap.direct_turn_id === true

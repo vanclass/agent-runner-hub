@@ -9,6 +9,17 @@ import type { RunnerAllocation } from './RunnerAllocation';
 import type { RunnerNavigation } from './RunnerNavigation';
 import type { RunnerPool } from './RunnerPool';
 import type { RunnerSession } from './RunnerSession';
+import type { RunnerView } from './model';
+import type { RecoveryTab, Candidate, RecoveryDestination } from './workloadManagement';
+
+function unavailable(session: RunnerSession | undefined, flow: RunnerWorkloadAction): RecoveryTab['reason'] {
+  if (!session || !session.control.authenticatedConnection) return 'workloads.tabDisconnected';
+  if (!flow.supportedBy(session.control)) return 'workloads.tabUnsupported';
+  const { assignment, recoveryIdle } = session.actions;
+  if (assignment === 'blocked') return 'workloads.tabBlocked';
+  if (assignment === 'unverified') return 'workloads.tabUnverified';
+  if (assignment !== 'available' || !recoveryIdle) return 'workloads.tabBusy';
+}
 
 export class RunnerWorkloadDelivery {
   constructor(
@@ -20,6 +31,17 @@ export class RunnerWorkloadDelivery {
   ) {}
 
   private get(id: string) { return id ? this.sessions.get(id) : undefined; }
+
+  recoveryTabs(runners: readonly RunnerView[], candidate: Candidate): RecoveryTab[] {
+    const flow = new RunnerWorkloadAction({ action: 'recover', candidate, id: '' }, () => {});
+    return runners.map(({ id, name, productLabel, provider, accountIdentity, activity, issueRunActivityGroups,
+      requestKinds, synchronizing, unreadCompletion }) => {
+      const session = this.get(id);
+      return { tab: id, name, productLabel, provider, account: accountIdentity?.profile_name,
+        mode: session?.requestedRunMode, activity, issueRunActivityGroups, requestKinds, synchronizing, unreadCompletion,
+        connection: session?.control.authenticatedConnection, reason: unavailable(session, flow) };
+    });
+  }
 
   private settlementTab(source: SettlementSource) {
     const session = this.get(source.tab);
@@ -49,7 +71,9 @@ export class RunnerWorkloadDelivery {
   }
   async deliverWorkloadAction(start: WorkloadActionStart, flow: RunnerWorkloadAction,
     publish: (update: Omit<WorkloadActionUpdate, 'id'>) => void): Promise<WorkloadActionResult & { tab?: string }> {
-    const { settlementSource } = start;
+    const { settlementSource, destination } = start;
+    if (destination && !start.background && start.action === 'recover')
+      return this.deliverExisting(destination, flow, publish);
     const session = settlementSource && this.settlementTab(settlementSource);
     const root = settlementSource ? session?.installationRoot : this.pool.snapshot.installation?.root;
     const result = settlementSource
@@ -69,6 +93,38 @@ export class RunnerWorkloadDelivery {
     }
     return result;
   }
+  private async deliverExisting({ tab, connection }: RecoveryDestination, flow: RunnerWorkloadAction,
+    publish: (update: Omit<WorkloadActionUpdate, 'id'>) => void) {
+    const session = this.get(tab);
+    const reason = same(connection, session?.control.authenticatedConnection)
+      ? unavailable(session, flow) : 'workloads.tabDisconnected';
+    const token = Symbol('recover');
+    if (reason || !session || !session.reserve(token)) {
+      return { ...actionError(new HubError(msg(reason ?? 'workloads.tabBusy'))),
+        runner: session?.view.name, destinationUnavailable: true };
+    }
+    const owns = () => !this.disposed() && this.get(tab) === session && session.ownsAssignment(token);
+    const release = (receipt?: WorkloadActionResult) => {
+      const current = owns();
+      session.release(token);
+      if (!current) return;
+      // Unlocking schedules control reconciliation, but a quiet tab may
+      // receive no further event to publish its replay page.
+      const { pages } = session.presentation;
+      pages.observe(session.control);
+      if (receipt?.outcome === 'recovered') pages.follow();
+    };
+    let result: WorkloadActionResult | undefined;
+    try {
+      publish({ stage: 'allocating', runner: session.view.name });
+      result = await flow.execute(session.control, owns, () => {});
+      return { ...result, tab: owns() ? tab : undefined };
+    } finally {
+      if (flow.finalReceipt) void flow.finalReceipt.then(release, () => release());
+      else release(result);
+    }
+  }
+
   private async deliverTabSettlement(start: WorkloadActionStart, flow: RunnerWorkloadAction,
     publish: (update: Omit<WorkloadActionUpdate, 'id'>) => void, source: SettlementSource, session?: RunnerSession) {
     if (!session || start.action !== 'settle' || !matchesDetachedSettlement(start.candidate, source.detached))

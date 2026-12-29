@@ -346,7 +346,8 @@ def cleanup(root, storage, record, fresh):
 
 
 def run(root, identity, operation, args):
-    if operation == "seed-settlement-batch":
+    existing = operation == "selected-actions" and args == ["workload-existing-recovery"]
+    if operation == "seed-settlement-batch" or existing:
         import os
         from runner.configuration.runner_settings import capture_agent, persist_agent, runner_settings_path
         from runner.configuration.telegram_credentials import telegram_credentials_path
@@ -363,6 +364,9 @@ def run(root, identity, operation, args):
         # account is needed for these local, conflict-free Git candidates.
         persist_agent(capture_agent(runner_settings_path(root)), "codex")
 
+        if existing:
+            (root / "local/profiles/codex/accounts/fixture").mkdir(parents=True)
+            return run(root, identity, operation, ["workload-issue-recovery"])
         record = seed(root, identity, include_settlement=True, settlement_count=2)
         rows, _, _ = WorkloadActionDiscovery(RunnerStoragePaths(root)).settle(record["target"])
         selections = {row["workload"]["identity"]: row["selection"] for row in rows if row["eligible"]}
