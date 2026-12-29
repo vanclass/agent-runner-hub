@@ -505,6 +505,15 @@ export class RunnerWork {
   hasLiveObservation(attempt: WorkAttempt) {
     return this.liveObservations.has(attempt);
   }
+  get interruptedIssue() {
+    if (this.closed || this.inventoryUnverified || !same(this.identity, this.transport.identity())) return;
+    // Include restored inventory. Zero identifies an earlier stop, not a new incident.
+    const owner = this.instructionOwner('issue-run');
+    if (!owner || owner.uncertain) return;
+    const { work } = owner;
+    if (work.state !== 'suspended' || work.outcome !== 'interrupted') return;
+    return work;
+  }
   get latestLiveAllocation() {
     const latest = this.latest(this.presentedAttempts.filter(attempt => !attempt.notSent && attempt.work
       && same(attempt.identity, this.identity) && (attempt.instruction || this.hasLiveObservation(attempt))

@@ -1,4 +1,4 @@
-import { ActivitySync, activityVersion, type ActivityCapability, type ActivityReply, type ActivityProgress,
+import { ActivitySync, activityVersion, subscriptionReplaced, type ActivityCapability, type ActivityReply, type ActivityProgress,
   type ActivityStore, type ActivityWake } from './runnerStructuredActivity';
 import { sessionInvoke } from './hubAttachment';
 import { RunnerContent, type ContentFragment } from './runnerContent';
@@ -181,7 +181,12 @@ export class RunnerPageStream {
       }
     } catch (error) {
       if (this.stopped) return;
-      const replaced = /Presentation subscription changed|PRESENTATION_SUBSCRIPTION_MISMATCH|INVALID_PRESENTATION_CURSOR/.test(String(error));
+      let replaced = subscriptionReplaced(error);
+      if (!retry && !replaced && this.activity && this.hint > this.cursor) {
+        try { await this.activity.recover(this.cursor); }
+        catch (failure) { replaced = subscriptionReplaced(failure); }
+        if (this.stopped) return;
+      }
       if (replaced) {
         this.activity?.dispose();
         this.activity = undefined;
@@ -197,7 +202,6 @@ export class RunnerPageStream {
         this.ordinary ||= ordinary;
         return this.read(false, false);
       }
-      if (this.activity && this.hint > this.cursor) await this.activity.recover(this.cursor);
       this.hint = 0;
       // A failed optional read leaves the live terminal authoritative.
       if (!this.activity || ordinary) {

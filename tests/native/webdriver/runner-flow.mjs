@@ -62,7 +62,7 @@ export async function readyInstalledHub(browser, runnerRoot, platform = process.
   await hub.openConfiguration();
 }
 
-export async function visibleConnection(browser, runnerRoot) {
+export async function visibleConnection(browser, runnerRoot, timeout = startupMs) {
   let identity;
   await browser.waitUntil(async () => {
     identity = await mountedRunner(browser, 'identity');
@@ -70,10 +70,10 @@ export async function visibleConnection(browser, runnerRoot) {
   }, { timeout: startupMs, timeoutMsg: 'Visible tab to PTY binding unavailable' }).catch(error => {
     throw new UnverifiedObservation(error.message);
   });
-  return { ...await ownedConnection(browser, runnerRoot, identity.session), tab: identity.tab };
+  return { ...await ownedConnection(browser, runnerRoot, identity.session, timeout), tab: identity.tab };
 }
 
-export async function ownedConnection(browser, runnerRoot, sessionId = null) {
+export async function ownedConnection(browser, runnerRoot, sessionId = null, timeout = startupMs) {
   let connection;
   await browser.waitUntil(async () => {
     connection = await browser.execute(async sessionId => {
@@ -84,7 +84,7 @@ export async function ownedConnection(browser, runnerRoot, sessionId = null) {
       return { session, snapshot: observed ?? await window.__TAURI_INTERNALS__.invoke('runner_observe', { id: session }) };
     }, sessionId);
     return connection && connection.snapshot.state !== 'connecting';
-  }, { timeout: startupMs, timeoutMsg: 'Owned Hub Runner observation did not settle' }).catch(async error => {
+  }, { timeout, timeoutMsg: 'Owned Hub Runner observation did not settle' }).catch(async error => {
     const diagnostic = await browser.execute(() => ({
       launchFailure: window.__wg3Observation?.launchFailure,
       sessions: Object.entries(window.__wg3Observation?.snapshots ?? {}).map(([id, state]) =>

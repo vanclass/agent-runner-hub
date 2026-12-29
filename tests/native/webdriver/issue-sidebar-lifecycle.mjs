@@ -366,7 +366,8 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
           assert.equal((await settings.saved()).confirmRunnerRemoval, false);
         }
         await tabs.add();
-        const connection = await visibleConnection(browser, installation);
+        // The retained fixture prepares its disposable repository before attaching Local Control.
+        const connection = await visibleConnection(browser, installation, activity ? subagentCompletionMs : startupMs);
         let session;
         await browser.waitUntil(async () => {
           const buffer = await terminal.buffer();
@@ -587,7 +588,7 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
             const markdown = await browser.execute(() => [...document.querySelectorAll('.mixed-output .output-message')]
               .filter(node => node.checkVisibility()).map(node => ({
                 detail: node.querySelector('strong')?.textContent,
-                label: node.querySelector('span')?.textContent,
+                label: node.querySelector('button.agent-reference')?.textContent,
                 text: node.innerText.trim(),
               })));
             return { view: await mountedRunner(browser, 'activity'), markdown,

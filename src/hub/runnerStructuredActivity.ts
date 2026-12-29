@@ -97,6 +97,11 @@ export function needsActivityPresentation(item: ActivityRecord) {
   return !finished.has(item.status);
 }
 
+// Use the same replacement boundary for reads, synchronization and visual grants.
+export function subscriptionReplaced(error: unknown) {
+  return /Presentation subscription changed|PRESENTATION_SUBSCRIPTION_MISMATCH|INVALID_PRESENTATION_CURSOR/.test(String(error));
+}
+
 export class ActivitySync {
   private stopped = false;
   private readonly version: ActivityVersion;
@@ -206,7 +211,10 @@ export class ActivitySync {
         const page = (await this.invoke('activity_sync')).structured_activity;
         if (page && page.snapshot_sequence >= minimum) await this.install(page);
       }
-    } catch { /* Retry only on another presentation read. */ }
+    } catch (error) {
+      if (subscriptionReplaced(error)) throw error;
+      // Other optional synchronization failures wait for another presentation read.
+    }
   }
 
   async apply(progress: ActivityProgress | undefined, events: readonly { type: string; sequence: number }[],
@@ -317,8 +325,9 @@ export class ActivitySync {
         this.arm();
       } else this.grant();
       return visual && !reply.ready;
-    } catch {
+    } catch (error) {
       if (this.stopped) return;
+      if (subscriptionReplaced(error)) throw error;
       this.pendingAck = synchronized;
       this.arm();
     } finally {

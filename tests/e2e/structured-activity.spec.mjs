@@ -263,6 +263,32 @@ test('stream replacement resets one cursor and renews only on consumer demand', 
   expect(result).toEqual({ discarded: true, ids: ['replacement'], acks: 3, cursors: [0, 5, 0] });
 });
 
+test('a replaced subscription during quiet renewal loses its grant and replays from zero', async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const { attach, reply, record, snapshot, read, pending, state, calls, binding, pages } = window.fixture;
+    let now = performance.now();
+    performance.now = () => now;
+    pages.activity.mount();
+    attach(1, 1, 15);
+    await reply({ structured_activity: snapshot([record('previous')]) });
+    await read(5);
+    await reply({ ready: true, presenting: true });
+    now += 12000;
+    pages.renewActivity();
+    pending.shift()(Promise.reject(Error('Presentation request rejected: PRESENTATION_SUBSCRIPTION_MISMATCH')));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const cleared = !state();
+    binding.subscription_id = 'a'.repeat(32);
+    await reply({ structured_activity: snapshot([record('current')]) });
+    await read(5);
+    const hidden = !state().presenting;
+    await reply({ ready: true, presenting: true });
+    return { cleared, hidden, granted: state().presenting, ids: [...state().records.keys()],
+      cursors: calls.filter(c => 'after_sequence' in c).map(c => c.after_sequence) };
+  });
+  expect(result).toEqual({ cleared: true, hidden: true, granted: true, ids: ['current'], cursors: [0, 0] });
+});
+
 test('an obsolete grant cannot publish over a replacement and partial maps cannot claim', async ({ page }) => {
   const result = await page.evaluate(async () => {
     const { attach, reply, record, snapshot, read, state, calls, pages } = window.fixture;
