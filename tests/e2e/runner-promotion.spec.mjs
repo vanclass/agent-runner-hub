@@ -10,8 +10,7 @@ test('tab replacement scopes completed work and images to its native owner', asy
   await configure(page);
   await create(page);
   await chooseQuick(page, 'Run Mode', 'Issue Run');
-  await expect(page.locator('.generated-images summary')).toHaveCount(0);
-  await expect(page.locator('.generated-image-preview img')).toBeVisible();
+  await expect(page.locator('.gallery-entry')).toHaveText('2');
   await expect(quickField(page, 'Run Mode')).toBeEnabled();
   await page.locator('textarea[data-instruction]').fill('old tab work');
   await page.locator('textarea[data-instruction]').press('Enter');
@@ -32,11 +31,9 @@ test('tab replacement scopes completed work and images to its native owner', asy
   expect(navigation.affinities).not.toHaveProperty(old.id);
   await expect(page.locator('.runner-work-status, .config-receipt, .unread-completion, .status-dot.completed')).toHaveCount(0);
   await expect(page.locator('.runner-instruction')).toHaveCount(0);
-  await expect(page.locator('.generated-images summary')).toHaveCount(0);
   const nativeId = (await page.locator('.xterm-rows').innerText()).match(/pty-\d+/)[0];
   expect(nativeId).not.toBe('pty-1');
-  await expect(page.locator('.generated-images')).toHaveAttribute('data-state', 'available');
-  await expect(page.locator('.generated-image-preview img')).toBeVisible();
+  await expect(page.locator('.gallery-entry')).toHaveText('2');
   await page.evaluate(id => {
     const n = window.__nativeFixture.sessions.get(id); n.feature.mode = 'started';
     n.images.push({ ...n.images[0], imageId: 'f'.repeat(32), sourceSequence: 3 });

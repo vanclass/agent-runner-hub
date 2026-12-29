@@ -309,7 +309,6 @@ div.runner-status-toggle { height: 100%; }
   --log-block-padding: 8px;
   padding-block: var(--log-block-padding);
 }
-.workspace-context { flex: 0 1 auto; min-height: 0; max-height: 18%; overflow-y: auto; }
 .composer-area { flex-shrink: 0; }
 .setting { display: flex; flex-direction: column; gap: 7px; min-width: 0; font-size: 11px; color: var(--muted); }
 .control-status { font-size: 11px; margin: 8px 0 0; }
@@ -327,7 +326,7 @@ div.runner-status-toggle { height: 100%; }
   /* xterm's default overview ruler has a reserved 14px track. */
   --log-scrollbar-width: 14px;
 }
-.work-url-bookmark {
+:is(.work-url-bookmark, .gallery-entry) {
   --bookmark-background: var(--sidebar);
   position: absolute; z-index: 2; top: var(--bookmark-inset); right: var(--bookmark-right);
   width: var(--bookmark-size); height: var(--bookmark-size);
@@ -335,17 +334,17 @@ div.runner-status-toggle { height: 100%; }
   background: color-mix(in srgb, var(--bookmark-background) 90%, transparent);
   box-shadow: 0 2px 6px #0002;
 }
-.hub .work-url-bookmark { color: var(--muted); }
+.hub :is(.work-url-bookmark, .gallery-entry) { color: var(--muted); }
 .hub .work-url-bookmark.configured {
   --bookmark-background: color-mix(in srgb, var(--selected) 60%, var(--surface));
   color: var(--accent);
   border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
 }
-.work-url-bookmark:hover {
+:is(.work-url-bookmark, .gallery-entry):hover {
   background: color-mix(in srgb, var(--bookmark-background) 90%, white 6%);
   transform: translateY(-1px);
 }
-.work-url-bookmark:active {
+:is(.work-url-bookmark, .gallery-entry):active {
   transform: translateY(0);
   box-shadow: 0 1px 3px #0002;
 }
@@ -500,7 +499,6 @@ div.runner-status-toggle { height: 100%; }
 @media (max-height: 650px) {
   .workspace:has(.runner-terminal) .output { --log-block-padding: 4px; padding-inline: 18px; }
   .workspace:has(.runner-terminal) .runner-terminal { margin-top: 4px; }
-  .workspace:has(.runner-terminal) .workspace-context { max-height: 10%; }
   .workspace:has(.runner-terminal) .composer-note { margin-top: 4px; }
 }
 /* 단축키 행의 간격이다. 늘리면 더 넓고, 줄이면 더 조밀해진다. */

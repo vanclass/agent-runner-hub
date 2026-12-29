@@ -1,0 +1,161 @@
+import { createHash } from 'node:crypto';
+import { PNG } from 'pngjs';
+import { test, expect, transport, configure, create, useRunnerTestSettings } from './runner-test-setup.mjs';
+import { generatedFixture } from './generated-image-fixture.mjs';
+
+useRunnerTestSettings();
+
+test('gallery follows work identity and visible demand in the mounted Runner log', async ({ page }, info) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await transport(page, undefined, generatedFixture());
+  await page.addInitScript(() => localStorage.setItem('agent-runner-hub.preferences.v1',
+    JSON.stringify({ version: 1, language: 'en', theme: 'light', singleEntry: {},
+      workCompletionUrlEnabled: true, shortcuts: { assign: 'Enter', entry: 'F3', runner: 'Ctrl+Digit' } })));
+  await configure(page);
+  await create(page);
+  const entry = page.locator('.gallery-entry');
+  await expect(entry).toHaveText('2');
+  const fixture = generatedFixture();
+  const portrait = PNG.sync.write({ width: 60, height: 120, data: Buffer.alloc(60 * 120 * 4, 170) });
+  const pixels = Buffer.alloc(480 * 240 * 4);
+  for (let y = 0; y < 240; y++) for (let x = 0; x < 480; x++) {
+    const edge = Math.min(x, y, 479 - x, 239 - y) < 4;
+    pixels.set(edge ? [245, 190, 100, 255] : [30, 60 + y / 2, 135 + x / 4, 255], (y * 480 + x) * 4);
+  }
+  const landscape = PNG.sync.write({ width: 480, height: 240, data: pixels });
+  Object.assign(fixture.generatedImages[0], { width: 480, height: 240,
+    byteLength: landscape.length, sha256: createHash('sha256').update(landscape).digest('hex') });
+  const data = { ...fixture, generatedPng: [...landscape], portrait: [...portrait],
+    hash: createHash('sha256').update(portrait).digest('hex') };
+  await page.evaluate(async data => {
+    const host = document.querySelector('.terminal-host');
+    let fiber = host[Object.keys(host).find(key => key.startsWith('__reactFiber$'))];
+    while (!fiber.memoizedProps?.session) fiber = fiber.return;
+    const { images } = fiber.memoizedProps.session.control;
+    const pages = new Map();
+    const selector = n => ({ run_mode: 'task-run', repository_namespace: 'repo', task_number: String(n), task_workload_id: String(n) });
+    const row = (id, n) => ({ page: n ? selector(n) : null, executionId: 'e' + n,
+      image: { ...data.generatedImages[0], sourceSequence: id, imageId: String(id).padStart(32, '0'),
+        ...(id % 2 ? { width: 60, height: 120, byteLength: data.portrait.length, sha256: data.hash } : {}) } });
+    const live = Array.from({ length: 26 }, (_, i) => row(i + 1, 2));
+    live.push(row(1, 2), row(28, 1), row(29, null));
+    const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    window.reads = [];
+    bridge.invoke = async (name, args) => {
+      if (name === 'runner_images_inventory') {
+        if (args.page?.task_number === '4') throw Error('no journal');
+        return { images: args.page ? [] : live, revision: String(live.length) };
+      }
+      if (name === 'runner_image_read') {
+        window.reads.push(args.imageId);
+        return { image: args.expected, bytes: args.expected.width === 60 ? data.portrait : data.generatedPng };
+      }
+      return invoke(name, args);
+    };
+    window.syncGallery = numbers => images.syncPages(numbers.map((n, i) => {
+      if (!pages.has(n)) pages.set(n, {});
+      return { identity: pages.get(n), number: i + 1, selector: selector(n), completed: true };
+    }));
+    window.updateGallery = remove => {
+      if (remove) live.splice(1, 1);
+      else live.push(row(30, 2));
+      images.inventoryChanged(String(live.length));
+    };
+    const session = window.__nativeFixture.sessions.get('pty-1');
+    session.control.generatedImageInventory = session.control.generatedImageFiles = { retainedWorkPage: true };
+    const snapshot = await invoke('runner_observe', { id: 'pty-1' });
+    snapshot.coverage = snapshot.coverage.filter(name => name !== 'generated_images.changed');
+    snapshot.coverage.push('generated_images.inventory_changed');
+    snapshot.subscription = 2;
+    session.channel.onmessage({ type: 'control', id: 'pty-1', update: { kind: 'snapshot', snapshot } });
+    window.syncGallery([4, 3, 2, 1]);
+  }, data);
+  await expect(entry).toHaveText('28');
+  expect(await page.evaluate(() => window.reads)).toEqual([]);
+  await expect(page.locator('.workspace-context, .generated-images')).toHaveCount(0);
+  await page.locator('.work-url-bookmark').click();
+  await expect(page.locator('.work-url-dialog')).toBeVisible();
+  await page.keyboard.press('Escape');
+  const gallery = page.locator('.image-gallery');
+  const grid = gallery.locator('.gallery-grid');
+  const tiles = gallery.locator('.gallery-tile');
+  const filter = async name => {
+    await gallery.locator('summary').click();
+    await gallery.locator('details button').filter({ hasText: name }).click();
+  };
+  const capture = async name => {
+    const path = info.outputPath(name + '.png');
+    await page.screenshot({ path });
+    await info.attach(name, { path, contentType: 'image/png' });
+  };
+  await page.mouse.move(5, 5);
+  for (const width of [1280, 1920]) {
+    await page.setViewportSize({ width, height: width === 1280 ? 800 : 1080 });
+    const icon = await entry.boundingBox(), bookmark = await page.locator('.work-url-bookmark').boundingBox();
+    expect([icon.width, icon.height, icon.y]).toEqual([bookmark.width, bookmark.height, bookmark.y]);
+    expect(icon.x + icon.width).toBeLessThan(bookmark.x);
+    console.log('closed', width, icon, bookmark, await page.locator('.output').boundingBox());
+    await capture('closed-' + width);
+  }
+  const start = Date.now();
+  await entry.click();
+  await expect(tiles).toHaveCount(28);
+  await expect(tiles.first().locator('img')).toHaveJSProperty('naturalHeight', 120);
+  console.log('cold thumbnail ms', Date.now() - start);
+  await expect(tiles.nth(1).locator('img')).toHaveCSS('object-fit', 'contain');
+  expect(await grid.evaluate(node => getComputedStyle(node).gridTemplateColumns.split(' ').length)).toBe(4);
+  expect(await page.evaluate(() => window.reads.length)).toBeLessThan(28);
+  await expect(tiles.first().locator('small')).toHaveText('3P');
+  await expect(tiles.nth(26).locator('small')).toHaveText('4P');
+  await expect(tiles.last().locator('small')).toHaveCount(0);
+  await capture('all');
+  await gallery.locator('summary').click();
+  await expect(gallery.locator('details button')).toHaveText(['All 28', '1P 0', '2P 0', '3P 26', '4P 1']);
+  await capture('pages');
+  await page.keyboard.press('Escape');
+  await filter('1P');
+  await expect(grid).toHaveText('Image list unavailable');
+  await filter('2P');
+  await expect(grid).toHaveText('No images on this page');
+  await filter('3P');
+  await expect(tiles).toHaveCount(26);
+  await expect(tiles.locator('small')).toHaveCount(0);
+  await page.evaluate(() => { window.syncGallery([5, 4, 3, 2, 1]); window.updateGallery(false); });
+  await expect(gallery.locator('summary')).toHaveText('4P');
+  await expect(tiles).toHaveCount(27);
+  await page.setViewportSize({ width: 820, height: 680 });
+  await expect.poll(() => grid.evaluate(node => getComputedStyle(node).gridTemplateColumns.split(' ').length)).toBe(3);
+  await grid.evaluate(node => node.scrollTop = node.scrollHeight);
+  await expect(tiles.last().locator('img')).toBeVisible();
+  await capture('filtered');
+  const scroll = await grid.evaluate(node => node.scrollTop);
+  expect(scroll).toBeGreaterThan(0);
+  await tiles.last().locator('button').click();
+  const viewer = page.locator('.generated-image-dialog');
+  await expect(viewer).toContainText('27 / 27');
+  await page.keyboard.press('ArrowLeft');
+  await expect(viewer).toContainText('26 / 27');
+  await expect(viewer.locator('img')).toHaveJSProperty('naturalWidth', 480);
+  await capture('enlarged');
+  await page.keyboard.press('Escape');
+  await expect(tiles.last().locator('button')).toBeFocused();
+  expect(await grid.evaluate(node => node.scrollTop)).toBe(scroll);
+  await grid.evaluate(node => node.scrollTop = 0);
+  await tiles.nth(1).locator('button').click();
+  await page.evaluate(() => window.updateGallery(true));
+  await expect(viewer).toHaveCount(0);
+  await page.evaluate(() => window.syncGallery([5, 4, 3, 1]));
+  await expect(gallery.locator('summary')).toHaveText('All');
+  await expect(tiles).toHaveCount(2);
+  await filter('4P');
+  await page.evaluate(() => window.syncGallery([6, 5, 4, 3]));
+  await expect(gallery.locator('summary')).toHaveText('All');
+  await expect(tiles).toHaveCount(1);
+  await filter('2P');
+  await page.mouse.click(3, 3);
+  await expect(entry).toBeFocused();
+  await entry.click();
+  await expect(gallery.locator('summary')).toHaveText('All');
+  await gallery.getByRole('button', { name: 'Close gallery' }).click();
+  await expect(entry).toBeFocused();
+});

@@ -8,7 +8,6 @@ import { RunnerTerminal } from './RunnerTerminal';
 import { HubLogView } from './HubLogView';
 import type { HubLog } from './HubLog';
 import { RunnerComposer } from './RunnerComposer';
-import { RunnerImagePreviews } from './RunnerImagePreviews';
 import { RunnerQuickSettings } from './RunnerQuickSettings';
 import { SingleEntryQuickSettings } from './SingleEntryQuickSettings';
 import type { RunnerInstallation } from './runnerInstallation';
@@ -72,10 +71,6 @@ export function Workspace({ returnToProduct, runner, session, ownsLog, installat
         <span className="empty-note">{t('workspace.previewDisconnected')}</span>
       </div>}
     </section>
-    {session && <div className="workspace-context" key={'images-' + workspaceKey}>
-      <RunnerImagePreviews images={session.control.images}
-        inline={session.control.snapshot.presentationContent === true} />
-    </div>}
     {!singleEntry && session?.supportsActivityPanel &&
       <ExecutionActivity key={workspaceKey} activity={session.presentation.pages.activity} minimized={minimized}
         interruption={session.control.work.interruptedIssue}

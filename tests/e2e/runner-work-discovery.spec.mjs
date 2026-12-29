@@ -24,7 +24,7 @@ test('Runner event synchronization shares initial reads and reconciles an interr
     return { work: session.feature.requests.length, images: session.imageLists ?? 0,
       recovery: session.recoveries?.length ?? 0, observe: fixture.observationReads.length,
       snapshots: fixture.snapshotReads.length, staged: control.brief.stagedCount,
-      preview: control.images.preview?.image.imageId, imageState: control.images.state,
+      preview: control.images.collection.value.items[0]?.imageId, imageState: control.images.state,
       imageWarning: !!control.images.warning,
       recoveryTask: control.recovery.connectedReference?.task_number,
       model: control.snapshot.observation?.selection.model,
@@ -88,7 +88,7 @@ test('Runner event synchronization shares initial reads and reconciles an interr
       }
       return result;
     };
-    const queries = [control.images.refresh(true), control.recovery.refreshConnected()];
+    const queries = [control.images.refresh(), control.recovery.refreshConnected()];
     await startedBoth;
     native.connectedRecovery.reference.task_number = '18';
     native.images = [];
@@ -311,7 +311,7 @@ test('runner discovery API route keeps one execution and one unread notification
 });
 
 test('runner discovery pending reads leave configuration, attachment staging and images usable', async ({ page }) => {
-  await transport(page, undefined, { auto: true, work: true, generatedImages: [] });
+  await transport(page, undefined, { auto: true, work: true, ...generatedFixture() });
   await configure(page); await create(page);
   await page.evaluate(async () => {
     const native = window.__nativeFixture.sessions.get('pty-1');
@@ -330,9 +330,9 @@ test('runner discovery pending reads leave configuration, attachment staging and
   await quickField(page, 'Account').focus();
   await expect(quickField(page, 'Account')).toBeEnabled();
   await drop(page, ['/fixture/image.png']);
-  await expect(page.locator('.generated-images summary')).toHaveCount(0);
-  await page.getByRole('button', { name: 'Refresh images', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Refresh images', exact: true })).toBeEnabled();
+  await page.locator('.gallery-entry').click();
+  await expect(page.locator('.gallery-tile img')).toHaveCount(2);
+  await page.keyboard.press('Escape');
   await expect(page.getByRole('list', { name: 'Pending attachments', exact: true }).locator('.attachment-open > span')).toHaveText('image.png');
   await page.locator('.attachment-tile').hover();
   await page.getByRole('button', { name: 'Remove attachment /fixture/image.png', exact: true }).click();

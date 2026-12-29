@@ -1,0 +1,68 @@
+.gallery-entry:has(~ .work-url-bookmark) {
+  right: calc(var(--bookmark-right) + var(--bookmark-size) + 2 * var(--bookmark-control-gap));
+}
+.gallery-entry span {
+  position: absolute; top: -7px; right: -6px; min-width: 16px; padding: 0 4px;
+  border-radius: 12px; font: 600 10px/16px system-ui; background: #2469d7; color: white;
+}
+.hub .gallery-entry ~ .runner-log-search {
+  right: calc(var(--search-right, var(--bookmark-right)) + var(--bookmark-size) + 2 * var(--bookmark-control-gap));
+  max-width: calc(100% - var(--search-right, var(--bookmark-right)) - var(--bookmark-size) - 16px);
+}
+.gallery-entry ~ .work-url-bookmark ~ .report-rail[data-compact=true] {
+  --report-right: calc(var(--bookmark-right) + 2 * var(--bookmark-size) + 2 * var(--report-gap));
+}
+.image-gallery {
+  width: min(94vw, 1040px); max-height: 90vh; padding: 0; overflow: hidden;
+  border: 1px solid #414856; border-radius: 14px; background: #181b22; color: #edf1f7;
+  box-shadow: 0 20px 80px #0006; font-size: 14px;
+}
+.image-gallery[open] { display: flex; flex-direction: column; }
+.image-gallery::backdrop { background: #03070db0; }
+.image-gallery header, .gallery-navigation {
+  display: flex; align-items: center; gap: 12px; padding: 14px 20px; flex-wrap: wrap;
+}
+.image-gallery header { border-bottom: 1px solid #ffffff18; }
+.image-gallery strong { margin-right: auto; font-size: 16px; }
+.image-gallery header span { color: #abb6c8; margin-left: 6px; font-variant-numeric: tabular-nums; }
+.image-gallery button, .image-gallery summary, .gallery-navigation button {
+  cursor: pointer; padding: 6px 10px; border-radius: 7px; background: transparent; border: 1px solid transparent;
+}
+.image-gallery header > button, .hub .gallery-navigation button { font: 22px/1 system-ui; }
+.image-gallery details { position: relative; }
+.image-gallery summary {
+  list-style: none; border-color: #414957; background: #222733; min-width: 94px;
+}
+.image-gallery summary::after { content: '▾'; float: right; color: #abb6c8; }
+.image-gallery details div {
+  position: absolute; right: 0; z-index: 1; min-width: 130px; top: calc(100% + 4px);
+  max-height: 45vh; overflow-y: auto; padding: 4px; border-radius: 9px;
+  background: #242936; border: 1px solid #414957; box-shadow: 0 6px 18px #0006;
+}
+.image-gallery details button { display: flex; justify-content: space-between; width: 100%; }
+.image-gallery header :is(button, summary):hover, .image-gallery [aria-pressed=true],
+.gallery-navigation button:hover { background: #558fea35; }
+.gallery-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 210px), 1fr));
+  align-content: start; gap: 14px; padding: 20px; overflow-y: auto; overscroll-behavior: contain;
+  height: min(70vh, 720px);
+}
+.gallery-grid p { grid-column: 1 / -1; color: #abb6c8; text-align: center; }
+.gallery-tile {
+  position: relative; display: grid; place-items: center; min-width: 0; aspect-ratio: 4 / 3;
+  background: #101319; border-radius: 9px; box-shadow: inset 0 0 0 1px #ffffff12;
+}
+.gallery-tile > button { position: absolute; inset: 0; padding: 6px; cursor: zoom-in; }
+.gallery-tile img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.gallery-tile small {
+  position: absolute; top: 8px; left: 8px; background: #080e1ac9; border-radius: 5px;
+  padding: 3px 7px; pointer-events: none; font-weight: 600;
+}
+.gallery-tile > span { position: absolute; inset: 12%; overflow: auto; text-align: center; font-size: 12px; overflow-wrap: anywhere; }
+.gallery-tile span button, .generated-image-dialog span button { display: block; margin: 5px auto; border: 1px solid #6697ed; }
+.gallery-tile > button:hover, .image-gallery :focus-visible, .gallery-navigation button:focus-visible {
+  outline: 2px solid #679ff0; outline-offset: 1px;
+}
+.gallery-navigation { justify-content: center; padding: 8px 0 0; font-size: 14px; font-variant-numeric: tabular-nums; }
+.gallery-navigation button[aria-disabled=true] { opacity: .45; cursor: default; }
+.generated-image-dialog:has(.gallery-navigation) .focused-image-viewport { height: min(76vh, 90vh - 84px); }

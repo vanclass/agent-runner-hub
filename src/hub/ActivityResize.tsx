@@ -16,7 +16,6 @@ export function ActivityResize({ session }: { session: Session }) {
     const terminal = area.querySelector<HTMLElement>('.runner-terminal')!;
     const viewport = terminal.querySelector<HTMLElement>('.runner-log-viewport')!;
     const actions = viewport.querySelector<HTMLElement>('.runner-log-actions')!;
-    const context = area.querySelector<HTMLElement>('.workspace-context')!;
     let min = 0, max = 0, current = 0;
     let drag: { id: number; origin: number; y: number; offset: number } | undefined;
     let frame = 0;
@@ -29,7 +28,7 @@ export function ActivityResize({ session }: { session: Session }) {
       min = Math.ceil(header.getBoundingClientRect().height + border);
       // The viewport starts after all notices and recovery actions. Controls are absolute.
       const top = viewport.getBoundingClientRect().top;
-      const bookmark = viewport.querySelector('.work-url-bookmark');
+      const bookmark = viewport.querySelector('.work-url-bookmark, .gallery-entry');
       const line = viewport.querySelector('.xterm-rows > div');
       const actionHeight = actions.getBoundingClientRect().height;
       const footer = actionHeight ? actionHeight + parseFloat(getComputedStyle(actions).bottom) : 0;
@@ -48,7 +47,7 @@ export function ActivityResize({ session }: { session: Session }) {
         searchHeight + footer,
       );
       const terminalStyle = getComputedStyle(terminal);
-      const below = parseFloat(getComputedStyle(terminal.parentElement!).paddingBottom) + context.getBoundingClientRect().height;
+      const below = parseFloat(getComputedStyle(terminal.parentElement!).paddingBottom);
       // With pagination the terminal extends into output padding by a matching negative margin.
       max = Math.max(min, Math.floor(box.bottom - top - below - reserve
         - parseFloat(terminalStyle.paddingBottom) - parseFloat(terminalStyle.marginBottom)));
@@ -131,7 +130,7 @@ export function ActivityResize({ session }: { session: Session }) {
     // Observe changing chrome only, never mutations in the terminal or retained log.
     function observeChrome() {
       resize.disconnect();
-      for (const element of [area, context, header, panel, viewport, actions, ...terminal.children,
+      for (const element of [area, header, panel, viewport, actions, ...terminal.children,
         viewport.querySelector('.log-search-controls')]) {
         if (element) resize.observe(element);
       }

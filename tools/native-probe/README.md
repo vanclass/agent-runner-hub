@@ -502,12 +502,9 @@ Correlate the resulting `references.register`, verified inventory, and original
 
 ```js
 const { images } = hub;
-await hub.wait(async () => (await images.state())?.refreshDisabled === false, 'Refresh unavailable');
-await images.refresh();
-await hub.wait(async () => (await images.state())?.items.length > 0, 'Image inventory empty');
-const { items } = await images.state();
-await images.select(items.at(-1).id);
-await hub.wait(async () => (await images.state())?.preview?.width > 0, 'Preview missing');
+// Use an eligible live image on the caller-verified session.
+const { images: inventory } = await images.list(sessionId);
+await images.openGallery(inventory.at(-1).imageId);
 await images.openPreview();
 await hub.wait(async () => (await images.viewer.state())?.image?.naturalWidth > 0, 'Viewer image missing');
 await images.viewer.zoom(-300);

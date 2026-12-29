@@ -1057,8 +1057,8 @@ test('Drag preview commits once and respects banner and pagination geometry', as
     const rect = s => document.querySelector(s)?.getBoundingClientRect();
     const log = rect('.runner-log-viewport'), pages = rect('.work-pages');
     const banners = rect('.runner-output-diagnostics');
-    const box = rect('.execution-activity'), context = rect('.workspace-context');
-    return { height: box.height, log: log.height, top: log.top, pages: pages.top, gap: context.top - pages.bottom,
+    const box = rect('.execution-activity');
+    return { height: box.height, log: log.height, top: log.top, pages: pages.top, gap: box.top - pages.bottom,
       banner: banners?.bottom ?? 0, pageHeight: pages.height, composer: rect('.composer').bottom };
   });
   async function check(label) {

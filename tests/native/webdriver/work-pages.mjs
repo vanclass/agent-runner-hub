@@ -340,7 +340,7 @@ export function pageCase(source, coverage = false, mixed = false, latency = fals
             const images = [...document.querySelectorAll('.mixed-output .output-image')];
             const result = { positions: images.map(node => ({
               displayed: !!node.querySelector('img'), status: node.querySelector('[role="status"]')?.textContent,
-            })), preview: document.querySelector('.generated-images')?.getAttribute('data-state') };
+            })), galleryCount: document.querySelector('.gallery-entry')?.textContent };
             try {
               const snapshot = await invoke('runner_observe', { id });
               const inventory = await invoke('runner_images_list', { id });

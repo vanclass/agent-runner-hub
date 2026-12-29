@@ -42,7 +42,7 @@ export function ComposerPresentation({ text, compact = false, className = '', ch
     fit();
     const resize = new ResizeObserver(fit);
     resize.observe(workspace);
-    for (const element of workspace.querySelectorAll('.workspace-context, .hub-activity, .output, .composer-reference-content')) resize.observe(element);
+    for (const element of workspace.querySelectorAll('.hub-activity, .output, .composer-reference-content')) resize.observe(element);
     // Foreground replies replace the draft editor and own their text independently.
     const changes = new MutationObserver(records => {
       if (records.some(record => references.contains(record.target))) fit();

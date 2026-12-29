@@ -815,7 +815,7 @@ test('global restart operation overlay preserves workspace geometry and retains 
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     const terminal = window.__visibleRunner.terminal, buffer = terminal.buffer.active;
     const rects = ['.workspace', '.output', '.terminal-host', '.xterm-screen',
-      '.generated-images', '.runner-quick-settings', '.composer-area'].map(selector =>
+      '.runner-quick-settings', '.composer-area'].map(selector =>
       document.querySelector(selector).getBoundingClientRect().toJSON());
     return { rects, size: [terminal.cols, terminal.rows], scroll: [buffer.viewportY, buffer.baseY],
       resizes: window.__overlayResizeRequests };

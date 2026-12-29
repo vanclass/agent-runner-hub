@@ -7,6 +7,7 @@ import { i18n, t } from './i18n';
 import { bindLogTextDrag } from './logTextDrag';
 import { RunnerLogSearchPanel } from './RunnerLogSearchPanel';
 import { OutputImages } from './RunnerImagePreviews';
+import { RunnerGallery } from './RunnerGallery';
 import { RunnerLogViewportState } from './runnerLogViewportState';
 
 // The spare cold reader keeps its layout without subscribing to live output.
@@ -103,6 +104,7 @@ export const RunnerLogViewport = memo(function RunnerLogViewport({ session, book
         options={restored.terminal.options} viewport={restored.logViewport} host={historyReader} onAway={setScrolled} />}
     </OutputImages.Provider>
     {foreground && <>
+      <RunnerGallery images={session.control.images} />
       {bookmark}
       <ReportControls owner={session.reports} />
       <div className="runner-log-actions">

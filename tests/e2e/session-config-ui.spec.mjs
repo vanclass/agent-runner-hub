@@ -70,7 +70,7 @@ test('unreadable configuration receipts leave running tab and independent contro
   const retained = async () => {
     await expect(page.locator('.runner-row .status-dot').first()).toHaveAccessibleName('Running');
     await expect(page.locator('.xterm-rows')).toContainText('pty-1:');
-    await expect(page.locator('.generated-image-preview img')).toHaveJSProperty('naturalWidth', 2);
+    await expect(page.locator('.gallery-entry')).toHaveText('2');
     await expect(composer(page)).toHaveValue('retain draft');
     await expect(composer(page)).toBeEnabled();
     await expect(page.getByRole('button', { name: 'Recover', exact: true })).toHaveCount(0);

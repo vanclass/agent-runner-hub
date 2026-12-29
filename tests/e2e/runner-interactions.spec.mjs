@@ -55,7 +55,7 @@ for (const state of ['active', 'pending-command']) {
     expect(await page.locator('.workspace > *').evaluateAll(nodes => nodes.map(n => n.className)))
       .toEqual(['workspace-log-area', 'runner-quick-settings', 'composer-area runner-composer', 'hub-activity']);
     expect(await page.locator('.workspace-log-area > *').evaluateAll(nodes => nodes.map(n => n.className)))
-      .toEqual(['output', 'workspace-context']);
+      .toEqual(['output']);
     await expect(page.locator('.runner-interaction, .runner-work-status, .runner-instructions, .terminal-tools')).toHaveCount(0);
     expect(await page.evaluate(() => [...window.__nativeFixture.sessions.values()].flatMap(s => s.feature.requests)
       .filter(r => r.operation.startsWith('interaction.')))).toEqual([]);

@@ -90,7 +90,7 @@ export async function animationFrames(browser, selector) {
   return { colors: [...colors], method: 'WebView screenshot center pixels over time' };
 }
 
-// Exercises the owning session and production selection/refresh/Blob consumer.
+// Exercises the owning session and production gallery/Blob consumer.
 // Explicit synthetic cases replace only image IPC, never Runner authentication.
 // interact is feature-test input, never a production hook or permission to issue native input.
 export async function generatedSource(browser, { interact, observeAnimation = false } = {}) {
@@ -118,25 +118,17 @@ export async function generatedSource(browser, { interact, observeAnimation = fa
   assert.equal(verified.bytes.length, image.byteLength);
   assert.equal(digest(verified.bytes), image.sha256);
   await observeConnection(browser, connection);
-  // Promotion mounts the consumer before its first asynchronous discovery settles.
-  await browser.waitUntil(async () => (await images.state())?.items.some(item => item.id === image.imageId));
-  await images.select(image.imageId);
-  await browser.waitUntil(async () => (await images.state())?.refreshDisabled === false);
-  await images.refresh();
-  await browser.waitUntil(async () => {
-    const state = await images.state();
-    return state?.status === 'available' && state.selected === image.imageId && !!state.preview?.width;
-  });
-  const preview = await browser.execute(async () => {
-    const image = document.querySelector('.generated-image-preview img');
+  await images.openGallery(image.imageId);
+  const preview = await browser.execute(async selector => {
+    const image = document.querySelector(selector);
     const blob = await (await fetch(image.src)).blob();
     return { source: image.src, mimeType: blob.type, bytes: [...new Uint8Array(await blob.arrayBuffer())] };
-  });
+  }, images.tile + ' img');
   assert.equal(digest(preview.bytes), image.sha256, 'Production Blob must match the authenticated item');
   assert.equal(preview.mimeType, image.mimeType);
   assert.deepEqual(preview.bytes, verified.bytes);
   const inlineAnimation = observeAnimation && image.mimeType === 'image/gif'
-    ? await animationFrames(browser, '.generated-image-preview img') : undefined;
+    ? await animationFrames(browser, images.tile + ' img') : undefined;
   await open();
   const focusedAnimation = observeAnimation && image.mimeType === 'image/gif'
     ? await animationFrames(browser, '.focused-viewer[open] img') : undefined;
@@ -147,12 +139,12 @@ export async function generatedSource(browser, { interact, observeAnimation = fa
   assert.ok(Math.abs(initial.width / initial.height - image.width / image.height) < 0.01);
   const header = { name, buttons };
   // The current allowlisted GeneratedImage protocol has no trustworthy name field.
-  assert.equal(header.name, null); assert.equal(header.buttons, 0);
+  assert.equal(header.name, null); assert.equal(header.buttons, 2);
   const result = { outcome: 'supported', image: { imageId: image.imageId, sha256: image.sha256,
     width: image.width, height: image.height, mimeType: image.mimeType, byteLength: image.byteLength }, initial, header,
     inlineAnimation, focusedAnimation,
     properties: { R04: 'supported', R05: { header: 'supported', escape: 'unverified' }, R06: 'unverified' },
-    method: 'Existing owning-connection list/read to production RunnerImagePreviews/FocusedViewer; no generation' };
+    method: 'Existing owning-connection list/read to production RunnerGallery/FocusedViewer; no generation' };
   if (!interact) {
     await viewer.zoom(-350);
     await browser.waitUntil(async () => (await rendered())?.scale > initial.scale);

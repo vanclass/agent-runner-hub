@@ -11,8 +11,7 @@ test('Quick Settings keep a crowded Runner composer reachable at narrow native-s
   await transport(page, undefined, { auto: true, clipboard: true, ...generatedFixture() });
   await configure(page); await create(page);
   await drop(page, ['C:/fixture/file.txt']);
-  await expect(page.locator('.generated-images summary')).toHaveCount(0);
-  await expect(page.getByRole('img', { name: 'Verified generated image', exact: true })).toBeVisible();
+  await expect(page.locator('.gallery-entry')).toHaveText('2');
   for (const size of [{ width: 626, height: 450 }, { width: 608, height: 416 }]) {
     await page.setViewportSize(size);
     const composer = page.getByRole('textbox', { name: 'Runner instructions', exact: true });

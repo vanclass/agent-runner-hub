@@ -1482,13 +1482,11 @@
       "discovering": "Discovering generated images",
       "previews": "Verified image previews",
       "empty": "No supported completed images are available",
-      "waitingRead": "Waiting for another image read to finish.",
       "retrieving": "Retrieving and verifying the complete image",
       "mismatch": "Verified image delivery did not match the selected image",
-      "verified": "Verified PNG",
       "renderFailed": "The verified PNG could not be displayed",
       "ownerEnded": "The owning Runner has ended",
-      "failedWithDiagnostic": "Image retrieval failed. Refresh to try again. {{diagnostic}}",
+      "failedWithDiagnostic": "Image retrieval failed. {{diagnostic}}",
       "incomplete": "Image collection is incomplete. {{diagnostic}}"
     }
   },
@@ -1608,18 +1606,21 @@
   },
   "images": {
     "label": "Generated images",
-    "loading": "Loading: ",
-    "select": "Select generated image",
-    "refresh": "Refresh images",
+    "total": "Generated images ({{total}})",
+    "all": "All",
+    "filter": "Filter by page",
+    "close": "Close gallery",
+    "previous": "Previous image",
+    "next": "Next image",
+    "empty": "No images on this page",
+    "unavailable": "Image list unavailable",
     "enlarge": "Enlarge generated image",
     "verified": "Verified generated image",
     "retry": "Retry image",
     "waiting": "Waiting for the image from Runner",
     "missing": "Image unavailable from this Runner",
     "evicted": "Image released from memory",
-    "verifiedEnlarged": "Enlarged verified generated image",
-    "number": "Image {{index}}",
-    "enlargeAction": "Enlarge"
+    "verifiedEnlarged": "Enlarged verified generated image"
   },
   "executionActivity": {
     "resumeGroup": "Resume {{group}}",

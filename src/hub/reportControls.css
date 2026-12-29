@@ -15,13 +15,13 @@
   right: var(--report-right);
   width: var(--report-size);
 }
-.work-url-bookmark ~ .report-rail {
+:is(.work-url-bookmark, .gallery-entry) ~ .report-rail {
   --report-top: calc(var(--bookmark-inset) + var(--bookmark-size) + var(--report-gap));
 }
 .report-rail[data-compact=true] {
   --report-top: 3px;
 }
-.work-url-bookmark ~ .report-rail[data-compact=true] {
+:is(.work-url-bookmark, .gallery-entry) ~ .report-rail[data-compact=true] {
   --report-right: calc(var(--bookmark-right) + var(--bookmark-size) + var(--report-gap));
 }
 .report-rail ~ .runner-log-search {

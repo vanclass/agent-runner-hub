@@ -285,7 +285,7 @@ test('instruction focus has no outline in either shared composer', async ({ page
 
 test('composer attachments stage repeated drop/paste edits without reference mutations', async ({ page }, info) => {
   await ready(page);
-  await expect(page.locator('.generated-images')).not.toHaveAttribute('open');
+  await expect(page.locator('.image-gallery')).toHaveCount(0);
   await expect(page.locator('.attachments, .composer-actions')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Send instruction', exact: true })).toHaveCount(0);
   await drop(page, ['/fixture/image.png']);

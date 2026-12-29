@@ -1,9 +1,5 @@
 import { PreviewViewer } from './preview-viewer.mjs';
 
-const section = '.generated-images';
-const select = section + ' select';
-const refresh = section + '-toolbar button';
-const preview = '.generated-image-preview';
 
 export class GeneratedImages {
   constructor(dom) {
@@ -11,29 +7,19 @@ export class GeneratedImages {
     this.viewer = new PreviewViewer(dom);
   }
 
-  state() {
-    return this.dom.browser.execute(({ section, preview }) => {
-      const node = document.querySelector(section);
-      if (!node) return null;
-      const select = node.querySelector('select');
-      const image = node.querySelector(preview + ' img');
-      return { status: node.dataset.state, text: node.textContent,
-        items: Array.from(select?.options ?? [], option => ({ id: option.value, label: option.label })),
-        selected: select?.value ?? null, refreshDisabled: node.querySelector('.generated-images-toolbar button').disabled,
-        preview: image && { source: image.src, width: image.naturalWidth, height: image.naturalHeight } };
-    }, { section, preview });
-  }
-
-  select(imageId) {
-    return this.dom.changeValue(select, imageId);
-  }
-
-  refresh() {
-    return this.dom.click(refresh);
+  async openGallery(imageId) {
+    await this.dom.browser.waitUntil(() => this.dom.browser.execute(() => !!document.querySelector('.gallery-entry')));
+    await this.dom.click('.gallery-entry');
+    this.tile = '.gallery-tile[data-image-id="' + imageId + '"]';
+    await this.dom.browser.waitUntil(() => this.dom.browser.execute(selector => {
+      const tile = document.querySelector(selector);
+      tile?.scrollIntoView({ block: 'nearest' });
+      return !!tile?.querySelector('img')?.naturalWidth;
+    }, this.tile));
   }
 
   openPreview() {
-    return this.dom.click(preview);
+    return this.dom.click(this.tile + ' button');
   }
 
   // Read-only provenance observations for a caller-verified owning PTY.

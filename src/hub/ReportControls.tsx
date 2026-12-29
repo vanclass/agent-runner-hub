@@ -51,7 +51,7 @@ function ReportGroup({ owner, state, visible }: { owner: RunnerReports; state: S
       column.style.setProperty('--report-height', height + 'px');
       column.style.setProperty('--viewport-width', box.width + 'px');
       const start = parseFloat(style.getPropertyValue('--bookmark-inset'))
-        + (viewport.querySelector('.work-url-bookmark') ? parseFloat(style.getPropertyValue('--bookmark-size')) + gap : 0);
+        + (viewport.querySelector('.work-url-bookmark, .gallery-entry') ? parseFloat(style.getPropertyValue('--bookmark-size')) + gap : 0);
       setCapacity(Math.floor((height - start) / (size + gap)));
     }
     const resize = new ResizeObserver(measure);
@@ -128,7 +128,7 @@ function ReportGroup({ owner, state, visible }: { owner: RunnerReports; state: S
         onClick={event => {
           const slot = event.currentTarget.parentElement!;
           const next = slot.nextElementSibling ?? slot.previousElementSibling;
-          const fallback = rail.current?.parentElement?.querySelector<HTMLElement>('.work-url-bookmark, .work-pages button, .xterm-helper-textarea');
+          const fallback = rail.current?.parentElement?.querySelector<HTMLElement>('.work-url-bookmark, .gallery-entry, .work-pages button, .xterm-helper-textarea');
           (next?.querySelector<HTMLElement>('.report-copy') ?? more.current ?? fallback)?.focus();
           owner.dismiss(item);
         }}>×</button>

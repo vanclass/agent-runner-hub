@@ -49,7 +49,7 @@ export function GeneratedImageOutput({ content, inline }: { content: Pick<Conten
       ? tr(images.detail) : inline && !images.discovering ? t('images.missing') : t('images.waiting');
   const image = item?.image;
   return <Status ref={node} className="output-image">
-    {item?.url ? <ImageButton key={item.url} inline item={item} url={item.url} /> :
+    {item?.url ? <ImageButton key={item.url} item={item} url={item.url} /> :
       <span role="status" className={image && !retry && !retired ? 'output-image-pending' : undefined}
         style={image && !retry && !retired ? { width: imageWidth(image), aspectRatio: image.width + '/' + image.height } : undefined}>
         {message}
