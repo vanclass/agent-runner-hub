@@ -22,6 +22,8 @@ export async function exerciseDecisions(page, bridge, expect) {
     const { operation, action } = request;
     const reply = { request_id: ++next, status: 'accepted', phase: 'completed' };
     calls.push(request);
+    if (operation === 'language.resume') set('ready_for_review');
+    if (operation === 'language.leave') return { ...reply, run_mode: 'task-run' };
     if (operation === 'observe') return { observation: { language_run: view } };
     if (operation === 'language.product') return { ...reply, target: { ...target, binding: 'H' } };
     if (operation === 'language.detail') return { ...reply, language_run: view,
@@ -64,11 +66,39 @@ export async function exerciseDecisions(page, bridge, expect) {
   const decision = async name => {
     const dialog = page.locator('.workload-confirmation');
     await expect(dialog).toContainText('Review consequences');
+    await expect(page.locator('.runner-quick-settings + .runner-composer textarea')).toBeDisabled();
     await dialog.getByRole('button', { name, exact: true }).click();
     await expect(dialog).toHaveCount(0);
   };
-  const bar = page.locator('.language-bar'), sheet = page.locator('.language-sheet');
+  const bar = page.locator('.quick-popover'), sheet = page.locator('.language-sheet');
   await page.setViewportSize({ width: 980, height: 700 });
+  const trigger = page.locator('.quick-grid [name=product]');
+  await expect(trigger).toContainText('Ready for review');
+  await expect(page.locator('.quick-grid > button[aria-disabled=true]')).toHaveCount(7);
+  await expect(page.locator('.runner-quick-settings + .runner-composer')).toBeVisible();
+  await page.evaluate(() => {
+    const store = window.languageActivity;
+    if (!store.canPresent(false)) throw Error('Language activity panel unavailable');
+    store.publish({ stream: 'discussion', version: 1, coverage: 'complete', reasons: [],
+      records: new Map([['advisor', { activity_id: 'advisor', parent_id: null, kind: 'operation',
+        name: 'Consultation', detail: 'Checking wording', parentage: 'root', status: 'running',
+        elapsed: null, received: performance.now(), order: 0, associations: {} }]]) });
+  });
+  const panel = page.locator('.execution-activity');
+  await expect(panel).toBeVisible();
+  const position = await trigger.boundingBox();
+  expect((await panel.boundingBox()).y).toBeLessThan(position.y);
+  await trigger.click();
+  await click('Advisor response');
+  await expect(sheet).toContainText('고정 문구');
+  await page.keyboard.press('Escape');
+  await expect(sheet).toHaveCount(0);
+  await click('Preparation review');
+  await click('Back to consultation');
+  await page.keyboard.press('Escape');
+  await expect(trigger).toBeFocused();
+  expect(await trigger.boundingBox()).toEqual(position);
+  await trigger.press('Enter');
   for (const [action, choice] of [['Rename','resume'],['Rename','yes'],['Fresh replacement','yes'],['Independent copy','yes']]) {
     await click('Language Concepts');
     await click(action);
@@ -109,4 +139,20 @@ export async function exerciseDecisions(page, bridge, expect) {
   await expect(bar).toContainText('Draft rejected');
   expect(calls.filter(r => r.operation === 'language.run').map(r => r.action))
     .toEqual(['approve','withdraw','withdraw','renew','reject']);
+  set('interrupted', { next_action: 'resume', recoverable: true });
+  await click('Refresh state');
+  await click('Restore discussion');
+  await expect(bar).toContainText('Ready for review');
+  expect(calls.filter(request => request.operation === 'language.resume')).toHaveLength(1);
+  await click('Complete proposal');
+  await expect(sheet).toContainText('고정 문구');
+  await click('Back to consultation');
+  await click('Language Concepts');
+  await page.getByLabel('Concept name').fill('New draft');
+  await click('Begin · New concept');
+  await decision('yes');
+  await expect(bar).toContainText('New draft');
+  await click('Return to Product Settings');
+  await expect(trigger).toHaveCount(0);
+  expect(calls.some(request => request.operation === 'language.leave')).toBe(true);
 }

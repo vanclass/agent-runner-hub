@@ -72,7 +72,8 @@ export function productCases(openManagement, multi) {
     await button.focus();
     await page.screenshot({ path: info.outputPath('product.png') });
     await button.press('Enter');
-    await expect(main.locator('.composer-note').first()).toContainText('Restart Runner');
+    await main.locator('.quick-grid [name=product]').click();
+    await expect(main.locator('.quick-popover')).toContainText('Restart Runner');
     await expect(name).toHaveValue('Pending 🚀 | 원고');
     await page.setViewportSize({ width: 980, height: 700 });
     await page.evaluate(() => window.managementFixture.language('ko'));
@@ -92,9 +93,19 @@ export function productCases(openManagement, multi) {
       await launchProduct(page, 'design-run');
       await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1')?.feature.config.requests
         .some(request => request.operation === 'session_config.plan'))).toBe(true);
-      await expect(page.locator('textarea[data-instruction]')).toBeDisabled();
+      const settings = page.locator('.runner-quick-settings');
+      await expect(settings).toBeInViewport();
+      await expect(settings).toHaveAttribute('aria-busy', 'true');
+      await expect(settings.locator('.quick-grid > button[aria-disabled=true]')).toHaveCount(7);
+      await expect(page.locator('.runner-quick-settings + .runner-composer textarea')).toBeDisabled();
+      const geometry = () => settings.evaluate(node => [node.offsetTop, node.offsetHeight, node.nextElementSibling.offsetTop]);
+      const starting = await geometry();
+      await settings.locator('[name=mode]').press('Enter');
+      await expect(settings.locator('.quick-popover')).toHaveCount(0);
       await launchProduct(page, 'art-run', 'Game', ['Game'], 'a'.repeat(32));
       await expect(quickField(page, 'Run Mode')).toHaveText('Art Run');
+      await expect(settings.locator('[name=design]')).toBeVisible();
+      expect(await geometry()).toEqual(starting);
       const first = page.locator('.runner-row').first();
       if (close) {
         await first.locator('.nav-row').click({ button: 'middle' });
@@ -107,6 +118,14 @@ export function productCases(openManagement, multi) {
       await expect(quickField(page, 'Run Mode')).toHaveText('Art Run');
       expect(await page.evaluate(() => window.__nativeFixture.commands.map(row => row.command)))
         .toEqual(close ? ['/subject product Game'] : ['/subject product Game', '/subject product Exact']);
+      if (!close) {
+        await first.locator('.nav-row').click();
+        await expect(quickField(page, 'Run Mode')).toHaveText('Design Run');
+        await expect(settings).toHaveAttribute('aria-busy', 'false');
+        await expect(settings.locator('[name=design]')).toBeVisible();
+        await expect(page.locator('.runner-quick-settings + .runner-composer textarea')).toBeEnabled();
+        expect(await geometry()).toEqual(starting);
+      }
     });
 
   test('Product launch and closure leave name, folder, navigation and draft untouched', async ({ page }) => {
@@ -167,10 +186,11 @@ export function productCases(openManagement, multi) {
     await expect(quickMenu(page)).not.toContainText(/Design Run|Art Run/);
     await page.keyboard.press('Escape');
     await launchProduct(page, 'design-run', 'Game', ['Game'], 'wrong');
-    await expect(page.getByRole('status').filter({ hasText: 'Could not verify' })).toBeVisible();
-    await expect(page.locator('textarea[data-instruction]')).toBeDisabled();
+    const failure = page.locator('.quick-grid [name=product]');
+    await expect(failure).toContainText('Could not verify');
+    await expect(page.locator('.runner-quick-settings + .runner-composer textarea')).toBeDisabled();
     await launchProduct(page, 'art-run', 'Absent');
-    await expect(page.getByRole('status').filter({ hasText: 'Could not verify' })).toBeVisible();
+    await expect(failure).toContainText('Could not verify');
     await launchProduct(page, 'art-run', 'Game', ['Game'], 'a'.repeat(32));
     await expect(quickField(page, 'Run Mode')).toHaveText('Art Run');
     await expect(page.locator('textarea[data-instruction]')).toBeEnabled();

@@ -5,15 +5,45 @@ import { rolePresentation } from './RunnerComposer';
 import { nextModel } from './runnerConfigDefaults';
 import { useDesignSelection } from './DesignSelection';
 import { QuickSettings } from './QuickSettings';
+import { LanguageDecision, languageSetting } from './LanguagePanel';
+import { releaseForLanguage, releaseNeeded } from './productRun';
+import { runModeLabel } from './runModeLabel';
 
 
-export function RunnerQuickSettings({ session }: { session: RunnerSession }) {
+function setupSetting({ pendingProduct, quick, control, view }: Pick<RunnerSession, 'pendingProduct' | 'quick' | 'control' | 'view'>) {
+  if (!pendingProduct) return;
+  const { snapshot, language } = control;
+  const failed = quick.initializationFailed || view.status === 'failed' || view.status === 'exited' || snapshot.state === 'disconnected';
+  const status = t(failed ? 'quick.productFailed' : 'quick.productStarting');
+  return { busy: !failed, label: runModeLabel(pendingProduct.mode), value: failed ? '⚠ ' + status : status,
+    contents: <div className="quick-startup-note">
+      <p role="status">{pendingProduct.product} · {status}</p>
+      {pendingProduct.mode === 'language-run' && quick.initializationFailed && <>
+        <p>{t(language.available ? 'language.setup' : 'language.unsupported')} {language.error}</p>
+        {snapshot.observationFailure && <p>{t('lifecycle.observationDiagnostic', {
+          request: snapshot.observationFailure.requestId,
+          code: snapshot.observationFailure.code ?? snapshot.observationFailure.status,
+        })}</p>}
+        {snapshot.state === 'disconnected' && snapshot.detail &&
+          <p>{t('runtime.control.compatibility', { detail: snapshot.detail })}</p>}
+        {releaseNeeded(control) && <button disabled={control.busy} onClick={async () => {
+          try { if (await releaseForLanguage(control)) quick.retryMode(); }
+          catch (error) { language.report(error); }
+        }}>{t('quick.releaseContext')}</button>}
+        <button disabled={control.busy} onClick={() => quick.retryMode()}>{t('language.refresh')}</button>
+      </>}
+    </div> };
+}
+
+export function RunnerQuickSettings({ session, returnToProduct }: { session: RunnerSession; returnToProduct: () => void }) {
   useHubTranslation();
   const { control, quick } = session, { config } = control, { confirmation } = quick;
   const follow = () => session.presentation.pages.follow();
+  const language = control.snapshot.observation?.run_mode === 'language-run' || control.language.confirming;
+  const readOnly = !!session.pendingProduct || language;
   useEffect(() => {
-    if (config.supportsRoles && !config.roles) config.prepareOptions();
-  }, [config, i18n.language]);
+    if (!readOnly && config.supportsRoles && !config.roles) config.prepareOptions();
+  }, [config, readOnly, i18n.language]);
   const observation = control.snapshot.state === 'ready' ? control.snapshot.observation : undefined;
   const settings = config.settings;
   const observed = observation?.selection;
@@ -23,9 +53,12 @@ export function RunnerQuickSettings({ session }: { session: RunnerSession }) {
   const location = observation?.context_location;
   const pending = config.busy || quick.changeActive || confirmation.interactionBusy;
   const design = useDesignSelection(control, follow, pending);
+  const setup = setupSetting(session);
+  const product = setup ?? (language ? languageSetting(control.language, returnToProduct) : undefined);
   const reserved = { ...config.pendingSettings, account: config.reservedAccount, provider: config.reservedProvider };
   const locationLabel = location?.kind === 'target' && settings?.target ? location.label : undefined;
-  return <QuickSettings startupControl={control} catalog={config.quickSettingsCatalog} installationRoot={session.installationRoot}
+  return <>
+    <QuickSettings startupControl={control} catalog={config.quickSettingsCatalog} installationRoot={session.installationRoot}
     startupFailure={detail => {
       const timeout = control.snapshot.observationFailure?.code === 'CONTROL_COMPLETION_TIMEOUT';
       if (timeout && detail === 'CONTROL_COMPLETION_TIMEOUT') return;
@@ -43,8 +76,8 @@ export function RunnerQuickSettings({ session }: { session: RunnerSession }) {
         follow();
         void session.roles.select(row, restart);
       } } : undefined}
-    design={design} locationLabel={locationLabel}
-    busy={pending || session.roles.pending} unavailable={!session.actions.quickSettings || session.roles.pending}
+    product={product} design={product ? undefined : design} locationLabel={locationLabel}
+    busy={pending || session.roles.pending || !!setup?.busy} unavailable={readOnly || !session.actions.quickSettings || session.roles.pending}
     releaseNotice={key => config.capability?.reservation_consent === true && config.settingApplication(key) === 'reservation'}
     blocked={key => tr(session.actions.setting(key).reason) || undefined}
     onChange={change => {
@@ -63,5 +96,7 @@ export function RunnerQuickSettings({ session }: { session: RunnerSession }) {
         follow();
         void confirmation.releaseTarget();
       } }}
-    />;
+    />
+    {language && <LanguageDecision language={control.language} />}
+  </>;
 }

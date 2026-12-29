@@ -337,6 +337,25 @@ export function designSelection(runnerRoot, project = 'AgentRunnerHub', discuss 
       const hub = new HubActions(browser);
       try {
         await ownedConnection(browser, runnerRoot);
+        await browser.execute(() => {
+          const samples = window.designLayout = {};
+          const record = () => {
+            const grid = document.querySelector('.workspace .quick-grid');
+            const phase = grid?.querySelector('[name=product], [name=design]')?.name;
+            if (!phase || samples[phase]) return;
+            const settings = grid.closest('.runner-quick-settings');
+            const composer = document.querySelector('.runner-composer');
+            const row = grid.getBoundingClientRect();
+            samples[phase] = {
+              adjacent: settings.nextElementSibling === composer,
+              visible: row.height > 0 && row.top >= 0 && row.bottom <= innerHeight,
+              fields: Array.from(grid.children, button => button.name),
+              gap: composer?.getBoundingClientRect().top - row.bottom,
+            };
+          };
+          window.designObserver = new MutationObserver(record);
+          window.designObserver.observe(document.querySelector('.workspace'), { childList: true, subtree: true });
+        });
         await hub.settings.openMenu('project');
         await hub.dom.click('[data-menu-item="project-management"]');
         await hub.wait(async () => (await browser.getWindowHandles()).includes('project-management'), 'Management');
@@ -345,9 +364,15 @@ export function designSelection(runnerRoot, project = 'AgentRunnerHub', discuss 
           await hub.wait(() => browser.execute(key => {
             const item = [...document.querySelectorAll('.management-projects li[data-project-key] button:enabled')]
               .find(button => button.textContent.trim() === key);
-            item?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+            item?.click();
             return !!item;
           }, project), 'Registered Product');
+          await hub.wait(() => browser.execute(key => {
+            const item = document.querySelector('.management-projects button[aria-current="true"]:enabled');
+            if (item?.textContent.trim() !== key) return false;
+            item.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+            return true;
+          }, project), 'Selected Product');
           const action = '.hub-context-menu [data-context-item="design-run"]:enabled';
           await hub.wait(() => hub.dom.state(action), 'Design action').catch(async error => {
             const state = await browser.execute(() => ({
@@ -370,8 +395,26 @@ export function designSelection(runnerRoot, project = 'AgentRunnerHub', discuss 
           return view?.run_mode === 'design-run' && view.target.binding_state === 'bound'
             && binding?.project === view.target.project && binding.product === project && !!binding.product_id;
         }, 'Design Product binding');
-        await hub.wait(() => browser.execute(() => document.querySelector('.runner-quick-settings')
-          ?.getAttribute('aria-busy') === 'false'), 'Project selection is still pending');
+        await hub.wait(() => browser.execute(() => !!document.querySelector(
+          '.runner-quick-settings[aria-busy=false] [name=design][aria-disabled=false]')),
+          'Design selector unavailable after Product binding').catch(async error => {
+          const state = await browser.execute(() => ({
+            layout: window.designLayout,
+            status: document.querySelector('.quick-grid [name=product]')?.textContent,
+          }));
+          throw new Error(JSON.stringify({ message: error.message, state }));
+        });
+        const layout = await browser.execute(() => {
+          window.designObserver.disconnect();
+          return window.designLayout;
+        });
+        console.log('DESIGN_LAYOUT', layout);
+        for (const phase of ['product', 'design']) {
+          const sample = layout[phase];
+          assert.ok(sample?.visible && sample.adjacent && sample.gap >= 0, JSON.stringify(layout));
+          assert.deepEqual(sample.fields, ['provider', 'account', 'model', 'reasoning', 'fast', 'mode', 'location', phase]);
+        }
+        assert.equal(layout.product.gap, layout.design.gap);
         await hub.dom.click('.quick-grid [name="design"]');
         const result = await hub.wait(async () => (await snapshot()).results.find(item =>
           item.command === '/subject --list' && item.phase === 'completed'), 'Domain discovery').catch(async error => {

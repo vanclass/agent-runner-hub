@@ -24,12 +24,13 @@ const fields = {
   mode: 'fields.runMode',
   location: 'fields.target',
   design: 'quick.design',
+  product: 'language.title',
 } as const;
 
 type QuickField = keyof typeof fields;
 const settingKeys = {
   provider: 'provider', account: 'account', model: 'model', reasoning: 'reasoning_effort',
-  fast: 'service_tier', mode: 'run_mode', location: 'target', design: undefined,
+  fast: 'service_tier', mode: 'run_mode', location: 'target', design: undefined, product: undefined,
 } as const satisfies Record<QuickField, SettingKey | undefined>;
 type SettingMarkers = { reserved?: string };
 type FieldView = SettingMarkers & { value?: string; unavailable?: boolean; reason?: string };
@@ -61,14 +62,16 @@ function useQuickPopover() {
 type QuickPanel = { contents: ReactNode; notice?: ReactNode; heading?: string };
 type FastSetting = SettingMarkers & { next?: string; tier?: string; blocked: boolean };
 
-function QuickSettingsView({ values, popover, panel, onOpen, fast, directRoot, labelWhenUnset, busy }: {
+function QuickSettingsView({ values, popover, panel, onOpen, fast, directRoot, labelWhenUnset, busy, productLabel }: {
+  productLabel?: string;
   values: Partial<Record<QuickField, FieldView>>;
   popover: ReturnType<typeof useQuickPopover>; panel?: QuickPanel;
   onOpen?: (field: QuickField) => void;
   fast?: FastSetting; directRoot?: boolean; labelWhenUnset?: boolean; busy?: boolean;
 }) {
   const { open, close, toggle } = popover;
-  const label = (field: QuickField) => t(field === 'location' && directRoot ? 'config.root' : fields[field]);
+  const label = (field: QuickField) => field === 'product' && productLabel ? productLabel
+    : t(field === 'location' && directRoot ? 'config.root' : fields[field]);
   return <section className="runner-quick-settings" aria-label={t('quick.label')} aria-busy={busy}>
     <div className="quick-scroll">
       <div className="quick-grid">
@@ -159,6 +162,7 @@ function QuickOption({ label, value, provider, selected, unavailable, reason, de
 export type QuickChange = { provider: string | undefined } | { desired: ConfigDesired; modelProvider?: string };
 
 type QuickSettingsProps = {
+  product?: { label: string; value: string; contents: ReactNode };
   design?: import('./DesignSelection').DesignSelection;
   startupControl?: DefaultControl;
   startupFailure?: (detail: string) => void;
@@ -201,14 +205,16 @@ const distinct = <T,>(values: readonly T[], key: (value: T) => string) =>
   [...new Map(values.map(value => [key(value), value])).values()];
 
 export function QuickSettings({ catalog, startupControl = catalog.startupControl, selection, onChange, installationRoot, avatarPreview, preconfigure,
-  startupFailure, reserved = {}, effectiveTier, nextModel, locationLabel, unavailable, busy, blocked, releaseNotice, releaseTarget, roles, design }: QuickSettingsProps) {
+  startupFailure, reserved = {}, effectiveTier, nextModel, locationLabel, unavailable, busy, blocked, releaseNotice, releaseTarget, roles, design, product }: QuickSettingsProps) {
   useHubTranslation();
   const popover = useQuickPopover();
   const { open, close } = popover;
   const [rolePage, showRoles] = useState(false);
   useLayoutEffect(() => { if (open?.field !== 'mode') showRoles(false); }, [open]);
   const [directory, setDirectory] = useState<string>();
-  useLayoutEffect(() => { if (unavailable) close(); }, [close, unavailable]);
+  useLayoutEffect(() => {
+    if (open?.field === 'product' ? !product : unavailable) close();
+  }, [open, close, unavailable, product]);
   const { provider, account, model, modelProvider, run_mode, target, root, service_tier } = selection;
   const unsupported = !!run_mode && !supportsRunMode(run_mode);
   const location = locationFields(run_mode);
@@ -285,6 +291,7 @@ export function QuickSettings({ catalog, startupControl = catalog.startupControl
 
   function choices() {
     switch (field) {
+      case 'product': return product?.contents;
       case 'design':
         return design && <>
           {design.details}
@@ -429,7 +436,7 @@ export function QuickSettings({ catalog, startupControl = catalog.startupControl
   const nextTier = effectiveTier && effectiveTier !== service_tier ? service_tier ?? undefined : undefined;
   const view = (value?: string | null, pending?: string | null) =>
     ({ value: value ?? undefined, unavailable, reserved: pending ?? undefined });
-  return <QuickSettingsView popover={popover} directRoot={direct} busy={busy}
+  return <QuickSettingsView productLabel={product?.label} popover={popover} directRoot={direct} busy={busy}
     labelWhenUnset={preconfigure} onOpen={key => {
       if (key === 'location') setDirectory(direct ? reserved.root ?? root ?? '' : undefined);
     }}
@@ -450,6 +457,7 @@ export function QuickSettings({ catalog, startupControl = catalog.startupControl
       mode: { ...view(unsupported ? `⚠ ${run_mode}` : roles?.committed?.label || run_mode && runModeLabel(run_mode), reserved.run_mode && runModeLabel(reserved.run_mode)),
         reason: unsupported ? t('quick.unsupportedMode') : roles?.committed && [runModeLabel('subagent-run'), roles.committed.id].join(' · ') },
       design: design && { ...view(design.value), reason: design.reason },
+      product: product && { value: product.value },
       location: view(direct ? root : locationLabel ?? (labelTarget(target) || (location.root ? root : undefined)),
         [location.target && labelTarget(reserved.target), location.root &&
           (direct && reserved.root === '' ? t('quick.unsetRoot') : reserved.root)].filter(Boolean).join(' · ')),
@@ -507,6 +515,7 @@ function QuickPopover({ anchor, label, showHeading, onDismiss, children }: {
   }, [anchor, onDismiss]);
 
   function handleKey(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.target instanceof Element && event.target.closest('dialog')) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();

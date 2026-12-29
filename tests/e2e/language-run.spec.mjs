@@ -11,7 +11,8 @@ test('Language Run explains an older Runner without changing its mode', async ({
   await transport(page, undefined, { auto: true, work: true, quick: true });
   await configure(page);
   await launchProduct(page, 'language-run');
-  await expect(page.locator('.composer-note').first()).toContainText('Restart Runner');
+  await page.locator('.quick-grid [name=product]').click();
+  await expect(page.locator('.quick-popover')).toContainText('Restart Runner');
   expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([]);
 });
 
@@ -19,7 +20,13 @@ async function bridge(page, features) {
   await transport(page, undefined, { auto: true, work: true, quick: true,
     extraTargetProjects: ['local'], languageFeatures: features });
   await configure(page);
-  await page.evaluate(() => {
+  await page.evaluate(async () => {
+    const { ActivityStore } = await import('/src/hub/runnerStructuredActivity.ts');
+    const mount = ActivityStore.prototype.mount;
+    ActivityStore.prototype.mount = function () {
+      window.languageActivity = this;
+      return mount.call(this);
+    };
     const fixture = window.__nativeFixture, bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
     const requests = new Map();
     bridge.invoke = async (command, args, ...rest) => {
@@ -90,21 +97,26 @@ for (const refinement of live ? [false] : [false, true]) test(
   };
   const click = name => page.getByRole('button', { name, exact: true }).click({ timeout: 100000 });
   const capture = async name => info.attach(name, { body: await page.screenshot({ path: info.outputPath(name + '.png') }), contentType: 'image/png' });
-  const bar = page.locator('.language-bar');
+  const trigger = page.locator('.quick-grid [name=product]');
+  const bar = page.locator('.quick-popover');
   const check = expect.configure({ timeout: 120000 });
   try {
     const { capabilities } = await call({ operation: 'observe' });
     await page.exposeFunction('languageCall', call);
     await bridge(page, { languageRun: capabilities.language_run, interaction: capabilities.interaction, work: capabilities.work });
+    await expect(trigger).toHaveAccessibleName(/Language Concepts/);
+    await trigger.click();
     await click('Language Concepts');
     await page.getByLabel('Concept name').fill('Alpha 🚀 | 저녁');
     await capture('concepts');
     await click('Begin · New concept');
     await expect(bar).toContainText('Alpha', { timeout: 120000 });
     const input = page.locator('textarea[data-instruction]');
+    await input.click();
     await input.fill('일반 성인용 앱입니다. 원고 목록에서 원고 한 건을 보관한 직후에 보일 한국어 결과 알림만 다룹니다. 성공하면 목록에서 빠지고 보관함에 들어가며 실패하면 목록에 그대로 있고 보관함에 들어가지 않습니다. 공식 용어는 원고와 보관함이고 이 사실은 확정됐습니다. 삭제, 재시도, 동기화, 취소는 언급하지 마세요. 결과를 먼저 전달하는 친근한 해요체로 사용자를 탓하지 마세요. 글자 수 제한이나 고정 문구, 다른 예외는 없습니다. 두 예시와 전체 제안을 준비해 주세요.');
     await input.press('Enter');
-    await expect(bar).toContainText('Response incorporated', { timeout: live ? 340000 : 120000 });
+    await expect(trigger).toContainText('Response incorporated', { timeout: live ? 340000 : 120000 });
+    await trigger.click();
     if (refinement) {
       const identity = async () => page.evaluate(() =>
         window.__nativeFixture.sessions.get('pty-1').control.observation.language_run.discussion_run_id);
@@ -112,9 +124,11 @@ for (const refinement of live ? [false] : [false, true]) test(
       await click('Proposal and changes');
       await click('Reject draft');
       await check(bar).toContainText('Draft rejected');
+      await input.click();
       await input.fill('두 문구의 조건을 더 자세히 설명해 주세요.');
       await input.press('Enter');
-      await check(bar).toContainText('Response incorporated');
+      await check(trigger).toContainText('Response incorporated');
+      await trigger.click();
       await check(bar).toContainText('Ready for review');
       expect(await identity()).toBe(original);
       await click('Complete proposal');
@@ -167,9 +181,11 @@ for (const refinement of live ? [false] : [false, true]) test(
     await click('Begin · Modify');
     await check(page.locator('.language-sheet')).toHaveCount(0);
     await check(bar).toContainText('Modify');
+    await input.click();
     await input.fill('다시 검토해 주세요');
     await input.press('Enter');
-    await check(bar).toContainText('Response incorporated');
+    await check(trigger).toContainText('Response incorporated');
+    await trigger.click();
     await call({ operation: 'peer' });
     await click('Refresh state');
     await check(bar).toContainText('Beta');

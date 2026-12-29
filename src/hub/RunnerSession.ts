@@ -48,8 +48,7 @@ export class RunnerSession {
   hubSelections?: HubSelections;
   get pendingProduct() { return this.tabRecord?.productRun; }
   get supportsActivityPanel() {
-    return !this.disposed && !this.presentationTransferred && !this.pendingProduct &&
-      !this.control.language.confirming && this.control.snapshot.observation?.run_mode !== 'language-run';
+    return !this.disposed && !this.presentationTransferred;
   }
   get initializingMode() {
     const mode = this.tabRecord?.initializingMode;

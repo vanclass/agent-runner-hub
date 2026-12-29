@@ -576,7 +576,8 @@ test('completed log viewport retains scrollback after exit and tab switching', a
     Array.from({ length: 600 }, (_, i) => `line ${i} DirectRun output\r\n`).join('') + '\x1b[32mLOG-END\x1b[0m\r\n'));
   await expect(page.locator('.xterm-rows')).toContainText('LOG-END');
   await page.evaluate(() => window.__nativeFixture.exit('pty-1', 0));
-  await expect(page.locator('.workspace > .output, .workspace > .workspace-context, .workspace > .runner-composer')).toHaveCount(3);
+  await expect(page.locator('.workspace-log-area > .output + .workspace-context')).toHaveCount(1);
+  await expect(page.locator('.workspace-log-area + .runner-quick-settings + .runner-composer')).toBeVisible();
   await expect(page.locator('.workspace > .hub-activity')).toHaveCount(1);
   await expect(page.locator('.runner-interaction, .runner-work-status, .runner-instructions, .terminal-tools')).toHaveCount(0);
   await expect(page.locator('.terminal-host .xterm-screen')).toBeVisible();

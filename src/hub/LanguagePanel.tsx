@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import { HubModal } from './HubModal';
 import { t, type MessageKey } from './i18n';
 import { record } from './runnerConfigContract';
 import { WorkloadConfirmation } from './WorkloadActionPresentation';
 import { MarkdownPreview } from './MarkdownPreview';
 import type { RunnerLanguage } from './RunnerLanguage';
 import type { Concept, LanguageDocument, LanguageView } from './languageRun';
-import { runModeLabel } from './runModeLabel';
 import './language.css';
 
 type Props = { language: RunnerLanguage; view: LanguageView };
@@ -32,18 +33,14 @@ const label = (key: string) => labels[key] ? t(labels[key]) : key;
 const display = (value: unknown): string => Array.isArray(value) ? value.map(display).join(' · ')
   : record(value) ? Object.values(value).map(display).join(' · ') : String(value ?? '');
 
-function Sheet({ title, children, close, back }: { title: string; children: ReactNode; close?: () => void; back?: () => void }) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const dialog = ref.current!;
-    dialog.showModal();
-    return () => dialog.close();
-  }, []);
-  return <dialog className="language-sheet" ref={ref} aria-label={title}
-    onCancel={e => { e.preventDefault(); (back ?? close)?.(); }}>
+function Sheet({ title, children, close, back, invoker }: {
+  title: string; children: ReactNode; close?: () => void; back?: () => void; invoker?: HTMLElement;
+}) {
+  return <HubModal className="language-sheet" aria-label={title} dismissOnBackdrop={false}
+    invoker={invoker} onDismiss={() => (back ?? close)?.()}>
     <header><strong>{title}</strong>{close && <button onClick={close}>{label('back')}</button>}</header>
     {children}
-  </dialog>;
+  </HubModal>;
 }
 
 function Fields({ value }: { value: unknown }) {
@@ -153,9 +150,9 @@ function Status({ language }: Pick<Props, 'language'>) {
     : language.busy && !language.confirming ? <span role="status">{label('waiting')}</span> : null;
 }
 
-function Discussion({ language, view, leave }: Props & { leave: () => void }) {
+function Discussion({ language, view, leave, status }: Props & { leave: () => void; status: string }) {
   const [concepts, manage] = useState(false);
-  const [reading, show] = useState<{ action: Detail; doc: LanguageDocument }>();
+  const [reading, show] = useState<{ action: Detail; doc: LanguageDocument; invoker: HTMLButtonElement }>();
   const { state, proposal_id: proposal, concept, target, publication } = view;
   const pending = ['publication_pending','unresolved_publication','readback_pending'].includes(state);
   const reference = !proposal || state !== 'ready_for_review';
@@ -164,12 +161,11 @@ function Discussion({ language, view, leave }: Props & { leave: () => void }) {
   const details: Detail[] = ['response','summary','exact','review'];
   const blocked = language.busy || ['consulting','publishing','awaiting_confirmation'].includes(state)
     || language.progress === 'accepted' || language.progress === 'executing';
-  const verified = state !== 'completed' || publication?.outcome === 'published' && !!publication.revision && !!publication.sha256;
-  return <div className="language-bar">
+  return <div className="language-discussion">
     <div className="language-actions">
-      <strong>{runModeLabel('language-run')} · {target.product}</strong>
+      <strong>{target.product}</strong>
       {concept && <span>{concept.name} · r{concept.revision} {concept.subdomain} · {label(view.operation!)}</span>}
-      <span role="status">{label(verified ? state : 'unverified')}{language.progress && ' · ' + label(language.progress)}</span>
+      <span role="status">{status}{language.progress && ' · ' + label(language.progress)}</span>
       <details><summary>{label('identity')}</summary>
         <code>{[target.project, target.product_id, concept?.id, view.discussion_run_id, proposal,
           view.checkpoint, publication?.revision ?? view.publication_revision].filter(Boolean).join(' · ')}</code>
@@ -180,23 +176,22 @@ function Discussion({ language, view, leave }: Props & { leave: () => void }) {
       <button onClick={() => manage(true)}>{label('title')}</button>
       {view.discussion_run_id && details.filter(action => language.capability?.details.includes(action)
         && (action !== 'summary' || proposal)).map(action =>
-        <button key={action} onClick={async () => {
+        <button key={action} onClick={async event => {
+          const invoker = event.currentTarget;
           const doc = await language.read(view, { operation: 'language.detail', action });
-          if (doc) show({ action, doc });
+          if (doc) show({ action, doc, invoker });
         }}>{label(action)}</button>)}
       {(view.next_action === 'resume' || view.recoverable && ['stale','recoverable','interrupted'].includes(state)
         || language.error.includes('LANGUAGE_RESUME_REQUIRED')) &&
         <button onClick={() => language.act(view, { operation: 'language.resume' })}>{label(pending ? 'recover' : 'resume')}</button>}
       {view.next_action === 'renew' && has('renew') && <button onClick={() => run('renew')}>{label('renew')}</button>}
       {view.withdrawal_available && has('withdraw') && <button onClick={() => run('withdraw')}>{label('withdraw')}</button>}
-      {(!blocked || language.busy) && <button onClick={() => language.update()}>{label('refresh')}</button>}
       <button onClick={async () => { if (await language.act(view, { operation: 'language.leave' })) leave(); }}>{label('leave')}</button>
     </fieldset>
-    {blocked && !language.busy && <button onClick={() => language.update()}>{label('refresh')}</button>}
+    {!language.confirming && <button disabled={language.busy} onClick={() => language.update()}>{label('refresh')}</button>}
     <Status language={language} />
     {concepts && <Concepts language={language} view={view} close={() => manage(false)} />}
-    {reading && <Sheet title={label(reading.action) + ' · ' + concept?.name} close={() => show(undefined)}>
-      {reading.action === 'summary' && <p>{t('language.input')}</p>}
+    {reading && <Sheet invoker={reading.invoker} title={label(reading.action) + ' · ' + concept?.name} close={() => show(undefined)}>
       {reference && <strong>{label('reference')}</strong>}
       <Reading doc={reading.doc} />
       {!reference && <fieldset className="language-actions" disabled={blocked}>
@@ -209,21 +204,36 @@ function Discussion({ language, view, leave }: Props & { leave: () => void }) {
   </div>;
 }
 
-export function LanguagePanel({ language, leave }: { language: RunnerLanguage; leave: () => void }) {
-  const { view, prompt } = language;
+export function languageSetting(language: RunnerLanguage, leave: () => void) {
+  const { view } = language;
+  const published = view?.publication;
+  const verified = view?.state !== 'completed' || published?.outcome === 'published' && !!published.revision && !!published.sha256;
+  const status = view ? label(verified ? view.state : 'unverified') : label(language.available ? 'unverified' : 'unsupported');
+  const value = [language.error || view?.blocker ? '⚠' : '', status, language.progress && label(language.progress),
+    view?.concept?.name].filter(Boolean).join(' · ');
+  return { label: label('title'), value, contents: <LanguagePanel language={language} leave={leave} status={status} /> };
+}
+
+function LanguagePanel({ language, leave, status }: { language: RunnerLanguage; leave: () => void; status: string }) {
+  const { view } = language;
   return <>
     {view ? <Discussion key={JSON.stringify([view.target,view.discussion_run_id,view.checkpoint,view.proposal_id,view.state])}
-      language={language} view={view} leave={leave} />
-      : <div className="composer-note">{label(language.available ? 'unverified' : 'unsupported')}
-        <button disabled={language.busy || !language.available} onClick={() => language.update()}>{label('refresh')}</button></div>}
-    {language.confirming && !prompt && <button onClick={() => language.checkDecision()}>{label('refresh')}</button>}
-    {prompt && <Sheet title={label(prompt.decision)} back={() => {
+      language={language} view={view} leave={leave} status={status} />
+      : <div className="language-discussion">{status}
+        {!language.confirming && <button disabled={language.busy || !language.available} onClick={() => language.update()}>{label('refresh')}</button>}
+        <Status language={language} /></div>}
+    {language.confirming && !language.prompt && <button onClick={() => language.checkDecision()}>{label('refresh')}</button>}
+  </>;
+}
+
+export function LanguageDecision({ language }: Pick<Props, 'language'>) {
+  const { prompt } = language;
+  return prompt && createPortal(<Sheet title={label(prompt.decision)} back={() => {
       if (prompt.menu.actions.includes('back')) void language.respond(prompt, { action: 'back' });
     }}>
       <p>{label('decision')}</p>
       <WorkloadConfirmation interaction={prompt.menu} pending={prompt.sending}
         runner={[prompt.view.target.product, prompt.view.concept?.name, prompt.view.concept?.id, prompt.view.proposal_id].join(' · ')}
         respond={action => void language.respond(prompt, action)} />
-    </Sheet>}
-  </>;
+    </Sheet>, document.body);
 }

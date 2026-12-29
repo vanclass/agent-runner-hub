@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useHubTranslation, t } from './i18n';
-import { releaseForLanguage, releaseNeeded } from './productRun';
 import type { RunnerView } from './model';
 import type { RunnerSession } from './RunnerSession';
 import { RunnerTerminal } from './RunnerTerminal';
@@ -10,7 +9,6 @@ import { HubLogView } from './HubLogView';
 import type { HubLog } from './HubLog';
 import { RunnerComposer } from './RunnerComposer';
 import { RunnerImagePreviews } from './RunnerImagePreviews';
-import { LanguagePanel } from './LanguagePanel';
 import { RunnerQuickSettings } from './RunnerQuickSettings';
 import { SingleEntryQuickSettings } from './SingleEntryQuickSettings';
 import type { RunnerInstallation } from './runnerInstallation';
@@ -85,29 +83,8 @@ export function Workspace({ returnToProduct, runner, session, ownsLog, installat
     {singleEntry ? <SingleEntryQuickSettings entry={entry} onSelectRunner={onSelectRunner} installationRoot={installation?.root} />
       : retired ? <QuickSettings {...retired.display} unavailable onChange={() => {}} />
       : !session?.hasWorkspaceTab ? null
-      : session?.pendingProduct ? <div className="composer-note" role="status">
-        {session.pendingProduct.product} · {t(session.quick.initializationFailed || session.view.status === 'failed'
-          || session.view.status === 'exited' || session.control.snapshot.state === 'disconnected'
-          ? 'quick.productFailed' : 'quick.productStarting')}
-        {session.pendingProduct.mode === 'language-run' && session.quick.initializationFailed && <>
-          <p>{t(session.control.language.available ? 'language.setup' : 'language.unsupported')} {session.control.language.error}</p>
-          {session.control.snapshot.observationFailure && <p>{t('lifecycle.observationDiagnostic', {
-            request: session.control.snapshot.observationFailure.requestId,
-            code: session.control.snapshot.observationFailure.code ?? session.control.snapshot.observationFailure.status,
-          })}</p>}
-          {session.control.snapshot.state === 'disconnected' && session.control.snapshot.detail &&
-            <p>{t('runtime.control.compatibility', { detail: session.control.snapshot.detail })}</p>}
-          {releaseNeeded(session.control) && <button disabled={session.control.busy}
-            onClick={async () => {
-              try { if (await releaseForLanguage(session.control)) session.quick.retryMode(); }
-              catch (error) { session.control.language.report(error); }
-            }}>{t('quick.releaseContext')}</button>}
-          <button disabled={session.control.busy} onClick={() => session.quick.retryMode()}>{t('language.refresh')}</button>
-        </>}
-      </div> : session?.control.snapshot.observation?.run_mode === 'language-run' || session?.control.language.confirming
-        ? <LanguagePanel key={JSON.stringify([session.view.id, session.control.authenticatedConnection])}
-          language={session.control.language} leave={returnToProduct} />
-        : session && <RunnerQuickSettings key={session.control.sessionId ?? session.view.id} session={session} />}
+      : <RunnerQuickSettings key={session.control.sessionId ?? session.view.id}
+          session={session} returnToProduct={returnToProduct} />}
     {session?.hasWorkspaceTab ? <RunnerComposer key={'composer-' + workspaceKey} session={session} /> : singleEntry ? <SingleEntryComposer entry={entry}
       location={installation?.root} onSelectRunner={onSelectRunner} /> : <section className="composer-area" aria-label={t('composer.label')}>
         <div className="composer"><textarea aria-label={t('composer.runnerInstructions')} disabled rows={3} />
