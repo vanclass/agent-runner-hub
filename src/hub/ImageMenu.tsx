@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { invoke } from '@tauri-apps/api/core';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { ImageDialog } from './FocusedViewer';
+import { ImagePanels, type ImageMetadata, type Panel } from './ImagePanels';
 import { HubContextMenu, type ContextMenuAnchor, type ContextMenuItem } from './HubContextMenu';
 import { t, type MessageKey } from './i18n';
 import { resetRotation, rotate, zoomBy, type Frame, type View } from './imageGeometry';
@@ -10,7 +11,8 @@ import { outputImage, type ImageSource } from './imageOutput';
 
 import type { SelectionCommands } from './useImageSelection';
 
-export function ImageMenu({ host, source, frame, turns, change, center, selection }: {
+export function ImageMenu({ host, source, frame, turns, change, center, selection, metadata, gallery, scale }: {
+  metadata?: ImageMetadata; gallery?: boolean; scale?: number;
   selection: SelectionCommands;
   host: RefObject<HTMLDivElement>; source: ImageSource; frame?: Frame; turns: number;
   change: (update: (current: View) => View) => void; center: (zoom: View['zoom']) => void;
@@ -18,6 +20,11 @@ export function ImageMenu({ host, source, frame, turns, change, center, selectio
   const viewer = useContext(ImageDialog)!;
   const [anchor, setAnchor] = useState<ContextMenuAnchor & { inside: boolean }>();
   const { region, hidden } = selection;
+  const [panel, setPanel] = useState<Panel>();
+  function dismissPanel() {
+    dialog?.querySelector<HTMLButtonElement>('[data-image-panel][aria-expanded=true]')?.focus({ preventScroll: true });
+    setPanel(undefined);
+  }
   const [available, setAvailable] = useState(false);
   const [notice, setNotice] = useState<{ key: MessageKey; error?: boolean }>();
   const pending = useRef(false);
@@ -77,6 +84,7 @@ export function ImageMenu({ host, source, frame, turns, change, center, selectio
     reset: () => frame && change(view => resetRotation(frame, view)),
     zoomIn: () => zoom(1.2), zoomOut: () => zoom(1 / 1.2),
     fit: () => center('fit'), actual: () => center(1),
+    help: () => setPanel('help'), info: () => setPanel('info'),
     fullscreen: viewer.toggle, close: viewer.close,
   };
   type Command = keyof typeof actions;
@@ -95,10 +103,33 @@ export function ImageMenu({ host, source, frame, turns, change, center, selectio
     function context(event: MouseEvent) {
       event.preventDefault();
       event.stopPropagation();
-      if (!(event.target as Element).closest('[role=menu]')) show(event.clientX, event.clientY);
+      if (!(event.target as Element).closest('[role=menu], .image-tools')) show(event.clientX, event.clientY);
     }
     function key(event: KeyboardEvent) {
       if (event.altKey || event.metaKey || event.isComposing || (event.target as Element).closest('dialog') !== modal) return;
+      const key = event.key.toLowerCase();
+      if (event.key === 'Escape' && !anchor && (event.repeat || panel || selection.escape())) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat && panel) dismissPanel();
+        return;
+      }
+      if (panel && !anchor && event.key === 'Tab') {
+        event.preventDefault();
+        event.stopPropagation();
+        const controls = [...modal.querySelectorAll<HTMLElement>('.image-tools button, .image-panel')];
+        const index = controls.indexOf(document.activeElement as HTMLElement);
+        controls[(index + (event.shiftKey ? -1 : 1) + controls.length) % controls.length]?.focus();
+        return;
+      }
+      if (panel && !anchor && event.ctrlKey && key === 'c') {
+        event.stopPropagation();
+        return;
+      }
+      if (panel && !anchor && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+        event.stopPropagation();
+        return;
+      }
       if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
         event.preventDefault();
         event.stopPropagation();
@@ -118,17 +149,19 @@ export function ImageMenu({ host, source, frame, turns, change, center, selectio
           case '=': case '+': command = 'zoomIn'; break;
           case '_': case '-': command = 'zoomOut'; break;
         }
-      } else if (event.key === 'Escape' && !anchor && selection.escape()) {
-        event.preventDefault();
-        event.stopPropagation();
-        return;
-      } else if (event.key.toLowerCase() === 'r') {
+      } else if (!event.shiftKey && (key === 'i' || event.key === 'F1')) {
+        command = key === 'i' ? 'info' : 'help';
+      } else if (key === 'r') {
         command = event.shiftKey ? 'counterclockwise' : 'clockwise';
       } else if (anchor && event.key === 'F11' && !event.shiftKey) command = 'fullscreen';
       if (!command) return;
       event.preventDefault();
       event.stopPropagation();
       if (event.repeat && ['copy', 'save', 'copySelection', 'exportSelection', 'hide', 'show', 'fullscreen'].includes(command)) return;
+      if (command === 'info' || command === 'help') {
+        if (event.repeat) return;
+        if (!anchor && command === panel) return dismissPanel();
+      }
       if (anchor) { setAnchor(undefined); modal.focus({ preventScroll: true }); }
       actions[command]();
     }
@@ -137,20 +170,27 @@ export function ImageMenu({ host, source, frame, turns, change, center, selectio
     }
     window.addEventListener('pointerdown', protectFocus, true);
     modal.addEventListener('contextmenu', context);
-    modal.addEventListener('keydown', key);
+    // Resolve image layers before React bubbles keys from portals to the gallery or fullscreen handler.
+    modal.addEventListener('keydown', key, true);
     return () => {
       window.removeEventListener('pointerdown', protectFocus, true);
       modal.removeEventListener('contextmenu', context);
-      modal.removeEventListener('keydown', key);
+      modal.removeEventListener('keydown', key, true);
     };
   });
 
   return <>
     {notice && <output role={notice.error ? 'alert' : 'status'} className="image-notice">{t(notice.key)}</output>}
+    {dialog && createPortal(<ImagePanels panel={panel} dismiss={dismissPanel} open={setPanel}
+      gallery={gallery} metadata={metadata} path={path} image={frame?.image} turns={turns}
+      scale={scale} region={region} />, dialog.querySelector('header') ?? dialog)}
     {anchor && dialog && <>
       {createPortal(<div className="image-menu-shield" />, dialog)}
       <HubContextMenu modal={dialog} anchor={anchor} label={t('imageMenu.actions')}
-        onDismiss={() => { setAnchor(undefined); dialog.focus({ preventScroll: true }); }}
+        onDismiss={() => {
+          setAnchor(undefined);
+          (dialog.querySelector<HTMLElement>('.image-panel') ?? dialog).focus({ preventScroll: true });
+        }}
         groups={anchor.inside && region ? [
           [item('copySelection', 'Ctrl+C'), item('exportSelection', 'Ctrl+Shift+S'),
             item('deselect', 'Escape'), item('selectAll', 'Ctrl+A')],
@@ -162,7 +202,7 @@ export function ImageMenu({ host, source, frame, turns, change, center, selectio
           available && path ? [...(/\.svg$/i.test(path) ? [] : [item('open')]), item('reveal'), item('path')] : [],
           [item('clockwise', 'R'), item('counterclockwise', 'Shift+R'), item('reset')],
           [item('zoomIn', 'Ctrl++'), item('zoomOut', 'Ctrl+−'), item('fit', 'Ctrl+0'), item('actual', 'Ctrl+1')],
-          [item('fullscreen', 'F11'), item('close', region ? undefined : 'Escape')],
+          [item('info', 'I'), item('help', 'F1'), item('fullscreen', 'F11'), item('close', region ? undefined : 'Escape')],
         ]} />
     </>}
   </>;

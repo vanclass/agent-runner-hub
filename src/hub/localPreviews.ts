@@ -5,10 +5,12 @@ import { previewFormat } from './previewCatalog';
 export type ArchiveEntry = { name: string; directory: boolean; size: string };
 type ArchivePreview = { kind: 'archive'; entries: ArchiveEntry[] };
 
-export type LocalPreview = { kind: 'image'; url: string; path?: string; digest?: string } | { kind: 'text'; text: string }
+export type LocalPreview = { kind: 'image'; url: string; path?: string; digest?: string;
+  mimeType?: string; byteLength?: number } | { kind: 'text'; text: string }
   | { kind: 'pdf'; bytes: Uint8Array<ArrayBuffer> } | ArchivePreview
   | { kind: 'loading' } | { kind: 'unavailable'; reason: string };
-type NativePreview = { path: string } & ({ kind: 'image'; base64: string; mime: string; original_digest?: string }
+type NativePreview = { path: string } & ({ kind: 'image'; base64: string; mime: string;
+  original_digest?: string; original_size?: number }
   | { kind: 'pdf'; base64: string } | ArchivePreview
   | { kind: 'text'; text: string } | { kind: 'unavailable'; reason: string });
 // One bounded sequential reader per selection avoids competing decoders and large IPC fan-out.
@@ -36,7 +38,8 @@ export class LocalPreviews<Key = number> {
           const format = previewFormat(path);
           if (format?.category !== 'image' || result.mime !== (format.previewMime ?? format.mime))
             throw new Error('Preview MIME mismatch');
-          Object.assign(entry, this.images.acquire(result.base64, result.mime, path, result.original_digest));
+          Object.assign(entry, this.images.acquire(result.base64, result.mime, path, result.original_digest,
+            result.original_size));
         } else if (result.kind === 'pdf') {
           if (previewFormat(path)?.category !== 'pdf') throw new Error('Unexpected PDF preview');
           const binary = atob(result.base64);

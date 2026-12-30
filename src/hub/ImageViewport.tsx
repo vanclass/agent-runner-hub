@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { geometry, initialView, zoomBy, type Frame, type View } from './imageGeometry';
 import { ImageMenu } from './ImageMenu';
+import type { ImageMetadata } from './ImagePanels';
 import { useImageSelection } from './useImageSelection';
 import type { ImageSource } from './imageOutput';
 
@@ -8,7 +9,9 @@ function centered(view: View, zoom: View['zoom']): View {
   return { ...initialView, turns: view.turns, zoom };
 }
 
-export function ImageViewport({ name, ...source }: ImageSource & { name: string }) {
+export function ImageViewport({ name, metadata, gallery, ...source }: ImageSource & {
+  name: string; metadata?: ImageMetadata; gallery?: boolean;
+}) {
   const { url } = source;
   const host = useRef<HTMLDivElement>(null);
   const [view, setView] = useState(initialView);
@@ -69,6 +72,7 @@ export function ImageViewport({ name, ...source }: ImageSource & { name: string 
     {!!feedback && transform && <output>{Number((transform.scale * 100).toFixed(2))}%</output>}
     {selection.overlay}
     <ImageMenu host={host} source={source} frame={frame} turns={view.turns} change={change} selection={selection.commands}
+      metadata={metadata} gallery={gallery} scale={transform?.scale}
       center={zoom => change(current => centered(current, zoom))} />
   </div>;
 }

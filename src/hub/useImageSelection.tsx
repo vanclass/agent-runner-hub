@@ -13,7 +13,10 @@ const clamp = (value: number, max: number) => Math.max(0, Math.min(max, Math.rou
 const end = (r: Region) => ({ x: r.x + r.width, y: r.y + r.height });
 
 function edge(distance: number, length: number, radius: number) {
-  if (Math.min(Math.abs(distance), Math.abs(distance - length)) > radius) return 0;
+  // Keep the middle half movable even when the handles overlap.
+  const inside = distance > 0 && distance < length;
+  const reach = inside ? Math.min(radius, length / 4) : radius;
+  if (Math.min(Math.abs(distance), Math.abs(distance - length)) > reach) return 0;
   return distance < length / 2 ? -1 : 1;
 }
 
@@ -130,10 +133,11 @@ export function useImageSelection(frame: Frame | undefined, transform: ReturnTyp
     region, hidden: selection?.hidden,
     contains(point: Point) {
       if (!screen) return false;
-      const part = hit(point, screen, radius);
-      return !!hit(point, screen, 0) || !!(part && !selection?.hidden &&
-        (part.horizontal || Math.abs(point.x - screen.x - screen.width / 2) <= radius) &&
-        (part.vertical || Math.abs(point.y - screen.y - screen.height / 2) <= radius));
+      if (hit(point, screen, 0)) return true;
+      if (selection?.hidden) return false;
+      const onHandle = (offset: number, length: number) =>
+        Math.min(Math.abs(offset), Math.abs(offset - length / 2), Math.abs(offset - length)) <= radius;
+      return onHandle(point.x - screen.x, screen.width) && onHandle(point.y - screen.y, screen.height);
     },
     selectRegion() { cancel(); arm(true); },
     selectAll() {

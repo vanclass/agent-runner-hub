@@ -81,7 +81,8 @@ class ReferenceImage {
       const revision = new DataView(bytes).getBigUint64(length, true);
       this.preview.publish(new Blob([new Uint8Array(bytes, 0, length)], { type: mime }));
       this.revision = revision ? revision.toString(16) : undefined;
-      this.update({ kind: 'image', url: this.preview.url!, path: this.path });
+      this.update({ kind: 'image', url: this.preview.url!, path: this.path,
+        byteLength: format.previewMime ? undefined : length });
     } catch (error) {
       if (!this.visible) return;
       this.preview.release();

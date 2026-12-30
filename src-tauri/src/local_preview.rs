@@ -51,7 +51,7 @@ const MAX_TEXT_BYTES: usize = 1024 * 1024;
 #[derive(Serialize, Debug)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Preview {
-    Image { path: String, base64: String, mime: &'static str, original_digest: Option<String> },
+    Image { path: String, base64: String, mime: &'static str, original_digest: Option<String>, original_size: usize },
     Text { path: String, text: String },
     Pdf { path: String, base64: String },
     Archive { path: String, entries: Vec<archive::Entry> },
@@ -120,9 +120,10 @@ fn read_image(path: &str, format: &'static Format) -> Result<Preview, &'static s
         use sha2::{Digest, Sha256};
         format!("{:x}", Sha256::digest(&bytes))
     });
+    let original_size = bytes.len();
     let bytes = image::decode(bytes, mime, MAX_FILE_BYTES)?;
     Ok(Preview::Image {
-        original_digest,
+        original_digest, original_size,
         path: path.into(),
         base64: STANDARD.encode(bytes),
         mime: format.preview_mime.as_deref().unwrap_or(mime),

@@ -93,12 +93,16 @@ function Gallery({ images, inventory, close }: { images: Source; inventory: Inve
     </HubModal>
     {current && index >= 0 && <FocusedViewer image className="generated-image-dialog" onDismiss={() => view(undefined)}
       onKeyDown={event => {
+        if ((event.target as Element).closest('[role=menu], .image-tools .image-panel')) return;
         if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
           event.preventDefault();
+          // The focused panel button belongs to the outgoing image.
+          if ((event.target as Element).closest('.image-tools')) event.currentTarget.focus({ preventScroll: true });
           move(event.key === 'ArrowLeft' ? -1 : 1);
         }
       }}>
-      {current.url ? <ImageViewport key={current.imageId + current.url} url={current.url} name={t('images.verifiedEnlarged')} />
+      {current.url ? <ImageViewport key={current.imageId + current.url} url={current.url}
+        metadata={current.image} gallery name={t('images.verifiedEnlarged')} />
         : <div className="focused-image-viewport"><Pending images={images} item={current} /></div>}
       <div className="gallery-navigation">
         <button type="button" aria-disabled={!index} aria-label={t('images.previous')} onClick={() => move(-1)}>‹</button>

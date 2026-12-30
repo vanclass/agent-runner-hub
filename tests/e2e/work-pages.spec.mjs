@@ -1454,7 +1454,17 @@ test('Design Run keeps labeled mockups and their refinement together across remo
     };
   });
   await page.locator('.focused-image-viewport').click({ button: 'right' });
-  await expect(page.locator('.focused-viewer [role=menuitem]')).toHaveCount(13);
+  await expect(page.locator('.focused-viewer [role=menuitem]')).toHaveCount(15);
+  await page.locator('[data-context-item=info]').click();
+  const panel = page.locator('.image-panel');
+  await expect(panel).toContainText('304 ×');
+  await expect(panel).toContainText('PNG');
+  await expect(panel).not.toContainText(/Filename|Source path/);
+  await page.keyboard.press('F1');
+  await expect(panel.locator('h4')).toHaveCount(4);
+  await expect(panel).not.toContainText('← / →');
+  await page.keyboard.press('Escape');
+  await page.locator('.focused-image-viewport').click({ button: 'right' });
   await page.locator('[data-context-item=save]').click();
   await expect.poll(() => page.evaluate(() => window.imageResult)).toMatchObject({ action: 'save', mime: 'image/png' });
   await page.keyboard.press('Control+c');

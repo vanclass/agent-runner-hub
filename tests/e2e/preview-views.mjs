@@ -261,9 +261,42 @@ export function registerPreviewViews({ test, expect, ready, drop }) {
       await page.mouse.up();
     };
     const context = (x, y) => page.mouse.click(...point(x, y), { button: 'right' });
+    const border = viewport.locator('[stroke-dasharray]');
+    for (const [w, h, zoom] of [[4, 40, false], [40, 6, false], [6, 30, true]]) {
+      await page.keyboard.down('Shift');
+      await drag([80, 60], [80 + w, 60 + h]);
+      await page.keyboard.up('Shift');
+      if (zoom) await page.keyboard.press('Control+Minus');
+      const rect = await border.boundingBox();
+      const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x + 12, y + 12);
+      await page.mouse.up();
+      await expect(label).toHaveText(w + ' × ' + h + ' px');
+      const moved = await border.boundingBox();
+      expect(moved.x).toBeGreaterThan(rect.x + 10);
+      await page.mouse.move(moved.x + moved.width, moved.y + moved.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(moved.x + moved.width + 12, moved.y + moved.height / 2);
+      await page.mouse.up();
+      expect((await border.boundingBox()).width).toBeGreaterThan(rect.width + 10);
+      await page.keyboard.press('Escape');
+      if (zoom) await page.keyboard.press('Control+0');
+    }
     await page.keyboard.down('Shift');
     await drag([160, 100], [60, 40]);
     await page.keyboard.up('Shift');
+    await expect(label).toHaveText('100 × 60 px');
+    await page.mouse.move(...point(160, 70));
+    await page.mouse.down();
+    await page.mouse.move(...point(175, 70));
+    await expect(label).toHaveText('115 × 60 px');
+    await page.keyboard.press('F1');
+    await page.keyboard.press('Escape');
+    await expect(label).toHaveText('115 × 60 px');
+    await page.keyboard.press('Escape');
+    await page.mouse.up();
     await expect(label).toHaveText('100 × 60 px');
     await context(10, 10);
     await menu.locator('[data-context-item=selectRegion]').click();
@@ -305,6 +338,10 @@ export function registerPreviewViews({ test, expect, ready, drop }) {
     await expect(label).toHaveText('60 × 110 px');
     await page.keyboard.press('Control+h');
     await expect(label).toHaveCount(0);
+    await expect(viewport.locator('.selection-hidden')).toBeVisible();
+    await page.keyboard.press('i');
+    await expect(page.locator('.image-details')).toContainText('60 × 110 px');
+    await page.keyboard.press('Escape');
     await expect(viewport.locator('.selection-hidden')).toBeVisible();
     await page.keyboard.press('Control+c');
     await expect(viewport).toContainText('Image copied');
@@ -353,7 +390,39 @@ export function registerPreviewViews({ test, expect, ready, drop }) {
     await expect(viewport).toBeVisible();
     await expect(label).toHaveCount(0);
   });
-  test('image actions keep full pixels and source independent of viewport', async ({ page }) => {
+  test('image information separates a converted source in Korean Black', async ({ page }, info) => {
+    await setup(page);
+    await chooseAppPreference(page, 'view', 'theme', 'black');
+    await page.keyboard.press('Escape');
+    await chooseAppPreference(page, 'settings', 'language', 'ko');
+    await page.keyboard.press('Escape');
+    await page.evaluate(() => {
+      const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+      native.invoke = async (name, args) => {
+        if (name !== 'local_file_preview') return invoke(name, args);
+        const result = await invoke(name, { path: '/fixture/result.png' });
+        return { ...result, path: args.path, original_size: 1234 };
+      };
+    });
+    await drop(page, ['/fixture/vector.svg']);
+    await page.locator('.attachment-open').first().click();
+    const dialog = page.locator('.focused-viewer');
+    await dialog.getByRole('button', { name: '이미지 정보' }).click();
+    const panel = dialog.locator('.image-panel');
+    await expect(panel).toContainText('SVG');
+    await expect(panel).toContainText('PNG');
+    await expect(panel).toContainText('1234바이트');
+    await expect(panel).toContainText('미리보기 크기');
+    await info.attach('black-info', { body: await dialog.screenshot(), contentType: 'image/png' });
+    await page.keyboard.press('F1');
+    await expect(panel).toContainText('단축키 도움말');
+    await info.attach('black-help', { body: await dialog.screenshot(), contentType: 'image/png' });
+    await page.keyboard.press('F1');
+    await expect(panel).toBeHidden();
+  });
+
+  test('image actions keep full pixels and source independent of viewport', async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
     await setup(page);
     const pixels = Buffer.alloc(6 * 4);
     pixels.set([255, 0, 0, 128]);
@@ -384,8 +453,21 @@ export function registerPreviewViews({ test, expect, ready, drop }) {
     const viewport = page.locator('.focused-image-viewport');
     const menu = page.getByRole('menu');
     await expect(viewport.locator('img')).toHaveJSProperty('naturalWidth', 3);
+    await page.keyboard.press('i');
+    const details = page.locator('.image-details');
+    await expect(details).toContainText('3 × 2 px');
+    await expect(details).toContainText('3:2');
+    await details.getByRole('button', { name: 'Copy filename' }).click();
+    await details.getByRole('button', { name: 'Copy File Path' }).click();
+    await details.locator('bdi').first().selectText();
+    await page.keyboard.press('Control+c');
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('사진.png');
+    expect(await page.evaluate(() => window.outputs)).toEqual([]);
+    expect(await page.evaluate(() => window.files.splice(0))).toEqual(['사진.png', '/fixture/사진.png']);
+    await page.keyboard.press('Escape');
+    await expect(page.locator('[data-image-panel=info]')).toBeFocused();
     await viewport.click({ button: 'right', position: { x: 5, y: 6 } });
-    await expect(menu.getByRole('menuitem')).toHaveCount(16);
+    await expect(menu.getByRole('menuitem')).toHaveCount(18);
     for (const id of ['open', 'reveal', 'path']) {
       await menu.locator('[data-context-item=' + id + ']').click();
       await viewport.click({ button: 'right' });
@@ -460,7 +542,29 @@ export function registerPreviewViews({ test, expect, ready, drop }) {
       await open.locator('img').click();
       await expect(page.getByRole('dialog', { name: 'first.png', exact: true })).toBeVisible();
       await expect(page.locator('.focused-viewer header')).toHaveText('first.png');
-      await expect(page.locator('.focused-viewer[open] button')).toHaveCount(0);
+      const buttons = page.locator('.focused-viewer[open] header button');
+      await expect(buttons).toHaveCount(2);
+      const first = await buttons.first().boundingBox();
+      expect(first.width).toBe(32);
+      expect(first.height).toBe(32);
+      expect((await buttons.last().boundingBox()).x - first.x).toBe(38);
+      expect((await buttons.first().locator('svg').boundingBox()).width).toBe(18);
+      await buttons.first().click();
+      const panel = page.locator('.image-panel');
+      await expect(panel).toContainText('Ctrl+Shift+S');
+      await info.attach('help', { body: await page.screenshot(), contentType: 'image/png' });
+      await buttons.last().click();
+      await expect(panel).toContainText('640 × 320 px');
+      await page.keyboard.press('r');
+      await page.keyboard.press('Control+1');
+      await page.keyboard.press('Control+Equal');
+      await expect(panel).toContainText('120%');
+      await expect(panel).toContainText('90°');
+      expect(await buttons.first().boundingBox()).toEqual(first);
+      await page.mouse.click(1, 1);
+      await expect(panel).toBeHidden();
+      await page.keyboard.press('Shift+r');
+      await page.keyboard.press('Control+0');
       const bounds = await page.locator('.focused-viewer[open]').boundingBox();
       expect(bounds.width).toBeGreaterThan(640);
       expect(bounds.x).toBeGreaterThan(0);

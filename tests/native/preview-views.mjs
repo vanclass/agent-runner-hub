@@ -248,7 +248,7 @@ const preview = defineNativeCase({
     await hub.wait(async () => Math.abs((await viewer.state())?.image?.scale - 1) < 0.001, 'Image preview did not return to baseline');
     const state = await viewer.state();
     assert.equal(state.name, 'selected-image.png');
-    assert.equal(state.buttons, 0);
+    assert.equal(state.buttons, 2);
     assert.equal((await attachments.inventory(surface)).items.length, files.length + 1);
     return { images, texts, renderedPdf, help, state, method: 'Actual native filesystem IPC and production DOM consumer; scripted drop and clicks',
       physicalGestures: 'unverified; browser gesture evidence is separate' };
@@ -296,15 +296,39 @@ const fullscreenPreview = defineNativeCase({
     }));
     const key = key => browser.execute(value => {
       const dialog = document.querySelector('.focused-viewer[open]');
-      return !dialog.dispatchEvent(new KeyboardEvent('keydown', { key: value, bubbles: true, cancelable: true }));
+      const target = dialog.contains(document.activeElement) ? document.activeElement : dialog;
+      return !target.dispatchEvent(new KeyboardEvent('keydown', { key: value, bubbles: true, cancelable: true }));
     }, key);
     const before = await measure();
+    const panel = () => browser.execute(() => {
+      const active = document.querySelector('[data-image-panel][aria-expanded=true]');
+      const content = document.querySelector('.image-panel');
+      return active && content ? [active.dataset.imagePanel, content.innerText, content === document.activeElement] : null;
+    });
+    assert.ok(await key('F1'));
+    await hub.wait(async () => (await panel())?.[0] === 'help', 'Shortcut help did not open');
+    assert.ok(await key('i'));
+    await hub.wait(async () => (await panel())?.[0] === 'info', 'Information did not replace help');
+    const [, text, focused] = await panel();
+    assert.match(text, /640 × 320 px/);
+    assert.match(text, /selected-image\.png/);
+    assert.ok(text.includes(String((await fs.stat(image)).size)));
+    assert.ok(focused);
+    assert.ok(await key('Escape'));
+    await hub.wait(async () => !(await panel()), 'Information did not close');
     for (const exit of ['F11', 'Escape', 'close']) {
       assert.ok(await key('F11'));
       await hub.wait(async () => {
         const current = await measure();
         return current.full && current.width === current.screenWidth && current.height === current.screenHeight;
       }, 'Image did not fill desktop');
+      if (exit === 'Escape') {
+        assert.ok(await key('i'));
+        await hub.wait(async () => (await panel())?.[0] === 'info', 'Fullscreen information unavailable');
+        assert.ok(await key('Escape'));
+        await hub.wait(async () => !(await panel()), 'Escape did not dismiss information');
+        assert.ok((await measure()).full);
+      }
       if (exit === 'close') await hub.attachments.viewer.close();
       else assert.ok(await key(exit));
       await hub.wait(async () => {

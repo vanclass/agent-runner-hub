@@ -4,7 +4,7 @@ const MAX_RETAINED_BYTES = 64 * 1024 * 1024;
 export class LocalImageResources {
   private retained = 0;
 
-  acquire(base64: string, mime: string, path: string, digest?: string) {
+  acquire(base64: string, mime: string, path: string, digest?: string, byteLength?: number) {
     if (this.retained + base64.length * 3 / 4 > MAX_RETAINED_BYTES)
       return { value: { kind: 'unavailable' as const, reason: 'capacity' } };
 
@@ -15,7 +15,7 @@ export class LocalImageResources {
     const size = bytes.byteLength;
     this.retained += size;
     return {
-      value: { kind: 'image' as const, url, path, digest },
+      value: { kind: 'image' as const, url, path, digest, byteLength },
       release: () => {
         URL.revokeObjectURL(url);
         this.retained -= size;
