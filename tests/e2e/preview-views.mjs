@@ -224,6 +224,135 @@ export function registerPreviewViews({ test, expect, ready, drop }) {
     await expect(table.getByRole('rowheader')).toHaveText('101');
     expect(await table.locator('td').allTextContents()).toEqual(['', '', 'last', '']);
   }
+  test('image region gestures and rotated transparent output', async ({ page }, info) => {
+    await setup(page);
+    const width = 240, height = 160;
+    const data = Buffer.alloc(width * height * 4);
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+      const light = x < 120 ? 255 : 0;
+      if (x !== 100) data.set([light, light, light, 255], (y * width + x) * 4);
+    }
+    data.set([255, 0, 0, 128], (50 * width + 60) * 4);
+    data.set([0, 0, 255, 255], (109 * width + 169) * 4);
+    await page.evaluate(base64 => {
+      const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+      window.outputs = [];
+      bridge.invoke = async (name, args, options) => {
+        if (name === 'local_file_preview') return { kind: 'image', mime: 'image/png', path: args.path, base64 };
+        if (name === 'image_output') {
+          window.outputs.push({ ...JSON.parse(atob(options.headers['x-image'])), data: [...args] });
+          return;
+        }
+        return invoke(name, args, options);
+      };
+    }, PNG.sync.write({ width, height, data }).toString('base64'));
+    await drop(page, ['/fixture/region.png']);
+    const open = page.getByRole('button', { name: 'Open attachment region.png', exact: true });
+    await open.click();
+    const viewport = page.locator('.focused-image-viewport'), label = viewport.locator('.selection-size');
+    const menu = page.getByRole('menu'), image = viewport.locator('img');
+    await expect(image).toHaveJSProperty('naturalWidth', width);
+    const box = await image.boundingBox();
+    const point = (x, y) => [box.x + x, box.y + y];
+    const drag = async (a, b) => {
+      await page.mouse.move(...point(...a));
+      await page.mouse.down();
+      await page.mouse.move(...point(...b));
+      await page.mouse.up();
+    };
+    const context = (x, y) => page.mouse.click(...point(x, y), { button: 'right' });
+    await page.keyboard.down('Shift');
+    await drag([160, 100], [60, 40]);
+    await page.keyboard.up('Shift');
+    await expect(label).toHaveText('100 × 60 px');
+    await context(10, 10);
+    await menu.locator('[data-context-item=selectRegion]').click();
+    await drag([60, 40], [150, 90]);
+    await expect(label).toHaveText('90 × 50 px');
+    await drag([100, 65], [110, 75]);
+    await drag([160, 100], [170, 110]);
+    await drag([70, 80], [60, 80]);
+    await expect(label).toHaveText('110 × 60 px');
+    const handles = viewport.locator('rect[fill=white]');
+    await expect(handles).toHaveCount(8);
+    expect((await handles.first().boundingBox()).width).toBe(6);
+    const ants = viewport.locator('[stroke-dasharray]');
+    await expect(ants).toHaveCSS('stroke-width', '1px');
+    const offset = () => ants.evaluate(node => getComputedStyle(node).strokeDashoffset);
+    const before = await offset();
+    await expect.poll(offset).not.toBe(before);
+    await info.attach('selection', { body: await page.screenshot({ clip: box }), contentType: 'image/png' });
+    for (const [x, y] of [[100, 80], [60, 75], [58, 48]]) {
+      await context(x, y);
+      await expect(menu.getByRole('menuitem')).toHaveCount(6);
+      expect(await menu.getByRole('menuitem').evaluateAll(items => items.map(i => i.dataset.contextItem)))
+        .toEqual(['copySelection', 'exportSelection', 'deselect', 'selectAll', 'copy', 'save']);
+      await page.keyboard.press('Escape');
+      await expect(label).toBeVisible();
+    }
+    await context(20, 20);
+    await expect(menu).toContainText('Copy Full Image');
+    await page.keyboard.press('Escape');
+    await page.mouse.move(...point(100, 80));
+    await page.mouse.down();
+    await page.mouse.move(...point(140, 120));
+    await page.keyboard.press('Escape');
+    await page.mouse.up();
+    await drag([20, 20], [51, 31]);
+    await expect(viewport).toHaveAttribute('data-x', '31');
+    await page.keyboard.press('r');
+    await page.keyboard.press('Control+Equal');
+    await expect(label).toHaveText('60 × 110 px');
+    await page.keyboard.press('Control+h');
+    await expect(label).toHaveCount(0);
+    await expect(viewport.locator('.selection-hidden')).toBeVisible();
+    await page.keyboard.press('Control+c');
+    await expect(viewport).toContainText('Image copied');
+    await page.keyboard.press('Control+Shift+s');
+    await expect.poll(() => page.evaluate(() => window.outputs.length)).toBe(2);
+    const [copy, png] = await page.evaluate(() => window.outputs);
+    const expected = [];
+    for (let x = 60; x < 170; x++) for (let y = 109; y >= 50; y--) {
+      const index = (y * width + x) * 4;
+      expected.push(...data.subarray(index, index + 4));
+    }
+    expect(copy).toMatchObject({ action: 'copy', width: 60, height: 110 });
+    expect(Buffer.from(copy.data).equals(Buffer.from(expected))).toBe(true);
+    expect(png).toMatchObject({ action: 'save', mime: 'image/png', crop: true, path: '/fixture/region.png' });
+    const saved = PNG.sync.read(Buffer.from(png.data));
+    expect([saved.width, saved.height]).toEqual([60, 110]);
+    expect(saved.data.equals(Buffer.from(expected))).toBe(true);
+    await page.keyboard.press('Control+s');
+    await expect.poll(() => page.evaluate(() => window.outputs.length)).toBe(3);
+    const full = PNG.sync.read(Buffer.from(await page.evaluate(() => window.outputs[2].data)));
+    expect([full.width, full.height]).toEqual([160, 240]);
+    await viewport.click({ button: 'right', position: { x: 5, y: 5 } });
+    await menu.locator('[data-context-item=show]').click();
+    await expect(label).toBeVisible();
+    const rotated = await image.boundingBox();
+    await page.keyboard.down('Shift');
+    await page.mouse.move(rotated.x + 60, rotated.y + 72);
+    await page.mouse.down();
+    await page.mouse.move(rotated.x + 132, rotated.y + 204);
+    await page.mouse.up();
+    await page.keyboard.up('Shift');
+    await expect(label).toHaveText('60 × 110 px');
+    expect((await handles.last().boundingBox()).width).toBe(6);
+    await page.keyboard.press('Control+c');
+    await expect.poll(() => page.evaluate(() => window.outputs.length)).toBe(4);
+    const redrawn = await page.evaluate(() => window.outputs[3].data);
+    expect(Buffer.from(redrawn).equals(Buffer.from(expected))).toBe(true);
+    await viewport.click({ position: { x: 3, y: 3 } });
+    await expect(label).toHaveCount(0);
+    await page.keyboard.press('Control+a');
+    await expect(label).toHaveText('160 × 240 px');
+    await page.keyboard.press('Escape');
+    await expect(label).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await open.click();
+    await expect(viewport).toBeVisible();
+    await expect(label).toHaveCount(0);
+  });
   test('image actions keep full pixels and source independent of viewport', async ({ page }) => {
     await setup(page);
     const pixels = Buffer.alloc(6 * 4);
@@ -256,7 +385,7 @@ export function registerPreviewViews({ test, expect, ready, drop }) {
     const menu = page.getByRole('menu');
     await expect(viewport.locator('img')).toHaveJSProperty('naturalWidth', 3);
     await viewport.click({ button: 'right', position: { x: 5, y: 6 } });
-    await expect(menu.getByRole('menuitem')).toHaveCount(14);
+    await expect(menu.getByRole('menuitem')).toHaveCount(16);
     for (const id of ['open', 'reveal', 'path']) {
       await menu.locator('[data-context-item=' + id + ']').click();
       await viewport.click({ button: 'right' });

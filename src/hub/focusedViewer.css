@@ -9,6 +9,17 @@
   max-width: none; max-height: none; user-select: none; pointer-events: none;
 }
 .focused-image-viewport img:not([style]) { visibility: hidden; }
+.image-selection { position: absolute; inset: 0; pointer-events: none; shape-rendering: crispEdges; }
+/* 주기를 늘리면 점선이 천천히 움직이고 줄이면 빨라진다. */
+.image-selection [stroke-dasharray] { animation: selection-march 1.2s linear infinite; }
+@keyframes selection-march { to { stroke-dashoffset: -8; } }
+.selection-size, .selection-hidden {
+  position: absolute; pointer-events: none; user-select: none; white-space: nowrap;
+  background: rgb(20 20 20 / .85); color: white; padding: 2px 6px; border-radius: 4px;
+  font: 500 12px/1.4 system-ui; font-variant-numeric: tabular-nums;
+}
+.selection-size { transform: translateY(calc(-100% - 6px)); }
+.selection-hidden { bottom: 12px; left: 12px; }
 .focused-image-viewport output {
   position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%);
   padding: 4px 12px; border: 1px solid var(--border); border-radius: 16px;

@@ -1,5 +1,15 @@
-type Point = { x: number; y: number };
+export type Point = { x: number; y: number };
 type Size = { width: number; height: number };
+export type Region = Point & Size;
+
+export function rectangle(a: Point, b: Point): Region {
+  return { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y),
+    width: Math.abs(a.x - b.x), height: Math.abs(a.y - b.y) };
+}
+
+export function orientedSize({ width, height }: Size, turns: number) {
+  return turns % 2 ? { width: height, height: width } : { width, height };
+}
 export type Frame = Size & { image: Size };
 export type View = Point & { turns: number; zoom: number | 'fit' };
 export const initialView: View = { turns: 0, zoom: 'fit', x: 0, y: 0 };

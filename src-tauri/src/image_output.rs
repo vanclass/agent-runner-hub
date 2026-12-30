@@ -27,7 +27,7 @@ pub(crate) async fn image_source<R: Runtime>(window: WebviewWindow<R>, path: Str
 #[serde(tag = "action", rename_all = "lowercase")]
 enum Output {
     Copy { width: u32, height: u32 },
-    Save { path: Option<String>, mime: String, digest: Option<String> },
+    Save { path: Option<String>, mime: String, digest: Option<String>, #[serde(default)] crop: bool },
 }
 
 #[tauri::command]
@@ -48,13 +48,18 @@ pub(crate) async fn image_output<R: Runtime>(window: WebviewWindow<R>, request: 
             window.app_handle().clipboard().write_image(&tauri::image::Image::new(&bytes, width, height))
                 .map_err(|error| error.to_string())
         }
-        Output::Save { path, mime, digest } => {
+        Output::Save { path, mime, digest, crop } => {
             let source = path.as_deref().map(Path::new);
-            let (bytes, extension) = encoded(bytes, &mime, path.as_deref(), digest.as_deref())?;
+            let (bytes, extension) = if crop {
+                (bytes, "png")
+            } else {
+                encoded(bytes, &mime, path.as_deref(), digest.as_deref())?
+            };
             let stem = source.and_then(Path::file_stem).and_then(|s| s.to_str()).unwrap_or("Generated image");
+            let suffix = if crop { "_crop" } else { "" };
             let selection = window.app_handle().dialog().file().set_parent(&window)
                 .add_filter(extension.to_ascii_uppercase(), &[extension])
-                .set_file_name(format!("{stem}.{extension}")).blocking_save_file();
+                .set_file_name(format!("{stem}{suffix}.{extension}")).blocking_save_file();
             let Some(selection) = selection else { return Ok(()); };
             let destination = selection.into_path().map_err(|e| e.to_string())?;
             save(&destination, source, extension, &bytes)

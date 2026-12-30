@@ -1639,6 +1639,16 @@
     "copyFailed": "선택한 로그를 복사할 수 없습니다."
   },
   "imageMenu": {
+    "selectRegion": "영역 선택",
+    "selectAll": "전체 선택",
+    "copySelection": "선택 영역 복사",
+    "exportSelection": "선택 영역 내보내기…",
+    "deselect": "선택 해제",
+    "hide": "선택 영역 숨기기",
+    "show": "선택 영역 표시",
+    "hidden": "선택 영역 숨김 · Ctrl+H",
+    "copyFull": "전체 이미지 복사",
+    "saveFull": "전체 이미지를 다른 이름으로 저장…",
     "actions": "이미지 작업",
     "copy": "이미지 복사",
     "save": "다른 이름으로 이미지 저장…",

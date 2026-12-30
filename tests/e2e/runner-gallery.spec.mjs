@@ -151,7 +151,7 @@ test('gallery follows work identity and visible demand in the mounted Runner log
   await expect.poll(() => page.evaluate(() => window.fullscreen)).toBe(true);
   await expect(viewer).toHaveAttribute('data-image-fullscreen', 'true');
   await viewer.locator('.focused-image-viewport').click({ button: 'right' });
-  await expect(viewer.getByRole('menuitem')).toHaveCount(11);
+  await expect(viewer.getByRole('menuitem')).toHaveCount(13);
   await page.keyboard.press('Escape');
   await expect(viewer.getByRole('menu')).toBeHidden();
   await expect(viewer).toHaveAttribute('data-image-fullscreen', 'true');
@@ -165,13 +165,18 @@ test('gallery follows work identity and visible demand in the mounted Runner log
     return [image.src, bounds.width, bounds.height];
   });
   const current = await transformed();
+  await page.keyboard.press('Control+a');
+  const selection = viewer.locator('.selection-size');
+  await expect(selection).toHaveText(rotated.width + ' × ' + rotated.height + ' px');
   await page.keyboard.press('F11');
   await expect.poll(() => page.evaluate(() => window.fullscreen)).toBe(false);
   await expect.poll(transformed).toEqual([current[0], expect.closeTo(current[1], 2), expect.closeTo(current[2], 2)]);
+  await expect(selection).toBeVisible();
   await page.keyboard.press('F11');
   await expect.poll(() => page.evaluate(() => window.fullscreen)).toBe(true);
   await page.keyboard.press('ArrowLeft');
   await expect(viewer).toContainText('26 / 27');
+  await expect(selection).toHaveCount(0);
   await expect(viewer.locator('img')).toHaveJSProperty('naturalWidth', 480);
   await expect(viewer.locator('.focused-image-viewport')).toHaveAttribute('data-scale', '1');
   await expect.poll(async () => (await viewer.locator('img').boundingBox()).width).toBe(480);

@@ -1639,6 +1639,16 @@
     "copyFailed": "Could not copy the selected log."
   },
   "imageMenu": {
+    "selectRegion": "Select Region",
+    "selectAll": "Select All",
+    "copySelection": "Copy Selection",
+    "exportSelection": "Export Selection…",
+    "deselect": "Deselect",
+    "hide": "Hide Selection",
+    "show": "Show Selection",
+    "hidden": "Selection hidden · Ctrl+H",
+    "copyFull": "Copy Full Image",
+    "saveFull": "Save Full Image As…",
     "actions": "Image actions",
     "copy": "Copy Image",
     "save": "Save Image As…",

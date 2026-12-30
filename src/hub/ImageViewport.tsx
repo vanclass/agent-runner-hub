@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { geometry, initialView, zoomBy, type Frame, type View } from './imageGeometry';
 import { ImageMenu } from './ImageMenu';
+import { useImageSelection } from './useImageSelection';
 import type { ImageSource } from './imageOutput';
 
 function centered(view: View, zoom: View['zoom']): View {
@@ -32,7 +33,8 @@ export function ImageViewport({ name, ...source }: ImageSource & { name: string 
     setView(update);
     setFeedback(count => count + 1);
   }
-  const drag = useRef<{ id: number; x: number; y: number }>();
+  const selection = useImageSelection(frame, transform, view.turns, (dx, dy) =>
+    setView(current => ({ ...current, x: current.x + dx, y: current.y + dy })));
   useEffect(() => {
     const element = host.current!;
     const wheel = (event: WheelEvent) => {
@@ -56,20 +58,7 @@ export function ImageViewport({ name, ...source }: ImageSource & { name: string 
     onAuxClick={event => {
       if (event.button === 1) { event.preventDefault(); change(current => centered(current, 'fit')); }
     }}
-    onPointerDown={event => {
-      if (!event.currentTarget.contains(event.target as Node)) return;
-      if (event.button === 1) event.preventDefault();
-      if (event.button !== 0) return;
-      event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId);
-      drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
-    }} onPointerMove={event => {
-      const previous = drag.current;
-      if (!previous || previous.id !== event.pointerId) return;
-      const dx = event.clientX - previous.x, dy = event.clientY - previous.y;
-      drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
-      setView(current => ({ ...current, x: current.x + dx, y: current.y + dy }));
-    }} onPointerUp={() => { drag.current = undefined; }} onPointerCancel={() => { drag.current = undefined; }}
-    onLostPointerCapture={() => { drag.current = undefined; }}>
+    {...selection.pointer} style={{ cursor: selection.cursor }}>
     <img src={url} alt={name} draggable={false}
       onLoad={event => {
         const { naturalWidth: width, naturalHeight: height } = event.currentTarget;
@@ -78,7 +67,8 @@ export function ImageViewport({ name, ...source }: ImageSource & { name: string 
       }}
       style={transform && frame ? { ...frame.image, transform: transform.matrix.toString() } : undefined} />
     {!!feedback && transform && <output>{Number((transform.scale * 100).toFixed(2))}%</output>}
-    <ImageMenu host={host} source={source} frame={frame} turns={view.turns} change={change}
+    {selection.overlay}
+    <ImageMenu host={host} source={source} frame={frame} turns={view.turns} change={change} selection={selection.commands}
       center={zoom => change(current => centered(current, zoom))} />
   </div>;
 }

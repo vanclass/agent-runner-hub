@@ -1454,11 +1454,16 @@ test('Design Run keeps labeled mockups and their refinement together across remo
     };
   });
   await page.locator('.focused-image-viewport').click({ button: 'right' });
-  await expect(page.locator('.focused-viewer [role=menuitem]')).toHaveCount(11);
+  await expect(page.locator('.focused-viewer [role=menuitem]')).toHaveCount(13);
   await page.locator('[data-context-item=save]').click();
   await expect.poll(() => page.evaluate(() => window.imageResult)).toMatchObject({ action: 'save', mime: 'image/png' });
   await page.keyboard.press('Control+c');
   await expect.poll(() => page.evaluate(() => window.imageResult)).toMatchObject({ action: 'copy', width: 304 });
+  await page.keyboard.press('Control+a');
+  await page.keyboard.press('Control+Shift+s');
+  await expect.poll(() => page.evaluate(() => window.imageResult)).toMatchObject({ action: 'save', crop: true, mime: 'image/png' });
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.focused-image-viewport')).toBeVisible();
   await page.keyboard.press('Escape');
   await page.setViewportSize({ width: 910, height: 630 });
   await page.evaluate(() => {
