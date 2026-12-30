@@ -1,5 +1,5 @@
 import { errorText, msg, type HubText } from './i18n';
-import { applySelections, captureSelections } from './RunnerSelectionCopy';
+import { applySelections, restartSelections } from './RunnerSelectionCopy';
 import { copy, same } from './runnerConfigContract';
 import { recoveryDetail } from './RunnerRecovery';
 import type { RestartOutcome } from './RunnerRestarts';
@@ -69,7 +69,8 @@ export class RunnerReplacement {
     const defaults = copy(session.hubSelections?.defaults ?? {});
     const staged = session.references.checkpoint().filter(item => item.phase === 'staged' && item.requestId === undefined)
       .map(item => ({ ...item, sessionId: undefined }));
-    const selections = session.tab.stopped ?? captureSelections(session.hubSelections, session.control, session.initializingMode);
+    const stopped = session.tab.stopped;
+    const selections = stopped ? { ...stopped, initialize: undefined } : restartSelections(session);
     return { defaults, staged, selections };
   }
   private async stopProcess(session: RunnerSession) {
@@ -108,7 +109,9 @@ export class RunnerReplacement {
   }
   private async startProcess(session: RunnerSession, saved: ReturnType<RunnerReplacement['capture']>, manual: boolean) {
     const { stopped, ...record } = session.tab;
-    const tab = { ...record, launchOnOpen: true };
+    const initialize = !manual && !record.recovery?.reference
+      ? saved.selections.initialize : undefined;
+    const tab = { ...record, ...initialize, launchOnOpen: true };
     const replacement = await this.rebind(session, tab, saved, manual);
     const replacementOwned = () => this.owns(replacement);
     if (!replacementOwned()) return { replacement, outcome: 'removed' as const };

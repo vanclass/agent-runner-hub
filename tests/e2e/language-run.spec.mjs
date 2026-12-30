@@ -16,9 +16,9 @@ test('Language Run explains an older Runner without changing its mode', async ({
   expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([]);
 });
 
-async function bridge(page, features) {
+async function bridge(page, features, recoveryContexts) {
   await transport(page, undefined, { auto: true, work: true, quick: true,
-    extraTargetProjects: ['local'], languageFeatures: features });
+    extraTargetProjects: ['local'], languageFeatures: features, recoveryContexts });
   await configure(page);
   await page.evaluate(async () => {
     const { ActivityStore } = await import('/src/hub/runnerStructuredActivity.ts');
@@ -75,6 +75,26 @@ test('Language decisions and sibling copy with simulated foreground interactions
   test.setTimeout(90000);
   const { exerciseDecisions } = await import('../fixtures/language-decisions.mjs');
   await exerciseDecisions(page, bridge, expect);
+});
+
+test('Language restart offers the prior identity without starting a modification', async ({ page }) => {
+  const { startDiscussion } = await import('../fixtures/language-decisions.mjs');
+  const { tabAction } = await import('./runner-tab-actions.mjs');
+  const { calls, set } = await startDiscussion(page, (page, features) => bridge(page, features, []));
+  const trigger = page.locator('.quick-grid [name=product]');
+  await expect(trigger).toHaveAttribute('title', /existing/);
+  set('idle', { concept: null, discussion_run_id: null, operation: null, proposal_id: null, recoverable: false });
+  const start = calls.length;
+  await tabAction(page.locator('.runner-row.active'), 'ready');
+  await expect.poll(() => calls.slice(start).filter(r => r.operation === 'language.bind')).toHaveLength(1);
+  await expect(trigger).not.toHaveAttribute('title', /existing/);
+  await trigger.click();
+  await page.getByRole('button', { name: 'Language Concepts', exact: true }).click();
+  await page.getByRole('button', { name: 'Registered concepts · side' }).click();
+  await expect(page.locator('.language-sheet')).toContainText('Previous selection');
+  await expect(page.locator('input[value=existing]')).toBeChecked();
+  await expect(page.locator('.language-row[aria-current=true]')).toHaveCount(0);
+  expect(calls.slice(start).filter(r => r.operation === 'language.subject').map(r => r.action)).toEqual(['list']);
 });
 
 test('Language groups optional subjects under the observed domain', async ({ page }) => {
@@ -233,12 +253,13 @@ test('Language routes advertised dialogue input and preserves the independent dr
     r => r.request.operation === 'references.register'))).toEqual([]);
 });
 
-for (const scenario of live ? ['registration'] : ['registration', 'refinement', 'restore']) test(
+for (const scenario of live ? ['registration'] : ['registration', 'subdomain', 'refinement', 'restore']) test(
+  scenario === 'subdomain' ? 'Language registers and selects a concept with a subdomain' :
   scenario === 'restore' ? 'Language restores a saved discussion from another session' :
   scenario === 'refinement' ? 'Language refinement and rejection through the private pipe' : 'Language Run through authenticated disposable Git Product',
   async ({ page }, info) => {
   test.skip(!root || live && !process.env.LKL_REFERENCE_ROOT, 'Requires Runner source and, for live work, reviewed LKL');
-  test.setTimeout(scenario === 'registration' ? 1800000 : 900000);
+  test.setTimeout(['registration', 'subdomain'].includes(scenario) ? 1800000 : 900000);
   page.setDefaultTimeout(90000);
   const deadline = Date.now() + info.timeout;
   const child = spawn('python', ['-B', '-X', 'utf8', fileURLToPath(new URL('../fixtures/language_control.py', import.meta.url)),
@@ -273,6 +294,10 @@ for (const scenario of live ? ['registration'] : ['registration', 'refinement', 
     await trigger.click();
     await click('Language Concepts');
     await page.getByLabel('Concept name').fill('Alpha 🚀 | 저녁');
+    if (scenario === 'subdomain') {
+      await page.getByLabel('Persistent subdomain').fill('Inbox');
+      await page.getByLabel('Why this subdomain').fill('Only notifications in the inbox use this wording.');
+    }
     await capture('concepts');
     await click('Begin · New concept');
     await expect(bar).toContainText('Alpha', { timeout: 120000 });
@@ -357,6 +382,8 @@ for (const scenario of live ? ['registration'] : ['registration', 'refinement', 
     await click('Language Concepts');
     await click('Registered concepts · side');
     await page.getByRole('radio').check({ timeout: info.timeout });
+    if (scenario === 'subdomain')
+      await expect(page.locator('.language-sheet').getByRole('heading', { name: 'Inbox', exact: true })).toBeVisible();
     await capture('selection');
     await click('Committed original');
     await check(page.locator('.language-sheet details')).toContainText('Alpha');

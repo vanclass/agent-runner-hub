@@ -34,18 +34,22 @@ export function commandNamed(snapshot: ControlSnapshot, text: string) {
 
 export async function confirmedCommand(control: Pick<RunnerControl, 'commands' | 'when' | 'fresh'>,
   command: string, available: () => boolean, current: () => boolean, observed: () => boolean,
-  onDecision?: (waiting: () => boolean) => void) {
+  onDecision?: 'configuration-only' | ((waiting: () => boolean) => void)) {
   const attempt = await control.commands.command(command, available);
   const settled = () => !current() || attempt.state !== 'pending' || undefined;
   const choosing = () => (command === '/clear' || attempt.designEpoch !== undefined) && attempt.result?.state === 'pending-interaction';
   await control.when(() => settled() || choosing() || undefined, controlTiming.completionMs);
   // Runner suspends its command deadline while the user owns the picker.
   if (!settled() && choosing()) {
+    if (onDecision === 'configuration-only') return false;
     onDecision?.(() => !settled() && choosing() && control.commands.designResult === attempt.result);
     await control.when(settled);
   }
   if (!current()) return false;
   const result = attempt.result;
+  if (onDecision === 'configuration-only' && attempt.state === 'completed' && result?.command === command
+    && (result.state === 'rejected' || result.ownerStatus === 'REJECTED' || result.ownerStatus === 'CANCELLED'))
+    return false;
   if (attempt.state !== 'completed' || result?.command !== command || result.state !== 'accepted'
     || result.phase !== 'completed' || result.ownerStatus !== 'SUCCESS') {
     const detail = control.commands.diagnostic || (result?.code || result?.ownerStatus
@@ -88,6 +92,7 @@ class SubjectDiscovery {
 }
 
 export class RunnerCommands {
+  previousDesign?: { productId: string; domain: string; concept: string; operation: string; source?: string | null };
   private dispatching = false;
   private designKey?: string;
   private designEpoch = 0;
@@ -447,6 +452,8 @@ export class RunnerCommands {
     this.discovery.observe(this.connection.snapshot, this.connection.sessionId);
     const { runnerSessionId, features, observation, presentationGeneration, state } = this.connection.snapshot;
     const design = observation?.run_mode === 'design-run' ? observation.design_run : undefined;
+    if (design?.domain || this.previousDesign?.productId !== design?.target?.product_id)
+      this.previousDesign = undefined;
     const key = state === 'ready' && isDesignMode(observation?.run_mode)
       ? JSON.stringify([runnerSessionId, features?.generation, presentationGeneration, observation.selection.agent_id,
         observation.target, observation.run_mode, design

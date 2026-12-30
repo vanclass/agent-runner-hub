@@ -1904,6 +1904,8 @@
     "published": "Published",
     "unchanged": "Unchanged",
     "resumed": "Resumed",
+    "previousSelection": "Previous selection · choose again",
+    "productRestore": "Check the Product and select an available concept.",
     "designDecision": "Decision required",
     "registering": "Registration pending",
     "designUnknown": "Registration unconfirmed. Check Runner or use /resume. {{reason}} {{status}}",

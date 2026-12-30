@@ -1,4 +1,6 @@
 import { test, expect, configure, launchProduct, transport } from './runner-test-setup.mjs';
+import { tabAction, activeFixtureSession } from './runner-tab-actions.mjs';
+import { openAppEntry } from './application-menu.mjs';
 import { quickField, chooseQuick, quickMenu } from './quick-settings-actions.mjs';
 import { display, domain, ids } from './runner-navigation-fixture.mjs';
 
@@ -178,6 +180,17 @@ export function productCases(openManagement, multi) {
     await display(main, 'unified');
     await main.keyboard.press('Control+1');
     await expect(main.locator('.runner-row.active .nav-row')).toHaveAttribute('title', /Game · web-app-ui/);
+    const id = await activeFixtureSession(main);
+    await tabAction(main.locator('.runner-row.active'), 'ready');
+    await expect.poll(() => activeFixtureSession(main)).not.toBe(id);
+    await expect(main.locator('.runner-row.active .nav-row')).toHaveAttribute('title', /Game · web-app-ui/);
+    const next = await activeFixtureSession(main);
+    await openAppEntry(main, 'runner', 'restart-all');
+    await expect.poll(() => activeFixtureSession(main)).not.toBe(next);
+    for (const [index, expected] of ['Game', 'Other', 'Other', 'Flat', 'Other'].entries()) {
+      await expect(main.locator('.runner-row .nav-row').nth(index)).toHaveAttribute('title',
+        new RegExp(expected + (index === 4 ? ' · shop · Full inspection' : ' · web-app-ui')));
+    }
   });
 
   test('A mismatched Product receipt never enables submission or changes another tab', async ({ page }) => {

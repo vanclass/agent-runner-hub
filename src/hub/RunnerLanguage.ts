@@ -80,6 +80,9 @@ export class RunnerLanguage {
   }
 
   observe() {
+    const view = this.view;
+    if (view && (view.concept || view.recoverable || view.discussion_run_id
+      || !same(this.previousConcept?.target, view.target))) this.previousConcept = undefined;
     const scope = this.discussionKey;
     if (this.catalogScope !== scope) {
       this.catalogs.clear();
@@ -98,6 +101,18 @@ export class RunnerLanguage {
     return this.view;
   }
 
+  previousConcept?: { target: ProductTarget; domain: string; id: string; revision?: number };
+
+  // The Product lookup is read-only. Only Language entry consumes its binding token.
+  async lookupProduct(project: string, product: string) {
+    const reply = await this.send({ operation: 'language.product', project, product });
+    const value = reply.target;
+    if (record(value) && value.project === project && value.product === product
+      && typeof value.product_id === 'string' && value.product_id
+      && typeof value.binding === 'string' && value.binding)
+      return { product_id: value.product_id, binding: value.binding };
+  }
+
   async bind(project: string, request: ProductRun, current: () => boolean) {
     const connection = this.connection.authenticated;
     if (!connection || !this.available || !current()) return false;
@@ -112,11 +127,9 @@ export class RunnerLanguage {
       let target = prior?.language_run?.target;
       if (!target) {
         if (prior?.design_run?.target || prior?.art_run?.target || prior?.run_mode === 'language-run') return false;
-        const reply = await this.send({ operation: 'language.product', project, product });
-        const value = reply.target;
-        if (!current() || !same(connection, this.connection.authenticated) || !record(value) || value.project !== project || value.product !== product
-          || typeof value.product_id !== 'string' || !value.product_id || registration && value.product_id !== registration
-          || typeof value.binding !== 'string' || !value.binding) return false;
+        const value = await this.lookupProduct(project, product);
+        if (!current() || !same(connection, this.connection.authenticated) || !value
+          || registration && value.product_id !== registration) return false;
         target = { project, product, product_id: value.product_id };
         const bound = await this.send({ operation: 'language.bind', ...target, binding: value.binding });
         if (!record(bound.language_run) || !same(bound.language_run.target, target)) return false;
@@ -273,6 +286,7 @@ export class RunnerLanguage {
       if (request.operation === 'language.leave') {
         if (after || this.connection.snapshot.observation?.run_mode === 'language-run') throw Error(refresh);
         this.target = undefined;
+        this.previousConcept = undefined;
       } else if (!after) throw Error(refresh);
       return result;
     });

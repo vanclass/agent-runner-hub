@@ -37,6 +37,31 @@ async function concepts(page, id) {
   }, id);
 }
 
+for (const combined of [false, true]) test('Art restart restores ' + (combined ? 'combined correction' : 'individual inspection'),
+  async ({ page }) => {
+    const { tabAction } = await import('./runner-tab-actions.mjs');
+    const id = await open(page);
+    await concepts(page, id);
+    const field = quickField(page, 'Design'), menu = quickMenu(page);
+    await field.click();
+    if (combined) {
+      for (const name of ['main', 'minigame']) await menu.getByRole('checkbox', { name, exact: true }).check();
+      await menu.getByRole('button', { name: 'Select concepts' }).click();
+    } else await menu.locator('[value="web-app-ui minigame"]').click();
+    const operation = combined ? 'inspect-with-correction' : 'inspect';
+    await menu.locator('[value="' + operation + '"]').click();
+    const label = combined ? 'Full inspection and correction' : 'Full inspection';
+    await expect(field).toContainText(label);
+    const before = await field.getAttribute('title');
+    await tabAction(page.locator('.runner-row.active'), 'ready');
+    await expect.poll(() => activePty(page)).not.toBe(id);
+    await expect(field).toContainText(label);
+    await expect(field).toHaveAttribute('title', before.replace('⚠ · ', ''));
+    expect(await page.evaluate(id => window.__nativeFixture.commands.filter(c => c.id === id)
+      .map(c => c.command), await activePty(page))).toEqual(['/subject product Exact',
+      '/subject web-app-ui ' + (combined ? 'main minigame' : 'minigame'), '/subject ' + operation]);
+  });
+
 async function select(page, correction = false) {
   await quickField(page, 'Design').click();
   await expect(quickMenu(page)).toContainText('Restore service');

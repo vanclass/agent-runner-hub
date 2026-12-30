@@ -1,3 +1,4 @@
+import { captureProduct, restoreProduct } from './ProductRestart';
 import { errorText, msg, tr, type HubText, type MessageKey } from './i18n';
 import { copy, isSessionProvider, locationFields, same, type ConfigDesired, type SettingKey } from './runnerConfigContract';
 import { nextModel, observedSettings, providerChoices, savedModelRequest, savedProvider, settingChanges } from './runnerConfigDefaults';
@@ -57,6 +58,18 @@ export function captureRetiredTab(session: Pick<RunnerSession, 'control' | 'tab'
       effectiveTier: observation?.selection.service_tier, locationLabel: location?.kind === 'target' && target ? location.label : undefined } });
 }
 
+export function restartSelections(session: RunnerSession) {
+  const { control, initializingMode } = session;
+  const product = !initializingMode && !control.recovery.saved?.reference ? captureProduct(control) : undefined;
+  const mode = initializingMode ?? product?.request.mode;
+  const settings = captureSelections(session.hubSelections, control, mode);
+  // A connected-mode hint without a workload can outlive Language entry.
+  // Keep the existing initializer on restart even when the saved tab omits it.
+  const initialize = product?.request.mode === 'language-run'
+    ? { initializingMode: product.request.mode, productRun: product.request } : undefined;
+  return { ...settings, product, initialize };
+}
+
 const labels = {
   provider: 'quick.provider', account: 'fields.account', model: 'fields.model', reasoning_effort: 'config.reasoning',
   service_tier: 'quick.fastMode', run_mode: 'fields.runMode', root: 'config.root', target: 'fields.target',
@@ -66,7 +79,8 @@ const labels = {
 
 export async function applySelections(session: Pick<RunnerSession, 'control' | 'quick' | 'ownsAssignment' | 'view'
   | 'hubSelections' | 'initializingMode'>,
-  settings: { defaults: EntryDefaults; target?: string }, token: symbol, launched?: Promise<void>) {
+  settings: { defaults: EntryDefaults; target?: string; product?: ReturnType<typeof captureProduct> },
+  token: symbol, launched?: Promise<void>) {
   const { control, quick } = session, { config } = control;
   const { defaults, target } = settings;
   const { provider, accountIdentity, model, runMode } = defaults;
@@ -134,7 +148,19 @@ export async function applySelections(session: Pick<RunnerSession, 'control' | '
     }
     field = msg(labels.run_mode);
     // The initialization owner binds its own mode and Product after the assignment releases.
-    if (session.initializingMode) return problem;
+    const product = settings.product;
+    if (session.initializingMode) {
+      if (owns() && product?.language && session.initializingMode === 'language-run')
+        control.language.previousConcept = product.language;
+      return problem;
+    }
+    if (product && product.request.mode !== 'language-run') {
+      field = product.request.product;
+      if (!owns() || !await restoreProduct(control, product, token, owns))
+        fail(msg('quick.productRestore'), !control.observationFresh || config.uncertain);
+      else if (config.settings?.target) session.hubSelections?.rememberTarget(config.settings.target);
+      return problem;
+    }
     if (runMode === 'language-run' || runMode && !supportsRunMode(runMode)) fail(msg('assignment.unsupported'));
     else if (!runMode || await apply({ run_mode: runMode })) {
       if (root !== undefined) await apply({ root });

@@ -264,7 +264,11 @@ export function useDesignSelection(control: RunnerControl, follow: () => void, p
   }
 
   const proposal = !artMode && design?.proposal;
+  const previous = commands.previousDesign;
   const details = <div className="quick-design" role="status">
+    {!artMode && !current && previous && previous.productId === bound?.product_id &&
+      <p>{t('quick.previousSelection')}{'\n'}{[previous.domain, previous.concept,
+        designOperation(previous.operation), previous.source].filter(Boolean).join(' · ')}</p>}
     {current && <p>{design?.target?.project} · {fullValue}{'\n'}{design?.concept}</p>}
     {!artMode && design?.inheritance_source && <p>{t('quick.inherit')} · {design.inheritance_source}</p>}
     {!artMode && design?.applicability && <p>{scopeText(design.applicability)}</p>}

@@ -173,6 +173,56 @@ test('Expanded Korean catalog scrolls inside the dark popup', async ({ page }, i
   await expect(field).toBeFocused();
 });
 
+for (const [concept, operation] of [['main', 'fresh'], ['minigame', 'modify']]) {
+  test('Restart keeps registered Design ' + operation + ' as a decision', async ({ page }) => {
+    const { tabAction } = await import('./runner-tab-actions.mjs');
+    const id = await open(page);
+    await installCatalog(page, id);
+    await page.evaluate(([id, operation]) => {
+      window.__nativeFixture.sessions.get(id).design.operation = operation;
+    }, [id, operation]);
+    const field = quickField(page, 'Design');
+    await field.click();
+    await quickMenu(page).locator('[value="web-app-ui ' + concept + '"]').click();
+    await expect(field).toContainText(concept);
+    await tabAction(page.locator('.runner-row.active'), 'ready');
+    await expect.poll(() => activePty(page)).not.toBe(id);
+    const next = await activePty(page);
+    await expect(field).toHaveText('—');
+    await installCatalog(page, next);
+    await field.click();
+    await expect(quickMenu(page)).toContainText('Previous selection');
+    await expect(quickMenu(page).locator('[value="web-app-ui ' + concept + '"]')).toBeVisible();
+    expect(await page.evaluate(id => window.__nativeFixture.commands.filter(c => c.id === id)
+      .map(c => c.command), next)).toEqual(['/subject product Exact', '/subject --list']);
+  });
+}
+
+for (const change of ['registration', 'removed domain', 'registered main']) {
+  test('Design restart stops at changed ' + change, async ({ page }) => {
+    const { tabAction } = await import('./runner-tab-actions.mjs');
+    const registered = change === 'registered main';
+    const id = await open(page, registered ? { product: 'Second' } : {}, registered ? ['Second'] : []);
+    await page.evaluate(async ([id, change]) => {
+      const f = window.__nativeFixture;
+      const current = f.sessions.get(id).control.observation.design_run;
+      if (change === 'registration') current.target.product_id = 'former';
+      Object.assign(current, { domain: change === 'removed domain' ? 'retired' : 'web-app-ui',
+        concept_id: 'main', registered: false, operation: 'new' });
+      await f.publish(id);
+    }, [id, change]);
+    await expect(quickField(page, 'Design')).toContainText('main');
+    await tabAction(page.locator('.runner-row.active'), 'ready');
+    await expect.poll(() => activePty(page)).not.toBe(id);
+    await expect(page.locator('.runner-output-diagnostic').filter({ hasText: 'Could not restore' })).toBeVisible();
+    const commands = await page.evaluate(id => window.__nativeFixture.commands
+      .filter(c => c.id === id).map(c => c.command), await activePty(page));
+    expect(commands).toEqual(['/subject product ' + (registered ? 'Second' : 'Exact'),
+      ...change === 'registration' ? [] : ['/subject --list']]);
+    await expect(quickField(page, 'Design')).toHaveText('—');
+  });
+}
+
 async function installCatalog(page, id) {
   await page.evaluate(id => {
     const { design, control } = window.__nativeFixture.sessions.get(id);

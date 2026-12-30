@@ -50,6 +50,7 @@ export function installDesign(session, present, options) {
           else view.art_run = { target: view.art_run?.target ?? { project, generation: project }, domain, registered: true,
             stage: 'operation', operation: '', revision: 'source', concept: 'concept.json', reference_integrity: [] };
           result.art = view.art_run;
+          if (domain === 'web-app-ui') view.art_run.concepts = result.command.split(' ').slice(2).sort();
         } else if (view.art_run?.domain) {
           result.stage = 'operation';
           result.subjects = [{ id: 'inspect', label: 'Full inspection', registered: true },

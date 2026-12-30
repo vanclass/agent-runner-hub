@@ -101,13 +101,21 @@ function Concepts({ language, view, close }: Props & { close: () => void }) {
   const named = action !== 'modify';
   const optional = ['new', 'fresh', 'copy'].includes(action);
   const supports = (op: string) => !!language.capability?.subjects.includes(op);
+  const prior = language.previousConcept;
+  const previous = !copy && !view.concept && !view.recoverable && !view.discussion_run_id
+    && prior?.target.product_id === view.target.product_id && prior.domain === view.domain ? prior : undefined;
   async function list() {
     show(undefined);
-    setRows(await language.concepts(view, destination));
-    select('');
+    const options = await language.concepts(view, destination);
+    setRows(options);
+    const match = previous && options?.find(item => item.id === previous.id
+      && (previous.revision == null || item.revision === previous.revision));
+    select(match?.id ?? '');
+    if (match && action === 'new' && supports('modify')) choose('modify');
   }
   return <Sheet title={label('title') + ' · ' + view.target.product} close={close}>
     <p>{label('domain')}</p>
+    {previous && <p>{t('quick.previousSelection')} · {previous.domain} · {previous.id}</p>}
     <fieldset disabled={language.busy}>
       <div className="language-actions">
         {['new','modify','rename','fresh','copy'].filter(supports).map(op =>

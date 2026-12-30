@@ -41,7 +41,10 @@ export async function releaseForLanguage(control: RunnerControl) {
   return available() && await confirmedCommand(control, '/clear', available, current, () => false);
 }
 
-export async function bindProduct(control: RunnerControl, request: ProductRun, current: () => boolean) {
+export type ProductControl = Pick<RunnerControl, 'config' | 'language' | 'snapshot' | 'observationFresh'
+  | 'fresh' | 'tabCommand' | 'commands' | 'when'>;
+
+export async function bindProduct(control: ProductControl, request: ProductRun, current: () => boolean, assignment?: symbol) {
   const { mode, product, registration, members } = request;
   const { config } = control;
   const language = mode === 'language-run';
@@ -89,6 +92,11 @@ export async function bindProduct(control: RunnerControl, request: ProductRun, c
       && validKey(target.product_id) && (!registration || registration === target.product_id);
   };
   if (binding()) return verified();
-  const available = () => configured() && !binding() && control.tabCommand('/subject').state === 'available';
-  return available() && await confirmedCommand(control, '/subject product ' + product, available, current, verified) && verified();
+  if (assignment && registration && control.language.available) {
+    const resolved = await control.language.lookupProduct(project, product);
+    if (resolved?.product_id !== registration) return false;
+  }
+  const available = () => configured() && !binding() && control.tabCommand('/subject', assignment).state === 'available';
+  return available() && await confirmedCommand(control, '/subject product ' + product, available, current, verified,
+    assignment ? 'configuration-only' : undefined) && verified();
 }
