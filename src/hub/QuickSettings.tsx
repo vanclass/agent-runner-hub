@@ -7,6 +7,7 @@ import { locationFields, isSessionProvider, same, type ConfigAccount, type Confi
 import { EditAccountAvatarButton } from './AccountAvatar';
 import { accountAvatarKey, isAccountAvatarKey } from './accountAvatars';
 import type { RunnerTabAppearance } from './RunnerTabAppearance';
+import { QuickOption } from './QuickOption';
 import { ConceptOptions } from './DesignSelection';
 import { DirectRootForm } from './DirectoryInput';
 import { directors, type SubagentRole } from './runnerConfigContract';
@@ -32,7 +33,7 @@ const settingKeys = {
   provider: 'provider', account: 'account', model: 'model', reasoning: 'reasoning_effort',
   fast: 'service_tier', mode: 'run_mode', location: 'target', design: undefined, product: undefined,
 } as const satisfies Record<QuickField, SettingKey | undefined>;
-type SettingMarkers = { reserved?: string };
+type SettingMarkers = { reserved?: string; fullValue?: string };
 type FieldView = SettingMarkers & { value?: string; unavailable?: boolean; reason?: string };
 
 function useQuickPopover() {
@@ -127,12 +128,12 @@ function QuickButton({ children, onActivate, unavailable, ...props }: {
     onClick={event => { if (!unavailable) onActivate(event.currentTarget); }}>{children}</button>;
 }
 
-function QuickTrigger({ name, label, value, labelWhenUnset, open, unavailable, reason, onActivate, reserved }: SettingMarkers & {
+function QuickTrigger({ name, label, value, fullValue, labelWhenUnset, open, unavailable, reason, onActivate, reserved }: SettingMarkers & {
   name: string; label: string; value?: string; open: boolean;
   labelWhenUnset?: boolean; unavailable?: boolean; reason?: string; onActivate: (button: HTMLButtonElement) => void;
 }) {
   const shown = value || t('quick.unset');
-  const accessibleName = t('quick.value', { field: label, value: shown });
+  const accessibleName = t('quick.value', { field: label, value: fullValue || shown });
   const description = [reason, reservationLabel(reserved)].filter(Boolean).join(' · ');
   return <QuickButton name={name} aria-label={accessibleName} aria-expanded={open} unavailable={unavailable}
     aria-haspopup="dialog" aria-description={description || undefined}
@@ -142,27 +143,11 @@ function QuickTrigger({ name, label, value, labelWhenUnset, open, unavailable, r
   </QuickButton>;
 }
 
-function QuickOption({ label, value, provider, selected, unavailable, reason, description, action, reserved, toggle, onSelect }: {
-  toggle?: boolean;
-  label: string; value?: string; provider?: string; selected: boolean; unavailable?: boolean;
-  reason?: string; description?: string; action?: boolean; reserved?: boolean; onSelect?: () => void;
-}) {
-  const disabled = !!reason || !!unavailable;
-  return <button type="button" className="quick-option" value={value} aria-current={toggle ? undefined : selected}
-    aria-pressed={toggle && !unavailable ? selected : undefined}
-    aria-disabled={disabled} tabIndex={disabled ? -1 : undefined} aria-label={action ? label : undefined}
-    aria-description={description} title={reason || description || label} onClick={() => { if (!disabled) onSelect?.(); }}>
-    <span aria-hidden="true">{selected ? '✓' : reserved && <span className="quick-reserved">◷</span>}</span>
-    <span>{provider && <ProviderIcon provider={provider} />}<span className="quick-option-label">{label}</span>
-      {description && <small>{description}</small>}{reason && <small>{reason}</small>}</span>
-    {toggle && !unavailable && <span>{t(selected ? 'menu.on' : 'menu.off')}</span>}
-    {reserved && <span className="quick-reserved">{t('quick.reserved')}</span>}
-  </button>;
-}
+
 export type QuickChange = { provider: string | undefined } | { desired: ConfigDesired; modelProvider?: string };
 
 type QuickSettingsProps = {
-  product?: { label: string; value: string; contents: ReactNode };
+  product?: { label: string; value: string; fullValue?: string; contents: ReactNode };
   design?: import('./DesignSelection').DesignSelection;
   startupControl?: DefaultControl;
   startupFailure?: (detail: string) => void;
@@ -295,19 +280,7 @@ export function QuickSettings({ catalog, startupControl = catalog.startupControl
     switch (field) {
       case 'product': return product?.contents;
       case 'design':
-        return design && <>
-          {design.details}
-          {subjectOptions(design.subjects, design.current, row => ({
-            label: row.label || row.id,
-            description: design.artMode ? undefined : [t(row.registered ? 'quick.existingDesign' : 'quick.newDesign'),
-              'description' in row && row.description].filter(Boolean).join(' · '),
-            unavailable: design.busy || !!design.reason,
-          }), row => { if (row.id !== design.unchanged) design.send(row.id); }, design.nextStage)}
-          {design.changeOperation && !design.busy && !design.reason && <QuickOption action
-            label={t('quick.changeDesignOperation')} selected={false}
-            onSelect={() => { close(true); design.send(design.changeOperation); }} />}
-          <ConceptOptions key={design.key} selection={design} close={() => close(true)} />
-        </>;
+        return design && <ConceptOptions selection={design} close={() => close(true)} />;
       case 'provider': return [
         ...(preconfigure ? [unset(provider, () => select({ provider: undefined }))] : []),
         ...providers.map(choice => row(choice.agent_id, choice.label, choice.agent_id === provider,
@@ -460,8 +433,8 @@ export function QuickSettings({ catalog, startupControl = catalog.startupControl
       mode: { ...view(unsupported ? `⚠ ${run_mode}` : roles?.committed?.label || run_mode && runModeLabel(run_mode), reserved.run_mode && runModeLabel(reserved.run_mode)),
         unavailable: unavailable || boundLanguage,
         reason: unsupported ? t('quick.unsupportedMode') : roles?.committed && [runModeLabel('subagent-run'), roles.committed.id].join(' · ') },
-      design: design && { ...view(design.value), reason: design.reason },
-      product: product && { value: product.value },
+      design: design && { ...view(design.value), fullValue: design.fullValue, reason: design.reason },
+      product: product && { value: product.value, fullValue: product.fullValue },
       location: { ...view(direct ? root : locationLabel ?? (labelTarget(target) || (location.root ? root : undefined)),
         [location.target && labelTarget(reserved.target), location.root &&
           (direct && reserved.root === '' ? t('quick.unsetRoot') : reserved.root)].filter(Boolean).join(' · ')),
@@ -486,6 +459,7 @@ function QuickPopover({ anchor, label, showHeading, onDismiss, children }: {
     const popup = panel.current;
     const settings = anchor.closest('.runner-quick-settings');
     if (!popup || !settings) return;
+    const toolbar = settings.closest('.hub')?.querySelector('.toolbar');
     const place = () => {
       const { left, top, bottom } = anchor.getBoundingClientRect();
       const viewportHeight = window.innerHeight;
@@ -495,7 +469,8 @@ function QuickPopover({ anchor, label, showHeading, onDismiss, children }: {
       popup.style.left = Math.max(edge, Math.min(left, window.innerWidth - popup.offsetWidth - edge)) + 'px';
       popup.style.top = below ? offset + 'px' : '';
       popup.style.bottom = below ? '' : offset + 'px';
-      popup.style.maxHeight = Math.max(0, viewportHeight - offset - edge) + 'px';
+      const topInset = below ? 0 : toolbar?.getBoundingClientRect().bottom ?? 0;
+      popup.style.maxHeight = Math.max(0, viewportHeight - offset - edge - topInset) + 'px';
     };
     const dismiss = (event: PointerEvent) => {
       if (document.querySelector('dialog[open]')) return;
@@ -505,6 +480,8 @@ function QuickPopover({ anchor, label, showHeading, onDismiss, children }: {
     popup.focus({ preventScroll: true });
     const resize = new ResizeObserver(place);
     resize.observe(settings);
+    const composer = settings.parentElement?.querySelector('.composer-area');
+    if (composer) resize.observe(composer);
     for (let sibling = settings.previousElementSibling; sibling; sibling = sibling.previousElementSibling) {
       resize.observe(sibling);
     }
@@ -529,7 +506,7 @@ function QuickPopover({ anchor, label, showHeading, onDismiss, children }: {
     }
     const popup = event.currentTarget;
     const target = event.target;
-    if (!(target instanceof HTMLElement) || (target !== popup && !target.matches('.quick-option, .quick-star'))) return;
+    if (!(target instanceof HTMLElement) || (target !== popup && !target.matches('.quick-option, .quick-star, .quick-operation'))) return;
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
 
     const selector = target.matches('.quick-star') ? '.quick-star[aria-disabled="false"]' : '.quick-option[aria-disabled="false"]';

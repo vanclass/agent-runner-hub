@@ -19,6 +19,160 @@ async function open(page, design = {}, projects = []) {
   await expect(quickField(page, 'Design')).toHaveText('—');
   return activePty(page);
 }
+test('Product metadata stays in the tooltip through all sidebar rename paths', async ({ page }) => {
+  const id = await open(page);
+  await installCatalog(page, id);
+  await quickField(page, 'Design').click();
+  await quickMenu(page).locator('[value="web-app-ui minigame"]').click();
+  const row = page.locator('.runner-row.active'), button = row.locator('.nav-row');
+  await expect(button).toHaveAttribute('title', /web-app-ui · minigame/);
+  const name = row.locator('.runner-name'), editor = row.locator('input');
+  await button.dblclick();
+  const automatic = await editor.inputValue();
+  await page.setViewportSize({ width: 700, height: 540 });
+  await editor.press('Escape');
+  await expect(name).toHaveText(automatic);
+  for (const next of ['Double click', 'Menu name', 'Long custom name '.repeat(4).trim()]) {
+    if (next === 'Double click') await button.dblclick();
+    else if (next === 'Menu name') {
+      await button.click({ button: 'right' });
+      await page.locator('[data-context-item="rename"]').click();
+    } else await button.press('F2');
+    await editor.fill(next);
+    await editor.press('Enter');
+    await expect(name).toHaveText(next);
+    const tooltip = await button.getAttribute('title');
+    expect(tooltip.split(next)).toHaveLength(2);
+    expect(tooltip).toContain('web-app-ui · minigame');
+  }
+  const saved = await name.innerText();
+  await expect(name).toHaveCSS('text-overflow', 'ellipsis');
+  expect(await name.evaluate(node => node.clientWidth > 0 && node.scrollWidth > node.clientWidth)).toBe(true);
+  await button.press('F2');
+  await editor.fill('discard this');
+  await editor.press('Escape');
+  await expect(name).toHaveText(saved);
+  await quickField(page, 'Design').click();
+  await quickMenu(page).locator('[value="web-app-ui main"]').click();
+  await expect(button).toHaveAttribute('title', /web-app-ui · main/);
+  for (const mode of ['run-mode', 'custom', 'unified']) {
+    await display(page, mode);
+    await expect(name).toHaveText(saved);
+  }
+  await page.reload();
+  await expect(page.locator('.runner-row .runner-name')).toHaveText(saved);
+});
+
+test('Design keeps confirmed state while choosing a new operation in a narrow popup', async ({ page }) => {
+  const id = await open(page);
+  await page.setViewportSize({ width: 700, height: 540 });
+  await installCatalog(page, id);
+  const field = quickField(page, 'Design'), menu = quickMenu(page);
+  await field.click();
+  await menu.locator('[value="web-app-ui main"]').click();
+  await expect(field).toContainText('Modify existing concept');
+  await installDecision(page, id);
+  await field.click();
+  await expect(menu.locator('[value="web-app-ui main"]')).toContainText('✓');
+  await menu.getByRole('button', { name: 'Change design operation' }).click();
+  await expect(menu.getByRole('alert')).toContainText('starts a new discussion');
+  await expect(menu).toContainText('✓ Modify existing concept');
+  await expect(menu).toContainText('Only change the necessary parts');
+  await expect(field).toContainText('Modify existing concept');
+  await page.keyboard.press('ArrowDown');
+  await expect(menu.getByRole('button', { name: /Start again/ })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(field).toContainText('Design from scratch');
+  await expect(field).toBeFocused();
+  expect(await page.evaluate(() => window.answers)).toEqual(['opaque-b']);
+});
+
+test('Unrelated interaction remains with Runner and cannot confirm the requested concept', async ({ page }) => {
+  const id = await open(page);
+  await installCatalog(page, id);
+  await installDecision(page, id, 'User confirmation');
+  const field = quickField(page, 'Design'), menu = quickMenu(page);
+  await field.click();
+  await menu.locator('[value="web-app-ui main"]').click();
+  await expect(menu).toContainText('Continue in the Runner terminal');
+  await expect(menu.getByRole('button')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(field).toHaveText('—');
+  expect(await page.evaluate(() => window.answers)).toEqual([]);
+});
+
+async function installDecision(page, id, prompt = 'Design · web-app-ui · main · Changing this starts a new discussion') {
+  await page.evaluate(async ({ id, prompt }) => {
+    const f = window.__nativeFixture;
+    const { feature, control, design } = f.sessions.get(id);
+    const command = design.command.bind(design), submit = feature.submit.bind(feature);
+    window.answers = [];
+    feature.features.interaction = { version: 1, operations: ['interaction.observe', 'interaction.respond'] };
+    design.command = row => row.command === '/subject web-app-ui main'
+      ? Object.assign(row, { state: 'pending-interaction', phase: 'awaiting_interaction' }) : command(row);
+    const menu = { state: 'active', kind: 'selection', actions: ['select', 'back', 'cancel'],
+      context: '', interaction_id: 'decision', prompt,
+      choices: [
+        { choice_id: 'opaque-b', enabled: true, label: 'Start again', description: 'Begin independently' },
+        { choice_id: 'opaque-a', enabled: true, label: 'Modify', description: 'Only change the necessary parts' },
+      ] };
+    let next = 4000;
+    feature.submit = async request => {
+      if (!request.operation.startsWith('interaction.')) return submit(request);
+      const observing = request.operation === 'interaction.observe';
+      if (!observing) {
+        window.answers.push(request.choice_id);
+        if (request.interaction_id !== 'decision' || request.action !== 'select' || request.choice_id !== 'opaque-b')
+          throw Error('Unexpected decision');
+        design.operation = 'fresh';
+        command(control.results[0]);
+      }
+      feature.features.results.push({ id: ++next, feature: 'interaction', operation: request.operation,
+        state: 'accepted', phase: 'completed', reply: observing ? { interaction: menu } : { interaction_status: 'completed' } });
+      await f.publish(id);
+      return { id: next, state: 'submitted', generation: feature.features.generation };
+    };
+    await f.publish(id);
+  }, { id, prompt });
+}
+
+test('Expanded Korean catalog scrolls inside the dark popup', async ({ page }, info) => {
+  const id = await open(page);
+  await installCatalog(page, id);
+  await page.evaluate(id => {
+    const { design } = window.__nativeFixture.sessions.get(id);
+    const command = design.command;
+    design.command = result => {
+      command(result);
+      if (result.command === '/subject --list') {
+        const concepts = result.concepts['web-app-ui'];
+        for (let i = 0; i < 20; i++) concepts['section-' + i] = { ...concepts.main, purposes: ['화면 구성과 탐색 흐름'] };
+      }
+    };
+  }, id);
+  await chooseAppPreference(page, 'view', 'theme', 'black');
+  await page.keyboard.press('Escape');
+  await chooseAppPreference(page, 'settings', 'language', 'ko');
+  await page.keyboard.press('Escape');
+  await page.setViewportSize({ width: 700, height: 540 });
+  const field = quickField(page, '디자인 분야'), menu = quickMenu(page);
+  await field.click();
+  await menu.locator('[value="web-app-ui main"]').click();
+  await expect(field).toContainText('기존 콘셉트 수정');
+  await expect(field).toHaveCSS('text-overflow', 'ellipsis');
+  await field.click();
+  await expect(menu.locator('[value="web-app-ui main"]')).toContainText('✓');
+  await page.screenshot({ path: info.outputPath('korean-catalog.png') });
+  await page.keyboard.press('End');
+  await expect(menu.locator('[value="editor-layout main"]')).toBeFocused();
+  expect(await menu.evaluate(el => {
+    const box = el.getBoundingClientRect();
+    return el.scrollTop > 0 && box.top >= document.querySelector('.toolbar').getBoundingClientRect().bottom && box.right <= innerWidth && box.bottom <= innerHeight;
+  })).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(field).toBeFocused();
+});
+
 async function installCatalog(page, id) {
   await page.evaluate(id => {
     const { design, control } = window.__nativeFixture.sessions.get(id);
@@ -58,8 +212,13 @@ test('Design catalog, modification, scope review, registration and inherited cre
   await field.click();
   await expect(menu).toContainText('Tools');
   await expect(menu).toContainText('Store');
+  const heading = menu.getByRole('heading', { name: 'web-app-ui' });
+  const child = menu.locator('[value="web-app-ui main"]');
+  expect((await child.boundingBox()).x).toBeGreaterThan((await heading.boundingBox()).x);
+  await page.keyboard.press('Home');
+  await expect(child).toBeFocused();
   await menu.locator('button[value="web-app-ui minigame"]').click();
-  await expect(field).toContainText('minigame · modify');
+  await expect(field).toContainText('minigame · Modify existing concept');
   await page.evaluate(id => {
     const s = window.__nativeFixture.sessions.get(id);
     const design = s.control.observation.design_run;
@@ -87,14 +246,14 @@ async function verifyDesignChanges(page, id, field, menu) {
   await expect(menu).toContainText('Play and score');
   await page.evaluate(id => window.__nativeFixture.sessions.get(id).design.operation = 'fresh', id);
   await menu.locator('button[value="web-app-ui main"]').click();
-  await expect(field).toContainText('main · fresh');
+  await expect(field).toContainText('main · Design from scratch');
   await field.click();
   await expect(menu).not.toContainText('project-rev');
   const add = menu.locator('details').filter({ hasText: 'web-app-ui' });
   await add.locator('summary').click();
   await add.getByRole('textbox').fill('cancel');
   await add.getByRole('button').click();
-  await expect(field).toContainText('main · fresh');
+  await expect(field).toContainText('main · Design from scratch');
   await field.click();
   await add.locator('summary').click();
   await add.getByRole('textbox').fill('shop');
@@ -382,17 +541,17 @@ test('registered selection keeps its operation unless explicitly reopened', asyn
   const main = menu.locator('[value="web-app-ui main"]');
   await field.click();
   await main.click();
-  await expect(field).toContainText('main · modify');
+  await expect(field).toContainText('main · Modify existing concept');
   await field.click();
   await main.click();
   await expect(field).toBeFocused();
   await page.evaluate(id => window.__nativeFixture.sessions.get(id).design.operation = 'fresh', id);
   await field.click();
   await menu.getByRole('button', { name: 'Change design operation' }).click();
-  await expect(field).toContainText('main · fresh');
+  await expect(field).toContainText('main · Design from scratch');
   await field.click();
   await menu.locator('[value="web-app-ui minigame"]').click();
-  await expect(field).toContainText('minigame · fresh');
+  await expect(field).toContainText('minigame · Design from scratch');
   expect(await page.evaluate(() => window.__nativeFixture.commands.map(c => c.command)))
     .toEqual(['/subject product Exact', '/subject --list', '/subject web-app-ui main',
       '/subject web-app-ui main', '/subject web-app-ui minigame']);

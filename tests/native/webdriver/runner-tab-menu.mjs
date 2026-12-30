@@ -238,6 +238,8 @@ export const runnerTabMenu = runnerRoot => defineNativeCase({
     await hub.wait(async () => await terminal.find('/troubleshoot') >= 0, 'Original help output was absent');
     const before = await terminal.buffer();
     await tabs.rename(tab, 'Runner tab menu acceptance');
+    const visibleName = async () => (await dom.state('.runner-row.active .runner-name'))?.text;
+    assert.equal(await visibleName(), 'Runner tab menu acceptance');
     const requested = original.snapshot.observation.run_mode === 'issue-run' ? 'task-run' : 'issue-run';
     await hub.edit('mode', requested);
     await hub.wait(async () => (await observations.snapshot(original)).observation.run_mode === requested,
@@ -262,6 +264,7 @@ export const runnerTabMenu = runnerRoot => defineNativeCase({
     const replacement = await visibleConnection(browser, runnerRoot);
     assert.notEqual(replacement.session, original.session);
     assert.equal(replacement.tab, original.tab);
+    assert.equal(await visibleName(), 'Runner tab menu acceptance');
     assert.equal((await observations.snapshot(replacement)).observation.run_mode, requested);
     assert.equal((await hub.field('mode')).value, requested);
     await hub.wait(async () => await terminal.find('/troubleshoot') >= 0, 'Restart lost original help output');
@@ -293,6 +296,7 @@ export const runnerTabMenu = runnerRoot => defineNativeCase({
     const created = await visibleConnection(browser, runnerRoot);
     assert.notEqual(created.session, replacement.session);
     assert.notEqual(created.tab, tab);
+    assert.equal(await visibleName(), 'Runner tab menu acceptance');
     assert.deepEqual(await browser.execute(() => [...document.querySelectorAll('.runner-row')]
       .map(row => [row.dataset.runnerId, row.querySelector('.nav-row').title])),
     [[tab, 'Runner tab menu acceptance'], [created.tab, 'Runner tab menu acceptance']]);

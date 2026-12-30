@@ -142,7 +142,7 @@ export function productCases(openManagement, multi) {
     await expect(quickField(main, 'Project / Target')).toContainText('Game');
     await chooseQuick(main, 'Design', 'web-app-ui New');
     const tab = main.locator('.runner-row');
-    await expect(tab).toContainText('Game · web-app-ui');
+    await expect(tab.locator('.nav-row')).toHaveAttribute('title', /Game · web-app-ui/);
     await tab.locator('.nav-row').click({ button: 'middle' });
     await main.locator('.tab-close-confirm').click();
     await expect(tab).toHaveCount(0);
@@ -161,7 +161,7 @@ export function productCases(openManagement, multi) {
       await launch(page, 'Design Run');
       await expect(quickField(main, 'Project / Target')).toContainText(product === 'Flat' ? 'Flat' : 'Game');
       await chooseQuick(main, 'Design', 'web-app-ui New');
-      await expect(main.locator('.runner-row.active')).toContainText(product + ' · web-app-ui');
+      await expect(main.locator('.runner-row.active .nav-row')).toHaveAttribute('title', new RegExp(product + ' · web-app-ui'));
     }
     await page.getByRole('button', { name: 'Other', exact: true }).click();
     await launch(page, 'Art Run');
@@ -171,13 +171,13 @@ export function productCases(openManagement, multi) {
     const design = domain(main, 'design-run');
     await expect(design.locator('.runner-row')).toHaveCount(4);
     expect(new Set(await ids(design)).size).toBe(4);
-    await expect(domain(main, 'art-run')).toContainText('Other · shop · inspect');
+    await expect(domain(main, 'art-run').locator('.runner-row .nav-row')).toHaveAttribute('title', /Other · shop · Full inspection/);
     await expect(design.locator('.add-runner')).toHaveCount(0);
     await display(main, 'custom');
     await expect(main.locator('.runner-row')).toHaveCount(5);
     await display(main, 'unified');
     await main.keyboard.press('Control+1');
-    await expect(main.locator('.runner-row.active')).toContainText('Game · web-app-ui');
+    await expect(main.locator('.runner-row.active .nav-row')).toHaveAttribute('title', /Game · web-app-ui/);
   });
 
   test('A mismatched Product receipt never enables submission or changes another tab', async ({ page }) => {

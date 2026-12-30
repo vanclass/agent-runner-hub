@@ -45,8 +45,23 @@ async function selectSubject(page, choice, requests) {
     await menu.getByRole('button', { name: 'Select concepts' }).click();
   } else await menu.locator('button[value="' + [domain, selected].filter(Boolean).join(' ') + '"]').click({ timeout: 65000 });
   if (choice !== 'design') await menu.locator('button[value="inspect"]').click({ timeout: 180000 });
-  await expect(field).toContainText((selected || 'main minigame').replace(' ', ' + '), { timeout: 65000 });
-  await expect(page.locator('.runner-row.active')).toContainText(choice === 'design' ? 'modify' : 'inspect', { timeout: 65000 });
+  else {
+    await expect(menu.getByRole('alert')).toContainText('web-app-ui · minigame', { timeout: 65000 });
+    await expect(field).toHaveText('—');
+    await menu.getByRole('button', { name: 'Back', exact: true }).click();
+    await expect(menu.locator('[value="web-app-ui minigame"]')).toBeFocused({ timeout: 65000 });
+    await menu.locator('[value="web-app-ui minigame"]').click({ timeout: 65000 });
+    await expect(menu.getByRole('alert')).toBeVisible({ timeout: 65000 });
+    await page.keyboard.press('Escape');
+    await expect(field).toBeFocused({ timeout: 65000 });
+    await expect(field).toHaveText('—');
+    await field.click();
+    await menu.locator('[value="web-app-ui minigame"]').click();
+    await menu.getByRole('button', { name: /Modify existing concept|기존 컨셉 수정/ }).click({ timeout: 65000 });
+  }
+  await expect(field).toHaveAttribute('title', new RegExp((selected || 'main minigame').replace(' ', ' \\+ ')), { timeout: 65000 });
+  await expect(page.locator('.runner-row.active .nav-row')).toHaveAttribute('title',
+    choice === 'design' ? /Modify existing concept/ : /Full inspection/, { timeout: 65000 });
   if (choice === 'design') {
     await field.click();
     const add = menu.locator('details').filter({ hasText: domain });
@@ -60,8 +75,9 @@ async function selectSubject(page, choice, requests) {
     await expect(menu.locator('button[value="web-app-ui main"]')).toBeVisible({ timeout: 65000 });
     await page.keyboard.press('Escape');
   }
-  expect(requests.map(r => r.command)).toEqual(['/subject --list', ['/subject', domain, selected].filter(Boolean).join(' '),
-    ...(choice === 'design' ? ['/subject web-app-ui +shop from main']
+  if (choice === 'design') expect(requests.filter(r => r.action).map(r => r.action)).toEqual(['back', 'cancel', 'select']);
+  expect(requests.filter(r => r.command).map(r => r.command)).toEqual(['/subject --list', ['/subject', domain, selected].filter(Boolean).join(' '),
+    ...(choice === 'design' ? ['/subject web-app-ui minigame', '/subject web-app-ui minigame', '/subject web-app-ui +shop from main']
       : ['/subject --list', '/subject inspect'])]);
 }
 
@@ -72,11 +88,26 @@ async function bindSubjects({ id, initial, key }) {
   control.runnerSessionId = initial.session;
   control.observation[key] = initial.subject;
   const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+  const features = session.feature.features;
+  features.interaction = { version: 1, operations: ['interaction.observe', 'interaction.respond'] };
+  let next = 5000;
   native.invoke = async (method, args, ...rest) => {
+    if (method === 'runner_feature' && args.id === id && args.request.feature === 'interaction') {
+      const request = args.request.request;
+      const { input, result, subject } = await window.productRequest(request);
+      features.results.push({ id: ++next, feature: 'interaction', operation: request.operation,
+        state: input.status, phase: 'completed', admission: 'queued', reply: input });
+      if (result) {
+        control.observation[key] = subject;
+        Object.assign(control.results[0], result, { state: result.status, ownerStatus: result.owner_status });
+      }
+      await fixture.publish(id);
+      return { state: 'submitted', id: next, generation: features.generation };
+    }
     if (method !== 'runner_command' || args.id !== id) return invoke(method, args, ...rest);
     const row = { command: args.command };
     const { result, subject } = await window.productRequest({ operation: 'command', command: row.command });
-    control.observation[key] = subject;
+    if (subject) control.observation[key] = subject;
     Object.assign(row, result, { id: result.request_id, state: result.status,
       ownerStatus: result.owner_status, code: result.failure_code });
     control.results = [row];

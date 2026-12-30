@@ -470,8 +470,16 @@ export function designSelection(runnerRoot, project = 'AgentRunnerHub', discuss 
         assert.equal(design.target.product, project);
         assert.equal(design.target.project, (await snapshot()).observation.target.project);
         assert.equal(design.domain, choice.id);
-        await hub.wait(async () => (await hub.dom.state('.runner-row.active .runner-name'))?.text
-          .includes(project + ' · ' + design.domain), 'Product and subject label');
+        const name = '.runner-row.active .runner-name';
+        await hub.wait(() => browser.execute(expected => document.querySelector('.runner-row.active .nav-row')
+          ?.title.includes(expected), project + ' · ' + design.domain), 'Product and subject tooltip');
+        assert.match((await hub.dom.state(name)).text, /^Runner \d+$/);
+        if (!discuss) {
+          await hub.tabs.rename(tab.tab, 'My Design');
+          assert.equal((await hub.dom.state(name)).text, 'My Design');
+          assert.ok(await browser.execute(expected => document.querySelector('.runner-row.active .nav-row')
+            .title.startsWith('My Design\n' + expected), project + ' · ' + design.domain));
+        }
         assert.equal(design.registered, choice.registered);
         console.log('SELECT_MS', Date.now() - started);
         if (!discuss && !choice.registered) {

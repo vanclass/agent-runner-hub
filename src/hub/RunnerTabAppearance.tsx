@@ -57,12 +57,12 @@ export function RunnerTabMarker({ runner }: { runner: RunnerTabAppearance }) {
     label={browser ? request : request ? t('tabs.states.userAction') : undefined} />;
 }
 
-export function RunnerTabContent({ runner, avatar }: { runner: RunnerTabAppearance; avatar?: ReactNode }) {
+export function RunnerTabContent({ runner, avatar, context }: { runner: RunnerTabAppearance; avatar?: ReactNode; context?: string }) {
   return <>
     <ProviderIcon provider={runner.provider} />
     {avatar}
     <RunnerTabMarker runner={runner} />
-    <span className="runner-name">{runner.productLabel && runner.productLabel + ' · '}{runner.name}</span>
+    <span className="runner-name">{context && context + ' · '}{runner.name}</span>
     {runner.unreadCompletion && <span className="unread-completion" role="img" aria-label={t('tabs.unread')}>●</span>}
   </>;
 }

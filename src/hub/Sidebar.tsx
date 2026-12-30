@@ -122,7 +122,7 @@ const RunnerRow = memo(function RunnerRow({ runner, active, editingDomain, tabCo
           openMenu({ x: rect.left, y: rect.bottom, invoker: event.currentTarget });
         }
       }}
-      title={[runner.productLabel, runner.name].filter(Boolean).join(' · ')}>
+      title={[runner.name, runner.productLabel].filter(Boolean).join('\n')}>
       <RunnerTabContent runner={runner}
         avatar={runner.accountIdentity && <span className="runner-avatar-slot" aria-hidden="true" />} />
     </button>

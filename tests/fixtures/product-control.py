@@ -16,7 +16,32 @@ def serve(case, mode, scenario):
     if scenario == "concepts":
         case.prepare()
         case.enter(mode)
-        case.agent.select = Mock(return_value="modify")
+        settled = []
+
+        def select(*, interaction, **kwargs):
+            from runner.interactive.structured_interaction import StructuredInteraction
+            from runner.session.local_control.interaction import parse_request
+            adapter = StructuredInteraction()
+
+            def apply(action, identity):
+                if action.action == "select":
+                    interaction.selected_identity = identity
+                    interaction.accept()
+                else:
+                    interaction.cancel()
+
+            emit(result=dict(request_id=case.control_client.sequence, status="pending-interaction",
+                             phase="awaiting_interaction"))
+            while interaction.result is None:
+                fields = json.loads(sys.stdin.readline())
+                action = parse_request(fields.pop("operation"), fields)
+                response = adapter.handle(action, interaction, apply, active=True)
+                if interaction.result is None:
+                    emit(input=response)
+            settled.append(response)
+            return interaction.result.get("value")
+
+        case.agent.select = select if mode == "design-run" else Mock(return_value="modify")
     elif mode == "art-run":
         case.art_run(False)
     else:
@@ -48,7 +73,7 @@ def serve(case, mode, scenario):
             assert operation == "command" and packet["command"].startswith("/subject ")
             reply = request(operation, **packet)
             current = request("observe")["observation"][key]
-            emit(subject=current, result={k: reply[k] for k in (
+            emit(subject=current, input=settled.pop() if settled else None, result={k: reply[k] for k in (
                 "request_id", "status", "phase", "owner_status", "subjects", "stage", "art",
                 "availability", "concepts", "failure_code") if k in reply})
             continue

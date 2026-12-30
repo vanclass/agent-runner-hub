@@ -77,6 +77,40 @@ test('Language decisions and sibling copy with simulated foreground interactions
   await exerciseDecisions(page, bridge, expect);
 });
 
+test('Language groups optional subjects under the observed domain', async ({ page }) => {
+  const { startDiscussion } = await import('../fixtures/language-decisions.mjs');
+  const { set } = await startDiscussion(page, bridge);
+  set('ready_for_review', { concept: { name: '첫 이름', id: 'existing', subdomain: '사용자' } });
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture;
+    const { observation } = await window.languageCall({ operation: 'observe' });
+    f.sessions.get('pty-1').control.observation.language_run = observation.language_run;
+    await f.publish('pty-1');
+    const send = window.languageCall;
+    window.languageCall = async request => {
+      const reply = await send(request);
+      if (request.action === 'list') {
+        const doc = JSON.parse(reply.document.content);
+        doc.concepts.push({ ...doc.concepts[0], id: 'plain', name: 'Plain', subject: {} });
+        reply.document.content = JSON.stringify(doc);
+      }
+      return reply;
+    };
+  });
+  const trigger = page.locator('.quick-grid [name=product]');
+  await expect(trigger).toHaveAttribute('title', /system · 사용자 · 첫 이름.*existing/);
+  await expect(page.locator('.runner-row.active .runner-name')).toHaveText(/^Runner \d+$/);
+  await expect(page.locator('.runner-row.active .nav-row')).toHaveAttribute('title', /side · system · 사용자 · 첫 이름 · existing · New concept/);
+  await trigger.click();
+  await page.getByRole('button', { name: 'Language Concepts', exact: true }).click();
+  await page.getByRole('button', { name: 'Registered concepts · side' }).click();
+  const list = page.locator('.language-sheet');
+  await expect(list.getByRole('heading')).toHaveText(['system', '사용자']);
+  await expect(list.locator('.concept-group .concept-group .language-row')).toContainText('첫 이름');
+  await expect(list.locator('.language-row[aria-current=true]')).toContainText('✓');
+  await expect(list.locator('.concept-group > .concept-children > .language-row').first()).toContainText('Plain');
+});
+
 test('Language reuses lists by source Product until explicit refresh', async ({ page }) => {
   const { startDiscussion } = await import('../fixtures/language-decisions.mjs');
   const { calls, set } = await startDiscussion(page, bridge);

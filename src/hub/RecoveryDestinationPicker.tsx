@@ -70,7 +70,7 @@ export function useRecoveryDestination(candidate?: Candidate) {
           return <label key={tab} data-runner-id={tab}>
             <input type="radio" name="recovery-tab" disabled={!!reason || !connection}
               checked={!!current && selected === row && !reason} onChange={() => connection && choose({ tab, connection })} />
-            <span className="recovery-identity" title={row.name}><RunnerTabContent runner={row} /></span>
+            <span className="recovery-identity" title={row.name}><RunnerTabContent runner={row} context={row.productLabel} /></span>
             <span className="recovery-account">
               {mode && <><WorkloadIcon name={modeIcon(mode)} />{runModeLabel(mode)}</>}
               {account && <span title={account}>{account}</span>}

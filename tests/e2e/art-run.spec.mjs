@@ -64,7 +64,8 @@ for (const selection of ['', ' main', ' minigame', ' main minigame']) {
     await expect(menu).toContainText('ref.png');
     await chooseQuick(page, 'Design', 'Full inspection');
     const expected = selection.trim().split(' ').join(' + ') || 'main + minigame';
-    await expect(quickField(page, 'Design')).toContainText(expected);
+    await expect(quickField(page, 'Design')).toHaveAttribute('title', new RegExp(expected.replace('+', '\\+')));
+    await expect(quickField(page, 'Design')).toContainText(expected.includes('+') ? 'main +1' : expected);
     expect(await page.evaluate(() => window.__nativeFixture.commands.map(c => c.command)))
       .toContain('/subject web-app-ui' + selection);
     await quickField(page, 'Design').click();

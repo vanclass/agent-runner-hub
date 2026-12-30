@@ -20,6 +20,9 @@ test('individual restart restores confirmed choices before returning to work', a
   await chooseQuick(page, 'Project / Target', 'Exact');
   await expect(quickField(page, 'Project / Target')).toHaveText(/^Exact/);
   const [source] = await evidence(page);
+  await page.locator('.runner-row .nav-row').press('F2');
+  await page.locator('.rename-row input').fill('Issue settings');
+  await page.locator('.rename-row input').press('Enter');
   await page.locator('textarea[data-instruction]').fill('keep this draft');
   await tabAction(page.locator('.runner-row'), 'ready');
   const read = await replacement(page, 0);
@@ -28,6 +31,7 @@ test('individual restart restores confirmed choices before returning to work', a
   await expect(quickField(page, 'Project / Target')).toHaveText(/^Exact/);
   await expect(quickField(page, 'Model')).toContainText('s2');
   await expect(page.locator('textarea[data-instruction]')).toHaveValue('keep this draft');
+  await expect(page.locator('.runner-name')).toHaveText('Issue settings');
   expect((await read()).work.filter(r => r.operation !== 'work.list')).toEqual([]);
   expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([]);
 });

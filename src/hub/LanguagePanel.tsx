@@ -1,5 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { ConceptGroup } from './QuickOption';
+import { languageOperation } from './subjectLabels';
 import { HubModal } from './HubModal';
 import { t, type MessageKey } from './i18n';
 import { record } from './runnerConfigContract';
@@ -75,6 +77,24 @@ function Concepts({ language, view, close }: Props & { close: () => void }) {
   const [subdomain, setSubdomain] = useState('');
   const [reason, setReason] = useState('');
   const [reading, show] = useState<LanguageDocument>();
+  const groups = new Map<string, Concept[]>([['', []]]);
+  for (const item of rows ?? []) {
+    const name = record(item.subject) && typeof item.subject.name === 'string' ? item.subject.name : '';
+    if (!groups.has(name)) groups.set(name, []);
+    groups.get(name)!.push(item);
+  }
+  function conceptRow(item: Concept) {
+    const current = !copy && view.concept?.id === item.id;
+    const detail = [display(item.scope), item.id, display(item.subject)].filter(Boolean).join(' · ');
+    return <label className="language-row" key={item.id} aria-current={current} title={detail}>
+      <input type="radio" name="concept" value={item.id} checked={item.id === id} onChange={() => {
+        select(item.id); show(undefined);
+        if (action === 'new' && supports('modify')) choose('modify');
+      }} />
+      <span><strong>{current && '✓ '}{item.name}</strong>{item.revision != null && ' · r' + item.revision}
+        <small>{display(item.scope)} · {item.id}</small></span>
+    </label>;
+  }
   const selected = rows?.find(item => item.id === id);
   const copy = action === 'copy';
   const destination = copy ? source : view.target.product;
@@ -94,7 +114,7 @@ function Concepts({ language, view, close }: Props & { close: () => void }) {
           <button key={op} aria-pressed={op === action} onClick={() => {
             if (copy !== (op === 'copy')) { select(''); setRows(undefined); }
             choose(op); show(undefined);
-          }}>{label(op)}</button>)}
+          }}>{op === action && <span aria-hidden="true">✓ </span>}{label(op)}</button>)}
       </div>
       {copy && <label>{label('source')}<select value={source} onChange={e => {
         setSource(e.target.value); select(''); setRows(undefined);
@@ -103,14 +123,11 @@ function Concepts({ language, view, close }: Props & { close: () => void }) {
       {copy && <p>{label('independent')}</p>}
       <button disabled={!supports('list')} onClick={list}>{label('list')} · {destination}</button>
       {rows?.length === 0 && <p>{label('empty')}</p>}
-      {rows?.map(item => <label className="language-row" key={item.id}>
-        <input type="radio" name="concept" value={item.id} checked={item.id === id} onChange={() => {
-          select(item.id); show(undefined);
-          if (action === 'new') choose('modify');
-        }} />
-        <span><strong>{item.name}</strong>{item.revision != null && ' · r' + item.revision} · {display(item.subject)}
-          <small>{display(item.scope)} · {item.id}</small></span>
-      </label>)}
+      {!!rows?.length && <ConceptGroup heading={view.domain}>
+        {Array.from(groups, ([key, items]) => key
+          ? <ConceptGroup key={key} heading={key}>{items.map(conceptRow)}</ConceptGroup>
+          : items.map(conceptRow))}
+      </ConceptGroup>}
       {selected && !copy && <div className="language-actions">{['inspect', 'exact'].filter(supports).map(op =>
         <button key={op} onClick={async () => show(await language.read(view,
           { operation: 'language.subject', action: op, id }))}>{label(op === 'exact' ? 'record' : op)}</button>)}</div>}
@@ -160,8 +177,8 @@ function Discussion({ language, view, leave, status }: Props & { leave: () => vo
   return <div className="language-discussion">
     <div className="language-actions">
       <strong>{target.product}</strong>
-      {concept && <span>{[concept.name, concept.revision != null && 'r' + concept.revision,
-        concept.subdomain, view.operation && label(view.operation)].filter(Boolean).join(' · ')}</span>}
+      {concept && <span>{[view.domain, concept.subdomain, concept.name, concept.revision != null && 'r' + concept.revision,
+        languageOperation(view.operation)].filter(Boolean).join(' · ')}</span>}
       <span role="status">{status}{language.progress && ' · ' + label(language.progress)}</span>
       <details><summary>{label('identity')}</summary>
         <code>{[target.project, target.product_id, concept?.id, view.discussion_run_id, proposal,
@@ -205,9 +222,10 @@ export function languageSetting(language: RunnerLanguage, leave: () => void) {
   const published = view?.publication;
   const verified = view?.state !== 'completed' || published?.outcome === 'published' && !!published.revision && !!published.sha256;
   const status = view ? label(verified ? view.state : 'unverified') : label(language.available ? 'unverified' : 'unsupported');
-  const value = [language.error || view?.blocker ? '⚠' : '', status, language.progress && label(language.progress),
-    view?.concept?.name].filter(Boolean).join(' · ');
-  return { label: label('title'), value, contents: <LanguagePanel language={language} leave={leave} status={status} /> };
+  const value = [language.error || view?.blocker ? '⚠' : '', view?.domain, view?.concept?.subdomain,
+    view?.concept?.name, languageOperation(view?.operation), status, language.progress && label(language.progress)].filter(Boolean).join(' · ');
+  const fullValue = [value, view?.concept?.id !== view?.concept?.name && view?.concept?.id].filter(Boolean).join(' · ');
+  return { label: label('title'), value, fullValue, contents: <LanguagePanel language={language} leave={leave} status={status} /> };
 }
 
 function LanguagePanel({ language, leave, status }: { language: RunnerLanguage; leave: () => void; status: string }) {

@@ -40,7 +40,23 @@
 }
 .quick-concepts button:disabled { color: var(--muted); }
 .quick-add-concept > summary { cursor: pointer; padding: 5px; }
+.concept-group { min-width: 0; overflow-wrap: anywhere; }
+.concept-heading {
+  margin-block-start: 6px;
+  padding: 5px 6px;
+  font-weight: 600;
+  background: var(--inset);
+  border-radius: 5px;
+}
+.concept-heading:has(button) { padding: 0; }
+.concept-heading .quick-option-label { font-weight: 600; }
+.concept-children { padding-inline-start: 14px; }
+.language-sheet .language-row[aria-current="true"] { background: var(--selected); color: var(--selected-text); }
 .quick-design { overflow-wrap: anywhere; white-space: pre-wrap; }
+.quick-operation { padding: 6px; outline-offset: -2px; }
+.quick-operation p { margin-block: 6px; }
+.quick-operation [role="alert"] { font-weight: 600; }
+.operation-current { padding: 6px; background: var(--selected); color: var(--selected-text); border-radius: 5px; }
 .quick-grid > button,
 .runner-quick-settings button.quick-option,
 .quick-popover form > button, .runner-quick-settings > button {

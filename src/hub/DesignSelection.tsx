@@ -1,4 +1,7 @@
 import { useState } from 'react';
+import { designOperation } from './subjectLabels';
+import { ConceptGroup, QuickOption } from './QuickOption';
+import { useDesignOperation } from './DesignOperation';
 import { confirmedCommand } from './RunnerCommands';
 import { errorText, HubError, msg, t, tr } from './i18n';
 import type { RunnerControl } from './runnerControl';
@@ -20,11 +23,7 @@ function individualChoices(domain: string, rows?: Subject[]) {
     .map(row => row.id.slice(domain.length + 1)) ?? [];
 }
 
-function operationLabel(id?: string | null) {
-  if (id === 'inspect') return t('quick.inspect');
-  if (id === 'inspect-with-correction') return t('quick.inspectCorrect');
-  return id;
-}
+type OperationStep = ReturnType<ReturnType<typeof useDesignOperation>['start']>;
 
 function ArtResult({ art, settled, interrupted }: { art: ArtObservation; settled: boolean; interrupted: boolean }) {
   if (!art.workload_id) return null;
@@ -41,16 +40,43 @@ function ArtResult({ art, settled, interrupted }: { art: ArtObservation; settled
 }
 
 export function ConceptOptions({ selection, close }: { selection: DesignSelection; close: () => void }) {
-  const { artMode, nextStage, subjects, domains, send, busy, reason } = selection;
-  if (busy || reason || artMode && !nextStage) return null;
-  return <>{domains?.map(({ id }) => {
-    const names = individualChoices(id, subjects);
-    if (!names.length || artMode && names.length < 2) return null;
-    return artMode ? <ArtCombination key={id} domain={id} names={names} send={send} />
-      : <AdditionalConcept key={id} domain={id} names={names} choose={argument => {
-        close();
-        send(argument);
-      }} />;
+  const { artMode, nextStage, subjects, send, busy, reason, changeOperation } = selection;
+  const step = useDesignOperation(close);
+  if (step.contents) return step.contents;
+  function choose(row: Subject, change = false) {
+    if (!change && row.id === selection.unchanged) return close();
+    if (!artMode && row.registered && row.id.includes(' ') && selection.interactive) {
+      send(row.id, step.start(row.id, change ? selection.operation : undefined));
+    } else {
+      if (!nextStage) close();
+      send(row.id);
+    }
+  }
+  const option = (row: Subject) => <div key={row.id}>
+    <QuickOption value={row.id} selected={selection.current === row.id}
+      label={(artMode && !nextStage && designOperation(row.id)) || row.label || row.id}
+      description={artMode ? undefined : [t(row.registered ? 'quick.existingDesign' : 'quick.newDesign'),
+        row.description].filter(Boolean).join(' · ')}
+      unavailable={busy || !!reason} onSelect={() => choose(row)} />
+    {changeOperation === row.id && <QuickOption action label={t('quick.changeDesignOperation')}
+      selected={false} unavailable={busy || !!reason} onSelect={() => choose(row, true)} />}
+  </div>;
+  if (artMode && !nextStage) return <>{selection.details}{subjects?.map(option)}</>;
+  const groups = new Map<string, Subject[]>();
+  for (const row of subjects ?? []) {
+    const domain = row.id.split(' ')[0];
+    if (!groups.has(domain)) groups.set(domain, []);
+    groups.get(domain)!.push(row);
+  }
+  return <>{selection.details}{Array.from(groups, ([domain, rows]) => {
+    const root = rows.find(row => row.id === domain);
+    const names = individualChoices(domain, rows);
+    return <ConceptGroup key={domain} heading={root ? option(root) : domain}>
+      {rows.filter(row => row !== root).map(option)}
+      {!busy && !reason && names.length > 0 && (artMode
+        ? names.length > 1 && <ArtCombination key={selection.key} domain={domain} names={names} send={send} />
+        : <AdditionalConcept key={selection.key} domain={domain} names={names} choose={id => { close(); send(id); }} />)}
+    </ConceptGroup>;
   })}</>;
 }
 
@@ -152,14 +178,16 @@ export function useDesignSelection(control: RunnerControl, follow: () => void, p
   const list = commands.subjectList;
   const stage = artMode ? list?.stage ?? art?.stage : undefined;
   const operation = art?.operation ?? undefined;
-  const value = artMode ? [current, identity, operationLabel(operation)].filter(Boolean).join(' · ') || undefined
-    : current && [drift.length ? '⚠' : '', current, identity,
-      design?.operation !== 'new' && design?.operation,
-      design?.registered ? t('quick.existingDesign') : t('quick.newDesign')].filter(Boolean).join(' · ');
+  const label = designOperation(design?.operation);
+  const describe = (concept?: string | null) => current && [drift.length ? '⚠' : '', current, concept, label,
+    !artMode && design?.registered && t('quick.existingDesign')].filter(Boolean).join(' · ');
+  const fullValue = describe(identity);
+  const names = artMode && identity ? identity.split(' + ') : [];
+  const value = names.length > 1 ? describe(names[0] + ' +' + (names.length - 1)) : fullValue;
   const diagnostic = failure?.key === key ? failure.detail
     : recovery && ['failure', 'rejected', 'not-sent'].includes(recovery.state)
       ? recovery.code || recovery.ownerStatus
-    : result && ['failure', 'rejected', 'not-sent'].includes(result.state)
+    : result && result.ownerStatus !== 'CANCELLED' && ['failure', 'rejected', 'not-sent'].includes(result.state)
       ? [result.code || result.ownerStatus, !artMode && t('quick.designFailed')].filter(Boolean).join(' · ') : undefined;
 
   const rows = commands.subjects;
@@ -167,7 +195,7 @@ export function useDesignSelection(control: RunnerControl, follow: () => void, p
     const entries = Object.entries(list?.concepts?.[row.id] ?? {}).filter(([id]) => conceptId(id));
     if (!entries.length) return [row];
     return entries.map(([name, item]) => ({
-      id: row.id + ' ' + name, label: row.id + ' · ' + name, registered: true,
+      id: row.id + ' ' + name, label: name, registered: true,
       description: scopeText(item),
     }));
   });
@@ -190,7 +218,7 @@ export function useDesignSelection(control: RunnerControl, follow: () => void, p
   const activeInspection = confirmed && stage === 'operation' && !art?.workload_id ? operation : undefined;
   const unchanged = artMode ? activeInspection : explicit ?? implicit;
 
-  function send(id?: string) {
+  function send(id?: string, step?: OperationStep) {
     if (busy || reason) return;
     setFailure(undefined);
     follow();
@@ -224,18 +252,20 @@ export function useDesignSelection(control: RunnerControl, follow: () => void, p
       return next.domain === domain && conceptIdentity(next) !== null
         && (!expected.length || conceptIdentity(next) === expected.sort().join(' + '));
     };
-    const action = id ? confirmedCommand(control, '/subject ' + id, available, currentScope, observed)
+    const action = id ? confirmedCommand(control, '/subject ' + id, available, currentScope, observed,
+      waiting => step?.observe(control.interactions, waiting))
       .then(valid => {
         if (valid && !observed()) throw new HubError(msg('quick.reviewAgain'));
       }) : commands.command('/subject --list', available);
     void action.catch(error => {
-      if (currentScope()) setFailure({ key, detail: tr(errorText(error)) });
-    });
+      if (currentScope() && !(step && commands.designResult?.ownerStatus === 'CANCELLED'))
+        setFailure({ key, detail: tr(errorText(error)) });
+    }).finally(() => step?.finish());
   }
 
   const proposal = !artMode && design?.proposal;
   const details = <div className="quick-design" role="status">
-    {current && <p>{design?.target?.project} · {value}{'\n'}{design?.concept}</p>}
+    {current && <p>{design?.target?.project} · {fullValue}{'\n'}{design?.concept}</p>}
     {!artMode && design?.inheritance_source && <p>{t('quick.inherit')} · {design.inheritance_source}</p>}
     {!artMode && design?.applicability && <p>{scopeText(design.applicability)}</p>}
     {proposal && <section>
@@ -267,6 +297,8 @@ export function useDesignSelection(control: RunnerControl, follow: () => void, p
   </div>;
   return { key, current: stage === 'operation' ? operation : implicit ?? [current, identity].filter(Boolean).join(' '),
     unchanged, changeOperation: explicit,
-    value, subjects, domains: rows?.filter(row => !row.id.includes(' ')),
+    value, fullValue, subjects, operation: label,
+    interactive: snapshot.features?.interaction?.version === 1 &&
+      ['interaction.observe', 'interaction.respond'].every(op => snapshot.features?.interaction?.operations.includes(op)),
     artMode, nextStage: artMode && stage === 'domain', send, details, busy, reason };
 }

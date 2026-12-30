@@ -1,6 +1,7 @@
 import { accountAvatarKey, isAccountAvatarKey } from './accountAvatars';
 import type { RunnerView } from './model';
 import { isSessionProvider } from './runnerConfigContract';
+import { designOperation, languageOperation } from './subjectLabels';
 import { conceptIdentity } from './runnerRunContract';
 import { observedSettings } from './runnerConfigDefaults';
 import type { ControlSnapshot } from './runnerControl';
@@ -37,13 +38,20 @@ export class RunnerTabIdentity {
       : observation.run_mode === 'language-run' ? observation.language_run
       : observation.run_mode === 'art-run' ? observation.art_run : undefined;
     const binding = subject?.target;
-    const productLabel = binding?.product && binding.product_id && observation.target.binding_state === 'bound'
+    const language = observation.run_mode === 'language-run' ? observation.language_run : undefined;
+    const context = binding?.product && binding.product_id && observation.target.binding_state === 'bound'
       && observation.target.owner === 'Project' && binding.project === observation.target.project
-      ? [binding.product, subject?.domain,
-        conceptIdentity(observation.run_mode === 'design-run' ? observation.design_run
-          : observation.run_mode === 'art-run' ? observation.art_run : undefined), subject?.operation].filter(Boolean).join(' · ') : undefined;
+      ? [binding.product, subject?.domain, language?.concept?.subdomain,
+        language ? language.concept?.name : conceptIdentity(observation.run_mode === 'design-run'
+          ? observation.design_run : observation.art_run),
+        language && language.concept?.id !== language.concept?.name && language.concept?.id].filter(Boolean).join(' · ') : undefined;
+    const operation = subject?.operation;
+    const operationLabel = language ? languageOperation : designOperation;
     this.display = {
-      provider, productLabel,
+      provider,
+      get productLabel() {
+        return context && [context, operationLabel(operation)].filter(Boolean).join(' · ');
+      },
       accountIdentity: identity && isAccountAvatarKey(accountAvatarKey(identity)) ? identity : undefined,
     };
   }

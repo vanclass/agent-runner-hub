@@ -33,13 +33,17 @@ export function commandNamed(snapshot: ControlSnapshot, text: string) {
 }
 
 export async function confirmedCommand(control: Pick<RunnerControl, 'commands' | 'when' | 'fresh'>,
-  command: string, available: () => boolean, current: () => boolean, observed: () => boolean) {
+  command: string, available: () => boolean, current: () => boolean, observed: () => boolean,
+  onDecision?: (waiting: () => boolean) => void) {
   const attempt = await control.commands.command(command, available);
   const settled = () => !current() || attempt.state !== 'pending' || undefined;
   const choosing = () => (command === '/clear' || attempt.designEpoch !== undefined) && attempt.result?.state === 'pending-interaction';
   await control.when(() => settled() || choosing() || undefined, controlTiming.completionMs);
   // Runner suspends its command deadline while the user owns the picker.
-  if (!settled() && choosing()) await control.when(settled);
+  if (!settled() && choosing()) {
+    onDecision?.(() => !settled() && choosing() && control.commands.designResult === attempt.result);
+    await control.when(settled);
+  }
   if (!current()) return false;
   const result = attempt.result;
   if (attempt.state !== 'completed' || result?.command !== command || result.state !== 'accepted'
