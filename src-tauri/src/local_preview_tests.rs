@@ -85,7 +85,7 @@ fn selected_originals_and_failures() {
       encoder.write_header().unwrap().write_image_data(&[31,87,201,255,255,0,0,255]).unwrap(); }
     fs::write(&path, &bytes).unwrap();
     match read(path.to_str().unwrap().into()) {
-        Preview::Image { path: identity, base64, mime: "image/png" } => {
+        Preview::Image { path: identity, base64, mime: "image/png", .. } => {
             assert_eq!(identity, path.to_str().unwrap()); assert_eq!(STANDARD.decode(base64).unwrap(), bytes);
         }
         value => panic!("Unexpected {value:?}"),
@@ -203,7 +203,7 @@ fn selected_images(root: &std::path::Path) {
         let original = fs::read(fixtures.join(source)).unwrap();
         let path = root.join(name);
         fs::write(&path, &original).unwrap();
-        let Preview::Image { path: identity, base64, mime } = read(path.to_str().unwrap().into()) else {
+        let Preview::Image { path: identity, base64, mime, .. } = read(path.to_str().unwrap().into()) else {
             panic!("Failed to read {name}");
         };
         assert_eq!(path.to_str().unwrap(), identity);

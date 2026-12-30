@@ -42,7 +42,11 @@ test('gallery follows work identity and visible demand in the mounted Runner log
     const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
     window.reads = [];
     window.fullscreen = false;
-    bridge.invoke = async (name, args) => {
+    bridge.invoke = async (name, args, options) => {
+      if (name === 'image_output') {
+        window.exported = JSON.parse(atob(options.headers['x-image']));
+        return;
+      }
       if (name === 'plugin:window|is_fullscreen') return window.fullscreen;
       if (name === 'plugin:window|set_fullscreen') {
         window.fullscreen = args.value;
@@ -146,6 +150,16 @@ test('gallery follows work identity and visible demand in the mounted Runner log
   await page.keyboard.press('F11');
   await expect.poll(() => page.evaluate(() => window.fullscreen)).toBe(true);
   await expect(viewer).toHaveAttribute('data-image-fullscreen', 'true');
+  await viewer.locator('.focused-image-viewport').click({ button: 'right' });
+  await expect(viewer.getByRole('menuitem')).toHaveCount(11);
+  await page.keyboard.press('Escape');
+  await expect(viewer.getByRole('menu')).toBeHidden();
+  await expect(viewer).toHaveAttribute('data-image-fullscreen', 'true');
+  await page.keyboard.press('Control+c');
+  const rotated = await viewer.locator('img').evaluate(img => ({ width: img.naturalHeight, height: img.naturalWidth }));
+  await expect.poll(() => page.evaluate(() => window.exported)).toEqual({ action: 'copy', ...rotated });
+  await page.keyboard.press('Control+s');
+  await expect.poll(() => page.evaluate(() => window.exported)).toEqual({ action: 'save', mime: 'image/png' });
   const transformed = () => viewer.locator('img').evaluate(image => {
     const bounds = image.getBoundingClientRect();
     return [image.src, bounds.width, bounds.height];

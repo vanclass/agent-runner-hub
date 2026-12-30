@@ -3,6 +3,9 @@ use std::{fs::File, io::Read, path::Path, sync::OnceLock};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "native-io")]
+#[path = "image_output.rs"]
+pub(crate) mod output;
 #[path = "local_archive.rs"]
 mod archive;
 #[path = "agent_reference_image.rs"]
@@ -48,7 +51,7 @@ const MAX_TEXT_BYTES: usize = 1024 * 1024;
 #[derive(Serialize, Debug)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Preview {
-    Image { path: String, base64: String, mime: &'static str },
+    Image { path: String, base64: String, mime: &'static str, original_digest: Option<String> },
     Text { path: String, text: String },
     Pdf { path: String, base64: String },
     Archive { path: String, entries: Vec<archive::Entry> },
@@ -113,8 +116,13 @@ fn read_text(path: &str) -> Result<Preview, &'static str> {
 fn read_image(path: &str, format: &'static Format) -> Result<Preview, &'static str> {
     let mime = format.mime.as_deref().ok_or("unsupported")?;
     let bytes = read_bounded(path, MAX_FILE_BYTES)?;
+    let original_digest = format.preview_mime.as_ref().map(|_| {
+        use sha2::{Digest, Sha256};
+        format!("{:x}", Sha256::digest(&bytes))
+    });
     let bytes = image::decode(bytes, mime, MAX_FILE_BYTES)?;
     Ok(Preview::Image {
+        original_digest,
         path: path.into(),
         base64: STANDARD.encode(bytes),
         mime: format.preview_mime.as_deref().unwrap_or(mime),

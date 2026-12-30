@@ -224,6 +224,80 @@ export function registerPreviewViews({ test, expect, ready, drop }) {
     await expect(table.getByRole('rowheader')).toHaveText('101');
     expect(await table.locator('td').allTextContents()).toEqual(['', '', 'last', '']);
   }
+  test('image actions keep full pixels and source independent of viewport', async ({ page }) => {
+    await setup(page);
+    const pixels = Buffer.alloc(6 * 4);
+    pixels.set([255, 0, 0, 128]);
+    pixels.set([0, 0, 255, 255], 20);
+    const original = PNG.sync.write({ width: 3, height: 2, data: pixels });
+    await page.evaluate(base64 => {
+      const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+      window.outputs = [];
+      window.files = [];
+      native.invoke = async (command, args, options) => {
+        if (command === 'local_file_preview') return { kind: 'image', mime: 'image/png', path: args.path, base64 };
+        if (command === 'image_source') {
+          if (args.reveal) window.files.push(args.path);
+          return;
+        }
+        if (command === 'agent_reference_open') { window.files.push(args.reference.target); return; }
+        if (command === 'plugin:clipboard-manager|write_text') { window.files.push(args.text); return; }
+        if (command === 'image_output') {
+          if (window.failCopy) throw Error('clipboard unavailable');
+          window.outputs.push({ ...JSON.parse(atob(options.headers['x-image'])), data: [...args] });
+          return;
+        }
+        return invoke(command, args, options);
+      };
+    }, original.toString('base64'));
+    await drop(page, ['/fixture/사진.png']);
+    await page.getByRole('button', { name: 'Open attachment 사진.png', exact: true }).click();
+    const viewport = page.locator('.focused-image-viewport');
+    const menu = page.getByRole('menu');
+    await expect(viewport.locator('img')).toHaveJSProperty('naturalWidth', 3);
+    await viewport.click({ button: 'right', position: { x: 5, y: 6 } });
+    await expect(menu.getByRole('menuitem')).toHaveCount(14);
+    for (const id of ['open', 'reveal', 'path']) {
+      await menu.locator('[data-context-item=' + id + ']').click();
+      await viewport.click({ button: 'right' });
+    }
+    expect(await page.evaluate(() => window.files)).toEqual(Array(3).fill('/fixture/사진.png'));
+    await page.keyboard.press('Escape');
+    await expect(menu).toBeHidden();
+    await page.keyboard.press('Shift+F10');
+    await expect(menu).toBeVisible();
+    await page.mouse.click(1, 1);
+    await expect(menu).toBeHidden();
+    await expect(viewport).toBeVisible();
+    await page.keyboard.press('Control+s');
+    await expect.poll(() => page.evaluate(() => window.outputs.length)).toBe(1);
+    expect(await page.evaluate(() => window.outputs[0])).toMatchObject({
+      action: 'save', path: '/fixture/사진.png', mime: 'image/png', data: [...original],
+    });
+    await page.keyboard.press('r');
+    await page.keyboard.press('Control+Equal');
+    await viewport.hover();
+    await page.mouse.down();
+    await page.mouse.move(150, 140);
+    await page.mouse.up();
+    const x = await viewport.getAttribute('data-x');
+    expect(Number(x)).not.toBe(0);
+    await viewport.click({ button: 'right' });
+    await menu.locator('[data-context-item=copy]').click();
+    await expect(viewport).toContainText('Image copied');
+    const rotated = [0,0,0,0, 255,0,0,128, 0,0,0,0, 0,0,0,0, 0,0,255,255, 0,0,0,0];
+    expect(await page.evaluate(() => window.outputs[1])).toMatchObject({
+      action: 'copy', width: 2, height: 3, data: rotated,
+    });
+    await page.keyboard.press('Control+s');
+    await expect.poll(() => page.evaluate(() => window.outputs.length)).toBe(3);
+    const saved = PNG.sync.read(Buffer.from(await page.evaluate(() => window.outputs[2].data)));
+    expect([saved.width, saved.height, ...saved.data]).toEqual([2, 3, ...rotated]);
+    await page.evaluate(() => { window.failCopy = true; });
+    await page.keyboard.press('Control+c');
+    await expect(viewport.getByRole('alert')).toContainText('clipboard access');
+    await expect(viewport).toHaveAttribute('data-x', x);
+  });
   for (const entry of [false, true]) {
     const label = entry ? 'Single Entry' : 'Runner';
     test('focused preview ' + label + ' animates GIF thumbnails and focused images', async ({ page }) => {

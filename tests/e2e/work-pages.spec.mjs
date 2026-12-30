@@ -1445,6 +1445,20 @@ test('Design Run keeps labeled mockups and their refinement together across remo
   const initial = await inspect();
   await articles.last().locator('.output-image-open').click();
   await expect(page.locator('.focused-image-viewport img')).toHaveAttribute('src', initial[2][0]);
+  await page.evaluate(() => {
+    const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    bridge.invoke = async (name, args, options) => {
+      if (name !== 'image_output') return invoke(name, args, options);
+      const meta = JSON.parse(atob(options.headers['x-image']));
+      window.imageResult = { ...meta, bytes: args.byteLength };
+    };
+  });
+  await page.locator('.focused-image-viewport').click({ button: 'right' });
+  await expect(page.locator('.focused-viewer [role=menuitem]')).toHaveCount(11);
+  await page.locator('[data-context-item=save]').click();
+  await expect.poll(() => page.evaluate(() => window.imageResult)).toMatchObject({ action: 'save', mime: 'image/png' });
+  await page.keyboard.press('Control+c');
+  await expect.poll(() => page.evaluate(() => window.imageResult)).toMatchObject({ action: 'copy', width: 304 });
   await page.keyboard.press('Escape');
   await page.setViewportSize({ width: 910, height: 630 });
   await page.evaluate(() => {

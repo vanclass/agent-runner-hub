@@ -59,5 +59,5 @@ export function useImageFullscreen(enabled: boolean) {
     if (!event.repeat) change(!requested.current);
     return true;
   }
-  return { active, failed, handle };
+  return { active, failed, handle, toggle: () => change(!requested.current) };
 }

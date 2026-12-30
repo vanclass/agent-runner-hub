@@ -41,6 +41,10 @@ pub fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
         hub_attach, hub_rendered, hub_detach, hub_checkpoint, pty_attach, pty_release, pty_promote,
         pty_resize, pty_ack, pty_close, local_file_preview,
         crate::local_reference::agent_reference_open, crate::local_reference::agent_reference_image,
+        #[cfg(feature = "native-io")]
+        crate::local_preview::output::image_output,
+        #[cfg(feature = "native-io")]
+        crate::local_preview::output::image_source,
         crate::hub_log::hub_log, crate::hub_instance::hub_instance_language,
         crate::notification_sounds::list_notification_sounds, crate::notification_sounds::read_notification_sound,
         crate::notification_sounds::open_notification_sound_folder,
@@ -72,6 +76,10 @@ pub fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
         pty::process_snapshot::hub_process_details,
         hub_attach, hub_detach, hub_checkpoint, pty_attach, pty_release, pty_promote, local_file_preview,
         crate::local_reference::agent_reference_open, crate::local_reference::agent_reference_image,
+        #[cfg(feature = "native-io")]
+        crate::local_preview::output::image_output,
+        #[cfg(feature = "native-io")]
+        crate::local_preview::output::image_source,
         crate::hub_log::hub_log,
         crate::hub_instance::hub_instance_language,
         crate::notification_sounds::list_notification_sounds, crate::notification_sounds::read_notification_sound,

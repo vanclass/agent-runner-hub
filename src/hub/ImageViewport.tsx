@@ -1,26 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { geometry, initialView, rotate, zoomBy, type Frame, type View } from './imageGeometry';
+import { geometry, initialView, zoomBy, type Frame, type View } from './imageGeometry';
+import { ImageMenu } from './ImageMenu';
+import type { ImageSource } from './imageOutput';
 
 function centered(view: View, zoom: View['zoom']): View {
   return { ...initialView, turns: view.turns, zoom };
 }
 
-function shortcut(event: KeyboardEvent, frame: Frame) {
-  if (event.altKey || event.metaKey || event.isComposing) return;
-  if (!event.ctrlKey) {
-    if (event.key.toLowerCase() === 'r') return (view: View) => rotate(frame, view, event.shiftKey ? -1 : 1);
-    return;
-  }
-  const center = { x: frame.width / 2, y: frame.height / 2 };
-  switch (event.key) {
-    case '0': return (view: View) => centered(view, 'fit');
-    case '1': return (view: View) => centered(view, 1);
-    case '=': case '+': return (view: View) => zoomBy(frame, view, 1.2, center);
-    case '_': case '-': return (view: View) => zoomBy(frame, view, 1 / 1.2, center);
-  }
-}
-
-export function ImageViewport({ url, name }: { url: string; name: string }) {
+export function ImageViewport({ name, ...source }: ImageSource & { name: string }) {
+  const { url } = source;
   const host = useRef<HTMLDivElement>(null);
   const [view, setView] = useState(initialView);
   const [frame, setFrame] = useState<Frame>();
@@ -47,15 +35,6 @@ export function ImageViewport({ url, name }: { url: string; name: string }) {
   const drag = useRef<{ id: number; x: number; y: number }>();
   useEffect(() => {
     const element = host.current!;
-    const dialog = element.closest('dialog')!;
-    const key = (event: KeyboardEvent) => {
-      if (!frame || (event.target as Element).closest('dialog') !== dialog) return;
-      const update = shortcut(event, frame);
-      if (!update) return;
-      event.preventDefault();
-      event.stopPropagation();
-      change(update);
-    };
     const wheel = (event: WheelEvent) => {
       event.preventDefault();
       event.stopPropagation();
@@ -66,10 +45,8 @@ export function ImageViewport({ url, name }: { url: string; name: string }) {
       const sensitivity = 0.0015;
       change(current => zoomBy(frame, current, Math.exp(-event.deltaY * sensitivity), point));
     };
-    dialog.addEventListener('keydown', key);
     element.addEventListener('wheel', wheel, { passive: false });
     return () => {
-      dialog.removeEventListener('keydown', key);
       element.removeEventListener('wheel', wheel);
     };
   }, [frame]);
@@ -80,6 +57,7 @@ export function ImageViewport({ url, name }: { url: string; name: string }) {
       if (event.button === 1) { event.preventDefault(); change(current => centered(current, 'fit')); }
     }}
     onPointerDown={event => {
+      if (!event.currentTarget.contains(event.target as Node)) return;
       if (event.button === 1) event.preventDefault();
       if (event.button !== 0) return;
       event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId);
@@ -100,6 +78,8 @@ export function ImageViewport({ url, name }: { url: string; name: string }) {
       }}
       style={transform && frame ? { ...frame.image, transform: transform.matrix.toString() } : undefined} />
     {!!feedback && transform && <output>{Number((transform.scale * 100).toFixed(2))}%</output>}
+    <ImageMenu host={host} source={source} frame={frame} turns={view.turns} change={change}
+      center={zoom => change(current => centered(current, zoom))} />
   </div>;
 }
 

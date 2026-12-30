@@ -69,7 +69,7 @@ export function ComposerAttachments({ selection, disabled, chooseFiles, children
   useEffect(() => {
     if (focusedTransientKey !== undefined) return () => selection.previews.release(focusedTransientKey);
   }, [selection, focusedTransientKey]);
-  const focusedThumbnail = focused && selection.thumbnail(focused);
+  const focusedThumbnail = focused?.thumbnail;
   const content = focusedThumbnail ? { kind: 'image' as const, url: focusedThumbnail }
     : focused && selection.previews.get(focused.key) || { kind: 'unavailable' as const, reason: 'unsupported' };
   return <div className="composer attachment-composer"

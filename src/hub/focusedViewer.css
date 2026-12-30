@@ -15,6 +15,13 @@
   background: var(--surface); color: var(--text); pointer-events: none;
   font: 600 14px/1.4 system-ui; font-variant-numeric: tabular-nums;
 }
+.focused-image-viewport .image-notice { bottom: auto; top: 12px; text-align: center; }
+.focused-viewer .image-menu-shield { position: fixed; inset: 0; z-index: 29; }
+.focused-viewer .hub-context-menu { width: max-content; }
+.focused-viewer .hub-context-menu-icon:empty { display: none; }
+.focused-viewer .hub-context-menu [role='menuitem'] > span:last-child {
+  display: flex; flex: 1; justify-content: space-between; gap: 24px;
+}
 .focused-viewer[open][data-image-fullscreen] {
   display: flex; flex-direction: column; box-sizing: border-box;
   width: 100vw; height: 100vh; max-width: none; max-height: none;
