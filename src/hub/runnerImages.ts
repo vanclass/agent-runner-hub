@@ -297,6 +297,40 @@ export class RunnerImages {
     });
     return () => releases.forEach(release => release());
   }
+  private canLoad(placement: Placement) {
+    return this.ready && this.supported && !this.blocked && !this.stopped
+      && (!placement.retired || placement.resource?.retained && this.canReadRetained);
+  }
+
+  async exportImage(content: { contentId: string }, signal: AbortSignal) {
+    const placement = imagePlacement(content);
+    if (!placement || signal.aborted) return;
+    const id = content.contentId;
+    const current = () => placement.retired ? placement.resource : this.resource(id);
+    const resident = current()?.preview.data;
+    if (resident) return resident;
+    const hide = this.show(id, placement);
+    let check!: () => void;
+    try {
+      return await new Promise<Blob | undefined>(resolve => {
+        check = () => {
+          const item = current();
+          if (signal.aborted || placement !== imagePlacement(content)) return resolve(undefined);
+          if (item?.preview.data) return resolve(item.preview.data);
+          if (!this.active || !this.canLoad(placement) || (!item && !this.discovering)
+            || item?.state === 'failed' || item?.state === 'unavailable') resolve(undefined);
+        };
+        placement.listeners.add(check);
+        signal.addEventListener('abort', check);
+        check();
+      });
+    } finally {
+      signal.removeEventListener('abort', check);
+      placement.listeners.delete(check);
+      hide?.();
+    }
+  }
+
   showGallery(item: OutputResource) {
     if (this.resource(item.imageId) === item) return this.show(item.imageId);
     if (item.retained) return this.showRetained(item);

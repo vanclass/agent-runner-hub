@@ -37,6 +37,7 @@ export class Preview {
 
   constructor(public live: (() => PreviewUse) | undefined, private readonly evicted: () => void) {}
 
+  get data() { return this.blob; }
   get size() { return this.blob?.size ?? 0; }
   get pinned() { return this.pins > 0; }
   get use() { return this.pinned ? 'required' : this.live?.(); }

@@ -1,3 +1,4 @@
+mod message_export;
 mod pty;
 #[cfg(windows)]
 #[path = "desktop_terminal/job.rs"]
@@ -32,6 +33,7 @@ pub fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
     #[cfg(windows)]
     let commands: fn(tauri::ipc::Invoke<R>) -> bool = tauri::generate_handler![runner_resolve, runner_observe, runner_refresh_observation, runner_command,
         installation_location::runner_location_read, installation_location::runner_location_save,
+        message_export::message_begin, message_export::message_append, message_export::message_finish,
         runner_presentation, runner_terminal_geometry, runner_feature, runner_reference, runner_images_list, runner_images_inventory, runner_image_read, runner_stage_clipboard, pty_open, pty_write,
         process_window::hub_process_update, process_window::hub_process_open, process_window::hub_process_subscribe,
         process_window::hub_process_pin, process_window::hub_process_settings, pty::process_snapshot::hub_process_snapshot,
@@ -64,6 +66,7 @@ pub fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
     let commands: fn(tauri::ipc::Invoke<R>) -> bool = tauri::generate_handler![runner_resolve, runner_observe, runner_command,
         installation_location::runner_location_read, installation_location::runner_location_save,
         runner_presentation, runner_feature, runner_reference, runner_stage_clipboard, pty_open, pty_write, pty_resize, pty_ack, pty_close,
+        message_export::message_begin, message_export::message_append, message_export::message_finish,
         process_window::hub_process_update, process_window::hub_process_open, process_window::hub_process_subscribe,
         process_window::hub_process_pin, process_window::hub_process_settings, pty::process_snapshot::hub_process_snapshot,
         pty::process_snapshot::hub_process_details,

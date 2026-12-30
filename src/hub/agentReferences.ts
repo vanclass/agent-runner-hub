@@ -37,6 +37,20 @@ export function agentReference(original: string, raw: string): AgentReference | 
     return { kind: 'relative', original, target: original };
 }
 
+export function agentImageKey(href: string, raw: string) {
+  const ref = agentReference(href, raw);
+  return ref?.kind === 'local' ? localReferenceKey(ref.target) : undefined;
+}
+
+// A rejected or reserved generated destination cannot become an ordinary file read.
+export function ordinaryImageReference(href: string, raw: string, protectedKeys: ReadonlySet<string>,
+  protectedImages?: ReadonlySet<string>) {
+  if (protectedImages?.has(raw)) return;
+  const ref = agentReference(href, raw);
+  if (ref?.kind === 'local' && protectedKeys.has(localReferenceKey(ref.target))) return;
+  return ref;
+}
+
 export function plainAgentPath(text: string) {
   // Deliberately omit shell arguments, spaces and ambiguous
   // punctuation. Explicit Markdown destinations handle those cases.

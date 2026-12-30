@@ -1,4 +1,5 @@
 import { Fragment, memo, useMemo, type ComponentType } from 'react';
+import { MessageFooter } from './MessageFooter';
 import { GeneratedImageOutput } from './GeneratedImageOutput';
 import { richRenderers } from './RichOutput';
 import { parseDocument, renderParsedDocument } from './markdownDocument';
@@ -8,15 +9,17 @@ import { historySource, type HistoryPage } from './runnerPageHistory';
 import type { HistoryImages } from './runnerPageImages';
 import { TerminalLine } from './TerminalLine';
 import type { Block } from './pageContent';
-import { agentReference, localReferenceKey, plainAgentPath } from './agentReferences';
+import { agentImageKey, agentReference, ordinaryImageReference, plainAgentPath } from './agentReferences';
+import type { Message } from './messageExport';
 import { AgentReferenceView } from './AgentReferenceView';
 import { previewFormat } from './previewCatalog';
 
 type Props = { content: Content; copy: (text: string) => void; fallback: React.ReactNode;
   readMarkdown?: Block['readMarkdown'] };
 
-function agentDocument(source: string, copy: Props['copy'], images?: Content['images'],
-  tokens = parseDocument(source), blockOrdinaryImages?: boolean, protectedImages?: ReadonlySet<string>) {
+function agentDocument(message: Message, copy: Props['copy'], reconstructed = false) {
+  const { source, readMarkdown, images, blockOrdinaryImages, protectedImages } = message;
+  const tokens = readMarkdown ? readMarkdown() : parseDocument(source);
   const document = renderParsedDocument(tokens, text =>
     <button type="button" className="code-copy" aria-label={t('preview.copy')} title={t('preview.copy')}
       onClick={() => copy(text)}>⧉</button>, images,
@@ -34,29 +37,25 @@ function agentDocument(source: string, copy: Props['copy'], images?: Content['im
           {value.slice(end)}
         </>;
       },
-      imageKey(href, raw) {
-        const reference = agentReference(href, raw);
-        return reference?.kind === 'local' ? localReferenceKey(reference.target) : undefined;
-      },
+      imageKey: agentImageKey,
       image: blockOrdinaryImages ? undefined : (href, label, raw, protectedKeys) => {
-        if (protectedImages?.has(raw)) return <span>{raw}</span>;
-        const reference = agentReference(href, raw);
-        if (reference?.kind === 'local' && protectedKeys.has(localReferenceKey(reference.target))) return <span>{raw}</span>;
+        const reference = ordinaryImageReference(href, raw, protectedKeys, protectedImages);
         return reference?.kind === 'local' && previewFormat(reference.target)?.category === 'image'
           ? <AgentReferenceView reference={reference} copy={copy} inline>{label}</AgentReferenceView>
           : reference && reference.kind !== 'web'
             ? <AgentReferenceView reference={reference} copy={copy}>{raw}</AgentReferenceView> : <span>{raw}</span>;
       },
     });
-  return document && <article className="preview-markdown output-message">
-    {images && <button type="button" className="code-copy" title={t('preview.copy')}
-      aria-label={t('preview.copy')} onClick={() => copy(source)}>⧉</button>}
-    {document}
+  if (!document && reconstructed) return;
+  return <article className="preview-markdown output-message">
+    {document ?? <pre>{source}</pre>}
+    <MessageFooter message={message} />
   </article>;
 }
 
 const AgentMessage = memo(function AgentMessage({ content, copy, fallback, readMarkdown }: Props) {
-  return useMemo(() => agentDocument(content.text, copy, content.images, readMarkdown?.(), content.blockOrdinaryImages),
+  return useMemo(() => agentDocument({ source: content.text, images: content.images, readMarkdown,
+    blockOrdinaryImages: content.blockOrdinaryImages }, copy),
     [content, copy, readMarkdown]) ?? fallback;
 });
 
@@ -82,8 +81,9 @@ export function historyOutput(history: HistoryPage, copy: Props['copy'], suffix:
   }
   for (const message of history.messages ?? []) {
     const source = historySource(history, message);
-    const document = source?.trim() && agentDocument(source, copy, images?.inline.get(message.start),
-      undefined, images?.unmatchedInline, images?.protectedImages.get(message.start));
+    const document = source?.trim() && agentDocument({ source, images: images?.inline.get(message.start),
+      blockOrdinaryImages: images?.unmatchedInline, protectedImages: images?.protectedImages.get(message.start) },
+      copy, !message.markdown);
     if (!document) continue;
     const start = message.start;
     figuresThrough(start);

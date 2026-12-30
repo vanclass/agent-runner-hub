@@ -108,6 +108,31 @@ function resource(path: string) {
   return item;
 }
 
+export async function exportReferenceImage(path: string, signal: AbortSignal) {
+  const item = resource(path);
+  if (item.preview.data) return item.preview.data;
+  const hide = item.show(true);
+  let unsubscribe: (() => void) | undefined;
+  let done!: () => void;
+  try {
+    await new Promise<void>(resolve => {
+      done = resolve;
+      const check = () => {
+        if (signal.aborted || item.preview.data || item.value?.kind === 'unavailable' && !pending.has(item))
+          resolve();
+      };
+      unsubscribe = item.subscribe(check);
+      signal.addEventListener('abort', done);
+      check();
+    });
+    return item.preview.data;
+  } finally {
+    signal.removeEventListener('abort', done);
+    unsubscribe?.();
+    hide();
+  }
+}
+
 export function readReferenceImage(path: string) {
   return resources.get(localReferenceKey(path))?.value;
 }

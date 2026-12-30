@@ -122,6 +122,14 @@ The [native feature](../../src-tauri/src/desktop_terminal/issue_reports.rs) admi
 
 Copy feedback belongs to the selected report. The owner rechecks page, connection, metadata and dismissal after the read and after clipboard confirmation. Changing pages or dismissing a pending report cannot revoke an already submitted clipboard write. The [renderer checks](../../tests/e2e/report-controls.mjs) exercise the UI with a simulated native bridge.
 
+#### Agent message export
+
+The [message renderer](../../src/hub/outputRenderers.tsx) gives intermediate and final Agent bodies the same [footer](../../src/hub/MessageFooter.tsx). The committed live block or historical message owns its source and placements. Legacy history can supply only the text and inline code recoverable from the recorded Agent range. Separate completion records and image figures do not extend the message. Code block and selection copy keep their own text operations.
+
+[Conversion](../../src/hub/messageExport.tsx) runs on demand. Markdown goes directly to the clipboard text representation or UTF-8 file. Rich copy and HTML save use the shared inert Markdown renderer with static links, escaped markup and ordered image slots. Only matched generated placements can request their verified resources. Ordinary local images use the reference reader subject to the same binding exclusions. Remote or inaccessible images retain their Markdown and produce one partial result.
+
+The [desktop adapter](../../src-tauri/src/desktop_terminal/message_export.rs) keeps each draft in the initiating window. Binary images arrive one at a time and become data URLs. Save As stages beside the chosen file until publication. Clipboard publication needs the whole rich fragment in memory. Windows adds HTML Format to Unicode text under one clipboard lock. The macOS Native I/O path supplies HTML and alternate text to the clipboard plugin. Receiving applications choose a format and may discard embedded images. Reader replacement abandons unfinished preparation and removes local feedback. A submitted native commit may still complete.
+
 #### Agent Markdown references
 
 Live and restored Agent messages add actions for explicit absolute local paths, local file URIs and HTTP(S) links. Labels retain their Markdown formatting. Angle destinations allow literal spaces and punctuation in paths. Plain absolute paths become actionable only in unambiguous file references, such as a standalone absolute file path or a path introduced by “See” or “Path:”. Inline code and fenced examples stay inert. The current message and history contracts supply no per-message base directory, so a relative file reference can be copied after activation.

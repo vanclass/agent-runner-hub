@@ -1,4 +1,22 @@
 {
+  "messageExport": {
+    "rawCopy": "Formatting unavailable. Copied the source.",
+    "rawSave": "Formatting unavailable. Saved the source in HTML.",
+    "copy": "Copy message",
+    "save": "Save message",
+    "markdown": "Save as Markdown",
+    "markdownHint": ".md · Source and image paths",
+    "html": "Save formatted document",
+    "htmlHint": ".html · Embedded images, one file",
+    "copying": "Copying message…",
+    "saving": "Saving document…",
+    "copyError": "Couldn’t copy the message.",
+    "textOnly": "Only the Markdown was copied.",
+    "saveError": "Couldn’t save the document.",
+    "copyPartial": "Copied without some images.",
+    "savePartial": "Saved without some images.",
+    "saved": "Document saved."
+  },
   "godot": {
     "title": "Godot Engine Management",
     "choose": "Choose Godot engine",

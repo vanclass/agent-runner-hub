@@ -1,4 +1,5 @@
 import { test, expect, transport, configure, create, activePty, useRunnerTestSettings } from './runner-test-setup.mjs';
+import { checkMessage, recordMessages } from './message-export.mjs';
 import { completedMarkdown } from './completed-markdown.mjs';
 import { generatedFixture } from './generated-image-fixture.mjs';
 import { tabAction } from './runner-tab-actions.mjs';
@@ -916,7 +917,7 @@ async function imagePage(page, order, { delayed = false, invalid = false, fail =
       return result;
     };
     const design = images[0]?.source === 'design-run.mockup';
-    const owner = direct ? { run_mode: 'direct-run', session_id: 's', direct_generation_id: 'g' }
+    const owner = direct ? { run_mode: direct === 'pure' ? 'pure-direct-run' : 'direct-run', session_id: 's', direct_generation_id: 'g' }
       : issue ? { run_mode: 'issue-run' }
       : art ? { run_mode: 'art-run', role_id: 'art_surveyor',
       workload_name: 'inspection', subagent_run_id: 'run', original_session_id: 'session' }
@@ -1041,6 +1042,7 @@ test('cold v2 transcript preserves progress, Markdown, and the mixed reader on d
   await expect(reader.locator('strong')).toHaveCount(2);
   await expect(reader.locator('th')).toHaveCount(3);
   await expect(reader.locator('h1')).toHaveText('한글 😊');
+  await expect(reader.locator('.message-footer')).toHaveCount(2);
   await expect(reader.locator('blockquote')).toHaveText('quote');
   await expect(reader.locator('hr')).toHaveCount(1);
   await expect(reader.locator('pre')).toContainText('let a');
@@ -1276,6 +1278,7 @@ test('IssueRun Plan Reviewer messages remain readable live and after recovery', 
   const reader = page.locator('.mixed-output');
   async function check() {
     await expect(reader.locator('h2')).toHaveText(messages.map(() => 'Agent · Plan Reviewer'));
+    await expect(reader.locator('.message-footer')).toHaveCount(messages.length);
     const rows = messages.flatMap(message => message.split('\n\n').slice(1));
     await expect(reader.locator('p')).toHaveText(rows);
     for (const item of await reader.locator('h2, p').all()) await expect(item).toBeVisible();
@@ -1456,6 +1459,22 @@ test('Design Run keeps labeled mockups and their refinement together across remo
   expect(await page.evaluate(() => window.pagesTest.reads.length)).toBe(2);
 });
 
+test('whole Agent message exports offscreen placements and standalone formatting', async ({ page }, testInfo) => {
+  const generated = '![generated](C:/bound.png)';
+  const ordinary = Array.from({ length: 9 }, (_, i) => '![local](C:/local' + i + '.png)');
+  const markdown = ['## 한글 🌐', generated, ...ordinary, ordinary[0], '![missing](C:/missing.png)',
+    '> *quote*', '- **bold**', '[Link](https://example.com/path)', '[blocked](javascript:alert)',
+    '<script>inert</script>', '|a|b|\n|---|---|\n|1|2|', '~~~js\nok()\n~~~',
+    'Long message. '.repeat(700) + 'End'].join('\n\n');
+  await imagePage(page, [null], { markdown, references: occurrences(markdown, generated, 0),
+    inventorySize: 1, delayed: true, cold: true, direct: true });
+  await recordMessages(page);
+  await page.evaluate(() => window.pagesTest.send(window.pagesTest.publishImages()));
+  await expect(page.locator('.message-footer')).toBeVisible();
+  expect(await page.evaluate(() => window.exportsTest.drafts)).toEqual([]);
+  await checkMessage(page, markdown, testInfo);
+});
+
 test('Agent images follow exact fragmented Unicode spans and share completion previews', async ({ page }) => {
   const names = ['솔', '미라', '루나'];
   const traits = ['햇빛을 모으는 숲의 수호자', '별을 따라 길을 찾는 탐험가', '달빛으로 상처를 돌보는 치유사'];
@@ -1482,13 +1501,10 @@ test('Agent images follow exact fragmented Unicode spans and share completion pr
   await expect(article.locator('table')).toHaveCount(4);
   await expect(article.locator('blockquote strong')).toHaveCount(3);
   for (const expression of portraits) await expect(article).not.toContainText(expression);
-  await page.evaluate(() => {
-    const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
-    bridge.invoke = (name, args) => name === 'plugin:clipboard-manager|write_text'
-      ? Promise.resolve(window.copiedSource = args.text) : invoke(name, args);
-  });
-  await article.locator('.code-copy').click();
-  await expect.poll(() => page.evaluate(() => window.copiedSource)).toBe(markdown);
+  await recordMessages(page);
+  await article.getByRole('button', { name: 'Copy message' }).click();
+  await expect.poll(() => page.evaluate(() => window.exportsTest.drafts[0]?.markdown)).toBe(markdown);
+  await expect.poll(() => page.evaluate(() => window.exportsTest.results[0]?.split('data:image/').length)).toBe(5);
   const urls = await page.locator('figure img').evaluateAll(nodes => nodes.map(n => n.src));
   const inspect = () => article.locator('img').evaluateAll(nodes => nodes.map(n => n.src));
   expect(await inspect()).toEqual([urls[1], urls[2], urls[0], urls[1]]);
@@ -1592,6 +1608,10 @@ test('file-backed Work placements survive the workspace round trip and read on d
   const restored = page.locator('.mixed-output');
   await expect(restored.locator('.output-message img').first()).toHaveJSProperty('naturalWidth', 2);
   await expect(restored.getByAltText('Ordinary photo')).toHaveJSProperty('naturalWidth', 2);
+  await recordMessages(page);
+  await restored.getByRole('button', { name: 'Copy message' }).click();
+  await expect.poll(() => page.evaluate(() => window.exportsTest.results[0]?.split('data:image/').length)).toBe(3);
+  expect(await page.evaluate(() => window.exportsTest.reads)).toEqual([]);
   await expect(restored.locator('figure img')).toHaveJSProperty('naturalWidth', 2);
   await restored.getByRole('button', { name: 'Saved notes' }).click();
   await expect(page.locator('dialog[open]')).toContainText('Reopened from the original reference');
@@ -2314,6 +2334,31 @@ test('WG2 scroll restores verified Markdown under shared encoded pressure', asyn
   const settled = await usage();
   await inspect(0);
   expect((await usage()).reads).toBe(settled.reads);
+  // Count raw transfers without creating a second, encoded 300+ MiB test document.
+  await page.evaluate(() => {
+    const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    const stats = window.pressure.exported = { images: 0, bytes: 0 };
+    bridge.invoke = async (name, args, options) => {
+      if (name === 'message_begin') { stats.start = performance.now(); return 1; }
+      if (name === 'message_append') {
+        if (options.headers.has('x-image')) { stats.images++; stats.bytes += args.byteLength; }
+        return;
+      }
+      if (name === 'message_finish') {
+        stats.ms = performance.now() - stats.start;
+        stats.commit = args.commit;
+        return;
+      }
+      return invoke(name, args, options);
+    };
+  });
+  await page.locator('.mixed-output[aria-hidden=false] .message-footer button').first().evaluate(el => el.click());
+  await expect.poll(() => page.evaluate(() => window.pressure.exported.commit), { timeout: 30000 }).toBe(true);
+  const exported = await page.evaluate(() => window.pressure.exported);
+  console.log('Export binary transfers', exported);
+  expect(exported.images).toBe(expressions.length);
+  expect(exported.bytes).toBe(bytes * expressions.length);
+  expect((await usage()).bytes).toBeLessThanOrEqual(256 * 1024 ** 2);
   await page.evaluate(id => window.__nativeFixture.notify(id, 'generated_images.changed',
     { images: [], incomplete: null }), pty);
   await expect.poll(async () => (await usage()).bytes).toBe(0);
@@ -2406,6 +2451,40 @@ test('WG2 live owners share capacity, release overflow and preserve a stopped la
   });
   expect(result).toEqual({ overflow: [10, 10, 20], isolated: true, reduced: [6, 10, true],
     retained: true, released: true, oversized: 272, after: 0, reads: 30 });
+});
+
+test('Claude Pure Direct message footer confirms copy and reports failure', async ({ page }) => {
+  const markdown = '## 안녕하세요 🌐\n\n**details**\n\n~~~\nok()\n~~~';
+  const { pty } = await imagePage(page, [null], { direct: 'pure', delayed: true, markdown });
+  await recordMessages(page);
+  await page.evaluate(async id => {
+    const session = window.__nativeFixture.sessions.get(id);
+    session.control.observation.selection.agent_id = 'claude';
+    await window.__nativeFixture.publish(id);
+    await window.pagesTest.send(window.pagesTest.publishImages());
+  }, pty);
+  const copy = page.getByRole('button', { name: 'Copy message' });
+  await expect(copy).toBeVisible();
+  const path = copy.locator('path');
+  const original = await path.getAttribute('d');
+  await copy.click();
+  await expect(path).not.toHaveAttribute('d', original);
+  expect(await page.evaluate(() => window.exportsTest.drafts[0].markdown)).toBe(markdown);
+  await expect(path).toHaveAttribute('d', original);
+  await page.evaluate(() => window.exportsTest.fail = true);
+  await copy.click();
+  await expect(page.locator('.message-footer')).toContainText('Couldn’t copy');
+  await page.evaluate(async () => (await import('/src/hub/i18n.ts')).initializeHubLanguage('ko'));
+  await expect(page.locator('.message-footer button').first()).toHaveAttribute('title', '메시지 복사');
+  await page.getByRole('button', { name: '메시지 저장' }).click();
+  const menu = page.locator('.message-save-menu');
+  await expect(menu.locator('button')).toHaveText([
+    'Markdown으로 저장.md · 원문과 이미지 경로', '서식 포함 문서로 저장.html · 이미지 포함, 파일 1개',
+  ]);
+  const box = await menu.boundingBox(), reader = await page.locator('.mixed-output').boundingBox();
+  expect(box.y).toBeGreaterThanOrEqual(reader.y);
+  expect(box.y + box.height).toBeLessThanOrEqual(reader.y + reader.height);
+  await page.keyboard.press('Escape');
 });
 
 test('WG2 empty sessions do not create preview work', async ({ page }) => {
@@ -2723,6 +2802,7 @@ for (const scenario of ['combined', 'standalone', 'delayed']) test('completed Ta
     await expect(mixed.locator('code')).toHaveText(['sample.txt', 'sample_setting']);
     await expect(mixed.locator('tbody')).toContainText('Codex visual processing');
     if (combined) await expect(mixed.locator('article').first()).toHaveText('Earlier message');
+    await expect(mixed.locator('.message-footer')).toHaveCount(combined ? 2 : 1);
   };
   await verify();
   if (!delayed) {
@@ -2746,6 +2826,19 @@ for (const scenario of ['combined', 'standalone', 'delayed']) test('completed Ta
     await page.locator('.work-pages').getByText(n, { exact: true }).click();
     if (n === '2') await verify();
     else await expect(mixed).toHaveCount(0);
+  }
+  if (combined) {
+    await recordMessages(page);
+    await page.evaluate(() => window.exportsTest.pause = true);
+    await mixed.locator('.message-footer').last().locator('button').first().click();
+    await expect.poll(() => page.evaluate(() => window.exportsTest.drafts[0]?.markdown)).toBe(completedMarkdown(false));
+    await page.locator('.work-pages').getByText('1', { exact: true }).click();
+    await expect(mixed).toHaveCount(0);
+    await page.evaluate(() => window.exportsTest.resume());
+    await expect.poll(() => page.evaluate(() => window.exportsTest.discarded)).toBe(true);
+    await page.locator('.work-pages').getByText('2', { exact: true }).click();
+    await verify();
+    await expect(mixed.locator('.message-footer [role=status]')).toHaveCount(0);
   }
 });
 

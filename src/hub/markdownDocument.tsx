@@ -16,6 +16,8 @@ const MAX_RENDER_ITEMS = 20_000;
 const MAX_DEPTH = 64;
 
 type ReferenceRendering = {
+  standalone?: boolean;
+  unavailable?: (raw: string) => ReactNode;
   link: (href: string, label: ReactNode, raw: string) => ReactNode;
   text: (text: string) => ReactNode;
   image?: (href: string, label: string, raw: string, protectedKeys: ReadonlySet<string>) => ReactNode;
@@ -36,14 +38,15 @@ export function parseDocument(source: string): Token[] | null {
 }
 
 export function renderParsedDocument(tokens: Token[] | null, codeAction?: (text: string) => ReactNode,
-  images?: AgentImages, renderImage?: (image: InlineImage) => ReactNode,
+  images?: AgentImages, renderImage?: (image: InlineImage, label: string) => ReactNode,
   references?: ReferenceRendering): ReactNode {
   if (!tokens) return null;
   const placements = new Map<Token, InlineImage>();
   const protectedKeys = new Set<string>();
   let rejectedPlacement = false;
 
-  let remaining = MAX_RENDER_ITEMS;
+  // Static output creates no live DOM or syntax-highlight spans.
+  let remaining = references?.standalone ? Infinity : MAX_RENDER_ITEMS;
   const spend = (count = 1) => {
     remaining -= count;
     if (remaining < 0) throw new RangeError('Markdown render limit');
@@ -100,7 +103,7 @@ export function renderParsedDocument(tokens: Token[] | null, codeAction?: (text:
       case 'hr': return <hr />;
       case 'br': return <br />;
       case 'codespan': return <code>{token.text}</code>;
-      case 'code': return <>{codeAction?.(token.text)}<pre><code>{renderCode(token)}</code></pre></>;
+      case 'code': return <>{codeAction?.(token.text)}<pre><code>{references?.standalone ? token.text : renderCode(token)}</code></pre></>;
       case 'list': {
         const Tag = token.ordered ? 'ol' : 'ul';
         spend(token.items.length);
@@ -119,19 +122,21 @@ export function renderParsedDocument(tokens: Token[] | null, codeAction?: (text:
           </table>
         </div>;
       case 'text': return token.tokens ? children(token.tokens)
-        : singleToken && actions && references ? references.text(token.text) : token.text;
+        : (singleToken || references?.standalone) && actions && references ? references.text(token.text) : token.text;
       case 'escape': return token.text;
       case 'link': {
         // Image labels may already contain an enlargement control.
+        if (references?.standalone) return references.link(token.href, children(token.tokens), token.raw);
         if (token.text.includes('![')) return <span>{children(token.tokens)}</span>;
         const label = renderTokens(token.tokens, depth + 1, false);
         return actions && references ? references.link(token.href, label, token.raw) : <span>{label}</span>;
       }
       case 'image': {
         const placement = placements.get(token);
-        if (placement && renderImage) return renderImage(placement);
+        if (placement && renderImage) return renderImage(placement, token.text);
         return actions && !rejectedPlacement && references?.image
-          ? references.image(token.href, token.text, token.raw, protectedKeys) : <span>{token.raw}</span>;
+          ? references.image(token.href, token.text, token.raw, protectedKeys)
+          : references?.unavailable?.(token.raw) ?? <span>{token.raw}</span>;
       }
       case 'html': {
         const Tag = token.block ? 'div' : 'span';

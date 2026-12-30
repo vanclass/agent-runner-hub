@@ -1,4 +1,22 @@
 {
+  "messageExport": {
+    "rawCopy": "서식을 적용하지 못해 원문을 복사했습니다.",
+    "rawSave": "서식을 적용하지 못해 원문을 HTML로 저장했습니다.",
+    "copy": "메시지 복사",
+    "save": "메시지 저장",
+    "markdown": "Markdown으로 저장",
+    "markdownHint": ".md · 원문과 이미지 경로",
+    "html": "서식 포함 문서로 저장",
+    "htmlHint": ".html · 이미지 포함, 파일 1개",
+    "copying": "메시지 복사 중…",
+    "saving": "문서 저장 중…",
+    "copyError": "메시지를 복사하지 못했습니다.",
+    "textOnly": "서식 없이 원문만 복사되었습니다.",
+    "saveError": "문서를 저장하지 못했습니다.",
+    "copyPartial": "일부 이미지를 제외하고 복사했습니다.",
+    "savePartial": "일부 이미지를 제외하고 저장했습니다.",
+    "saved": "문서를 저장했습니다."
+  },
   "godot": {
     "title": "Godot 엔진 관리",
     "choose": "Godot 엔진 선택",

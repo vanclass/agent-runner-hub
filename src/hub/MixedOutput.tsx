@@ -144,6 +144,7 @@ export function MixedOutput({ page, historical, options, viewport, host, onAway,
     onAway(owner.scrollTop !== undefined);
     const detach = search.attach(node, remember);
     const drag = bindLogTextDrag(node, event => {
+      if (event.target instanceof Element && event.target.closest('.message-footer')) return;
       const selection = window.getSelection();
       if (!selection?.rangeCount || selection.isCollapsed) return;
       const range = selection.getRangeAt(0);
