@@ -50,7 +50,12 @@ impl Reference {
             Self::Issue { .. } => "issue-run", Self::Subagent { .. } => "subagent-run" }
     }
     fn matches_mode(&self, mode: &str) -> bool {
-        mode == self.family() || matches!(self, Self::Direct { .. }) && mode == "pure-direct-run"
+        mode == self.family() || match self {
+            Self::Direct { .. } => mode == "pure-direct-run",
+            // Language consultation keeps its own mode while the Advisor owns the recoverable allocation.
+            Self::Subagent { role_id, .. } => mode == "language-run" && role_id == "language_advisor",
+            _ => false,
+        }
     }
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -192,10 +197,11 @@ impl Response {
         }
         match (status, &self.reference, &self.lifecycle, self.run_mode.as_deref()) {
             ("present", Some(reference), Some(lifecycle), Some(mode)) if reference.matches_mode(mode)
-                && lifecycle.run_mode.as_deref() == Some(mode)
+                && lifecycle.run_mode.as_deref() == Some(if mode == "language-run" { reference.family() } else { mode })
                 && matches!(lifecycle.eligibility.as_deref(), Some("eligible" | "ineligible")) =>
                 lifecycle.validate_lifecycle(reference, &packet["lifecycle"]),
-            ("absent", None, None, Some("pure-direct-run" | "direct-run" | "task-run" | "issue-run")) => Ok(()),
+            ("absent", None, None, Some("pure-direct-run" | "direct-run" | "task-run" | "issue-run"
+                | "subagent-run" | "language-run" | "design-run" | "art-run")) => Ok(()),
             ("unverified" | "identity_conflict" | "unsupported", None, None, _) => Ok(()),
             _ => Err("Inconsistent connected recovery evidence"),
         }
@@ -229,16 +235,26 @@ impl Response {
         Ok(())
     }
 }
+fn valid_digest(value: &Value) -> bool {
+    value.as_str().is_some_and(|s| s.len() == 64
+        && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+}
 fn valid_evidence(value: Option<&Value>, reference: &Reference, disposition: &str) -> bool {
     let Some(e) = value.filter(|e| e.is_object()) else { return false; };
+    let safe = |s: &str| s.len() <= 100
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
     let (owner, extra, count) = match reference {
         Reference::Task { .. } => ("task_workload", &[][..], 2),
         Reference::Issue { .. } => ("issue_lifecycle", &["ownership_revision"][..], 1),
         Reference::Direct { .. } => ("direct_generation", &["session_revision", "sealed"][..], 3),
-        Reference::Subagent { .. } | Reference::Design { .. } | Reference::Art { .. } => return false,
+        Reference::Subagent { role_id, original_session_id, .. } => return e["owner"] == "subagent_session"
+            && valid_digest(&e["digests"]["session"]) && e["state"].as_str().is_some_and(safe)
+            && e["role_id"] == *role_id && e["original_session_id"] == *original_session_id && e["eligible"].is_boolean(),
+        Reference::Design { digest, .. } | Reference::Art { digest, .. } => return e["owner"] == reference.family()
+            && e["digests"]["checkpoint"] == *digest
+            && ["project", "product", "domain"].iter().all(|key| e[*key].is_string())
+            && (e["operation"].is_null() || e["operation"].is_string()),
     };
-    let safe = |s: &str| s.len() <= 100
-        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
     e["owner"] == owner && e["revision"].as_u64().is_some()
         && match (reference, disposition) {
             (Reference::Task { .. }, "completed") => e["state"] == "completed",
@@ -251,8 +267,7 @@ fn valid_evidence(value: Option<&Value>, reference: &Reference, disposition: &st
         && ["state", "phase"].iter().all(|key| e[*key].as_str().is_some_and(safe))
         && extra.iter().all(|key| if *key == "sealed" { e[*key].is_boolean() } else { e[*key].as_u64().is_some() })
         && e["digests"].as_object().is_some_and(|d| (0..count).all(|i|
-            d.get(&i.to_string()).and_then(Value::as_str).is_some_and(|s| s.len() == 64
-                && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))))
+            d.get(&i.to_string()).is_some_and(valid_digest)))
 }
 impl Capability {
     pub fn read(value: &Value) -> Option<Self> {
@@ -268,7 +283,7 @@ impl Capability {
         (cap.version == 1
             && value["reference_version"] == 1 && value["automatic_retry"] == false && value["instruction_replay"] == false
             && cap.families.iter().any(|family| matches!(family.as_str(),
-                "direct-run" | "task-run" | "issue-run" | "design-run" | "art-run"))
+                "direct-run" | "task-run" | "issue-run" | "subagent-run" | "design-run" | "art-run"))
             && includes("outcomes", &["recovered", "absent", "blocked", "identity_conflict", "interaction_required", "unverified", "partial"])).then_some(cap)
     }
     pub fn supports(&self, request: &Request) -> bool {

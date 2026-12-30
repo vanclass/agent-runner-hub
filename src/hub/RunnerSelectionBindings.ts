@@ -2,6 +2,7 @@ import { HubSelections } from './HubSelections';
 import type { EntryDefaults } from './singleEntry';
 import type { RunnerNavigation } from './RunnerNavigation';
 import type { RunnerSession } from './RunnerSession';
+import { recoveryTarget } from './RunnerRecovery';
 import { captureSelections, applySelections } from './RunnerSelectionCopy';
 
 export class RunnerSelectionBindings {
@@ -20,7 +21,7 @@ export class RunnerSelectionBindings {
 
   bind(session: RunnerSession, retained?: EntryDefaults, restore = false, resume?: RunnerSession['tab']['stopped']) {
     const id = session.view.id, saved = this.savedSelections[id];
-    if (session.initializingMode && session.tab.recovery?.reference) session.finishModeInitialization();
+    if (session.initializingMode && recoveryTarget(session.tab.recovery)) session.finishModeInitialization();
     const defaults = resume?.defaults ?? session.tab.stopped?.defaults ?? retained ?? saved;
     if (defaults) session.control.config.prepareSavedOptions(session.tab.installationRoot, [
       defaults.accountIdentity, defaults.providerPreferences?.codex?.accountIdentity,
@@ -34,7 +35,7 @@ export class RunnerSelectionBindings {
       if (this.sessions.get(id) !== session || session.view.closing) return;
       session.finishModeInitialization();
       this.navigation.confirmMode(id, session.control.work, mode);
-    }, restore && !!defaults && !session.tab.recovery?.reference && !session.tab.initializingMode, !!resume);
+    }, restore && !!defaults && !recoveryTarget(session.tab.recovery) && !session.tab.initializingMode, !!resume);
     session.hubSelections = selections;
   }
 

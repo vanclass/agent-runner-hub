@@ -32,6 +32,7 @@ import { hubModalInteractions } from '../../tests/native/webdriver/hub-modal-int
 import { controlledReplacementCase } from '../../tests/native/webdriver/controlled-replacement.mjs';
 import { pageCase } from '../../tests/native/webdriver/work-pages.mjs';
 import { directRecovery } from '../../tests/native/webdriver/direct-recovery.mjs';
+import { controlLossRecovery } from '../../tests/native/webdriver/control-loss-recovery.mjs';
 import { historyCase } from '../../tests/native/webdriver/page-history.mjs';
 import { replacementCase } from '../../tests/native/webdriver/replacement.mjs';
 import { providerNavigationCase, providerReservationCase, providerSwitchCase, providerWorkCase } from '../../tests/native/webdriver/provider-switch.mjs';
@@ -206,6 +207,7 @@ export async function runProbe(args, { smoke = false } = {}) {
   cases.push(controlledReplacementCase(values.get('--producer-source')));
   if (process.platform === 'win32') for (const mode of ['direct-run', 'pure-direct-run'])
     cases.push(directRecovery(values.get('--producer-source'), mode));
+  if (process.platform === 'win32') cases.push(controlLossRecovery(values.get('--producer-source')));
   cases.push(pageCase(values.get('--producer-source')), historyCase(values.get('--producer-source')),
     historyCase(values.get('--producer-source'), true), historyCase(values.get('--producer-source'), false, true));
   cases.push(pageCase(values.get('--producer-source'), true));

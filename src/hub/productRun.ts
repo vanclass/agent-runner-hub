@@ -9,6 +9,7 @@ export type ProductRun = {
   product: string;
   registration: string | null;
   members: string[];
+  discussion?: string;
 };
 
 function validKey(value: unknown): value is string {
@@ -17,11 +18,12 @@ function validKey(value: unknown): value is string {
 
 export function productRun(value: unknown): ProductRun | undefined {
   if (!record(value)) return;
-  const { mode, product, registration, members } = value;
+  const { mode, product, registration, members, discussion } = value;
   if (typeof mode !== 'string' || mode !== 'language-run' && !isDesignMode(mode) || !validKey(product)
     || registration !== null && !validKey(registration)
     || !Array.isArray(members) || !members.every(validKey) || !members.includes(product)) return;
-  return { mode, product, registration, members };
+  return { mode, product, registration, members,
+    ...(mode === 'language-run' && validKey(discussion) ? { discussion } : {}) };
 }
 
 export function releaseNeeded(control: RunnerControl) {

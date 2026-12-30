@@ -244,6 +244,12 @@ export function matchesWorkReference(work: WorkObservation, reference: RecoveryR
     case 'direct-run': return kind === 'direct_turn' && (work.execution_id || id) === reference.source_exec_run_id;
     case 'task-run': return kind === 'task' && id === reference.task_workload_id;
     case 'issue-run': return kind === 'issue' && id === reference.issue_run_id;
+    case 'subagent-run': return kind === 'subagent_turn' && id === reference.subagent_run_id
+      && work.work_id.role_id === reference.role_id && work.work_id.workload_name === reference.workload_name;
+    // Product Work identifies its Advisor allocation. Only the retained discussion names the Product run.
+    case 'design-run':
+    case 'art-run': return work.run_mode === reference.family
+      && work.discussion?.discussion_run_id === reference.run_id;
   }
 }
 

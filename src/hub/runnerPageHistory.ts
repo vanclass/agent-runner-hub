@@ -2,7 +2,7 @@ import { record, type FeatureResult } from './runnerConfigContract';
 import type { PageSelector } from './runnerPageStream';
 import type { RunnerControl } from './runnerControl';
 import type { WorkAttempt, WorkObservation } from './runnerWork';
-import type { RecoveryReference } from './RunnerRecovery';
+import { workReference, type RecoveryReference } from './RunnerRecovery';
 
 export class HistoryReadError extends Error {
   constructor(readonly status: 'unavailable' | 'unverified' | 'failed' | 'incomplete') {
@@ -107,6 +107,8 @@ export function coversPage(page: PageSelector, ref?: RecoveryReference) {
     case 'issue-run': return page.run_mode === ref.family && ref.issue_run_id === page.issue_run_id;
     case 'direct-run': return (page.run_mode === 'direct-run' || page.run_mode === 'pure-direct-run')
       && ref.session_id === page.session_id && ref.generation_id === page.direct_generation_id;
+    // Specialist recovery supplies no replay. Its saved pages still need their retained history.
+    default: return false;
   }
 }
 
@@ -186,7 +188,7 @@ export function settledForHistory(control: RunnerControl, page: PageSelector) {
   }
   const lifecycle = recovery.connectedLifecycle;
   if (lifecycle) return lifecycle.terminal || !!lifecycle.idleConversation;
-  return !recovery.saved?.reference && (recovery.contextReconciled
+  return !workReference(recovery.saved?.reference) && (recovery.contextReconciled
     || ['subagent-run', 'design-run', 'art-run', 'language-run'].includes(observation.run_mode));
 }
 

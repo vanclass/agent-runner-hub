@@ -7,8 +7,9 @@ import type { CatalogDestination } from './RunnerOptionCatalogs';
 import { issueUserAction, RunnerWork, stoppedTaskRecovery, TaskOperations, type TaskOperation, type WorkObservationListener } from './runnerWork';
 import { RunnerBrief } from './RunnerBrief';
 import { RunnerTypedRun } from './RunnerTypedRun';
-import type { RunRequest } from './runnerRunContract';
+import { isDesignMode, type RunRequest } from './runnerRunContract';
 import { RunnerRecovery } from './RunnerRecovery';
+import { currentProductReference } from './workloadManagement';
 import { executionActive } from './RunnerRestarts';
 import { deliveryDiagnostic } from './runnerSubmission';
 import { same, type FeatureSnapshot, type ObservedConfig, type QualifiedModel } from './runnerConfigContract';
@@ -268,6 +269,7 @@ export class RunnerControl {
       completionMs: controlTiming.completionMs,
       matchesAdmittedWork: (mode, reference) => this.work.matchesAdmittedWork(mode, reference),
       submit: request => submitRunnerFeature(this.id, 'recovery', request),
+      refreshProduct: reference => currentProductReference(reference, this.snapshot.features?.runnerRoot ?? undefined),
     }, changed);
     this.commands = new RunnerCommands(connection, this.typedRun, changed, () => this.fresh(), () => {
       const ref = this.recovery.connectedReference;
@@ -496,6 +498,9 @@ export class RunnerControl {
   }
   private syncViews() {
     const snapshot = this.snapshot, observation = snapshot.observation;
+    const turn = isDesignMode(observation?.run_mode)
+      ? this.work.attempts.filter(({ work }) => work?.discussion?.state === 'incorporated').at(-1)?.work : undefined;
+    if (turn) this.recovery.productTurnSettled(turn.observation_id + ':' + turn.event_id);
     this.recovery.observe(snapshot.features, this.observationFresh && !this.tabClosing,
       !this.assignmentLocked && !this.attachments.locked && !this.otherControlBusyWithoutRecovery()
         && !observation?.attention.foreground_interaction_active && !this.config.busy && !this.work.busy && !this.brief.busy,

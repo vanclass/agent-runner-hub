@@ -1,6 +1,7 @@
 import { executionActive } from './RunnerRestarts';
 import type { RunnerControl } from './runnerControl';
 import { matchesWorkReference } from './runnerWork';
+import { workReference } from './RunnerRecovery';
 
 type ExitEvidence = Pick<RunnerControl, 'snapshot' | 'observationFresh' | 'work' | 'recovery'>;
 
@@ -19,7 +20,7 @@ export function runnerExitRisk({ snapshot, observationFresh, work, recovery }: E
   if (mode === 'issue-run' && observation.issue_run_activity_groups?.active) return 'active';
 
   const lifecycle = recovery.connectedLifecycle;
-  const reference = recovery.saved?.reference;
+  const reference = workReference(recovery.saved?.reference);
   const retained = durable && recovery.saved?.runMode === mode && reference;
   let waiting = false;
   for (const attempt of work.attempts) {

@@ -5,7 +5,7 @@ import type { RunnerInstallation } from './runnerInstallation';
 import { errorText, type MessageKey } from './i18n';
 import { record, same, type InteractionAction, type StructuredInteraction } from './runnerConfigContract';
 import type { AuthenticatedRunnerConnection } from './runnerControlTransport';
-import type { DetachedRecovery } from './RunnerRecovery';
+import { isRecoveryReference, type DetachedRecovery, type ProductReference } from './RunnerRecovery';
 
 export const workloadWindow = 'workload-management';
 export const workloadResultEvent = 'workload-management-result';
@@ -278,6 +278,20 @@ export async function settlementCandidate(detached: DetachedRecovery, connection
 
 export function forgetSettlement(detached: DetachedRecovery) {
   selections.delete(detached);
+}
+
+// Inventory locates the exact Product run. Its current recovery evidence comes only from actions.resolve.
+export async function currentProductReference(reference: ProductReference, root?: string) {
+  const { family, run_id } = reference;
+  const scope = { kind: family };
+  const { rows } = await workloadResult<Inventory>('inventory', { scope }, root);
+  const located = rows.filter(({ workload }) => workload.kind === family && workload.run_id === run_id);
+  if (located.length !== 1) return;
+  const { workload } = located[0];
+  const resolution = await workloadResult<Candidates>('actions.resolve', { scope, action: 'recover', workload }, root);
+  const current = resolution.rows.filter(row => row.eligible).map(row => row.reference);
+  if (current.length === 1 && isRecoveryReference(current[0]) && current[0].family === family
+    && current[0].run_id === run_id) return current[0];
 }
 
 let opening: Promise<WorkloadCatalog> | undefined;

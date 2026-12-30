@@ -1,0 +1,138 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import { defineNativeCase } from '../../../tools/native-probe/case.mjs';
+import { HubActions } from './hub-actions.mjs';
+import { stageProducer } from './issue-sidebar-lifecycle.mjs';
+import { mountedRunner } from './mounted-runner.mjs';
+import { observeSession } from './runner-observations.mjs';
+import { interaction, readyInstalledHub, visibleConnection } from './runner-flow.mjs';
+
+const tab = '10000000-0000-4000-8000-000000000002';
+
+/** Recover a retained Design conversation whose control channel fails while its Runner stays alive. */
+export function controlLossRecovery(source) {
+  let root, reference;
+  return defineNativeCase({
+    id: 'control-loss-recovery', presentation: 'nonactivating',
+    async ready(browser, { profile }) {
+      if (root) return;
+      root = path.join(profile, 'design');
+      const { envRoot } = await stageProducer(source, root, true, './control-loss-bootstrap.py');
+      await promisify(execFile)(path.join(envRoot, 'Scripts/python.exe'), ['-B', '-X', 'utf8', '-m', 'runner', 'seed'],
+        { cwd: root, windowsHide: true, timeout: 180000 });
+      reference = JSON.parse(await readFile(path.join(root, 'signals/reference.json'), 'utf8'));
+      await readyInstalledHub(browser, root);
+    },
+    async run(browser) {
+      await browser.execute(row => localStorage.setItem('agent-runner-hub.workspace.v1',
+        JSON.stringify({ version: 1, tabs: [row] })), { id: tab, createdOrder: 1, installationRoot: root,
+        name: 'Design', launchOnOpen: true, manualRecoveryRequired: true, recovery: { reference, runMode: 'design-run', state: 'eligible' } });
+      return reference.run_id;
+    },
+    async afterRestart(browser) {
+      const hub = new HubActions(browser);
+      await hub.wait(async () => (await hub.tabs.inventory()).domains.some(({ tabs }) =>
+        tabs.some(({ id }) => id === tab)), 'Restored tab');
+      await hub.tabs.select(tab);
+      return tab;
+    },
+    async observe(browser) {
+      const hub = new HubActions(browser);
+      const state = () => mountedRunner(browser, 'state');
+      const row = async () => (await hub.tabs.inventory()).domains.flatMap(domain => domain.tabs).find(({ id }) => id === tab);
+      const saved = () => browser.execute(id => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1'))
+        .tabs.find(tab => tab.id === id), tab);
+      const retained = async () => (await saved())?.recovery?.reference;
+      const submissions = async session => (await observeSession(browser, session)).features.results
+        .filter(result => result.operation === 'work.submit').length;
+      const restored = async prior => {
+        // Runner confirms every Design recovery. The answer enters through the tab's response input.
+        await hub.wait(async () => {
+          const current = await state();
+          return current?.identity.session && current.identity.session !== prior && current.activity === 'attention';
+        }, 'Recovery confirmation', 90000);
+        const connection = await visibleConnection(browser, root);
+        let question;
+        await hub.wait(async () => {
+          question = (await interaction(hub, connection, { operation: 'interaction.observe' })).interaction;
+          return question.state === 'active';
+        }, 'Recovery question');
+        const yes = question.choices.findIndex(({ choice_id: id, label }) => id === 'yes' || /^yes/i.test(label));
+        assert.ok(yes >= 0, JSON.stringify(question));
+        await hub.draft('runner', String(yes + 1));
+        await hub.submit('runner');
+        await hub.wait(async () => {
+          const current = await state();
+          return current?.connection === 'ready' && current.fresh && current.activity === 'idle'
+            && current.identity.session !== prior && current.observation?.session?.run_mode !== 'task-run';
+        }, 'Restored Design conversation', 90000);
+        const { identity } = await state();
+        const receipt = (await observeSession(browser, identity.session)).features.results
+          .find(result => result.operation === 'recovery.adopt');
+        assert.equal(receipt?.reply.recovery_status, 'recovered', JSON.stringify(receipt));
+        assert.equal((await retained()).run_id, reference.run_id);
+        // Restoration never submits an instruction.
+        assert.equal(await submissions(identity.session), 0);
+        return identity.session;
+      };
+      const discuss = async (session, text) => {
+        const before = await submissions(session);
+        const prior = await retained();
+        await hub.draft('runner', text);
+        await hub.submit('runner');
+        await hub.wait(async () => await submissions(session) === before + 1, 'Design submission');
+        await hub.wait(async () => {
+          const current = await state();
+          return current.fresh && current.activity === 'idle' && current.work?.terminal
+            && (await retained()).digest !== prior.digest;
+        }, 'Completed Design turn', 60000);
+        assert.equal((await retained()).run_id, reference.run_id);
+        const { marker, label } = await row();
+        return { marker, label, outcome: (await state()).work.outcome };
+      };
+      try {
+        const original = await restored();
+        const turns = [];
+        for (const turn of [1, 2, 3]) turns.push(await discuss(original, `디자인 ${turn}차 검토 ` + '한국어 '.repeat(400)));
+
+        const { runnerSessionId } = await observeSession(browser, original);
+        await writeFile(path.join(root, 'signals/overflow-' + runnerSessionId), '');
+        await hub.wait(async () => (await state())?.connection === 'disconnected', 'Control failure');
+        const before = await retained();
+        const lost = { ...await state(), row: await row() };
+        assert.equal(lost.process, 'running');
+        assert.equal(await hub.observations.exited(original), false);
+        await hub.tabs.openMenu(tab);
+        const items = await browser.execute(() => Array.from(
+          document.querySelectorAll('.hub-context-menu [data-context-item]'), item =>
+            [item.dataset.contextItem, item.innerText.trim(), item.getAttribute('aria-disabled') === 'true' || item.disabled]));
+        assert.ok(items.some(([id, , disabled]) => id === 'recover' && !disabled), JSON.stringify(items));
+        assert.ok(items.some(([id]) => id === 'ready'), JSON.stringify(items));
+        await hub.dom.click('.hub-context-menu [data-context-item="recover"]');
+
+        const replacement = await restored(original);
+        assert.equal(await hub.observations.exited(original), true);
+        const settled = await retained();
+        assert.deepEqual(settled, before);
+        const continued = await discuss(replacement, '이어서 여백도 유지해 주세요');
+        const configuration = [await hub.field('provider'), await hub.field('mode')]
+          .map(({ text, disabled }) => ({ text, disabled }));
+        const evidence = { reference, before, turns, lost: { process: lost.process, activity: lost.activity,
+          connection: lost.connection, row: lost.row }, items, continued, after: await retained(), configuration };
+        console.log(JSON.stringify(evidence));
+        return evidence;
+      } catch (error) {
+        const { observation, work, ...current } = await state() ?? {};
+        const { features } = await observeSession(browser, current.identity?.session).catch(() => ({}));
+        console.log(JSON.stringify(current), await row(), JSON.stringify(await saved()),
+          JSON.stringify(features?.results.filter(result => result.feature === 'recovery')),
+          (await hub.terminal.buffer())?.full?.slice(-800),
+          await readFile(path.join(root, 'signals/error'), 'utf8').catch(() => ''));
+        throw error;
+      }
+    },
+  });
+}

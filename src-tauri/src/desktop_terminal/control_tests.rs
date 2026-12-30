@@ -1601,3 +1601,52 @@ fn expired_observation_cannot_replace_a_newer_authoritative_view() {
     assert_eq!(p.snapshot.observation.as_ref().unwrap().selection.model, "current");
     assert!(p.pending.is_empty());
 }
+
+#[test]
+fn oversized_reply_keeps_the_connection_and_operation_status() {
+    let undelivered = |id: u64, operation: &str, original: &str| {
+        let mut reply = packet(id, "failure", "completed");
+        reply["code"] = json!("RESPONSE_FRAME_TOO_LARGE");
+        reply["operation"] = json!(operation);
+        reply["operation_status"] = json!(original);
+        reply["frame_bytes"] = json!(70_250);
+        reply["max_message_bytes"] = json!(FRAME_BYTES);
+        reply
+    };
+    let mut p = ready();
+    p.request(Some("/subject --list".into()), "private").unwrap();
+    let mut reply = undelivered(p.next, "command", "accepted");
+    reply["owner_status"] = json!("SUCCESS");
+    reply["execution_completed"] = json!(true);
+    p.response(reply).unwrap();
+    let result = p.snapshot.results.last().unwrap();
+    assert_eq!((result.state.as_str(), result.code.as_deref()), ("accepted", Some("RESPONSE_FRAME_TOO_LARGE")));
+    assert_eq!((result.owner_status.as_deref(), result.execution_completed), (Some("SUCCESS"), Some(true)));
+    assert!(result.subjects.is_none());
+    p.request(Some("/run".into()), "private").unwrap();
+    p.response(undelivered(p.next, "command", "rejected")).unwrap();
+    assert_eq!(p.snapshot.results.last().unwrap().state, "rejected");
+
+    p.snapshot.features.work = work::Capability::read(&json!({"version":1,"operations":["work.submit","work.list"],
+        "run_modes":["design-run"],"origins":["api","terminal"],"max_page_size":100,
+        "observation_lifetime":"process_session","automatic_retry":false}));
+    for (request, state) in [
+        (json!({"operation":"work.submit","api_version":1,"instruction":"한국어"}), "outcome-unknown"),
+        (json!({"operation":"work.list","api_version":1,"after_event_id":0,"limit":100}), "failure"),
+    ] {
+        let operation = request["operation"].as_str().unwrap().to_owned();
+        p.feature_request(serde_json::from_value(json!({"feature":"work","request":request})).unwrap(), "private").unwrap();
+        p.response(undelivered(p.next, &operation, "accepted")).unwrap();
+        let result = p.snapshot.features.results.last().unwrap();
+        assert_eq!((result.state.as_str(), result.code.as_deref()), (state, Some("RESPONSE_FRAME_TOO_LARGE")), "{operation}");
+    }
+
+    p.request(None, "private").unwrap();
+    p.response(undelivered(p.next, "observe", "accepted")).unwrap();
+    assert_eq!(p.snapshot.observation_failure.as_ref().unwrap().code.as_deref(), Some("RESPONSE_FRAME_TOO_LARGE"));
+    assert_eq!(p.snapshot.state, "ready");
+    p.request(None, "private").unwrap();
+    p.response(observed(p.next, "idle")).unwrap();
+    assert!(p.snapshot.observation_failure.is_none());
+    assert_eq!((p.snapshot.state.as_str(), p.snapshot.activity), ("ready", Activity::Idle));
+}

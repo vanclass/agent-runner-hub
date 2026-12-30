@@ -661,6 +661,13 @@ impl Protocol {
         }
         let id = packet["request_id"].as_u64().ok_or("Malformed control response")?;
         mask_diagnostic_fields(&mut packet);
+        if packet["phase"] == "completed" && result_code(&packet).as_deref() == Some("RESPONSE_FRAME_TOO_LARGE")
+            && matches!(packet["operation_status"].as_str(), Some("accepted" | "rejected"))
+            && self.pending.get(&id).is_some_and(|p| matches!(p.kind,
+                RequestKind::Command | RequestKind::Reference | RequestKind::Feature)) {
+            // Only the reply was undeliverable. Its operation status keeps an executed request from reading as failed.
+            packet["status"] = packet["operation_status"].take();
+        }
         let phase = packet["phase"].as_str();
         let finished = phase == Some("completed") || (phase.is_none()
             && matches!(packet["status"].as_str(), Some("failure" | "rejected")));

@@ -1,7 +1,8 @@
 import { errorText, msg, type HubText } from './i18n';
 import { applySelections, restartSelections } from './RunnerSelectionCopy';
 import { copy, same } from './runnerConfigContract';
-import { recoveryDetail } from './RunnerRecovery';
+import type { ProductRun } from './productRun';
+import { recoveryDetail, recoveryTarget } from './RunnerRecovery';
 import type { RestartOutcome } from './RunnerRestarts';
 import type { RunnerSession } from './RunnerSession';
 import type { RunnerTabRecord } from './RunnerWorkspace';
@@ -35,10 +36,10 @@ export class RunnerReplacement {
       session.showCrashRecoveryFailure(errorText(reason));
     });
   }
-  private waitForReplacement(session: RunnerSession, owns: () => boolean, restore: boolean) {
+  private waitForReplacement(owns: () => boolean, assess: () => RestartOutcome | undefined) {
     return new Promise<RestartOutcome>(resolve => {
       const check = () => {
-        const outcome = owns() ? this.assessReplacement(session, restore) : 'removed';
+        const outcome = owns() ? assess() : 'removed';
         if (!outcome) return;
         unsubscribe();
         resolve(outcome);
@@ -61,6 +62,19 @@ export class RunnerReplacement {
     });
     return { state: uncertain ? 'restoration-uncertain' : 'restoration-failed',
       detail: msg(uncertain ? 'restart.restorationUncertain' : 'restart.restorationFailed', { detail }) };
+  }
+  // Language owns its plan. Binding restores the Product, and explicit recovery then resumes the same discussion.
+  private async resumeLanguage(session: RunnerSession, { discussion }: ProductRun, owns: () => boolean): Promise<RestartOutcome> {
+    const { language } = session.control;
+    const failed = (code: string): RestartOutcome => ({ state: 'restoration-failed',
+      detail: msg('restart.restorationFailed', { detail: msg('lifecycle.recovery', {
+        cause: msg('lifecycle.recoveryOutcome.blocked'), code }) }) });
+    const bound = await this.waitForReplacement(owns, () => session.replacementProblem
+      ?? (session.quick.initializationFailed ? failed(language.error || 'LANGUAGE_PRODUCT_UNAVAILABLE')
+        : !session.initializingMode && language.view && !language.busy ? 'restarted' : undefined));
+    if (bound !== 'restarted' || !discussion) return bound;
+    const problem = await language.resumeDiscussion(discussion);
+    return !owns() ? 'removed' : problem ? failed(problem) : 'context-restored';
   }
   private owns(session: RunnerSession) {
     return !this.disposed() && this.get(session.view.id) === session;
@@ -109,17 +123,26 @@ export class RunnerReplacement {
   }
   private async startProcess(session: RunnerSession, saved: ReturnType<RunnerReplacement['capture']>, manual: boolean) {
     const { stopped, ...record } = session.tab;
-    const initialize = !manual && !record.recovery?.reference
+    const initialize = !manual && !recoveryTarget(record.recovery)
       ? saved.selections.initialize : undefined;
     const tab = { ...record, ...initialize, launchOnOpen: true };
     const replacement = await this.rebind(session, tab, saved, manual);
     const replacementOwned = () => this.owns(replacement);
     if (!replacementOwned()) return { replacement, outcome: 'removed' as const };
-    const token = !manual && !tab.recovery?.reference ? replacement.reserveRestoration() : undefined;
+    const restore = !!recoveryTarget(replacement.tab.recovery);
+    const token = !manual && !restore ? replacement.reserveRestoration() : undefined;
     let outcome: RestartOutcome;
     try {
       await replacement.open(tab.installationRoot);
-      outcome = await this.waitForReplacement(replacement, replacementOwned, !!tab.recovery?.reference);
+      // A restart ends once its Runner asks for confirmation. Only the user can answer.
+      outcome = await this.waitForReplacement(replacementOwned, () =>
+        !manual && replacement.control.recovery.pendingInteraction !== undefined ? 'restarted'
+          : this.assessReplacement(replacement, restore));
+      if (manual && outcome === 'restarted' && tab.productRun?.mode === 'language-run') {
+        replacement.recoveringCrash = false;
+        this.changed(replacement);
+        outcome = await this.resumeLanguage(replacement, tab.productRun, replacementOwned);
+      }
       if (token && outcome === 'restarted' && replacementOwned()) {
         const problem = await applySelections(replacement, saved.selections, token);
         if (problem) outcome = problem;
@@ -153,11 +176,14 @@ export class RunnerReplacement {
       replacement.recoveringCrash = false;
       if (typeof outcome === 'object') {
         replacement.quick.restoration.finish();
+        // A ready Runner retires its launch notice. An unrestored context stays actionable.
         if (replacement.view.status === 'running' && !replacement.recoveryFailureDetail)
-          replacement.showCrashRecoveryFailure(outcome.detail);
+          if (outcome.state.startsWith('restoration-')) replacement.showDiagnostic(outcome.detail);
+          else replacement.showCrashRecoveryFailure(outcome.detail);
       } else replacement.confirmCrashRecovery();
       this.changed(replacement);
-    } else if (typeof outcome !== 'object' && replacement.tab.manualRecoveryRequired) {
+    } else if (typeof outcome !== 'object' && replacement.tab.manualRecoveryRequired
+      && replacement.control.recovery.pendingInteraction === undefined) {
       replacement.confirmCrashRecovery();
       this.changed(replacement);
     }

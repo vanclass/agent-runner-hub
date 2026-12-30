@@ -4,11 +4,18 @@ import { presentHistory, replayStatus, type ReplayOptions, type HistoryStatus } 
 import type { RunnerStatusNotifications, StatusIncident } from './RunnerStatusNotifications';
 import { matchesDetachedSettlement, type Candidate, type ExportSelection, type Target } from './workloadManagement';
 
-const connectedModes = ['pure-direct-run', 'direct-run', 'task-run', 'issue-run'] as const;
+const connectedModes = ['pure-direct-run', 'direct-run', 'task-run', 'issue-run',
+  'subagent-run', 'language-run', 'design-run', 'art-run'] as const;
 export type ConnectedRunMode = typeof connectedModes[number];
 const isConnectedMode = (value: unknown): value is ConnectedRunMode =>
   connectedModes.some(mode => mode === value);
-const familyFor = (mode: ConnectedRunMode) => mode === 'pure-direct-run' ? 'direct-run' : mode;
+// Language is a mode without a family. Its reference addresses the connected Advisor allocation.
+const familyFor = (mode: ConnectedRunMode) => mode === 'pure-direct-run' ? 'direct-run'
+  : mode === 'language-run' ? 'subagent-run' : mode;
+const modeOwns = (mode: ConnectedRunMode, reference: RecoveryReference) => familyFor(mode) === reference.family
+  && (mode !== 'language-run' || 'role_id' in reference && reference.role_id === 'language_advisor');
+// Earlier Runners keep these modes outside connected recovery. Only an advertised mode is observed or restored into.
+const specialistModes: readonly string[] = ['subagent-run', 'language-run', 'design-run', 'art-run'];
 const unsupportedMode = 'RECOVERY_MODE_UNSUPPORTED';
 const continuationCode = 'DIRECT_CONTINUATION_UNVERIFIED';
 const evidenceChangedCode = 'RECOVERY_EVIDENCE_CHANGED';
@@ -27,31 +34,59 @@ function obsoleteObservation(incident: StatusIncident, code: ObservationNotice['
 export type RecoveryReference = { version: 1; family: 'direct-run'; session_id: string; generation_id: string;
   thread_id: string; resume_id: string; source_exec_run_id: string }
   | { version: 1; family: 'task-run'; repository_namespace: string; task_number: string; task_workload_id: string }
-  | { version: 1; family: 'issue-run'; issue_run_id: string; created_by_runner_session_id: string; creation_provenance_digest: string };
+  | { version: 1; family: 'issue-run'; issue_run_id: string; created_by_runner_session_id: string; creation_provenance_digest: string }
+  | { version: 1; family: 'subagent-run'; role_id: string; workload_name: string; subagent_run_id: string;
+    original_session_id: string }
+  | ProductReference;
+export type ProductReference = { version: 1; family: 'design-run' | 'art-run'; run_id: string; digest: string };
+// Specialist lifecycles describe a retained conversation, not execution of its Work.
+export type WorkReference = Exclude<RecoveryReference, { family: 'subagent-run' | 'design-run' | 'art-run' }>;
+export function workReference(reference?: RecoveryReference): WorkReference | undefined {
+  if (reference?.family === 'direct-run' || reference?.family === 'task-run' || reference?.family === 'issue-run')
+    return reference;
+}
+const isProduct = (reference?: RecoveryReference): reference is ProductReference =>
+  reference?.family === 'design-run' || reference?.family === 'art-run';
+// Continuing a Product conversation replaces its checkpoint digest under the same run ID.
+const sameWorkload = (left?: RecoveryReference, right?: RecoveryReference) =>
+  isProduct(left) && isProduct(right) ? left.family === right.family && left.run_id === right.run_id : same(left, right);
 const connectedDispositions = ['completed', 'discarded', 'suspended', 'incomplete', 'in_use'] as const;
-type ConnectedLifecycle = Readonly<{
-  reference: Readonly<RecoveryReference>;
+type ConnectedLifecycle<Reference = RecoveryReference> = Readonly<{
+  reference: Readonly<Reference>;
   disposition: typeof connectedDispositions[number];
   idleConversation?: boolean;
   terminal: boolean;
   eligibility: 'eligible' | 'ineligible';
 }>;
 const eligibleForAdoption = (lifecycle?: ConnectedLifecycle) =>
-  lifecycle?.eligibility === 'eligible' && lifecycle.disposition !== 'in_use';
+  lifecycle?.eligibility === 'eligible'
+  // recovery.current reports only the specialist conversation bound to this Runner, which holds its own claim.
+  && (lifecycle.disposition !== 'in_use' || !workReference(lifecycle.reference));
 export const recoveryOutcomes = ['recovered', 'absent', 'blocked', 'identity_conflict', 'interaction_required', 'unverified', 'partial'] as const;
 export type RecoveryOutcome = typeof recoveryOutcomes[number];
 export type RecoveryRecord = { reference?: RecoveryReference; runMode?: ConnectedRunMode;
   state: 'eligible' | 'attempting' | RecoveryOutcome; code?: string };
-type WorkloadReference = Exclude<RecoveryReference, { family: 'direct-run' }>;
+// The Language owner restores its plan by Product. The Advisor reference alone cannot continue that plan.
+export const recoveryTarget = (record?: RecoveryRecord) =>
+  record?.runMode === 'language-run' ? undefined : record?.reference;
+// Runner asks the user to confirm every Product recovery. An automatic start restores the Product selection instead
+// unless an explicit recovery is still unresolved.
+export function automaticRecovery(record?: RecoveryRecord): RecoveryRecord | undefined {
+  if (record?.state !== 'eligible' || !isProduct(record.reference)) return record;
+  const { reference: _confirmed, ...context } = record;
+  return context;
+}
+type WorkloadReference = Exclude<WorkReference, { family: 'direct-run' }>;
 export type DetachedRecovery = Readonly<{ reference: WorkloadReference; state: 'detaching' | 'detached' | 'recovering'; project?: Target }>;
 type ReleaseOutcome = 'detached' | 'rejected' | 'unknown';
 type ReleaseReceipt = (results: readonly FeatureResult[]) => ReleaseOutcome | undefined;
 
 export function detachedRecovery(value: unknown): DetachedRecovery | undefined {
-  if (record(value) && isRecoveryReference(value.reference) && value.reference.family !== 'direct-run'
+  const reference = record(value) && isRecoveryReference(value.reference) ? workReference(value.reference) : undefined;
+  if (record(value) && reference && reference.family !== 'direct-run'
     && (value.state === 'detaching' || value.state === 'detached' || value.state === 'recovering'))
-    return { reference: copy(value.reference), state: value.state,
-      ...(value.reference.family === 'task-run' && record(value.project)
+    return { reference: copy(reference), state: value.state,
+      ...(reference.family === 'task-run' && record(value.project)
         && typeof value.project.project === 'string' && value.project.project.trim()
         && (value.project.owner === 'Project'
           || value.project.owner === 'Workspace' && value.project.project === 'agent-workspace')
@@ -65,15 +100,20 @@ export type RecoveryRequest = { operation: 'recovery.reference'; api_version: 1;
   | { operation: 'recovery.current'; api_version: 1 }
   | ReplayOptions & { operation: 'recovery.adopt'; api_version: 1; reference: WorkloadReference;
     project: Target; connection_generation: number }
+  | { operation: 'recovery.adopt'; api_version: 1; reference: ProductReference }
   | { operation: 'recovery.observe'; api_version: 1; reference: RecoveryReference }
   | ReplayOptions & { operation: 'recovery.recover'; api_version: 1; reference: RecoveryReference; connection_generation?: number };
 const fields = {
   'direct-run': ['session_id', 'generation_id', 'thread_id', 'resume_id', 'source_exec_run_id'],
   'task-run': ['repository_namespace', 'task_number', 'task_workload_id'],
   'issue-run': ['issue_run_id', 'created_by_runner_session_id', 'creation_provenance_digest'],
+  'subagent-run': ['role_id', 'workload_name', 'subagent_run_id', 'original_session_id'],
+  'design-run': ['run_id', 'digest'],
+  'art-run': ['run_id', 'digest'],
 };
 function referenceKey(reference?: RecoveryReference): string | undefined {
   if (!reference) return;
+  if (isProduct(reference)) return [reference.family, reference.run_id].join(':');
   const values = reference as unknown as Record<string, string>;
   return [reference.family, ...fields[reference.family].map(field => values[field])].join(':');
 }
@@ -85,7 +125,8 @@ export function isRecoveryReference(v: unknown): v is RecoveryReference {
     if (['thread_id', 'resume_id'].includes(key) && s === '') return true;
     return typeof s === 'string' && /^[a-z0-9][a-z0-9_.-]{0,254}$/i.test(s) && !s.endsWith('.')
       && !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(s);
-  }) && (v.family !== 'direct-run' || !!v.thread_id || !!v.resume_id);
+  }) && (v.family !== 'direct-run' || !!v.thread_id || !!v.resume_id)
+    && (!('digest' in v) || /^[a-f0-9]{32}$/.test(String(v.run_id)) && /^[a-f0-9]{64}$/.test(String(v.digest)));
 }
 export function recoveryRecord(v: unknown): RecoveryRecord | undefined {
   if (!record(v) || !['eligible', 'attempting', ...recoveryOutcomes].includes(String(v.state))
@@ -94,7 +135,7 @@ export function recoveryRecord(v: unknown): RecoveryRecord | undefined {
     || v.code !== undefined && (typeof v.code !== 'string' || !/^[A-Z0-9_]{0,100}$/.test(v.code))) return;
   return { state: v.state as RecoveryRecord['state'],
     ...(v.reference ? { reference: copy(v.reference as RecoveryReference) } : {}),
-    ...(isConnectedMode(v.runMode) && (!v.reference || familyFor(v.runMode) === (v.reference as RecoveryReference).family)
+    ...(isConnectedMode(v.runMode) && (!v.reference || modeOwns(v.runMode, v.reference as RecoveryReference))
       ? { runMode: v.runMode } : {}),
     ...(v.code ? { code: v.code as string } : {}) };
 }
@@ -102,6 +143,7 @@ interface RecoveryTransport {
   submit(request: RecoveryRequest): Promise<FeatureAdmission>;
   completionMs: number;
   matchesAdmittedWork?(mode: ConnectedRunMode, reference: RecoveryReference): boolean;
+  refreshProduct?(reference: ProductReference): Promise<ProductReference | undefined>;
 }
 const recoveryMessages = {
   absent: 'lifecycle.recoveryOutcome.absent',
@@ -167,6 +209,8 @@ export class RunnerRecovery {
 
   replayOptions(reference: RecoveryReference, cap?: RecoveryCapability | null, existing = false): ReplayOptions {
     this.replay = undefined;
+    // Specialist adoption has no history replay contract.
+    if (!workReference(reference)) return {};
     const retained = this.pageReplay?.(reference, existing);
     if (cap?.replay_history !== true) return {};
     if (retained?.intact || retained?.unscoped) return { replay_history: false };
@@ -178,6 +222,7 @@ export class RunnerRecovery {
   get replayReference() { return this.replay?.reference; }
 
   replayReceipt(reference: RecoveryReference, options: ReplayOptions, value: unknown) {
+    if (!workReference(reference)) return;
     this.replay = { reference, status: replayStatus(reference, options, value),
       reason: record(value) && typeof value.reason === 'string' ? value.reason : undefined,
       target: referenceKey(reference) + ':' + (options.direct_turn_id ?? '') };
@@ -302,15 +347,15 @@ export class RunnerRecovery {
       && (this.saved.state === 'attempting' || this.saved.state === 'partial');
   }
   get connectedReference() {
-    const reference = this.verifiedContext?.reference;
+    const reference = workReference(this.verifiedContext?.reference);
     return !this.dirty && same(reference, this.saved?.reference) ? reference : undefined;
   }
   get connectedRunMode() {
     return this.connectedReference ? this.verifiedContext?.runMode : undefined;
   }
-  get connectedLifecycle() {
-    const lifecycle = this.verifiedLifecycle;
-    return lifecycle && same(lifecycle.reference, this.connectedReference) ? lifecycle : undefined;
+  get connectedLifecycle(): ConnectedLifecycle<WorkReference> | undefined {
+    const lifecycle = this.verifiedLifecycle, reference = this.connectedReference;
+    return lifecycle && reference && same(lifecycle.reference, reference) ? { ...lifecycle, reference } : undefined;
   }
   get contextReconciled() {
     return !this.dirty && !this.protectRetainedReference
@@ -327,7 +372,7 @@ export class RunnerRecovery {
     this.startupTarget = referenceKey(saved?.reference);
     this.startupEligible = saved?.state === 'eligible';
     this.restorationRetired = false;
-    this.pending = restore && !!saved?.reference && !same(saved.reference, detached?.reference);
+    this.pending = restore && !!recoveryTarget(saved) && !same(saved?.reference, detached?.reference);
     this.outcome = this.pending ? 'waiting' : undefined;
     this.code = this.replay = undefined;
     this.protectRetainedReference = false;
@@ -360,6 +405,15 @@ export class RunnerRecovery {
     if (this.busy) this.deferred = reply;
     else this.applyConnected(this.connectedResult(reply));
   }
+  private checkpoint?: string;
+  // Runner announces a Product turn before it writes that turn's retained checkpoint.
+  // The settled discussion follows the write, so its first observation requires one fresh read.
+  productTurnSettled(turn: string) {
+    if (this.closed || turn === this.checkpoint) return;
+    this.checkpoint = turn;
+    this.revision++;
+    this.dirty = true;
+  }
   legacy() {
     this.restorationFailed = true;
     this.fail('unverified', 'RECOVERY_MODE_UNVERIFIED', undefined, 'legacy');
@@ -374,7 +428,7 @@ export class RunnerRecovery {
     if (this.closed || !ready || !snapshot || this.waiting || this.restoring || this.explicitOperation) return;
     this.lateReceipt?.(snapshot);
     if (this.pending) {
-      if (runMode && !isConnectedMode(runMode)) {
+      if (runMode && !this.connects(runMode)) {
         this.protectRetainedReference = true;
         const saved = this.saved!;
         const outcome = recoveryOutcomes.find(value => value === saved.state);
@@ -427,6 +481,10 @@ export class RunnerRecovery {
       this.changed();
     }
   }
+  private connects(mode: string) {
+    return isConnectedMode(mode) && (!specialistModes.includes(mode)
+      || !!this.snapshot?.recovery?.connected_run_modes?.includes(mode));
+  }
   private supportsCurrent(snapshot: FeatureSnapshot) {
     const cap = snapshot.recovery;
     return !!cap && cap.connected_version === 1 && cap.eligibility_version === 1
@@ -456,9 +514,9 @@ export class RunnerRecovery {
     if (reply.reference_status === 'absent' && !reply.code && reply.reference == null && reply.lifecycle == null)
       return { reply, context: { runMode, state: 'eligible' } satisfies RecoveryRecord };
     if (reply.reference_status === 'present' && isRecoveryReference(reply.reference)
-      && reply.reference.family === familyFor(runMode) && record(reply.lifecycle)
+      && modeOwns(runMode, reply.reference) && record(reply.lifecycle)
       && reply.lifecycle.lifecycle_version === 1 && reply.lifecycle.authoritative === true
-      && reply.lifecycle.run_mode === runMode && same(reply.lifecycle.reference, reply.reference)
+      && reply.lifecycle.run_mode === (runMode === 'language-run' ? reply.reference.family : runMode) && same(reply.lifecycle.reference, reply.reference)
       && ['eligible', 'ineligible'].includes(String(reply.lifecycle.eligibility))) {
       const { terminal, ownership, eligibility, disposition: reported } = reply.lifecycle;
       const disposition = connectedDispositions.find(value => value === reported);
@@ -472,6 +530,9 @@ export class RunnerRecovery {
         ? Object.freeze({ reference: Object.freeze(copy(reply.reference)), disposition, terminal, eligibility,
           ...(idleConversation ? { idleConversation } : {}) })
         : undefined;
+      // A settled specialist conversation cannot be adopted again. Its mode and Product remain restorable.
+      if (lifecycle?.terminal && eligibility === 'ineligible' && !workReference(reply.reference))
+        return { reply, context: { runMode, state: 'eligible' } satisfies RecoveryRecord };
       return { reply, lifecycle, context: { runMode, reference: reply.reference, state: 'eligible' } satisfies RecoveryRecord };
     }
     return { reply };
@@ -486,7 +547,7 @@ export class RunnerRecovery {
     return !this.closed && this.epoch === epoch && this.snapshot?.generation === generation;
   }
   refreshConnected(): Promise<void> {
-    if (this.currentMode && !isConnectedMode(this.currentMode)) return Promise.resolve();
+    if (this.currentMode && !this.connects(this.currentMode)) return Promise.resolve();
     if (this.capturing) return this.capturing;
     const capture = this.captureConnected().finally(() => {
       if (this.capturing === capture) {
@@ -758,7 +819,7 @@ export class RunnerRecovery {
     if (unresolvedReference && (!context || !('reference' in context))) return;
     if (unresolvedReference && context?.reference) {
       const reference = context.reference;
-      if (same(reference, retained)) {
+      if (sameWorkload(reference, retained)) {
         if (!eligibleForAdoption(connected.lifecycle)) return;
         if (priorAttempt) {
           this.confirmAdoption(context, connected.lifecycle);
@@ -794,7 +855,7 @@ export class RunnerRecovery {
       else if (this.observationNotice?.code === evidenceChangedCode) return;
       if (!this.saved || this.protectRetainedReference || this.outcome === 'recovered') return;
       if (reply?.reference_status === 'unsupported' && typeof reply.run_mode === 'string'
-        && reply.run_mode && !isConnectedMode(reply.run_mode)) return;
+        && reply.run_mode && !this.connects(reply.run_mode)) return;
       this.fail(reply?.reference_status === 'identity_conflict' ? 'identity_conflict' : 'unverified',
         this.failureCode(reply, 'RECOVERY_CURRENT_UNVERIFIED'));
     } else {
@@ -840,7 +901,7 @@ export class RunnerRecovery {
       const current = await this.reconcileCurrent(snapshot, epoch);
       if (!this.valid(epoch, generation)) return;
       const { context, reply, lifecycle } = current ?? {};
-      if (context && same(context.reference, reference) && eligibleForAdoption(lifecycle)) {
+      if (context && sameWorkload(context.reference, reference) && eligibleForAdoption(lifecycle)) {
         this.confirmAdoption(context, lifecycle);
         return;
       }
@@ -884,15 +945,28 @@ export class RunnerRecovery {
     if (this.commit({ ...this.saved, state: uncertain ? 'partial' : outcome, code }))
       this.fail(outcome, code, evidenceCode);
   }
-  private async adopt(reference: RecoveryReference, snapshot: FeatureSnapshot, epoch: number) {
+  private async adopt(reference: RecoveryReference, snapshot: FeatureSnapshot, epoch: number, refreshed = false): Promise<void> {
     const { generation } = snapshot;
     const { code: _code, ...saved } = this.saved!;
-    if (!this.commit({ ...saved, state: 'attempting' }) || !this.valid(epoch, generation)) return;
+    if (!this.commit({ ...saved, reference, state: 'attempting' }) || !this.valid(epoch, generation)) return;
     const options = this.replayOptions(reference, snapshot.recovery);
     let requestId: number | undefined;
-    const result = await this.request({ operation: 'recovery.recover', api_version: 1, reference, ...options },
-      generation, id => { requestId = id; });
+    // Runner accepts a Product conversation only through adopt, which presents its own confirmation.
+    const request: RecoveryRequest = isProduct(reference) && snapshot.interaction
+      && snapshot.recovery?.operations.includes('recovery.adopt')
+      ? { operation: 'recovery.adopt', api_version: 1, reference }
+      : { operation: 'recovery.recover', api_version: 1, reference, ...options };
+    const result = await this.request(request, generation, id => { requestId = id; });
     if (!this.valid(epoch, generation)) return;
+    const refusal = this.exactRecoveryReply(result, reference);
+    if (!refreshed && isProduct(reference) && refusal?.outcome_unknown === false
+      && refusal.code === 'RECOVERY_IDENTITY_MISMATCH') {
+      // Runner refused the checkpoint before adoption. Only the same run can supply its replacement.
+      const current = await this.transport.refreshProduct?.(reference).catch(() => undefined);
+      if (!this.valid(epoch, generation)) return;
+      if (current && sameWorkload(current, reference) && !same(current, reference))
+        return this.adopt(current, snapshot, epoch, true);
+    }
     await this.settleAdoption(reference, snapshot, epoch, options, result);
     if (requestId === undefined || result?.phase === 'completed' || !this.valid(epoch, generation)
       || this.saved?.state !== 'partial' || !same(this.saved.reference, reference)) return;
@@ -902,7 +976,7 @@ export class RunnerRecovery {
         this.lateReceipt = undefined;
         return;
       }
-      const late = next.results.find(r => r.feature === 'recovery' && r.operation === 'recovery.recover'
+      const late = next.results.find(r => r.feature === 'recovery' && r.operation === request.operation
         && r.id === requestId && r.phase === 'completed');
       if (!late) return;
       this.lateReceipt = undefined;
@@ -913,12 +987,15 @@ export class RunnerRecovery {
     options: ReplayOptions, result?: FeatureResult, late = false) {
     const { generation } = snapshot;
     const reply = this.exactRecoveryReply(result, reference);
-    const outcome = reply?.recovery_status as RecoveryOutcome;
+    // A declined confirmation leaves the same target waiting for the user.
+    const outcome = (reply?.recovery_status === 'cancelled' ? 'interaction_required' : reply?.recovery_status) as RecoveryOutcome;
     if (this.recovered(result, reply, reference)) {
       this.replayReceipt(reference, options, reply.historical_replay);
       const connected = this.connectedResult(this.deferred);
       const context: RecoveryRecord = { reference, runMode: reply.run_mode, state: 'eligible' };
-      this.confirmAdoption(context, same(connected.context, context) ? connected.lifecycle : undefined);
+      const latest = connected.context && sameWorkload(connected.context.reference, reference)
+        && connected.context.runMode === context.runMode ? connected : undefined;
+      this.confirmAdoption(latest?.context ?? context, latest?.lifecycle);
       return;
     }
     const code = this.failureCode(reply, result?.code || 'RECOVERY_RECEIPT_UNVERIFIED');
@@ -930,7 +1007,7 @@ export class RunnerRecovery {
     } else if (outcome === 'absent' && reply?.outcome_unknown === false || !reply || outcome === 'partial' || reply.outcome_unknown === true) {
       const current = await this.reconcileCurrent(snapshot, epoch);
       if (!this.valid(epoch, generation)) return;
-      if (current?.context && same(current.context.reference, reference) && eligibleForAdoption(current.lifecycle)) {
+      if (current?.context && sameWorkload(current.context.reference, reference) && eligibleForAdoption(current.lifecycle)) {
         this.confirmAdoption(current.context, current.lifecycle);
         return;
       }
@@ -959,7 +1036,7 @@ export class RunnerRecovery {
       recovery_status: 'recovered'; outcome_unknown: false; run_mode: ConnectedRunMode;
     } {
     return reply?.recovery_status === 'recovered' && result?.state === 'accepted' && reply.outcome_unknown === false
-      && isConnectedMode(reply.run_mode) && familyFor(reply.run_mode) === reference.family;
+      && isConnectedMode(reply.run_mode) && modeOwns(reply.run_mode, reference);
   }
   private confirmAdoption(connected: RecoveryRecord, lifecycle?: ConnectedLifecycle, manual = false) {
     const persisted = this.commit(connected, manual ? null : this.detached, manual);

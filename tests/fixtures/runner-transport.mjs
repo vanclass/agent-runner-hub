@@ -71,7 +71,7 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
   if (referenceOptions?.accountUsage) topics.push('account.usage.changed');
   const recoveryLifecycle = c => ({ reference: c.reference, run_mode: c.runMode, lifecycle_version: 1,
     authoritative: true, ownership: 'available', disposition: c.disposition,
-    eligibility: c.ineligible ? 'ineligible' : 'eligible' });
+    eligibility: c.ineligible ? 'ineligible' : 'eligible', ...c.lifecycle });
   const connectedRecovery = session => {
     const connected = session.connectedRecovery;
     const reference_status = session.currentStatus ?? (connected ? 'present' : 'absent');
@@ -272,6 +272,12 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
             connected_run_modes: ['pure-direct-run', 'direct-run', 'task-run', 'issue-run'],
             operations: ['recovery.reference', 'recovery.observe', 'recovery.recover', 'recovery.current'],
           };
+          if (referenceOptions.specialistRecovery) {
+            fixture.features.recovery.families.push('design-run', 'art-run');
+            fixture.features.recovery.connected_run_modes.push('subagent-run', 'language-run', 'design-run', 'art-run');
+            fixture.features.recovery.operations.push('recovery.adopt');
+            fixture.features.interaction ??= { version: 1, operations: ['interaction.observe', 'interaction.respond'] };
+          }
           if (referenceOptions.brief !== undefined) {
             const { RunFixture } = await import('/tests/fixtures/run.ts');
             sessions.get(id).run = new RunFixture(fixture.features, referenceOptions.runResult,
@@ -420,14 +426,36 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
       if (command === 'runner_feature') {
         const fixture = sessions.get(args.id).feature;
         if (args.request.feature === 'recovery') {
-          const request = args.request.request, id = 9000 + (sessions.get(args.id).recoveries ??= []).length;
+          const request = args.request.request, id = args.confirmed ?? 9000 + (sessions.get(args.id).recoveries ??= []).length;
           sessions.get(args.id).recoveries.push(structuredClone(request));
           const reference = request.reference;
           if (referenceOptions.recoveryContexts) {
             const session = sessions.get(args.id);
             const exact = referenceOptions.recoveryContexts.find(c => JSON.stringify(c.reference) === JSON.stringify(request.reference));
+            // Runner confirms every Product conversation, and recover carries no confirmation.
+            const confirms = !!reference?.run_id && !!exact && !exact.ineligible
+              && ['recovery.recover', 'recovery.adopt'].includes(request.operation);
+            if (confirms && request.operation === 'recovery.adopt' && !args.confirmed) {
+              const item = { id, feature: 'recovery', operation: request.operation, admission: 'queued',
+                state: 'pending-interaction', phase: 'awaiting_interaction' };
+              fixture.features.results.push(item);
+              emit(args.id, 'Recover the selected workload? 1 Yes 2 No\r\n');
+              session.answerRecovery = async accepted => {
+                fixture.features.results.splice(fixture.features.results.indexOf(item), 1);
+                if (accepted) {
+                  await fixtureInvoke('runner_feature', { ...args, confirmed: id });
+                  session.recoveries.pop();
+                } else fixture.features.results.push({ ...item, state: 'rejected', phase: 'completed',
+                  reply: { reference, recovery_status: 'cancelled', code: 'RECOVERY_CANCELLED', outcome_unknown: false } });
+                await publish(args.id);
+              };
+              return { state: 'submitted', id, generation: fixture.features.generation };
+            }
             const outcome = referenceOptions.recoveryResults?.[args.id]
-              ?? (exact?.ineligible || !exact ? 'absent' : 'recovered');
+              ?? (confirms && !args.confirmed ? 'interaction_required'
+                : exact && !exact.ineligible ? 'recovered' : reference?.run_id
+                && referenceOptions.recoveryContexts.some(c => c.reference.run_id === reference.run_id)
+                ? 'identity_conflict' : 'absent');
             let reply, state = 'accepted';
             if (request.operation === 'recovery.current') {
               reply = session.currentReply ?? connectedRecovery(session);
@@ -454,7 +482,7 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
               if (exact.runMode === 'task-run' || exact.runMode === 'issue-run')
                 for (const command of observation.commands)
                   if (['/target', '/files'].includes(command.text)) command.enabled = false;
-              emit(args.id, `\x1b[32m${exact.runMode} first\x1b[0m\r\n${exact.runMode} second\r\n`);
+              if (exact.history !== null) emit(args.id, `\x1b[32m${exact.runMode} first\x1b[0m\r\n${exact.runMode} second\r\n`);
               const tabs = JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1'))?.tabs ?? [];
               session.recoveryAtAdmission = tabs.find(tab => JSON.stringify(tab.recovery?.reference) === JSON.stringify(reference))?.recovery;
               reply = { reference, run_mode: exact.runMode, recovery_status: outcome, outcome_unknown: false,

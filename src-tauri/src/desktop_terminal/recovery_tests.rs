@@ -435,3 +435,96 @@ fn expired_settlement_wait_applies_only_the_original_late_receipt() {
     let crossed = p.snapshot.features.results.iter().find(|r| r.id == second).unwrap();
     assert_eq!(crossed.state, "outcome-unknown");
 }
+
+fn specialist(family: &str, disposition: &str) -> (Value, Value) {
+    let reference = if family == "subagent-run" {
+        json!({"version":1,"family":family,"role_id":"language_advisor","workload_name":"language_advisor_1",
+            "subagent_run_id":"advisor","original_session_id":"origin"})
+    } else { json!({"version":1,"family":family,"run_id":"1".repeat(32),"digest":"a".repeat(64)}) };
+    let occupied = disposition == "in_use";
+    let evidence = if family == "subagent-run" {
+        json!({"owner":"subagent_session","digests":{"session":"b".repeat(64)},"state":"active",
+            "role_id":"language_advisor","eligible":true,"original_session_id":"origin",
+            "runner_session_id":"expected","invocation_id":"invocation"})
+    } else {
+        json!({"owner":family,"digests":{"checkpoint":"a".repeat(64)},"project":"local","product":"side",
+            "domain":"system","operation":null})
+    };
+    let lifecycle = json!({"status":"accepted","reference":reference,"lifecycle_version":1,"disposition":disposition,
+        "terminal":disposition == "completed","authoritative":true,"evidence":evidence,"code":"","run_mode":family,
+        "ownership":if occupied { "in_use" } else { "available" },"eligibility":"eligible"});
+    (reference, lifecycle)
+}
+
+fn connected_specialist(mode: &str, family: &str) -> Value {
+    let (reference, lifecycle) = specialist(family, "in_use");
+    json!({"status":"accepted","connected_version":1,"run_mode":mode,"reference_status":"present",
+        "reference":reference,"lifecycle":lifecycle,"code":""})
+}
+
+#[test]
+fn specialist_recovery_events_keep_delivery_and_activity_current() {
+    let mut p = event_control();
+    let modes = [("design-run", "design-run"), ("art-run", "art-run"),
+        ("subagent-run", "subagent-run"), ("language-run", "subagent-run")];
+    p.discover_events(&json!({"event_delivery":{"version":1,"event_types":{
+        "runner.observation.changed":{"kind":"runner","owner":"observation"},
+        "recovery.changed":{"kind":"runner","owner":"recovery"}}}}));
+    let subscribe = next_retry(&mut p);
+    p.response(subscription_accepted(&subscribe)).unwrap();
+    let id = subscribe["request_id"].as_u64().unwrap();
+    next_retry(&mut p);
+    p.response(ordered(p.next, id, 0, "idle")).unwrap();
+    for (index, (mode, family)) in modes.into_iter().enumerate() {
+        for (offset, payload) in [connected_specialist(mode, family), json!({"status":"accepted","connected_version":1,
+            "run_mode":mode,"reference_status":"absent","reference":null,"lifecycle":null,"code":""})].into_iter().enumerate() {
+            let mut event = hello();
+            event["subscription_id"] = json!(id);
+            event["sequence"] = json!(index * 2 + offset + 1);
+            event["source"] = json!({"kind":"runner","owner":"recovery"});
+            event["event_type"] = json!("recovery.changed");
+            event["payload"] = payload;
+            assert!(p.notification(event).unwrap().is_some(), "{mode}");
+            assert!(p.snapshot.activity_current && !p.snapshot.delivery_incomplete, "{mode}");
+        }
+    }
+    assert_eq!(p.snapshot.activity, Activity::Idle);
+}
+
+#[test]
+fn specialist_recovery_evidence_requires_the_exact_reference() {
+    let current = recovery::Request::Current { api_version: 1 };
+    let read = |payload: &Value| {
+        let mut reply = packet(1, "accepted", "completed");
+        reply.as_object_mut().unwrap().extend(payload.as_object().unwrap().clone());
+        current.response(&reply).is_ok()
+    };
+    let language = connected_specialist("language-run", "subagent-run");
+    assert!(read(&language));
+    let mut other_role = language.clone();
+    for owner in ["/reference", "/lifecycle/reference", "/lifecycle/evidence"] {
+        other_role.pointer_mut(owner).unwrap()["role_id"] = json!("planner");
+    }
+    assert!(!read(&other_role), "Only the Language Advisor belongs to a Language plan");
+    other_role["run_mode"] = json!("subagent-run");
+    assert!(read(&other_role));
+    for (mode, family, field, value) in [
+        ("subagent-run", "subagent-run", "/lifecycle/evidence/original_session_id", json!("other")),
+        ("design-run", "design-run", "/lifecycle/evidence/digests/checkpoint", json!("c".repeat(64))),
+        ("art-run", "art-run", "/lifecycle/evidence/owner", json!("design-run")),
+        ("art-run", "art-run", "/run_mode", json!("design-run")),
+        ("design-run", "design-run", "/run_mode", json!("language-run")),
+    ] {
+        let mut crossed = connected_specialist(mode, family);
+        assert!(read(&crossed), "{mode}");
+        *crossed.pointer_mut(field).unwrap() = value;
+        assert!(!read(&crossed), "{mode} {field}");
+    }
+    for (family, disposition) in [("subagent-run", "completed"), ("design-run", "incomplete"), ("art-run", "in_use")] {
+        let (reference, lifecycle) = specialist(family, disposition);
+        let observe = recovery::Request::Observe { api_version: 1, reference: serde_json::from_value(reference).unwrap() };
+        let mut reply = packet(1, "accepted", "completed");
+        reply.as_object_mut().unwrap().extend(lifecycle.as_object().unwrap().clone());
+        assert!(observe.response(&reply).is_ok(), "{family}");
+    }
+}

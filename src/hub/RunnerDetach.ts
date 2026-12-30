@@ -1,5 +1,5 @@
 import { msg, type HubText } from './i18n';
-import { recoveryDetail, type RunnerRecovery } from './RunnerRecovery';
+import { recoveryDetail, workReference, type RunnerRecovery } from './RunnerRecovery';
 import { same, record, transportDetail, workloadDetail, type DetachRequest, type DetachSelection, type FeatureResult } from './runnerConfigContract';
 import { controlTiming, submitRunnerFeature, type AuthenticatedRunnerConnection, type RunnerControlConnection } from './runnerControlTransport';
 import type { ExportSelection } from './workloadManagement';
@@ -32,7 +32,7 @@ export class RunnerDetach {
 
   get reference() {
     const candidate = this.recovery.lastDetached;
-    return this.recovery.connectedReference ?? this.recovery.saved?.reference
+    return this.recovery.connectedReference ?? workReference(this.recovery.saved?.reference)
       ?? (candidate?.state === 'detaching' || this.connection.snapshot.observation?.execution.recovery_supervision_active
         ? candidate?.reference : undefined);
   }

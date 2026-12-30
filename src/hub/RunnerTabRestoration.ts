@@ -1,7 +1,7 @@
 import type { Terminal } from '@xterm/xterm';
 import { msg, type HubText } from './i18n';
 import type { RunnerTabRecord } from './RunnerWorkspace';
-import type { RunnerRecovery } from './RunnerRecovery';
+import { automaticRecovery, type RunnerRecovery } from './RunnerRecovery';
 import type { RunnerStatusNotifications } from './RunnerStatusNotifications';
 import { publishTermination } from './RunnerTerminationNotice';
 import type { RunnerControl } from './runnerControl';
@@ -66,7 +66,8 @@ export class RunnerTabRestoration {
 
   initialize(recovery: RunnerRecovery, tab?: RunnerTabRecord) {
     const restore = this.restored && tab?.launchOnOpen === true;
-    recovery.restore(tab?.recovery, restore, tab?.retiredRecoveryTargets, tab?.detachedRecovery);
+    // Only a requested recovery asks the user to confirm a Product conversation at startup.
+    recovery.restore(restore && !tab?.manualRecoveryRequired ? automaticRecovery(tab?.recovery) : tab?.recovery, restore, tab?.retiredRecoveryTargets, tab?.detachedRecovery);
     if (restore && !tab?.recovery && !tab?.detachedRecovery && tab?.recoveryHint?.workflowKind
       && !recovery.retiredTargets.has('legacy')) recovery.legacy();
   }

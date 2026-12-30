@@ -41,6 +41,9 @@ export function languageView(snapshot: ControlSnapshot, target?: ProductTarget) 
   return language;
 }
 
+export const registrationPending = (view: LanguageView) =>
+  ['publication_pending', 'unresolved_publication', 'readback_pending'].includes(view.state);
+
 export function sameDraft(a: LanguageView, b?: LanguageView) {
   return !!b && a.mode === b.mode && a.checkpoint === b.checkpoint && a.domain === b.domain && same(a.target, b.target)
     && a.discussion_run_id === b.discussion_run_id && a.operation === b.operation

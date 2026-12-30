@@ -3,6 +3,7 @@ import { errorText, msg, tr, type HubText, type MessageKey } from './i18n';
 import { copy, isSessionProvider, locationFields, same, type ConfigDesired, type SettingKey } from './runnerConfigContract';
 import { nextModel, observedSettings, providerChoices, savedModelRequest, savedProvider, settingChanges } from './runnerConfigDefaults';
 import { settingDifferences } from './RunnerConfigService';
+import { automaticRecovery, recoveryTarget } from './RunnerRecovery';
 import { supportsRunMode } from './runnerWork';
 import { waitForActionDestination } from './RunnerWorkloadAction';
 import type { RunnerSession } from './RunnerSession';
@@ -60,7 +61,7 @@ export function captureRetiredTab(session: Pick<RunnerSession, 'control' | 'tab'
 
 export function restartSelections(session: RunnerSession) {
   const { control, initializingMode } = session;
-  const product = !initializingMode && !control.recovery.saved?.reference ? captureProduct(control) : undefined;
+  const product = !initializingMode && !recoveryTarget(automaticRecovery(control.recovery.saved)) ? captureProduct(control) : undefined;
   const mode = initializingMode ?? product?.request.mode;
   const settings = captureSelections(session.hubSelections, control, mode);
   // A connected-mode hint without a workload can outlive Language entry.

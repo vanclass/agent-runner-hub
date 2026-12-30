@@ -12,9 +12,12 @@ const OBSERVATION_INTERVAL: Duration = Duration::from_millis(500);
 fn allowed(owner: &str, method: &str, params: &Value) -> bool {
     let export = matches!(method, "workload.inventory" | "workload.export.prepare" | "workload.export.start");
     match owner {
-        "main" => export || (method == "workload.actions.resolve"
-            && params["action"] == "settle" && params["scope"]["kind"] == "task-run"
-            && params["workload"]["kind"] == "task-run"),
+        "main" => {
+            let kind = &params["scope"]["kind"];
+            export || (method == "workload.actions.resolve" && params["workload"]["kind"] == *kind
+                && ((params["action"] == "settle" && kind == "task-run")
+                    || (params["action"] == "recover" && (kind == "design-run" || kind == "art-run"))))
+        }
         super::LABEL => export || matches!(method, "workload.scopes" | "workload.projects" | "workload.actions.discover"
             | "workload.actions.resolve" | "workload.tag.read" | "workload.tag.write" | "workload.cleanup.start"
             | "workload.cleanup.bulk"),
@@ -152,4 +155,23 @@ fn restart_preserves_export_and_cancellation() {
     crate::external_work::restart_tests::exports(observe, |origin| {
         continue_cancellation(origin, None).unwrap().unwrap().response
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn main_window_resolves_only_settlement_and_product_recovery() {
+        let resolve = |action: &str, scope: &str, workload: &str| allowed("main", "workload.actions.resolve",
+            &serde_json::json!({"action": action, "scope": {"kind": scope}, "workload": {"kind": workload}}));
+        assert!(resolve("settle", "task-run", "task-run"));
+        assert!(resolve("recover", "design-run", "design-run"));
+        assert!(resolve("recover", "art-run", "art-run"));
+        for (action, scope, workload) in [("recover", "task-run", "task-run"), ("settle", "design-run", "design-run"),
+            ("recover", "design-run", "art-run"), ("reissue", "art-run", "art-run")] {
+            assert!(!resolve(action, scope, workload), "{action} {scope} {workload}");
+        }
+        assert!(!allowed("main", "workload.cleanup.start", &Value::Null));
+    }
 }

@@ -3,7 +3,7 @@ import { submitRunnerFeature, controlTiming, type RunnerControlConnection } from
 import type { RunnerInteraction } from './RunnerInteraction';
 import type { WorkAttempt } from './runnerWork';
 import type { ProductRun } from './productRun';
-import { decisionMenu, languageView, readLanguageDocument, sameDraft, supported,
+import { decisionMenu, languageView, readLanguageDocument, registrationPending, sameDraft, supported,
   type Concept, type Decision, type LanguageRequest, type LanguageView, type ProductTarget } from './languageRun';
 
 type Connection = Pick<RunnerControlConnection, 'authenticated' | 'snapshot' | 'when'>;
@@ -15,7 +15,16 @@ export class RunnerLanguage {
   private session?: string;
   get restoreProduct(): ProductRun | undefined {
     if (!this.target) return;
-    return { mode: 'language-run', product: this.target.product, registration: this.target.product_id, members: this.members };
+    return { mode: 'language-run', product: this.target.product, registration: this.target.product_id, members: this.members,
+      ...(this.discussion ? { discussion: this.discussion } : {}) };
+  }
+  private discussion?: string;
+  // A restored plan stays the recovery target until Runner reports it or the user continues another.
+  private awaitingDiscussion = false;
+  private retainDiscussion(view: LanguageView) {
+    const observed = view.operation && view.discussion_run_id || undefined;
+    if (observed && observed === this.discussion) this.awaitingDiscussion = false;
+    if (!this.awaitingDiscussion) this.discussion = observed;
   }
   private turn?: { attempt: WorkAttempt; view: LanguageView };
   private pending?: symbol;
@@ -82,6 +91,7 @@ export class RunnerLanguage {
   observe() {
     const view = this.view;
     const scope = this.discussionKey;
+    if (view) this.retainDiscussion(view);
     if (this.previousConcept && ((this.catalogScope && this.catalogScope !== scope)
       || view && (view.concept || view.recoverable || view.discussion_run_id
         || this.previousConcept.domain !== view.domain || !same(this.previousConcept.target, view.target))))
@@ -139,6 +149,8 @@ export class RunnerLanguage {
       if (target.project !== project || target.product !== product || !target.product_id
         || registration && registration !== target.product_id || !same(connection, this.connection.authenticated)) return false;
       this.target = target;
+      this.discussion = request.discussion;
+      this.awaitingDiscussion = !!request.discussion;
       this.session = connection.runnerSessionId;
       this.members = request.members;
       return !!await this.reobserve() && current();
@@ -274,6 +286,14 @@ export class RunnerLanguage {
     });
   }
 
+  // Explicit recovery continues only the retained plan. Registration already approved keeps its own decision.
+  async resumeDiscussion(discussion: string) {
+    const view = this.view;
+    if (view?.discussion_run_id !== discussion || !view.operation) return 'LANGUAGE_DISCUSSION_CHANGED';
+    if (view.next_action !== 'resume' || registrationPending(view)) return;
+    if (!await this.act(view, { operation: 'language.resume' })) return this.error.replace(/^Error: /, '') || refresh;
+  }
+
   act(view: LanguageView, request: LanguageRequest) {
     return this.perform(async () => {
       const fresh = await this.reobserve();
@@ -288,8 +308,13 @@ export class RunnerLanguage {
       if (request.operation === 'language.leave') {
         if (after || this.connection.snapshot.observation?.run_mode === 'language-run') throw Error(refresh);
         this.target = undefined;
+        this.discussion = undefined;
         this.previousConcept = undefined;
       } else if (!after) throw Error(refresh);
+      else {
+        this.awaitingDiscussion = false;
+        this.retainDiscussion(after);
+      }
       return result;
     });
   }

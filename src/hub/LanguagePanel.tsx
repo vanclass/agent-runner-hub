@@ -8,7 +8,7 @@ import { record, same } from './runnerConfigContract';
 import { WorkloadConfirmation } from './WorkloadActionPresentation';
 import { MarkdownPreview } from './MarkdownPreview';
 import type { RunnerLanguage } from './RunnerLanguage';
-import type { Concept, LanguageDocument, LanguageView } from './languageRun';
+import { registrationPending, type Concept, type LanguageDocument, type LanguageView } from './languageRun';
 import './language.css';
 
 type Props = { language: RunnerLanguage; view: LanguageView };
@@ -182,7 +182,7 @@ function Discussion({ language, view, leave, status }: Props & { leave: () => vo
   const [concepts, manage] = useState(false);
   const [reading, show] = useState<{ action: Detail; doc: LanguageDocument; invoker: HTMLButtonElement }>();
   const { state, proposal_id: proposal, concept, target, publication } = view;
-  const pending = ['publication_pending','unresolved_publication','readback_pending'].includes(state);
+  const pending = registrationPending(view);
   const reference = !proposal || state !== 'ready_for_review';
   const run = (action: string) => language.act(view, { operation: 'language.run', action });
   const has = (action: string) => language.capability?.decisions.includes(action);

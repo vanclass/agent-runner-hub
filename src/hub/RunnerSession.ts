@@ -18,7 +18,7 @@ import { instructionRoute } from './instructionRoute';
 import { RunnerTabSubmission } from './RunnerTabSubmission';
 import type { RunnerTabRecord } from './RunnerWorkspace';
 import type { StatusIncident } from './RunnerStatusNotifications';
-import { recoveryDetail } from './RunnerRecovery';
+import { recoveryDetail, recoveryTarget } from './RunnerRecovery';
 import { projectTabWork } from './runnerTabWork';
 import { restartDecision, type RestartDecision, type RestartProblem } from './RunnerRestarts';
 import type { RunnerInstallation } from './runnerInstallation';
@@ -117,11 +117,23 @@ export class RunnerSession {
   get canRetryTermination() { return this.process.canRetryTermination; }
   get canRecover() { return this.actions.recover; }
   private get recoveryAvailable() {
-    return this.showRecover && (this.terminationSettled || !!this.pty)
+    return (this.showRecover || this.controlLost) && (this.terminationSettled || !!this.pty)
       && !this.recoveringCrash && !this.restoration.capturingFailure && (!this.view.closing || !!this.terminationIssue);
   }
   get showRecover() {
     return !!this.tabRecord && this.view.status === 'failed' && !this.process.running;
+  }
+  // The process can outlive an established control connection. Startup and stale observations never qualify.
+  private get controlLost() {
+    return !!this.tabRecord && this.process.running && this.view.status === 'running' && this.control.connectionFailed
+      && (this.connected || !!this.tabRecord.manualRecoveryRequired)
+      && !!(recoveryTarget(this.control.recovery.saved) || this.retainedLanguage || this.tabRecord.productRun);
+  }
+  private get retainedLanguage() {
+    const { saved } = this.control.recovery;
+    // The connected-mode hint can lag Language entry. A verified departure retires its plan.
+    return !recoveryTarget(saved) && (!saved || this.tabRecord?.lastVerified?.runMode === 'language-run')
+      ? this.control.language.restoreProduct : undefined;
   }
   get canCompose() { return this.actions.compose; }
   beginCrashRecovery() {
@@ -227,11 +239,11 @@ export class RunnerSession {
     if (!this.tabRecord) throw new Error('Hidden Runner has no workspace tab');
     const { recovery: _prior, detachedRecovery: _detached, failure, incidents, retiredRecoveryTargets, ...tab } = this.tabRecord;
     const { saved, lastDetached, retiredTargets } = this.control.recovery;
-    const language = this.control.language.restoreProduct;
+    const language = this.retainedLanguage;
     return { ...tab, lastPage: this.presentation.pages.latest, workPages: this.presentation.pages.savedWorkPages,
       pageImages: this.presentation.pages.savedImages,
       reportMarks: this.reports.saved,
-      ...(language && !saved && { initializingMode: language.mode, productRun: language }),
+      ...(language && { initializingMode: language.mode, productRun: language }),
       incidents: this.presentation.notifications.retained,
       retiredRecoveryTargets: [...retiredTargets],
       ...(saved ? { recovery: saved } : {}), ...(lastDetached ? { detachedRecovery: lastDetached } : {}) };
@@ -507,7 +519,7 @@ export class RunnerSession {
     return !this.disposed && !this.reservation && !this.view.closing && this.view.status === 'running'
       && !this.view.submitting && !this.submissionUncertain && !control.tabClosing && !control.attachments.locked
       && !control.snapshot.deliveryIncomplete && !control.work.busy && !control.work.blocked
-      && !control.recovery.busy && !control.recovery.saved?.reference && !idleReason(this);
+      && !control.recovery.busy && !recoveryTarget(control.recovery.saved) && !idleReason(this);
   }
   private get idleForClose() { return this.safeIdle(); }
   private safeIdle() {
