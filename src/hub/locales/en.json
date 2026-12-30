@@ -1143,6 +1143,24 @@
     "total": "{{total}} total",
     "status": {"pending": "Pending", "running": "Running"}
   },
+  "bulk": {
+    "menu": "Change Runner settings in bulk…",
+    "title": "Change Runner settings in bulk",
+    "unchanged": "No change",
+    "on": "On",
+    "off": "Off",
+    "summary": "Apply {{apply}} · Exclude {{skip}}",
+    "apply": "Apply to {{count}}",
+    "pending": "Applying settings to {{count}} Runners…",
+    "result": "Succeeded {{ok}} · Failed {{failed}} · Excluded {{skip}}",
+    "eligible": "Eligible",
+    "excluded": "Excluded",
+    "success": "Succeeded",
+    "failure": "Failed",
+    "unsupported": "Unsupported selection for this account or model.",
+    "standby": "Standby Runner {{index}}",
+    "empty": "No Runners available"
+  },
   "restart": {
     "interruptWarning": "Hub cannot tell whether Work is running in {{name}}. Restarting may interrupt it.",
     "title": "Runner restart",

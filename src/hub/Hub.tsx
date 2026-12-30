@@ -323,6 +323,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
       <ExportStatus />
       {!setupRequired &&
         <ApplicationMenu {...appPreferences} workspace={workspace} projectStatus={projectStatus} videoDrop={fileDrop.videoDrop}
+          settingsSessions={sessions.settingsSessions} subscribe={sessions.subscribe} revision={sessions.revision}
           openProcesses={openProcesses}
           onRestart={restart} />}
     </header>

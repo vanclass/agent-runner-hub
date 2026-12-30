@@ -92,6 +92,8 @@ export class RunnerSessions {
   readonly workloadDelivery = new RunnerWorkloadDelivery(this.sessions, () => this.disposed, this.pool, this.allocation, this.navigation);
   readonly domainDeletion = new RunnerDomainDeletion(this.navigation, this.pool, this.sessions,
     (id, domain) => this.requestClose(id, domain), () => this.disposed);
+  readonly settingsSessions = () => [...new Set([...this.sessions.values(), ...this.pool.preparedSessions()])];
+
   get poolSnapshot() { return this.pool.snapshot; }
   private pageCapacity = Infinity;
   setPageCapacity(count: number) {

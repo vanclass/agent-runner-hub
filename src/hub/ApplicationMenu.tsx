@@ -3,6 +3,7 @@ import { Fragment, useLayoutEffect, useRef, useState, type KeyboardEvent, type M
 import { errorText, i18n, useHubTranslation, type HubText, type MessageKey } from './i18n';
 import { allocationOptions as sharedAllocationOptions, domainOptions } from './applicationChoices';
 import { MenuItem, MenuPanel } from './MenuPanel';
+import { RunnerBulkSettings, type SettingsSource } from './RunnerBulkSettings';
 import { InstallationDialog } from './InstallationDialog';
 import { PreviewHelp } from './PreviewHelp';
 import { VideoEditor } from './videoEditor/VideoEditor';
@@ -53,7 +54,7 @@ const groupLabels = { runner: 'menu.runner', project: 'project.menu', view: 'men
 type Group = keyof typeof groupLabels;
 const groups = Object.keys(groupLabels) as Group[];
 type Trigger = Group | 'compact';
-type Editor = 'installation' | 'shortcuts' | 'preview' | 'video-editor';
+type Editor = 'installation' | 'shortcuts' | 'preview' | 'video-editor' | 'bulk-settings';
 type Submenu = 'allocation' | 'theme' | 'terminal-theme' | 'domain' | 'language' | 'close-behavior' | 'retention'
   | 'page-retention' | 'external-runners' | 'notification-sounds' | 'desktop-notification-settings';
 const numericEditor = (id?: Submenu) => id === 'retention' || id === 'page-retention' || id === 'external-runners';
@@ -77,7 +78,8 @@ function isMouseClick(event: MouseEvent<HTMLButtonElement>) {
   return event.detail > 0 && (!pointerType || pointerType === 'mouse');
 }
 
-export function ApplicationMenu({ workspace, projectStatus, videoDrop, onRestart, ...props }: ApplicationPreferences & {
+export function ApplicationMenu({ workspace, projectStatus, videoDrop, onRestart, settingsSessions, subscribe, revision,
+  ...props }: ApplicationPreferences & SettingsSource & {
   workspace: RefObject<HTMLDivElement>;
   openProcesses: () => Promise<void>;
   videoDrop: MutableRefObject<VideoDropDestination | undefined>;
@@ -285,6 +287,8 @@ export function ApplicationMenu({ workspace, projectStatus, videoDrop, onRestart
         value={new Intl.NumberFormat(language).format(props.externalRunnerCount)}
         onSelect={() => setPath({ ...path!, flyout: undefined, submenu: 'external-runners' })} />}
       <hr role="separator" />
+      {editorItem('bulk-settings', 'bulk.menu', '☷')}
+      <hr role="separator" />
       <MenuItem id="restart-standby" label={t('restart.standbyAction')} icon="↻" disabled={!props.installation}
         onSelect={() => { close(); onRestart('standby'); }} />
       <MenuItem id="restart-all" label={t('restart.action')} icon="↻" disabled={!props.installation}
@@ -421,6 +425,8 @@ export function ApplicationMenu({ workspace, projectStatus, videoDrop, onRestart
     </div>
     {path && renderPanel()}
     {workloadIssue && <p className="application-menu-panel" role="alert">{tr(workloadIssue)}</p>}
+    {editor?.kind === 'bulk-settings' && <RunnerBulkSettings settingsSessions={settingsSessions}
+      subscribe={subscribe} revision={revision} onClose={close} />}
     {editor?.kind === 'installation' && <InstallationDialog installation={props.installation} onVerified={props.onVerified} onClose={close} />}
     {editor?.kind === 'shortcuts' && <ShortcutSettings value={props.shortcuts} onSave={props.onShortcutsSave} onClose={close} />}
     {editor?.kind === 'preview' && <PreviewHelp onClose={close} />}

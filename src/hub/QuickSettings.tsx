@@ -181,7 +181,7 @@ function menuModels(models: EntryCatalog['models'], favorites: EntryCatalog['mod
   return [...choices.values()];
 }
 
-function quickModelOptions(catalog: EntryCatalog, provider?: string, account?: ConfigAccount | null) {
+export function quickModelOptions(catalog: EntryCatalog, provider?: string, account?: ConfigAccount | null) {
   return catalog.models.filter(model => (!provider || model.account.agent_id === provider)
     && (!account || same(model.account, account)))
     .sort((a, b) => Number(b.id === 'Latest') - Number(a.id === 'Latest'));

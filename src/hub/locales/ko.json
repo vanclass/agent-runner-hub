@@ -1143,6 +1143,24 @@
     "total": "총 {{total}}개",
     "status": {"pending": "대기", "running": "실행 중"}
   },
+  "bulk": {
+    "menu": "러너 설정 일괄 변경…",
+    "title": "러너 설정 일괄 변경",
+    "unchanged": "변경 안 함",
+    "on": "켜기",
+    "off": "끄기",
+    "summary": "적용 {{apply}}개 · 제외 {{skip}}개",
+    "apply": "{{count}}개 적용",
+    "pending": "러너 {{count}}개에 설정 적용 중…",
+    "result": "성공 {{ok}}개 · 실패 {{failed}}개 · 제외 {{skip}}개",
+    "eligible": "적용 대상",
+    "excluded": "제외",
+    "success": "성공",
+    "failure": "실패",
+    "unsupported": "이 계정 또는 모델에서 지원하지 않는 선택입니다.",
+    "standby": "예비 러너 {{index}}",
+    "empty": "선택 가능한 러너 없음"
+  },
   "restart": {
     "interruptWarning": "{{name}}에서 작업이 실행 중인지 확인할 수 없습니다. 다시 시작하면 작업이 중단될 수 있습니다.",
     "title": "러너 재시작",

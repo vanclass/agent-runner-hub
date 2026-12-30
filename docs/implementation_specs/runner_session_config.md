@@ -148,6 +148,14 @@ The [native feature](../../src-tauri/src/desktop_terminal/startup_defaults.rs) u
 
 See [browser checks](../../tests/e2e/startup-defaults.spec.mjs), the [terminal-startup-default interaction](../../tests/native/webdriver/provider-switch.mjs) and the isolated [startup-defaults native case](../../tests/native/webdriver/issue-sidebar-lifecycle.mjs).
 
+### Bulk Runner settings
+
+The [Runner menu dialog](../../src/hub/RunnerBulkSettings.tsx) filters existing tabs and prepared standby sessions by observed Provider. It reads Quick Settings catalogs and checks each selected field against the account, model and session capabilities. The Provider filter and unselected fields never become settings changes.
+
+Apply captures unique session objects from [RunnerSessions](../../src/hub/RunnerSessions.ts) once. Each session queues its own [Quick Settings change](../../src/hub/RunnerQuickConfig.ts) concurrently with the others. Runner owns the plan, timing and reservations. Plans requiring interactive confirmation remain unapplied for individual handling. Only verified applied receipts count as successes.
+
+[RunnerPool](../../src/hub/RunnerPool.ts) keeps a prepared session during its settings operation. Promotion reuses the process and its configuration. Replacement and replenishment create independent sessions outside the captured set. See [rendered bulk checks](../../tests/e2e/runner-bulk-settings.spec.mjs).
+
 ### Runner quick settings
 
 [Workspace](../../src/hub/Workspace.tsx) keeps output and paging above execution activity, followed by one Quick Settings row and the composer. [RunnerQuickSettings](../../src/hub/RunnerQuickSettings.tsx) keeps the seven common fields visible and read-only during Product setup. The final selector shows progress, failure diagnostics and recovery actions. After binding it offers Design or Art selection or [Language discussion](runner_terminals.md#language-run). [Product cases](../../tests/e2e/product-run.mjs) exercise delayed and mismatched binding.

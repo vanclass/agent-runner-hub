@@ -232,7 +232,7 @@ export class RunnerQuickConfig {
     this.feedback.changed();
   }
 
-  change(desired: ConfigDesired, modelProvider?: string, assignment?: symbol): Promise<{
+  change(desired: ConfigDesired, modelProvider?: string, assignment?: symbol, bulkCurrent?: () => boolean): Promise<{
     application?: ConfigApplication; failure?: ModeAssignmentFailure;
   } | undefined> {
     if (assignment !== undefined) return this.applySelection(desired, modelProvider, assignment);
@@ -244,11 +244,15 @@ export class RunnerQuickConfig {
     const selection = copy(desired);
     const accountMode = 'account' in selection ? this.control.config.settingApplication('account') : undefined;
     return this.control.config.serializeSelection(async () => {
+      if (bulkCurrent && !bulkCurrent()) {
+        this.rejectBeforeDispatch(msg('config.identityChanged'));
+        return { failure: { status: 'unavailable' } } as const;
+      }
       if (accountMode && accountMode !== this.control.config.settingApplication('account')) {
         this.rejectBeforeDispatch(msg('config.stalePlan'));
         return { failure: { status: 'unavailable' } } as const;
       }
-      return this.applySelection(selection, modelProvider, undefined, undefined, accountMode === 'reservation');
+      return this.applySelection(selection, modelProvider, undefined, undefined, accountMode === 'reservation', bulkCurrent);
     }, () => {
       this.rejectBeforeDispatch(this.feedback.unavailableReason || msg('config.identityChanged'));
       return { failure: { status: 'unavailable' } } as const;
@@ -256,7 +260,7 @@ export class RunnerQuickConfig {
   }
 
   private async applySelection(desired: ConfigDesired, modelProvider?: string, assignment?: symbol,
-    initializing?: () => boolean, explicitAccountReservation = false) {
+    initializing?: () => boolean, explicitAccountReservation = false, bulkCurrent?: () => boolean) {
     this.restoration.finish();
     const { config } = this.control;
     const keys = config.settingKeys(desired);
@@ -289,6 +293,11 @@ export class RunnerQuickConfig {
       if (planOutcome !== 'accepted' && planOutcome !== 'rejected') {
         this.feedback.detail = planDiagnostic(config.plan, planReceipt) || config.error || msg('config.notSent');
         return { failure: { status: planOutcome === 'outcome-unknown' ? 'uncertain' : 'failed' } } as const;
+      }
+      // A terminal confirmation needs the individual composer, which the bulk dialog cannot operate.
+      if (bulkCurrent && plan?.plan_status === 'confirmation_required') {
+        this.feedback.detail = planDiagnostic(plan, planReceipt) || msg('assignment.confirmationRequired');
+        return { failure: { status: 'confirmation_required' } } as const;
       }
       if (!plan || !config.canApply || assignment !== undefined && plan.plan_status !== 'ready') {
         const legacy = plan?.plan_status === 'confirmation_required'
@@ -334,7 +343,8 @@ export class RunnerQuickConfig {
           owner?.synchronizeConfirmed(config, committed, confirmedSettings(application));
         if (config.latestApplication === application && application.verification === 'verified'
           && typeof this.feedback.detail !== 'string' && this.feedback.detail.key === 'config.receiptUnknown') this.feedback.detail = '';
-      }, () => (!initializing || initializing()) && keys.every(key => this.setting(key, assignment).state === 'available'),
+      }, () => (!initializing || initializing()) && (!bulkCurrent || bulkCurrent())
+        && keys.every(key => this.setting(key, assignment).state === 'available'),
       explicitAccountReservation);
       applied = !!application;
       if (application && !application.result && assignment === undefined) this.presentApplication(application);

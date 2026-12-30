@@ -1,0 +1,14 @@
+.bulk-settings .bulk-fields { display: grid; gap: 10px; margin: 20px 0 16px; }
+.bulk-fields label { display: grid; grid-template-columns: 32% minmax(0, 1fr); align-items: center; gap: 8px; }
+.bulk-fields select { width: 100%; height: 34px; padding: 0 8px; color: var(--text); background: var(--surface);
+  border: 1px solid var(--border); border-radius: 6px; font: inherit; }
+.bulk-settings details { border-block: 1px solid var(--border); font-size: 13px; }
+.bulk-settings summary { padding: 12px 0; cursor: pointer; font-weight: 600; }
+.bulk-settings ul { margin: 0; padding: 0; max-height: 30dvh; overflow: auto; }
+.bulk-settings li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px;
+  overflow-wrap: anywhere; padding: 9px 4px; border-top: 1px solid var(--border); }
+.bulk-settings small { grid-column: 1 / -1; color: var(--muted); white-space: pre-line; font-size: 12px; }
+.bulk-settings footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+.bulk-settings footer button { padding: 8px 16px; border-radius: 7px; }
+.bulk-settings .bulk-apply:enabled { background: var(--accent); color: var(--surface); border-color: transparent; }
+.bulk-settings .bulk-apply:disabled { background: var(--disabled-bg); color: var(--disabled); }

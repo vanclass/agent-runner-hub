@@ -93,6 +93,11 @@ export class RunnerPool {
 
   get installation() { return this.verified; }
   installationFor(root: string) { return this.verified?.root === root ? this.verified : undefined; }
+  preparedSessions() {
+    return [...this.members.values()].filter(member => member.state === 'pooled' && member.prepared)
+      .map(member => member.session);
+  }
+
   forEachSession(visit: (session: RunnerSession) => void) {
     for (const { session } of this.members.values()) visit(session);
   }
@@ -263,7 +268,7 @@ export class RunnerPool {
     if (state === 'pooled') {
       const assignable = this.assignable(member, true);
       if (assignable) this.prepared(member);
-      if (assignable || member.restartPending && session.restartReady
+      if (assignable || session.quick.changeActive || member.restartPending && session.restartReady
         || this.awaitingSetup(member)) this.clearDeadline(member);
       else this.armDeadline(member, controlTiming.refreshMs);
       return;
