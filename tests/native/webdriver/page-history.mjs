@@ -7,6 +7,7 @@ import { generatedFixture } from '../../e2e/generated-image-fixture.mjs';
 import { defineNativeCase } from '../../../tools/native-probe/case.mjs';
 import { HubActions } from './hub-actions.mjs';
 import { watchImageIpc } from './image-observations.mjs';
+import { stageGallery, verifyGallery } from './history-gallery.mjs';
 import { stageProducer } from './issue-sidebar-lifecycle.mjs';
 import { readyInstalledHub, visibleConnection } from './runner-flow.mjs';
 import { applyAccount } from './terminal-presentation.mjs';
@@ -97,6 +98,7 @@ export function historyCase(source, withImages = false, onlyArt = false) {
         await signal('registered.png', bytes);
         const small = Buffer.from(generatedFixture().generatedPng);
         await signal('figure.png', small);
+        await stageGallery(signal);
         const ordinary = path.join(profile, 'Ordinary restored photo #50%.png');
         await writeFile(ordinary, small);
         await signal('ordinary-image-path', ordinary);
@@ -110,7 +112,8 @@ export function historyCase(source, withImages = false, onlyArt = false) {
       const tabs = [];
       for (const mode of modes) {
         await hub.addRunner();
-        await hub.wait(async () => (await inspect(browser))?.state === 'ready', 'Startup', 90000).catch(async error => {
+        const startup = withImages ? 120000 : 90000;
+        await hub.wait(async () => (await inspect(browser))?.state === 'ready', 'Startup', startup).catch(async error => {
           const state = await inspect(browser);
           const status = await browser.execute(() => ({
             launch: window.__wg3Observation?.launchFailure,
@@ -266,6 +269,7 @@ export function historyCase(source, withImages = false, onlyArt = false) {
       const compare = () => tabs.forEach((live, i) => compareTranscript(live.mode, live, results[i]));
       if (withImages || onlyArt) {
         compare();
+        if (withImages) await verifyGallery(hub, root);
         return results;
       }
       const result = results[0];

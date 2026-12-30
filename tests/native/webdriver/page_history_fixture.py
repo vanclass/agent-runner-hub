@@ -57,15 +57,27 @@ def publish_images(runner, root, execution, answer):
         runner.console.emit_presentation_batch(replace(batch, history_appends=(append,)))
 
     inline = signals / "registered.png"
-    for sequence, file in enumerate((inline, signals / "figure.png"), 1):
+    earlier = execution == "earlier"
+    files = ([signals / f"sample-{width}.png" for width in range(3, 19)]
+             if earlier else [inline, signals / "figure.png"])
+    ids = []
+    for sequence, file in enumerate(files, 1):
         item = dict(type="imageGeneration", id=file.stem, status="completed", savedPath=str(file),
                     result=base64.b64encode(file.read_bytes()).decode("ascii"))
         event = dict(threadId="thread", turnId="turn", completedAtMs=sequence, item=item)
         image_id = observe(dict(method="item/completed", params=event), sequence)
         proof = observe.registration_proof("thread", "turn", file.stem)
         assert image_id and proof
+        ids.append(image_id)
         publish(PresentationContent("generated_image", image_id, execution, "turn", image_registration_sha256=proof),
                 f"Completed {file.stem}", sequence)
+    save_json(signals / f"{execution}.json", dict(ids=ids))
+    if earlier:
+        text = answer + "".join(f"\n\n![{file.stem}](<{file.as_posix()}>)" for file in files)
+        refs = observe.references("thread", "turn", text)
+        assert [ref.image_id for ref in refs] == ids
+        publish(PresentationContent("agent_message", "final", execution, "turn", text, refs), text, len(files) + 1)
+        return
     ordinary = Path((signals / "ordinary-image-path").read_text(encoding="utf-8"))
     text = answer + f"\n\n![Bound preview](<{inline.as_posix()}>)\n\n![Ordinary restored photo](<{ordinary.as_posix()}>)"
     refs = observe.references("thread", "turn", text)
@@ -143,7 +155,7 @@ def publish(runner, case, mode):
                 console.raw_output(line)
         answer = (storage.repo_root.parent / "signals" / "answer.md").read_text(encoding="utf-8")
         answer = "agent answer " + turn + "\n\n" + answer
-        if mode == "direct-run" and turn == "latest" and (storage.repo_root.parent / "signals/registered.png").is_file():
+        if mode == "direct-run" and (storage.repo_root.parent / "signals/registered.png").is_file():
             publish_images(runner, root, turn, answer)
         else:
             batch = agent_message(turn, answer)
