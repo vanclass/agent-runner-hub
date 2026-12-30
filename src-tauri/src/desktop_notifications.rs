@@ -491,6 +491,7 @@ pub fn desktop_notifications_dismissing<R: Runtime>(window: Window<R>, event_id:
 #[serde(rename_all = "snake_case")]
 pub enum ToastClickIntent {
     Execute,
+    CancelReservation,
     Dismiss,
 }
 

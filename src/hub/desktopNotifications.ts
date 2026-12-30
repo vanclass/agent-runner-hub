@@ -53,7 +53,7 @@ export type DesktopNotificationQueue = {
   dismiss: (matches: (notice: DesktopNotification) => boolean) => void;
 };
 
-export type ToastClickIntent = 'execute' | 'dismiss';
+export type ToastClickIntent = 'execute' | 'cancel_reservation' | 'dismiss';
 type ToastClick = { id: string; generation: number; intent: ToastClickIntent };
 let eventSequence = 0;
 function popupEvent() {
@@ -251,7 +251,15 @@ export function useDesktopNotifications(theme: DesktopToastState['theme'], langu
           dismissCards(notice => notice === card.notice, 'user');
           return;
         }
-        if (payload.intent !== 'execute' || actions.some(action => action.card === card)) return;
+        const position = actions.findIndex(action => action.card === card);
+        if (payload.intent === 'cancel_reservation') {
+          if (position < 1) return;
+          updateQueue({ cards, actions: actions.filter((_, index) => index !== position) });
+          lifecycle(log, 'RESERVATION_CANCELLED', `event/${card.event.id} position/${position}`,
+            queueEvidence(currentQueue.current));
+          return;
+        }
+        if (payload.intent !== 'execute' || position !== -1) return;
         enqueue({ card, execute: card.notice.capture(), isCurrent });
       }, main),
     ];
@@ -268,7 +276,7 @@ export function useDesktopNotifications(theme: DesktopToastState['theme'], langu
       readyTimer.current = undefined;
       for (const listener of listeners) void listener.then(stop => stop()).catch(() => {});
     };
-  }, [report, dismissCards, enqueue]);
+  }, [report, dismissCards, enqueue, updateQueue, log]);
 
   useEffect(() => {
     if (!desktopNotificationsAvailable()) return;

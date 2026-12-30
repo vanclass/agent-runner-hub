@@ -258,6 +258,80 @@ test('replaces complete events, moves visible slots and promotes overflow withou
     .toEqual(['peer', 'tail', 'later']);
 });
 
+test('left-click withdraws only B and a fresh click appends it behind C and D', async ({ page }) => {
+  await mountQueue(page);
+  await page.setViewportSize({ width: 320, height: 500 });
+  await page.evaluate(() => ['A', 'B', 'C', 'D'].forEach(id => window.queueProbe.show(id)));
+  const cards = page.locator('[data-card]');
+  const b = cards.nth(1);
+  await expect(cards).toHaveCount(4);
+  const original = await page.evaluate(() => window.queueProbe.state.cards[1]);
+  for (const card of await cards.all()) await card.click();
+  await expect(cards.last()).toContainText('Waiting #3');
+  await page.evaluate(() => {
+    window.queueProbe.click('B');
+    window.queueProbe.click('B', 'cancel_reservation', 1);
+  });
+  await expect(b).toContainText('Waiting #1');
+  await b.click();
+  await expect(b.locator('time')).toBeVisible();
+  await expect(b).toHaveAttribute('data-event', original.eventId);
+  await expect(b).toContainText('Title B');
+  expect(await page.evaluate(() => window.queueProbe.state.cards[1])).toEqual(original);
+  await expect(cards.nth(2)).toContainText('Waiting #1');
+  await expect(cards.last()).toContainText('Waiting #2');
+  await page.evaluate(() => window.queueProbe.click('B', 'cancel_reservation'));
+  await b.click();
+  await expect(b).toContainText('Waiting #3');
+  for (const id of ['A', 'C', 'D', 'B']) {
+    await expect(page.locator('.processing')).toHaveAttribute('data-card', id);
+    await page.evaluate(id => {
+      window.queueProbe.click(id, 'cancel_reservation');
+      window.queueProbe.click(id);
+      window.queueProbe.finish('completed');
+    }, id);
+  }
+  await expect(cards).toHaveCount(0);
+  const { runs, captures, log } = await page.evaluate(() => {
+    const { runs, captures, log } = window.queueProbe;
+    return { runs, captures, log };
+  });
+  expect(captures).toEqual(['A', 'B', 'C', 'D', 'B']);
+  expect(runs).toEqual(['A', 'C', 'D', 'B']);
+  expect(log.filter(row => row.code === 'WORK_POPUP_RESERVATION_CANCELLED')).toEqual([
+    expect.objectContaining({ target: `event/${original.eventId} position/1`,
+      actual: expect.stringMatching(/^head\/\S+ next\/\S+ pending\/2 cards\/4 at\/\d+$/) }),
+  ]);
+  expect(log.some(row => row.code === 'WORK_POPUP_REMOVED')).toBe(false);
+});
+
+for (const outcome of ['interrupted', 'failed']) {
+  test('cancelling a retry restores the ' + outcome + ' card without running it', async ({ page }) => {
+    await mountQueue(page);
+    await page.evaluate(() => ['retry', 'other'].forEach(id => window.queueProbe.show(id)));
+    const retry = page.locator('[data-card="retry"]');
+    const other = page.locator('[data-card="other"]');
+    await retry.click();
+    await expect(retry).toBeDisabled();
+    await page.evaluate(value => window.queueProbe.finish(value), outcome);
+    await expect(retry).toHaveAttribute('data-outcome', outcome);
+    const title = await retry.getAttribute('title');
+    const label = await retry.locator('.work-toast-outcome-label').innerText();
+    await other.click();
+    await retry.click();
+    await expect(retry).toContainText('Waiting #1');
+    await expect(retry).not.toHaveAttribute('data-outcome');
+    await retry.click();
+    await expect(retry).toHaveAttribute('data-outcome', outcome);
+    await expect(retry).toHaveAttribute('title', title);
+    await expect(retry.locator('.work-toast-outcome-label')).toHaveText(label);
+    await expect(retry.locator('.work-toast-outcome-marker')).toBeVisible();
+    await page.evaluate(() => window.queueProbe.finish('completed'));
+    await expect(other).toHaveCount(0);
+    expect(await page.evaluate(() => window.queueProbe.runs)).toEqual(['retry', 'other']);
+  });
+}
+
 test('Close follows queue eligibility without starting, retrying or capturing actions', async ({ page }) => {
   await mountQueue(page);
   await page.setViewportSize({ width: 320, height: 400 });
@@ -476,13 +550,16 @@ test('desktop notification cards stay stacked, promote overflow and dismiss by s
   await cards.last().click();
   await page.evaluate(() => window.toastFixture.waiting('project'));
   await expect(cards.last()).toContainText('Waiting #1');
-  await expect(cards.last()).toHaveAttribute('title', 'Middle-click to cancel and dismiss.');
+  await expect(cards.last()).toHaveAttribute('title',
+    'Left-click to cancel the queued action. Middle-click to cancel and dismiss the notification.');
   await expect(cards.last().locator('time')).toHaveCount(0);
   await cards.last().click();
   await page.mouse.click(35, 130, { button: 'middle' });
   await cards.last().click({ button: 'middle' });
   expect(await page.evaluate(() => window.toastFixture.clicks.splice(0))).toEqual([
-    { id: 'project', generation: 0, intent: 'execute' }, { id: 'project', generation: 0, intent: 'dismiss' },
+    { id: 'project', generation: 0, intent: 'execute' },
+    { id: 'project', generation: 0, intent: 'cancel_reservation' },
+    { id: 'project', generation: 0, intent: 'dismiss' },
   ]);
   await info.attach('queued popup', { body: await page.screenshot(), contentType: 'image/png' });
   await expect.poll(positions).toEqual([105, 7]);
@@ -498,6 +575,8 @@ test('desktop notification cards stay stacked, promote overflow and dismiss by s
   })).toBe(0);
   await page.evaluate(() => window.toastFixture.useKorean());
   await expect(cards.last()).toContainText('대기 1번');
+  await expect(cards.last()).toHaveAttribute('title',
+    '왼쪽 버튼을 클릭하면 예약만 취소됩니다. 가운데 버튼을 클릭하면 예약이 취소되고 알림이 닫힙니다.');
   await expect(cards.first()).toContainText('처리 중');
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await expect(spinner).toHaveCSS('animation-name', 'none');

@@ -938,7 +938,7 @@
   "desktopNotifications": {
     "processing": "Processing",
     "waiting": "Waiting #{{position}}",
-    "cancelHint": "Middle-click to cancel and dismiss.",
+    "cancelHint": "Left-click to cancel the queued action. Middle-click to cancel and dismiss the notification.",
     "interrupted": "Interrupted",
     "failed": "Action Failed",
     "browserDeparted": "The Chrome window, tab, or page was left or closed.",

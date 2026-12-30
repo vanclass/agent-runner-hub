@@ -255,7 +255,7 @@ function ToastCards({ state }: { state: DesktopToastState }) {
         <button key={card.id} type="button" data-card={card.id} data-event={card.eventId}
           className={'work-toast-card' + presentation + (dismissing ? ' dismissing' : '')}
           data-outcome={result?.outcome} title={tooltip} disabled={dismissing || processing}
-          onClick={() => { if (!outsidePress.current && !waiting) click(card.id, 'execute'); }}
+          onClick={() => { if (!outsidePress.current) click(card.id, waiting ? 'cancel_reservation' : 'execute'); }}
           onAuxClick={event => {
             if (event.button !== 1) return;
             event.preventDefault();

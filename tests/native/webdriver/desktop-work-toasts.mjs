@@ -666,8 +666,9 @@ export const desktopReplacementCase = defineNativeCase({
         });
       });
       await browser.switchToWindow('main');
-      await sendCards(browser, [peer, { ...old, promotedSlot: 'old', id: 'new', title: 'Replacement',
-        heading: 'Completed', marker: 'idle', completedAt: Date.now() }]);
+      const replacement = { ...old, promotedSlot: 'old', id: 'new', title: 'Replacement',
+        heading: 'Completed', marker: 'idle', completedAt: Date.now() };
+      await sendCards(browser, [peer, replacement]);
       await browser.switchToWindow(toast);
       await browser.waitUntil(() => browser.execute(() => window.motion.length >= 2), { timeout: commandMs });
       const motion = await browser.execute(() => ({
@@ -688,8 +689,17 @@ export const desktopReplacementCase = defineNativeCase({
       await browser.waitUntil(() => browser.execute(() => window.toastProbeClick?.id === 'new'), { timeout: commandMs });
       const click = await browser.execute(() => window.toastProbeClick);
       assert.deepEqual(click, { id: 'new', intent: 'execute', generation: 0 });
+      await sendCards(browser, [{ ...peer, waiting: 1 }, replacement], { cardId: 'new' });
+      await browser.switchToWindow(toast);
+      await browser.waitUntil(() => browser.execute(() => !!document.querySelector('[data-card="peer"].waiting')),
+        { timeout: commandMs });
+      await new Dom(browser).click('[data-card="peer"]');
+      await browser.switchToWindow('main');
+      await browser.waitUntil(() => browser.execute(() => window.toastProbeClick?.id === 'peer'), { timeout: commandMs });
+      const cancellation = await browser.execute(() => window.toastProbeClick);
+      assert.deepEqual(cancellation, { id: 'peer', intent: 'cancel_reservation', generation: 0 });
       assert.deepEqual(await placement(browser, primary), position);
-      return { position, before, after, motion, click };
+      return { position, before, after, motion, click, cancellation };
     } finally {
       await fixture.close();
       await browser.switchToWindow('main');
