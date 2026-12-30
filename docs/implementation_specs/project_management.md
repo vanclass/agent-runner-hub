@@ -39,7 +39,11 @@ For accepted Apply, the [native adapter](../../src-tauri/src/project_management/
 
 The [engine screen and picker](../../src/hub/GodotManagement.tsx) share a [window session](../../src/hub/useGodot.ts) and the native Project queue. Opening management directly needs only `project.godot.manage`. It does not enumerate Projects for usage. Runner supplies inventory, actions, path ownership, catalog and confirmation data. A managed install returns to the Worker that supplied the tags. Inventory refresh is explicit after outside changes. The activity display uses Runner progress events and synchronous results. These requests have no durable Apply receipt.
 
+Export template actions come from the selected engine’s `templates.action`. The Hub requires a matching engine key and a supported operation. It passes Runner’s complete confirmation back through the management request, including destination identity. Runner owns installation and deletion. The returned inventory can change even on failure, for example when an independent installation appeared during review.
+
 A draft offering both engine fields can use `project.godot.product` on its originating Worker. The interaction and exact Runner confirmation travel with the request. Only a selected result updates the corresponding Settings or registration view. A local installation can survive an unsuccessful selection. Review, Apply and Discard remain with the draft owner.
+
+Editor Integration, the BuildWeave Godot module and Data Sheet deployments use the [shared Settings rows](../../src/hub/ProjectSettingsView.tsx). Expanding BuildWeave settings exposes the module configuration. Loading the optional build actions separately invokes Runner on the draft. When discovery is the last action, Back leaves the inline interaction on Add-ons before another Back returns to the root. The [native case](../../tests/native/webdriver/project-godot.mjs) checks both orders of discovery and deployment editing before Review.
 
 See [Windows instructions](../godot_engines.md) and the [isolated native case](../../tests/native/webdriver/project-godot.mjs).
 

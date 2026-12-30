@@ -17,6 +17,11 @@ if sys.argv[1] in {"register", "register-godot"}:
     subprocess.run(["git", "-C", str(source), "remote", "add", "origin",
                     "https://github.com/example/source.git"], check=True)
     if sys.argv[1] == "register-godot":
+        roaming = root / "temp" / "Roaming"
+        roaming.mkdir(parents=True)
+        packages = root / "local/runtime/python-env/Lib/site-packages"
+        (packages / "hub-godot-data.pth").write_text(
+            f"import os; os.environ['APPDATA'] = {ascii(str(roaming))}\n", encoding="ascii")
         (source / "project.godot").write_bytes(b"[application]\n")
         subprocess.run(["git", "add", "project.godot"], cwd=source, check=True)
         subprocess.run(["git", "commit", "-qm", "Godot source"], cwd=source, check=True)

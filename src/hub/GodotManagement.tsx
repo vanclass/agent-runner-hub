@@ -76,6 +76,16 @@ function AddEngine({ godot, run }: { godot: Godot; run: Run }) {
   </div>;
 }
 
+const templateStatus = {
+  missing: 'godot.templateStatus.missing',
+  installed: 'godot.templateStatus.installed',
+  changed: 'godot.templateStatus.changed',
+  shared: 'godot.templateStatus.shared',
+  independent: 'godot.templateStatus.independent',
+  conflict: 'godot.templateStatus.conflict',
+  unverified: 'godot.templateStatus.unverified',
+} as const;
+
 export function GodotManagement({ godot }: { godot: Godot }) {
   const { t } = useHubTranslation();
   const session = useEngineAction(godot);
@@ -84,6 +94,8 @@ export function GodotManagement({ godot }: { godot: Godot }) {
   const data = godot.inventory;
   const current = data?.engines.find(item => item.key === data.default);
   const selected = data?.engines.find(item => item.key === key) ?? current ?? data?.engines[0];
+  const templates = selected?.templates;
+  const action = templates?.action;
   const label = (item: NonNullable<typeof selected>) => item.tag + ' · ' + data?.editions[item.edition];
   const run: Run = async (action, confirmation) => {
     const result = await session.run(action, confirmation);
@@ -133,7 +145,19 @@ export function GodotManagement({ godot }: { godot: Godot }) {
               <strong>{label(selected)}</strong>
               <p>{selected.version}</p>
               <p>{selected.executable}</p>
-              <p>{t('godot.templates')} · {selected.templates.status}</p>
+              {templates && <>
+                <h3>{t('godot.templates')} {templates.version}</h3>
+                <p data-template-status={templates.status}>
+                  {templateStatus[templates.status] ? t(templateStatus[templates.status]) : templates.status}
+                </p>
+                {templates.path && <p>{templates.path}</p>}
+                {action && action.key === selected.key &&
+                  (action.operation === 'install_templates' || action.operation === 'delete_templates') &&
+                  <button data-engine-action={action.operation}
+                    onClick={() => run({ operation: action.operation, key: selected.key })}>
+                    {t(action.operation === 'install_templates' ? 'godot.install_templates' : 'godot.delete_templates')}
+                  </button>}
+              </>}
               <div className="engine-actions">
                 {(['open', 'reinstall'] as const).filter(action => selected.actions.includes(action)).map(operation =>
                   <button key={operation} onClick={() => run({ operation, key: selected.key })}>{t(`godot.${operation}`)}</button>)}
