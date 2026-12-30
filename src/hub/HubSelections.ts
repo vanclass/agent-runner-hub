@@ -16,7 +16,8 @@ export class HubSelections {
   }
   get copyTarget() { return this.selectedTarget; }
   constructor(defaults: EntryDefaults, private readonly save: (value: EntryDefaults) => void,
-    private readonly commitTabMode: (mode: RunMode) => void, readonly restoreAtStartup: boolean) {
+    private readonly commitTabMode: (mode: RunMode) => void, readonly restoreAtStartup: boolean,
+    readonly resume?: { target?: string }) {
     const { target: _legacyTarget, ...settings } = projectEntryDefaults(defaults, true) ?? {};
     this.defaults = settings;
   }

@@ -1275,6 +1275,8 @@
     "autoResume": "자동 재개",
     "cancelAutoResume": "자동 재개 취소",
     "restart": "다시 시작",
+    "stop": "러너 종료",
+    "start": "러너 시작",
     "scheduleRestart": "다시 시작 예약",
     "cancelRestart": "다시 시작 예약 취소",
     "restarting": "다시 시작 중",
@@ -1339,6 +1341,8 @@
       "dialogue": "대화 응답 필요",
       "failed": "실패",
       "unknown": "상태 불명",
+      "stopped": "종료됨",
+      "stopping": "러너 종료 중",
       "synchronizing": "상태 동기화 중"
     }
   },

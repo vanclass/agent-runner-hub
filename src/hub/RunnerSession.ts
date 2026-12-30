@@ -62,6 +62,7 @@ export class RunnerSession {
   }
   get requestedRunMode() {
     if (this.control.observationFresh) return this.control.snapshot.observation?.run_mode;
+    if (this.stopped) return this.tabRecord?.stopped?.defaults.runMode ?? this.tabRecord?.lastVerified?.runMode;
     if (this.showRecover) return this.control.recovery.saved?.runMode
       ?? this.tabRecord?.lastVerified?.runMode ?? this.tabRecord?.recoveryHint?.runMode;
   }
@@ -236,6 +237,16 @@ export class RunnerSession {
       ...(saved ? { recovery: saved } : {}), ...(lastDetached ? { detachedRecovery: lastDetached } : {}) };
   }
   get reusableIdle() { return !this.view.closing && this.idleForClose; }
+  get stopped() { return !!this.tabRecord?.stopped; }
+  get canStop() {
+    const { control, view } = this;
+    return view.status === 'running' && !view.closing && this.process.running
+      && control.snapshot.activity === 'idle' && this.actions.restart === 'available'
+      && control.snapshot.observation?.execution.owned_execution_alive === false
+      && !control.pending && !this.assignmentReserved && !view.submitting && !this.submission.hasPendingWork
+      && !this.submissionUncertain && !control.config.reservationPending && !this.quick.restoration.active
+      && !this.roles.pending && this.references.available;
+  }
   get actions() {
     const session = this, { control, quick } = this;
     return {
@@ -287,7 +298,7 @@ export class RunnerSession {
     } as const;
   }
   private restartDecision(reserved: boolean): RestartDecision {
-    if (this.disposed || this.recoveringCrash || this.view.closing && !this.terminationIssue) return 'unavailable';
+    if (this.disposed || this.stopped || this.recoveringCrash || this.view.closing && !this.terminationIssue) return 'unavailable';
     if (this.terminationSettled) return 'available';
     const decision = restartDecision(this.control, reserved);
     if (decision === 'deferred') return decision;
@@ -316,14 +327,17 @@ export class RunnerSession {
     this.tabIdentity.observe(undefined, this.installationRoot, this.control.snapshot);
     this.update({ closing: true, canSubmit: false });
   }
-  async verifyRestart(blocked?: () => void, scheduled = false) {
-    if (this.terminationSettled) return true;
-    if (!this.control.authenticatedConnection) return false;
+  async refreshExecutionEvidence() {
     const observation = this.control.snapshot.observation;
     const verifyAbsence = observation?.run_mode === 'issue-run'
       && observation.issue_run_execution_ownership?.status === 'absent';
     await this.control.fresh(!verifyAbsence);
     if (this.control.authenticatedConnection) await this.control.work.refreshInventory();
+  }
+  async verifyRestart(blocked?: () => void, scheduled = false) {
+    if (this.terminationSettled) return true;
+    if (!this.control.authenticatedConnection) return false;
+    await this.refreshExecutionEvidence();
     const state = scheduled ? this.actions.reservedRestart : this.actions.restart;
     if (state === 'deferred') blocked?.();
     return state === 'available';
@@ -352,7 +366,6 @@ export class RunnerSession {
       const { recovery, detachedRecovery, failure, incidents, retiredRecoveryTargets, ...metadata } = record;
       this.tabRecord = metadata;
     }
-    if (retainedPresentation) this.presentation.pages.replace(record?.recovery);
     this.restoration = new RunnerTabRestoration(restored);
     const notifications = this.presentation.notifications;
     if (!retainedPresentation) {
@@ -363,7 +376,7 @@ export class RunnerSession {
     this.installationRoot = tab.installationRoot;
     // Empty display fields remain private until the workspace assigns a tab at promotion.
     this.view = { id: this.tabRecord?.id ?? '', createdOrder: this.tabRecord?.createdOrder ?? 0,
-      name: this.tabRecord?.name ?? '', status: this.tabRecord?.launchOnOpen === false
+      name: this.tabRecord?.name ?? '', status: this.stopped ? 'exited' : this.tabRecord?.launchOnOpen === false
         ? (this.tabRecord.manualRecoveryRequired ? 'failed' : 'exited') : 'starting',
       canSubmit: false, draft: '', submitting: false, exitCode: record?.failure?.exitCode };
     let previous: RunnerControl['snapshot'] | undefined;
@@ -494,7 +507,7 @@ export class RunnerSession {
     return !this.disposed && !this.reservation && !this.view.closing && this.view.status === 'running'
       && !this.view.submitting && !this.submissionUncertain && !control.tabClosing && !control.attachments.locked
       && !control.snapshot.deliveryIncomplete && !control.work.busy && !control.work.blocked
-      && !control.recovery.busy && !control.recovery.saved?.reference && !idleReason(this);
+      && !control.recovery.busy && !control.recovery.saved?.reference && !idleReason(this, !!this.hubSelections?.resume);
   }
   private get idleForClose() { return this.safeIdle(); }
   private safeIdle() {
@@ -508,6 +521,7 @@ export class RunnerSession {
     return !this.restartConfigurationUnsettled && !idleReason(this);
   }
   exitRisk(durable: boolean) {
+    if (this.stopped) return;
     const { control, submission } = this;
     if (this.disposed || this.terminationIssue || !this.process.running || !this.pty
       || this.view.status !== 'running' || this.recoveringCrash || control.detachments.unsettled) return 'unknown';
@@ -517,6 +531,7 @@ export class RunnerSession {
       || control.typedRun.pending || control.typedRun.uncertain);
   }
   get removalRisk(): RunnerRemovalRisk {
+    if (this.stopped) return 'settled';
     const { control } = this;
     const { activity, observation, deliveryIncomplete } = control.snapshot;
     if (this.disposed || this.terminationIssue || !this.process.running || !this.pty
@@ -554,7 +569,7 @@ export class RunnerSession {
     const { settlementActivity } = this.control;
     if (this.terminationIssue || this.view.status === 'failed' || this.view.status === 'exited'
       && (!!this.view.detail || typeof this.view.exitCode === 'number' && this.view.exitCode !== 0)) activity = 'failed';
-    else if (this.view.status === 'exited') activity = 'unknown';
+    else if (this.view.status === 'exited') activity = this.stopped ? 'stopped' : 'unknown';
     else if (this.control.recovery.pendingInteraction !== undefined) activity = 'attention';
     else if (this.view.status === 'starting' || state === 'connecting' && !deliveryIncomplete
       || this.control.recovery.busy) activity = 'starting';
@@ -578,8 +593,10 @@ export class RunnerSession {
     const stage = phase === 'admission' || phase === 'preparation' && observation?.execution.lifecycle_state === 'TASK_STARTING'
       ? t('runtime.session.preparingWork') : phase === 'execution' && observation?.execution.work_blocker === 'execution'
         ? t('runtime.session.executingWork') : undefined;
-    const freshWorkBlock = [stage, this.actions.freshWork.reason].filter(Boolean).join('\n');
-    return { ...this.view, ...this.tabIdentity.display, activity, synchronizing, freshWorkBlock,
+    const freshWorkBlock = this.stopped ? '' : [stage, this.actions.freshWork.reason].filter(Boolean).join('\n');
+    const identity = this.tabIdentity.display;
+    return { ...this.view, ...identity, provider: identity.provider ?? this.tabRecord?.stopped?.defaults.provider,
+      activity, synchronizing, freshWorkBlock,
       productLabel: this.pendingProduct?.product ?? this.tabIdentity.display.productLabel,
       issueRunActivityGroups, requestKinds, removalRisk: this.removalRisk,
       unreadCompletion: this.control.work.unread };
@@ -638,6 +655,7 @@ export class RunnerSession {
     this.quick.restoration.finish();
     if (this.tabRecord && !this.view.closing) {
       this.tabRecord = this.restoration.failed(this.tabRecord, this.control.recovery.busy, this.connected);
+      if (this.hubSelections?.resume) this.tabRecord.launchOnOpen = false;
       this.restoration.launchFailed(this.presentation.notifications, detail);
     } else if (this.view.id) this.presentation.notifications.publish({}, { text: detail });
     this.control.stop(msg('runtime.control.launchFailed'));
@@ -732,7 +750,7 @@ export class RunnerSession {
   }
   attach(container: HTMLElement) { return this.geometry.attach(container); }
   setTheme(theme: TerminalTheme) { this.presentation.setTheme(theme); }
-  transferPresentation() {
+  transferPresentation(tab: RunnerTabRecord) {
     if (!this.terminationSettled || this.disposed || this.presentationTransferred)
       throw new HubError(msg('restart.cleanupFailed'));
     this.releaseTerminalBindings();
@@ -741,6 +759,7 @@ export class RunnerSession {
     this.presentationTransferred = true;
     this.reports.dispose();
     this.presentation.retireStream();
+    this.presentation.pages.replace(tab.recovery, this.stopped || !!tab.stopped);
     return this.presentation;
   }
   private releaseTerminalBindings() {

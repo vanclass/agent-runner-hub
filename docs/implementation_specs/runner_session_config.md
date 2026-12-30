@@ -116,7 +116,9 @@ An unset Project can stay unset on a new Runner. A bound destination requires in
 
 ## Restoring saved Runner tabs
 
-[`RunnerSelectionBindings`](../../src/hub/RunnerSelectionBindings.ts) attaches saved selections to registered tabs and schedules pending restoration. Initial Hub startup gives each automatically opened saved tab one opportunity to restore its non-Target requests, provided the tab has no retained workload reference. This opportunity belongs to the first process and connection. Runner launch outside that startup pass, reconnect, replacement, promotion and work submission carry no restoration authority. Explicit work or configuration supersedes pending startup restoration.
+[`RunnerSelectionBindings`](../../src/hub/RunnerSelectionBindings.ts) attaches saved selections to registered tabs and schedules pending restoration. Initial Hub startup gives each automatically opened saved tab one opportunity to restore its non-Target requests, provided the tab has no retained workload reference. This opportunity belongs to the first process and connection. Reconnect, restart, promotion and work submission do not renew it. Explicit work or configuration supersedes pending startup restoration.
+
+[Manual stop](runner_terminals.md#manual-stop-and-start) captures the tab's selections and applicable Target from the idle session for read-only display. Explicit Start uses that snapshot for one restoration through the existing configuration checks. A retained workload reference keeps recovery in charge of its context. Legacy hints and ordinary startup preferences still cannot authorize Target restoration. See [manual start checks](../../tests/e2e/runner-auto-recovery.spec.mjs).
 
 `RunnerConfigRestoration` uses `RunnerConfigProvider` for the saved Provider, then plans only changed non-Target settings against the authenticated state. `HubSelections` saves confirmed explicit non-Target choices. Legacy saved Target fields are ignored. Fresh Runner observations supply the Target display, including unset after automatic release. They update workspace observations independently of configuration preferences.
 

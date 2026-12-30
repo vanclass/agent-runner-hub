@@ -18,10 +18,10 @@ export class RunnerSelectionBindings {
     this.savedSelections = { ...savedSelections };
   }
 
-  bind(session: RunnerSession, retained?: EntryDefaults, restore = false) {
+  bind(session: RunnerSession, retained?: EntryDefaults, restore = false, resume?: RunnerSession['tab']['stopped']) {
     const id = session.view.id, saved = this.savedSelections[id];
     if (session.initializingMode && session.tab.recovery?.reference) session.finishModeInitialization();
-    const defaults = retained ?? saved;
+    const defaults = resume?.defaults ?? session.tab.stopped?.defaults ?? retained ?? saved;
     if (defaults) session.control.config.prepareSavedOptions(session.tab.installationRoot, [
       defaults.accountIdentity, defaults.providerPreferences?.codex?.accountIdentity,
       defaults.providerPreferences?.claude?.accountIdentity,
@@ -34,7 +34,7 @@ export class RunnerSelectionBindings {
       if (this.sessions.get(id) !== session || session.view.closing) return;
       session.finishModeInitialization();
       this.navigation.confirmMode(id, session.control.work, mode);
-    }, restore && !!saved && !session.tab.recovery?.reference && !session.tab.initializingMode);
+    }, restore && !!defaults && !session.tab.recovery?.reference && !session.tab.initializingMode, resume);
     session.hubSelections = selections;
   }
 

@@ -289,7 +289,7 @@ export class RunnerSessionRestarts {
     private readonly sessions: ReadonlyMap<string, RunnerSession>,
     private readonly disposed: () => boolean,
     private readonly spares: Pick<RunnerPool, 'restartTargets'>,
-    private readonly replacement: Pick<RunnerReplacement, 'replace' | 'recover'>,
+    private readonly replacement: Pick<RunnerReplacement, 'replace' | 'recover' | 'stop' | 'start'>,
   ) {
     this.queue = new RunnerRestarts(changed);
   }
@@ -307,21 +307,47 @@ export class RunnerSessionRestarts {
     for (const warning of this.warnings.values()) warning.answer(false);
   }
 
+  private readonly changing = new Map<string, RunnerSession>();
+  stopping(session: RunnerSession) {
+    return !session.stopped && this.changing.get(session.view.id) === session;
+  }
+  canChangeProcess(session: RunnerSession) {
+    const id = session.view.id;
+    return !this.disposed() && this.sessions.get(id) === session && !this.changing.has(id)
+      && !this.queue.state(id) && (session.stopped || session.canStop);
+  }
+  async changeProcess(session: RunnerSession) {
+    if (!this.canChangeProcess(session)) return;
+    const id = session.view.id;
+    this.changing.set(id, session);
+    this.changed();
+    try {
+      if (session.stopped) await this.replacement.start(session);
+      else await this.replacement.stop(session);
+    } catch (reason) {
+      this.sessions.get(id)?.showDiagnostic(errorText(reason));
+    } finally {
+      this.changing.delete(id);
+      if (!this.disposed()) this.changed();
+    }
+  }
   recover(id: string) {
-    this.replacement.recover(id, () => this.state(id) === 'running');
+    this.replacement.recover(id, () => this.changing.has(id) || this.state(id) === 'running');
   }
 
   restartAll(scope: RestartScope = 'all') {
     if (this.disposed()) return false;
     const wasPending = scope === 'all' && this.queue.pending;
     const targets = scope === 'all'
-      ? [...this.sessions].map(([id, session]) => this.restartTarget(id, session)) : [];
+      ? [...this.sessions].filter(([id, session]) => !session.stopped && !this.changing.has(id))
+        .map(([id, session]) => this.restartTarget(id, session)) : [];
     targets.push(...this.spares.restartTargets());
     const added = this.queue.request(targets, scope);
     return wasPending ? this.queue.retryPending() || added : added;
   }
   state(id: string) {
     const reserved = this.queue.state(id);
+    if (this.changing.has(id)) return 'unavailable';
     if (reserved === 'pending' || reserved === 'running') return reserved;
     const session = this.sessions.get(id);
     if (session?.recoveringCrash) return 'running';

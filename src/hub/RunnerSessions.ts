@@ -231,7 +231,9 @@ export class RunnerSessions {
       const previous = this.projections.get(session);
       if (previous && scope && !scope.has(id) && language === prior?.language) return previous.view;
       scope?.add(id);
-      const active = session.hasActiveWork, current = session.tabView;
+      const active = session.hasActiveWork;
+      const current = this.restarts.stopping(session)
+        ? { ...session.tabView, activity: 'stopping' as const } : session.tabView;
       const view = previous && same(previous.view, current) ? previous.view : current;
       // Domain deletion depends on every member's active work.
       shared ||= active !== previous?.active;
@@ -266,11 +268,11 @@ export class RunnerSessions {
     for (const session of this.sessions.values()) session.control.work.setViewed(session.view.id === id);
   }
   private swapSession(session: RunnerSession, tab: RunnerTabRecord, defaults: EntryDefaults, manual: boolean) {
-    const replacement = this.newSession(tab, true, undefined, undefined, session.transferPresentation());
+    const replacement = this.newSession(tab, true, undefined, undefined, session.transferPresentation(tab));
     replacement.setDraft(session.view.draft ?? '');
     if (manual) replacement.recoveringCrash = true;
     this.sessions.set(tab.id, replacement);
-    this.selectionBindings.bind(replacement, defaults);
+    this.selectionBindings.bind(replacement, defaults, session.stopped, session.tab.stopped);
     return replacement;
   }
   close(id: string) { return !!this.requestClose(id); }
@@ -370,6 +372,7 @@ export class RunnerSessions {
       const member = live?.get(tab.id);
       if (member) {
         tab.installationRoot = member.binding.root;
+        delete tab.stopped;
         tab.launchOnOpen = true;
       }
       const session = this.newSession(tab, !member);

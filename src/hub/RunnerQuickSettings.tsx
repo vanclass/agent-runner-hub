@@ -59,6 +59,14 @@ export function RunnerQuickSettings({ session, returnToProduct }: { session: Run
   const product = setup ?? (language ? languageSetting(control.language, returnToProduct) : undefined);
   const reserved = { ...config.pendingSettings, account: config.reservedAccount, provider: config.reservedProvider };
   const locationLabel = location?.kind === 'target' && settings?.target ? location.label : undefined;
+  if (session.stopped) {
+    const { defaults, target } = session.tab.stopped!;
+    const { model, provider, accountIdentity, root, runMode } = defaults;
+    return <QuickSettings unavailable locationLabel={target?.replace(/^project:/, '')} catalog={config.quickSettingsCatalog} onChange={() => {}}
+      nextModel={model && { id: model.model, reasoning_effort: model.reasoning_effort }}
+      selection={{ provider, target, root, run_mode: runMode, account: accountIdentity,
+        service_tier: model?.service_tier }} />;
+  }
   return <>
     <QuickSettings startupControl={control} catalog={config.quickSettingsCatalog} installationRoot={session.installationRoot}
     startupFailure={detail => {

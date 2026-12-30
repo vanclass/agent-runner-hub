@@ -387,6 +387,74 @@ test('restored tabs and rapid sidebar additions connect independently after a sl
   expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
 });
 
+test('manual stop retains Project and Quick Settings through explicit start', async ({ page }) => {
+  await seed(page, [undefined], { quick: true, startupConfig: {
+    'pty-1': { current: { target: 'project:Exact', run_mode: 'issue-run' } },
+    'pty-3': { current: { target: '', run_mode: 'task-run' } },
+  } });
+  const row = page.locator('.runner-row');
+  await row.locator('.nav-row').click();
+  const project = quickField(page, 'Project / Target'), mode = quickField(page, 'Run Mode');
+  await expect(project).toHaveText(/^Exact/);
+  await expect(mode).toContainText('Issue Run');
+  const model = await quickField(page, 'Model').textContent();
+  await tabAction(row, 'stop');
+  await expect(row.locator('.status-dot.stopped')).toBeVisible();
+  await expect(project).toHaveText(/^Exact/);
+  await expect(mode).toContainText('Issue Run');
+  await expect(quickField(page, 'Model')).toHaveText(model);
+  await tabAction(row, 'start');
+  await expect(row.locator('.status-dot.idle')).toBeVisible();
+  await expect(project).toHaveText(/^Exact/);
+  await expect(mode).toContainText('Issue Run');
+  await expect(quickField(page, 'Model')).toHaveText(model);
+});
+
+test('manual stop keeps completion and recovery metadata until Korean Start', async ({ page }) => {
+  const workCompletionUrl = { url: 'https://chatgpt.com/c/example', trigger: 'send-revision' };
+  await seed(page, [restoreRecords[0]], { recoveryContexts: contexts }, [{ workCompletionUrl }]);
+  const row = page.locator('.runner-row');
+  await row.locator('.nav-row').click();
+  await expect.poll(() => calls(page)).toHaveLength(1);
+  await chooseAppPreference(page, 'settings', 'language', 'ko');
+  await page.keyboard.press('Escape');
+  const menu = await openTabMenu(row);
+  await menu.getByRole('menuitem', { name: '러너 종료', exact: true }).click();
+  await expect(row.getByRole('img', { name: '종료됨', exact: true })).toBeVisible();
+  await page.reload();
+  await expect(row.getByRole('img', { name: '종료됨', exact: true })).toBeVisible();
+  expect(await calls(page)).toHaveLength(0);
+  expect((await saved(page)).tabs[0]).toMatchObject({ workCompletionUrl, recovery: restoreRecords[0] });
+  await openTabMenu(row);
+  await menu.getByRole('menuitem', { name: '러너 시작', exact: true }).click();
+  await expect.poll(() => calls(page)).toHaveLength(1);
+  expect((await saved(page)).tabs[0].workCompletionUrl).toEqual(workCompletionUrl);
+});
+
+test('manual stop survives tab selection and Hub reload with workspace identity', async ({ page }) => {
+  await seed(page, [undefined, undefined], { quick: true });
+  const rows = page.locator('.runner-row'), first = rows.first();
+  await first.locator('.nav-row').click();
+  await expect(first.locator('.status-dot.idle')).toBeVisible();
+  const before = (await saved(page)).tabs;
+  await tabAction(first, 'stop');
+  await expect(first.locator('.status-dot.stopped')).toBeVisible();
+  await rows.last().locator('.nav-row').click();
+  await first.locator('.nav-row').click();
+  await page.reload();
+  await expect(first.locator('.status-dot.stopped')).toBeVisible();
+  await expect(rows.last().locator('.status-dot.idle')).toBeVisible();
+  await first.locator('.nav-row').click();
+  const tabs = (await saved(page)).tabs;
+  expect(tabs.map(({ id, name, createdOrder }) => [id, name, createdOrder]))
+    .toEqual(before.map(({ id, name, createdOrder }) => [id, name, createdOrder]));
+  expect(tabs[0].launchOnOpen).toBe(false);
+  expect(await calls(page)).toEqual([]);
+  await tabAction(first, 'start');
+  await expect(first.locator('.status-dot.idle')).toBeVisible();
+  await expect.poll(async () => (await saved(page)).tabs[0].launchOnOpen).toBe(true);
+});
+
 test('failed tab retains its exit and output after Hub reload before Recover', async ({ page }) => {
   await seed(page, [undefined]);
   const row = page.locator('.runner-row .nav-row');

@@ -83,6 +83,7 @@ export class RunnerConfigRestoration {
         accountIdentity: picks?.accountIdentity === null ? undefined : snapshot.accountIdentity ?? picks?.accountIdentity,
         model: picks?.model === null || picks?.accountIdentity === null ? undefined : snapshot.model ?? picks?.model };
       const desired = startupSettings(defaults, config.observedAgentId, settings.run_mode);
+      if (owner.resume?.target) desired.target = owner.resume.target;
       const changes = settingChanges(desired, settings);
       if (changes.account && desired.model?.restore) changes.model = desired.model;
       const keys = config.settingKeys(changes);
@@ -126,7 +127,7 @@ export class RunnerConfigRestoration {
       if (drafted) this.control.assignmentLocked = false;
       this.restoring = false;
       this.finished = true;
-      this.feedback.detail = latest ? failure : '';
+      this.feedback.detail = latest || owner.resume ? failure : '';
       if (this.feedback.detail) this.feedback.report(this.feedback.detail);
       this.feedback.changed();
     }

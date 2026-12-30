@@ -14,6 +14,8 @@ import { projectManagementAvailable } from './projectManagement';
 import { exportSelectionLabel, type ExportRequest, type SettlementSource } from './workloadManagement';
 
 const icons = {
+  stop: 'M6 6h12v12H6z',
+  start: 'M8 5l12 7-12 7z',
   move: 'M3 7h17m-5-5 5 5-5 5M21 17H4m5-5-5 5 5 5',
   run: 'M8 5l12 7-12 7z',
   interrupt: 'M6 6h12v12H6z',
@@ -289,6 +291,10 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
   const recent = exportItem(name, () => controls.recentWork.eligible(id), onExport);
   if (recent) workload.unshift(recent);
   const ownsSession = () => controls.get(id) === session;
+  if (session && (session.stopped || session.view.status === 'running')) {
+    lifecycle.push(item(session.stopped ? 'start' : 'stop', session.stopped ? 'tabMenu.start' : 'tabMenu.stop',
+      () => { if (current()) void controls.restarts.changeProcess(session); }, !controls.restarts.canChangeProcess(session)));
+  }
   if (restart === 'ready') lifecycle.push(item('ready', 'tabMenu.restart', () => ownsSession() && controls.restarts.restart(id)));
   if (restart === 'deferred') lifecycle.push(item('deferred', 'tabMenu.scheduleRestart', () => ownsSession() && controls.restarts.restart(id)));
   if (restart === 'pending') lifecycle.push(item('pending', 'tabMenu.cancelRestart', () => ownsSession() && controls.restarts.cancel(id)));

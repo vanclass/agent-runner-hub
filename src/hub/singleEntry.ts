@@ -52,11 +52,11 @@ export type EntryCompletionUrlSettings = {
 
 
 // Lifecycle callers require their existing release checks.
-export function idleReason(session: RunnerSession) {
+export function idleReason(session: RunnerSession, restoringStopped = false) {
   const control = session.control, snapshot = control.snapshot, observation = snapshot.observation;
   if (control.brief.blocked || control.brief.busy) return msg('runtime.entry.controlUnsettled');
   if (!control.observationFresh || !observation) return msg('runtime.entry.freshUnavailable');
-  if (session.references.prepared) return msg('runtime.entry.referencesPrepared');
+  if (!restoringStopped && session.references.prepared) return msg('runtime.entry.referencesPrepared');
   if (observation.attention.account_setup_required || observation.attention.awaiting_user_command_reason)
     return msg('runtime.entry.attentionUnsettled');
   if (control.commands.sending || control.commands.unresolved || snapshot.results.some(result =>

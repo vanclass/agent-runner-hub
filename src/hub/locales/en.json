@@ -1275,6 +1275,8 @@
     "autoResume": "Auto Resume",
     "cancelAutoResume": "Cancel Auto Resume",
     "restart": "Restart",
+    "stop": "Stop Runner",
+    "start": "Start Runner",
     "scheduleRestart": "Schedule Restart",
     "cancelRestart": "Cancel Scheduled Restart",
     "restarting": "Restarting",
@@ -1339,6 +1341,8 @@
       "dialogue": "Dialogue reply needed",
       "failed": "Failed",
       "unknown": "Status unknown",
+      "stopped": "Stopped",
+      "stopping": "Stopping Runner",
       "synchronizing": "Synchronizing status"
     }
   },

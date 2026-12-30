@@ -221,7 +221,7 @@ export class RunnerPages {
     this.live?.content?.seal();
   }
 
-  replace(saved?: RecoveryRecord) {
+  replace(saved?: RecoveryRecord, retainLive = false) {
     this.finishOutput();
     this.disconnect();
     if (this.owner) this.owner.activityChanged = undefined;
@@ -245,6 +245,7 @@ export class RunnerPages {
       this.continuation = this.live;
       return;
     }
+    if (retainLive) return;
     this.seal();
     erase(this.source);
     this.refresh();

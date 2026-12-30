@@ -96,6 +96,112 @@ async function owner(page, count = 1, options = {}, verified = false) {
 
 const snapshot = page => page.evaluate(() => window.__restartOwner.restarts.snapshot);
 
+test('manual stop serializes actions, retains staged paths and excludes stopped tabs from global restart', async ({ page }) => {
+  await owner(page, 2);
+  const result = await page.evaluate(async () => {
+    const [session] = window.__originals, owner = window.__restartOwner, id = session.view.id;
+    session.references.select(['D:/staged.txt']);
+    session.setDraft('pending');
+    await Promise.all([owner.restarts.changeProcess(session), owner.restarts.changeProcess(session)]);
+    const stopped = owner.get(id);
+    owner.restarts.restartAll();
+    return [stopped.stopped, stopped.view.draft, stopped.references.checkpoint()[0]?.path,
+      stopped.actions.assignment, stopped.actions.recover, owner.restarts.restart(id)];
+  });
+  expect(result).toEqual([true, 'pending', 'D:/staged.txt', 'unavailable', false, false]);
+  await expect.poll(async () => (await snapshot(page)).restarted).toBe(1);
+  expect(await page.evaluate(async () => {
+    const owner = window.__restartOwner, id = window.__originals[0].view.id;
+    const stopped = owner.get(id);
+    await Promise.all([owner.restarts.changeProcess(stopped), owner.restarts.changeProcess(stopped)]);
+    const next = owner.get(id);
+    return [window.__nativeFixture.count(), next.view.draft, next.references.checkpoint()[0]?.path, next.control.sessionId];
+  })).toEqual([4, 'pending', 'D:/staged.txt', 'pty-4']);
+  await cleanup(page);
+});
+
+test('manual stop retains the native owner on termination failure', async ({ page }) => {
+  await owner(page);
+  expect(await page.evaluate(async () => {
+    const [session] = window.__originals, owner = window.__restartOwner;
+    const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    bridge.invoke = async (command, args) => {
+      if (command === 'pty_close') throw { code: 'termination-failed', detail: 'fixture cleanup failed' };
+      return invoke(command, args);
+    };
+    await owner.restarts.changeProcess(session);
+    bridge.invoke = invoke;
+    return [owner.get(session.view.id) === session, session.stopped, !!session.terminationIssue,
+      session.canRetryTermination, window.__nativeFixture.count()];
+  })).toEqual([true, false, true, true, 1]);
+  await cleanup(page);
+});
+
+test('manual startup failure retains history and supports explicit recovery', async ({ page }) => {
+  await owner(page);
+  expect(await page.evaluate(async () => {
+    const [session] = window.__originals, owner = window.__restartOwner, id = session.view.id;
+    await owner.restarts.changeProcess(session);
+    window.__nativeFixture.failNext();
+    await owner.restarts.changeProcess(owner.get(id));
+    const failed = owner.get(id);
+    const before = [failed.view.status, failed.canRecover, failed.presentation === session.presentation];
+    owner.restarts.recover(id);
+    return before;
+  })).toEqual(['failed', true, true]);
+  await expect.poll(() => page.evaluate(() =>
+    window.__restartOwner.get(window.__originals[0].view.id).replacementReady)).toBe(true);
+  await cleanup(page);
+});
+
+test('manual stop refuses active work and scheduled replacement, Single Entry skips stopped sessions', async ({ page }) => {
+  await owner(page, 2, {}, true);
+  const selected = await page.evaluate(async () => {
+    const [first, second] = window.__originals, owner = window.__restartOwner, { restarts } = owner;
+    const f = window.__nativeFixture, id = first.control.sessionId;
+    f.sessions.get(id).control.activity = 'running';
+    await first.control.fresh();
+    const active = restarts.canChangeProcess(first);
+    restarts.restart(first.view.id);
+    const pending = restarts.canChangeProcess(first);
+    restarts.cancel(first.view.id);
+    f.sessions.get(id).control.activity = 'idle';
+    await first.control.fresh();
+    await restarts.changeProcess(first);
+    owner.entry.setAllocationPolicy('reuse-idle');
+    owner.entry.setDraft('/status');
+    await owner.entry.submit('/fixture/install');
+    return [active, pending, owner.get(first.view.id).stopped, owner.entry.runnerId === second.view.id];
+  });
+  expect(selected).toEqual([false, false, true, true]);
+  await cleanup(page);
+});
+
+test('manual stop drains formatted output before startup and accepts a new instruction', async ({ page }) => {
+  await owner(page);
+  const result = await page.evaluate(async () => {
+    const [s] = window.__originals, owner = window.__restartOwner, fixture = window.__nativeFixture;
+    const lines = Array.from({ length: s.terminal.rows + 12 }, (_, i) => 'Styled row ' + i);
+    fixture.emit('pty-1', '\x1b[1;38;2;11;22;33m' + lines.join('\r\n') + '\x1b[0m\r\n');
+    await owner.restarts.changeProcess(s);
+    const stopped = owner.get(s.view.id), buffer = stopped.terminal.buffer.normal;
+    const text = () => Array.from({ length: buffer.length }, (_, i) => buffer.getLine(i).translateToString(true));
+    const start = text().indexOf('Styled row 0');
+    const cell = buffer.getLine(start)?.getCell(0);
+    await owner.restarts.changeProcess(stopped);
+    const next = owner.get(s.view.id);
+    fixture.emit(next.control.sessionId, '\x1b[HNew process output\r\n');
+    await next.presentation.drained();
+    next.setDraft('new request');
+    await next.submit();
+    return [start >= 0, cell?.getFgColor(), !!cell?.isBold(), next.terminal === stopped.terminal,
+      text().indexOf('Styled row 0') === start, text().indexOf('New process output') > start,
+      fixture.sessions.get(next.control.sessionId).feature.requests.filter(r => r.operation === 'work.submit').length];
+  });
+  expect(result).toEqual([true, 0x0b1621, true, true, true, true, 1]);
+  await cleanup(page);
+});
+
 test('manual mode initialization follows a replacement but never a closed tab', async ({ page }) => {
   await owner(page, 0, { quick: true, startupConfig: { 'pty-1': { planStatus: 'invalid' } },
     pendingStartups: ['pty-2'] });

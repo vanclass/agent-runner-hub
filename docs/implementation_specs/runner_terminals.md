@@ -598,6 +598,14 @@ For Design and manual Art, a fresh authenticated observation with discussion che
 
 Export Recent Workload shows the target on a smaller second line, including Project and number for Task Run. The menu truncates long text visually and preserves the full identity in the accessible name, hover title and ZIP decision. The menu action captures the identity, installation and tab name for [workload export](workload_management.md#inventory-and-artifact-decisions). Subsequent tab selection, Work changes and Runner replacement leave the request bound to the captured workload. [Recent Work checks](../../tests/e2e/recent-runner-work.spec.mjs) cover ordering, Target retention and continuation. [Tab menu checks](../../tests/e2e/work-notifications.spec.mjs) verify the submitted selector and collision decision.
 
+## Manual stop and start
+
+[Runner tab actions](../../src/hub/RunnerTabMenu.tsx) use [per-tab reservations](../../src/hub/RunnerRestarts.ts) to keep manual process changes separate from scheduled and global restart. Stop requires verified idle activity and no competing operation. Drafts and staged files remain with the tab. Removal still goes through its own close workflow.
+
+[RunnerReplacement](../../src/hub/RunnerReplacement.ts) awaits native settlement and terminal drain before handing the presentation to a process-free session. Failed cleanup keeps the old owner. Start transfers the same terminal and page readers to a fresh session and waits for replacement readiness. Restart composes both stages directly. Only manual stop records stopped selections with `launchOnOpen` false. Older records retain their exit and recovery meanings. Stopped tabs stay out of automatic assignment, recovery and global restart. Cold reopening uses the existing workspace history limits.
+
+See [page interactions](../../tests/e2e/work-pages.spec.mjs), [workspace restoration](../../tests/e2e/runner-auto-recovery.spec.mjs), [process conflicts and failures](../../tests/e2e/runner-restarts.spec.mjs) and the [Windows pool probe](../../tests/native/webdriver/runner-pool.mjs).
+
 ## Global Runner restart
 
 After installation verification, the [Runner menu](../../src/hub/ApplicationMenu.tsx) offers Restart all Runners and Restart standby and external Runners even without visible tabs. Both close the menu and capture [standby targets](../../src/hub/RunnerPool.ts). Only the global scope captures visible sessions, rechecks their pending reservations or raises execution warnings. The [menu binding](../../src/hub/RunnerRestartOperations.ts) starts [external Worker restart](workload_management.md#explicit-worker-restart) independently on supported Windows hosts. Other hosts keep the local restart paths.

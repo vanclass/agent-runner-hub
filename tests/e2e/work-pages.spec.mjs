@@ -1287,6 +1287,56 @@ test('IssueRun Plan Reviewer messages remain readable live and after recovery', 
   await check();
 });
 
+test('manual stop preserves browsable mixed pages and draft through startup', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  const { pty, original } = await imagePage(page, richPage);
+  const mixed = page.locator('.mixed-output'), row = page.locator('.runner-row.active');
+  const input = page.locator('textarea[data-instruction]');
+  await expect(mixed.locator('figure img')).toHaveAttribute('src', original);
+  await input.fill('unsent draft');
+  await mixed.press('End');
+  await page.evaluate(() => {
+    const { send, bind, packet } = window.pagesTest;
+    const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    bridge.invoke = (name, args) => name === 'plugin:clipboard-manager|write_text'
+      ? navigator.clipboard.writeText(args.text) : invoke(name, args);
+    return send(bind(2, 'two') + packet('two', 'second'));
+  });
+  const select = number => page.locator('.work-pages').getByText(number, { exact: true }).click();
+  await select('2');
+  const compare = async () => {
+    await expect(mixed.locator('h1')).toHaveText('Result');
+    await expect(mixed.locator('figure img')).toHaveAttribute('src', original);
+    await expect(mixed.locator('.rich-table td')).toHaveText('24');
+    await expect(input).toHaveValue('unsent draft');
+    await expect.poll(() => mixed.evaluate(node => node.scrollTop)).toBe(127);
+  };
+  await mixed.evaluate(node => { node.scrollTop = 127; });
+  await compare();
+  await tabAction(row, 'stop');
+  await expect(row.locator('.status-dot.stopped')).toBeVisible();
+  expect(await page.evaluate(() => window.__nativeFixture.closed)).toContain(pty);
+  await expect(input).toBeDisabled();
+  await compare();
+  await select('1');
+  await select('2');
+  await mixed.locator('figure img').click();
+  await expect(page.locator('.focused-image-viewport')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await mixed.press('Control+f');
+  await page.locator('.runner-log-search input').fill('Result');
+  await expect(page.locator('.runner-log-search output')).toContainText('1');
+  await page.keyboard.press('Escape');
+  await mixed.press('Control+a');
+  await mixed.press('Control+c');
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain('Result');
+  await mixed.evaluate(node => { node.scrollTop = 127; });
+  await tabAction(row, 'start');
+  await expect(input).toBeEnabled();
+  await expect(row.locator('.status-dot.idle')).toBeVisible();
+  await compare();
+});
+
 test('verified inline preview, table and chart survive process replacement in retained history', async ({ page }) => {
   const { pty, original } = await imagePage(page, richPage);
   const mixed = page.locator('.mixed-output');

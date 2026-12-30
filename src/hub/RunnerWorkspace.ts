@@ -1,3 +1,5 @@
+import { projectEntryDefaults } from './preferences';
+import type { EntryDefaults } from './singleEntry';
 import { reportMarks, type ReportMark } from './RunnerReports';
 import { msg, errorText, HubError, type HubText } from './i18n';
 import { productRun, type ProductRun } from './productRun';
@@ -25,6 +27,7 @@ export type RunnerTabRecord = {
   createdOrder: number;
   installationRoot: string;
   launchOnOpen: boolean;
+  stopped?: { defaults: EntryDefaults; target?: string };
   initializingMode?: string;
   productRun?: ProductRun;
   manualRecoveryRequired?: true;
@@ -73,10 +76,14 @@ function record(value: unknown): RunnerTabRecord | undefined {
   }) : undefined;
   const pageImages = retainedPageImages(value.pageImages);
   const detached = detachedRecovery(value.detachedRecovery);
+  const stopped = !value.launchOnOpen && object(value.stopped) ? value.stopped : undefined;
+  const defaults = stopped && projectEntryDefaults(stopped.defaults, true);
+  const target = typeof stopped?.target === 'string' ? stopped.target : undefined;
   const retiredRecoveryTargets = Array.isArray(value.retiredRecoveryTargets)
     ? [...new Set(value.retiredRecoveryTargets.filter((key): key is string => typeof key === 'string'))] : [];
   return { id: value.id, name: value.name, createdOrder: value.createdOrder as number,
     installationRoot: value.installationRoot, launchOnOpen: value.launchOnOpen,
+    ...(stopped ? { stopped: { defaults: defaults ?? {}, target } } : {}),
     ...(lastPage ? { lastPage } : {}),
     ...(workPages?.length ? { workPages } : {}),
     ...(pageImages ? { pageImages } : {}),

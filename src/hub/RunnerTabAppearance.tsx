@@ -12,6 +12,8 @@ type MarkerState = SidebarActivity | 'synchronizing';
 const statusLabel = (state: Exclude<MarkerState, 'mixed'>) => t(({ idle: 'tabs.states.idle', running: 'tabs.states.running',
   attention: 'tabs.states.attention', failed: 'tabs.states.failed', starting: 'status.starting',
   recovery: 'tabs.states.recovery',
+  stopped: 'tabs.states.stopped',
+  stopping: 'tabs.states.stopping',
   suspended: 'tabs.states.suspended', unknown: 'tabs.states.unknown', synchronizing: 'tabs.states.synchronizing' } as const)[state]);
 export function StatusMarker({ state: activity, label, groups, tooltip = false, description }: {
   state: MarkerState; label?: string; groups?: IssueRunActivityGroups; tooltip?: boolean; description?: string;
@@ -26,6 +28,7 @@ export function StatusMarker({ state: activity, label, groups, tooltip = false, 
     title={description ? `${name}\n${description}` : tooltip || mixedGroups ? name : undefined}>
     <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
       <circle cx="12" cy="12" r="9" />
+      {state === 'stopped' && <rect x="9" y="9" width="6" height="6" fill="currentColor" />}
       {state === 'idle' && <circle cx="12" cy="12" r="2" fill="currentColor" stroke="none" />}
       {state === 'running' && <path d="m10 8 6 4-6 4Z" />}
       {state === 'attention' && <path d="M12 7v6m0 4h.01" />}
@@ -35,7 +38,7 @@ export function StatusMarker({ state: activity, label, groups, tooltip = false, 
       {state === 'failed' && <path d="m9 9 6 6m0-6-6 6" />}
       {state === 'unknown' && <path d="M9.5 9a2.5 2.5 0 0 1 5 0c0 2-2.5 2-2.5 4m0 4h.01" />}
       {state === 'synchronizing' && <path d="M8 10a4.5 4.5 0 0 1 7.5-1.5L17 10m0-3v3h-3m2 4a4.5 4.5 0 0 1-7.5 1.5L7 14m0 3v-3h3" />}
-      {state === 'starting' && <g className="starting-dots" fill="currentColor" stroke="none">
+      {(state === 'starting' || state === 'stopping') && <g className="starting-dots" fill="currentColor" stroke="none">
         <circle cx="7" cy="12" r="1.25" />
         <circle cx="12" cy="12" r="1.25" />
         <circle cx="17" cy="12" r="1.25" />
@@ -49,7 +52,7 @@ export function RunnerTabMarker({ runner }: { runner: RunnerTabAppearance }) {
   const browser = runner.requestKinds?.includes('browser_authentication');
   return <StatusMarker state={runner.synchronizing ? 'synchronizing' : runner.activity ?? 'unknown'}
     groups={runner.issueRunActivityGroups} tooltip={runner.synchronizing
-      || runner.activity === 'recovery' || runner.activity === 'suspended'}
+      || runner.activity === 'recovery' || runner.activity === 'suspended' || runner.activity === 'stopped'}
     description={browser ? t('notificationSounds.userRequest') : request || runner.freshWorkBlock || undefined}
     label={browser ? request : request ? t('tabs.states.userAction') : undefined} />;
 }
