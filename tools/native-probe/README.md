@@ -74,6 +74,8 @@ node --test tests/native/wg3.test.mjs tests/native/lifecycle.test.mjs tests/nati
 
 ## Actual Hub cases and explicit selection
 
+The `project-godot` case needs a Runner that advertises Godot export template actions, Data Sheet deployments, BuildWeave and Editor Integration. Allow space for the official export template archive and its extracted files. The fixture redirects Runner’s Windows roaming data to its disposable profile. The case checks cancellation, a destination conflict and recovery, then compares Product settings and Review with fresh Runner responses. It discards the draft without exporting or publishing a Product.
+
 On Windows, select `npm run test:native:probe -- --case project-godot --runner-root "<installed Runner root>"` to exercise both Project menus and the engine picker in Settings, New, Add Product and Link. The case needs a Runner with Godot management and Product selection. It compares the staged source trees with the installed revision, reads official releases and downloads Godot 4.5.1 Standard multiple times. Allow time and space for the downloads and extraction. The disposable profile owns all installs, moves, deletions, external copies and drafts. Git transport stays local. See [Godot engines](../../docs/godot_engines.md) for manual operation.
 
 Use `--case design-selection --runner-root "<installed Runner root>" --task-target "<registered Project>"` to verify Design Run mode, project selection, `/subject --list` registration indicators, cancellation, refresh and binding. When multiple services are available the case also checks refusal to change a bound domain. The case needs configured DKL services. It stops before Advisor execution or publication.

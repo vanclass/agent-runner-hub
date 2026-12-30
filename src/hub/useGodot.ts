@@ -5,15 +5,20 @@ import { errorText, tr, t } from './i18n';
 
 export type Origin = SettingsView | RegistrationView;
 type Choice = { key: string; tag: string; edition: string };
+type TemplateAction = { operation: 'install_templates' | 'delete_templates'; key: string };
+type Templates = {
+  status: 'missing' | 'installed' | 'changed' | 'shared' | 'independent' | 'conflict' | 'unverified';
+  version?: string; path?: string; action?: TemplateAction | null;
+};
 export type Inventory = {
   root: string; default?: string; editions: Record<string, string>;
   engines: (Choice & { executable: string; external: boolean; version: string;
-    removal: 'remove' | 'unregister'; actions: string[]; templates: { status: string } })[];
+    removal: 'remove' | 'unregister'; actions: string[]; templates: Templates })[];
 };
 type Catalog = Pick<Inventory, 'editions'> & { tags: string[]; stale: boolean; workerId: number };
 export type Product = { tag?: string; edition?: string; status: string; choices: Choice[] };
 export type Action = { operation: 'view' | 'catalog' | 'install' | 'register' | 'select' | 'required' |
-  'default' | 'move' | 'keep' | 'remove' | 'unregister' | 'reinstall' | 'open' | 'cancel';
+  'default' | 'move' | 'keep' | 'remove' | 'unregister' | 'reinstall' | 'open' | 'cancel' | TemplateAction['operation'];
   path?: string; key?: string; tag?: string; edition?: string; refresh?: boolean };
 type Review = Pick<Action, 'operation' | 'path' | 'tag' | 'edition'> & { clears_default?: boolean };
 type Confirmation = Review | { engine: Review; origin: unknown };

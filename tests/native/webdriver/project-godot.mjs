@@ -3,6 +3,124 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { settlementMs, startupMs } from '../../../tools/native-probe/limits.mjs';
 
+async function checkTemplates(editor, root, { action, click, confirm, inventory, settled, wait, dom }) {
+  const target = path.join(root, 'temp', 'Roaming', 'Godot', 'export_templates', editor.templates.version);
+  assert.equal(path.relative(target, editor.templates.path), '');
+  const check = async status => {
+    await settled();
+    const current = (await inventory()).engines.find(row => row.key === editor.key);
+    assert.equal(current.templates.status, status);
+    assert.equal(path.relative(target, current.templates.path), '');
+    assert.ok(await dom.state('[data-template-status="' + status + '"]'));
+  };
+  const review = async operation => {
+    await action(operation);
+    await wait(() => dom.state('.engine-review[open] [data-engine-confirm]'), 'Review ' + operation);
+    const reviewed = (await dom.state('.engine-review[open] p')).text;
+    assert.equal(path.relative(target, reviewed), '', JSON.stringify({ target, reviewed }));
+  };
+  await check('missing');
+  await review('install_templates');
+  await click('.engine-review[open] button:first-child');
+  await check('missing');
+  await review('install_templates');
+  await fs.mkdir(target, { recursive: true });
+  const marker = path.join(target, 'version.txt');
+  await fs.writeFile(marker, 'fixture', { flag: 'wx' });
+  await confirm();
+  await check('independent');
+  const rejection = (await dom.state('.engine-management [role="alert"]')).text;
+  assert.match(rejection, /independent/);
+  assert.equal(await fs.readFile(marker, 'utf8'), 'fixture');
+  await fs.unlink(marker);
+  await click('[data-engine-refresh]');
+  await check('missing');
+  await review('install_templates');
+  await confirm();
+  await check('installed');
+  const version = (await fs.readFile(marker, 'utf8')).trim();
+  assert.equal(version, editor.templates.version);
+  await review('delete_templates');
+  await click('.engine-review[open] button:first-child');
+  await check('installed');
+  await review('delete_templates');
+  await confirm();
+  await check('missing');
+  await assert.rejects(fs.stat(marker), { code: 'ENOENT' });
+  return { target, rejection, version, installCancelled: true, deleteCancelled: true, deleted: true };
+}
+
+async function checkSettings(browser, request, { click, change, wait, dom, visible }) {
+  const scope = '.management-settings ';
+  const row = id => scope + '[data-entry-id="' + id + '"] ';
+  const choose = id => click(row(id) + 'button');
+  const back = () => click(scope + '.settings-back');
+  const draft_id = await browser.execute(() => document.querySelector('.management-settings').dataset.draftId);
+  const read = async () => {
+    const { result } = await request(browser, 'settings.view', { draft_id });
+    assert.equal(result.draft_id, draft_id);
+    return result;
+  };
+  const toggle = async id => {
+    const input = row(id) + 'input';
+    await click(input + ':not(:checked)');
+    await wait(() => visible(input + ':checked'), id);
+    assert.equal((await read()).entries.find(item => item.id === id).field.value, true);
+  };
+  const editor = 'component.Godot.EditorIntegration.WorkspaceGodotMCP';
+  await choose('domain:Project Type/Godot/Editor Integration');
+  await toggle(editor + '.selected');
+  await toggle(editor + '.option.enabled');
+  await choose('domain:Add-ons');
+  await toggle('component.BuildWeave.selected');
+  const options = 'buildweave:settings';
+  await choose(options);
+  await choose('domain:Build');
+  const module = 'component.BuildWeave.Distribution.Package.option.modules.godot';
+  await toggle(module);
+  await back();
+  await toggle('component.data_sheet_pipeline.selected');
+  await choose('data_sheet:deployments');
+  await choose('deployment:type');
+  await choose('deployment:type:gdscript');
+  await wait(async () => (await dom.state(row('deployment:type') + 'button'))?.text.includes('GDScript'),
+    'GDScript deployment');
+  await choose('deployment:path');
+  await change('#project-setting-input', '../outside');
+  await click(scope + '.management-input button[type=submit]');
+  await wait(() => browser.execute(() => document.body.innerText.includes('SETTINGS_INPUT_REJECTED')),
+    'Rejected deployment destination');
+  assert.equal((await read()).user_action.setting_id, 'data_sheet.deployment_path');
+  await change('#project-setting-input', 'Game Data');
+  await click(scope + '.management-input button[type=submit]');
+  await choose('deployment:accept');
+  await wait(() => visible(row('deployment:1') + 'button'), 'Accepted deployment');
+  await back();
+  await wait(() => visible(row('data_sheet:deployments') + 'button'), 'Add-ons');
+  await back();
+  await choose('review');
+  await wait(() => visible(row('apply') + 'button'), 'Review available');
+  const { review, review_id } = await read();
+  const text = (await dom.state(scope + 'div.management-review')).text;
+  const deployment = review.changes.filter(item => ['data_sheet.deployment.1.type',
+    'data_sheet.deployment.1.path'].includes(item.setting_id)).map(item => item.after);
+  assert.deepEqual(deployment, ['GDScript', 'Game Data']);
+  for (const value of deployment) assert.ok(text.includes(value));
+  for (const id of [module, editor + '.selected', editor + '.option.enabled']) {
+    assert.equal(review.changes.find(item => item.setting_id === id)?.after, true);
+  }
+  await choose('return');
+  await choose('domain:Add-ons');
+  await wait(() => visible(row(options) + 'button'), options);
+  if (await visible(row(options) + 'button[aria-expanded=false]')) await choose(options);
+  await click(row(options) + 'button:not([aria-expanded])');
+  await wait(() => visible(row('br:godot') + 'button'), 'Godot build action');
+  assert.ok((await read()).entries.some(item => item.id === 'br:godot' && item.enabled));
+  await click(scope + '[data-discard]');
+  await wait(async () => !await dom.state('.management-settings'), 'Discard reviewed changes');
+  return { draft_id, review_id, deployment, module, editor, invalidPathRejected: true, discarded: true };
+}
+
 export async function exerciseGodot(browser, hub, installation, open, request) {
   const { dom } = hub;
   const { root } = installation;
@@ -72,6 +190,7 @@ export async function exerciseGodot(browser, hub, installation, open, request) {
   assert.equal(editor.tag, tag);
   assert.equal((await inventory()).default, editor.key);
   results.version = editor.version;
+  results.templates = await checkTemplates(editor, root, { action, click, confirm, inventory, settled, wait, dom });
   const moved = path.join(root, 'temp', 'Moved engines');
   await change('#engine-root', moved);
   await action('move');
@@ -158,6 +277,11 @@ export async function exerciseGodot(browser, hub, installation, open, request) {
 
   await open();
   await click('[data-project-key*="Game"] button');
+  await type(settings);
+  results.settings = await checkSettings(browser, request, { click, change, wait, dom, visible });
+  await click('[data-project-key*="Game"] button');
+  await wait(() => visible(settings + 'select:has(option[value="type:Godot"])'), 'Reopen clean draft');
+  assert.ok(!await visible(settings + '[data-engine-choose]'));
   await type(settings);
   await pick(settings, 'existing');
   await open('new');

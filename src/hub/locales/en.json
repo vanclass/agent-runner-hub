@@ -31,6 +31,17 @@
     "stale": "Cached releases. Refresh to check for updates.",
     "select": "Select",
     "templates": "Export templates",
+    "install_templates": "Install export templates",
+    "delete_templates": "Delete export templates",
+    "templateStatus": {
+      "missing": "Missing",
+      "installed": "Installed",
+      "changed": "Modified",
+      "shared": "Shared by multiple engines",
+      "independent": "Managed outside Runner",
+      "conflict": "Path conflict",
+      "unverified": "Could not verify"
+    },
     "changed": "The draft changed. Reopen the engine picker.",
     "done": "Completed",
     "existing": "Already installed",
