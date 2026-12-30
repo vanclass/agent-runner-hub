@@ -2102,7 +2102,29 @@ test('global restart unconfirmed exit keeps original log resources until confirm
   await cleanup(page);
 });
 
-test('global restart observes replacement Target without restoring previous bindings', async ({ page }) => {
+test('removing a tab during a restart plan revokes its apply', async ({ page }) => {
+  await owner(page, 1, { quick: true, startupConfig: {
+    'pty-1': { current: { run_mode: 'issue-run' } },
+    'pty-2': { holdOperation: 'session_config.plan' },
+  } });
+  await page.evaluate(() => window.__restartOwner.restarts.restart(window.__originals[0].view.id));
+  await expect.poll(() => page.evaluate(() => {
+    const config = window.__nativeFixture.sessions.get('pty-2')?.feature?.config;
+    return config?.requests.some(r => r.operation === 'session_config.plan');
+  })).toBe(true);
+  await page.evaluate(() => {
+    const config = window.__nativeFixture.sessions.get('pty-2').feature.config;
+    window.__lateRequests = config.requests;
+    window.__restartOwner.close(window.__originals[0].view.id);
+    config.holdOperation = '';
+    config.complete();
+  });
+  await expect.poll(async () => (await snapshot(page)).removed).toBe(1);
+  expect(await page.evaluate(() => window.__lateRequests.some(r => r.operation === 'session_config.apply'))).toBe(false);
+  await cleanup(page);
+});
+
+test('global restart restores each authenticated Target and skips matching unset', async ({ page }) => {
   await owner(page, 2, { quick: true, startupConfig: {
     'pty-3': { current: { target: '' } }, 'pty-4': { current: { target: '' } },
   } });
@@ -2121,10 +2143,11 @@ test('global restart observes replacement Target without restoring previous bind
   await expect.poll(() => page.evaluate(tabs => tabs.map(({ id }) => {
     const session = window.__restartOwner.get(id);
     return { id: session.view.id, draft: session.view.draft, target: session.control.snapshot.observation?.target };
-  }), tabs)).toEqual(tabs.map(({ id }) => ({ id, target: { binding_state: 'unset', owner: '', project: '' }, draft: 'keep ' + id })));
+  }), tabs)).toEqual(tabs.map(({ id, target }) => ({ id, target, draft: 'keep ' + id })));
   expect(tabs.map(tab => tab.target.binding_state)).toEqual(['bound', 'unset']);
   expect(await page.evaluate(() => ['pty-3', 'pty-4'].flatMap(id => window.__nativeFixture.sessions.get(id)
-    .feature.config.requests.filter(r => /\.(plan|apply|select_provider)$/.test(r.operation))))).toEqual([]);
+    .feature.config.requests.filter(r => /\.(plan|apply|select_provider)$/.test(r.operation)).map(r => r.desired))))
+    .toEqual([{ target: 'project:Exact' }, { target: 'project:Exact' }]);
   await cleanup(page);
 });
 

@@ -16,6 +16,8 @@
 
 - [Manual Runner stop and start](runner_terminals.md#manual-stop-and-start) covers process release with a retained tab. See [replacement stages](../../src/hub/RunnerReplacement.ts), [session ownership](../../src/hub/RunnerSession.ts), [menu and page checks](../../tests/e2e/work-pages.spec.mjs) and [native PTY settlement](../../tests/native/webdriver/runner-pool.mjs).
 
+- [Quick Settings on restart and Start](runner_session_config.md#restoring-saved-runner-tabs) connects [replacement](../../src/hub/RunnerReplacement.ts), [shared selections](../../src/hub/RunnerSelectionCopy.ts) and [rendered restart checks](../../tests/e2e/quick-settings-restart.spec.mjs).
+
 - [Runner tab duplication](runner_session_config.md#duplicating-a-runner-tab) connects [Tab Management](runner_terminals.md#tab-status-and-closing), [placement](runner_navigation.md#ordering-and-interaction) and [selection capture and application](../../src/hub/RunnerSelectionCopy.ts). See [Chromium cases](../../tests/e2e/runner-duplicate.spec.mjs) and the [Windows menu probe](../../tests/native/webdriver/runner-tab-menu.mjs).
 
 - [Product-specific Design, Art and Language entry](project_management.md#product-execution) connects [Product actions](../../src/hub/ProductRunActions.tsx), [session binding](../../src/hub/productRun.ts) and [interaction checks](../../tests/e2e/product-run.mjs).

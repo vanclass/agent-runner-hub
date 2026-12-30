@@ -1251,6 +1251,7 @@
     "duplicate": "Duplicate Runner tab",
     "duplicateRetained": "Duplicate Runner tab",
     "copyFailed": "Could not copy {{setting}}. {{detail}} Check Quick Settings.",
+    "restoreFailed": "Could not restore {{setting}}. {{detail}} Check Quick Settings.",
     "groups": {
       "work": "Work Control",
       "workload": "Workload",

@@ -1,6 +1,6 @@
 import { errorText, msg, tr, type HubText, type MessageKey } from './i18n';
 import { copy, isSessionProvider, locationFields, same, type ConfigDesired, type SettingKey } from './runnerConfigContract';
-import { nextModel, observedSettings, savedModelRequest, savedProvider, settingChanges } from './runnerConfigDefaults';
+import { nextModel, observedSettings, providerChoices, savedModelRequest, savedProvider, settingChanges } from './runnerConfigDefaults';
 import { settingDifferences } from './RunnerConfigService';
 import { supportsRunMode } from './runnerWork';
 import { waitForActionDestination } from './RunnerWorkloadAction';
@@ -14,15 +14,12 @@ export function captureSelections(owner: RunnerSession['hubSelections'], control
   const current = config.settings ?? (observation && observedSettings(observation, config.capability?.latest_model_selection));
   const observed = current?.account?.agent_id;
   const provider = savedProvider(saved) ?? (isSessionProvider(observed) ? observed : undefined);
-  const picks = provider && saved.providerPreferences?.[provider];
+  const picks = providerChoices(saved, provider);
   const matching = provider && observed === provider ? current : undefined;
-  const accountIdentity = picks?.accountIdentity === null ? undefined
-    : (saved.accountIdentity?.agent_id === provider ? saved.accountIdentity : undefined)
-      ?? picks?.accountIdentity ?? matching?.account;
+  const accountIdentity = picks.accountIdentity === undefined ? matching?.account : picks.accountIdentity;
   const tuning = same(accountIdentity, matching?.account) ? matching : undefined;
-  const model = picks?.model === null || picks?.accountIdentity === null ? undefined
-    : (saved.model?.agent_id === provider ? saved.model : undefined)
-      ?? picks?.model ?? (tuning?.model?.id && tuning.model.reasoning_effort && tuning.service_tier
+  const model = picks.model === null ? undefined : picks.model
+    ?? (tuning?.model?.id && tuning.model.reasoning_effort && tuning.service_tier
       ? { agent_id: provider, model: tuning.model.id, reasoning_effort: tuning.model.reasoning_effort,
         service_tier: tuning.service_tier } : undefined);
   const runMode = initializing ?? saved.runMode ?? current?.run_mode;
@@ -67,20 +64,27 @@ const labels = {
   automatic_language_director: 'quick.languageDirector',
 } satisfies Record<SettingKey, MessageKey>;
 
-export async function applySelections(session: Pick<RunnerSession, 'control' | 'quick' | 'ownsAssignment' | 'view' | 'hubSelections'>,
-  settings: ReturnType<typeof captureSelections>, token: symbol, launched: Promise<void>) {
+export async function applySelections(session: Pick<RunnerSession, 'control' | 'quick' | 'ownsAssignment' | 'view'
+  | 'hubSelections' | 'initializingMode'>,
+  settings: { defaults: EntryDefaults; target?: string }, token: symbol, launched?: Promise<void>) {
   const { control, quick } = session, { config } = control;
-  const { defaults, target, root } = settings;
+  const { defaults, target } = settings;
   const { provider, accountIdentity, model, runMode } = defaults;
+  const root = locationFields(runMode).root ? defaults.root : undefined;
+  let problem: import('./RunnerRestarts').RestartProblem | undefined;
   let field: HubText = msg('tabMenu.duplicate');
-  const fail = (detail: HubText) => {
-    quick.feedback.showCommandDetail(msg('tabMenu.copyFailed', { setting: field, detail }));
+  const fail = (detail: HubText, uncertain = config.uncertain) => {
+    const text = msg(launched ? 'tabMenu.copyFailed' : 'tabMenu.restoreFailed', { setting: field, detail });
+    if (!problem || uncertain) problem = { state: uncertain ? 'restoration-uncertain' : 'restoration-failed', detail: text };
+    if (session.ownsAssignment(token)) quick.feedback.showCommandDetail(text);
     return false;
   };
   try {
-    await launched;
-    if (session.view.status !== 'running') return;
-    await waitForActionDestination(control);
+    if (launched) {
+      await launched;
+      if (session.view.status !== 'running') return;
+      await waitForActionDestination(control);
+    }
     const connection = control.authenticatedConnection;
     const owns = () => !!connection && session.ownsAssignment(token)
       && same(connection, control.authenticatedConnection);
@@ -88,16 +92,17 @@ export async function applySelections(session: Pick<RunnerSession, 'control' | '
       field = config.settingKeys(desired).map(key => tr(msg(labels[key]))).join(' / ');
       const revision = config.providerRevision;
       const current = () => owns() && revision === config.providerRevision;
-      if (!current() || config.blocksSettings(config.settingKeys(desired)) || !control.observationFresh || control.snapshot.deliveryIncomplete
+      if (!current() || !control.observationFresh || control.snapshot.deliveryIncomplete
         || (desired.account || desired.model || desired.service_tier) && provider !== config.observedAgentId)
-        return fail(msg('runtime.control.freshUnavailable'));
+        return fail(msg('runtime.control.freshUnavailable'), true);
       const changed = () => Object.keys(settingChanges(desired, config.settings ?? {})).length > 0;
       if (!changed()) return true;
+      if (config.blocksSettings(config.settingKeys(desired))) return fail(msg('config.receiptUnknown'), true);
       // A bound Target requires an interactive /clear, never an empty plan value.
       if (desired.target === '') return fail(msg('quick.releaseContext'));
       const result = await quick.change(desired, undefined, token);
       const application = result?.application;
-      if (!current()) return fail(msg('config.identityChanged'));
+      if (!current()) return fail(msg('config.identityChanged'), true);
       if (!application) {
         config.resetDraft();
         return fail(quick.detail || msg('config.receiptUnknown'));
@@ -111,7 +116,7 @@ export async function applySelections(session: Pick<RunnerSession, 'control' | '
       if (!applied && !observed) return fail(quick.detail || msg('config.receiptUnknown'));
       if (applied && (!control.observationFresh || changed())) await control.fresh();
       if (!current() || !control.observationFresh || control.snapshot.deliveryIncomplete || !config.settings)
-        return fail(msg('runtime.control.freshUnavailable'));
+        return fail(msg('runtime.control.freshUnavailable'), true);
       const mismatch = settingDifferences(desired, config.settings)[0];
       if (!mismatch) return true;
       const detail = msg('config.settingDifference', { setting: mismatch.setting,
@@ -128,12 +133,15 @@ export async function applySelections(session: Pick<RunnerSession, 'control' | '
         await apply({ service_tier: model.service_tier });
     }
     field = msg(labels.run_mode);
+    // The initialization owner binds its own mode and Product after the assignment releases.
+    if (session.initializingMode) return problem;
     if (runMode === 'language-run' || runMode && !supportsRunMode(runMode)) fail(msg('assignment.unsupported'));
     else if (!runMode || await apply({ run_mode: runMode })) {
       if (root !== undefined) await apply({ root });
       if (target !== undefined && await apply({ target })) session.hubSelections?.rememberTarget(target);
     }
   } catch (reason) {
-    fail(errorText(reason));
+    fail(errorText(reason), true);
   }
+  return problem;
 }

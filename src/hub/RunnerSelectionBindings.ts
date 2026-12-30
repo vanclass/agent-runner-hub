@@ -34,7 +34,7 @@ export class RunnerSelectionBindings {
       if (this.sessions.get(id) !== session || session.view.closing) return;
       session.finishModeInitialization();
       this.navigation.confirmMode(id, session.control.work, mode);
-    }, restore && !!defaults && !session.tab.recovery?.reference && !session.tab.initializingMode, resume);
+    }, restore && !!defaults && !session.tab.recovery?.reference && !session.tab.initializingMode, !!resume);
     session.hubSelections = selections;
   }
 

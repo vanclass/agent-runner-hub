@@ -1,5 +1,5 @@
 import { errorText, msg, type HubText } from './i18n';
-import { captureSelections } from './RunnerSelectionCopy';
+import { applySelections, captureSelections } from './RunnerSelectionCopy';
 import { copy, same } from './runnerConfigContract';
 import { recoveryDetail } from './RunnerRecovery';
 import type { RestartOutcome } from './RunnerRestarts';
@@ -69,7 +69,8 @@ export class RunnerReplacement {
     const defaults = copy(session.hubSelections?.defaults ?? {});
     const staged = session.references.checkpoint().filter(item => item.phase === 'staged' && item.requestId === undefined)
       .map(item => ({ ...item, sessionId: undefined }));
-    return { defaults, staged };
+    const selections = session.tab.stopped ?? captureSelections(session.hubSelections, session.control, session.initializingMode);
+    return { defaults, staged, selections };
   }
   private async stopProcess(session: RunnerSession) {
     const settled = await session.closeTab();
@@ -111,12 +112,19 @@ export class RunnerReplacement {
     const replacement = await this.rebind(session, tab, saved, manual);
     const replacementOwned = () => this.owns(replacement);
     if (!replacementOwned()) return { replacement, outcome: 'removed' as const };
+    const token = !manual && !tab.recovery?.reference ? replacement.reserveRestoration() : undefined;
     let outcome: RestartOutcome;
     try {
       await replacement.open(tab.installationRoot);
       outcome = await this.waitForReplacement(replacement, replacementOwned, !!tab.recovery?.reference);
+      if (token && outcome === 'restarted' && replacementOwned()) {
+        const problem = await applySelections(replacement, saved.selections, token);
+        if (problem) outcome = problem;
+      }
     } catch (reason) {
       outcome = replacement.replacementProblem ?? { state: 'unconfirmed', detail: errorText(reason) };
+    } finally {
+      if (token) replacement.release(token);
     }
     return { replacement, outcome };
   }
@@ -125,7 +133,7 @@ export class RunnerReplacement {
     await session.refreshExecutionEvidence();
     if (!this.owns(session) || !session.canStop || !same(connection, session.control.authenticatedConnection)) return;
     const saved = this.capture(session);
-    const { defaults, target } = captureSelections(session.hubSelections, session.control, session.initializingMode);
+    const { defaults, target } = saved.selections;
     if (await this.stopProcess(session) || !this.owns(session)) return;
     await this.rebind(session, { ...session.tab, launchOnOpen: false, stopped: { defaults, target } }, saved, false);
   }
@@ -133,7 +141,8 @@ export class RunnerReplacement {
     if (!session.stopped || !this.owns(session)) return;
     const { replacement, outcome } = await this.startProcess(session, this.capture(session), false);
     if (!this.owns(replacement)) return;
-    if (typeof outcome === 'object' && !replacement.replacementProblem && !replacement.recoveryFailureDetail)
+    if (typeof outcome === 'object' && !outcome.state.startsWith('restoration-')
+      && !replacement.replacementProblem && !replacement.recoveryFailureDetail)
       replacement.showDiagnostic(outcome.detail);
   }
   private finishReplacement(replacement: RunnerSession, outcome: RestartOutcome, manual: boolean) {

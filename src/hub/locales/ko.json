@@ -1251,6 +1251,7 @@
     "duplicate": "탭 복사",
     "duplicateRetained": "러너탭 복사",
     "copyFailed": "{{setting}} 복사 실패. {{detail}} 빠른 설정을 확인하세요.",
+    "restoreFailed": "{{setting}} 복원 실패. {{detail}} 빠른 설정을 확인하세요.",
     "groups": {
       "work": "작업 제어",
       "workload": "워크로드",

@@ -272,7 +272,7 @@ export class RunnerSessions {
     replacement.setDraft(session.view.draft ?? '');
     if (manual) replacement.recoveringCrash = true;
     this.sessions.set(tab.id, replacement);
-    this.selectionBindings.bind(replacement, defaults, session.stopped, session.tab.stopped);
+    this.selectionBindings.bind(replacement, defaults, false, session.tab.stopped);
     return replacement;
   }
   close(id: string) { return !!this.requestClose(id); }

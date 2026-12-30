@@ -37,7 +37,7 @@ async function traceRestartRequests(browser) {
   });
 }
 
-async function waitForStandby(browser, hub, runnerRoot, excluded) {
+export async function waitForStandby(browser, hub, runnerRoot, excluded) {
   let standby;
   await hub.wait(async () => {
     const ids = await browser.execute(() => Object.keys(window.__wg3Observation.snapshots));
@@ -314,8 +314,16 @@ export function backgroundWorkspace(runnerRoot) {
         assert.notEqual(replacement.session, connection.session);
         assert.equal(await observations.exited(connection.session), true);
         const snapshot = await observations.snapshot(replacement);
-        assert.deepEqual(snapshot.observation.target, secondTarget);
-        assert.ok(!snapshot.features.results.some(result => ['session_config.apply', 'session_config.select_provider'].includes(result.operation)));
+        if (connection.tab === first) {
+          assert.equal(snapshot.observation.target.owner, 'Workspace');
+          assert.equal(snapshot.observation.run_mode, savedMode);
+          assert.equal((await hub.field('mode')).value, savedMode);
+          assert.equal((await hub.field('target')).value.owner, 'Workspace');
+        } else {
+          assert.deepEqual(snapshot.observation.target, secondTarget);
+          assert.ok(!snapshot.features.results.some(result =>
+            ['session_config.apply', 'session_config.select_provider'].includes(result.operation)));
+        }
         const output = (await terminal.buffer()).full;
         assert.equal(output.split('/troubleshoot').length, connection.tab === first ? helpOccurrences : 1,
           'Global restart lost, duplicated or crossed tab history');

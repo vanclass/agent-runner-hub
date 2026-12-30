@@ -10,6 +10,15 @@ export function savedProvider(defaults: EntryDefaults) {
   return ids.size === 1 && isSessionProvider(id) ? id : undefined;
 }
 
+export function providerChoices(saved: EntryDefaults, provider = savedProvider(saved)) {
+  const picks = provider && saved.providerPreferences?.[provider];
+  const accountIdentity = picks?.accountIdentity === null ? null
+    : (saved.accountIdentity?.agent_id === provider ? saved.accountIdentity : undefined) ?? picks?.accountIdentity;
+  const model = accountIdentity === null || picks?.model === null ? null
+    : (saved.model?.agent_id === provider ? saved.model : undefined) ?? picks?.model;
+  return { accountIdentity, model };
+}
+
 export function configuredTarget(target: EntryDefaults['target']) {
   if (target?.binding_state !== 'bound') return;
   if (target.owner === 'Workspace' && ['', 'agent-workspace'].includes(target.project)) return 'workspace';

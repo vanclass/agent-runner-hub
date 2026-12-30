@@ -88,7 +88,7 @@ export class RunnerSession {
   private readonly geometry: RunnerGeometry;
   private disposed = false;
   recoveringCrash = false;
-  private reservation?: symbol;
+  private reservation?: { token: symbol; restoring: boolean };
   get terminationIssue() { return this.process.terminationIssue; }
   terminationInformation(id: string, name: string) {
     const diagnostic = tr(this.terminationIssue);
@@ -507,7 +507,7 @@ export class RunnerSession {
     return !this.disposed && !this.reservation && !this.view.closing && this.view.status === 'running'
       && !this.view.submitting && !this.submissionUncertain && !control.tabClosing && !control.attachments.locked
       && !control.snapshot.deliveryIncomplete && !control.work.busy && !control.work.blocked
-      && !control.recovery.busy && !control.recovery.saved?.reference && !idleReason(this, !!this.hubSelections?.resume);
+      && !control.recovery.busy && !control.recovery.saved?.reference && !idleReason(this);
   }
   private get idleForClose() { return this.safeIdle(); }
   private safeIdle() {
@@ -572,7 +572,7 @@ export class RunnerSession {
     else if (this.view.status === 'exited') activity = this.stopped ? 'stopped' : 'unknown';
     else if (this.control.recovery.pendingInteraction !== undefined) activity = 'attention';
     else if (this.view.status === 'starting' || state === 'connecting' && !deliveryIncomplete
-      || this.control.recovery.busy) activity = 'starting';
+      || this.control.recovery.busy || this.reservation?.restoring) activity = 'starting';
     else if (settlementActivity === 'attention') activity = 'attention';
     else if (observedActivity === 'idle' && settlementActivity) activity = 'starting';
     else if (observedActivity === 'suspended' && stoppedTaskRecovery(this.control.snapshot)) activity = 'recovery';
@@ -604,19 +604,29 @@ export class RunnerSession {
   reserve(token: symbol) {
     const state = this.actions.assignment;
     if (state !== 'available' && state !== 'starting') return false;
-    this.reservation = token;
-    this.control.assignmentLocked = true;
-    this.changed();
+    this.holdAssignment(token, false);
     return true;
   }
+  reserveRestoration() {
+    if (this.view.status !== 'starting' || this.reservation || this.disposed || this.view.closing)
+      throw new HubError(msg('runtime.session.reservationFailed'));
+    const token = Symbol('restore selections');
+    this.holdAssignment(token, true);
+    return token;
+  }
+  private holdAssignment(token: symbol, restoring: boolean) {
+    this.reservation = { token, restoring };
+    this.control.assignmentLocked = true;
+    this.changed();
+  }
   release(token: symbol) {
-    if (this.reservation !== token) return;
+    if (this.reservation?.token !== token) return;
     this.reservation = undefined;
     this.control.assignmentLocked = false;
     this.changed();
   }
   ownsAssignment(token: symbol, attachmentLease?: symbol) {
-    return this.reservation === token && !this.disposed && !this.view.closing
+    return this.reservation?.token === token && !this.disposed && !this.view.closing
       && (this.control.attachments.owns(attachmentLease) || !this.control.attachments.locked) && this.view.status === 'running';
   }
   private edits() {
@@ -705,6 +715,10 @@ export class RunnerSession {
   setDraft(draft: string) { this.submission.setDraft(draft); }
   presentSubmission(receipt: SubmissionReceipt) { this.submission.presentSubmission(receipt); }
   submit(briefRun = false) {
+    if (this.reservation?.restoring) {
+      this.quick.feedback.showCommandDetail(msg('runtime.control.finishPending'));
+      return Promise.resolve();
+    }
     const foreground = this.foregroundInteraction;
     if (this.initializingMode && !foreground) {
       this.quick.retryMode();

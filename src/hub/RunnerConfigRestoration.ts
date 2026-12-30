@@ -5,7 +5,7 @@ import { errorText, msg, type HubText } from './i18n';
 import { planDiagnostic, type ConfigApplication } from './RunnerConfigService';
 import { runnerOwnsPresentation } from './runnerSubmission';
 import { isSessionProvider } from './runnerConfigContract';
-import { startupSettings, savedProvider, settingChanges } from './runnerConfigDefaults';
+import { startupSettings, savedProvider, providerChoices, settingChanges } from './runnerConfigDefaults';
 
 export class RunnerConfigRestoration {
   private restoring = false;
@@ -58,7 +58,7 @@ export class RunnerConfigRestoration {
     let drafted = false;
     let failure: HubText = '';
     const provider = savedProvider(snapshot);
-    const saved = snapshot.model ?? (provider ? snapshot.providerPreferences?.[provider]?.model : undefined);
+    const { accountIdentity, model: saved } = providerChoices(snapshot, provider);
     const latest = saved?.model === 'Latest' && saved.agent_id === provider;
     this.restoring = true;
     try {
@@ -78,12 +78,9 @@ export class RunnerConfigRestoration {
       }
       const settings = config.settings;
       if (!settings || !isSessionProvider(config.observedAgentId)) return;
-      const picks = provider === config.observedAgentId && provider ? snapshot.providerPreferences?.[provider] : undefined;
-      const defaults = { ...snapshot,
-        accountIdentity: picks?.accountIdentity === null ? undefined : snapshot.accountIdentity ?? picks?.accountIdentity,
-        model: picks?.model === null || picks?.accountIdentity === null ? undefined : snapshot.model ?? picks?.model };
+      const defaults = provider ? { ...snapshot, accountIdentity: accountIdentity ?? undefined, model: saved ?? undefined }
+        : snapshot;
       const desired = startupSettings(defaults, config.observedAgentId, settings.run_mode);
-      if (owner.resume?.target) desired.target = owner.resume.target;
       const changes = settingChanges(desired, settings);
       if (changes.account && desired.model?.restore) changes.model = desired.model;
       const keys = config.settingKeys(changes);
@@ -127,7 +124,7 @@ export class RunnerConfigRestoration {
       if (drafted) this.control.assignmentLocked = false;
       this.restoring = false;
       this.finished = true;
-      this.feedback.detail = latest || owner.resume ? failure : '';
+      this.feedback.detail = latest ? failure : '';
       if (this.feedback.detail) this.feedback.report(this.feedback.detail);
       this.feedback.changed();
     }

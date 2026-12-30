@@ -4,6 +4,7 @@ import path from 'node:path';
 import { PNG } from 'pngjs';
 import { BlockedPrerequisite, defineNativeCase, UnverifiedObservation } from '../../../tools/native-probe/case.mjs';
 import { HubActions } from './hub-actions.mjs';
+import { waitForStandby } from './background-workspace.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
 import { readyInstalledHub, visibleConnection, watchObservations } from './runner-flow.mjs';
 import { executionReleased } from './runner-observations.mjs';
@@ -237,6 +238,10 @@ export const runnerTabMenu = runnerRoot => defineNativeCase({
     await hub.wait(async () => await terminal.find('/troubleshoot') >= 0, 'Original help output was absent');
     const before = await terminal.buffer();
     await tabs.rename(tab, 'Runner tab menu acceptance');
+    const requested = original.snapshot.observation.run_mode === 'issue-run' ? 'task-run' : 'issue-run';
+    await hub.edit('mode', requested);
+    await hub.wait(async () => (await observations.snapshot(original)).observation.run_mode === requested,
+      'Original mode was not confirmed');
     await hub.draft('runner', 'Unsent restart draft');
     await tabs.selectSingleEntry();
     const menu = '.hub-context-menu';
@@ -257,6 +262,8 @@ export const runnerTabMenu = runnerRoot => defineNativeCase({
     const replacement = await visibleConnection(browser, runnerRoot);
     assert.notEqual(replacement.session, original.session);
     assert.equal(replacement.tab, original.tab);
+    assert.equal((await observations.snapshot(replacement)).observation.run_mode, requested);
+    assert.equal((await hub.field('mode')).value, requested);
     await hub.wait(async () => await terminal.find('/troubleshoot') >= 0, 'Restart lost original help output');
     const retained = await terminal.buffer();
     assert.equal(retained.full.split('/troubleshoot').length, before.full.split('/troubleshoot').length);
@@ -303,9 +310,37 @@ export const runnerTabMenu = runnerRoot => defineNativeCase({
     assert.deepEqual(diagnostics, []);
     const projectMatched = source.observation.target.project === project.project;
     if (projectMatched) assert.equal((await hub.field('target')).value.project, project.project);
-    await tabs.select(tab);
+    await hub.edit('mode', requested);
+    await hub.wait(async () => (await observations.snapshot(created)).observation.run_mode === requested,
+      'Duplicate did not confirm a distinct mode before bulk restart');
+    const duplicateSettings = await observations.snapshot(created);
+    await waitForStandby(browser, hub, runnerRoot, [original.session, replacement.session, created.session]);
+    await hub.wait(async () => (await hub.logs.history()).records
+      .filter(event => ['spare-promoted', 'spare-prepared'].includes(event.operation))
+      .at(-1)?.operation === 'spare-prepared', 'Standby did not finish preparation before bulk restart');
+    await tabs.restartAll();
+    await hub.wait(async () => await observations.exited(replacement.session) && await observations.exited(created.session),
+      'Bulk restart did not retire both original processes');
+    await hub.wait(async () => !(await tabs.restartStatus()).pending, 'Bulk restart did not settle');
+    const bulk = await tabs.restartStatus();
+    // Both visible tabs have this name. Keep pool and external outcomes separate from tab evidence.
+    const tabProblems = await browser.execute(() => Array.from(document.querySelectorAll(
+      '.operation-children > [data-status="problem"] .operation-target'), node => node.textContent));
+    assert.ok(!tabProblems.includes('Runner tab menu acceptance'), 'Visible tab reported a restart problem');
+    const restoredModes = [];
+    for (const [id, expected] of [[created.tab, duplicateSettings], [tab, source]]) {
+      await tabs.select(id);
+      const current = await visibleConnection(browser, runnerRoot);
+      assert.equal(current.tab, id);
+      assert.deepEqual(settings(await observations.snapshot(current)), settings(expected));
+      const displayed = (await hub.field('mode')).value;
+      assert.equal(displayed, expected.observation.run_mode);
+      if (projectMatched) assert.equal((await hub.field('target')).value.project, project.project);
+      restoredModes.push(displayed);
+    }
+    console.log('Verified bulk modes', restoredModes, 'Global diagnostics', bulk.failures);
     assert.equal((await dom.state('textarea[data-instruction]')).value, 'Unsent restart draft');
-    return { tab, duplicate: created.tab, copiedMode: mode, projectMatched, trace, diagnostics,
+    return { tab, duplicate: created.tab, copiedMode: mode, projectMatched, restoredModes, bulk, trace, diagnostics,
       replaced: true, originalExited: true, selectionPreserved: true, draftPreserved: true,
       defaultContextEventPrevented: true, removalWarningCancelled: true, retainedHelpScrollback: retained.baseY };
   },

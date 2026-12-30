@@ -17,7 +17,7 @@ export class HubSelections {
   get copyTarget() { return this.selectedTarget; }
   constructor(defaults: EntryDefaults, private readonly save: (value: EntryDefaults) => void,
     private readonly commitTabMode: (mode: RunMode) => void, readonly restoreAtStartup: boolean,
-    readonly resume?: { target?: string }) {
+    readonly resume = false) {
     const { target: _legacyTarget, ...settings } = projectEntryDefaults(defaults, true) ?? {};
     this.defaults = settings;
   }
@@ -64,7 +64,7 @@ export class HubSelections {
     }
     const mode = runModes.find(mode => mode === committed.run_mode);
     if (mode) defaults.runMode = mode;
-    if (committed.root !== undefined) defaults.root = committed.root || undefined;
+    if (committed.root !== undefined) defaults.root = committed.root ?? undefined;
     this.defaults = defaults;
     if (mode) this.confirmTabMode(mode);
     this.save(copy(defaults));
