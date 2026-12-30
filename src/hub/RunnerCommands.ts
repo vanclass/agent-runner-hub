@@ -54,12 +54,42 @@ export async function confirmedCommand(control: Pick<RunnerControl, 'commands' |
   return current();
 }
 
+type DesignRequest = { attempt?: CommandAttempt; resume?: boolean };
+
+// A list belongs to the Product and picker stage, not the most recent command.
+class SubjectDiscovery {
+  request?: DesignRequest;
+  publication?: string;
+  private scope?: string;
+  private selection?: string;
+  private revision?: string;
+
+  observe(snapshot: ControlSnapshot, session?: string) {
+    const { observation: view, state, runnerSessionId, presentationGeneration, features } = snapshot;
+    const art = selectedArt(view);
+    const subject = view?.run_mode === 'design-run' ? view.design_run : art;
+    const scope = state === 'ready' && session && runnerSessionId && features
+      && presentationGeneration !== undefined && isDesignMode(view?.run_mode)
+      ? JSON.stringify([session, runnerSessionId, presentationGeneration, features?.generation,
+        view.selection.agent_id, view.run_mode, view.target, subject?.target, art?.stage,
+        art?.domain, conceptIdentity(art)]) : undefined;
+    const selection = JSON.stringify([subject?.domain, conceptIdentity(subject)]);
+    const revision = JSON.stringify([subject?.registered, subject?.revision, art?.publication_revision]);
+    if (!scope || scope !== this.scope || selection === this.selection && revision !== this.revision)
+      this.request = undefined;
+    this.scope = scope;
+    this.selection = selection;
+    this.revision = revision;
+  }
+}
+
 export class RunnerCommands {
   private dispatching = false;
   private designKey?: string;
   private designEpoch = 0;
   private designOperation?: string | null;
-  private designRequest?: { attempt?: CommandAttempt; resume?: boolean };
+  private designRequest?: DesignRequest;
+  private readonly discovery = new SubjectDiscovery();
   private resumeAttempt?: CommandAttempt;
   get resumeResult() {
     const result = this.resumeAttempt?.result;
@@ -67,11 +97,25 @@ export class RunnerCommands {
     if (result?.art && !matchesArt(result.art, selectedArt(this.connection.snapshot.observation))) return;
     return result;
   }
+  private get publication() {
+    const run = this.typedRun.designRun;
+    if (run?.owner_status === 'SUCCESS' && !run.outcome_unknown)
+      return run.publication_revision || run.art?.publication_revision || undefined;
+  }
+  get subjectList() {
+    const revision = this.publication;
+    if (revision && revision !== this.discovery.publication) return;
+    const attempt = this.discovery.request?.attempt;
+    const result = attempt?.result;
+    const view = this.connection.snapshot.observation;
+    if (attempt?.state === 'completed' && result?.command === '/subject --list'
+      && result.state === 'accepted' && result.phase === 'completed' && result.ownerStatus === 'SUCCESS'
+      && Array.isArray(result.subjects) && (view?.run_mode !== 'art-run'
+        || result.stage === (selectedArt(view)?.stage ?? 'domain'))) return result;
+  }
   get subjects() {
-    const result = this.designResult;
-    if (result?.command === '/subject --list' && result.state === 'accepted'
-      && result.phase === 'completed' && result.ownerStatus === 'SUCCESS'
-      && Array.isArray(result.subjects)) {
+    const result = this.subjectList;
+    if (result?.subjects) {
       const art = this.connection.snapshot.observation?.run_mode === 'art-run';
       return result.subjects.filter(row => {
         if (typeof row?.id !== 'string' || typeof row.registered !== 'boolean'
@@ -268,9 +312,14 @@ export class RunnerCommands {
       if (this.designBusy || name === '/resume' && this.designWorkPending)
         throw new HubError(this.typedRun.designPending ? msg(this.connection.snapshot.observation?.run_mode === 'art-run' ? 'quick.artPending' : 'quick.registering')
           : this.diagnostic || msg('runtime.control.unavailable'));
-      const request: { attempt?: CommandAttempt; resume?: boolean } = { resume: name === '/resume' };
+      const request: DesignRequest = { resume: name === '/resume' };
+      if (text === '/subject --list') {
+        this.discovery.request = request;
+        this.discovery.publication = this.publication;
+      }
       this.designRequest = request;
       request.attempt = await this.admitCommand(id, generation, text, ticket, epoch);
+      this.checkSubjectResult();
       if (epoch === this.designEpoch && name === '/resume') {
         if (this.resumeAttempt?.state === 'unknown' && this.resumeAttempt.admission.state !== 'submitted')
           this.resumeAttempt.retired = true;
@@ -383,7 +432,15 @@ export class RunnerCommands {
     }
   }
 
+  private checkSubjectResult() {
+    const result = this.designResult;
+    if (result?.publicationRevision || result?.command.startsWith('/subject ')
+      && result.command !== '/subject --list' && ['failure', 'rejected'].includes(result.state)
+      && result.ownerStatus !== 'CANCELLED') this.discovery.request = undefined;
+  }
+
   observe() {
+    this.discovery.observe(this.connection.snapshot, this.connection.sessionId);
     const { runnerSessionId, features, observation, presentationGeneration, state } = this.connection.snapshot;
     const design = observation?.run_mode === 'design-run' ? observation.design_run : undefined;
     const key = state === 'ready' && isDesignMode(observation?.run_mode)
@@ -398,6 +455,8 @@ export class RunnerCommands {
     if (this.designKey !== key || changedOperation && !clearing) {
       this.designKey = key;
       this.designEpoch++;
+      const list = this.discovery.request;
+      if (list && list.attempt?.state !== 'completed') this.discovery.request = undefined;
       if (this.resumeAttempt?.state === 'unknown') this.resumeAttempt.retired = true;
       this.resumeAttempt = this.designRequest = undefined;
     }
@@ -457,5 +516,6 @@ export class RunnerCommands {
       }
     }
     this.settleResume();
+    this.checkSubjectResult();
   }
 }

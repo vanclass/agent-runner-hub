@@ -77,6 +77,62 @@ test('Language decisions and sibling copy with simulated foreground interactions
   await exerciseDecisions(page, bridge, expect);
 });
 
+test('Language reuses lists by source Product until explicit refresh', async ({ page }) => {
+  const { startDiscussion } = await import('../fixtures/language-decisions.mjs');
+  const { calls, set } = await startDiscussion(page, bridge);
+  await page.evaluate(() => {
+    const send = window.languageCall;
+    window.languageCall = async request => {
+      const reply = await send(request);
+      if (request.action === 'list') {
+        const doc = reply.document;
+        if (request.offset === 0) {
+          doc.content = doc.content.slice(0, 1);
+          doc.next_offset = 1;
+        } else {
+          doc.content = doc.content.slice(1);
+          doc.offset = 1;
+        }
+      }
+      return reply;
+    };
+  });
+  const click = name => page.getByRole('button', { name, exact: true }).click();
+  const list = async product => {
+    await click('Registered concepts · ' + product);
+    await expect(page.getByRole('radio')).toBeVisible();
+  };
+  await page.locator('.quick-grid [name=product]').click();
+  await click('Language Concepts');
+  await list('side');
+  await page.keyboard.press('Escape');
+  await click('Language Concepts');
+  await list('side');
+  await click('Independent copy');
+  await page.getByLabel('Source Product').selectOption('local');
+  await list('local');
+  await page.getByLabel('Source Product').selectOption('side');
+  await list('side');
+  await page.keyboard.press('Escape');
+  await click('Refresh state');
+  await click('Language Concepts');
+  await list('side');
+  expect(calls.filter(r => r.action === 'list').map(r => [r.product ?? 'side', r.offset]))
+    .toEqual([['side', 0], ['side', 1], ['local', 0], ['local', 1], ['side', 0], ['side', 1]]);
+  set('ready_for_review');
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture;
+    const { observation } = await window.languageCall({ operation: 'observe' });
+    f.sessions.get('pty-1').control.observation.language_run = observation.language_run;
+    await f.publish('pty-1');
+  });
+  await click('Language Concepts');
+  await list('side');
+  const reads = calls.filter(r => r.action === 'list');
+  expect(reads).toHaveLength(8);
+  expect(reads[6].checkpoint).not.toBe(reads[4].checkpoint);
+});
+
 test('Language routes advertised dialogue input and preserves the independent draft', async ({ page }) => {
   const { startDiscussion } = await import('../fixtures/language-decisions.mjs');
   const { HubActions } = await import('../native/webdriver/hub-actions.mjs');

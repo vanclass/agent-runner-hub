@@ -114,7 +114,8 @@ export function useDesignSelection(control: RunnerControl, follow: () => void, p
   const identity = conceptIdentity(design);
   const current = design?.domain;
   const key = JSON.stringify([snapshot.runnerSessionId, snapshot.features?.generation, snapshot.presentationGeneration,
-    observation.selection.agent_id, target, design?.target, run_mode, current, identity, design?.operation, design?.inheritance_source, design?.revision]);
+    observation.selection.agent_id, target, design?.target, run_mode, art?.stage, current, identity,
+    design?.operation, design?.inheritance_source, design?.registered, design?.revision, invocation?.publication_revision]);
   const command = control.tabCommand('/subject');
   const reason = target.owner !== 'Project' || target.binding_state !== 'bound' ? t('quick.designTarget')
     : command.state === 'blocked' ? command.reason
@@ -148,7 +149,8 @@ export function useDesignSelection(control: RunnerControl, follow: () => void, p
     : revision && outcome === 'unchanged' ? t('quick.unchanged')
     : run && (run.initiation_status === 'not_started' || run.dispatch_status === 'returned' && run.owner_status !== 'SUCCESS')
       ? run.code || run.owner_status : undefined;
-  const stage = artMode ? result?.stage ?? art?.stage : undefined;
+  const list = commands.subjectList;
+  const stage = artMode ? list?.stage ?? art?.stage : undefined;
   const operation = art?.operation ?? undefined;
   const value = artMode ? [current, identity, operationLabel(operation)].filter(Boolean).join(' · ') || undefined
     : current && [drift.length ? '⚠' : '', current, identity,
@@ -162,7 +164,7 @@ export function useDesignSelection(control: RunnerControl, follow: () => void, p
 
   const rows = commands.subjects;
   const subjects = artMode ? rows : rows?.flatMap<Subject>(row => {
-    const entries = Object.entries(result?.concepts?.[row.id] ?? {}).filter(([id]) => conceptId(id));
+    const entries = Object.entries(list?.concepts?.[row.id] ?? {}).filter(([id]) => conceptId(id));
     if (!entries.length) return [row];
     return entries.map(([name, item]) => ({
       id: row.id + ' ' + name, label: row.id + ' · ' + name, registered: true,
@@ -171,10 +173,22 @@ export function useDesignSelection(control: RunnerControl, follow: () => void, p
   });
   const invalid = !!result?.art && result.command === '/resume' && !recovery
     || identity === null || !!design?.applicability && !scopeText(design.applicability)
-    || !!rows && result?.subjects?.some(row =>
-    row?.registered !== false && !rows.includes(row) && !result.availability?.some(item => item?.id === row?.id))
-    || !artMode && rows?.some(row => Object.entries(result?.concepts?.[row.id] ?? {})
+    || !!rows && list?.subjects?.some(row =>
+    row?.registered !== false && !rows.includes(row) && !list.availability?.some(item => item?.id === row?.id))
+    || !artMode && rows?.some(row => Object.entries(list?.concepts?.[row.id] ?? {})
       .some(([id, entry]) => !conceptId(id) || !scopeText(entry)));
+
+  const bound = design?.target;
+  const confirmed = control.authenticatedConnection && control.observationFresh && (artMode || design === selection)
+    && bound?.project === target.project && bound?.product && bound.product_id && identity && current;
+  const explicit = confirmed && !artMode && design?.registered && !design.inheritance_source
+    && (design.operation === 'fresh' || design.operation === 'modify')
+    && individualChoices(current, subjects).includes(identity) ? current + ' ' + identity : undefined;
+  const implicit = confirmed && !artMode && design?.registered === false && design.operation === 'new'
+    && !design.inheritance_source && identity === 'main'
+    && subjects?.some(row => row.id === current && !row.registered) ? current : undefined;
+  const activeInspection = confirmed && stage === 'operation' && !art?.workload_id ? operation : undefined;
+  const unchanged = artMode ? activeInspection : explicit ?? implicit;
 
   function send(id?: string) {
     if (busy || reason) return;
@@ -191,7 +205,8 @@ export function useDesignSelection(control: RunnerControl, follow: () => void, p
         && (!design?.target?.product_id || JSON.stringify((artMode ? next.observation.art_run
           : next.observation.design_run)?.target) === JSON.stringify(design.target));
     };
-    const available = () => currentScope() && commands.designResult === result && control.tabCommand('/subject').state === 'available';
+    const available = () => currentScope() && commands.designResult === result
+      && commands.subjectList === list && control.tabCommand('/subject').state === 'available';
     const observed = () => {
       const view = control.snapshot.observation;
       if (!id) return false;
@@ -234,7 +249,7 @@ export function useDesignSelection(control: RunnerControl, follow: () => void, p
       {invocation && <p>{[invocation.initiation_status, invocation.dispatch_status, invocation.owner_status,
         invocation.outcome, invocation.code].filter(Boolean).join(' · ')}</p>}
       {evidence && <ArtResult art={evidence} settled={settled} interrupted={interrupted} />}
-      {result?.availability?.map((item, i) => <p key={i}>
+      {list?.availability?.map((item, i) => <p key={i}>
         {typeof item?.id === 'string' && typeof item.code === 'string' && typeof item.reason === 'string'
           ? [item.id + ' · ' + item.code, item.reason].join('\n') : t('quick.invalidSubject')}</p>)}
     </>}
@@ -250,7 +265,8 @@ export function useDesignSelection(control: RunnerControl, follow: () => void, p
       <p>{t('quick.repairDesign')}</p>
     </>}
   </div>;
-  return { key, current: stage === 'operation' ? operation : [current, identity].filter(Boolean).join(' '),
+  return { key, current: stage === 'operation' ? operation : implicit ?? [current, identity].filter(Boolean).join(' '),
+    unchanged, changeOperation: explicit,
     value, subjects, domains: rows?.filter(row => !row.id.includes(' ')),
     artMode, nextStage: artMode && stage === 'domain', send, details, busy, reason };
 }

@@ -4,7 +4,7 @@ import type { RunnerInteraction } from './RunnerInteraction';
 import type { WorkAttempt } from './runnerWork';
 import type { ProductRun } from './productRun';
 import { decisionMenu, languageView, readLanguageDocument, sameDraft, supported,
-  type Decision, type LanguageRequest, type LanguageView, type ProductTarget } from './languageRun';
+  type Concept, type Decision, type LanguageRequest, type LanguageView, type ProductTarget } from './languageRun';
 
 type Connection = Pick<RunnerControlConnection, 'authenticated' | 'snapshot' | 'when'>;
 type Prompt = { view: LanguageView; decision: Decision; menu: StructuredInteraction; sending: boolean };
@@ -68,7 +68,23 @@ export class RunnerLanguage {
       && discussion.discussion_run_id === view.discussion_run_id ? 'incorporated' : 'returned';
   }
 
+  private catalogScope?: string;
+  private catalogs = new Map<string, Promise<Concept[] | undefined>>();
+
+  get discussionKey() {
+    const { snapshot, authenticated } = this.connection;
+    const view = this.view;
+    if (view) return JSON.stringify([authenticated, snapshot.observation?.selection.agent_id,
+      view.target, view.domain, view.checkpoint, view.state, view.operation, view.concept,
+      view.discussion_run_id, view.proposal_id, view.publication_revision, view.publication]);
+  }
+
   observe() {
+    const scope = this.discussionKey;
+    if (this.catalogScope !== scope) {
+      this.catalogs.clear();
+      this.catalogScope = scope;
+    }
     if (!this.connection.authenticated || this.connection.authenticated.runnerSessionId !== this.session) {
       this.prompt = undefined;
       this.turn = undefined;
@@ -206,7 +222,30 @@ export class RunnerLanguage {
     }
   }
 
-  update() { return this.perform(() => this.reobserve()); }
+  update() {
+    this.catalogs.clear();
+    return this.perform(() => this.reobserve());
+  }
+
+  async concepts(view: LanguageView, product: string) {
+    this.observe();
+    if (!this.catalogScope || !sameDraft(view, this.view) || view.state !== this.view?.state) return;
+    const existing = this.catalogs.get(product);
+    if (existing) return existing;
+    const loading = this.read(view, { operation: 'language.subject', action: 'list',
+      ...(product !== view.target.product && { product }) }).then(doc => {
+      if (!doc || this.catalogs.get(product) !== loading) return;
+      const { target, concepts } = doc.value;
+      if (record(target) && target.project === view.target.project && target.product === product
+        && target.product_id && (product !== view.target.product || target.product_id === view.target.product_id)
+        && Array.isArray(concepts)) return concepts as Concept[];
+      this.report('LANGUAGE_PRODUCT_CHANGED');
+    });
+    this.catalogs.set(product, loading);
+    const rows = await loading;
+    if (!rows && this.catalogs.get(product) === loading) this.catalogs.delete(product);
+    return rows;
+  }
 
   read(view: LanguageView, request: LanguageRequest) {
     return this.perform(async () => {

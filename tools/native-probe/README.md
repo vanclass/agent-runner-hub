@@ -80,7 +80,7 @@ The `project-godot` case needs a Runner that advertises Godot export template ac
 
 On Windows, select `npm run test:native:probe -- --case project-godot --runner-root "<installed Runner root>"` to exercise both Project menus and the engine picker in Settings, New, Add Product and Link. The case needs a Runner with Godot management and Product selection. It compares the staged source trees with the installed revision, reads official releases and downloads Godot 4.5.1 Standard multiple times. Allow time and space for the downloads and extraction. The disposable profile owns all installs, moves, deletions, external copies and drafts. Git transport stays local. See [Godot engines](../../docs/godot_engines.md) for manual operation.
 
-Use `--case design-selection --runner-root "<installed Runner root>" --task-target "<registered Project>"` to verify Design Run mode, project selection, `/subject --list` registration indicators, cancellation, refresh and binding. When multiple services are available the case also checks refusal to change a bound domain. The case needs configured DKL services. It stops before Advisor execution or publication.
+Use `--case design-selection --runner-root "<installed Runner root>" --task-target "<registered Project>"` to verify Design Run mode, project selection, `/subject --list` registration indicators, cancellation, list reuse, binding and implicit main reselection when available. When multiple services are available the case also checks refusal to change a bound domain. The case needs configured DKL services. It stops before Advisor execution or publication.
 
 Select `design-advisor` separately for live Provider usage. It sends one consultation and requests a brief on the selected Project without registering a concept.
 

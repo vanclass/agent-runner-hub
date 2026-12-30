@@ -415,6 +415,7 @@ export function designSelection(runnerRoot, project = 'AgentRunnerHub', discuss 
           assert.deepEqual(sample.fields, ['provider', 'account', 'model', 'reasoning', 'fast', 'mode', 'location', phase]);
         }
         assert.equal(layout.product.gap, layout.design.gap);
+        let started = Date.now();
         await hub.dom.click('.quick-grid [name="design"]');
         const result = await hub.wait(async () => (await snapshot()).results.find(item =>
           item.command === '/subject --list' && item.phase === 'completed'), 'Domain discovery').catch(async error => {
@@ -425,6 +426,7 @@ export function designSelection(runnerRoot, project = 'AgentRunnerHub', discuss 
             result: state.results.find(item => item.command === '/subject --list') }));
         });
         assert.equal(result.state, 'accepted', result.code);
+        console.log('LIST_RECEIPT_MS', Date.now() - started, result.id);
         assert.ok(result.subjects.length);
         for (const { id, registered } of result.subjects) {
           assert.equal(typeof registered, 'boolean');
@@ -432,18 +434,22 @@ export function designSelection(runnerRoot, project = 'AgentRunnerHub', discuss 
           assert.equal(marker.text, registered ? 'Existing' : 'New');
         }
         console.log('DESIGN_SUBJECTS', result.subjects);
+        console.log('FIRST_MS', Date.now() - started);
         const open = () => hub.dom.click('.quick-grid [name="design"]');
         const close = () => hub.dom.key('.runner-quick-settings .quick-popover', 'Escape');
         await close();
         assert.ok(!(await snapshot()).observation.design_run?.domain);
+        started = Date.now();
         await open();
-        await hub.chooseQuickLabel('Refresh domains');
-        const listed = await hub.wait(async () => (await snapshot()).results.find(item =>
-          item.command === '/subject --list' && item.id > result.id && item.phase === 'completed'), 'Explicit refresh');
-        assert.deepEqual(listed.subjects, result.subjects);
-        await hub.chooseQuickLabel(result.subjects[0].id);
+        const choice = result.subjects.find(row => row.id === 'web-app-ui' && !row.registered) ?? result.subjects[0];
+        const option = '.quick-option[value="' + choice.id + '"]';
+        await hub.wait(() => hub.dom.state(option), 'Reopen');
+        assert.equal((await snapshot()).results.find(r => r.command === result.command)?.id, result.id);
+        console.log('REOPEN_MS', Date.now() - started);
+        started = Date.now();
+        await hub.chooseQuickLabel(choice.id);
         const receipt = await hub.wait(async () => (await snapshot()).results.find(item =>
-          item.command === '/subject ' + result.subjects[0].id && item.phase === 'completed'), 'Selection receipt', 65000)
+          item.command === '/subject ' + choice.id && item.phase === 'completed'), 'Selection receipt', 65000)
           .catch(async error => {
             const state = await snapshot();
             throw new Error(JSON.stringify({ message: error.message, activity: state.activity,
@@ -451,6 +457,7 @@ export function designSelection(runnerRoot, project = 'AgentRunnerHub', discuss 
                 ({ command, phase, ownerStatus, code }) => ({ command, phase, ownerStatus, code })) }));
           });
         assert.equal(receipt.ownerStatus, 'SUCCESS', JSON.stringify(receipt));
+        console.log('SELECT_RECEIPT_MS', Date.now() - started, receipt.id);
         console.log('DESIGN_RECEIPT', receipt, (await snapshot()).observation.design_run);
         const design = await hub.wait(async () => (await snapshot()).observation?.design_run?.domain && (await snapshot()).observation.design_run, 'Domain binding', 15000)
           .catch(async error => {
@@ -462,10 +469,25 @@ export function designSelection(runnerRoot, project = 'AgentRunnerHub', discuss 
           });
         assert.equal(design.target.product, project);
         assert.equal(design.target.project, (await snapshot()).observation.target.project);
-        assert.equal(design.domain, result.subjects[0].id);
+        assert.equal(design.domain, choice.id);
         await hub.wait(async () => (await hub.dom.state('.runner-row.active .runner-name'))?.text
           .includes(project + ' · ' + design.domain), 'Product and subject label');
-        assert.equal(design.registered, result.subjects[0].registered);
+        assert.equal(design.registered, choice.registered);
+        console.log('SELECT_MS', Date.now() - started);
+        if (!discuss && !choice.registered) {
+          started = Date.now();
+          await open();
+          await hub.wait(() => hub.dom.state(option), 'Reopen after selection', 65000);
+          console.log('AFTER_MS', Date.now() - started);
+          started = Date.now();
+          await hub.chooseQuickLabel(choice.id);
+          await hub.wait(async () => !await hub.dom.state(option), 'Dismiss current selection');
+          const after = await snapshot();
+          console.log('REPEAT_MS', Date.now() - started, after.results.map(r => [r.id, r.command]));
+          assert.deepEqual(after.observation.design_run, design);
+          assert.equal(after.results.find(r => r.command === receipt.command)?.id, receipt.id);
+          assert.ok(!after.results.some(r => r.command.startsWith('/subject ') && r.id > receipt.id));
+        }
         if (!discuss) {
           await hub.tabs.openMenu(tab.tab);
           await hub.wait(() => hub.dom.state('.hub-context-menu [data-context-item="run"]'), 'Bound Design Run action');
@@ -479,7 +501,7 @@ export function designSelection(runnerRoot, project = 'AgentRunnerHub', discuss 
         assert.equal((await snapshot()).features.results.some(r => ['run.invoke', 'work.submit'].includes(r.operation)), false);
         if (result.subjects.length > 1) {
           await open();
-          const next = result.subjects[1].id;
+          const next = result.subjects.find(row => row.id !== choice.id).id;
           await hub.chooseQuickLabel(next);
           const refusal = await hub.wait(async () => (await snapshot()).results.find(item =>
             item.command === '/subject ' + next && item.phase === 'completed'), 'Bound change');
@@ -504,12 +526,14 @@ export function designSelection(runnerRoot, project = 'AgentRunnerHub', discuss 
             return /(?:턴\s*완료|Turn\s*completed)/i.test(output) && output;
           }, 'Advisor completion in terminal', 65000);
           await open();
-          await hub.chooseQuickLabel('Refresh domains');
+          await hub.wait(() => hub.dom.state(option), 'Reopen after consultation');
+          await close();
+          await hub.draft('runner', '/subject --list');
+          await hub.submit('runner');
           const refreshed = await hub.wait(async () => (await snapshot()).results.find(item =>
             item.command === '/subject --list' && item.id > receipt.id && item.phase === 'completed'),
             'Discovery after consultation', 65000);
           assert.equal(refreshed.state, 'accepted', refreshed.code);
-          await close();
           assert.equal(await terminal(), completed, 'Refreshing Design appended terminal output');
           assert.match(completed, /Navigation[：:][\s\S]*(?:사용량|Usage)/i);
           await hub.draft('runner', '/brief');

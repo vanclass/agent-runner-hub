@@ -61,7 +61,7 @@ async function selectSubject(page, choice, requests) {
     await page.keyboard.press('Escape');
   }
   expect(requests.map(r => r.command)).toEqual(['/subject --list', ['/subject', domain, selected].filter(Boolean).join(' '),
-    ...(choice === 'design' ? ['/subject --list', '/subject web-app-ui +shop from main', '/subject --list']
+    ...(choice === 'design' ? ['/subject web-app-ui +shop from main']
       : ['/subject --list', '/subject inspect'])]);
 }
 

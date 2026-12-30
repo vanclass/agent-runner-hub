@@ -223,7 +223,7 @@ test('Design Run rejects duplicate registration and permits correction after int
     .toEqual(['restart', 'reference replace sample => new', 'reference remove new']);
 });
 
-test('Design menu reuses rows, refreshes on demand and follows Project and language', async ({ page }) => {
+test('Design menu reuses rows, supports explicit listing and follows Project and language', async ({ page }) => {
   await page.setViewportSize({ width: 800, height: 650 });
   await open(page, {}, ['Second']);
   await chooseQuick(page, 'Project / Target', 'Exact');
@@ -236,15 +236,19 @@ test('Design menu reuses rows, refreshes on demand and follows Project and langu
   await page.keyboard.press('Escape');
   await expect(field).toBeFocused();
   await field.click();
-  await quickMenu(page).getByText('Refresh domains').click();
-  await expect.poll(commands).toEqual(['/subject product Exact', '/subject --list', '/subject --list']);
+  await expect(quickMenu(page).locator('[value="web-app-ui"]')).toBeEnabled();
+  await expect(quickMenu(page)).not.toContainText('Refresh domains');
+  expect(await commands()).toEqual(['/subject product Exact', '/subject --list']);
   await page.keyboard.press('Escape');
+  await send(page, '/subject --list');
+  await expect.poll(commands).toEqual(['/subject product Exact', '/subject --list', '/subject --list']);
   await chooseQuick(page, 'Project / Target', 'Second');
   await chooseAppPreference(page, 'settings', 'language', 'ko');
   await page.keyboard.press('Escape');
   await quickField(page, '디자인 분야').click();
   const option = quickMenu(page).locator('[value="web-app-ui"]');
   await expect(option).toContainText('등록됨');
+  await expect(quickMenu(page)).not.toContainText('도메인 새로 고침');
   expect(await option.evaluate(node => node.getBoundingClientRect().right <= innerWidth)).toBe(true);
   await option.click();
   await expect.poll(commands).toEqual(['/subject product Exact', '/subject --list', '/subject --list', '/subject --list', '/subject web-app-ui']);
@@ -277,6 +281,123 @@ test('Design waits for the picker beyond command timeout and refreshes a stale b
     x.command === '/subject web-app-ui'))).toHaveLength(1);
 });
 
+test('implicit main keeps the discussion across repeated Design choices', async ({ page }) => {
+  const id = await open(page);
+  const field = quickField(page, 'Design');
+  const row = quickMenu(page).locator('[value="web-app-ui"]');
+  let start = Date.now();
+  async function trace(step) {
+    const commands = await page.evaluate(() => window.__nativeFixture.commands.map(r => r.command));
+    console.log(step, Date.now() - start, commands);
+    start = Date.now();
+    return commands;
+  }
+  await field.click();
+  await expect(row).toBeEnabled();
+  await trace('first');
+  await page.keyboard.press('Escape');
+  await field.click();
+  await expect(row).toBeEnabled();
+  await trace('reopen');
+  await row.click();
+  await expect(field).toContainText('web-app-ui');
+  await trace('select');
+  await page.evaluate(async id => {
+    const f = window.__nativeFixture;
+    Object.assign(f.sessions.get(id).control.observation.design_run,
+      { concept_id: 'main', discussion_run_id: 'd'.repeat(32) });
+    await f.publish(id);
+  }, id);
+  await field.click();
+  await expect(row).toBeEnabled();
+  await trace('after');
+  await row.click();
+  await expect(field).toBeFocused();
+  await expect(field).toContainText('web-app-ui');
+  expect(await trace('repeat')).toEqual(['/subject product Exact', '/subject --list', '/subject web-app-ui']);
+  expect(await page.evaluate(id => window.__nativeFixture.sessions.get(id).control.observation.design_run.discussion_run_id, id))
+    .toBe('d'.repeat(32));
+});
+
+test('a delayed list cannot restore choices from a previous Product binding', async ({ page }) => {
+  const id = await open(page);
+  const field = quickField(page, 'Design');
+  await page.evaluate(() => window.__nativeFixture.pauseWrites());
+  await field.click();
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.commands.at(-1)?.command)).toBe('/subject --list');
+  await page.keyboard.press('Escape');
+  await page.evaluate(async id => {
+    const f = window.__nativeFixture;
+    const { control } = f.sessions.get(id);
+    control.results[0].subjects = [{ id: 'obsolete', registered: false }];
+    control.observation.design_run.target.product_id = 'replacement';
+    await f.publish(id);
+    f.resumeWrites();
+  }, id);
+  await field.click();
+  await expect(quickMenu(page).locator('[value="web-app-ui"]')).toBeVisible();
+  await expect(quickMenu(page).locator('[value="obsolete"]')).toHaveCount(0);
+  expect(await page.evaluate(() => window.__nativeFixture.commands.map(c => c.command)))
+    .toEqual(['/subject product Exact', '/subject --list', '/subject --list']);
+});
+
+test('Design joins rapid opens and retires rows on binding, registration and connection changes', async ({ page }) => {
+  const id = await open(page);
+  const field = quickField(page, 'Design');
+  const row = quickMenu(page).locator('[value="web-app-ui"]');
+  const lists = () => page.evaluate(() => window.__nativeFixture.commands.filter(c => c.command === '/subject --list').length);
+  await page.evaluate(() => window.__nativeFixture.pauseWrites());
+  await field.click();
+  await expect.poll(lists).toBe(1);
+  await page.keyboard.press('Escape');
+  await field.click();
+  await page.evaluate(() => window.__nativeFixture.resumeWrites());
+  await expect(row).toBeEnabled();
+  expect(await lists()).toBe(1);
+  await row.click();
+  await expect(field).toContainText('web-app-ui');
+  for (const change of ['registered', 'product', 'provider', 'connection']) {
+    await page.evaluate(async ({ id, change }) => {
+      const f = window.__nativeFixture;
+      const { control } = f.sessions.get(id);
+      const view = control.observation;
+      if (change === 'registered') view.design_run.registered = true;
+      if (change === 'product') view.design_run.target.product_id += '-next';
+      if (change === 'provider') f.sessions.get(id).feature.config.current.account.agent_id = 'claude';
+      if (change === 'connection') control.presentationGeneration++;
+      await f.publish(id);
+    }, { id, change });
+    await field.click();
+    await expect(row).toContainText('Existing');
+    await expect(row).toBeEnabled();
+    await page.keyboard.press('Escape');
+  }
+  expect(await lists()).toBe(5);
+});
+test('registered selection keeps its operation unless explicitly reopened', async ({ page }) => {
+  const id = await open(page);
+  await installCatalog(page, id);
+  const field = quickField(page, 'Design');
+  const menu = quickMenu(page);
+  const main = menu.locator('[value="web-app-ui main"]');
+  await field.click();
+  await main.click();
+  await expect(field).toContainText('main · modify');
+  await field.click();
+  await main.click();
+  await expect(field).toBeFocused();
+  await page.evaluate(id => window.__nativeFixture.sessions.get(id).design.operation = 'fresh', id);
+  await field.click();
+  await menu.getByRole('button', { name: 'Change design operation' }).click();
+  await expect(field).toContainText('main · fresh');
+  await field.click();
+  await menu.locator('[value="web-app-ui minigame"]').click();
+  await expect(field).toContainText('minigame · fresh');
+  expect(await page.evaluate(() => window.__nativeFixture.commands.map(c => c.command)))
+    .toEqual(['/subject product Exact', '/subject --list', '/subject web-app-ui main',
+      '/subject web-app-ui main', '/subject web-app-ui minigame']);
+});
+
 test('rejected Design subject leaves the binding, discussion and draft intact', async ({ page }) => {
   const id = await open(page);
   await bind(page);
@@ -289,7 +410,11 @@ test('rejected Design subject leaves the binding, discussion and draft intact', 
   await expect(quickField(page, 'Design')).toContainText('web-app-ui');
   await expect(input(page)).toHaveValue('Keep discussing this project');
   expect(await page.evaluate(() => window.__nativeFixture.commands.map(c => c.command)))
-    .toEqual(['/subject product Exact', '/subject --list', '/subject web-app-ui', '/subject --list', '/subject editor-layout']);
+    .toEqual(['/subject product Exact', '/subject --list', '/subject web-app-ui', '/subject editor-layout']);
+  await page.evaluate(id => { window.__nativeFixture.sessions.get(id).design.error = ''; }, id);
+  await quickField(page, 'Design').click();
+  await expect(quickMenu(page).locator('[value="editor-layout"]')).toBeEnabled();
+  expect(await page.evaluate(() => window.__nativeFixture.commands.at(-1).command)).toBe('/subject --list');
 });
 
 test('Design Run discovery diagnostics, retry, invalid selection and cancellation', async ({ page }) => {

@@ -83,17 +83,7 @@ function Concepts({ language, view, close }: Props & { close: () => void }) {
   const supports = (op: string) => !!language.capability?.subjects.includes(op);
   async function list() {
     show(undefined);
-    const doc = await language.read(view, { operation: 'language.subject', action: 'list',
-      ...(destination !== view.target.product && { product: destination }) });
-    const target = doc?.value.target;
-    if (!record(target) || target.project !== view.target.project || target.product !== destination
-      || !target.product_id || destination === view.target.product && target.product_id !== view.target.product_id
-      || !Array.isArray(doc?.value.concepts)) {
-      setRows(undefined);
-      if (doc) language.report('LANGUAGE_PRODUCT_CHANGED');
-      return;
-    }
-    setRows(doc.value.concepts);
+    setRows(await language.concepts(view, destination));
     select('');
   }
   return <Sheet title={label('title') + ' · ' + view.target.product} close={close}>
@@ -223,7 +213,7 @@ export function languageSetting(language: RunnerLanguage, leave: () => void) {
 function LanguagePanel({ language, leave, status }: { language: RunnerLanguage; leave: () => void; status: string }) {
   const { view } = language;
   return <>
-    {view ? <Discussion key={JSON.stringify([view.target,view.discussion_run_id,view.checkpoint,view.proposal_id,view.state])}
+    {view ? <Discussion key={language.discussionKey}
       language={language} view={view} leave={leave} status={status} />
       : <div className="language-discussion">{status}
         {!language.confirming && <button disabled={language.busy || !language.available} onClick={() => language.update()}>{label('refresh')}</button>}

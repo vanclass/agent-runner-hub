@@ -302,10 +302,11 @@ export function QuickSettings({ catalog, startupControl = catalog.startupControl
             description: design.artMode ? undefined : [t(row.registered ? 'quick.existingDesign' : 'quick.newDesign'),
               'description' in row && row.description].filter(Boolean).join(' · '),
             unavailable: design.busy || !!design.reason,
-          }), row => design.send(row.id), design.nextStage)}
+          }), row => { if (row.id !== design.unchanged) design.send(row.id); }, design.nextStage)}
+          {design.changeOperation && !design.busy && !design.reason && <QuickOption action
+            label={t('quick.changeDesignOperation')} selected={false}
+            onSelect={() => { close(true); design.send(design.changeOperation); }} />}
           <ConceptOptions key={design.key} selection={design} close={() => close(true)} />
-          {!design.busy && !design.reason && <QuickOption action label={t(design.artMode ? 'quick.artRefresh' : 'quick.refreshDesign')}
-            selected={false} onSelect={() => design.send()} />}
         </>;
       case 'provider': return [
         ...(preconfigure ? [unset(provider, () => select({ provider: undefined }))] : []),

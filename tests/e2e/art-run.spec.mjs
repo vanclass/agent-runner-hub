@@ -67,6 +67,15 @@ for (const selection of ['', ' main', ' minigame', ' main minigame']) {
     await expect(quickField(page, 'Design')).toContainText(expected);
     expect(await page.evaluate(() => window.__nativeFixture.commands.map(c => c.command)))
       .toContain('/subject web-app-ui' + selection);
+    await quickField(page, 'Design').click();
+    await expect(menu).not.toContainText('Refresh choices');
+    await menu.locator('[value="inspect"]').click();
+    await expect(quickField(page, 'Design')).toBeFocused();
+    await chooseQuick(page, 'Design', 'Full inspection and correction');
+    await expect(quickField(page, 'Design')).toContainText('Full inspection and correction');
+    expect(await page.evaluate(() => window.__nativeFixture.commands.map(c => c.command)
+      .filter(text => text === '/subject --list' || text.startsWith('/subject inspect'))))
+      .toEqual(['/subject --list', '/subject --list', '/subject inspect', '/subject inspect-with-correction']);
   });
 }
 
