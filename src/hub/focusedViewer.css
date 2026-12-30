@@ -3,4 +3,23 @@
 .focused-viewer header { margin-bottom: 12px; overflow-wrap: anywhere; }
 .focused-image-viewport { height: 76vh; display: flex; align-items: center; justify-content: center; overflow: hidden; touch-action: none; cursor: grab; }
 .focused-image-viewport:active { cursor: grabbing; }
-.focused-image-viewport img { max-width: 100%; max-height: 100%; object-fit: contain; user-select: none; pointer-events: none; flex-shrink: 0; }
+.focused-image-viewport { position: relative; overflow: clip; }
+.focused-image-viewport img {
+  position: absolute; top: 0; left: 0; transform-origin: top left;
+  max-width: none; max-height: none; user-select: none; pointer-events: none;
+}
+.focused-image-viewport img:not([style]) { visibility: hidden; }
+.focused-image-viewport output {
+  position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%);
+  padding: 4px 12px; border: 1px solid var(--border); border-radius: 16px;
+  background: var(--surface); color: var(--text); pointer-events: none;
+  font: 600 14px/1.4 system-ui; font-variant-numeric: tabular-nums;
+}
+.focused-viewer[open][data-image-fullscreen] {
+  display: flex; flex-direction: column; box-sizing: border-box;
+  width: 100vw; height: 100vh; max-width: none; max-height: none;
+  padding: 0; border: none; border-radius: 0;
+}
+.focused-viewer[data-image-fullscreen] .focused-image-viewport { flex: 1; min-height: 0; }
+.focused-viewer[data-image-fullscreen] header { margin: 8px 16px; }
+.focused-viewer[data-image-fullscreen] .gallery-navigation { padding-bottom: 8px; }

@@ -41,7 +41,13 @@ test('gallery follows work identity and visible demand in the mounted Runner log
     live.push(row(1, 2), row(28, 1), row(29, null));
     const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
     window.reads = [];
+    window.fullscreen = false;
     bridge.invoke = async (name, args) => {
+      if (name === 'plugin:window|is_fullscreen') return window.fullscreen;
+      if (name === 'plugin:window|set_fullscreen') {
+        window.fullscreen = args.value;
+        return;
+      }
       if (name === 'runner_images_inventory') {
         if (args.page?.task_number === '4') throw Error('no journal');
         return { images: args.page ? [] : live, revision: String(live.length) };
@@ -133,16 +139,41 @@ test('gallery follows work identity and visible demand in the mounted Runner log
   await tiles.last().locator('button').click();
   const viewer = page.locator('.generated-image-dialog');
   await expect(viewer).toContainText('27 / 27');
+  await expect(viewer.locator('img')).toBeVisible();
+  await page.keyboard.press('r');
+  await page.keyboard.press('Control+Shift+Equal');
+  await expect(viewer.locator('output')).toHaveText('120%');
+  await page.keyboard.press('F11');
+  await expect.poll(() => page.evaluate(() => window.fullscreen)).toBe(true);
+  await expect(viewer).toHaveAttribute('data-image-fullscreen', 'true');
+  const transformed = () => viewer.locator('img').evaluate(image => {
+    const bounds = image.getBoundingClientRect();
+    return [image.src, bounds.width, bounds.height];
+  });
+  const current = await transformed();
+  await page.keyboard.press('F11');
+  await expect.poll(() => page.evaluate(() => window.fullscreen)).toBe(false);
+  await expect.poll(transformed).toEqual([current[0], expect.closeTo(current[1], 2), expect.closeTo(current[2], 2)]);
+  await page.keyboard.press('F11');
+  await expect.poll(() => page.evaluate(() => window.fullscreen)).toBe(true);
   await page.keyboard.press('ArrowLeft');
   await expect(viewer).toContainText('26 / 27');
   await expect(viewer.locator('img')).toHaveJSProperty('naturalWidth', 480);
+  await expect(viewer.locator('.focused-image-viewport')).toHaveAttribute('data-scale', '1');
+  await expect.poll(async () => (await viewer.locator('img').boundingBox()).width).toBe(480);
+  await page.keyboard.press('Escape');
+  await expect.poll(() => page.evaluate(() => window.fullscreen)).toBe(false);
+  await expect(viewer).toBeVisible();
   await capture('enlarged');
   await page.keyboard.press('Escape');
   await expect(tiles.last().locator('button')).toBeFocused();
   expect(await grid.evaluate(node => node.scrollTop)).toBe(scroll);
   await grid.evaluate(node => node.scrollTop = 0);
   await tiles.nth(1).locator('button').click();
+  await page.keyboard.press('F11');
+  await expect.poll(() => page.evaluate(() => window.fullscreen)).toBe(true);
   await page.evaluate(() => window.updateGallery(true));
+  await expect.poll(() => page.evaluate(() => window.fullscreen)).toBe(false);
   await expect(viewer).toHaveCount(0);
   await page.evaluate(() => window.syncGallery([5, 4, 3, 1]));
   await expect(gallery.locator('summary')).toHaveText('All');

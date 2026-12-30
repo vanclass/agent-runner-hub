@@ -1609,6 +1609,7 @@
     "copyFailed": "Could not copy the selected log."
   },
   "images": {
+    "fullscreenFailed": "Could not change fullscreen mode.",
     "label": "Generated images",
     "total": "Generated images ({{total}})",
     "all": "All",

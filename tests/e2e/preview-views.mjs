@@ -34,6 +34,37 @@ const diff = [
 const patch = '--- old.txt\t2026-01-01\n+++ new.txt\t2026-01-02\n@@ -1 +1 @@\n-old\n+new\n';
 const badPatch = patch.replace('@@ -1 +1 @@', '@@ -1 +1,2 @@');
 
+async function rotatedGestures(page, expect, viewport, image) {
+  const host = await viewport.boundingBox();
+  const cx = host.x + host.width / 2, cy = host.y + host.height / 2;
+  await page.mouse.move(cx, cy);
+  await page.mouse.down();
+  await page.mouse.move(cx + 40, cy - 20);
+  await page.mouse.up();
+  const pointerY = Math.floor(cy - 100);
+  await page.mouse.move(cx + 120, pointerY);
+  await page.mouse.wheel(0, -350);
+  await expect.poll(async () => (await image.boundingBox()).height).toBeGreaterThan(640);
+  const result = await image.boundingBox();
+  expect(result.x + result.width * .75).toBeCloseTo(cx + 120, 1);
+  const fractionY = .5 + (pointerY - (cy - 20)) / 640;
+  expect(result.y + result.height * fractionY).toBeCloseTo(pointerY, 1);
+  const badge = viewport.locator('output');
+  const box = await badge.boundingBox();
+  expect(box.x + box.width / 2).toBeCloseTo(cx, 1);
+  expect(host.y + host.height - box.y - box.height).toBeCloseTo(12, 1);
+  await expect(badge).toHaveText('169.05%');
+  await expect(badge).toBeHidden();
+  await page.mouse.click(cx, cy, { button: 'middle' });
+  const fit = Math.min(640, host.height, host.width * 2);
+  await expect.poll(async () => (await image.boundingBox()).height).toBeCloseTo(fit, 1);
+  await expect(viewport).toHaveAttribute('data-x', '0');
+  await page.mouse.dblclick(cx, cy);
+  await expect.poll(async () => (await image.boundingBox()).height).toBeCloseTo(640, 2);
+  await page.mouse.dblclick(cx, cy);
+  await expect.poll(async () => (await image.boundingBox()).height).toBeCloseTo(fit, 1);
+}
+
 export async function imageGestures(page, expect, width = 640) {
   const viewport = page.locator('.focused-image-viewport'), image = viewport.locator('img');
   await expect(image).toHaveJSProperty('naturalWidth', width);
@@ -49,10 +80,48 @@ export async function imageGestures(page, expect, width = 640) {
   await page.mouse.wheel(0, 350);
   await expect.poll(async () => (await image.boundingBox()).width).toBeLessThan(zoomed.width);
   expect(await image.getAttribute('src')).toBe(source);
+  await page.keyboard.press('Control+0');
+  await expect(viewport).toHaveAttribute('data-x', '0');
+  await page.keyboard.press('Control+Equal');
+  await expect.poll(async () => (await image.boundingBox()).width).toBeGreaterThan(initial.width);
+  await page.keyboard.press('Control+Minus');
+  await expect.poll(async () => (await image.boundingBox()).width).toBeCloseTo(initial.width, 2);
+  await page.keyboard.press('r');
+  await page.keyboard.press('Control+1');
+  await expect.poll(async () => (await image.boundingBox()).height).toBeCloseTo(width, 2);
+  await expect(viewport.locator('output')).toHaveText('100%');
+  if (width === 640) await rotatedGestures(page, expect, viewport, image);
+  await page.keyboard.press('Shift+r');
+  await page.keyboard.press('Control+0');
+  await expect.poll(async () => (await image.boundingBox()).width).toBeCloseTo(initial.width, 2);
   await page.keyboard.press('Escape'); await expect(page.locator('.focused-viewer[open]')).toHaveCount(0);
 }
 
 export function registerPreviewViews({ test, expect, ready, drop }) {
+  test('image coordinates round trip after rotation, pan and anchored zoom', async ({ page }) => {
+    await ready(page);
+    const result = await page.evaluate(async () => {
+      const { geometry, rotate, resetRotation, zoomBy, initialView } = await import('/src/hub/imageGeometry.ts');
+      const frame = { width: 600, height: 400, image: { width: 1200, height: 800 } };
+      const point = { x: 900, y: 200 };
+      const view = { ...rotate(frame, initialView, 1), x: 30, y: -10, zoom: 1 };
+      const screen = geometry(frame, view).imageToViewport(point);
+      const enlarged = zoomBy(frame, view, 1.5, screen);
+      const local = geometry(frame, enlarged).viewportToImage(screen);
+      const back = geometry(frame, rotate(frame, initialView, -1));
+      const reset = resetRotation(frame, enlarged);
+      return { screen: [screen.x, screen.y], local: [local.x, local.y], fit: back.fit,
+        left: back.imageToViewport(point).y, reset: reset.turns, zoom: reset.zoom };
+    });
+    expect(result.screen).toEqual([530, 490]);
+    expect(result.local[0]).toBeCloseTo(900, 8);
+    expect(result.local[1]).toBeCloseTo(200, 8);
+    expect(result.fit).toBeCloseTo(1 / 3, 8);
+    expect(result.left).toBeCloseTo(100, 4);
+    expect(result.reset).toBe(0);
+    expect(result.zoom).toBe(1.5);
+  });
+
   registerOrdinaryBackdrops({ test, expect, ready });
   async function captureClipboardInput(page) {
     await page.evaluate(() => {
@@ -168,6 +237,9 @@ export function registerPreviewViews({ test, expect, ready, drop }) {
       await animationFrames(browser, '.attachment-chip img');
       await opener.click();
       await expect(page.locator('.focused-image-viewport img')).toHaveJSProperty('naturalWidth', 2);
+      await animationFrames(browser, '.focused-image-viewport img');
+      await page.keyboard.press('r');
+      for (let step = 0; step < 8; step++) await page.keyboard.press('Control+Shift+Equal');
       await animationFrames(browser, '.focused-image-viewport img');
       await page.keyboard.press('Escape');
       await expect(opener).toBeFocused();

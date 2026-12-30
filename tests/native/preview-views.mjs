@@ -272,6 +272,52 @@ const preview = defineNativeCase({
     return { state, animation };
   }
 });
+const fullscreenPreview = defineNativeCase({
+  id: 'image-fullscreen', presentation: 'nonactivating',
+  ready: browser => readyInstalledHub(browser, runnerRoot),
+  async run(browser) {
+    const hub = new HubActions(browser);
+    const surface = 'single-entry';
+    assert.ok(await hub.attachments.stageFixturePaths(surface, [image]));
+    await hub.wait(async () => (await hub.attachments.inventory(surface))?.items[0]?.thumbnail?.width === 640,
+      'Native PNG thumbnail did not load');
+    await hub.attachments.openPreview(surface, 0);
+    await hub.wait(async () => (await hub.attachments.viewer.state())?.image?.naturalWidth === 640,
+      'Native PNG did not open');
+    return { method: 'Staged local PNG and scripted WebView keys' };
+  },
+  async observe(browser) {
+    const hub = new HubActions(browser);
+    const viewer = hub.attachments.viewer;
+    await hub.wait(async () => (await viewer.state())?.image?.width > 0, 'Image unavailable');
+    const measure = () => browser.execute(() => ({
+      width: innerWidth, height: innerHeight, screenWidth: screen.width, screenHeight: screen.height,
+      full: !!document.querySelector('.focused-viewer[data-image-fullscreen]'),
+    }));
+    const key = key => browser.execute(value => {
+      const dialog = document.querySelector('.focused-viewer[open]');
+      return !dialog.dispatchEvent(new KeyboardEvent('keydown', { key: value, bubbles: true, cancelable: true }));
+    }, key);
+    const before = await measure();
+    for (const exit of ['F11', 'Escape', 'close']) {
+      assert.ok(await key('F11'));
+      await hub.wait(async () => {
+        const current = await measure();
+        return current.full && current.width === current.screenWidth && current.height === current.screenHeight;
+      }, 'Image did not fill desktop');
+      if (exit === 'close') await hub.attachments.viewer.close();
+      else assert.ok(await key(exit));
+      await hub.wait(async () => {
+        const current = await measure();
+        return !current.full && current.width === before.width && current.height === before.height;
+      }, 'Window did not restore after ' + exit);
+      if (exit !== 'close') assert.equal((await hub.attachments.viewer.state()).image.naturalWidth, 640);
+    }
+    assert.equal(await viewer.state(), null);
+    return { before, restored: await measure() };
+  }
+});
+
 const runnerPreview = defineNativeCase({
   id: 'runner-local-images', presentation: background ? 'background' : 'nonactivating',
   ready: browser => readyInstalledHub(browser, runnerRoot),
@@ -316,5 +362,5 @@ const genuineGenerated = defineNativeCase({
   }
 });
 nativeSuite(background ? [preview, runnerPreview, generated] : process.env.GENERATED_GIF_ONLY === '1' ? [generated]
-  : [preview, runnerPreview, generated, genuineGenerated],
+  : [preview, fullscreenPreview, runnerPreview, generated, genuineGenerated],
   { root, target: process.env.CARGO_TARGET_DIR || path.join(root,'local/hub-native/target') });

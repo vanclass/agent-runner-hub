@@ -1609,6 +1609,7 @@
     "copyFailed": "선택한 로그를 복사할 수 없습니다."
   },
   "images": {
+    "fullscreenFailed": "전체 화면 모드를 전환할 수 없습니다.",
     "label": "생성 이미지",
     "total": "생성 이미지 ({{total}}개)",
     "all": "전체",

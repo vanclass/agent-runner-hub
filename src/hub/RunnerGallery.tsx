@@ -91,14 +91,14 @@ function Gallery({ images, inventory, close }: { images: Source; inventory: Inve
         {images.warning && !group && <p role="status">{tr(images.warning)}</p>}
       </div>
     </HubModal>
-    {current && index >= 0 && <FocusedViewer className="generated-image-dialog" onDismiss={() => view(undefined)}
+    {current && index >= 0 && <FocusedViewer image className="generated-image-dialog" onDismiss={() => view(undefined)}
       onKeyDown={event => {
         if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
           event.preventDefault();
           move(event.key === 'ArrowLeft' ? -1 : 1);
         }
       }}>
-      {current.url ? <ImageViewport key={current.url} url={current.url} name={t('images.verifiedEnlarged')} />
+      {current.url ? <ImageViewport key={current.imageId + current.url} url={current.url} name={t('images.verifiedEnlarged')} />
         : <div className="focused-image-viewport"><Pending images={images} item={current} /></div>}
       <div className="gallery-navigation">
         <button type="button" aria-disabled={!index} aria-label={t('images.previous')} onClick={() => move(-1)}>‹</button>
