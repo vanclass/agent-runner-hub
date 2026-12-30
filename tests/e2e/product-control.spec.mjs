@@ -142,12 +142,13 @@ async function bind({ id, initial, key }) {
   await fixture.publish(id);
 }
 
-for (const choice of ['main', 'minigame', 'main minigame', '', 'design']) {
+for (const choice of ['main', 'minigame', 'main minigame', '', 'design', 'history']) {
   test('authenticated concept selection · ' + (choice || 'domain'), async ({ page }) => {
     test.skip(!source, 'Set HUB_PRODUCT_RUNNER_SOURCE to the local Runner test checkout');
     test.setTimeout(600000);
-    const mode = choice === 'design' ? 'design-run' : 'art-run';
-    await connect(page, mode, 'concepts', async (initial, requests) => {
+    const history = choice === 'history';
+    const mode = history || choice === 'design' ? 'design-run' : 'art-run';
+    await connect(page, mode, history ? 'history' : 'concepts', async (initial, requests) => {
       const key = mode.replace('-', '_'), product = initial.subject.target.project;
       await transport(page, undefined, { auto: true, work: true, quick: true, brief: true, design: {},
         runResult: 'pending', extraTargetProjects: [product] });
@@ -157,6 +158,22 @@ for (const choice of ['main', 'minigame', 'main minigame', '', 'design']) {
       await expect.poll(() => page.evaluate(id => window.__nativeFixture.sessions.get(id).design?.binding?.project, id))
         .toBe(product);
       await page.evaluate(bindSubjects, { id, initial, key });
+      if (history) {
+        const menu = quickMenu(page), field = quickField(page, 'Design');
+        const check = expect.configure({ timeout: 65000 });
+        await field.click();
+        await menu.getByRole('button', { name: 'Change design operation' }).click({ timeout: 65000 });
+        await check(menu.getByRole('alert')).toContainText(/Changing the operation starts|설계 방식을 변경/);
+        await menu.getByRole('button', { name: 'Back', exact: true }).click();
+        await menu.locator('[value="web-app-ui minigame"]').click({ timeout: 65000 });
+        await check(menu.getByRole('alert')).toContainText(/Reopen the previous discussion|이전 대화/);
+        await menu.getByRole('button', { name: 'Cancel', exact: true }).click();
+        await check(menu.getByRole('alert')).toHaveCount(0);
+        await check(field).toContainText('main');
+        expect(await page.evaluate(id => window.__nativeFixture.sessions.get(id).control.observation.design_run,
+          id)).toMatchObject({ concept_id: 'main', operation: 'modify', discussion_run_id: initial.subject.discussion_run_id });
+        return;
+      }
       await selectSubject(page, choice, requests);
     });
   });

@@ -1,5 +1,5 @@
 // Deterministic control replies for Hub-only interaction and layout checks.
-export async function startDiscussion(page, bridge, work) {
+export async function startDiscussion(page, bridge, work, catalog) {
   const target = { project: 'local', product: 'side', product_id: 'b'.repeat(32) };
   const concept = { name: '첫 이름 | 🚀', id: 'existing', revision: 2 };
   const features = {
@@ -31,7 +31,7 @@ export async function startDiscussion(page, bridge, work) {
       document: document({ summary: '고정 문구 · 변경하지 마세요' }) };
     if (action === 'list') return { ...reply, language_run: view,
       document: document({ target: request.product ? { ...target, product: request.product, product_id: 'A' } : target,
-        concepts: [{ ...concept, scope: ['inbox'], subject: { name: '사용자' } }] }) };
+        concepts: catalog ?? [{ ...concept, scope: ['inbox'], subject: { name: '사용자' } }] }) };
     if (action === 'inspect') return { ...reply, language_run: view, document: document({ summary: 'Committed r2' }) };
     if (operation === 'interaction.observe') return { ...reply, interaction: pending.menu };
     if (operation === 'interaction.respond') {

@@ -105,7 +105,7 @@ export function productSelection(installed) {
         });
         assert.deepEqual(identity(view), identity(source));
         const trigger = mode === 'language' ? 'product' : 'design';
-        await hub.wait(async () => (await dom.state('.quick-grid [name=' + trigger + ']'))?.text.includes(source.domain),
+        await hub.wait(async () => (await dom.state('.quick-grid [name=' + trigger + ']'))?.text.includes(source.domain || '\u2014'),
           mode + ' visible selection');
         await hub.wait(async () => (await dom.state('.runner-row.active .nav-row'))?.title?.includes(source.target.product)
           || await browser.execute(key => document.querySelector('.runner-row.active .nav-row')?.title.includes(key),
@@ -132,16 +132,46 @@ export function productSelection(installed) {
           console.log('CANCELLED', action);
           if (action === 'Escape') await click(field);
         }
+        const empty = await design.read();
+        if (!await dom.state('.quick-popover')) await click(field);
+        await click('.quick-add-concept summary');
+        await dom.changeValue('.quick-add-concept input', 'shop');
+        await dom.changeValue('.quick-add-concept select', 'main');
+        await click('.quick-add-concept button:enabled');
+        const inherited = await wait(async () => (await design.read()).concept_id === 'shop'
+          && await design.read(), 'Inherited selection');
+        assert.equal(inherited.inheritance_source, 'main');
+        assert.equal(inherited.operation, 'new');
+        await restart(design.tab, 'design', empty);
+        await click(field);
+        await wait(async () => (await dom.state('.quick-popover'))?.text.includes('shop'), 'Previous selection');
+        const previous = (await dom.state('.quick-popover')).text;
+        assert.match(previous, /Previous selection/);
+        assert.match(previous, /shop.*New.*main/);
+        await dom.key('.quick-popover', 'Escape');
+        console.log('INHERITED', inherited.concept_id, inherited.inheritance_source);
       }
       async function inspect() {
         const art = await launch('art', 'Game');
         const started = Date.now();
         await click(field);
-        await click(option('web-app-ui minigame'));
+        for (const name of ['minigame', 'main']) {
+          await wait(() => browser.execute(key => {
+            const label = [...document.querySelectorAll('.quick-concepts label')]
+              .find(item => item.textContent.trim() === key);
+            const box = label?.querySelector('input');
+            if (box && !box.checked) box.click();
+            return !!box?.checked;
+          }, name), 'Select ' + name);
+        }
+        await click('.quick-concepts button:enabled');
         const clicked = Date.now();
         await click(option('inspect-with-correction'));
         const operation = Date.now();
         const selected = await wait(async () => (await art.read()).operation && await art.read(), 'inspection choice');
+        assert.deepEqual([...selected.concepts].sort(), ['main', 'minigame']);
+        assert.equal(selected.operation, 'inspect-with-correction');
+        assert.ok(!selected.workload_id);
         console.log('ART_MS', clicked - started, operation - clicked, Date.now() - operation);
         await restart(art.tab, 'art', selected);
       }

@@ -198,7 +198,7 @@ for (const [concept, operation] of [['main', 'fresh'], ['minigame', 'modify']]) 
   });
 }
 
-for (const change of ['registration', 'removed domain', 'registered main']) {
+for (const change of ['registration', 'removed domain', 'registered main', 'Product during discovery']) {
   test('Design restart stops at changed ' + change, async ({ page }) => {
     const { tabAction } = await import('./runner-tab-actions.mjs');
     const registered = change === 'registered main';
@@ -207,6 +207,16 @@ for (const change of ['registration', 'removed domain', 'registered main']) {
       const f = window.__nativeFixture;
       const current = f.sessions.get(id).control.observation.design_run;
       if (change === 'registration') current.target.product_id = 'former';
+      if (change === 'Product during discovery') {
+        const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+        bridge.invoke = async (method, args, ...rest) => {
+          const result = await invoke(method, args, ...rest);
+          if (method === 'runner_command' && args.command === '/subject --list' && args.id !== id) {
+            await new Promise(resolve => { window.releaseDiscovery = resolve; });
+          }
+          return result;
+        };
+      }
       Object.assign(current, { domain: change === 'removed domain' ? 'retired' : 'web-app-ui',
         concept_id: 'main', registered: false, operation: 'new' });
       await f.publish(id);
@@ -214,6 +224,17 @@ for (const change of ['registration', 'removed domain', 'registered main']) {
     await expect(quickField(page, 'Design')).toContainText('main');
     await tabAction(page.locator('.runner-row.active'), 'ready');
     await expect.poll(() => activePty(page)).not.toBe(id);
+    if (change === 'Product during discovery') {
+      await page.waitForFunction(() => !!window.releaseDiscovery);
+      // Simulate a different Product confirmed on the Runner before Hub gets the delayed receipt.
+      await page.evaluate(async id => {
+        const f = window.__nativeFixture;
+        const subject = f.sessions.get(id).control.observation.design_run;
+        subject.target = { ...subject.target, product: 'Other', product_id: 'other' };
+        await f.publish(id);
+        window.releaseDiscovery();
+      }, await activePty(page));
+    }
     await expect(page.locator('.runner-output-diagnostic').filter({ hasText: 'Could not restore' })).toBeVisible();
     const commands = await page.evaluate(id => window.__nativeFixture.commands
       .filter(c => c.id === id).map(c => c.command), await activePty(page));

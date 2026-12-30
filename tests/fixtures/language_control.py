@@ -21,6 +21,13 @@ class HubControl(LanguageControl):
 
     def dispatch(self, data, native):
         method = data.pop("operation")
+        if method == "restart":
+            self.assertFalse(self.worker or self.consultation)
+            previous = self.fixture.state.identity.session_id
+            self.fixture.restart()
+            self.assertNotEqual(previous, self.fixture.state.identity.session_id)
+            self.attach(self.fixture, True)
+            return {"session": self.fixture.state.identity.session_id}
         if method == "peer":
             from copy import copy
             peer = LanguageControl()

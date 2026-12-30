@@ -4,7 +4,7 @@ import { ConceptGroup } from './QuickOption';
 import { languageOperation } from './subjectLabels';
 import { HubModal } from './HubModal';
 import { t, type MessageKey } from './i18n';
-import { record } from './runnerConfigContract';
+import { record, same } from './runnerConfigContract';
 import { WorkloadConfirmation } from './WorkloadActionPresentation';
 import { MarkdownPreview } from './MarkdownPreview';
 import type { RunnerLanguage } from './RunnerLanguage';
@@ -71,8 +71,8 @@ function Reading({ doc }: { doc: LanguageDocument }) {
 function Concepts({ language, view, close }: Props & { close: () => void }) {
   const [source, setSource] = useState(view.target.product);
   const [rows, setRows] = useState<Concept[]>();
-  const [id, select] = useState('');
-  const [action, choose] = useState('new');
+  const [choice, select] = useState<Concept>();
+  const [operation, choose] = useState<string>();
   const [name, setName] = useState('');
   const [subdomain, setSubdomain] = useState('');
   const [reason, setReason] = useState('');
@@ -88,30 +88,36 @@ function Concepts({ language, view, close }: Props & { close: () => void }) {
     const detail = [display(item.scope), item.id, display(item.subject)].filter(Boolean).join(' · ');
     return <label className="language-row" key={item.id} aria-current={current} title={detail}>
       <input type="radio" name="concept" value={item.id} checked={item.id === id} onChange={() => {
-        select(item.id); show(undefined);
+        language.previousConcept = undefined;
+        select(item); show(undefined);
         if (action === 'new' && supports('modify')) choose('modify');
       }} />
       <span><strong>{current && '✓ '}{item.name}</strong>{item.revision != null && ' · r' + item.revision}
         <small>{display(item.scope)} · {item.id}</small></span>
     </label>;
   }
-  const selected = rows?.find(item => item.id === id);
-  const copy = action === 'copy';
+  const supports = (op: string) => !!language.capability?.subjects.includes(op);
+  const copy = operation === 'copy';
+  const prior = language.previousConcept;
+  const previous = !copy && !view.concept && !view.recoverable && !view.discussion_run_id
+    && prior && same(prior.target, view.target) && prior.domain === view.domain ? prior : undefined;
+  const candidate = choice ?? previous;
+  const selected = candidate && rows?.find(item => item.id === candidate.id
+    && (candidate.revision == null || item.revision === candidate.revision));
+  const id = selected?.id ?? '';
+  const action = operation ?? (selected && supports('modify') ? 'modify' : 'new');
   const destination = copy ? source : view.target.product;
   const named = action !== 'modify';
   const optional = ['new', 'fresh', 'copy'].includes(action);
-  const supports = (op: string) => !!language.capability?.subjects.includes(op);
-  const prior = language.previousConcept;
-  const previous = !copy && !view.concept && !view.recoverable && !view.discussion_run_id
-    && prior?.target.product_id === view.target.product_id && prior.domain === view.domain ? prior : undefined;
   async function list() {
     show(undefined);
+    const scope = language.discussionKey;
     const options = await language.concepts(view, destination);
+    if (!scope || scope !== language.discussionKey) return;
     setRows(options);
-    const match = previous && options?.find(item => item.id === previous.id
-      && (previous.revision == null || item.revision === previous.revision));
-    select(match?.id ?? '');
-    if (match && action === 'new' && supports('modify')) choose('modify');
+    if (previous && options && language.previousConcept === previous
+      && !options.some(item => item.id === previous.id
+        && (previous.revision == null || item.revision === previous.revision))) language.previousConcept = undefined;
   }
   return <Sheet title={label('title') + ' · ' + view.target.product} close={close}>
     <p>{label('domain')}</p>
@@ -120,12 +126,14 @@ function Concepts({ language, view, close }: Props & { close: () => void }) {
       <div className="language-actions">
         {['new','modify','rename','fresh','copy'].filter(supports).map(op =>
           <button key={op} aria-pressed={op === action} onClick={() => {
-            if (copy !== (op === 'copy')) { select(''); setRows(undefined); }
+            language.previousConcept = undefined;
+            if (copy !== (op === 'copy')) { select(undefined); setRows(undefined); }
+            else select(op === 'new' ? undefined : selected);
             choose(op); show(undefined);
           }}>{op === action && <span aria-hidden="true">✓ </span>}{label(op)}</button>)}
       </div>
       {copy && <label>{label('source')}<select value={source} onChange={e => {
-        setSource(e.target.value); select(''); setRows(undefined);
+        setSource(e.target.value); select(undefined); setRows(undefined);
       }}>{language.members.map(product => <option key={product}>{product}</option>)}</select></label>}
       {action === 'fresh' && <p>{label('retire')}</p>}
       {copy && <p>{label('independent')}</p>}
@@ -140,7 +148,9 @@ function Concepts({ language, view, close }: Props & { close: () => void }) {
         <button key={op} onClick={async () => show(await language.read(view,
           { operation: 'language.subject', action: op, id }))}>{label(op === 'exact' ? 'record' : op)}</button>)}</div>}
       {reading && <Reading doc={reading} />}
-      <form onSubmit={async e => {
+      <form onChange={() => {
+        if (action === 'new') language.previousConcept = undefined;
+      }} onSubmit={async e => {
         e.preventDefault();
         if (language.busy || !supports(action) || action !== 'new' && !selected) return;
         if (await language.act(view, { operation: 'language.subject', action,

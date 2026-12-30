@@ -13,9 +13,17 @@ def emit(**value):
 
 
 def serve(case, mode, scenario):
-    if scenario == "concepts":
+    if scenario in ("concepts", "history"):
         case.prepare()
         case.enter(mode)
+        if scenario == "history":
+            case.agent.executor = case.session("design_advisor").executor
+            case.app._subagent_execution_selection = lambda *args, **kw: case.selection()
+            case.agent.select = Mock(return_value="modify")
+            case.assertEqual(case.send("/subject web-app-ui main")["status"], "SUCCESS")
+            result = case.app._submit_prompt_instruction("Preserve paper", case.state, None)
+            case.assertEqual(result["status"], "SUCCESS", case.output.getvalue()[-500:])
+            case.assertTrue(case.app._design_discussion.history)
         settled = []
 
         def select(*, interaction, **kwargs):
@@ -53,7 +61,7 @@ def serve(case, mode, scenario):
         case.send("/subject " + case.domain)
     request = case.control()
     key = mode.replace("-", "_")
-    if scenario == "concepts":
+    if scenario in ("concepts", "history"):
         listing = request("command", command="/subject --list")
         assert listing["owner_status"] == "SUCCESS", (listing.get("failure_code"), case.output.getvalue()[-600:])
     initial = request("observe")
@@ -69,7 +77,7 @@ def serve(case, mode, scenario):
     for line in sys.stdin:
         packet = json.loads(line)
         operation = packet.pop("operation")
-        if scenario == "concepts":
+        if scenario in ("concepts", "history"):
             assert operation == "command" and packet["command"].startswith("/subject ")
             reply = request(operation, **packet)
             current = request("observe")["observation"][key]
@@ -127,7 +135,7 @@ if __name__ == "__main__":
     with contextlib.redirect_stdout(sys.stderr):
         fixture = ProductRunTests()
         try:
-            if sys.argv[2] == "concepts":
+            if sys.argv[2] in ("concepts", "history"):
                 from tests.test_art_concepts import ConceptTests
                 ConceptTests.setUp(fixture)
             else:

@@ -77,10 +77,10 @@ test('Language decisions and sibling copy with simulated foreground interactions
   await exerciseDecisions(page, bridge, expect);
 });
 
-test('Language restart offers the prior identity without starting a modification', async ({ page }) => {
+async function restartedPicker(page, catalog, beforeList) {
   const { startDiscussion } = await import('../fixtures/language-decisions.mjs');
   const { tabAction } = await import('./runner-tab-actions.mjs');
-  const { calls, set } = await startDiscussion(page, (page, features) => bridge(page, features, []));
+  const { calls, set } = await startDiscussion(page, (page, features) => bridge(page, features, []), undefined, catalog);
   const trigger = page.locator('.quick-grid [name=product]');
   await expect(trigger).toHaveAttribute('title', /existing/);
   set('idle', { concept: null, discussion_run_id: null, operation: null, proposal_id: null, recoverable: false });
@@ -90,12 +90,86 @@ test('Language restart offers the prior identity without starting a modification
   await expect(trigger).not.toHaveAttribute('title', /existing/);
   await trigger.click();
   await page.getByRole('button', { name: 'Language Concepts', exact: true }).click();
-  await page.getByRole('button', { name: 'Registered concepts · side' }).click();
   await expect(page.locator('.language-sheet')).toContainText('Previous selection');
+  await beforeList?.(page.locator('.language-sheet'));
+  await page.getByRole('button', { name: 'Registered concepts · side' }).click();
+  return () => calls.slice(start).filter(r => r.operation === 'language.subject').map(r => r.action);
+}
+
+const prior = { id: 'existing', name: 'First', revision: 2 };
+const another = { id: 'other', name: 'Second', revision: 1 };
+for (const choice of ['other', 'new']) test('Language restart respects explicit ' + choice, async ({ page }) => {
+  const actions = await restartedPicker(page, [prior, another]);
   await expect(page.locator('input[value=existing]')).toBeChecked();
   await expect(page.locator('.language-row[aria-current=true]')).toHaveCount(0);
-  expect(calls.slice(start).filter(r => r.operation === 'language.subject').map(r => r.action)).toEqual(['list']);
+  const sheet = page.locator('.language-sheet');
+  if (choice === 'other') await sheet.locator('input[value=other]').check();
+  else await sheet.getByRole('button', { name: 'New concept', exact: true }).click();
+  await sheet.getByRole('button', { name: 'Registered concepts · side' }).click();
+  if (choice === 'other') await expect(sheet.locator('input[value=other]')).toBeChecked();
+  else await expect(sheet.locator('[aria-pressed=true]')).toContainText('New concept');
+  expect(actions()).toEqual(['list']);
 });
+
+test('Language restart lets New supersede a delayed catalog result', async ({ page }) => {
+  const actions = await restartedPicker(page, [prior], () => page.evaluate(async () => {
+    const { RunnerLanguage } = await import('/src/hub/RunnerLanguage.ts');
+    const load = RunnerLanguage.prototype.concepts;
+    RunnerLanguage.prototype.concepts = async function (...args) {
+      const rows = await load.apply(this, args);
+      await new Promise(resolve => { window.releaseCatalog = resolve; });
+      return rows;
+    };
+  }));
+  await page.waitForFunction(() => !!window.releaseCatalog);
+  const sheet = page.locator('.language-sheet');
+  await sheet.getByRole('button', { name: 'New concept', exact: true }).click();
+  await page.evaluate(() => window.releaseCatalog());
+  await expect(sheet.getByRole('radio')).toBeVisible();
+  await expect(sheet.getByRole('radio')).not.toBeChecked();
+  await expect(sheet.locator('[aria-pressed=true]')).toContainText('New concept');
+  await expect(sheet).not.toContainText('Previous selection');
+  expect(actions()).toEqual(['list']);
+});
+
+test('Language restart keeps a New draft entered before discovery', async ({ page }) => {
+  const actions = await restartedPicker(page, [prior], sheet => sheet.getByLabel('Concept name').fill('Original'));
+  const sheet = page.locator('.language-sheet');
+  await expect(sheet.getByRole('radio')).not.toBeChecked();
+  await expect(sheet.getByLabel('Concept name')).toHaveValue('Original');
+  await expect(sheet.locator('[aria-pressed=true]')).toContainText('New concept');
+  expect(actions()).toEqual(['list']);
+});
+
+test('Language restart keeps explicit operations when reusing the catalog', async ({ page }) => {
+  const actions = await restartedPicker(page, [prior, another]);
+  const sheet = page.locator('.language-sheet');
+  await sheet.locator('input[value=other]').check();
+  for (const op of ['Rename', 'Fresh replacement', 'Modify', 'Independent copy']) {
+    await sheet.getByRole('button', { name: op, exact: true }).click();
+    const list = sheet.getByRole('button', { name: 'Registered concepts · side' });
+    if (op === 'Independent copy') {
+      await list.click();
+      await expect(sheet.locator('input:checked')).toHaveCount(0);
+      await sheet.locator('input[value=other]').check();
+    }
+    await list.click();
+    await expect(sheet.locator('[aria-pressed=true]')).toContainText(op);
+    await expect(sheet.locator('input[value=other]')).toBeChecked();
+  }
+  expect(actions()).toEqual(['list']);
+});
+
+for (const catalog of [[], [another], [{ ...prior, revision: 3 }]]) {
+  test('Language restart drops stale suggestion ' + (catalog[0]?.id ?? 'empty'), async ({ page }) => {
+    const actions = await restartedPicker(page, catalog);
+    const sheet = page.locator('.language-sheet');
+    await expect(sheet).not.toContainText('Previous selection');
+    await expect(sheet.locator('input:checked')).toHaveCount(0);
+    await expect(sheet.locator('[aria-pressed=true]')).toContainText('New concept');
+    expect(actions()).toEqual(['list']);
+  });
+}
 
 test('Language groups optional subjects under the observed domain', async ({ page }) => {
   const { startDiscussion } = await import('../fixtures/language-decisions.mjs');
@@ -286,7 +360,8 @@ for (const scenario of live ? ['registration'] : ['registration', 'subdomain', '
   try {
     const { capabilities } = await call({ operation: 'observe' });
     await page.exposeFunction('languageCall', call);
-    await bridge(page, { languageRun: capabilities.language_run, interaction: capabilities.interaction, work: capabilities.work });
+    await bridge(page, { languageRun: capabilities.language_run, interaction: capabilities.interaction,
+      work: capabilities.work }, []);
     await check(trigger).toHaveAccessibleName(/Language Concepts/).catch(async error => {
       await trigger.click();
       throw new Error(error.message + '\n' + await bar.textContent());
@@ -379,8 +454,35 @@ for (const scenario of live ? ['registration'] : ['registration', 'subdomain', '
     await registration(page.locator('.workload-confirmation')).toBeVisible();
     await choice('yes');
     await registration(bar).toContainText('Registration complete');
+    let registered;
+    if (!live) {
+      const { tabAction } = await import('./runner-tab-actions.mjs');
+      const { observation } = await call({ operation: 'observe' });
+      const original = observation.language_run;
+      registered = original.concept;
+      expect(registered).toMatchObject({ name: 'Alpha 🚀 | 저녁', id: expect.any(String),
+        subdomain: scenario === 'subdomain' ? 'Inbox' : null });
+      await page.keyboard.press('Escape');
+      await call({ operation: 'restart' });
+      await tabAction(page.locator('.runner-row.active'), 'ready');
+      await check(trigger).toHaveAccessibleName(/Language Concepts/);
+      await trigger.click();
+      await check(bar.getByRole('button', { name: 'Language Concepts', exact: true })).toBeVisible();
+      const after = (await call({ operation: 'observe' })).observation.language_run;
+      expect(after).toMatchObject({ target: original.target, domain: original.domain, state: 'completed',
+        operation: original.operation, concept: registered, discussion_run_id: original.discussion_run_id });
+      expect(await trigger.getAttribute('title')).toContain(registered.id);
+      await check(bar).toContainText(registered.name);
+      if (registered.subdomain) await check(bar).toContainText(registered.subdomain);
+    }
     await click('Language Concepts');
     await click('Registered concepts · side');
+    if (registered) {
+      const current = page.locator('.language-row[aria-current=true] input');
+      await check(current).toHaveValue(registered.id);
+      await expect(current).not.toBeChecked();
+      await expect(page.locator('.language-sheet')).not.toContainText('Previous selection');
+    }
     await page.getByRole('radio').check({ timeout: info.timeout });
     if (scenario === 'subdomain')
       await expect(page.locator('.language-sheet').getByRole('heading', { name: 'Inbox', exact: true })).toBeVisible();

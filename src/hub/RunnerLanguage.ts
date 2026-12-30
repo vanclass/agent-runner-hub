@@ -81,9 +81,11 @@ export class RunnerLanguage {
 
   observe() {
     const view = this.view;
-    if (view && (view.concept || view.recoverable || view.discussion_run_id
-      || !same(this.previousConcept?.target, view.target))) this.previousConcept = undefined;
     const scope = this.discussionKey;
+    if (this.previousConcept && ((this.catalogScope && this.catalogScope !== scope)
+      || view && (view.concept || view.recoverable || view.discussion_run_id
+        || this.previousConcept.domain !== view.domain || !same(this.previousConcept.target, view.target))))
+      this.previousConcept = undefined;
     if (this.catalogScope !== scope) {
       this.catalogs.clear();
       this.catalogScope = scope;
@@ -132,7 +134,7 @@ export class RunnerLanguage {
           || registration && value.product_id !== registration) return false;
         target = { project, product, product_id: value.product_id };
         const bound = await this.send({ operation: 'language.bind', ...target, binding: value.binding });
-        if (!record(bound.language_run) || !same(bound.language_run.target, target)) return false;
+        if (!current() || !record(bound.language_run) || !same(bound.language_run.target, target)) return false;
       }
       if (target.project !== project || target.product !== product || !target.product_id
         || registration && registration !== target.product_id || !same(connection, this.connection.authenticated)) return false;
