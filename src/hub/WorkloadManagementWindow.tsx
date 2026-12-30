@@ -271,7 +271,7 @@ export function WorkloadManagement() {
         <WorkloadDiagnostics key={diagnosticKey} inventory={inventory} candidates={candidates}
           folderIssue={visibleFolderIssue} issue={connection && observation ? issue : undefined}
           requesting={log.some(item => (item.outcome === 'pending' || item.outcome === 'queued') && !item.operation)} />
-        <WorkloadInventoryList scope={scope} observationKey={observation && key} rows={visible} language={appearance.language}
+        <WorkloadInventoryList scope={scope} observationKey={observation && key} rows={visible} kind={kind}
           actions={rows => rowActionGroups(rows, { connection, scope, action, actionReady }, dispatch)}>
           {!connecting && (!connection || (issue && !observation))
             ? <WorkloadUnavailable key={diagnosticKey} issue={connectionIssue ?? issue} />

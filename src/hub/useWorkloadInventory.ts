@@ -51,7 +51,13 @@ function reconcile(cached: Inventory, observed: Inventory): Inventory {
     }
   }
   for (const [id, row] of fresh) {
-    if (discarded(row) || discarded(rows.get(id))) rows.set(id, row);
+    const prior = rows.get(id);
+    if (discarded(row) || discarded(prior)) rows.set(id, row);
+    else if (prior) rows.set(id, {
+      ...prior,
+      last_used: row.last_used === undefined ? prior.last_used : row.last_used,
+      display: row.display === undefined ? prior.display : row.display,
+    });
   }
   return { ...cached, rows: [...rows.values()] };
 }

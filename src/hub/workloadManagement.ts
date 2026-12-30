@@ -70,10 +70,10 @@ export const retryable = (row?: InventoryRow) => discarded(row) && row?.retry_av
   && !row.reservation && row.actions.includes('cleanup.start');
 
 export type InventoryRow = DeletionState & { title_kr?: string; workload: Identity; title: string; origin?: Target | null; folder: string;
-  last_used?: string | null; classification: string | null; classification_evidence?: Json;
+  last_used?: string | null; display?: Json; classification: string | null; classification_evidence?: Json;
   reservation?: string | null; actions: string[]; tag?: string | null };
 export type Candidate = { workload: Identity | null; title: string; origin?: Target | null; eligible: boolean;
-  reference?: Json; selection?: Json; display?: Json; delivery?: WorkloadDelivery | null;
+  reference?: Json; selection?: Json; display?: Json; last_used?: string | null; delivery?: WorkloadDelivery | null;
   unavailable?: { code?: string; reason?: string; status?: string } | null };
 export type Inventory = { rows: InventoryRow[]; complete: boolean; failures: Json; omitted_failures: number;
   bulk_cleanup: string[]; cancel_project_waiting: boolean };

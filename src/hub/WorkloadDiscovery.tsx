@@ -29,7 +29,9 @@ export function filterWorkloadRows(rows: PresentedWorkload[], { status, search }
   const visible = rows.filter(row => {
     const state = active?.read(row);
     return (!active || (!!state && statusValue(active.key, state) === status)) &&
-      (!query || [row.title, row.identity].some(value => value?.toLocaleLowerCase(language).includes(query)));
+      (!query || [row.title, row.identity, row.inventory?.title, row.candidate?.title, row.tag, row.origin?.project,
+        row.facts.project, row.facts.product, row.facts.concepts, row.facts.domain, row.facts.execution,
+        row.facts.operation, row.facts.stage].some(value => value?.toLocaleLowerCase(language).includes(query)));
   });
   return { statuses, activeStatus: active ? status : '', visible };
 }

@@ -430,6 +430,156 @@ test('uses the native observation for query rows, failures and Worker occupancy'
 const workloadRow = (page, id) => page.locator(`.workload-row[data-workload-id="${id}"]`);
 const selection = page => page.locator('.workload-selection-count');
 
+test.describe('workload columns', () => {
+  test.use({ timezoneId: 'Asia/Seoul' });
+  test('keeps activity and scope evidence independent across views', async ({ page }) => {
+    await boot(page);
+    await page.evaluate(() => {
+      const f = window.fixture;
+      const workload = { kind: 'direct-run', identity: 'unique-session-id', run_id: 'current' };
+      f.rows = [{ ...f.rows[0], workload, title: workload.identity, tag: 'urgent', last_used: '2026-12-31T17:03:20Z' }];
+      f.actionRows = [
+        { workload, title: workload.identity, eligible: true, last_used: '2026-12-31T16:30:00Z',
+          display: { last_used: '2024-12-12T10:00:00Z' } },
+        { workload, title: 'legacy', eligible: true, display: { last_used: '2026-12-31T15:05:00Z' } },
+        { workload, title: 'unknown', eligible: false, last_used: null },
+        { workload: { ...workload, run_id: 'archive' }, title: 'archive', eligible: false },
+        { workload, title: 'history', eligible: false },
+      ];
+    });
+    await page.getByRole('button', { name: 'Refresh' }).click();
+    const row = workloadRow(page, 'unique-session-id');
+    await expect(row.locator('time')).toHaveText('2027-01-01 02:03');
+    await expect(row.locator('time')).toHaveAttribute('title', /02:03:20 GMT\+0900/);
+    await expect(row.locator('.workload-tag')).toHaveText('urgent');
+    expect((await row.innerText()).split('unique-session-id')).toHaveLength(2);
+    await page.evaluate(() => {
+      window.fixture.rows = [{ ...window.fixture.rows[0], last_used: '2027-01-02T06:10:00Z', tag: null }];
+    });
+    await discovery(page).selectOption('cleanup');
+    await expect(row.locator('time')).toHaveText('2027-01-02 15:10');
+    await expect(row.locator('.workload-tag')).toHaveText('urgent');
+    await discovery(page).selectOption('recover');
+    await expect(row.locator('.workload-time')).toHaveText([
+      '2027-01-01 01:30', '2027-01-01 00:05', '—', '—', '2027-01-02 15:10',
+    ]);
+    const search = page.getByRole('searchbox');
+    await search.fill('archive');
+    await expect(row).toHaveCount(1);
+    await expect(row.locator('.workload-tag')).toHaveText('—');
+    await expect(page.locator('.workload-columns')).toContainText('Last used (local)');
+  });
+});
+
+test('renders compact mode columns and structured Product executions', async ({ page }, info) => {
+  await boot(page);
+  for (const [kind, name, columns] of [
+    ['issue_runs', 'Issue Run', 4], ['subagent-run', 'Subagent Run', 3], ['runner-session', 'Runner Sessions', 2],
+    ['design-run', 'Design Run', 5], ['art-run', 'Art Run', 5],
+  ]) {
+    const id = kind + '-0123456789-1234567890';
+    await page.evaluate(({ kind, id }) => {
+      const base = { folder: 'sample', actions: [], workload: { kind, identity: id }, title: id,
+        origin: kind === 'issue_runs' ? { owner: 'Project', project: 'Original' } : null,
+        classification: kind === 'runner-session' ? null : 'Completed', last_used: 'invalid' };
+      window.fixture.rows = ['design-run', 'art-run'].includes(kind) ? [
+        ...['101', '102'].map(suffix => ({ ...base, workload: { kind, identity: id + suffix },
+          title: 'combined title', display: { project: 'Studio', product: 'Studio', domain: 'Typography',
+            concept_ids: ['Beta', 'Alpha'], operation: kind === 'art-run' ? 'inspect-with-correction' : 'modify',
+            stage: 'completed', execution_id: id + suffix } })),
+        { ...base, display: { project: 'Studio', product: 'Editor', domain: 'Layout',
+          concept_ids: [], operation: 'custom', stage: 'discussion' } },
+        { ...base, workload: { kind, identity: 'old' }, title: 'Legacy combined' },
+      ] : [base];
+    }, { kind, id });
+    await page.locator('.workload-scopes').getByRole('button', { name, exact: true }).click();
+    const row = workloadRow(page, id);
+    await expect(row.locator('.workload-time')).toHaveText('—');
+    await expect(page.locator('.workload-columns > span')).toHaveCount(columns);
+    if (columns === 5) {
+      const first = workloadRow(page, id + '101');
+      await expect(first).toContainText('Beta, Alpha');
+      await expect(first).not.toContainText('combined title');
+      expect((await first.innerText()).split('Studio')).toHaveLength(2);
+      await expect(first.locator('.workload-execution')).toHaveAttribute('title', id + '101');
+      await expect(first.locator('.workload-execution')).toContainText('101');
+      await expect(workloadRow(page, id + '102')).toContainText('102');
+      await expect(row).toContainText('custom · Discussion');
+      await expect(first).toContainText(kind === 'art-run' ? 'Full inspection and correction' : 'Modify existing concept');
+      await expect(workloadRow(page, 'old')).toContainText('Legacy combined');
+      await first.click();
+    } else {
+      expect((await row.innerText()).split(id)).toHaveLength(2);
+      if (kind === 'issue_runs') await expect(row).toContainText('Original');
+    }
+    for (const [width, language] of [[1220, 'en'], [610, 'ko']]) {
+      await page.setViewportSize({ width, height: 610 });
+      await page.evaluate(language => window.fixture.updates('workload-management-appearance', { theme: 'black', language }), language);
+      await expect(page.locator('.workload-columns')).toContainText(language === 'ko' ? '최근 사용' : 'Last used');
+      expect(await page.locator('.workload-list').evaluate(list => list.scrollWidth <= list.clientWidth)).toBe(true);
+      await page.screenshot({ path: info.outputPath(kind + language + '.png') });
+    }
+    await page.evaluate(() => window.fixture.updates('workload-management-appearance', { theme: 'black', language: 'en' }));
+  }
+});
+
+test('keeps archived Issue origins and activity separate from live history', async ({ page }) => {
+  await boot(page);
+  await page.evaluate(() => {
+    const f = window.fixture;
+    const workload = { kind: 'issue_runs', identity: 'ir-77' };
+    f.rows = [{ ...f.rows[0], workload, title: 'ir-77', origin: { owner: 'Project', project: 'Live' },
+      last_used: '2026-01-01T00:00:00Z' }];
+    f.actionRows = [
+      { workload, eligible: true, title: 'ir-77', display: { archived: true },
+        origin: { owner: 'Project', project: 'Former' }, last_used: '2025-09-01T00:00:00Z' },
+      { workload, eligible: false, title: 'ir-77', display: { archived: true }, origin: null,
+        unavailable: { reason: 'Source unavailable' } },
+    ];
+  });
+  await page.locator('.workload-scopes').getByRole('button', { name: 'Issue Run' }).click();
+  const rows = workloadRow(page, 'ir-77');
+  await expect(rows).toContainText('Live');
+  await discovery(page).selectOption('reissue');
+  await expect(rows.first()).toContainText('Former');
+  await expect(rows.first().locator('time')).toHaveAttribute('datetime', '2025-09-01T00:00:00Z');
+  await expect(rows.last()).toContainText('Source unavailable');
+  await expect(rows.last()).not.toContainText('Live');
+  await expect(rows.last().locator('.workload-time')).toHaveText('—');
+});
+
+test('retains exact Product selection while refreshing presentation and filtering', async ({ page }) => {
+  await boot(page);
+  await page.evaluate(() => {
+    const f = window.fixture;
+    const workload = { kind: 'design-run', identity: 'registration', run_id: 'a1' };
+    f.rows = [{ ...f.rows[0], workload, title: 'Legacy title', display: { project: 'Studio', product: 'Editor',
+      domain: 'Layout', concept_ids: ['Panel'], operation: 'new', stage: 'registration', execution_id: 'a1' } }];
+    f.actionRows = [{ workload, title: 'registration', eligible: true, reference: { run_id: 'a1' } },
+      { workload: { ...workload, run_id: 'b2' }, title: 'Separate', eligible: false }];
+  });
+  await page.locator('.workload-scopes').getByRole('button', { name: 'Design Run' }).click();
+  await expect(page.locator('.workload-row')).toContainText('New · Registration');
+  await discovery(page).selectOption('recover');
+  const rows = workloadRow(page, 'registration');
+  await expect(rows.first()).toContainText('Panel');
+  await expect(rows.last()).toContainText('Separate');
+  await expect(rows.last()).not.toContainText('Panel');
+  await rows.first().click();
+  await page.evaluate(() => {
+    window.fixture.actionRows[0].display = { ...window.fixture.rows[0].display,
+      concept_ids: ['Current'], stage: 'discussion', operation: 'fresh' };
+  });
+  await page.getByRole('button', { name: 'Refresh' }).click();
+  await expect(rows.first()).toContainText('Design from scratch · Discussion');
+  await page.getByRole('searchbox').fill('current');
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toHaveAttribute('aria-pressed', 'true');
+  await rows.press('Shift+F10');
+  await page.getByRole('menuitem', { name: 'Details' }).click();
+  await expect(page.getByRole('dialog')).toContainText('Current');
+});
+
 test('aligns the inventory and retains compact controls at minimum width', async ({ page }, info) => {
   await boot(page);
   await page.evaluate(() => {
