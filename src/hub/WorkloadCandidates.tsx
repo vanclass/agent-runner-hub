@@ -37,7 +37,7 @@ function CandidateFacts({ item, history, multiple }: {
   return <dl className="candidate-facts">
     {project && <div><dt>{t('workloads.project')}</dt><dd>{project}
       {facts.product && facts.product !== project && ' / ' + facts.product}</dd></div>}
-    {facts.structured && <div><dt>{t(item.workload?.kind === 'art-run' ? 'workloads.inspectionSubject' : 'workloads.designSubject')}</dt>
+    {(facts.domain || facts.concepts) && <div><dt>{t(item.workload?.kind === 'art-run' ? 'workloads.inspectionSubject' : 'workloads.designSubject')}</dt>
       <dd>{[facts.concepts, facts.domain].filter(Boolean).join(' · ') || '—'}</dd></div>}
     {facts.operation && facts.operation !== stage && <div><dt>{t('workloads.operationStage')}</dt>
       <dd>{productLabel(facts.operation, t)}</dd></div>}
@@ -75,8 +75,10 @@ export function WorkloadCandidates({ action, target, label, result, history, lan
   const id = target.workload?.identity;
   const match = result.rows.find(item => exact(item));
   const mode = match && record(match.display) && value(match.display.run_mode);
-  const structured = match && productFacts(match, history).structured;
-  const title = structured ? t(kindLabels[target.scope.kind]) : [language === 'ko' && history?.title_kr, history?.title, label, match?.title]
+  const product = target.scope.kind === 'design-run' || target.scope.kind === 'art-run';
+  const kindHeading = (product && multiple) || (match && productFacts(match, history).structured);
+  const title = kindHeading ? t(kindLabels[target.scope.kind])
+    : [product && match?.title, language === 'ko' && history?.title_kr, history?.title, label, match?.title]
     .find(text => text && text !== id);
 
   return <>
@@ -84,7 +86,7 @@ export function WorkloadCandidates({ action, target, label, result, history, lan
       <h3 className="workload-decision-label">{title || t('workloads.noTitle')}</h3>
       <div className="candidate-identity">
         {id && <span>{t('workloads.workloadId')} · {id}</span>}
-        {!structured && <span>{mode === 'pure-direct-run' ? t('workloads.pureDirect') : t(kindLabels[target.scope.kind])}</span>}
+        {!kindHeading && <span>{mode === 'pure-direct-run' ? t('workloads.pureDirect') : t(kindLabels[target.scope.kind])}</span>}
       </div>
       {!result.complete && <p className="workload-incomplete">{t('workloads.partialDiscovery')}</p>}
       {result.code && <p className="workload-reason">{result.code}</p>}
@@ -104,7 +106,7 @@ export function WorkloadCandidates({ action, target, label, result, history, lan
           </span>
           {!productFacts(item, exact(item) ? history : undefined).structured &&
             item.title && item.title !== item.workload?.identity && item.title !== title &&
-            item.title !== history?.title && item.title !== history?.title_kr && <strong>{item.title}</strong>}
+            (product || (item.title !== history?.title && item.title !== history?.title_kr)) && <strong>{item.title}</strong>}
           {!exact(item) && item.workload && <span>{t(kindLabels[item.workload.kind])} · {item.workload.identity}</span>}
           <CandidateFacts item={item} history={exact(item) ? history : undefined} multiple={multiple} />
         </>;

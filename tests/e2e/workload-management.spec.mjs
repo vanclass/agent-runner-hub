@@ -505,6 +505,7 @@ test('renders compact mode columns and structured Product executions', async ({ 
       await expect(first.locator('.workload-execution')).toContainText('101');
       await expect(workloadRow(page, id + '102')).toContainText('102');
       await expect(row).toContainText('custom · Discussion');
+      await expect(row.locator('.workload-row-title')).toHaveText('Layout');
       await expect(first).toContainText(kind === 'art-run' ? 'Full inspection and correction' : 'Modify existing concept');
       await expect(workloadRow(page, 'old')).toContainText('Legacy combined');
       await first.click();
@@ -548,6 +549,53 @@ test('keeps archived Issue origins and activity separate from live history', asy
   await expect(rows.last().locator('.workload-time')).toHaveText('—');
 });
 
+for (const [kind, name] of [['design-run', 'Design Run'], ['art-run', 'Art Run']]) {
+  test(`preserves partial Product titles and exact recovery for ${name}`, async ({ page }) => {
+    await boot(page);
+    await page.evaluate(kind => {
+      const f = window.fixture;
+      const workload = { kind, identity: 'shared' };
+      const display = { product: 'Editor', domain: 'Layout', operation: kind === 'art-run' ? 'inspect' : 'modify' };
+      f.rows = [{ ...f.rows[0], workload, display, title: 'Inventory | Panel · saved' }];
+      f.actionRows = ['Panel | draft · a', 'Panel | review · b'].map((title, index) => ({
+        workload: index ? { ...workload, run_id: 'other' } : workload, display, title, eligible: true,
+        reference: { generation: String(index) },
+        delivery: { operation: 'recovery.adopt', fields: { api_version: 1, reference: { generation: String(index) } } },
+      }));
+      f.reply = method => method === 'actions.resolve'
+        ? { outcome: 'success', result: { complete: true, diagnostics: [], rows: [
+          ...f.actionRows,
+          ...[[], ['Alpha', 'Beta']].map((concept_ids, i) => ({
+            workload: { kind, identity: 'current-' + i }, eligible: false, title: 'Redundant combined title',
+            display: { ...display, concept_ids, stage: 'completed', execution_id: 'current-' + i },
+          })),
+        ] } } : undefined;
+    }, kind);
+    await page.locator('.workload-scopes').getByRole('button', { name, exact: true }).click();
+    const rows = workloadRow(page, 'shared');
+    await expect(rows.locator('.workload-row-title')).toHaveText('Inventory | Panel · saved');
+    await discovery(page).selectOption('recover');
+    const titles = ['Panel | draft · a', 'Panel | review · b'];
+    await expect(rows.locator('.workload-row-title')).toHaveText(titles);
+    await expect(rows.last().locator('.workload-row-title')).toHaveAttribute('title', titles[1]);
+    await discovery(page).selectOption('history');
+    await expect(rows).toHaveCount(1);
+    await additional(page, 'Recover');
+    const dialog = page.getByRole('dialog');
+    for (const title of titles) await expect(dialog.getByRole('radio', { name: title })).toBeVisible();
+    const options = dialog.locator('.workload-candidate-option');
+    await expect(options.nth(2).locator('.candidate-facts')).toContainText('Layout');
+    await expect(options.last().locator('.candidate-facts')).toContainText('Alpha, Beta');
+    expect(await dialog.innerText()).not.toContain('Redundant combined title');
+    await expect(dialog.getByRole('radio')).toHaveCount(2);
+    await dialog.getByRole('radio', { name: titles[1] }).check();
+    await dialog.getByRole('button', { name: 'Recover', exact: true }).click();
+    expect(await page.evaluate(() => window.fixture.actions[0].payload.candidate))
+      .toMatchObject({ workload: { kind, identity: 'shared', run_id: 'other' }, reference: { generation: '1' },
+        delivery: { operation: 'recovery.adopt', fields: { api_version: 1, reference: { generation: '1' } } } });
+  });
+}
+
 test('retains exact Product selection while refreshing presentation and filtering', async ({ page }) => {
   await boot(page);
   await page.evaluate(() => {
@@ -555,7 +603,8 @@ test('retains exact Product selection while refreshing presentation and filterin
     const workload = { kind: 'design-run', identity: 'registration', run_id: 'a1' };
     f.rows = [{ ...f.rows[0], workload, title: 'Legacy title', display: { project: 'Studio', product: 'Editor',
       domain: 'Layout', concept_ids: ['Panel'], operation: 'new', stage: 'registration', execution_id: 'a1' } }];
-    f.actionRows = [{ workload, title: 'registration', eligible: true, reference: { run_id: 'a1' } },
+    f.actionRows = [{ workload, title: 'Combined legacy', eligible: true, reference: { run_id: 'a1' },
+      display: { product: 'Editor', domain: 'Layout', operation: 'new' } },
       { workload: { ...workload, run_id: 'b2' }, title: 'Separate', eligible: false }];
   });
   await page.locator('.workload-scopes').getByRole('button', { name: 'Design Run' }).click();
@@ -563,6 +612,7 @@ test('retains exact Product selection while refreshing presentation and filterin
   await discovery(page).selectOption('recover');
   const rows = workloadRow(page, 'registration');
   await expect(rows.first()).toContainText('Panel');
+  await expect(rows.first()).not.toContainText('Combined legacy');
   await expect(rows.last()).toContainText('Separate');
   await expect(rows.last()).not.toContainText('Panel');
   await rows.first().click();

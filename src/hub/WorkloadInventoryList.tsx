@@ -48,13 +48,14 @@ export function productFacts(row: WorkloadRow, cached?: InventoryRow) {
     || current.execution_id && current.execution_id !== prior.execution_id ? current : { ...prior, ...current };
   const project = text(display.project);
   const product = text(display.product);
-  const concepts = Array.isArray(display.concept_ids) ? display.concept_ids.map(text).filter(Boolean).join(', ') : '';
+  const ids = Array.isArray(display.concept_ids) ? display.concept_ids.map(text) : undefined;
+  const concepts = ids?.filter(Boolean).join(', ') || '';
   const domain = text(display.domain);
   const operation = text(display.operation);
   const stage = text(display.stage);
   const execution = text(display.execution_id);
   return { project, product: product === project ? undefined : product, concepts, domain, operation, stage, execution,
-    structured: !!(concepts || domain || Array.isArray(display.concept_ids)) };
+    structured: !!(ids?.every(Boolean) && (concepts || domain) && operation && stage && (execution || row.workload?.identity)) };
 }
 
 export function productLabel(value: string | undefined, t: ReturnType<typeof useHubTranslation>['t']) {
@@ -126,7 +127,10 @@ function ProductCells({ row, origin }: { row: PresentedWorkload; origin?: string
   const { t } = useHubTranslation();
   const { project, product, concepts, domain, operation, stage, execution, structured } = row.facts;
   const owner = project || origin;
-  const subject = structured ? concepts || domain || '—' : row.title || t('workloads.noTitle');
+  const candidateTitle = text(row.candidate?.title);
+  const fallback = candidateTitle && candidateTitle !== row.identity ? candidateTitle : row.title;
+  const subject = (!structured && fallback) || concepts || domain || t('workloads.noTitle');
+  const detail = [concepts, domain].filter(value => value && value !== subject).join(' · ');
   const action = productLabel(operation, t);
   const phase = productLabel(stage, t);
   const showPhase = phase && phase !== action && !(operation === 'inspect' && stage === 'inspection')
@@ -142,7 +146,7 @@ function ProductCells({ row, origin }: { row: PresentedWorkload; origin?: string
     </span>
     <span className="workload-cell">
       <span className="workload-row-title" title={subject}>{subject}</span>
-      {concepts && domain && <small title={domain}>{domain}</small>}
+      {detail && <small title={detail}>{detail}</small>}
     </span>
     <span className="workload-cell">
       <span title={fullProgress}>{progress || '—'}</span>
