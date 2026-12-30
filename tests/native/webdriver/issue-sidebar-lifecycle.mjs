@@ -228,10 +228,7 @@ async function releasePeer(ready) {
   await fs.writeFile(ready.release, 'release\n', { flag: 'wx' });
 }
 
-async function runFromTabMenu(browser, connection) {
-  const hub = new HubActions(browser);
-  const menuRun = '.hub-context-menu [data-context-item="run"]';
-  const draft = 'This composer draft must stay local.';
+async function stageGoal(browser, hub, connection) {
   const stage = await feature(browser, connection,
     { operation: 'brief.stage', api_version: 1, body: 'Implement the fixture goal.' }, 'brief');
   assert.equal(stage.state, 'submitted', JSON.stringify(stage));
@@ -242,6 +239,14 @@ async function runFromTabMenu(browser, connection) {
     return receipt?.reply?.staging_status === 'staged'
       && current.observation?.commands.some(c => c.text === '/run' && c.visible && c.enabled);
   }, 'Fixture Brief did not make argument-free Run available', commandMs);
+  return stage;
+}
+
+async function runFromTabMenu(browser, connection) {
+  const hub = new HubActions(browser);
+  const menuRun = '.hub-context-menu [data-context-item="run"]';
+  const draft = 'This composer draft must stay local.';
+  const stage = await stageGoal(browser, hub, connection);
   await hub.draft('runner', draft);
   await hub.tabs.selectSingleEntry();
   await hub.tabs.openMenu(connection.tab);
@@ -385,7 +390,7 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
           [ready.root, ready.remote, ready.release, ready.profile, ready.workspaceLocal,
             ready.workspaceRuns, ready.workspaceGit].every(value => ownedPath(root, value)),
         'Fixture process and disposable effect owners must be known before Work');
-        assert.equal(ready.inputOwner, 'InteractiveDiscussionHarness.submit');
+        assert.equal(ready.inputOwner, validation ? 'Runner.dispatch_user_input' : 'InteractiveDiscussionHarness.submit');
         const observation = connection.snapshot.observation;
         assert.equal(observation.run_mode, 'issue-run');
         assert.deepEqual(observation.target, { owner: 'Workspace', project: 'agent-workspace', binding_state: 'bound' });
@@ -504,18 +509,57 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
             assert.deepEqual(await browser.execute(() => window.notificationProbe.playbacks), []);
           }
           const tabName = await browser.execute(() => document.querySelector('.runner-row.active .runner-name').textContent);
-          await hub.draft('runner', 'Implement the fixture goal.');
-          await hub.submit('runner', { brief: true });
+          if (validation) {
+            // Typed run.invoke owns a Run receipt instead of originating terminal Work.
+            await stageGoal(browser, hub, connection);
+            await fs.writeFile(path.join(signals, 'run'), '', { flag: 'wx' });
+          } else {
+            await hub.draft('runner', 'Implement the fixture goal.');
+            await hub.submit('runner', { brief: true });
+          }
           const interruptions = [];
           // Allow one existing role deadline per serial phase, including repository preparation.
           const executionMs = validation ? 4 * subagentCompletionMs : subagentCompletionMs;
           if (validation) {
             assert.equal((await settings.saved()).notificationSounds.workInterrupted, sound);
+            let failure;
+            async function failed() {
+              const error = await record(root, 'failure');
+              const result = await record(root, 'returned');
+              failure = error?.error ?? (result && result.failure_code !== 'FIXTURE_RESULT_VALIDATION_FAILED'
+                ? JSON.stringify(result) : null);
+              return !!failure;
+            }
+            const activity = async (issue, group, running) => {
+              let view;
+              let previous;
+              await hub.wait(async () => {
+                view = await mountedRunner(browser, 'activity');
+                const statuses = view?.records.map(row => [row.kind, row.status, row.elapsed?.running]);
+                if (JSON.stringify(statuses) !== previous) {
+                  observed('activity', { statuses, panel: view?.panel });
+                  previous = JSON.stringify(statuses);
+                }
+                return view?.presenting && view.coverage === 'complete' && view.panel
+                  && view.records.some(row => row.associations.run_id === issue && row.elapsed?.running === running
+                    && (!group || row.associations.work_group_id === group))
+                  && (running ? !view.panel.includes('Work interrupted') : view.panel.includes('Work interrupted'));
+              }, 'Expected matching structured Activity ' + JSON.stringify({ issue, group, running }), commandMs);
+              return { rows: view.rows, timers: view.records.map(({ kind, status, elapsed }) => ({ kind, status, elapsed })) };
+            };
+            await hub.wait(async () => {
+              const state = await mountedRunner(browser, 'state');
+              return await failed() || state?.work?.started_event_id > 0 && state.sidebar === 'running';
+            }, 'Terminal Run did not publish started Work', subagentCompletionMs);
+            assert.ifError(failure);
+            const initial = (await mountedRunner(browser, 'state')).work;
+            observed('started', { initial, activity: await activity(initial.work_id.id, null, true) });
             for (let pass = 1; pass <= 2; pass++) {
               let stop;
               let last, progressed = performance.now();
               await hub.wait(async () => {
                 stop = await mountedRunner(browser, 'state');
+                if (await failed()) return true;
                 const status = JSON.stringify({ sidebar: stop.sidebar, event: stop.work?.event_id,
                   outcome: stop.work?.outcome, incident: stop.work?.interruption_event_id,
                   revision: stop.observation?.issue_run_execution?.state_revision });
@@ -528,8 +572,12 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
                 return stop.work?.outcome === 'interrupted' && stop.sidebar === 'suspended'
                   && stop.work.interruption_event_id > (interruptions.at(-1)?.incident ?? 0);
               }, 'Expected a fresh suspended Work after validation', executionMs);
+              assert.ifError(failure);
               assert.ok(performance.now() - progressed <= subagentCompletionMs, 'Validation stopped advancing: ' + last);
               const work = stop.work, incident = work.interruption_event_id;
+              assert.equal(work.observation_id, initial.observation_id);
+              assert.deepEqual(work.work_id, initial.work_id);
+              assert.equal(work.started_event_id, initial.started_event_id);
               const [scope] = work.result.interruptions;
               assert.equal(scope.interruption_event_id, incident);
               assert.equal(scope.action, 'EXECUTE_WORKER');
@@ -539,7 +587,9 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
               const worker = await record(root, 'worker-' + pass);
               observed('worker-' + pass, worker);
               const playback = () => browser.execute(i => window.notificationProbe.playbacks[i], pass - 1);
-              const card = await verifyRunnerToast(browser, toast, { tabName, heading: 'Work Interrupted' });
+              const popup = () => verifyRunnerToast(browser, toast, { tabName, heading: 'Work Interrupted',
+                id: JSON.stringify(['work', binding.tab, pass]) });
+              const card = await popup();
               observed('card-' + pass, card);
               await hub.wait(playback, 'Interruption sound did not finish', commandMs);
               const audio = await playback();
@@ -548,16 +598,62 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
               assert.equal(worker.actionId, scope.action_id);
               assert.equal(worker.reservation, 'reserved');
               assert.ok(audio.hasSignal && audio.state === 'running' && audio.duration > 0 && audio.elapsed >= audio.duration);
-              await hub.wait(async () => (await mountedRunner(browser, 'activity')).panel?.includes('Work interrupted'),
-                'Missing structured interruption', commandMs);
-              const panel = (await mountedRunner(browser, 'activity')).panel;
+              assert.equal(worker.issue, work.work_id.id);
+              assert.deepEqual(worker.executions, [worker.invocation]);
+              assert.ok(worker.digest && worker.handoff);
+              const panel = await activity(worker.issue, worker.group, false);
+              const repeated = await mountedRunner(browser, 'state');
+              assert.equal(repeated.work.interruption_event_id, incident);
+              await popup();
               if (pass === 2) assert.equal(scope.action_id, interruptions[0].action);
               interruptions.push({ incident, action: scope.action_id, card, audio, panel });
               observed('delivery-' + pass, interruptions.at(-1));
               assert.equal(await browser.execute(() => window.notificationProbe.starts), pass);
               await hub.draft('runner', '/resume');
               await hub.submit('runner');
+              let resumed;
+              await hub.wait(async () => {
+                resumed = await mountedRunner(browser, 'state');
+                return resumed.work?.observation_id === work.observation_id && resumed.sidebar === 'running'
+                  && resumed.work.outcome === 'pending' && resumed.work.interruption_event_id === 0
+                  && resumed.work.event_id > work.event_id;
+              }, 'Original interruption was not retired', subagentCompletionMs);
+              const active = await activity(worker.issue, worker.group, true).catch(error => ({ error: error.message }));
+              interruptions.at(-1).resume = { work: resumed.work, sidebar: resumed.sidebar, active };
+              observed('resumed-' + pass, { work: resumed.work, sidebar: resumed.sidebar, active });
+              await fs.writeFile(path.join(signals, 'continue-' + pass), '', { flag: 'wx' });
             }
+            let settled;
+            await hub.wait(async () => {
+              settled = await mountedRunner(browser, 'state');
+              return settled.work?.terminal && settled.sidebar === 'idle'
+                && !(await mountedRunner(browser, 'activity')).panel;
+            }, 'Work did not settle and retire Activity', executionMs);
+            assert.equal(settled.work.outcome, 'succeeded');
+            assert.equal(settled.work.observation_id, initial.observation_id);
+            assert.equal(settled.work.interruption_event_id, 0);
+            const checks = await Promise.all([1, 2, 3].map(i => record(root, 'worker-' + i)));
+            for (const { revision, ...identity } of checks) {
+              assert.ok(revision > 0);
+              assert.deepEqual({ ...identity, revision: checks[0].revision }, checks[0]);
+            }
+            const card = await verifyRunnerToast(browser, toast, { tabName, heading: 'Work Completed' });
+            assert.equal(await browser.execute(() => window.notificationProbe.starts), 2);
+            await fs.writeFile(path.join(signals, 'settled'), '', { flag: 'wx' });
+            let terminal;
+            await hub.wait(async () => {
+              return await failed() || !!(terminal = await record(root, 'final'));
+            }, 'Missing Runner settlement evidence', commandMs);
+            assert.ifError(failure);
+            observed('settled', terminal);
+            assert.equal(terminal.status, 'finalized');
+            assert.equal(terminal.reason, 'issue_run_finalized');
+            assert.equal(terminal.issue, initial.work_id.id);
+            assert.deepEqual(terminal.workers, [checks[0].invocation]);
+            assert.deepEqual(terminal.published, [terminal.receipt]);
+            for (const { resume } of interruptions) assert.ifError(resume.active.error);
+            return { executableSha256, producer, binding, initial, interruptions, checks, card, sound,
+              final: settled.work, sidebar: settled.sidebar, terminal };
           }
           let final;
           await hub.wait(async () => {
@@ -580,7 +676,6 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
               output: 'Unmodified WebView audio destination', audibleOutput: 'unobserved' };
           }
           const card = await verifyRunnerToast(browser, toast, { tabName, heading: 'Work Completed' });
-          if (validation) assert.equal(await browser.execute(() => window.notificationProbe.starts), 2);
           return { executableSha256, producer, binding, final, card, interruptions };
         }
 

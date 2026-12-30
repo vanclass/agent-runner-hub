@@ -118,7 +118,15 @@ export const issueInterruptionCase = (runnerRoot, source) => defineNativeCase({
     async function activate() {
       await browser.switchToWindow('desktop-notifications');
       try {
-        await hub.dom.click('.work-toast-card:not(:disabled)');
+        // Restoration can precede the foreground verdict and originating-tab selection.
+        const selector = '.work-toast-card:not(:disabled):not([data-outcome])';
+        const id = await browser.execute(selector => document.querySelector(selector)?.dataset.card, selector);
+        assert.ok(id, 'Expected a fresh actionable interruption');
+        await hub.dom.click(selector);
+        await hub.wait(() => browser.execute(id => {
+          const card = [...document.querySelectorAll('.work-toast-card')].find(node => node.dataset.card === id);
+          return !card || card.classList.contains('dismissing') || !!card.dataset.outcome;
+        }, id), 'Popup activation did not settle', commandMs);
       } finally {
         await browser.switchToWindow('main');
       }

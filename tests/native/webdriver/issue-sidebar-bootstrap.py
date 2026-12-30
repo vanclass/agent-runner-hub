@@ -64,6 +64,7 @@ def main():
     SessionPipeline.update_configuration(harness.state, codex_profile_name=profile.name,
                                          codex_home=str(profile.home.resolve()))
     retained = (installation / "signals/retained").exists()
+    validation = retained and (installation / "signals/validation").exists()
     if retained:
         harness.state.agent.provider_payload.model = "gpt-test"
         harness.state.agent.provider_payload.reasoning_effort = "medium"
@@ -100,24 +101,39 @@ def main():
             return save(path, value)
 
         resources.enter_context(patch.object(system_acceptance, "save_json", side_effect=provide))
-        if (installation / "signals/validation").exists():
+        if validation:
+            run = threading.Event()
             from runner.issue_run.candidate.execution import IssueRunCandidateExecutionService
+            from tests.support.worker_delegation_fixtures import delegation_provider
+            coordinator._worker_delegation_provider = delegation_provider(repository.root)
+            gates = [threading.Event(), threading.Event()]
             validate = IssueRunCandidateExecutionService._validate_worker_result
             stops = 0
 
             def fail_twice(*args, **kwargs):
                 nonlocal stops
-                if stops >= 2:
+                if stops >= 3:
                     return validate(*args, **kwargs)
                 stops += 1
+                # The group clock only runs during actual Runner work or an active role.
+                if stops > 1:
+                    if not gates[stops - 2].wait(harness.watchdog_seconds) or stop.is_set():
+                        raise RuntimeError("Resume observation missing before validation")
                 state = args[1]
+                harness.observed_issue_run_id = state.identity.issue_run_id
                 group, = state.work_group_collection.work_groups
                 action = group.execution.action_authority
                 worker, = [role for role in state.role_execution.role_invocations
                            if role.role_id == "worker" and role.delivery_action_id == action.action_id]
                 save_json(signals / f"worker-{stops}.json", dict(
                     action=action.action, actionId=action.action_id, reservation=action.status,
-                    worker=worker.status, invocation=worker.invocation_id))
+                    worker=worker.status, invocation=worker.invocation_id, handoff=worker.handoff_path,
+                    digest=worker.result_digest, revision=state.persistence.state_revision,
+                    issue=state.identity.issue_run_id, group=group.work_group_id,
+                    executions=[r.invocation_id for r in harness.process.requests
+                                if r.role_id == "worker" and not r.invocation_id.endswith("-policy-routing")]))
+                if stops >= 3:
+                    return validate(*args, **kwargs)
                 return dict(status="FAILURE", failure_code="FIXTURE_RESULT_VALIDATION_FAILED",
                             operation="validate_worker_result", actual_result="Verification input unavailable",
                             recommended_next_action="Restore verification input and resume.")
@@ -130,6 +146,8 @@ def main():
     execute = harness.process.adapter.execute
 
     def hold(request):
+        if validation:
+            return execute(request)
         if not unbound and "IssueRun Issue Interpreter discussion Turn." in request.instruction_text:
             release.unlink(missing_ok=True)
             request = replace(request, turn_timeout_seconds=harness.watchdog_seconds)
@@ -141,8 +159,17 @@ def main():
     def consume():
         try:
             while not stop.wait(0.002):
+                if validation and run.is_set():
+                    run.clear()
+                    with system_acceptance._SystemAcceptanceGitProbeCache().operation():
+                        result = harness.runner.dispatch_user_input("/run", harness.state)
+                    save_json(signals / "returned.json", {key: result.get(key) for key in (
+                        "status", "failure_code", "operation", "actual_result")})
                 controller.backend.input_pump.poll()
         except Exception as exc:
+            if validation:
+                import traceback
+                save_json(signals / "failure.json", {"error": traceback.format_exc()})
             errors.append(repr(exc))
             stop.set()
 
@@ -174,7 +201,8 @@ def main():
                 "workspaceLocal": (repository.root / "local").as_posix(),
                 "workspaceRuns": (repository.root / "runs").as_posix(),
                 "workspaceGit": (repository.root / ".git").as_posix(),
-                "repoOwner": "SystemAcceptanceRepository", "inputOwner": "InteractiveDiscussionHarness.submit",
+                "repoOwner": "SystemAcceptanceRepository",
+                "inputOwner": "Runner.dispatch_user_input" if validation else "InteractiveDiscussionHarness.submit",
             })
             reply = signals / "reply.json"
             while not channel.closed and not stop.wait(0.05) and not (signals / "stop").exists():
@@ -182,6 +210,26 @@ def main():
                     operation = controller.backend.begin_active_operation(
                         operation_identity="export", operation_category="workload_export", phase_label="Fixture export")
                     assert operation is not None
+                if validation:
+                    if (signals / "run").exists():
+                        (signals / "run").rename(signals / "started")
+                        run.set()
+                    for index, gate in enumerate(gates, 1):
+                        if not gate.is_set() and (signals / f"continue-{index}").exists():
+                            gate.set()
+                    if (signals / "settled").exists():
+                        state = harness.aggregate()
+                        group, = state.work_group_collection.work_groups
+                        receipt = system_acceptance.read_evidence(group.publication.publication_receipt_path)
+                        published = system_acceptance._system_acceptance_git(
+                            repository.remote, "rev-list", "--first-parent", repository.base_head + "..main")
+                        save_json(signals / "final.json", dict(
+                            status=state.lifecycle.status, reason=state.terminal_metadata.terminal_reason,
+                            revision=state.persistence.state_revision, issue=state.identity.issue_run_id,
+                            published=published.splitlines(), receipt=receipt["published_revision"],
+                            workers=[r.invocation_id for r in state.role_execution.role_invocations
+                                     if r.role_id == "worker"]))
+                        break
                 if reply.is_file():
                     expected = json.loads(reply.read_bytes())
                     reply.rename(signals / "reply-consumed.json")
@@ -191,6 +239,9 @@ def main():
                 pass
         finally:
             stop.set()
+            if validation:
+                for gate in gates:
+                    gate.set()
             if release.parent.is_dir():
                 release.touch()
             if retained and operation is not None:
