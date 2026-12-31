@@ -238,7 +238,7 @@ for (const mode of ['design-run', 'art-run']) {
         run_mode: mode === 'art-run' ? mode : 'subagent-run' };
       const work = { work_id, execution_id: 'turn', admission: 'admitted', run_mode: mode };
       const owner = new RecentRunnerWork();
-      const control = { sessionId: 'runner', observationFresh: true, work: { presentedAttempts: [] },
+      const control = { sessionId: 'runner', observationFresh: true, recovery: {}, work: { presentedAttempts: [] },
         snapshot: { features: { generation: 1 }, observation: { run_mode: mode } },
         typedRun: { designRun: { invocation_request_id: 9, initiation_status: 'started',
           repository_execution: { requested: true, execution_id: id },
@@ -585,6 +585,118 @@ for (const mode of ['design-run', 'art-run']) test(mode + ' keeps its confirmed 
   expect(result.seen).toEqual({ confirmed: 'a', hidden: 'a', turn: 'a', lost: 'a', restarted: 'a', unresolved: null,
     newer: 'b', draft: 'b', allocated: null, settled: 'c', recovered: 'c', kind: 'discussionId', starting: null,
     execution: 'e', advisor: 'e' });
+});
+
+test('a Design registration started in the terminal replaces its discussion through connected evidence', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { RecentRunnerWork } = await import('/src/hub/RecentRunnerWork.ts');
+    const { RunnerRecovery } = await import('/src/hub/RunnerRecovery.ts');
+    const { terminalWork } = await import('/tests/fixtures/work.ts');
+    const id = letter => letter.repeat(32), mode = 'design-run';
+    const open = session => {
+      const recent = new RecentRunnerWork();
+      const subject = { target: { project: 'P', generation: 'g', product: 'A', product_id: 'a' }, domain: 'shop',
+        operation: 'modify', concept_id: 'main', discussion_run_id: null };
+      const snapshot = { activity: 'idle', runnerSessionId: session, presentationGeneration: 1,
+        observation: { run_mode: mode, design_run: subject, target: { owner: 'Project', binding_state: 'bound', project: 'P' } },
+        features: { generation: 1, results: [], work: { discussion_run_id: true } } };
+      const attempts = [];
+      const control = { sessionId: session, observationFresh: true, snapshot,
+        work: { presentedAttempts: attempts, hasConfirmedStart: () => true },
+        recovery: new RunnerRecovery(undefined, false, {}, () => {}) };
+      const read = () => {
+        recent.reconcile('tab', control, 'root');
+        const selection = recent.eligible('tab')?.selection;
+        return selection ? Object.keys(selection).at(-1)[0] + ':' + (selection.discussionId ?? selection.executionId)[0] : null;
+      };
+      const observe = (letter, activity = 'idle') => {
+        subject.discussion_run_id = letter && id(letter);
+        snapshot.activity = activity;
+        return read();
+      };
+      const connected = (letter, completed = false) => {
+        const reference = letter && { version: 1, family: mode, run_id: id(letter), digest: 'f'.repeat(64) };
+        control.recovery.receive({ connected_version: 1, run_mode: mode, reference_status: letter ? 'present' : 'absent', reference,
+          lifecycle: letter ? { lifecycle_version: 1, run_mode: mode, reference, authoritative: true, terminal: completed,
+            disposition: completed ? 'completed' : 'in_use', ownership: completed ? 'available' : 'in_use',
+            eligibility: completed ? 'ineligible' : 'eligible' } : null });
+        return read();
+      };
+      const work = (number, event, fields) => {
+        attempts.push({ identity: { session, generation: 1 }, work: terminalWork(number, event, { run_mode: mode,
+          work_id: { kind: 'subagent_turn', id: 'advisor-' + number, role_id: 'design_advisor', workload_name: 'design_advisor_1' },
+          ...fields }) });
+        return read();
+      };
+      return { recent, control, snapshot, read, observe, connected, work };
+    };
+    const seen = {};
+    let side = open('running');
+    seen.discussion = side.observe('a');
+    seen.sameReference = side.connected('a');
+    seen.turn = side.observe(null, 'running');
+    seen.advisor = side.work(1, 1);
+    seen.registration = side.connected('b');
+    // The connection can end at any point after the registration is known.
+    seen.completed = side.connected('b', true);
+    seen.idle = side.observe(null);
+    seen.delayedWork = side.work(1, 9, { started_event_id: 1 });
+    side.control.recovery.close();
+    side.control.observationFresh = false;
+    side.snapshot.state = 'disconnected';
+    seen.lost = side.read();
+    // A replacement without restored work has nothing newer.
+    side.control.sessionId = side.snapshot.runnerSessionId = 'replacement';
+    side.control.observationFresh = true;
+    side.control.recovery = new RunnerRecovery(undefined, false, {}, () => {});
+    seen.replaced = side.connected(null);
+
+    // The identity can overtake the observation that retires the earlier checkpoint.
+    side = open('overtaken');
+    side.observe('a');
+    seen.overtaking = side.connected('b');
+    seen.staleDiscussion = side.read();
+    side.observe(null, 'running');
+    // A registration that returned a question continues its discussion. Its earlier evidence is spent.
+    seen.question = side.observe('a');
+    seen.spent = side.read();
+
+    // Without a prior checkpoint a running turn does not say whether it consults or registers.
+    side = open('unknown');
+    side.observe('a');
+    side.connected('b', true);
+    side.observe(null);
+    side.observe(null, 'running');
+    seen.unresolved = side.connected('c');
+    seen.newDiscussion = side.observe('c');
+    side = open('restored');
+    side.observe(null, 'running');
+    seen.unselected = side.connected('b');
+    seen.interrupted = side.observe(null);
+
+    // A Hub Run knows a registration started before its receipt can name it.
+    side = open('typed');
+    side.observe('a');
+    side.control.typedRun = { designRun: { invocation_request_id: 5, initiation_status: 'started', design: {},
+      repository_execution: { requested: true, execution_id: null } } };
+    seen.starting = side.observe(null, 'running');
+    seen.stillDiscussion = side.connected('a');
+    seen.early = side.connected('b');
+    side.control.typedRun.designRun.repository_execution.execution_id = id('b');
+    seen.receipt = side.observe(null);
+    // The receipt stays after its Run. A later terminal registration is still newer.
+    side.observe('c');
+    side.observe(null, 'running');
+    seen.afterRun = side.connected('d');
+    seen.afterRunIdle = side.observe(null);
+    return seen;
+  });
+  expect(result).toEqual({ discussion: 'd:a', sameReference: 'd:a', turn: 'd:a', advisor: 'd:a', registration: 'e:b',
+    completed: 'e:b', idle: 'e:b', delayedWork: 'e:b', lost: 'e:b', replaced: 'e:b', overtaking: 'e:b', staleDiscussion: 'e:b',
+    question: 'd:a', spent: 'd:a', unresolved: null, newDiscussion: 'd:c', unselected: null, interrupted: 'e:b',
+    starting: null, stillDiscussion: null, early: 'e:b', receipt: 'e:b',
+    afterRun: 'e:d', afterRunIdle: 'e:d' });
 });
 
 test('Language and Subagent keep their exact allocation from Work and verified connections', async ({ page }) => {

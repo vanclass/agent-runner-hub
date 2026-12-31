@@ -38,6 +38,8 @@ export function mountedRunner(browser, operation, argument) {
       }
       switch (operation) {
         case 'identity': return identity;
+        // Reaches Runner as typed terminal input, encoded and written by the session's own input owner.
+        case 'input': session.input.sendTerminal(session.input.encodeKeys(argument)); return true;
         case 'track-issue-grant': {
           const store = session.presentation.pages.activity;
           const watch = window.__wg3Observation;

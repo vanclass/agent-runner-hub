@@ -43,6 +43,21 @@ def advise(case, runtime):
     session = runtime._subagent_run_session
     with mock.patch("tests.support.design_advisor.install"):
         session.executor = case.session("design_advisor").executor
+    # A registration turn answers with a complete concept. Every other turn stays a discussion.
+    submit, phase = session.submit, []
+
+    def tracked(*args, **options):
+        phase[:] = [options.get("design_phase")]
+        return submit(*args, **options)
+
+    def reply(*_):
+        if phase != ["registration"]:
+            return "Readable dialogue; no formal outcome is asserted."
+        concept = json.loads(case.concept.read_bytes())
+        return json.dumps(dict(target="local", concept=dict(concept, direction="Paper from the terminal")))
+
+    session.submit = tracked
+    case.lease.design_reply = reply
     session.select = mock.Mock(return_value="modify")
     runtime._subagent_execution_selection = lambda *args, **kwargs: case.selection()
 

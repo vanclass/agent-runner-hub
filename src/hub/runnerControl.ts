@@ -7,7 +7,7 @@ import type { CatalogDestination } from './RunnerOptionCatalogs';
 import { issueUserAction, RunnerWork, stoppedTaskRecovery, TaskOperations, type TaskOperation, type WorkObservationListener } from './runnerWork';
 import { RunnerBrief } from './RunnerBrief';
 import { RunnerTypedRun } from './RunnerTypedRun';
-import { isDesignMode, type RunRequest } from './runnerRunContract';
+import { isDesignMode, productCheckpoint, type RunRequest } from './runnerRunContract';
 import { RunnerRecovery } from './RunnerRecovery';
 import { currentProductReference } from './workloadManagement';
 import { executionActive } from './RunnerRestarts';
@@ -501,6 +501,7 @@ export class RunnerControl {
     const turn = isDesignMode(observation?.run_mode)
       ? this.work.attempts.filter(({ work }) => work?.discussion?.state === 'incorporated').at(-1)?.work : undefined;
     if (turn) this.recovery.productTurnSettled(turn.observation_id + ':' + turn.event_id);
+    this.observeReleasedCheckpoint();
     this.recovery.observe(snapshot.features, this.observationFresh && !this.tabClosing,
       !this.assignmentLocked && !this.attachments.locked && !this.otherControlBusyWithoutRecovery()
         && !observation?.attention.foreground_interaction_active && !this.config.busy && !this.work.busy && !this.brief.busy,
@@ -518,6 +519,20 @@ export class RunnerControl {
       this.busy || !!observation?.attention.foreground_interaction_active, snapshot.generatedImageFiles?.retainedWorkPage,
       !!inventory, inventory?.retainedWorkPage && snapshot.generatedImageFiles?.retainedWorkPage);
     this.config.prepareOptions();
+  }
+  private designCheckpoint?: string;
+  // A registration that finishes without an Advisor turn publishes no recovery event.
+  // The idle conversation losing its checkpoint requires one read of what replaced it.
+  private observeReleasedCheckpoint() {
+    const { observation, activity, deliveryIncomplete, features } = this.snapshot;
+    if (!this.observationFresh || deliveryIncomplete || activity !== 'idle' || observation?.run_mode !== 'design-run'
+      || features?.work?.discussion_run_id !== true
+      // A Hub turn that is still settling restores its own checkpoint and requests its own read.
+      || this.work.attempts.some(({ work }) => work?.discussion?.state === 'pending')) return;
+    const released = this.designCheckpoint;
+    this.designCheckpoint = productCheckpoint(observation);
+    if (released && !this.designCheckpoint && (this.recovery.connectedProduct?.id ?? released) === released)
+      this.recovery.productCheckpointReleased();
   }
   private receiveEvent({ topic, payload }: RunnerNotification) {
     if (this.snapshot.deliveryIncomplete || !this.covers(topic)) return;

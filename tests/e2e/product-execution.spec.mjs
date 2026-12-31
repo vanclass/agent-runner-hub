@@ -212,7 +212,7 @@ for (const mode of ['design-run', 'art-run']) {
       const target = { project: 'P', generation: 'g', product: 'A', product_id: 'a' };
       const subject = { target, domain: 'shop', operation: mode === 'design-run' ? 'new' : 'inspect', discussion_run_id: id };
       const observation = { run_mode: mode, [key]: subject, target: { owner: 'Project', binding_state: 'bound', project: 'P' } };
-      const control = { sessionId: 'pty', work: { presentedAttempts: [] }, observationFresh: true,
+      const control = { sessionId: 'pty', work: { presentedAttempts: [] }, recovery: {}, observationFresh: true,
         snapshot: { observation, runnerSessionId: 'runner', presentationGeneration: 1,
           features: { generation: 1, work: { discussion_run_id: true } } } };
       const read = () => {

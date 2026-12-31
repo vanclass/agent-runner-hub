@@ -375,3 +375,45 @@ test('Repeated Design conversations with large Korean replies stay usable', asyn
   await page.locator('.gallery-entry').click();
   await expect(page.locator('.gallery-tile')).not.toHaveCount(0);
 });
+
+for (const announced of [true, false]) test('A Design registration run from the terminal stays exportable '
+  + (announced ? 'through its own recovery event' : 'when no recovery event announces it'), async ({ page }) => {
+  await transport(page, undefined, { auto: true, work: true, quick: true, brief: true, design: {},
+    recoveryContexts: [contexts['design-run']], specialistRecovery: true });
+  await configure(page);
+  await launchProduct(page, 'design-run');
+  await expect(quickField(page, 'Run Mode')).toHaveText('Design Run');
+  const id = await activePty(page), registration = 'e'.repeat(32);
+  const observe = (discussion, activity) => page.evaluate(async ({ id, discussion, activity }) => {
+    const f = window.__nativeFixture, { control } = f.sessions.get(id);
+    Object.assign(control.observation.design_run, { domain: 'web-app-ui', operation: 'new', concept_id: 'main',
+      discussion_run_id: discussion });
+    control.activity = activity;
+    await f.publish(id);
+  }, { id, discussion, activity });
+  const reads = () => page.evaluate(id => window.__nativeFixture.sessions.get(id).recoveries
+    .filter(request => request.operation === 'recovery.current').length, id);
+  await observe(run, 'idle');
+  await connect(page, contexts['design-run'], id);
+  await expect.poll(() => exported(page)).toBe('design-run · ' + run);
+  const before = await reads();
+
+  await observe(null, 'running');
+  expect(await exported(page)).toBe('design-run · ' + run);
+  const context = { ...contexts['design-run'], reference: { ...product('design-run', 'c'), run_id: registration } };
+  if (announced) {
+    await connect(page, context, id);
+    await expect.poll(() => exported(page)).toBe('design-run · ' + registration);
+  }
+  await page.evaluate(({ id, context }) => { window.__nativeFixture.sessions.get(id).connectedRecovery = context; },
+    { id, context: { ...context, disposition: 'completed', ineligible: true, lifecycle: { terminal: true } } });
+  await observe(null, 'idle');
+  await expect.poll(() => exported(page)).toBe('design-run · ' + registration);
+  // One read replaces a checkpoint that no event explained. Nothing polls afterwards.
+  await observe(null, 'idle');
+  expect(await reads() - before).toBe(announced ? 0 : 1);
+  await disconnect(page, id);
+  await expect(page.locator('.runner-status-incident').filter({ hasText: limit })).toHaveCount(1);
+  expect(await exported(page)).toBe('design-run · ' + registration);
+  expect(await delivered(page)).toEqual([]);
+});

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { readFile, writeFile } from 'node:fs/promises';
+import { glob, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { defineNativeCase } from '../../../tools/native-probe/case.mjs';
@@ -14,11 +14,13 @@ const exportItem = '.hub-context-menu [data-context-item="export"]';
 const readArchive = `import json, sys, zipfile
 with zipfile.ZipFile(sys.argv[1]) as archive:
     documents = [json.loads(archive.read(name)) for name in archive.namelist() if name.endswith("discussion.json")]
+    registrations = [json.loads(archive.read(name)) for name in archive.namelist() if name.endswith("/registration.json") or name == "registration.json"]
     print(json.dumps(dict(manifest=json.loads(archive.read("export_manifest.json")), corrupt=archive.testzip(),
+                          registrations=[dict(token=item["token"], done=bool(item.get("done"))) for item in registrations],
                           discussions=[item["id"] for item in documents], turns=[len(item["history"]) for item in documents])))`;
 
 /** Export through the tab menu and the independent management Worker, then read the published ZIP. */
-async function exportDiscussion(browser, hub, root, runId) {
+async function exportProduct(browser, hub, root, runId, registration = false) {
   await browser.execute(() => {
     const native = window.__TAURI_INTERNALS__;
     window.zipResults = [];
@@ -38,12 +40,13 @@ async function exportDiscussion(browser, hub, root, runId) {
     assert.fail(JSON.stringify(receipt) + ' ' + (await hub.dom.state('.hub-operation-panel')).text);
   }
   assert.equal(receipt.workload.run_id, runId);
-  assert.equal(receipt.workload.identity, 'discussion-' + runId);
+  assert.equal(receipt.workload.identity, registration ? 'registration' : 'discussion-' + runId);
   const { stdout } = await promisify(execFile)(path.join(root, 'local/runtime/python-env/Scripts/python.exe'),
     ['-I', '-B', '-c', readArchive, receipt.archive], { windowsHide: true, timeout: 60000 });
   const contents = JSON.parse(stdout);
   assert.equal(contents.corrupt, null);
-  assert.deepEqual(contents.discussions, [runId]);
+  assert.deepEqual(contents.discussions, registration ? [] : [runId]);
+  assert.deepEqual(contents.registrations, registration ? [{ token: runId, done: true }] : []);
   return { label, workload: receipt.workload, identity: contents.manifest.logical_identity, turns: contents.turns };
 }
 
@@ -132,6 +135,43 @@ export function controlLossRecovery(source) {
         const { marker, label } = await row();
         return { marker, label, outcome: (await state()).work.outcome };
       };
+      const menuLabel = async () => {
+        await hub.tabs.openMenu(tab);
+        const label = (await hub.dom.state(exportItem + ' .hub-context-menu-detail'))?.text;
+        await browser.keys(['Escape']);
+        return label;
+      };
+      // Runner receives /run as terminal input. Hub sends no Run request and holds no typed receipt.
+      const register = async session => {
+        const requests = async () => (await observeSession(browser, session)).features.results
+          .filter(result => result.operation === 'run.invoke').length;
+        const discussion = await menuLabel();
+        assert.equal(discussion, 'design-run · ' + reference.run_id);
+        for (const keys of ['/run', '\r']) await mountedRunner(browser, 'input', keys);
+        let label;
+        await hub.wait(async () => (label = await menuLabel()) !== discussion && !!label, 'Registration export target', 120000);
+        const journal = async () => {
+          const files = [];
+          for await (const file of glob('conversation/**/design-run/*/registration.json', { cwd: root })) files.push(file);
+          assert.equal(files.length, 1);
+          return JSON.parse(await readFile(path.join(root, files[0]), 'utf8'));
+        };
+        // Activity can turn idle between registration steps. The journal records completion.
+        let token, done;
+        await hub.wait(async () => ({ token, done } = await journal()) && !!done, 'Completed registration', 120000);
+        await hub.wait(async () => {
+          const current = await state();
+          return current.fresh && current.activity === 'idle';
+        }, 'Idle Runner after registration');
+        assert.equal(await menuLabel(), label);
+        assert.equal(await requests(), 0);
+        assert.equal(label, 'design-run · ' + token);
+        const { runnerSessionId } = await observeSession(browser, session);
+        await writeFile(path.join(root, 'signals/overflow-' + runnerSessionId), '');
+        await hub.wait(async () => (await state())?.connection === 'disconnected', 'Control failure after registration');
+        await hub.tabs.openMenu(tab);
+        return { discussion, label, archive: await exportProduct(browser, hub, root, token, true) };
+      };
       try {
         const original = await restored();
         const turns = [];
@@ -150,7 +190,7 @@ export function controlLossRecovery(source) {
             [item.dataset.contextItem, item.innerText.trim(), item.getAttribute('aria-disabled') === 'true' || item.disabled]));
         assert.ok(items.some(([id, , disabled]) => id === 'recover' && !disabled), JSON.stringify(items));
         assert.ok(items.some(([id]) => id === 'ready'), JSON.stringify(items));
-        const archive = await exportDiscussion(browser, hub, root, reference.run_id);
+        const archive = await exportProduct(browser, hub, root, reference.run_id);
         assert.equal((await state()).connection, 'disconnected');
         await hub.tabs.openMenu(tab);
         await hub.dom.click('.hub-context-menu [data-context-item="recover"]');
@@ -162,7 +202,8 @@ export function controlLossRecovery(source) {
         const continued = await discuss(replacement, '이어서 여백도 유지해 주세요');
         const configuration = [await hub.field('provider'), await hub.field('mode')]
           .map(({ text, disabled }) => ({ text, disabled }));
-        const evidence = { reference, before, turns, lost: { process: lost.process, activity: lost.activity,
+        const registration = await register(replacement);
+        const evidence = { registration, reference, before, turns, lost: { process: lost.process, activity: lost.activity,
           connection: lost.connection, row: lost.row }, items, archive, continued, after: await retained(), configuration };
         console.log(JSON.stringify(evidence));
         return evidence;

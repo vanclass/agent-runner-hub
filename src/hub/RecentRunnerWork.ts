@@ -14,6 +14,8 @@ type Recent = {
   runInvocation?: number;
   supersededDiscussion?: string;
   productScope?: string;
+  // The connected Product evidence already reflected here. Later evidence is always a new object.
+  connectedProduct?: RunnerControl['recovery']['connectedProduct'];
   // The Product conversation moved away from this selection. Its next turn belongs to another workload.
   departed?: boolean;
   session: string;
@@ -241,9 +243,28 @@ export class RecentRunnerWork {
       invocation = id;
       executionId = reply.reference.run_id;
     }
+    // Art observations name their inspection. A Design registration started in the terminal is named only here.
+    const connected = mode === 'design-run' && control.recovery.connectedProduct?.runMode === mode
+      ? control.recovery.connectedProduct : undefined;
     const identity = { root, session, generation, mode, productScope, identified: true, conflicted: false,
-      start, event: start, runInvocation: Math.max(invocation, prior) };
+      start, event: start, runInvocation: Math.max(invocation, prior), connectedProduct: connected };
     const unresolved = started && invocation > prior && !executionId;
+    // Only a receipt newer than this selection outranks the connection. An earlier Run keeps its receipt.
+    if (connected && connected !== current?.connectedProduct && !(executionId && invocation > prior)) {
+      const { id, completed } = connected;
+      const own = current?.root === root && current.mode === mode;
+      const known = own && current.selection && 'discussionId' in current.selection ? current.selection.discussionId : undefined;
+      if (id !== discussion && !(own && current.key === id)) {
+        // Runner names a registration only after it leaves the discussion that the tab still holds.
+        if (completed || unresolved || discussion || known && !current?.departed || covered && snapshot.activity === 'idle') {
+          this.tabs.set(tab, { ...identity, key: id, supersededDiscussion: discussion ?? known,
+            selection: { scope: { kind: mode }, executionId: id } });
+          return;
+        }
+        // Another allocation is connected, but a new discussion and a registration look alike until the turn ends.
+        if (own) current.selection = undefined;
+      } else if (current) current.connectedProduct = connected;
+    }
     const takeover = !!liveArt || unresolved || !!allocated && invocation > prior && executionId === allocated;
     const superseded = sameConnection && current.mode === mode && current.supersededDiscussion === discussion;
     if (discussion && !takeover && !superseded) {

@@ -184,6 +184,7 @@ export class RunnerRecovery {
   private capturing?: Promise<void>;
   private verifiedContext?: RecoveryRecord;
   private verifiedLifecycle?: ConnectedLifecycle;
+  private verifiedProduct?: ReturnType<RunnerRecovery['connectedResult']>['product'];
   private revision = 0;
   private dirty = true;
   private deferred?: Record<string, unknown>;
@@ -350,6 +351,8 @@ export class RunnerRecovery {
     const reference = workReference(this.verifiedContext?.reference);
     return !this.dirty && same(reference, this.saved?.reference) ? reference : undefined;
   }
+  /** The Product workload Runner last verified on this connection. Each verification supplies a new object. */
+  get connectedProduct() { return this.dirty ? undefined : this.verifiedProduct; }
   get connectedRunMode() {
     return this.connectedReference ? this.verifiedContext?.runMode : undefined;
   }
@@ -393,7 +396,7 @@ export class RunnerRecovery {
   invalidate() {
     this.revision++;
     this.dirty = true;
-    this.verifiedLifecycle = undefined;
+    this.verifiedLifecycle = this.verifiedProduct = undefined;
     this.lastInspection = undefined;
     this.lateReceipt = undefined;
     this.deferred = this.unmatchedConnected = undefined;
@@ -401,7 +404,7 @@ export class RunnerRecovery {
   receive(reply: Record<string, unknown>) {
     if (this.closed) return;
     this.revision++;
-    this.verifiedLifecycle = undefined;
+    this.verifiedLifecycle = this.verifiedProduct = undefined;
     if (this.busy) this.deferred = reply;
     else this.applyConnected(this.connectedResult(reply));
   }
@@ -411,6 +414,12 @@ export class RunnerRecovery {
   productTurnSettled(turn: string) {
     if (this.closed || turn === this.checkpoint) return;
     this.checkpoint = turn;
+    this.revision++;
+    this.dirty = true;
+  }
+  /** A Product checkpoint ended without an event naming what replaced it. A read already in flight can predate that. */
+  productCheckpointReleased() {
+    if (this.closed) return;
     this.revision++;
     this.dirty = true;
   }
@@ -530,10 +539,13 @@ export class RunnerRecovery {
         ? Object.freeze({ reference: Object.freeze(copy(reply.reference)), disposition, terminal, eligibility,
           ...(idleConversation ? { idleConversation } : {}) })
         : undefined;
+      // Runner reports a registration under its own run ID. Only a finished execution is ineligible, never a discussion.
+      const product = lifecycle && isProduct(reply.reference) ? Object.freeze({ runMode, id: reply.reference.run_id,
+        completed: eligibility === 'ineligible' }) : undefined;
       // A settled specialist conversation cannot be adopted again. Its mode and Product remain restorable.
       if (lifecycle?.terminal && eligibility === 'ineligible' && !workReference(reply.reference))
-        return { reply, context: { runMode, state: 'eligible' } satisfies RecoveryRecord };
-      return { reply, lifecycle, context: { runMode, reference: reply.reference, state: 'eligible' } satisfies RecoveryRecord };
+        return { reply, product, context: { runMode, state: 'eligible' } satisfies RecoveryRecord };
+      return { reply, product, lifecycle, context: { runMode, reference: reply.reference, state: 'eligible' } satisfies RecoveryRecord };
     }
     return { reply };
   }
@@ -774,7 +786,7 @@ export class RunnerRecovery {
     const revision = this.revision;
     this.dirty = false;
     this.verifiedContext = this.unmatchedConnected = undefined;
-    this.verifiedLifecycle = undefined;
+    this.verifiedLifecycle = this.verifiedProduct = undefined;
     const connected = await this.readConnected(generation);
     if (!this.valid(epoch, generation) || revision !== this.revision) return;
     this.applyConnected(connected);
@@ -815,6 +827,7 @@ export class RunnerRecovery {
       || !this.saved?.runMode || priorAttempt);
     this.verifiedContext = undefined;
     this.verifiedLifecycle = undefined;
+    this.verifiedProduct = connected.product;
     // An unresolved restoration target requires a verified connected reference to replace it.
     if (unresolvedReference && (!context || !('reference' in context))) return;
     if (unresolvedReference && context?.reference) {
