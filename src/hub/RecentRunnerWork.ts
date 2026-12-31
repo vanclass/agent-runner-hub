@@ -1,9 +1,9 @@
 import type { RunnerControl, RunnerObservation } from './runnerControl';
 import type { RecoveryReference } from './RunnerRecovery';
-import { record, same } from './runnerConfigContract';
+import { record, same, sameInstallation } from './runnerConfigContract';
 import { conceptIdentity, isDesignMode, productCheckpoint } from './runnerRunContract';
 import { allocatedWork, isInputAttempt, workKey, workStartOrder, type WorkAttempt, type WorkObservation } from './runnerWork';
-import { projectNamespace, type ExportSelection, type Target } from './workloadManagement';
+import { projectNamespace, selectsWorkload, type ExportSelection, type Identity, type Target } from './workloadManagement';
 
 type WorkEvidence = Pick<RunnerControl, 'work' | 'snapshot' | 'observationFresh' | 'recovery' | 'sessionId' | 'typedRun'>;
 type Recent = {
@@ -14,6 +14,8 @@ type Recent = {
   runInvocation?: number;
   supersededDiscussion?: string;
   productScope?: string;
+  // The Product conversation moved away from this selection. Its next turn belongs to another workload.
+  departed?: boolean;
   session: string;
   generation: number;
   start: number;
@@ -26,6 +28,8 @@ type Recent = {
   selection?: ExportSelection;
   conflicted: boolean;
 };
+const productSelection = (recent?: Recent) =>
+  recent?.selection && ('discussionId' in recent.selection || 'executionId' in recent.selection) ? recent.selection : undefined;
 
 function boundTarget(observation?: RunnerObservation): Target | undefined {
   const target = observation?.target;
@@ -73,6 +77,9 @@ function exportSelection(work: WorkObservation, reference?: RecoveryReference,
     }
     case 'issue-run':
       return id.kind === 'issue' ? issueSelection(id.id) : undefined;
+    case 'language-run':
+      if (id.role_id !== 'language_advisor') return;
+    // The connected Advisor allocation has the same exact identity as any Subagent.
     case 'subagent-run':
       if (id.kind === 'subagent_turn' && id.role_id?.trim() && id.workload_name?.trim())
         return subagentSelection(id.role_id, id.workload_name, id.id);
@@ -82,6 +89,7 @@ function exportSelection(work: WorkObservation, reference?: RecoveryReference,
 
 export class RecentRunnerWork {
   private readonly tabs = new Map<string, Recent>();
+  private readonly removed = new Map<string, ExportSelection>();
   private readonly allocationOrder = new WeakMap<WorkAttempt, number>();
   private readonly namespaces = new Map<string, string | Set<string> | undefined>();
 
@@ -133,6 +141,16 @@ export class RecentRunnerWork {
       || previous.key === key && previous.identified && (!sameConnection || previous.observation === undefined));
     const retained = sameWork ? previous : undefined;
     if (sameConnection && (sameWork ? work.event_id < previous.event : start <= previous.start)) return;
+    if (!sameWork) this.removed.delete(tab);
+    const product = productSelection(previous);
+    if (previous?.root === root && product && previous.mode === work.run_mode) {
+      // An Advisor turn continues the confirmed Product workload unless the conversation has moved on.
+      const another = (!sameConnection || previous.departed) && ('discussionId' in product || !!work.discussion);
+      this.tabs.set(tab, { ...previous, session, generation, start, event: work.event_id,
+        ...(!sameConnection && { runInvocation: undefined, supersededDiscussion: undefined }),
+        ...(another && { selection: undefined }) });
+      return;
+    }
 
     const mode = retained?.mode ?? work.run_mode;
     const liveTarget = observation?.run_mode === mode ? boundTarget(observation) : undefined;
@@ -171,85 +189,112 @@ export class RecentRunnerWork {
       }
     }
     if (latest) this.observe(tab, latest, control, root);
-    const retained = this.tabs.get(tab);
-    const discussion = observation && control.sessionId && control.snapshot.runnerSessionId
-      && control.snapshot.presentationGeneration !== undefined && !control.snapshot.deliveryIncomplete
-      && control.snapshot.features?.work?.discussion_run_id === true ? productCheckpoint(observation) : undefined;
-    if (retained?.selection && 'discussionId' in retained.selection && (!discussion
-      || retained.root !== root || retained.mode !== observation?.run_mode || retained.key !== discussion
-      || retained.session !== control.sessionId || retained.generation !== control.snapshot.features?.generation)) {
-      // Preserve the invocation watermark so a prior receipt cannot resurrect a retired checkpoint.
-      retained.selection = undefined;
-    }
-    if (observation && isDesignMode(observation.run_mode)) {
-      const mode = observation.run_mode;
-      const run = control.typedRun?.designRun;
-      const session = control.sessionId, generation = control.snapshot.features?.generation;
-      const subject = mode === 'art-run' ? observation.art_run : observation.design_run;
-      const productScope = JSON.stringify([root, session, generation, control.snapshot.runnerSessionId,
-        control.snapshot.presentationGeneration, mode, observation.target, subject?.target, subject?.domain,
-        conceptIdentity(subject), subject?.inheritance_source, mode === 'art-run' && subject?.operation]);
-      if (retained?.productScope && retained.productScope !== productScope) {
-        retained.selection = undefined;
-        retained.supersededDiscussion = undefined;
-      }
-      const execution = run?.repository_execution;
-      const liveArt = mode === 'art-run' ? observation.art_run?.workload_id : undefined;
-      const artId = liveArt ?? (mode === 'art-run' && !discussion ? run?.art?.workload_id : undefined);
-      const current = this.tabs.get(tab);
-      const prior = current?.root === root && current.session === session && current.generation === generation
-        ? current.runInvocation ?? 0 : 0;
-      let invocation = run?.invocation_request_id ?? 0;
-      const allocated = execution?.requested === true && run?.initiation_status === 'started'
-        && (mode === 'art-run' ? run.art : run.design) ? execution.execution_id : undefined;
-      let executionId = artId ?? allocated;
-      if (artId && (allocated && artId !== allocated || run?.art?.workload_id && run.art.workload_id !== artId))
-        executionId = undefined;
-      for (const { feature, operation, state, phase, reply, id } of control.snapshot.features?.results ?? []) {
-        if (feature !== 'recovery' || operation !== 'recovery.adopt' || id <= Math.max(prior, invocation)
-          || state !== 'accepted' || phase !== 'completed' || !record(reply) || reply.outcome_unknown !== false
-          || reply.run_mode != null && reply.run_mode !== mode
-          || reply.recovery_status !== 'recovered' || !record(reply.reference) || reply.reference.family !== mode
-          || typeof reply.reference.run_id !== 'string') continue;
-        invocation = id;
-        executionId = reply.reference.run_id;
-      }
-      const takeover = !!liveArt || !!allocated && invocation > prior && executionId === allocated;
-      const superseded = current?.session === session && current?.generation === generation
-        && current?.root === root && current.mode === mode && current.supersededDiscussion === discussion;
-      if (current && !discussion) current.supersededDiscussion = undefined;
-      if (session && generation !== undefined && discussion && !takeover && !superseded) {
-        this.tabs.set(tab, { root, session, generation, mode, productScope, key: discussion, identified: true, conflicted: false,
-          start: latestStart, event: latestStart, runInvocation: Math.max(invocation, prior),
-          selection: { scope: { kind: mode }, discussionId: discussion } });
-      } else if (session && generation !== undefined && executionId && /^[a-f0-9]{32}$/.test(executionId)
-        && (invocation > prior || mode === 'art-run' && artId === executionId && (!prior
-          || liveArt && current?.selection && 'discussionId' in current.selection)))
-        this.tabs.set(tab, { root, session, generation, mode, productScope, key: executionId, identified: true, conflicted: false,
-          start: latestStart, event: latestStart, runInvocation: Math.max(invocation, prior),
-          supersededDiscussion: discussion, selection: { scope: { kind: mode }, executionId } });
-    } else if (observation?.run_mode === 'subagent-run') this.observeSubagent(tab, control, observation.subagent_run, root, latestStart);
+    const mode = observation?.run_mode;
+    if (isDesignMode(mode ?? control.snapshot.observation?.run_mode)) this.observeProduct(tab, control, observation, root, latestStart);
+    else if (mode === 'subagent-run' || mode === 'language-run')
+      this.observeSubagent(tab, control, mode, observation?.subagent_run, root, latestStart);
     else if (observation) this.observeConnected(tab, control, observation, root, latestStart);
     const execution = observation?.run_mode === 'issue-run' ? observation.issue_run_execution : undefined;
     if (execution?.schema_version === 'issue-run-execution-v1' && execution.issue_run_id)
       this.observeIssueRun(tab, control, execution, root);
   }
 
-  private observeSubagent(tab: string, control: WorkEvidence, live: RunnerObservation['subagent_run'], root: string, start: number) {
-    const session = control.sessionId, generation = control.snapshot.features?.generation;
-    if (!session || generation === undefined || !live?.runner_session_id || live.runner_session_id !== control.snapshot.runnerSessionId
-      || !live.role_id?.trim() || !live.workload_name?.trim() || !live.subagent_run_id.trim() || !live.invocation_id.trim()) return;
-    const key = JSON.stringify(['subagent_turn', live.subagent_run_id, live.invocation_id]);
-    const selection = subagentSelection(live.role_id, live.workload_name, live.subagent_run_id);
+  private observeProduct(tab: string, control: WorkEvidence, fresh: RunnerObservation | undefined, root: string, start: number) {
+    const { snapshot, sessionId: session } = control;
+    // Receipts from this connection keep their identity when observation is unavailable.
+    const view = fresh ?? snapshot.observation;
+    const mode = view?.run_mode, generation = snapshot.features?.generation;
+    if (!view || !isDesignMode(mode) || !session || generation === undefined) return;
     const current = this.tabs.get(tab);
     const sameConnection = current?.root === root && current.session === session && current.generation === generation;
+    if (!fresh && sameConnection && !isDesignMode(current.mode)) return;
+    const covered = !!fresh && !!snapshot.runnerSessionId && snapshot.presentationGeneration !== undefined
+      && !snapshot.deliveryIncomplete && snapshot.features?.work?.discussion_run_id === true;
+    const discussion = covered ? productCheckpoint(fresh) : undefined;
+    const subject = mode === 'art-run' ? view.art_run : view.design_run;
+    const productScope = JSON.stringify([mode, view.target, subject?.target, subject?.domain,
+      conceptIdentity(subject), subject?.inheritance_source, mode === 'art-run' && subject?.operation]);
+    if (current && fresh) {
+      // Runner reports no checkpoint during a turn, so only an idle conversation without one has moved on.
+      const moved = !!current.productScope && current.productScope !== productScope;
+      if (moved || covered && !discussion && snapshot.activity === 'idle') current.departed = true;
+      if (moved || !discussion) current.supersededDiscussion = undefined;
+    }
+    const run = control.typedRun?.designRun;
+    const execution = run?.repository_execution;
+    const prior = sameConnection ? current.runInvocation ?? 0 : 0;
+    let invocation = run?.invocation_request_id ?? 0;
+    const started = execution?.requested === true && run?.initiation_status === 'started'
+      && !!(mode === 'art-run' ? run.art : run.design);
+    const allocated = started ? execution.execution_id : undefined;
+    const liveArt = fresh && mode === 'art-run' ? fresh.art_run?.workload_id : undefined;
+    const artId = liveArt ?? (mode === 'art-run' && !discussion ? run?.art?.workload_id : undefined);
+    let executionId = artId ?? allocated;
+    if (artId && (allocated && artId !== allocated || run?.art?.workload_id && run.art.workload_id !== artId))
+      executionId = undefined;
+    for (const { feature, operation, state, phase, reply, id } of snapshot.features?.results ?? []) {
+      if (feature !== 'recovery' || operation !== 'recovery.adopt' || id <= Math.max(prior, invocation)
+        || state !== 'accepted' || phase !== 'completed' || !record(reply) || reply.outcome_unknown !== false
+        || reply.run_mode != null && reply.run_mode !== mode
+        || reply.recovery_status !== 'recovered' || !record(reply.reference) || reply.reference.family !== mode
+        || typeof reply.reference.run_id !== 'string') continue;
+      invocation = id;
+      executionId = reply.reference.run_id;
+    }
+    const identity = { root, session, generation, mode, productScope, identified: true, conflicted: false,
+      start, event: start, runInvocation: Math.max(invocation, prior) };
+    const unresolved = started && invocation > prior && !executionId;
+    const takeover = !!liveArt || unresolved || !!allocated && invocation > prior && executionId === allocated;
+    const superseded = sameConnection && current.mode === mode && current.supersededDiscussion === discussion;
+    if (discussion && !takeover && !superseded) {
+      this.tabs.set(tab, { ...identity, key: discussion, selection: { scope: { kind: mode }, discussionId: discussion } });
+      return;
+    }
+    if (unresolved) {
+      if (current) current.selection = undefined;
+      return;
+    }
+    if (!executionId || !/^[a-f0-9]{32}$/.test(executionId)) return;
+    const retained = productSelection(current);
+    if (invocation > prior && current?.root === root && current.mode === mode && retained
+      && 'discussionId' in retained && retained.discussionId === executionId) {
+      // The recovered run is the retained discussion. Its checkpoint observation can follow the receipt.
+      this.tabs.set(tab, { ...identity, key: executionId, selection: retained });
+      return;
+    }
+    const connectedArt = mode === 'art-run' && artId === executionId && (!prior
+      || !!liveArt && current?.mode === mode && (!current.selection || current.key !== executionId));
+    if (invocation > prior || connectedArt)
+      this.tabs.set(tab, { ...identity, key: executionId, supersededDiscussion: discussion,
+        selection: { scope: { kind: mode }, executionId } });
+  }
+
+  private observeSubagent(tab: string, control: WorkEvidence, mode: 'subagent-run' | 'language-run',
+    live: RunnerObservation['subagent_run'], root: string, start: number) {
+    const session = control.sessionId, generation = control.snapshot.features?.generation;
+    if (!session || generation === undefined) return;
+    const current = this.tabs.get(tab);
+    const sameConnection = current?.root === root && current.session === session && current.generation === generation;
+    let identity: { role: string; name: string; run: string; invocation: string } | undefined;
+    if (mode === 'subagent-run' && live?.runner_session_id && live.runner_session_id === control.snapshot.runnerSessionId
+      && live.role_id?.trim() && live.workload_name?.trim() && live.subagent_run_id.trim() && live.invocation_id.trim())
+      identity = { role: live.role_id, name: live.workload_name, run: live.subagent_run_id, invocation: live.invocation_id };
+    // A verified connection names its allocation before any Work. Later Work on this connection is newer.
+    const reference = control.recovery.contextReconciled && control.recovery.saved?.runMode === mode
+      ? control.recovery.saved.reference : undefined;
+    if (!identity && reference?.family === 'subagent-run' && (!sameConnection || current.mode !== mode))
+      identity = { role: reference.role_id, name: reference.workload_name, run: reference.subagent_run_id, invocation: '' };
+    if (!identity) return;
+    const { role, name, run, invocation } = identity;
+    const key = JSON.stringify(['subagent_turn', run, invocation]);
+    const selection = subagentSelection(role, name, run);
     if (current?.root === root && same(current.selection, selection)) return;
-    const connectedKey = JSON.stringify(['subagent_turn', live.subagent_run_id, '']);
+    const connectedKey = JSON.stringify(['subagent_turn', run, '']);
     if (sameConnection && current.observation && (current.connectedKey === connectedKey || !current.selection
-      || current.mode !== 'subagent-run' && !current.terminal
+      || current.mode !== mode && !current.terminal
       || control.work.presentedAttempts.some(attempt => attempt.work?.work_id?.kind === 'subagent_turn'
-        && attempt.work.work_id.id === live.subagent_run_id))) return;
-    this.tabs.set(tab, { root, key, mode: 'subagent-run', session, generation, identified: true,
+        && attempt.work.work_id.id === run))) return;
+    this.tabs.set(tab, { root, key, mode, session, generation, identified: true,
       start, event: 0, connectedKey, conflicted: false, selection });
   }
 
@@ -319,12 +364,33 @@ export class RecentRunnerWork {
 
   eligible(tab: string) {
     const recent = this.tabs.get(tab);
-    if (recent?.selection) return recent;
+    if (recent?.selection && !same(recent.selection, this.removed.get(tab))) return recent;
   }
 
-  forget(tab: string) { this.tabs.delete(tab); }
+  /** Withdraw a selection whose workload no longer exists. Retained Work cannot offer it again. */
+  retire(tab: string, selection: ExportSelection) {
+    if (!same(this.eligible(tab)?.selection, selection)) return false;
+    this.removed.set(tab, selection);
+    return true;
+  }
+  async retireRemoved(root: string, workloads: readonly Identity[]) {
+    const retired = new Set<string>();
+    for (const [tab, recent] of [...this.tabs]) {
+      const { selection } = recent;
+      if (!selection || !sameInstallation(recent.root, root)) continue;
+      for (const workload of workloads)
+        if (await selectsWorkload(selection, workload) && this.retire(tab, selection)) retired.add(tab);
+    }
+    return retired;
+  }
+
+  forget(tab: string) {
+    this.tabs.delete(tab);
+    this.removed.delete(tab);
+  }
   clear() {
     this.tabs.clear();
+    this.removed.clear();
     this.namespaces.clear();
   }
 }

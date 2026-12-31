@@ -504,3 +504,157 @@ test('recent export memory follows allocations, exact identities and stable tab 
   expect(result.unresolvedSubagent).toEqual(result.suspendedSubagent);
   expect(result.continuedSubagent).toEqual(result.suspendedSubagent);
 });
+
+for (const mode of ['design-run', 'art-run']) test(mode + ' keeps its confirmed Product workload until a newer one is confirmed', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async mode => {
+    const { RecentRunnerWork } = await import('/src/hub/RecentRunnerWork.ts');
+    const { terminalWork } = await import('/tests/fixtures/work.ts');
+    const id = letter => letter.repeat(32), key = mode.replace('-', '_'), art = mode === 'art-run';
+    const recent = new RecentRunnerWork();
+    const target = { project: 'P', generation: 'g', product: 'A', product_id: 'a' };
+    const connect = session => {
+      const subject = { target, domain: 'shop', operation: art ? 'inspect' : 'new', discussion_run_id: null,
+        ...(art ? { concepts: ['main'] } : { concept_id: 'main' }) };
+      const snapshot = { activity: 'idle', runnerSessionId: session, presentationGeneration: 1,
+        observation: { run_mode: mode, [key]: subject, target: { owner: 'Project', binding_state: 'bound', project: 'P' } },
+        features: { generation: 1, results: [], work: { discussion_run_id: true } } };
+      const attempts = [];
+      return { subject, snapshot, attempts, control: { sessionId: session, observationFresh: true, snapshot, recovery: {},
+        work: { presentedAttempts: attempts, hasConfirmedStart: () => true } } };
+    };
+    const read = ({ control }) => {
+      recent.reconcile('tab', control, 'root');
+      const selection = recent.eligible('tab')?.selection;
+      return (selection?.discussionId ?? selection?.executionId)?.[0] ?? null;
+    };
+    const turn = (side, number) => side.attempts.push({ identity: { session: side.control.sessionId, generation: 1 },
+      work: terminalWork(number, number, { run_mode: mode, origin: 'api', observation_id: 'api:' + number,
+        discussion: { state: 'pending' }, work_id: { kind: 'subagent_turn', id: 'advisor-' + number,
+          role_id: 'design_advisor', workload_name: 'design_advisor_1' } }) });
+    const seen = {};
+    let side = connect('one');
+    side.subject.discussion_run_id = id('a');
+    seen.confirmed = read(side);
+    // The next turn hides the checkpoint while the same discussion continues.
+    Object.assign(side.snapshot, { activity: 'running' });
+    side.subject.discussion_run_id = null;
+    seen.hidden = read(side);
+    turn(side, 1);
+    seen.turn = read(side);
+    side.control.observationFresh = false;
+    seen.lost = read(side);
+    // A replacement without a restored conversation has nothing newer.
+    const old = side;
+    side = connect('two');
+    seen.restarted = read(side);
+    turn(side, 1);
+    side.snapshot.activity = 'running';
+    seen.unresolved = read(side);
+    side.subject.discussion_run_id = id('b');
+    seen.newer = read(side);
+    // Leaving the discussion is a draft. Only its first turn allocates another workload.
+    side.snapshot.activity = 'idle';
+    side.subject.discussion_run_id = null;
+    seen.draft = read(side);
+    turn(side, 2);
+    seen.allocated = read(side);
+    side.subject.discussion_run_id = id('c');
+    seen.settled = read(side);
+    // Adoption identifies the workload before observation and without a turn.
+    side = connect('three');
+    side.control.observationFresh = false;
+    side.snapshot.features.results.push({ feature: 'recovery', operation: 'recovery.adopt', id: 4, state: 'accepted',
+      phase: 'completed', reply: { run_mode: mode, recovery_status: 'recovered', outcome_unknown: false,
+        reference: { family: mode, run_id: id('c') } } });
+    seen.recovered = read(side);
+    seen.kind = Object.keys(recent.eligible('tab').selection).at(-1);
+    // A receipt that arrives with control loss still names the newer execution.
+    side.control.typedRun = { designRun: { invocation_request_id: 5, initiation_status: 'started',
+      [mode.split('-')[0]]: {}, repository_execution: { requested: true, execution_id: null } } };
+    seen.starting = read(side);
+    side.control.typedRun.designRun.repository_execution.execution_id = id('e');
+    seen.execution = read(side);
+    // An Advisor allocation inside that execution is not a Product workload.
+    side.snapshot.activity = 'running';
+    side.control.observationFresh = true;
+    turn(side, 6);
+    seen.advisor = read(side);
+    return { seen, retired: old.control.sessionId };
+  }, mode);
+  expect(result.seen).toEqual({ confirmed: 'a', hidden: 'a', turn: 'a', lost: 'a', restarted: 'a', unresolved: null,
+    newer: 'b', draft: 'b', allocated: null, settled: 'c', recovered: 'c', kind: 'discussionId', starting: null,
+    execution: 'e', advisor: 'e' });
+});
+
+test('Language and Subagent keep their exact allocation from Work and verified connections', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { RecentRunnerWork } = await import('/src/hub/RecentRunnerWork.ts');
+    const { terminalWork } = await import('/tests/fixtures/work.ts');
+    const read = [];
+    for (const [mode, role] of [['language-run', 'language_advisor'], ['subagent-run', 'worker']]) {
+      const recent = new RecentRunnerWork();
+      const connect = (session, saved, attempts = []) => ({ sessionId: session, observationFresh: true,
+        snapshot: { activity: 'idle', runnerSessionId: session, features: { generation: 1, results: [] },
+          observation: { run_mode: mode, language_run: { discussion_run_id: 'plan' } } },
+        recovery: { contextReconciled: !!saved, saved }, work: { presentedAttempts: attempts, hasConfirmedStart: () => true } });
+      const observe = control => {
+        recent.reconcile('tab', control, 'root');
+        const workload = recent.eligible('tab')?.selection.selector.workload;
+        read.push(workload ? [workload.role_id, workload.identity, workload.run_id].join('/') : null);
+      };
+      const work = (session, number, name) => ({ identity: { session, generation: 1 },
+        work: terminalWork(number, number, { run_mode: mode, work_id: name
+          ? { kind: 'subagent_turn', id: 'run-' + name, role_id: role, workload_name: name } : null }) });
+      const saved = name => ({ runMode: mode, state: 'eligible', reference: { version: 1, family: 'subagent-run',
+        role_id: role, workload_name: name, subagent_run_id: 'run-' + name, original_session_id: 'origin' } });
+      const attempts = [work('one', 1, 'first')], original = connect('one', undefined, attempts);
+      observe(original);
+      attempts.push(work('one', 2));
+      observe(original);
+      attempts[1] = work('one', 2, 'second');
+      observe(original);
+      // The older connected reference cannot displace newer Work.
+      Object.assign(original.recovery, { contextReconciled: true, saved: saved('first') });
+      observe(original);
+      original.observationFresh = false;
+      observe(original);
+      const replacement = connect('two');
+      observe(replacement);
+      Object.assign(replacement.recovery, { contextReconciled: true, saved: saved('third') });
+      observe(replacement);
+    }
+    return read;
+  });
+  const expected = role => [role + '/first/run-first', null, ...Array(4).fill(role + '/second/run-second'), role + '/third/run-third'];
+  expect(result).toEqual([...expected('language_advisor'), ...expected('worker')]);
+});
+
+test('confirmed removal withdraws only its own selection until the workload runs again', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { RecentRunnerWork } = await import('/src/hub/RecentRunnerWork.ts');
+    const { terminalWork } = await import('/tests/fixtures/work.ts');
+    const recent = new RecentRunnerWork(), attempts = [];
+    const control = { sessionId: 'one', observationFresh: true, recovery: {},
+      snapshot: { features: { generation: 1, results: [] }, observation: { run_mode: 'direct-run' } },
+      work: { presentedAttempts: attempts, hasConfirmedStart: () => true } };
+    const read = () => {
+      recent.reconcile('tab', control, 'root');
+      return recent.eligible('tab')?.selection.selector.workload.identity ?? null;
+    };
+    const run = number => attempts.push({ identity: { session: 'one', generation: 1 }, work: terminalWork(number, number,
+      { work_id: { kind: 'direct_turn', id: 't' + number, original_session_id: 'session' } }) });
+    const workload = identity => ({ role_id: '', run_id: '', target_folder: '', kind: 'direct-run', identity });
+    run(1);
+    const seen = [read()];
+    for (const [root, identity] of [['root', 'other'], ['elsewhere', 'session'], ['root', 'session']]) {
+      await recent.retireRemoved(root, [workload(identity)]);
+      seen.push(read());
+    }
+    run(2);
+    return [...seen, read()];
+  });
+  expect(result).toEqual(['session', 'session', 'session', null, 'session']);
+});

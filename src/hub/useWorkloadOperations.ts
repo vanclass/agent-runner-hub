@@ -6,7 +6,7 @@ import {
   actionDelivery, discarded, announceWorkloadResult, cancelWorkload, candidateKey, identityKey, mainWindow, workloadActionInput, workloadActionStart,
   workloadActionUpdate, workloadActionWindow, workloadDiagnostic, workloadRequest, WorkloadRequestError,
   type Action, type Candidate, type WorkloadActionStart, type WorkloadActionUpdate,
-  type Effect, type ExternalWorkBinding, type Operation, type Reservation, type Selector, type WorkloadChange, type WorkloadUpdate,
+  type Effect, type ExternalWorkBinding, type Identity, type Operation, type Reservation, type Selector, type WorkloadChange, type WorkloadUpdate,
 } from './workloadManagement';
 
 type Request = { retry?: boolean; method: string; params: object; target?: Selector; identity: string;
@@ -69,7 +69,7 @@ export function useWorkloadOperations(onChange?: (change: WorkloadChange) => voi
     });
   }
 
-  function record(item: Activity, notify = false) {
+  function record(item: Activity, notify = false, removed?: Identity[]) {
     onActivity?.(item, notify);
     if (management) {
       setLog(previous => previous.some(entry => entry.id === item.id)
@@ -83,7 +83,7 @@ export function useWorkloadOperations(onChange?: (change: WorkloadChange) => voi
       void announceWorkloadResult({ method: item.method, outcome: item.outcome,
         deliveryId: (notificationScope.current ??= crypto.randomUUID()) + ':' + item.id,
         code: item.diagnostic?.failure_code ?? effect?.failure_code, archive,
-        operationId: item.operation?.operation_id,
+        operationId: item.operation?.operation_id, ...(removed?.length && { removed }),
         ...(item.operation?.workload && { workload: item.operation.workload, workerId: item.workerId }),
         requestId: item.sourceTabName != null ? item.requestId : undefined, sourceTabName: item.sourceTabName }).catch(() => {});
     }
@@ -153,16 +153,17 @@ export function useWorkloadOperations(onChange?: (change: WorkloadChange) => voi
         const retained = { ...active.current.get(item.id) ?? item, workerId };
         if (operation) {
           const settled = { ...retained, outcome: settledOutcome(operation), operation };
-          record(settled, true);
-          if (item.method.startsWith('cleanup.')) {
+          const cleanup = item.method.startsWith('cleanup.');
+          const removed = cleanup ? removedWorkloads(settled) : [];
+          record(settled, true, removed);
+          if (cleanup) {
             for (const result of operation.result ? [operation.result] : operation.results ?? []) {
               const workload = result.workload ?? item.target?.workload;
               if (!workload || !discarded(result) && result.outcome !== 'deletion_incomplete') continue;
               reconcile = true;
               change.current?.({ kind: 'discarded', identities: new Set([identityKey(workload)]), result });
             }
-            const identities = removedIdentities(settled);
-            if (identities.size) change.current?.({ kind: 'removed', identities });
+            if (removed.length) change.current?.({ kind: 'removed', identities: new Set(removed.map(identityKey)) });
           }
         } else {
           reconcile = true;
@@ -332,15 +333,15 @@ export function effectDetails(effect: Effect) {
   return details as Json;
 }
 
-function removedIdentities(item: Activity) {
-  const identities = new Set<string>();
+function removedWorkloads(item: Activity) {
+  const workloads: Identity[] = [];
   const { result, results } = item.operation!;
   for (const effect of result ? [result] : results ?? []) {
     if (discarded(effect) || effect.outcome === 'deletion_incomplete') continue;
     if (!effect.primary_removed && (effect.category != null && effect.category !== 'workload' ||
         (effect.status !== 'removed' && effect.status !== 'already_absent'))) continue;
     const workload = effect.workload === undefined && item.method === 'cleanup.start' ? item.target?.workload : effect.workload;
-    if (workload) identities.add(identityKey(workload));
+    if (workload) workloads.push(workload);
   }
-  return identities;
+  return workloads;
 }

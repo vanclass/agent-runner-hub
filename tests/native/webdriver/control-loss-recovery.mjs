@@ -10,6 +10,43 @@ import { mountedRunner } from './mounted-runner.mjs';
 import { observeSession } from './runner-observations.mjs';
 import { interaction, readyInstalledHub, visibleConnection } from './runner-flow.mjs';
 
+const exportItem = '.hub-context-menu [data-context-item="export"]';
+const readArchive = `import json, sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as archive:
+    documents = [json.loads(archive.read(name)) for name in archive.namelist() if name.endswith("discussion.json")]
+    print(json.dumps(dict(manifest=json.loads(archive.read("export_manifest.json")), corrupt=archive.testzip(),
+                          discussions=[item["id"] for item in documents], turns=[len(item["history"]) for item in documents])))`;
+
+/** Export through the tab menu and the independent management Worker, then read the published ZIP. */
+async function exportDiscussion(browser, hub, root, runId) {
+  await browser.execute(() => {
+    const native = window.__TAURI_INTERNALS__;
+    window.zipResults = [];
+    return native.invoke('plugin:event|listen', { event: 'workload-management-result',
+      target: { kind: 'WebviewWindow', label: 'main' },
+      handler: native.transformCallback(({ payload }) => window.zipResults.push(payload)) });
+  });
+  const label = (await hub.dom.state(exportItem + ' .hub-context-menu-detail'))?.text;
+  assert.equal(label, 'design-run · ' + runId);
+  await hub.dom.click(exportItem);
+  let receipt;
+  await hub.wait(async () => !!(receipt = await browser.execute(() => window.zipResults.at(-1))), 'ZIP export result', 120000);
+  if (receipt.outcome !== 'success') {
+    // The receipt names only a code. The operation row carries Runner's diagnostic.
+    if (await hub.dom.state('.hub-operation-panel[data-expanded="false"]')) await hub.dom.click('.hub-operation-panel .operation-toggle');
+    await hub.dom.click('.hub-operation-panel [data-operation-id] .operation-row');
+    assert.fail(JSON.stringify(receipt) + ' ' + (await hub.dom.state('.hub-operation-panel')).text);
+  }
+  assert.equal(receipt.workload.run_id, runId);
+  assert.equal(receipt.workload.identity, 'discussion-' + runId);
+  const { stdout } = await promisify(execFile)(path.join(root, 'local/runtime/python-env/Scripts/python.exe'),
+    ['-I', '-B', '-c', readArchive, receipt.archive], { windowsHide: true, timeout: 60000 });
+  const contents = JSON.parse(stdout);
+  assert.equal(contents.corrupt, null);
+  assert.deepEqual(contents.discussions, [runId]);
+  return { label, workload: receipt.workload, identity: contents.manifest.logical_identity, turns: contents.turns };
+}
+
 const tab = '10000000-0000-4000-8000-000000000002';
 
 /** Recover a retained Design conversation whose control channel fails while its Runner stays alive. */
@@ -27,8 +64,10 @@ export function controlLossRecovery(source) {
       await readyInstalledHub(browser, root);
     },
     async run(browser) {
+      // Tabs keep the installation as Hub resolved it; management compares that exact root.
+      const { saved: installationRoot } = await new HubActions(browser).installationState();
       await browser.execute(row => localStorage.setItem('agent-runner-hub.workspace.v1',
-        JSON.stringify({ version: 1, tabs: [row] })), { id: tab, createdOrder: 1, installationRoot: root,
+        JSON.stringify({ version: 1, tabs: [row] })), { id: tab, createdOrder: 1, installationRoot,
         name: 'Design', launchOnOpen: true, manualRecoveryRequired: true, recovery: { reference, runMode: 'design-run', state: 'eligible' } });
       return reference.run_id;
     },
@@ -111,6 +150,9 @@ export function controlLossRecovery(source) {
             [item.dataset.contextItem, item.innerText.trim(), item.getAttribute('aria-disabled') === 'true' || item.disabled]));
         assert.ok(items.some(([id, , disabled]) => id === 'recover' && !disabled), JSON.stringify(items));
         assert.ok(items.some(([id]) => id === 'ready'), JSON.stringify(items));
+        const archive = await exportDiscussion(browser, hub, root, reference.run_id);
+        assert.equal((await state()).connection, 'disconnected');
+        await hub.tabs.openMenu(tab);
         await hub.dom.click('.hub-context-menu [data-context-item="recover"]');
 
         const replacement = await restored(original);
@@ -121,7 +163,7 @@ export function controlLossRecovery(source) {
         const configuration = [await hub.field('provider'), await hub.field('mode')]
           .map(({ text, disabled }) => ({ text, disabled }));
         const evidence = { reference, before, turns, lost: { process: lost.process, activity: lost.activity,
-          connection: lost.connection, row: lost.row }, items, continued, after: await retained(), configuration };
+          connection: lost.connection, row: lost.row }, items, archive, continued, after: await retained(), configuration };
         console.log(JSON.stringify(evidence));
         return evidence;
       } catch (error) {

@@ -94,7 +94,7 @@ export type Operation = { operation_id: string; kind: string; state: string; can
   total?: number; completed?: number; result?: Effect; results?: Effect[]; discovery_complete?: boolean; workload?: Identity };
 export type WorkloadResultNotice = { method: string; outcome: string; code?: string; archive?: string;
   operationId?: string; requestId?: string; sourceTabName?: string; deliveryId?: string;
-  workerId?: number; workload?: Identity };
+  workerId?: number; workload?: Identity; removed?: Identity[] };
 export type WorkloadCatalog = { methods: string[]; catalog: Catalog };
 type WorkloadResponse<T> = ManagementResponse<T> & { protocol: 'runner.management.v1'; domain: 'workload' };
 type WorkerFailure = { kind?: string; detail?: string; unsent?: boolean };
@@ -239,6 +239,18 @@ function taskFolder(owner: Target['owner'], name: string) {
     && !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(name)
     && !/^(_allocations|workspace-(codex_workspace|agent-workspace)|project-[0-9a-f]{24})$/i.test(name)) return name;
   return projectNamespace(name);
+}
+
+export async function selectsWorkload(selection: ExportSelection, workload: Identity) {
+  if ('selector' in selection) return identityKey(selection.selector.workload) === identityKey(workload);
+  const { kind } = selection.scope;
+  if (workload.kind !== kind) return false;
+  if ('taskNumber' in selection) {
+    const { owner, project } = selection.scope.project;
+    return workload.identity === selection.taskNumber && !!project && workload.target_folder === await taskFolder(owner, project);
+  }
+  if ('discussionId' in selection) return workload.identity === 'discussion-' + selection.discussionId;
+  return workload.run_id === selection.executionId && !workload.identity.startsWith('discussion-');
 }
 
 function resolveSettlement(project: Target, identity: string, root: string, connection: AuthenticatedRunnerConnection) {

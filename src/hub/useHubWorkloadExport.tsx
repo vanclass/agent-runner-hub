@@ -3,12 +3,13 @@ import { WorkloadExportDialog } from './WorkloadExportDialog';
 import { workloadExportPresentation } from './WorkloadExportPresentation';
 import { useWorkloadExport } from './useWorkloadExport';
 import { useWorkloadOperations, type Activity } from './useWorkloadOperations';
-import { exportSelectionLabel, type ExportRequest } from './workloadManagement';
+import { exportSelectionLabel, type ExportRequest, type ExportSelection } from './workloadManagement';
 
-export function useHubWorkloadExport(revise: ReviseHubOperation) {
+export function useHubWorkloadExport(revise: ReviseHubOperation,
+  onAbsent: (root: string, selection: ExportSelection) => void) {
   const presentation = workloadExportPresentation('runner-tab', revise);
   const operations = useWorkloadOperations(undefined, observe, presentation.bind);
-  const exports = useWorkloadExport(operations, presentation.bind);
+  const exports = useWorkloadExport(operations, presentation.bind, onAbsent);
 
   function observe(item: Activity) {
     presentation.observe(item, operations.cancelExternal);

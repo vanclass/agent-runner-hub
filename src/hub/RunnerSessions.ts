@@ -22,6 +22,7 @@ import { RunnerSession } from './RunnerSession';
 import type { TerminalTheme } from './terminalTheme';
 import { RunnerWorkloadDelivery } from './RunnerWorkloadDelivery';
 import { RecentRunnerWork } from './RecentRunnerWork';
+import { selectsWorkload, type ExportSelection, type Identity } from './workloadManagement';
 
 export type RunnerLifecycleEvent = {
   operation: PoolEvent['operation'] | RunnerReplacementEvent['operation'] | 'spare-promoted';
@@ -122,7 +123,11 @@ export class RunnerSessions {
     forgetSelection: (id: string) => void = () => {},
     private readonly observeAccountUsage?: (payload: unknown, installationRoot: string) => void,
     completionUrlSettings?: EntryCompletionUrlSettings) {
-    this.subscribeWork((session, attempt) => this.recentWork.observe(session.view.id, attempt, session.control, session.installationRoot));
+    this.subscribeWork((session, attempt) => {
+      // A replaced session can still settle its own Work.
+      if (this.sessions.get(session.view.id) === session)
+        this.recentWork.observe(session.view.id, attempt, session.control, session.installationRoot);
+    });
     this.selectionBindings = new RunnerSelectionBindings(savedSelections, saveSelections, forgetSelection,
       this.sessions, () => this.disposed, this.navigation);
     this.entry = new SingleEntry(() => [...this.sessions.values()],
@@ -196,6 +201,26 @@ export class RunnerSessions {
     }
     this.publishPresentation();
   }
+  /** Stop offering workloads that Runner confirmed it removed. */
+  readonly workloadsRemoved = async (root: string, workloads: readonly Identity[]) => {
+    const tabs = await this.recentWork.retireRemoved(root, workloads);
+    for (const { id } of this.failures) {
+      const retired = this.getFailure(id)?.retiredTab, selection = retired?.workload;
+      if (!selection || !sameInstallation(this.getFailure(id)!.installationRoot, root)) continue;
+      for (const workload of workloads) if (await selectsWorkload(selection, workload)) retired.workload = undefined;
+    }
+    if (tabs.size) this.publishPresentation(tabs);
+  };
+  /** An exact lookup found no such workload. A running tab can hold an allocation that Runner has not stored yet. */
+  readonly workloadAbsent = (root: string, selection: ExportSelection) => {
+    const tabs = new Set<string>();
+    for (const [id, session] of this.sessions) {
+      const { state, activity } = session.control.snapshot;
+      if (sameInstallation(session.installationRoot, root) && !(state === 'ready' && activity === 'running')
+        && this.recentWork.retire(id, selection)) tabs.add(id);
+    }
+    if (tabs.size) this.publishPresentation(tabs);
+  };
   private saveAndPublish(changed?: ChangedTabs) {
     if (this.disposed) return;
     if (this.adopting) return true;

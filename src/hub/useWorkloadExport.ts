@@ -3,7 +3,7 @@ import { submitWorkloadBatch, type useWorkloadOperations } from './useWorkloadOp
 import { same } from './runnerConfigContract';
 import {
   discarded, workloadResult, WorkloadRequestError, type ExportPlan, type ExportSelection, type ExternalWorkBinding, type Inventory,
-  type Selector, type Identity,
+  identityKey, type Scope, type Selector, type Identity,
 } from './workloadManagement';
 
 type ExactSelector = Selector & { workload: Identity };
@@ -20,15 +20,28 @@ function resolveTask(inventory: Inventory, { scope, taskNumber }: Extract<Export
   const matches = inventory.rows.filter(row => !discarded(row) && same(row.origin, scope.project)
     && row.workload.kind === 'task-run' && row.workload.identity === taskNumber
     && typeof row.workload.target_folder === 'string' && row.workload.target_folder.trim());
-  if (matches.length !== 1) throw unavailable('WORKLOAD_SELECTION_UNAVAILABLE');
+  if (matches.length !== 1) throw unavailable(selectionUnavailable);
   return { scope, workload: matches[0].workload };
+}
+
+const selectionUnavailable = 'WORKLOAD_SELECTION_UNAVAILABLE';
+
+// Only a complete inventory without a usable row for this identity proves removal.
+function absent({ complete, rows }: Inventory, selection: ExportSelection) {
+  if (complete !== true) return false;
+  const exact = 'selector' in selection ? identityKey(selection.selector.workload) : undefined;
+  return !rows.some(row => !discarded(row) && (exact ? identityKey(row.workload) === exact
+    : 'taskNumber' in selection ? row.workload.kind === 'task-run' && row.workload.identity === selection.taskNumber
+      : row.workload.run_id === ('discussionId' in selection ? selection.discussionId
+        : 'executionId' in selection ? selection.executionId : undefined)));
 }
 
 function unavailable(code: string) {
   return new WorkloadRequestError('not_sent', { failure_code: code });
 }
 
-export function useWorkloadExport({ run, local }: Operations, bind?: (requestId: string) => ExternalWorkBinding) {
+export function useWorkloadExport({ run, local }: Operations, bind?: (requestId: string) => ExternalWorkBinding,
+  onAbsent?: (root: string, selection: ExportSelection) => void) {
   const [decisions, setDecisions] = useState<ExportDecision[]>([]);
   const [batches, setBatches] = useState<ExportDecision[][]>([]);
   const pendingBatches = useRef(new Set<ExportDecision[]>());
@@ -36,27 +49,32 @@ export function useWorkloadExport({ run, local }: Operations, bind?: (requestId:
   const taskSelectors = useRef(new Map<string, Promise<ExactSelector>>());
   const pendingInventories = useRef(new Map<string, Promise<Inventory>>());
 
+  function readInventory(scope: Scope, root?: string, requestId?: string) {
+    const key = JSON.stringify([root, scope]);
+    let inventory = pendingInventories.current.get(key);
+    if (!inventory) {
+      inventory = workloadResult<Inventory>('inventory', { scope, view: 'export' }, root,
+        requestId ? bind?.(requestId) : undefined)
+        .finally(() => pendingInventories.current.delete(key));
+      pendingInventories.current.set(key, inventory);
+    }
+    return inventory;
+  }
+
   function exactSelection(selection: ExportSelection, root?: string, requestId?: string) {
     if ('selector' in selection) return Promise.resolve(selection.selector);
     const key = JSON.stringify([root, selection]);
     let exact = taskSelectors.current.get(key);
     if (!exact) {
-      const scope = JSON.stringify([root, selection.scope]);
-      let inventory = pendingInventories.current.get(scope);
-      if (!inventory) {
-        inventory = workloadResult<Inventory>('inventory', { scope: selection.scope, view: 'export' }, root,
-          requestId ? bind?.(requestId) : undefined)
-          .finally(() => pendingInventories.current.delete(scope));
-        pendingInventories.current.set(scope, inventory);
-      }
-      exact = inventory.then(value => {
+      exact = readInventory(selection.scope, root, requestId).then(value => {
+        if (root && absent(value, selection)) onAbsent?.(root, selection);
         if ('taskNumber' in selection) return resolveTask(value, selection);
         const { scope } = selection;
         const discussion = 'discussionId' in selection;
         const id = discussion ? selection.discussionId : selection.executionId;
-        const matches = value.rows.filter(({ workload }) => workload.kind === scope.kind && workload.run_id === id
+        const matches = value.rows.filter(row => !discarded(row)).filter(({ workload }) => workload.kind === scope.kind && workload.run_id === id
           && (discussion ? workload.identity === 'discussion-' + id : !workload.identity.startsWith('discussion-')));
-        if (!value.complete || matches.length !== 1) throw unavailable('WORKLOAD_SELECTION_UNAVAILABLE');
+        if (!value.complete || matches.length !== 1) throw unavailable(selectionUnavailable);
         return { scope, workload: matches[0].workload };
       }).catch(error => {
         taskSelectors.current.delete(key);
@@ -111,7 +129,21 @@ export function useWorkloadExport({ run, local }: Operations, bind?: (requestId:
   async function prepare(input: ExportInput) {
     const result = await readPlan(input);
     if (!result) return false;
-    if (!result.plan) return start(result.item);
+    if (!result.plan) {
+      try {
+        return await start(result.item);
+      } catch (error) {
+        const { root, selection } = input;
+        if (root && onAbsent && error instanceof WorkloadRequestError && error.diagnostic.failure_code === selectionUnavailable) {
+          // Runner uses this code for incomplete discovery too. One inventory read separates removal from a failed lookup.
+          taskSelectors.current.delete(JSON.stringify([root, selection]));
+          const scope = 'selector' in selection ? selection.selector.scope : selection.scope;
+          const inventory = await readInventory(scope, root, result.item.requestId).catch(() => undefined);
+          if (inventory && absent(inventory, selection)) onAbsent(root, selection);
+        }
+        throw error;
+      }
+    }
     publishDecision({ ...result.item, plan: result.plan });
     return false;
   }

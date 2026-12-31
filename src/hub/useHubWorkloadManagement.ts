@@ -15,11 +15,11 @@ import { actionError, RunnerWorkloadAction } from './RunnerWorkloadAction';
 import type { RunnerWorkloadDelivery } from './RunnerWorkloadDelivery';
 import { methodLabels, mainWindow, showWorkloadManagement, syncWorkloadAppearance, workloadActionInput, workloadActionStart,
   workloadActionUpdate, workloadActionWindow, workloadResultEvent, type WorkloadActionInput,
-  type WorkloadActionStart, type WorkloadActionUpdate, type WorkloadResultNotice } from './workloadManagement';
+  type Identity, type WorkloadActionStart, type WorkloadActionUpdate, type WorkloadResultNotice } from './workloadManagement';
 
 export function useHubWorkloadManagement(log: HubLog, dispatch: DispatchNotification, { language, theme }: Appearance,
   delivery: Pick<RunnerWorkloadDelivery, 'deliverWorkloadAction' | 'recoveryTabs'>, select: (tab: string) => void, revise: ReviseHubOperation,
-  update: UpdateHubOperations, root: string | undefined, externalRunnerCount: number, runners: readonly RunnerView[]) {
+  update: UpdateHubOperations, onRemoved: (root: string, workloads: readonly Identity[]) => Promise<void>, root: string | undefined, externalRunnerCount: number, runners: readonly RunnerView[]) {
   const visible = useRef(runners);
   const watch = useRef<RecoveryWatch>();
   const previous = useRef('');
@@ -62,6 +62,7 @@ export function useHubWorkloadManagement(log: HubLog, dispatch: DispatchNotifica
     let live = true;
     const subscription = listen<WorkloadResultNotice>(workloadResultEvent, ({ payload }) => {
       if (!live || !Object.hasOwn(methodLabels, payload.method)) return;
+      if (root && payload.removed?.length) void onRemoved(root, payload.removed);
       const code = payload.code && /^[a-zA-Z0-9_]{1,128}$/.test(payload.code) ? payload.code : '';
       const success = ['success', 'settled', 'removed', 'already_absent', 'recovered'].includes(payload.outcome);
       void log.record({ component: 'workload', operation: payload.method, runner: '', target: '',
@@ -97,7 +98,7 @@ export function useHubWorkloadManagement(log: HubLog, dispatch: DispatchNotifica
       else if (popup) dispatch({ popup });
     }, { target: { kind: 'WebviewWindow', label: 'main' } });
     return () => { live = false; void subscription.then(stop => stop()).catch(() => {}); };
-  }, [log, dispatch]);
+  }, [log, dispatch, root, onRemoved]);
   useEffect(() => {
     if (!projectManagementAvailable()) return;
     const active = new Map<string, RunnerWorkloadAction>();

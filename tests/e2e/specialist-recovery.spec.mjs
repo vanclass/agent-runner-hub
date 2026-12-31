@@ -30,6 +30,15 @@ const tab = page => page.evaluate(key => JSON.parse(localStorage.getItem(key)).t
 const recoveries = page => page.evaluate(() => [...window.__nativeFixture.sessions].flatMap(([id, session]) =>
   (session.recoveries ?? []).filter(request => request.operation !== 'recovery.current')
     .map(request => ({ id, ...request }))));
+const exported = async page => {
+  const menu = await openTabMenu(row(page));
+  const item = menu.locator('[data-context-item="export"] .hub-context-menu-detail');
+  const label = await item.count() ? await item.textContent() : null;
+  await page.keyboard.press('Escape');
+  return label;
+};
+const manageable = page => page.addInitScript(() =>
+  Object.defineProperty(navigator, 'userAgent', { value: 'Windows desktop fixture' }));
 const order = page => page.evaluate(() => window.order.map(step => step.replace(/pty-(?!1$)\d+$/, 'replacement')));
 const delivered = page => page.evaluate(() => window.__nativeFixture.deliveredSets.map(item => [item.id, item.instruction]));
 
@@ -290,6 +299,41 @@ for (const plan of ['same', 'changed', 'registration']) test('Language Recover w
   // The Advisor allocation never stands in for the plan, and nothing is submitted again.
   expect(await recoveries(page)).toEqual([]);
   expect(await delivered(page)).toEqual([]);
+});
+
+test('Subagent export survives control loss, Recover and Restart', async ({ page }) => {
+  await manageable(page);
+  const context = contexts['subagent-run'], label = 'worker / worker_3';
+  await seed(page, [context]);
+  await connect(page, context);
+  await expect.poll(() => exported(page)).toBe(label);
+  await disconnect(page);
+  expect(await exported(page)).toBe(label);
+  await tabAction(row(page), 'recover');
+  await expect.poll(async () => (await recoveries(page)).length).toBe(1);
+  await expect.poll(async () => (await tab(page)).manualRecoveryRequired).toBeUndefined();
+  expect(await exported(page)).toBe(label);
+  const sessions = () => page.evaluate(() => [...window.__nativeFixture.sessions.keys()].at(-1));
+  const before = await sessions();
+  await tabAction(row(page), 'ready');
+  await expect.poll(sessions).not.toBe(before);
+  expect(await exported(page)).toBe(label);
+  expect(await delivered(page)).toEqual([]);
+});
+
+test('Language export keeps its Advisor through control loss and plan restoration', async ({ page }) => {
+  await manageable(page);
+  const { set } = await startDiscussion(page, (page, features) => languageBridge(page, features, [], true));
+  const id = await activePty(page), label = 'language_advisor / language_advisor_2';
+  await connect(page, { runMode: 'language-run', reference: advisor, disposition: 'in_use',
+    lifecycle: { run_mode: 'subagent-run', ownership: 'in_use', terminal: false } }, id);
+  await expect.poll(() => exported(page)).toBe(label);
+  await disconnect(page, id);
+  expect(await exported(page)).toBe(label);
+  set('recoverable', { next_action: 'resume', recoverable: true });
+  await tabAction(row(page), 'recover');
+  await expect.poll(async () => (await tab(page)).manualRecoveryRequired).toBeUndefined();
+  expect(await exported(page)).toBe(label);
 });
 
 test('Repeated Design conversations with large Korean replies stay usable', async ({ page }) => {

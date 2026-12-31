@@ -361,7 +361,7 @@ Unsettled ownership prevents data cleanup. No process-name/tree-wide cleanup is 
 
 ## Control loss recovery
 
-The Windows [control loss case](../../tests/native/webdriver/control-loss-recovery.mjs) uses `--case control-loss-recovery --producer-source <local-Runner-repository>`. Its [fixture](../../tests/native/webdriver/control-loss-bootstrap.py) seeds a Design discussion in a disposable Git Product and answers each turn with a controlled Advisor reply. After several turns the fixture sends one control line above the v1 limit while its Runner stays alive. The case checks the tab status, the tab menu, exit of the original process, the restored `run_id` and digest, and a following turn. It establishes no Provider behavior. The producer must be able to recover its own Design discussions.
+The Windows [control loss case](../../tests/native/webdriver/control-loss-recovery.mjs) uses `--case control-loss-recovery --producer-source <local-Runner-repository>`. Its [fixture](../../tests/native/webdriver/control-loss-bootstrap.py) seeds a Design discussion in a disposable Git Product and answers each turn with a controlled Advisor reply. After several turns the fixture sends one control line above the v1 limit while its Runner stays alive. The case checks the tab status and tab menu, then exports the discussion through the menu while control is disconnected and reads the published ZIP for its manifest identity and discussion history. It then recovers and checks exit of the original process, the restored `run_id` and digest, and a following turn. It establishes no Provider behavior. The producer must be able to recover its own Design discussions.
 
 ## Isolated view replacement
 

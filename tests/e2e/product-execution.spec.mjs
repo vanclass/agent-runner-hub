@@ -84,9 +84,36 @@ async function checkDiscussionExports(page, id, workload) {
     await expect.poll(exports).toHaveLength(count);
     expect((await exports()).at(-1).params.workload).toEqual(workload);
   }
+  // Runner withholds the checkpoint during turns and after some failures. The stored discussion stays exportable.
   await recoverDiscussion(page, id, null);
-  const menu = await openTabMenu(page.locator('.runner-row.active'));
-  await expect(menu.locator('[data-context-item="export"]')).toHaveCount(0);
+  await page.evaluate(async id => {
+    const f = window.__nativeFixture;
+    Object.assign(f.sessions.get(id).control, { state: 'disconnected', detail: 'Runner control frame exceeded v1 limit' });
+    await f.publish(id);
+  }, id);
+  const requests = method => page.evaluate(method => window.exportFixture.requests.filter(r => r.method === method).length, method);
+  const choose = async () => {
+    const menu = await openTabMenu(page.locator('.runner-row.active'));
+    const action = menu.locator('[data-context-item="export"]');
+    await expect(action).toContainText(workload.run_id);
+    await action.click();
+  };
+  await choose();
+  await expect.poll(() => requests('export.start')).toBe(4);
+  // Incomplete inventory cannot establish deletion. Complete inventory can.
+  for (const complete of [false, true]) {
+    await page.evaluate(complete => Object.assign(window.exportFixture, { inventory: [], complete }), complete);
+    const before = await requests('inventory');
+    await choose();
+    await expect.poll(() => requests('inventory')).toBe(before + 1);
+  }
+  await expect.poll(async () => {
+    const menu = await openTabMenu(page.locator('.runner-row.active'));
+    const count = await menu.locator('[data-context-item="export"]').count();
+    await page.keyboard.press('Escape');
+    return count;
+  }).toBe(0);
+  expect(await requests('export.start')).toBe(4);
 }
 
 async function setup(page) {
@@ -157,7 +184,7 @@ for (const mode of ['design-run', 'art-run']) {
     await expect.poll(() => deliveries(page, id)).toEqual({ work: [[padded, 0], ['Next', 0]], runs: [], brief: [] });
   });
 
-  test(mode + ' exports the live checkpoint and retires it after recovery', async ({ page }) => {
+  test(mode + ' exports the discussion through control loss until its deletion is confirmed', async ({ page }) => {
     await exportTransport(page, (page, _, options) => transport(page, undefined,
       { ...options, quick: true, brief: true, runResult: 'pending', workMode: 'succeeded', design: {} }));
     await configure(page);
@@ -204,7 +231,8 @@ for (const mode of ['design-run', 'art-run']) {
       control.typedRun.designRun = undefined;
       return [...evidence, read()];
     }, mode);
-    expect(result).toMatchObject([{ discussionId: 'd'.repeat(32) }, { executionId: 'e'.repeat(32) }, { executionId: 'e'.repeat(32) }, undefined]);
+    expect(result).toMatchObject([{ discussionId: 'd'.repeat(32) }, { executionId: 'e'.repeat(32) }, { executionId: 'e'.repeat(32) },
+      { executionId: 'e'.repeat(32) }]);
   });
 
   test(mode + ' recent export resolves the exact inventory selector', async ({ page }) => {

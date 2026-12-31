@@ -10,6 +10,13 @@ from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
+if __name__ == "__main__" and sys.argv[1:2] == ["manage"]:
+    # The production management owner binds its generation before any feature import.
+    # It reads the storage of the disposable conversation.
+    from runner.runtime.generation import main
+    sys.argv[sys.argv.index("--repo-root") + 1] = str(Path(__file__).resolve().parents[2] / "conversation")
+    raise SystemExit(main())
+
 from runner.cli import build_parser
 from runner.interactive.base import InteractiveBackendStartup
 from runner.interactive.bootstrap import run_interactive
