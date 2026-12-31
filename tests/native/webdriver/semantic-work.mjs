@@ -8,6 +8,7 @@ import { HubActions } from './hub-actions.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
 import { prepareRunnerToast, verifyRunnerToast } from './desktop-work-toasts.mjs';
 import { directPreference } from './provider-switch.mjs';
+import { sameInstallation } from './config-contract.mjs';
 
 async function quickDirect(browser, hub, connection, root) {
   const { admission, result } = await planRequest(browser, connection, { run_mode: 'pure-direct-run', root });
@@ -230,7 +231,7 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
     .find(row => row.dataset.runnerId === id)?.querySelector('.runner-name').textContent, connection.tab) : undefined;
   const originatingTab = connection.tab;
   const foregroundBefore = await nativeSnapshot?.();
-  if (followShape) assert.ok(await mountedRunner(browser, 'start-log-follow-trace'));
+  if (followShape) assert.ok(await mountedRunner(browser, 'start-log-follow-trace', retainedLine));
   if (followShape === 'wrapped') await hub.dom.click('.runner-composer .instruction-send');
   else await hub.submit(surface);
   const entered = presentation ? await geometry(browser) : undefined;
@@ -294,6 +295,11 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
     throw new UnverifiedObservation(error.message);
   });
   if (!submitted) throw new UnverifiedObservation('Original work admission was not observed; do not resubmit');
+  if (followShape && completed.outcome !== expectedOutcome) {
+    const trace = await mountedRunner(browser, 'finish-log-follow-trace');
+    throw new UnverifiedObservation(JSON.stringify({ outcome: completed.outcome, code: completed.code,
+      rendered: trace.filter(sample => sample.event === 'render').slice(0, 12) }));
+  }
   assert.equal(completed.outcome, expectedOutcome, 'Unexpected authoritative Work outcome');
   const settlement = { originalRequestId: submitted.id, started: completed.started_event_id,
     outcome: completed.outcome, workId: completed.work_id, identity };
@@ -437,12 +443,22 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
     assert.equal(buffer.viewportY, buffer.baseY, details);
     assert.ok(buffer.visible.split('\n').some(line => line.trim().replace(/^•\s*/, '') === reply),
       'Provider reply must remain visible. ' + details);
-    assert.ok(follow.some(sample => sample.event === 'render' && sample.tail && sample.viewportY === sample.baseY),
+    assert.ok(follow.some(sample => sample.event === 'render' && sample.tail && sample.viewportY === sample.baseY
+      && sample.rows === sample.availableRows && sample.tailRow === sample.rows - 3),
       'The rendered instruction tail was never visible at the bottom. ' + details);
+    assert.ok(follow.some(sample => sample.event === 'render' && sample.tail && sample.nextRow === sample.tailRow + 3
+      && sample.viewportY === sample.baseY && sample.nextRow === sample.rows - 2),
+      'Preparation did not follow the instruction on the expanded screen. ' + details);
   }
   const canonical = await terminal.canonicalRecords(connection);
   const scrollback = { rows: buffer.length, startupRetained: output.includes(retainedLine) };
-  if (!single) assert.ok(scrollback?.startupRetained, 'Original startup scrollback retained');
+  if (followShape) {
+    // Work start opens a new page. Check the previous page through expansion
+    // and the entire instruction in the new page below.
+    const growth = follow.find(sample => sample.event === 'resize' && sample.rows > follow[0].rows);
+    assert.ok(growth?.startupRetained, 'Startup scrollback lost during expansion: ' + JSON.stringify(growth));
+    if (!scrollback.startupRetained) assert.notEqual(follow.at(-1).page, growth.page, 'Expected work page rotation');
+  } else if (!single) assert.ok(scrollback.startupRetained, 'Original startup scrollback retained');
   const normalize = text => text.replace(/\s/g, '');
   const count = normalize(output).split(normalize(instruction)).length - 1;
   assert.equal(normalize(canonical.text).split(normalize(instruction)).length - 1, 1, 'Canonical instruction appears once');
@@ -521,13 +537,35 @@ export function semanticWorkCase(runnerRoot, workRoot, route = 'runner', present
     id: route === 'single-entry-fresh' ? 'single-entry-fresh-continuation'
       : followShape ? 'runner-log-follow-' + followShape : presentation ? id + '-presentation' : id,
     presentation: presentation ? 'nonactivating' : 'background',
-    configuredRunnerProfile: route === 'single-entry' || route === 'single-entry-fresh',
+    configuredRunnerProfile: !!followShape || route === 'single-entry' || route === 'single-entry-fresh',
     ready: browser => readyInstalledHub(browser, runnerRoot),
     async run(browser) {
       const hub = new HubActions(browser);
       try {
         await hub.addRunner();
         const connection = await visibleConnection(browser, runnerRoot);
+        if (followShape && connection.snapshot.observation?.run_mode === 'task-run') {
+          const preference = await directPreference(runnerRoot);
+          await hub.edit('mode', 'pure-direct-run');
+          await hub.wait(async () => {
+            const snapshot = await hub.observations.snapshot(connection);
+            if (snapshot.observation?.run_mode !== 'pure-direct-run') return false;
+            const root = await hub.field('directRoot');
+            return root && !root.disabled && !(await hub.observations.active()).controlBusy;
+          }, 'Pure Direct mode did not expose an editable Direct Root');
+          const current = await hub.observations.snapshot(connection);
+          if (!sameInstallation(current.observation.context_location?.path ?? '', preference.root))
+            await hub.edit('directRoot', preference.root);
+          await hub.wait(async () => {
+            const snapshot = await hub.observations.snapshot(connection);
+            if (snapshot.observation?.run_mode !== 'pure-direct-run' || snapshot.activity !== 'idle'
+              || !sameInstallation(snapshot.observation.context_location?.path ?? '', preference.root)
+              || !snapshot.observationCurrent || !executionReleased(snapshot)) return false;
+            connection.snapshot = snapshot;
+            return true;
+          }, 'Runner did not confirm Pure Direct for the viewport probe');
+          assert.deepEqual(await readFile(preference.file), preference.bytes, 'Saved Direct Root changed');
+        }
         return await semanticWork(browser, hub, connection, workRoot, route, presentation, undefined, { followShape });
       } finally { await stopWatching(browser); }
     },
@@ -537,10 +575,13 @@ export function semanticWorkCase(runnerRoot, workRoot, route = 'runner', present
       const composer = await hub.instructionState('runner');
       assert.ok(terminal.rect.width > 0 && terminal.rect.height > 100);
       assert.ok(composer.rect.top >= terminal.rect.bottom);
-      const rendered = await browser.execute(() => ({
-        visibility: getComputedStyle(document.querySelector('.terminal-host')).visibility,
-        semanticRenderers: document.querySelectorAll('.runner-semantic').length
-      }));
+      const rendered = await browser.execute(follow => {
+        const mixed = follow && document.querySelector('.mixed-output[aria-hidden="false"]');
+        const output = mixed || document.querySelector('.terminal-host');
+        const visible = output.checkVisibility({ visibilityProperty: true });
+        return { visibility: visible && (!mixed || mixed.innerText.includes('HUB_VIEWPORT_REPLY')) ? 'visible' : 'hidden',
+          semanticRenderers: document.querySelectorAll('.runner-semantic').length };
+      }, !!followShape);
       assert.deepEqual(rendered, { visibility: 'visible', semanticRenderers: 0 });
       return { terminal: terminal.rect, composer: composer.rect };
     }

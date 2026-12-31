@@ -1,4 +1,5 @@
-import { test, expect, transport, configure, create, activePty, useRunnerTestSettings } from './runner-test-setup.mjs';
+import { test, expect, transport, configure, create, activePty, useRunnerTestSettings,
+  enableGeometry as enableWindowsGeometry } from './runner-test-setup.mjs';
 import { chooseAppPreference } from './application-menu.mjs';
 import { tabAction } from './runner-tab-actions.mjs';
 
@@ -799,29 +800,7 @@ test('Independent roots stay separate and clipped durations sleep', async ({ pag
 });
 
 async function enableGeometry(page) {
-  await page.evaluate(async id => {
-    const fixture = window.__nativeFixture;
-    const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
-    let target, count = 0;
-    native.invoke = async (command, args) => {
-      if (command !== 'runner_terminal_geometry' || args.id !== id) return invoke(command, args);
-      const op = args.request.operation.split('.')[1];
-      const accepted = (transition_phase, fields) => ({ status: 'accepted', transition_phase, ...fields });
-      if (op === 'prepare') {
-        target = args.request;
-        const transition = (++count).toString(16).padStart(32, '0');
-        fixture.emit(id, '\x1b]6973;' + transition + '\x1b\\');
-        return accepted('preparing', { transition });
-      }
-      if (op === 'apply') return accepted('applying', { native_resize: 'submitted', remaining_ms: 4000 });
-      if (op === 'status') return accepted('applying', {
-        native_columns: target.columns, native_rows: target.rows, native_resize_settled: true });
-      if (op === 'finish') return accepted('finished');
-      throw new Error(op);
-    };
-    Object.assign(fixture.sessions.get(id).control, { terminalGeometrySupported: true, presentationGeneration: 1 });
-    await fixture.publish(id);
-  }, await activePty(page));
+  await enableWindowsGeometry(page);
   await expect.poll(() => page.evaluate(() => {
     const p = window.visibleSession.presentation;
     return p.terminal.rows === p.measuredGeometry().rows;

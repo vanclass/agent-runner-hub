@@ -1,6 +1,6 @@
 import { chooseQuick } from './quick-settings-actions.mjs';
 import { chooseAppPreference } from './application-menu.mjs';
-import { test, expect, useRunnerTestSettings, transport, configure, create, activePty } from './runner-test-setup.mjs';
+import { test, expect, useRunnerTestSettings, transport, configure, create, activePty, enableGeometry } from './runner-test-setup.mjs';
 
 useRunnerTestSettings();
 
@@ -303,6 +303,63 @@ test('Runner log follows new output until history is inspected and resumes on ad
     await terminal.press(prefix + 'Home'); await expect(latest).toBeVisible();
     await terminal.press(prefix + 'End'); await expect(latest).toHaveCount(0);
   }
+});
+
+const submissionCases = ['multiline', 'wrapped', 'late echo', 'batched preparation'];
+for (const shape of submissionCases) test('Windows composer expansion before echo ' + shape, async ({ page }) => {
+  await page.addInitScript(() => Object.defineProperty(navigator, 'userAgent', { value: 'Windows' }));
+  await transport(page, undefined, { work: true, auto: true });
+  await configure(page);
+  await create(page);
+  await chooseQuick(page, 'Run Mode', 'Task Run');
+  const id = await activePty(page);
+  await enableGeometry(page);
+  const lines = page.locator('.terminal-host .xterm-rows > div');
+  const compact = await lines.count();
+  const draft = page.locator('textarea[data-instruction]');
+  const text = 'Begin ' + (shape === 'wrapped' ? 'context words '.repeat(800) : 'context\n'.repeat(120)) + 'Tail';
+  await draft.fill(text);
+  await expect.poll(() => lines.count()).toBeLessThan(compact / 2);
+  const preparation = '\r\nPreparing\r\n\r\n';
+  await page.evaluate(({ shape, preparation }) => {
+    const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+    native.invoke = async (command, args) => {
+      if (command === 'runner_feature' && args.request.request?.operation === 'work.submit') {
+        const echo = args.request.request.instruction.replaceAll('\n', '\r\n');
+        const output = '\r\n' + echo + '\r\n' + (shape === 'batched preparation' ? preparation : '');
+        window.echo = () => window.__nativeFixture.emit(args.id, output);
+        if (shape !== 'late echo') window.echo();
+      }
+      return invoke(command, args);
+    };
+  }, { shape, preparation });
+  if (shape === 'wrapped') await page.locator('.instruction-send').click();
+  else await draft.press('Enter');
+  await expect.poll(() => lines.count()).toBeGreaterThanOrEqual(compact);
+  if (shape === 'late echo') {
+    await page.waitForFunction(() => !!window.echo);
+    await page.evaluate(() => window.echo());
+  }
+  const position = () => lines.evaluateAll(nodes => {
+    const rows = nodes.map(node => node.textContent.trim());
+    return { count: rows.length, tail: rows.findIndex(row => row.endsWith('Tail')),
+      preparation: rows.indexOf('Preparing') };
+  });
+  await expect(lines.filter({ hasText: 'Tail' })).toHaveCount(1);
+  if (shape !== 'batched preparation') {
+    const before = await position();
+    expect(before.tail).toBe(before.count - 2);
+    await page.evaluate(({ id, preparation }) => window.__nativeFixture.emit(id, preparation), { id, preparation });
+  }
+  await expect(lines.filter({ hasText: 'Preparing' })).toHaveCount(1);
+  const after = await position();
+  expect(after).toEqual({ count: after.count, tail: after.count - 5, preparation: after.count - 3 });
+  await page.locator('.xterm-helper-textarea').press('Control+Home');
+  await expect(lines.filter({ hasText: 'Begin' })).toHaveCount(1);
+  await page.evaluate(id => window.__nativeFixture.emit(id, 'Next\r\n'), id);
+  await expect(page.getByRole('button', { name: 'Jump to latest log' })).toBeVisible();
+  await page.locator('.xterm-helper-textarea').press('End');
+  await expect(lines.filter({ hasText: 'Next' })).toHaveCount(1);
 });
 
 for (const action of ['empty composer Enter', 'short instruction', 'multiline instruction', 'wrapped instruction', 'command']) {

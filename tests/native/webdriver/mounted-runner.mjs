@@ -337,8 +337,17 @@ export function mountedRunner(browser, operation, argument) {
             if (event === 'scroll' && prior?.event === 'scroll' && prior.draftLength === draftLength
               && prior.baseY - prior.viewportY === baseY - viewportY) return;
             const rendered = host.querySelector('.xterm-rows');
+            const lines = rendered.checkVisibility({ visibilityProperty: true }) ? [...rendered.children] : [];
+            const tailRow = lines.findIndex(line => line.textContent.includes('HUB_INSTRUCTION_TAIL'));
+            const nextRow = tailRow < 0 ? -1 : lines.findIndex((line, i) => i > tailRow && line.textContent.trim());
+            const availableRows = session.presentation.measuredGeometry()?.rows;
+            const buffer = terminal.buffer.active;
+            const startupRetained = event === 'resize' && Array.from({ length: buffer.length }, (_, i) => i)
+              .some(i => buffer.getLine(i)?.translateToString(true).includes(argument));
             const state = { event, viewportY, baseY, rows: terminal.rows,
-              draftLength, tail: rendered?.textContent.includes('HUB_INSTRUCTION_TAIL') ?? false };
+              startupRetained, page: session.presentation.pages.live?.key,
+              draftLength, tailRow, nextRow, availableRows, cursorY: terminal.buffer.active.cursorY,
+              tail: tailRow >= 0 };
             if (!prior || Object.keys(state).some(key => state[key] !== prior[key])) trace.push(state);
           };
           const listeners = [terminal.onScroll(() => mark('scroll')), terminal.onResize(() => mark('resize')),

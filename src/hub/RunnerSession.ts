@@ -475,6 +475,7 @@ export class RunnerSession {
     this.parsed = this.terminal.onWriteParsed(() => this.protocolChanged());
     this.submission = new RunnerTabSubmission(this.control, this.references, this.input, this.presentation,
       this.process, this.quick.restoration, {
+        fitBeforeInstruction: () => this.geometry.fitBeforeInstruction(),
         checkpoint: () => this.checkpoint(),
         delivery: instruction => this.actions.delivery(instruction),
         read: () => ({

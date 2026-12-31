@@ -23,6 +23,7 @@ type SubmissionDestination = ReturnType<typeof submissionDestination>;
 type SubmissionView = Pick<RunnerView, 'status' | 'closing' | 'draft' | 'submitting' | 'detail' | 'name'>;
 
 type SubmissionHost = {
+  fitBeforeInstruction(): Promise<void>;
   checkpoint(): Promise<void>;
   delivery(instruction: boolean): 'available' | 'pending' | 'blocked' | 'unavailable';
   read(): { view: SubmissionView; disposed: boolean; connected: boolean; presentationTransferred: boolean };
@@ -277,6 +278,7 @@ export class RunnerTabSubmission {
         checkpointing = true;
         await this.host.checkpoint();
         checkpointing = false;
+        if (!command && revision === this.draftRevision) await this.host.fitBeforeInstruction();
         if (this.host.delivery(!command) !== 'available' || !same(input.connection, this.control.authenticatedConnection))
           throw new HubError(msg('runtime.session.ownershipChanged'));
         await this.deliverSubmission(intent, destination, captured, selection, input,

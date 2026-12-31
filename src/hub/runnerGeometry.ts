@@ -243,7 +243,8 @@ type FitSession = { disposed: boolean; closing?: boolean; running: boolean; pty?
 
 export class RunnerGeometry {
   private openingGeometry = false;
-  private fitting = false;
+  private activeFit?: Promise<void> | 'legacy';
+  private get fitting() { return this.activeFit !== undefined; }
   private attached = false;
   private fitTimer?: ReturnType<typeof setTimeout>;
   private fitPending = false;
@@ -299,6 +300,19 @@ export class RunnerGeometry {
     this.geometryObservation = observationSerial;
   }
 
+  async fitBeforeInstruction() {
+    // ConPTY growth adds empty rows below the cursor. Let the echo use the
+    // expanded screen, even if the fit for the tall draft is still running.
+    if (!this.transition || !this.attached) return;
+    if (this.activeFit) await this.activeFit;
+    if (!this.attached || this.suspension) return;
+    const size = this.presentation.measuredGeometry();
+    if (!size || size.rows <= this.terminal.rows) return;
+    this.cancelScheduledFit();
+    this.fitAttached(size);
+    await this.activeFit;
+  }
+
   private scheduleFit() {
     const { disposed, closing } = this.session();
     if (!this.attached || disposed || closing || this.openingGeometry) return;
@@ -309,10 +323,10 @@ export class RunnerGeometry {
       else this.fitAttached();
     }, 60);
   }
-  private fitAttached() {
+  private fitAttached(measured?: Size) {
     const session = this.session();
     if (session.disposed || session.closing || this.openingGeometry || this.fitting) return;
-    const size = this.presentation.measuredGeometry();
+    const size = measured ?? this.presentation.measuredGeometry();
     if (!size) return;
     const sameSize = size.cols === this.terminal.cols && size.rows === this.terminal.rows;
     const pty = session.running ? session.pty : undefined;
@@ -328,11 +342,10 @@ export class RunnerGeometry {
         return;
       }
       this.deferredGeometry = false;
-      this.fitting = true;
-      void this.resizeCoordinated(this.transition, pty, presentationGeneration, size);
+      this.activeFit = this.resizeCoordinated(this.transition, pty, presentationGeneration, size);
       return;
     }
-    this.fitting = true;
+    this.activeFit = 'legacy';
     // Finish writes already queued in xterm before changing its geometry.
     this.terminal.write('', () => { void this.resizeAttached(pty); });
   }
@@ -354,7 +367,7 @@ export class RunnerGeometry {
     }
   }
   private fitFinished() {
-    this.fitting = false;
+    this.activeFit = undefined;
     if (this.fitPending && this.fitTimer === undefined) this.scheduleFit();
     this.fitPending = false;
   }
