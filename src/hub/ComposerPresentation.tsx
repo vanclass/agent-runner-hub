@@ -22,7 +22,11 @@ export function ComposerPresentation({ text, compact = false, className = '', ch
       const base = line * input.rows + 2 * parseFloat(style.paddingTop);
       const row = workspace.querySelector<HTMLElement>('.xterm-rows > div');
       const logLine = row?.getBoundingClientRect().height || line;
-      const siblings = Array.from(workspace.children).filter(n => n !== area && n !== output);
+      // The log wrapper flexes with the output while activity is visible.
+      // Only its non-output children consume fixed space beside the composer.
+      const siblings = Array.from(workspace.children)
+        .flatMap(child => child.matches('.workspace-log-area') ? Array.from(child.children) : [child])
+        .filter(child => child !== area && child !== output);
       const occupied = siblings.reduce((height, sibling) => {
         const { marginTop, marginBottom } = getComputedStyle(sibling);
         return height + sibling.getBoundingClientRect().height + parseFloat(marginTop) + parseFloat(marginBottom);

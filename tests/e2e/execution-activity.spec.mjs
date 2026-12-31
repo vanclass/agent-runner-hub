@@ -2,6 +2,8 @@ import { test, expect, transport, configure, create, activePty, useRunnerTestSet
   enableGeometry as enableWindowsGeometry } from './runner-test-setup.mjs';
 import { chooseAppPreference } from './application-menu.mjs';
 import { tabAction } from './runner-tab-actions.mjs';
+import { testBrowser } from './test-browser.mjs';
+import { HubActions } from '../native/webdriver/hub-actions.mjs';
 
 useRunnerTestSettings();
 
@@ -81,6 +83,19 @@ test.beforeEach(async ({ page }, info) => {
 });
 
 const show = (page, mode, stream) => page.evaluate(args => window.showActivity(...args), [mode, stream]);
+test('Active Runner keeps staged attachments visible and removable', async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 700 });
+  await show(page, 'single');
+  await expect(page.locator('.execution-activity')).toBeVisible();
+  const hub = new HubActions(testBrowser(page, expect));
+  await hub.attachments.dropPaths('runner', ['/fixture/active.txt']);
+  const tile = page.locator('.runner-composer .attachment-chip');
+  await expect(tile).toBeInViewport({ ratio: 1 });
+  await tile.hover();
+  await tile.locator('.attachment-remove').click();
+  await expect(tile).toHaveCount(0);
+});
+
 const clocks = page => page.evaluate(() => window.clocks.size);
 const measure = page => page.evaluate(() => {
   const rect = selector => document.querySelector(selector)?.getBoundingClientRect();

@@ -1,0 +1,54 @@
+# Task Report
+
+## Task Info
+- Task Number: 985
+- Task Title: Restore attachment visibility during active Runner work
+- Task Title (KR): Runner 실행 중 첨부 항목 표시 복구
+- Summary: Fixed hidden tiles and confirmed active delivery from Windows Shell drops and clipboard paste. Standalone Explorer remains unverified.
+- Summary (KR): 실행 중 숨겨진 첨부 타일을 복구하고 Windows 셸 드롭과 클립보드 붙여넣기 후 전달을 확인했습니다. 독립 탐색기 창은 미검증입니다.
+
+## Purpose
+The original reported problem was that files could not be registered while Runner was working.
+Task 984 implemented attachment-bearing steering and demonstrated actual model consumption through the integrated Hub and Runner. Physical Windows file drops, system clipboard image paste and visible foreground interaction remained unverified because the foreground fixture required committed frontend inputs.
+Close the remaining user-observable acceptance gap using the published implementation.
+
+## Work
+- On task 984, files registered during active work but the tiles and remove buttons disappeared until activity ended. The flexible workspace-log-area wrapped both output and execution activity. ComposerPresentation counted the entire wrapper as occupied space, leaving a zero-height reference area.
+- 984 버전에서 실행 중에도 파일이 등록됐지만 작업이 끝날 때까지 타일과 제거 버튼이 보이지 않았습니다. 로그와 실행 상태를 감싼 가변 영역 전체를 고정 높이로 계산해 첨부 공간이 0이 됐습니다.
+- Changed src/hub/ComposerPresentation.tsx to measure the wrapper's non-output children alongside other fixed siblings. Both composers retain the log reserve, editor and attachment scrolling. Added a visible-tile and hover-removal regression in tests/e2e/execution-activity.spec.mjs. Runner, admission, routing, FIFO, registration, ownership and presentation of diagnostics are unchanged.
+- 공용 작성기에서 출력 외의 하위 요소만 차감합니다. 두 작성기의 로그 여백과 독립 스크롤을 유지하고 타일 노출 및 마우스 제거 회귀 검사를 추가했습니다. Runner와 접수·배정·순서·등록·소유권·진단 계약은 그대로입니다.
+- Workspace AgentRunnerHub/PROJECT_POLICY_INDEX.md checked. No retrieval or Runner request change triggered its leaf. No specification impact. docs/implementation_specs/IMPLEMENTATION_SPEC_INDEX.md and runner_terminals.md already describe bounded sizing and separate reference scrolling. The change restores that behavior.
+- 프로젝트 정책 색인을 확인했습니다. 조회·요청 경로 변경이 없어 추가 정책은 적용되지 않았습니다. 기존 명세의 높이 제한과 첨부 영역 스크롤을 복구해 명세 변경은 없습니다.
+
+## Validation
+- Windows 11 Pro 26200 x64, 120 DPI, WebView2 159.0.4402.78. Installed D:/Codex/agent-workspace Runner at workspace HEAD a1ca18b0a5ff9febe4388407b6df42488145df9e, Codex Pure Direct, saved Direct Root. Both focus-required Tauri probes used session 1 generation 2 in separate fresh profiles. Setup used the existing driver for configuration and initial work only. Attachment gestures and follow-up submission used Runner Computer Use, with trusted event observations, visible WebView captures and authenticated Work snapshots.
+- Windows 11 실제 데스크톱에서 설치된 Runner와 별도 프로필 두 개를 사용했습니다. 드라이버로 설정 및 최초 작업을 준비하고 첨부·후속 전송은 Windows 입력으로 수행했습니다. 신뢰된 이벤트, 표시 화면, 인증된 Work 관찰을 대조했습니다.
+- Published 5bcac95c3435a310b0aed955aba06017966f74e1. tests/native/foreground/source.mjs verified HEAD, exact file set and blobs before and after build. Frontend SHA256 92781d2579863650b729a30ca5dc104a4777a98e2956cb2c9a9d870247cc07ec. Plain visible fixture PID 15620, web-app-native.exe SHA256 45d339ba7bb9e2517ed8bd89e46bc179574e50b5cd7521d68f4465cff2e8900f, no listener, clean exit, readiness only. Interactive probe PID 25336 HWND 107355540 SHA256 8ac9cc9d90c2e208cb7283474f5deb86956ce798d4c755fb50aae2100b8c7e07.
+- 게시본의 빌드 전후 HEAD·입력 목록·바이트를 검증했습니다. 일반 창에서는 준비와 정상 종료만 확인했고 같은 프런트엔드의 별도 표시 프로브에서 실제 입력을 수행했습니다.
+- Baseline execution 2273d9ea6eef47599fa33e51e50f346e event 3. Native file drops on the textarea and log plus Ctrl+V created four hidden items. Enter registered 5918dee439b540b0a39e9b4d05c9f709 and d7069c2561724afe84cbcb1b7b3a7c03 before the deliberate missing-file rejection. Draft retained. Single Entry showed its own items. Active registration worked, visible acceptance failed.
+- 기존 실행에서 작성기와 로그 드롭 및 붙여넣기로 네 항목이 생겼지만 보이지 않았습니다. 두 파일 등록 후 의도적으로 경로를 바꾼 파일이 거절됐고 초안은 유지됐습니다. 단일 입력은 정상 표시됐습니다.
+- Corrected isolated validation commit 29f8b355ca004a666c638c36ccef4c66d8208309 matched both edited files byte for byte. Same source checks, frontend SHA256 1ec175da8b69c975fd6c7c61a9e72e3b69ed6e4fd034deb3aa3643eae8cc954b. Probe 6e884c04-ecc6-4f7b-af11-538f4caa9fe5, PID 36780 HWND 68624194. Live executable SHA256 8e8ea9fec3b1fb482c9aa8d696ded2cd605e46f43689cddb2a6cab6014e96bc6 matched the built image.
+- 수정본은 격리 저장소에서만 커밋했고 변경 파일 원본과 바이트가 일치했습니다. 동일한 소스 검증을 거쳐 실행 중인 창과 빌드 파일의 해시를 대조했습니다.
+- Physical source on both builds was Windows IExplorerBrowser / SHELLDLL_DefView in a dedicated STA process PID 33572 HWND 437914052. Verified process creation identity, folder items and selection with UI Automation. Cross-window pointer drags produced trusted WebView drops. Initial baseline LOST_FOCUS was uncertain, no observed drop. WRONG_POINTER_WINDOW was not issued. Reacquired and used unobstructed endpoints with fresh selections. Original diagnostics remain in execution 8c79557106b04cce9853e6dc236776fb, Computer Use owner e2644cec7cf346479ce16f9b221610bb.
+- 두 버전 모두 별도 프로세스의 실제 Windows 탐색기 셸 보기를 사용했습니다. 처음에는 포커스 상실로 결과가 불확실했고 가려진 지점에는 입력되지 않았습니다. 대상 재확인 후 가리지 않은 위치로 새 선택을 끌어 실제 드롭을 확인했습니다.
+- Corrected Runner 1 tab 5c23740f-66ff-4737-9342-6dbfc14d4d17, execution 177cf930ea85405db667787e71d574f5, event 3, api:34. While Running, alpha985.txt dropped on the textarea, beta985.txt and missing985.txt on the log. All three tiles appeared. Typed Reply ACK985 and pasted a 90×60 blue bitmap with a gold circle from the system clipboard via Ctrl+V. Trusted paste carried one image and the visible thumbnail matched. Clipboard restored.
+- 수정 후 실행 중 작성기에 파일 하나, 로그에 두 개를 끌어 세 타일을 확인했습니다. 문구를 입력하고 시스템 클립보드의 파란 배경과 금색 원을 붙여넣었습니다. 실제 이미지 한 개와 같은 미리보기가 나타났고 클립보드를 복구했습니다.
+- Renamed missing985.txt after drop. Enter preserved Reply ACK985 and all four tiles, including the image after its display number changed from 4 to 8. One expandable Runner incident, no repeated terminal error. Full detail was “Instruction not sent. Attachment registration did not complete. Instruction unsent; completed receipts retained. references.register · rejected · D:\Codex\agent-workspace\runs\workloads\task-run\AgentRunnerHub\985\task-985\temp\fg\985\a\source985\missing985.txt · REFERENCE_PATH_UNAVAILABLE”. No follow-up Work admitted. This incident remained dismissible after successful retry.
+- 드롭 후 이름을 바꾼 파일에 대해 위 경로와 오류 코드가 펼침 알림 한 곳에 표시됐습니다. 터미널 중복 오류나 후속 접수 없이 문구와 네 항목이 남았습니다. 이미지 표시 번호는 4에서 8로 바뀌었습니다. 성공 후 기존 알림은 직접 닫았습니다.
+- Clicked × on the missing file and Send. The two earlier receipts were reused. Exact instruction match, ordered registration and api:89 direct_input result were alpha985.txt d90d716e36b941e195d08870da9827d5, beta985.txt cf997222f27e48ce813eb1b51a28fa6e, clipboard PNG b5cd1edba0694f35abd975348b6a9b37. Delivered pending confirmation then terminal delivered, confirmed true, same execution, turn 01a2cd84-4bc0-7292-b850-c1c91a24f7b0, no predecessor. ACK985 visible, Pure Direct completed, selection cleared and only page 1 remained. The interrupted sleep command itself showed incomplete. Reused report_984's model-content and unchanged native transport evidence.
+- 실패한 타일만 제거하고 전송했습니다. 앞선 두 ID를 재사용해 파일 두 개와 PNG 순서로 원문과 함께 전달이 확정됐습니다. 대기 명령은 미완료로 표시됐지만 기존 실행은 ACK985 응답 후 성공했고 선택은 비워졌으며 페이지는 하나였습니다. 모델 내용 확인은 984의 기존 증거를 사용했습니다.
+- Only a deliberate second execution 9d0b011705a64f0094e9e7a9841d06e4 (api:111, event 11) added page 2. During that work one three-item drop on Single Entry's log displayed beta985.txt, folder985 and alpha985.txt once each. Runner remained empty and returning showed the same three tiles. Single Entry was checked for staging and isolation only.
+- 별도로 시작한 두 번째 실행에서만 2페이지가 생겼습니다. 실행 중 단일 입력 로그에 두 파일과 폴더를 한 번에 드롭했습니다. 각 항목이 하나씩 보였고 Runner 작성기는 비어 있었으며 탭 복귀 후 세 항목이 유지됐습니다.
+- Focused Chromium test “Active Runner keeps staged attachments visible and removable” reproduced intersection ratio 0. Corrected test passed at full visibility after hovering before clicking the hover-only remove button. Cold Vite starts hit locator.fill's 10 s AgentRunner location timeout. A temporary 60 s action budget allowed diagnosis and was removed. Final --retries=1 reported one flaky pass after setup timeout. Tauri frontend builds and ordinary library checks passed with Vite chunk warnings. Localized LF diffs, UTF-8 and unchanged Korean comment bytes verified.
+- Chromium 회귀 검사에서 수정 전 노출률 0을 재현했고 수정 후 전체 노출과 마우스 제거가 통과했습니다. 초기 로딩 시간 초과 때문에 진단 중에만 대기 시간을 늘렸습니다. 최종 설정은 재시도에서 통과해 flaky로 분류됐습니다. 빌드 성공과 한글 주석·UTF-8·LF 보존을 확인했습니다.
+
+- Second execution settled succeeded on its own. Both probe processes exited 0 after input release. Source helper exited and both clipboard checks restored the prior clipboard. Read recovery in the task root — rg on tests/native/webdriver/*steer*, reports/report_98[34].md and src-tauri/src/desktop_terminal* returned Windows 123 (invalid filename syntax). Get-Content src-tauri/src/desktop_terminal/installation.rs returned PathNotFound. Used scoped searches and desktop_terminal/runner.rs instead. Get-ChildItem local/native-foreground/target returned PathNotFound before build creation. Get-Command cargo failed on PATH, resolved by managed Tauri preparation.
+- 두 번째 실행도 정상 종료됐고 입력 해제 후 두 프로브의 종료 코드는 0입니다. 셸 도우미가 종료됐고 클립보드는 두 번 모두 복구됐습니다. 잘못된 검색 경로와 빌드 전 경로 부재는 실제 경로 확인과 관리형 빌드로 해결했습니다.
+
+## Findings
+- Automatic review blocked recursive cleanup of the isolated validation clone under temp/fg/985/candidate as “blocked by policy”. It remains ignored in task scratch for worktree disposal. Individually removed the test inputs and capture.
+- 자동 검토에서 격리 검증 저장소의 재귀 삭제를 차단했습니다. 작업 트리 정리 대상인 임시 경로에 남았으며 입력 파일과 캡처는 개별 삭제했습니다.
+- Active registration and visible staging are resolved on the exercised Windows Shell and clipboard paths. Standalone explorer.exe remains unverified. The /separate launcher PID 41244 exited and delegated the folder window. Its host was outside the captured process, so no input or close was sent to it. A dedicated Explorer process or isolated desktop would be needed to verify that exact source.
+- 실제 셸 보기와 클립보드 경로에서 실행 중 등록 및 표시 문제는 해결됐습니다. 독립 탐색기는 실행 프로세스가 종료되고 다른 프로세스가 창을 맡아 입력하거나 닫지 않았습니다. 해당 출발점 자체의 검증에는 전용 프로세스 또는 격리 데스크톱이 필요합니다.
+- After switching back from Single Entry, a separate text-only request to finish the second execution early was blocked with “Runner input ownership changed”. The draft stayed intact with no new Work. Reviewed instructionRoute.ts, runnerWork.ts and RunnerTabSubmission.ts. The snapshot did not establish which ownership check fired. No replay or guard change. Investigate with route and connection observations across tab return if this recurs.
+- 단일 입력에서 돌아온 후 두 번째 실행을 일찍 끝내기 위한 별도 텍스트 요청은 소유권 변경으로 차단됐습니다. 초안은 유지됐고 새 접수는 없었습니다. 어느 보호 조건이 작동했는지 특정할 수 없어 재전송하거나 조건을 변경하지 않았습니다. 재발 시 탭 전환 전후의 연결과 전달 경로를 비교할 필요가 있습니다.
