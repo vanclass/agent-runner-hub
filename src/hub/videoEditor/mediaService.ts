@@ -78,6 +78,9 @@ export class VideoMedia {
   open(title: string, filter: string) {
     return this.request<MediaOpen | null>({ kind: 'open', title, filter });
   }
+  openLaunch() {
+    return this.request<MediaOpen>({ kind: 'open_launch' });
+  }
   openDrop(path: string) {
     return this.request<MediaOpen>({ kind: 'open_drop', path });
   }

@@ -5,7 +5,7 @@ use tauri::{Manager, Runtime, Window};
 
 const FILE_NAME: &str = "runner-installation-root";
 
-fn read_location(root: &Path) -> io::Result<Option<String>> {
+pub(crate) fn read_location(root: &Path) -> io::Result<Option<String>> {
     match fs::read_to_string(root.join(FILE_NAME)) {
         Ok(location) if !location.trim().is_empty() => Ok(Some(location)),
         Ok(_) => Err(io::Error::new(io::ErrorKind::InvalidData, "The saved Runner location is empty")),

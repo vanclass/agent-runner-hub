@@ -1,7 +1,7 @@
 import { test, expect } from '../../.project-config/managed/web-app-testing/fixture.mjs';
 import { appItem, appTrigger, chooseAppPreference, openAppEntry } from './application-menu.mjs';
 
-async function simulateMedia(page, status = 'ready', originalStreamCopy = false) {
+async function simulateMedia(page, status = 'ready', originalStreamCopy = false, standalone = false) {
   await page.addInitScript(() => {
     // Playback events are controlled here. Windows WebView2 and the service have separate checks.
     Object.defineProperty(navigator, 'userAgent', { value: 'Windows Hub renderer fixture' });
@@ -42,9 +42,16 @@ async function simulateMedia(page, status = 'ready', originalStreamCopy = false)
     };
     media.load = function() {};
   });
-  await page.goto('/tests/fixtures/hub.html?drag');
-  await expect(appTrigger(page, 'tools')).toBeVisible();
-  await page.evaluate(({ initialStatus, originalStreamCopy }) => {
+  if (!standalone) {
+    await page.goto('/tests/fixtures/hub.html?drag');
+    await expect(appTrigger(page, 'tools')).toBeVisible();
+  }
+  const install = ({ initialStatus, originalStreamCopy, standalone }) => {
+    if (standalone) {
+      window.__VIDEO_EDITOR__ = true;
+      window.isTauri = true;
+      window.__TAURI_INTERNALS__ = { transformCallback: () => 0, invoke: async () => 0 };
+    }
     const bridge = window.__TAURI_INTERNALS__;
     const invoke = bridge.invoke;
     bridge.convertFileSrc = key => 'asset-fixture:' + key;
@@ -73,6 +80,10 @@ async function simulateMedia(page, status = 'ready', originalStreamCopy = false)
       case 'open_drop':
         if (action.path.endsWith('broken.mp4')) throw { code: 'SOURCE_INVALID' };
       // Falls through to the same inspected source shape as the chooser.
+      case 'open_launch':
+        if (action.kind === 'open_launch' && window.corruptLaunch) return { preview: null, media: reply(null, { ok: false,
+          error: { phase: 'probe', code: 'PROCESS_FAILED', native_classification: 'exit_nonzero' } }) };
+      // Fall through for valid launch selections.
       case 'open': return {
         preview: { assetKey: 'video-fixture-' + window.mediaCalls.length, name: action.path?.split('/').at(-1) ?? 'clip.mkv' },
         media: reply({ metadata: { start: 6.979, duration: 6.021, sha256: 'a'.repeat(64) },
@@ -124,8 +135,37 @@ async function simulateMedia(page, status = 'ready', originalStreamCopy = false)
       default: throw Error('Unrecognized fixture command');
       }
     };
-  }, { initialStatus: status, originalStreamCopy });
+  };
+  const options = { initialStatus: status, originalStreamCopy, standalone };
+  if (standalone) {
+    await page.addInitScript(install, options);
+    await page.goto('/');
+  } else await page.evaluate(install, options);
 }
+
+test('standalone explains a rejected launch and permits a new selection', async ({ page }) => {
+  await page.addInitScript(() => { window.corruptLaunch = true; });
+  await simulateMedia(page, 'ready', false, true);
+  await expect(page.locator('.video-editor-issue')).toContainText('Choose a readable local video');
+  await page.locator('.video-editor-open').click();
+  await expect(page.locator('.video-editor-source')).toHaveText('clip.mkv');
+  await expect(page.locator('.video-editor-issue')).toHaveCount(0);
+});
+
+test('standalone opens the launch selection once, plays and keeps replacements paused', async ({ page }) => {
+  await simulateMedia(page, 'ready', false, true);
+  const dialog = page.locator('dialog.video-editor[open]');
+  const video = dialog.locator('.video-editor-stage video');
+  await expect(video).toHaveJSProperty('paused', false);
+  await expect(page.locator('.shell-body, :modal')).toHaveCount(0);
+  expect(await dialog.evaluate(d => d.clientWidth === innerWidth && d.clientHeight === innerHeight)).toBe(true);
+  await dialog.locator('.video-editor-eject').click();
+  await dialog.locator('.video-editor-open').click();
+  await expect(video).toHaveJSProperty('paused', true);
+  await dialog.locator('.settings-close').click();
+  await expect.poll(() => page.evaluate(() => window.mediaCalls.map(c => c.kind)))
+    .toEqual(['status', 'open_launch', 'release', 'open', 'hide']);
+});
 
 async function staged(page, unavailable = false, earlyExact = false) {
   await simulateMedia(page);

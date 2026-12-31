@@ -2,6 +2,7 @@ mod asset;
 mod exports;
 mod inspection;
 mod service;
+pub(crate) mod standalone;
 #[cfg(test)]
 mod tests;
 
@@ -87,6 +88,7 @@ pub enum Action {
     Status { location: String },
     Install { authorized: bool },
     Open { title: String, filter: String },
+    OpenLaunch,
     OpenDrop { path: PathBuf },
     Analyze { asset_key: String, capability: String },
     Save { title: String, asset_key: String, ranges: Vec<Range>, mode: ExportMode, output_format: String },
@@ -129,6 +131,8 @@ impl Editor {
     }
 
     fn execute<R: Runtime>(&self, window: &WebviewWindow<R>, id: String, action: Action) -> Result<Value, Failure> {
+        self.ensure_running()?;
+        let launch = window.try_state::<standalone::Launch>();
         match action {
             Action::Status { location } => {
                 let mut session = self.session.lock().unwrap();
@@ -137,7 +141,13 @@ impl Editor {
                     return Err(Failure::new("EDITOR_ALREADY_OPEN", "Close the other video editor before opening a new one."));
                 }
                 *self.drop_selection.lock().unwrap() = None;
-                let service = Service::resolve(&location)?;
+                let service = if let Some(launch) = &launch {
+                    let root = launch.location.as_deref().ok_or_else(||
+                        Failure::new("MEDIA_SERVICE_MISSING", "Configure Runner in AgentRunnerHub."))?;
+                    Service::resolve(root).map_err(|error| Failure::new("MEDIA_SERVICE_MISSING", error.detail))?
+                } else {
+                    Service::resolve(&location)?
+                };
                 if let Some(current) = session.as_mut() {
                     if current.source.is_some() && !current.service.same_installation(&service) {
                         return Err(Failure::new("EDITOR_INSTALLATION_CHANGED", "Restore the original Runner or close the video."));
@@ -155,6 +165,16 @@ impl Editor {
                 let mut session = self.active(&id)?;
                 self.check(session.as_mut().unwrap(), Operation::Install { authorized })
             }
+            Action::OpenLaunch => {
+                let mut session = self.active(&id)?;
+                let current = session.as_mut().unwrap();
+                if !self.drop_selection.lock().unwrap().as_ref().is_some_and(|s| s.session_id == id) {
+                    return Err(Failure::new("EDITOR_CLOSED", "Wait for media readiness."));
+                }
+                let path = launch.and_then(|state| state.path.lock().unwrap().take())
+                    .ok_or_else(|| Failure::new("SOURCE_INVALID", "No launch selection."))?;
+                self.open(current, standalone::local_file(&path)?)
+            }
             Action::Open { title, filter } => {
                 // The native chooser owns selection.
                 drop(self.active(&id)?);
@@ -162,6 +182,7 @@ impl Editor {
                     .set_title(title).add_filter(filter, asset::EXTENSIONS).blocking_pick_file();
                 let Some(selection) = selection else { return Ok(Value::Null) };
                 let path = selection.into_path().map_err(|error| Failure::new("SOURCE_INVALID", error.to_string()))?;
+                let path = if launch.is_some() { standalone::local_file(&path)? } else { path };
                 let mut session = self.active(&id)?;
                 self.open(session.as_mut().unwrap(), path)
             }
@@ -170,7 +191,8 @@ impl Editor {
                 let selected = self.drop_selection.lock().unwrap().as_mut()
                     .and_then(|drop| drop.take(&id, &path))
                     .ok_or_else(|| Failure::new("DROP_NOT_ADMITTED", "Drop the video file into the active editor again."))?;
-                self.open(session.as_mut().unwrap(), selected)
+                let path = if launch.is_some() { standalone::local_file(&selected)? } else { selected };
+                self.open(session.as_mut().unwrap(), path)
             }
             Action::Analyze { asset_key, capability } => self.analyze(&id, &asset_key, &capability),
             Action::Save { title, asset_key, ranges, mode, output_format } =>
@@ -181,6 +203,9 @@ impl Editor {
                 Ok(Value::Null)
             }
             Action::Resume { location } => {
+                if launch.is_some() {
+                    return Err(Failure::new("EDITOR_CLOSED", "Only embedded sessions can resume."));
+                }
                 let session = self.active(&id)?;
                 let service = &session.as_ref().unwrap().service;
                 let valid = service.reusable(&location);
@@ -193,6 +218,10 @@ impl Editor {
             Action::CancelExport { job } => self.exports.cancel(window.app_handle(), job),
             Action::ExportFolder { job } => self.exports.folder(job),
             Action::Hide => {
+                if launch.is_some() {
+                    window.close().map_err(|e| Failure::new("EDITOR_CLOSED", e.to_string()))?;
+                    return Ok(Value::Null);
+                }
                 let session = self.session.lock().unwrap();
                 if session.as_ref().is_some_and(|current| current.id == id) {
                     *self.drop_selection.lock().unwrap() = None;

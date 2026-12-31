@@ -49,6 +49,8 @@ mod native_automation_macos;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(all(windows, target_arch = "x86_64", feature = "desktop-terminal", feature = "native-io"))]
+    let launch = video_editor::standalone::selection(std::env::args_os().skip(1));
     let context = tauri::generate_context!();
     #[cfg(all(feature = "native-webdriver", debug_assertions, any(target_os = "windows", target_os = "macos")))]
     let probe_port = {
@@ -74,6 +76,10 @@ pub fn run() {
     let builder = video_editor::configure(builder);
     #[cfg(all(feature = "native-webdriver", debug_assertions, any(target_os = "windows", target_os = "macos")))]
     let builder = builder.plugin(tauri_plugin_wdio_webdriver::init_with_port(probe_port));
+    #[cfg(all(windows, target_arch = "x86_64", feature = "desktop-terminal", feature = "native-io"))]
+    if let Some(path) = launch {
+        return video_editor::standalone::run(builder, context, path);
+    }
     #[cfg(all(feature = "desktop-terminal", any(target_os = "windows", target_os = "macos")))]
     let (builder, context) = {
         let mut context = context;

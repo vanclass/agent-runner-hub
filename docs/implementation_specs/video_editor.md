@@ -6,9 +6,17 @@ Tools > Video Editor in either menu layout mounts a single workspace on first us
 
 Initial status binds the native session to the resolved Runner and supplies extensions and inspection capabilities. On reopen, the same session can restore drop admission without running status again when readiness succeeded and the installation and media file metadata still match. These observations only guide reuse. Runner verifies actual media operations. If the selected installation changes, the user can restore it to keep editing or close the video before using the new installation.
 
-The title bar groups export status, keyboard and mouse help, and an eject icon beside the dismissal X. X retains the workspace. Eject (Close video) releases the authorized asset and clears the keyed editing workspace while retaining valid readiness. Minimizing or hiding the Hub to the tray leaves ownership unchanged. Main window destruction and Hub exit release native ownership.
+The title bar groups export status, keyboard and mouse help, and an eject icon beside the dismissal X. In the Hub, X retains the workspace. Eject (Close video) releases the authorized asset and clears the keyed editing workspace while retaining valid readiness. Minimizing or hiding the Hub to the tray leaves ownership unchanged. Main window destruction and Hub exit release native ownership.
 
 The shared Hub native drop router gives the active editor exclusive ownership. The preview, timeline, toolbar and other visible editor surfaces accept drops in windowed and borderless fullscreen modes. Drops on the backdrop are ignored. When ready, the empty preview shows supported extensions and opens the chooser on click or keyboard activation. Ctrl+O opens or replaces the source. Available file count and type metadata provide tentative Windows hover feedback. Final admission uses the delivered path and native source inspection. Eligible drags highlight the editor without changing its layout. Leave, cancellation, drop, closure and loss of eligibility clear the highlight. Rejected drops show localized feedback.
+
+### Independent Windows x64 window
+
+The [native entry](../../src-tauri/src/lib.rs) selects [standalone startup](../../src-tauri/src/video_editor/standalone.rs) for `--video-editor <path>` before Hub setup. Each process reads the saved Runner location and owns its main window, media session and private WebView2 profile. It takes no Hub lease. [Frontend selection](../../src/start.ts) loads the [editor window](../../src/hub/videoEditor/standalone.tsx) with the system language and color scheme. The shared workspace fills the window without a modal backdrop.
+
+Only the ready session can consume the native selection once. The renderer receives the ordinary preview key and display name. Launch, Open and drop use the same inspection and asset owner. Only the initial launch requests playback automatically. A rejected argument or unavailable installation stays in the editor. Dismissal exits the process and drains its own export queue. Forced process loss leaves publication uncertain. No job is replayed.
+
+A Windows kill-on-close job contains the editor and its children. The process holds an exclusive lease on its private session directory, which contains WebView2 data and media exchanges. Normal shutdown settles inspection and releases the authorized asset before cleanup. If the children have not exited or a file remains locked, cleanup can be deferred. A later dedicated launch can reclaim an abandoned work directory only after acquiring its lease. This recovery leaves export destinations alone.
 
 ## Playback and source coordinates
 

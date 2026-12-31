@@ -41,7 +41,8 @@ function TimelineMenu({ menu, plan, actions, dismiss }: {
 type EditIssue = 'fastBoundary' | 'fastJoin' | 'fastUnavailable';
 
 export function EditedVideo({ source, visible, busy, activity, fullscreen, toggleFullscreen, feedback, save,
-  dismissEdit, editKey, requestFrames, onDuration, previewSettled }: {
+  dismissEdit, editKey, requestFrames, onDuration, previewSettled, autoplay }: {
+  autoplay: boolean;
   previewSettled: (assetKey: string) => void;
   requestFrames: () => void;
   onDuration: (assetKey: string, seconds: number) => void;
@@ -96,6 +97,13 @@ export function EditedVideo({ source, visible, busy, activity, fullscreen, toggl
 
   const joined = useMemo(() => joinedRanges(segments), [segments]);
   const player = useEditedPlayer(source.assetKey, probe, joined, busy);
+  const startPlayback = useRef(autoplay);
+  useEffect(() => {
+    if (startPlayback.current && player.ready && !busy && visible) {
+      startPlayback.current = false;
+      void player.toggle();
+    }
+  }, [player.ready, busy, visible]);
   useEffect(() => {
     if (probe.capabilities && !source.previewSettled && (player.ready || player.issue)) {
       previewSettled(source.assetKey);

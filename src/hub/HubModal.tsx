@@ -4,6 +4,7 @@ import { useDialogBackdropDismiss } from './useDialogBackdropDismiss';
 type Props = Omit<ComponentPropsWithoutRef<'dialog'>, 'open' | 'onCancel' | 'onClose'> & {
   onDismiss: () => void;
   presented?: boolean;
+  modeless?: boolean;
   dismissible?: boolean;
   dismissOnBackdrop?: boolean;
   dismissOnClose?: boolean;
@@ -47,7 +48,7 @@ function keepTabInModal(event: KeyboardEvent<HTMLDialogElement>) {
 
 export function HubModal({
   onDismiss, dismissible = true, dismissOnBackdrop = true, initialFocus, invoker, onPresentationError,
-  onKeyDown, presented = true, dismissOnClose = false, ...props
+  onKeyDown, presented = true, dismissOnClose = false, modeless = false, ...props
 }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   useDialogBackdropDismiss(dialog, onDismiss, presented && dismissible && dismissOnBackdrop);
@@ -57,7 +58,8 @@ export function HubModal({
     const document = element.ownerDocument;
     const opener = document.activeElement;
     try {
-      element.showModal();
+      if (modeless) element.show();
+      else element.showModal();
       initialFocus?.(element);
     } catch (error) {
       element.close();
@@ -70,7 +72,7 @@ export function HubModal({
       else if (document.activeElement === document.body && opener instanceof HTMLElement && opener.isConnected)
         opener.focus({ preventScroll: true });
     };
-  }, [presented]);
+  }, [presented, modeless]);
 
   return <dialog {...props} hidden={!presented || props.hidden} ref={dialog} onClose={event => {
     if (dismissOnClose && dismissible && presented && event.target === event.currentTarget && !event.currentTarget.open)
@@ -84,7 +86,10 @@ export function HubModal({
     if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)) return;
     onKeyDown?.(event);
     if (event.defaultPrevented) return;
-    if (!dismissible && event.key === 'Escape') {
+    if (modeless && dismissible && event.key === 'Escape') {
+      event.preventDefault();
+      onDismiss();
+    } else if (!dismissible && event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
     } else if (event.key === 'Tab') keepTabInModal(event);

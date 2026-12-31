@@ -72,7 +72,7 @@ impl Operation<'_> {
 #[derive(Debug, Serialize)]
 pub struct Failure {
     code: &'static str,
-    detail: String,
+    pub(super) detail: String,
     pub(super) destination: Option<PathBuf>,
 }
 

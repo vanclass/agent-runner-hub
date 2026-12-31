@@ -3,6 +3,29 @@ use serde::Deserialize;
 use std::{env, fs, path::PathBuf};
 
 #[test]
+fn standalone_requires_one_local_video_argument() {
+    use super::standalone::{local_file, selection};
+    let parse = |args: &[&str]| selection(args.iter().map(std::ffi::OsString::from));
+    assert_eq!(parse(&[]), None);
+    assert_eq!(parse(&["--other"]), None);
+    for args in [vec!["--video-editor"], vec!["--video-editor", "a", "b"], vec!["x", "--video-editor"]] {
+        assert!(local_file(&parse(&args).unwrap()).is_err());
+    }
+    for bad in [r"\\server\share\a.mp4", r"\\.\pipe\a.mp4", r"\\?\C:\a.mp4", "C:NUL.mp4",
+        r"C:\aux.mp4", r"C:\a:stream.mp4", "https://invalid/file.mov"] {
+        assert!(local_file(&PathBuf::from(bad)).is_err());
+    }
+    let dir = tempfile::tempdir().unwrap();
+    for ext in ["MP4", "m4v", "mov", "mkv", "webm", "exe"] {
+        let file = dir.path().join(format!("한 글 #&.{ext}"));
+        fs::write(&file, []).unwrap();
+        let path = parse(&["--video-editor", file.to_str().unwrap()]).unwrap();
+        assert_eq!(local_file(&path).unwrap(), file);
+        assert_eq!(super::PlaybackAsset::open(&path, 0).is_ok(), ext != "exe");
+    }
+}
+
+#[test]
 fn native_drop_admission_is_exact_and_single_use() {
     let path = PathBuf::from(r"C:\selected\clip.mp4");
     let other = path.with_file_name("other.mp4");

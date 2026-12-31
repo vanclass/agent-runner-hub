@@ -24,20 +24,23 @@ const closeText = {
   closing: 'videoEditor.closing',
 } as const satisfies Record<string, MessageKey>;
 
-export const VideoEditor = memo(function VideoEditor({ visible, installation, videoDrop, onClose }: {
+export const VideoEditor = memo(function VideoEditor({ visible, installation, videoDrop, onClose, standalone }: {
+  standalone?: boolean;
   visible: boolean;
   installation: RunnerInstallation | null;
   videoDrop: MutableRefObject<VideoDropDestination | undefined>;
-  onClose: () => void;
+  onClose?: () => void;
 }) {
   const { t, tr } = useHubTranslation();
   const [media] = useState(() => new VideoMedia());
-  const available = videoEditorAvailable() && !!installation;
+  const available = videoEditorAvailable() && (!!standalone || !!installation);
+  const launchPending = useRef(standalone);
+  const [autoplayKey, setAutoplayKey] = useState<string>();
   const [help, setHelp] = useState(false);
   const dismissEdit = useRef<(() => void) | null>(null);
   const editKey = useRef<EditKey>(null);
   const [boundRoot, setBoundRoot] = useState<string>();
-  const root = installation?.root;
+  const root = standalone ? '' : installation?.root;
   const pending = useRef<Promise<void>>();
   const closing = useRef(false);
   const [operation, setOperation] = useState<Operation>();
@@ -77,7 +80,7 @@ export const VideoEditor = memo(function VideoEditor({ visible, installation, vi
 
   const changed = !!source && root !== boundRoot;
   useLayoutEffect(() => {
-    if (!visible || !available || !root || changed) return;
+    if (!visible || !available || root === undefined || changed) return;
     const reuse = boundRoot === root && readiness === 'ready';
     perform({ stage: reuse ? 'resuming' : 'checking' }, async () => {
       if (reuse && await media.resume(root)) return;
@@ -91,20 +94,32 @@ export const VideoEditor = memo(function VideoEditor({ visible, installation, vi
     const reply = await media.status(location);
     setBoundRoot(location);
     setExtensions(reply.supported_extensions);
-    acceptStatus(reply, reply.supported_extensions.length > 0);
+    await acceptStatus(reply, reply.supported_extensions.length > 0);
   }
 
-  function acceptStatus(reply: MediaReply<MediaStatus>, supported: boolean) {
+  async function acceptStatus(reply: MediaReply<MediaStatus>, supported: boolean) {
     const status = reply.result?.status;
     const failure = status === 'installation_required' ? undefined : reply.result?.readiness_error;
-    setReadiness(reply.ok && !failure && !reply.error && !reply.response_error && supported ? status : undefined);
+    const accepted = reply.ok && !failure && !reply.error && !reply.response_error && supported;
+    setReadiness(accepted ? status : undefined);
     setIssue(mediaIssue(reply, failure));
+    if (launchPending.current && accepted && status === 'ready') {
+      launchPending.current = false;
+      setOperation({ stage: 'opening' });
+      try {
+        const opened = await media.openLaunch();
+        setAutoplayKey(opened.preview?.assetKey);
+        acceptOpen(opened);
+      } catch (error) {
+        setIssue(nativeIssue(error));
+      }
+    }
   }
 
   function install() {
     perform({ stage: 'installing' }, async () => {
       const reply = await media.install();
-      acceptStatus(reply, extensions.length > 0);
+      await acceptStatus(reply, extensions.length > 0);
     });
   }
 
@@ -113,7 +128,7 @@ export const VideoEditor = memo(function VideoEditor({ visible, installation, vi
     perform({ stage: 'releasing' }, async () => {
       await media.release(source.assetKey);
       inspection.replace();
-      if (available && root && (changed || !readiness)) await checkStatus(root);
+      if (available && root !== undefined && (changed || !readiness)) await checkStatus(root);
     });
   }
 
@@ -122,15 +137,15 @@ export const VideoEditor = memo(function VideoEditor({ visible, installation, vi
     setIssue(mediaIssue(reply));
   }
 
+  function acceptOpen(opened: MediaOpen) {
+    operationResult(opened.media);
+    if (opened.preview && opened.media.result) inspection.replace(opened);
+  }
+
   function acquire(open: () => Promise<MediaOpen | null>) {
     perform({ stage: 'opening' }, async () => {
       const opened = await open();
-      if (!opened) return;
-      const { media: reply, preview } = opened;
-      operationResult(reply);
-      if (preview && reply.result) {
-        inspection.replace(opened);
-      }
+      if (opened) acceptOpen(opened);
     });
   }
 
@@ -167,7 +182,7 @@ export const VideoEditor = memo(function VideoEditor({ visible, installation, vi
       setHelp(false);
       setDropIssue(undefined);
       setCloseState(undefined);
-      onClose();
+      onClose?.();
     } catch (error) {
       setIssue(nativeIssue(error));
       setCloseState(undefined);
@@ -220,13 +235,16 @@ export const VideoEditor = memo(function VideoEditor({ visible, installation, vi
     {(dropIssue || issue) && <div className="video-editor-issue" role="alert">
       {dropIssue && <div>{tr(dropIssue)}</div>}
       {issue && tr(issue.text)}
+      {standalone && issue?.diagnostics.some(item => item.phase === 'probe'
+        && item.native_classification === 'exit_nonzero') && <div>{t('videoEditor.sourceInvalid')}</div>}
       {!!issue?.diagnostics.length && <details>
         <summary>{t('videoEditor.details')}</summary>
         <ul>{issue.diagnostics.map((item, index) => <Diagnostic key={index} item={item} />)}</ul>
       </details>}
     </div>}
   </>;
-  return <HubDialog presented={visible} className={'video-editor' + (fullscreen ? ' video-editor-fullscreen' : '')
+  return <HubDialog presented={visible} modeless={standalone} dismissOnBackdrop={!standalone}
+    className={'video-editor' + (fullscreen ? ' video-editor-fullscreen' : '')
     + (dropHighlighted ? ' video-editor-drop-active' : '')}
     title={t('videoEditor.title')} onClose={() => void (fullscreen ? toggleFullscreen() : close())}
     onKeyDown={event => {
@@ -285,7 +303,7 @@ export const VideoEditor = memo(function VideoEditor({ visible, installation, vi
       <span className="video-editor-length">{t('videoEditor.sourceDuration', { duration: timeLabel(duration(source.probe.source_range)) })}</span>
     </div>}
     {source ? <EditedVideo key={source.assetKey} source={source} visible={visible} busy={busy || !canOpen} save={save} activity={activity}
-      dismissEdit={dismissEdit} editKey={editKey}
+      dismissEdit={dismissEdit} editKey={editKey} autoplay={source.assetKey === autoplayKey}
       requestFrames={() => inspection.request('frames')} onDuration={inspection.duration}
       previewSettled={inspection.previewSettled}
       feedback={feedback} fullscreen={fullscreen} toggleFullscreen={() => void toggleFullscreen()} />

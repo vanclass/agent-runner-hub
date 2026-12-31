@@ -31,7 +31,7 @@ impl Job {
         self.terminate_active()
     }
 
-    fn active(&self) -> Result<u32, String> {
+    pub(crate) fn active(&self) -> Result<u32, String> {
         let mut state: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
         let result = unsafe { QueryInformationJobObject(self.raw_handle(), JobObjectBasicAccountingInformation,
             &mut state as *mut _ as *mut _, std::mem::size_of_val(&state) as u32, std::ptr::null_mut()) };
