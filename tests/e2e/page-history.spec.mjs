@@ -42,6 +42,51 @@ test('one history cursor chain uses the original mode without touching work prog
     requests: [['work.history', '', 'two'], ['work.history', 'second', 'two']] });
 });
 
+test('an image inventory read between receipts does not cut a history record', async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const { RunnerControl } = await import('/src/hub/runnerControl.ts');
+    const control = new RunnerControl(() => {});
+    control.start('test');
+    const selector = { run_mode: 'task-run', repository_namespace: 'repo', task_number: '1', task_workload_id: 'a' };
+    const features = { generation: 1, work: { version: 1, history_version: 2, origins: ['api', 'terminal'],
+      max_page_size: 100, run_modes: ['task-run'], operations: ['work.history'] }, results: [] };
+    const requests = [];
+    const ipc = window.__TAURI_INTERNALS__, invoke = ipc.invoke;
+    let release;
+    ipc.invoke = async (name, args) => {
+      if (name === 'runner_images_inventory' && !args.page) return { images: [], revision: 'live' };
+      if (name === 'runner_images_inventory') return new Promise(resolve => {
+        release = () => resolve({ images: [], revision: 1 });
+      });
+      if (name !== 'runner_feature') return invoke(name, args);
+      const { cursor, page } = args.request.request;
+      const id = requests.push([cursor, JSON.stringify(page) === JSON.stringify(selector)]);
+      const reply = { coverage: 'observed', next_cursor: cursor ? '' : 'next',
+        items: [{ sequence: 51, kind: 'output', style: '', text: cursor ? 'body' : 'command ',
+          final_fragment: !!cursor, terminate_line: !!cursor }] };
+      features.results = [{ id, operation: 'work.history', feature: 'work', state: 'accepted', phase: 'completed', reply }];
+      return { id, state: 'submitted', generation: 1 };
+    };
+    control.snapshot = { state: 'ready', results: [], features, generatedImagesSupported: true,
+      generatedImageInventory: { retainedWorkPage: true }, generatedImageFiles: { retainedWorkPage: true },
+      coverage: ['generated_images.inventory_changed'] };
+    control.work.observe('test', 'ready', features, 'task-run');
+    control.images.observe(true, true, false, true, true, true);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    // Publishing completion schedules retained inventory and starts history in the same turn.
+    control.images.syncPages([{ identity: {}, selector, number: 1, completed: true }]);
+    const pending = control.work.history(selector, () => true);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const busy = control.images.busy;
+    release();
+    const history = await pending;
+    ipc.invoke = invoke;
+    return { busy, requests, history };
+  });
+  expect(result).toEqual({ busy: true, requests: [['', true], ['next', true]],
+    history: { text: 'command body\r\n', incomplete: false } });
+});
+
 test('history closes messages independently of transport and style boundaries', async ({ page }) => {
   const result = await page.evaluate(async () => {
     const { readHistory } = await import('/src/hub/runnerPageHistory.ts');
@@ -89,7 +134,7 @@ test('only usable work history survives a broken cursor chain', async ({ page })
     };
     return [await read('Report'), await read(' \t\n\x00'), await read(null)];
   });
-  expect(result).toEqual([{ text: 'Report\r\n', incomplete: true }, null, null]);
+  expect(result).toEqual([{ text: 'Report\r\n', incomplete: true, retrievalFailure: 'unverified' }, null, null]);
 });
 
 test('history v2 retains tied records, advisory ends and exact Unicode image handles', async ({ page }) => {

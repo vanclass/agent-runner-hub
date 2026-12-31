@@ -4004,6 +4004,93 @@ test('a split commit survives resize and independent work recovers after a prefi
   expect(result.missing.join('')).toBe('Terminal history restoration could not be confirmed.');
 });
 
+test('late Task completion supersedes a prefix before follow and after page rotation', async ({ page }) => {
+  await setup(page);
+  const result = await page.evaluate(async () => {
+    const { pages, control, send, bind, packet, settle, lines } = window.pagesTest;
+    Object.assign(control.work, { historyReady: true, supports: () => true,
+      history: async () => ({ text: 'PID 79134', incomplete: true, retrievalFailure: 'unverified' }) });
+    pages.bind(control, undefined, false, () => {});
+    await send(bind(100, 'task') + packet('task', 'PID', { end: false }));
+    settle(100);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const prefix = await lines();
+    control.work.historyReady = false;
+    await send(packet('task', '79134 command body\r\nTask 100 succeeded 12m 51s', { start: false }));
+    const before = await lines();
+    pages.follow();
+    const followed = await lines();
+    await send(bind(101, 'next') + packet('next', 'New task', { end: false }));
+    const next = await lines();
+    pages.select(1);
+    return { prefix, before, followed, next, retained: await lines(), number: pages.selector(1).task_number };
+  });
+  const complete = ['PID', '79134 command body', 'Task 100 succeeded 12m 51s'];
+  const warning = 'Terminal history restoration could not be confirmed.';
+  expect(result).toEqual({ prefix: ['PID 79134', warning], before: complete, followed: complete,
+    next: ['New task'], retained: [...complete, warning], number: '100' });
+});
+
+test('the final PTY rows and next opening can share a single parsed write', async ({ page }) => {
+  await setup(page);
+  const rows = await page.evaluate(async () => {
+    const { pages, control, send, bind, packet, settle, lines } = window.pagesTest;
+    Object.assign(control.work, { historyReady: true, supports: () => true,
+      history: async () => ({ text: 'PID 79134', incomplete: true }) });
+    pages.bind(control, undefined, false, () => {});
+    await send(bind(100, 'task') + packet('task', 'PID', { end: false }));
+    settle(100);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    pages.follow();
+    await send(packet('task', '79134 command body\r\nTask 100 succeeded 12m 51s', { start: false })
+      + bind(101, 'next') + packet('next', 'New task', { end: false }));
+    pages.select(1);
+    return lines();
+  });
+  expect(rows.slice(0, 3)).toEqual(['PID', '79134 command body', 'Task 100 succeeded 12m 51s']);
+  expect(rows.slice(3).join('')).toBe('Runner reports incomplete history coverage. Some log entries may be missing.');
+});
+
+test('broken continuation keeps live and sealed output until a successful selection', async ({ page }) => {
+  await setup(page);
+  const result = await page.evaluate(async () => {
+    const { pages, control, send, bind, packet, settle, lines } = window.pagesTest;
+    const { readHistory } = await import('/src/hub/runnerPageHistory.ts');
+    let valid = false, attempts = 0;
+    Object.assign(control.work, { historyReady: true, supports: () => true, history(selector) {
+      attempts++;
+      return readHistory(selector, async cursor => {
+        if (cursor && !valid) throw Error('Continuation lost');
+        const item = { sequence: 51, kind: 'output', style: '', text: cursor ? 'reconciled' : 'command ',
+          final_fragment: !!cursor, terminate_line: !!cursor };
+        return { state: 'accepted', phase: 'completed', reply: {
+          coverage: 'observed', items: [item], next_cursor: cursor ? '' : 'more' } };
+      });
+    } });
+    pages.bind(control, undefined, false, () => {});
+    await send(bind(1, 'first') + packet('first', 'command body'));
+    await send(packet('first', 'later output', { start: false, end: false }));
+    settle(1);
+    const live = await lines();
+    const warning = pages.liveCoverageLimited;
+    pages.observe(control);
+    await send(bind(2, 'next') + packet('next', 'independent', { end: false }));
+    const initial = attempts;
+    pages.select(1);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const retained = await lines();
+    valid = true;
+    pages.select(0);
+    pages.select(1);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const final = await lines();
+    return { live, warning, retained, initial, attempts, final };
+  });
+  expect(result).toEqual({ live: ['command body', 'later output'], warning: true,
+    retained: ['command body', 'later output', 'Terminal history restoration could not be confirmed.'],
+    initial: 1, attempts: 3, final: ['command reconciled'] });
+});
+
 test('independent work follows the restored page and capacity retires the old selector', async ({ page }) => {
   await setup(page);
   const result = await page.evaluate(async () => {

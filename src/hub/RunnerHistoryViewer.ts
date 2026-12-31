@@ -10,11 +10,14 @@ import { historyOutput } from './outputRenderers';
 import { t } from './i18n';
 
 type Page = { cells?: PageSnapshot; history?: HistoryPage; incomplete?: boolean; replayWarning?: boolean;
+  historyFallback?: 'unverified' | 'incomplete';
   top?: number; content?: PageContent;
   scrollTop?: number; imageOutput?: HistoryImages };
 type Mixed = ReturnType<PageContent['project']>;
 
 export function historyWarning(page?: Page) {
+  if (page?.historyFallback === 'incomplete') return t('lifecycle.historyCoverageIncomplete');
+  if (page?.historyFallback || page?.history?.retrievalFailure) return t('lifecycle.historyUnverified');
   if (page?.history) return page.history.incomplete ? t('lifecycle.historyCoverageIncomplete') : '';
   return page?.incomplete || page?.replayWarning ? t('lifecycle.historyUnverified') : '';
 }

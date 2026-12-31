@@ -16,6 +16,7 @@ export type HistoryMessage = Range & { code?: Range[]; framed?: boolean;
 export type HistoryAttachment = { at: number; referenceId?: string; imageId?: string; executionId?: string;
   startOffset?: number; endOffset?: number; messageStart?: number };
 export type HistoryPage = { text: string; incomplete: boolean; messages?: HistoryMessage[];
+  retrievalFailure?: HistoryReadError['status'];
   attachments?: HistoryAttachment[]; publishedRevision?: string };
 
 const historySgr = /\x1b\[[\d;]*m/g;
@@ -359,7 +360,9 @@ export async function readHistory(_page: PageSelector, request: (cursor: string)
   const cursors = new Set<string>();
   const transcript = new Transcript();
   let cursor = '', incomplete = false;
-  const partial = (status?: HistoryReadError['status']) => transcript.finish(true, incomplete ? 'incomplete' : status);
+  const partial = (status: HistoryReadError['status'] = 'unverified') => ({
+    ...transcript.finish(true, incomplete ? 'incomplete' : status), retrievalFailure: status,
+  });
   do {
     let result: FeatureResult | undefined;
     try { result = await request(cursor); }

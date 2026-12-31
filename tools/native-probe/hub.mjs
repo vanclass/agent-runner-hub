@@ -210,6 +210,7 @@ export async function runProbe(args, { smoke = false } = {}) {
   if (process.platform === 'win32') cases.push(controlLossRecovery(values.get('--producer-source')));
   cases.push(pageCase(values.get('--producer-source')), historyCase(values.get('--producer-source')),
     historyCase(values.get('--producer-source'), true), historyCase(values.get('--producer-source'), false, true));
+  if (process.platform === 'win32') cases.push(historyCase(values.get('--producer-source'), false, false, true));
   cases.push(pageCase(values.get('--producer-source'), true));
   if (process.platform === 'win32') cases.push(pageCase(values.get('--producer-source'), false, true));
   if (process.platform === 'win32') cases.push(pageCase(values.get('--producer-source'), false, false, true));

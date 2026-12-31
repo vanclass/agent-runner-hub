@@ -160,6 +160,8 @@ The Windows [mixed-resize case](../../tests/native/webdriver/work-pages.mjs) use
 
 The Windows `runner-page-history` case drives authenticated history v2 after a full Hub restart. The isolated producer exercises Direct, Pure Direct, Subagent, Task, Issue, Design, Language and Art selector paths, including advisory results without a divider. `runner-art-history` isolates the inspection selector and advisory end. `runner-image-history` checks generated images at their inline and figure placements, plus an ordinary local image reference. The producer supplies scripted input and results through Runner's presentation and retained image owners. [Restart case](../../tests/native/webdriver/page-history.mjs), [producer fixture](../../tests/native/webdriver/page_history_fixture.py)
 
+The focused Windows `runner-task-history` case uses the same isolated producer with a styled command spanning three history responses. It checks the active command across physical row wraps, the completed viewer and the historical page after restart. The fixture records continuation use and fragment counts without retaining request bodies. Pass `--producer-source` with the local Runner source checkout.
+
 ## Windows file-drop acceptance boundary
 
 The debug WebDriver build has no OLE source plugin or source-startup command.

@@ -51,9 +51,28 @@ function logical(text) {
   return text.replaceAll('\r', '').replace(/─+|⧉|Verifying image/g, '').replace(/\s+/g, ' ').trim();
 }
 
+function taskCommand(text) {
+  // The live terminal can split tokens at physical row boundaries.
+  const compact = text.replace(/\s/g, '');
+  const start = compact.indexOf('segment000');
+  const end = compact.indexOf('Commandfinished');
+  const expected = Array.from({ length: 800 }, (_, i) => 'segment' + String(i).padStart(3, '0')).join('');
+  const command = compact.slice(start, end);
+  if (command !== expected) {
+    const mismatch = [...expected].findIndex((c, i) => command[i] !== c);
+    console.log('Task command mismatch', start, end, mismatch, command.slice(Math.max(0, mismatch - 24), mismatch + 48));
+  }
+  assert.equal(command, expected);
+  assert.equal(compact.match(/segment\d{3}/g)?.length, 800);
+  assert.match(compact.slice(end), /Commandfinished.*agentanswerlatest.*abcdef1234567890.*17s/);
+  assert.ok(compact.slice(0, start).endsWith('Executionprogress'));
+  return text.slice(0, text.indexOf('segment000')) + text.slice(text.indexOf('Command finished'));
+}
+
 function compareTranscript(mode, live, restored) {
   assert.deepEqual(restored.selected, live.selected);
-  assert.equal(logical(restored.text), logical(live.text));
+  const comparable = text => logical(mode === 'task-run' ? taskCommand(text) : text);
+  assert.equal(comparable(restored.text), comparable(live.text));
   assert.deepEqual(restored.rich, live.rich);
   assert.deepEqual(restored.placements, live.placements);
   for (const { text, card } of [live, restored]) {
@@ -69,16 +88,16 @@ function compareTranscript(mode, live, restored) {
   }
 }
 
-export function historyCase(source, withImages = false, onlyArt = false) {
+export function historyCase(source, withImages = false, onlyArt = false, onlyTask = false) {
   let root, expectedImageBytes;
   const signal = (name, mode = '') => writeFile(path.join(root, 'signals', name), mode, { flag: 'wx' });
-  const modes = withImages ? ['direct-run'] : onlyArt ? ['art-run'] : ['direct-run', 'pure-direct-run', 'subagent-run', 'task-run', 'issue-run',
+  const modes = onlyTask ? ['task-run'] : withImages ? ['direct-run'] : onlyArt ? ['art-run'] : ['direct-run', 'pure-direct-run', 'subagent-run', 'task-run', 'issue-run',
     'design-run', 'language-run', 'art-run'];
   const inspect = browser => mountedRunner(browser, 'history-status');
   const diagnostic = async browser => console.log(await inspect(browser),
     await readFile(path.join(root, 'signals/error'), 'utf8').catch(() => 'no fixture exception'));
   return defineNativeCase({
-    id: withImages ? 'runner-image-history' : onlyArt ? 'runner-art-history' : 'runner-page-history',
+    id: onlyTask ? 'runner-task-history' : withImages ? 'runner-image-history' : onlyArt ? 'runner-art-history' : 'runner-page-history',
     presentation: 'nonactivating', replaceView: true,
     async ready(browser, { profile }) {
       if (root) {
@@ -152,14 +171,23 @@ export function historyCase(source, withImages = false, onlyArt = false) {
           live = await mountedRunner(browser, 'history-status', 'transcript');
         }
         assert.equal(live.cold, false);
+        if (mode === 'task-run') taskCommand(live.text);
         await signal(assigned.runner + '.observed');
         console.log('Live', mode, live.selected);
         let completed;
         await hub.wait(async () => {
           completed = await inspect(browser);
           return completed?.cold && completed.headers === 3;
-        }, 'Completed history ' + mode);
+        }, 'Completed history ' + mode).catch(async error => {
+          const { text, rich, ...status } = completed ?? {};
+          console.log(status, text?.length);
+          throw error;
+        });
         assert.deepEqual(completed.selector, live.selected);
+        if (mode === 'task-run') {
+          assert.equal(completed.history, false);
+          taskCommand(completed.text);
+        }
         if (withImages) await hub.wait(() => browser.execute(() => {
           const checkpoint = JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1'));
           return checkpoint?.tabs.some(tab => tab.pageImages?.some(({ placements }) =>
@@ -267,7 +295,15 @@ export function historyCase(source, withImages = false, onlyArt = false) {
         results.push(result);
       }
       const compare = () => tabs.forEach((live, i) => compareTranscript(live.mode, live, results[i]));
-      if (withImages || onlyArt) {
+      if (withImages || onlyArt || onlyTask) {
+        if (onlyTask) for (const phase of ['completed', 'restored']) {
+          const receipts = (await readFile(path.join(root, 'signals', phase), 'ascii')).trim().split(/\r?\n/);
+          console.log(phase, receipts);
+          assert.equal(receipts.length, 3);
+          assert.match(receipts[0], /^False \d+ True$/);
+          assert.match(receipts[1], /^True \d+ True$/);
+          assert.match(receipts[2], /^True \d+ False$/);
+        }
         compare();
         if (withImages) await verifyGallery(hub, root);
         return results;

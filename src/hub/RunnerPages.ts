@@ -25,7 +25,7 @@ type RecordState = { key?: string; selector?: PageSelector; completed: boolean; 
   history?: HistoryPage; incomplete?: boolean; imageRecords?: PageImage[] };
 type Page = RecordState & { reference?: RecoveryReference; replayMode?: string; replayWarning?: boolean;
   top?: number; content?: PageContent; cells?: PageSnapshot; imageOutput?: HistoryImages; releaseImages?: () => void;
-  historyAttempt?: string };
+  historyAttempt?: string; historyFallback?: 'unverified' | 'incomplete' };
 type Span = { writer: string; batch: number; start: Cut; end?: Cut; page: Page };
 export type RunnerPageState = { pages: RecordState[]; selected: number; following: boolean;
   stream?: string; through: number; openings: Record<string, number> };
@@ -86,7 +86,7 @@ export class RunnerPages {
   private readonly history = new RunnerHistoryViewer();
   private pendingSelection = false;
   private frame?: number;
-  get liveCoverageLimited() { return !!this.live?.incomplete && !this.viewer; }
+  get liveCoverageLimited() { return !!(this.live?.incomplete || this.live?.historyFallback) && !this.viewer; }
 
   constructor(private readonly source: Terminal, private readonly liveViewport: RunnerLogViewportState,
     private readonly notifications: RunnerStatusNotifications, private readonly replayStart: () => number) {}
@@ -407,7 +407,7 @@ export class RunnerPages {
     const advisory = selector?.run_mode === 'art-run' || selector?.run_mode === 'subagent-run';
     if (!control || control.tabClosing || control.snapshot.state !== 'ready' || !page || !selector
       || page === this.live && (!page.completed && !advisory || page === this.liveOnly)
-      || page.history?.text.trim() || this.cold?.current
+      || page.history?.text.trim() && !page.history.retrievalFailure || this.cold?.current
       || !control.work.historyReady || !control.work.supports('work.history', selector.run_mode)) return;
     if (!page.completed && (page.replayMode || page.key && !advisory || !settledForHistory(control, selector))) return;
     const liveSettled = () => {
@@ -426,17 +426,43 @@ export class RunnerPages {
       && control.snapshot.state === 'ready' && !control.tabClosing;
     void control.work.history(selector, current).then(history => {
       if (!current()) return;
+      if (history.incomplete && this.keepOutput(page, history)) {
+        page.historyFallback = history.retrievalFailure ? 'unverified' : 'incomplete';
+        this.publish();
+        return;
+      }
+      page.historyFallback = undefined;
+      this.releaseTranscript(page);
       page.history = history;
       page.completed = true;
       void this.projectImages(page);
       this.publish();
     }, error => {
-      if (!current() || page.cells?.lines.length && !page.incomplete) return;
+      if (!current()) return;
+      page.historyFallback = 'unverified';
+      this.publish();
+      if (this.keepOutput(page)) return;
       presentHistory(this.notifications, page, error instanceof HistoryReadError ? error.status : 'failed');
     }).finally(() => {
       if (!current() && page.historyAttempt === attempt) page.historyAttempt = undefined;
       this.loadSelectedHistory();
     });
+  }
+
+  private keepOutput(page: Page, prefix?: HistoryPage) {
+    // Compare only output already bound to this occurrence. Never append PTY
+    // cells to the journal, which can use different wrapping and styling.
+    const size = (text: string) => text.replace(/\x1b\[[\d;]*m|\s/g, '').length;
+    const received = prefix ? size(prefix.text) : 0;
+    if (page.history && page.history !== prefix) return size(page.history.text) >= received;
+    const lines = page.cells?.lines ?? (page === this.live ? this.capture?.snapshot()?.lines : undefined);
+    if (!lines) return false;
+    let retained = 0;
+    for (let i = 0; i < lines.length; i++) {
+      retained += size(lines.at(i)!);
+      if (retained > received) return true;
+    }
+    return false;
   }
 
   private settle(control = this.owner) {
@@ -465,10 +491,26 @@ export class RunnerPages {
     return changed;
   }
 
-  private clearHistory(page: Page) {
-    page.history = page.imageOutput = page.historyAttempt = undefined;
+  private releaseTranscript(page: Page) {
+    if (!page.history) return;
+    page.history = page.imageOutput = undefined;
     page.releaseImages?.();
     page.releaseImages = undefined;
+  }
+
+  // Work settlement and PTY delivery are independent. A prefix that was
+  // useful on receipt may be overtaken before the next work boundary.
+  private preferCapture(page: Page) {
+    const history = page.history;
+    if (!history?.incomplete || !this.keepOutput(page, history)) return false;
+    page.historyFallback = history.retrievalFailure ? 'unverified' : 'incomplete';
+    this.releaseTranscript(page);
+    return true;
+  }
+
+  private clearHistory(page: Page) {
+    page.historyFallback = page.historyAttempt = undefined;
+    this.releaseTranscript(page);
     if (this.liveOnly === page) this.liveOnly = undefined;
   }
 
@@ -569,6 +611,7 @@ export class RunnerPages {
     if (this.live && this.capture) {
       this.live.content?.seal();
       this.live.cells = this.capture.finish();
+      this.preferCapture(this.live);
       if (!this.live.cells?.lines.some(line => line.replace(/\x1b\[[\d;]*m/g, '').trim())) {
         if (this.live.selector) {
           this.live.cells = { first: 0, lines: [] };
@@ -838,7 +881,11 @@ export class RunnerPages {
   select(index: number) {
     const page = this.records[this.position(index)];
     const reviewLive = !!page && page === this.liveOnly;
-    if ((!page && index !== 0) || !reviewLive && page === this.selected && this.following === (page === this.live)) return;
+    // A fresh selection can retry a broken read. Ordinary publication and
+    // control observations must not repeatedly restart the same failed chain.
+    const retry = page?.historyFallback === 'unverified' || page?.history?.retrievalFailure;
+    if (retry && this.owner?.work.historyReady) page.historyAttempt = undefined;
+    if ((!page && index !== 0) || !retry && !reviewLive && page === this.selected && this.following === (page === this.live)) return;
     if (reviewLive) this.liveOnly = undefined;
     this.selected = page;
     this.following = page === this.live;
@@ -926,7 +973,8 @@ export class RunnerPages {
     this.capture?.advance();
     const visible = this.live?.content?.active && this.selected === this.live;
     if (this.capture) this.live?.content?.seal(this.capture.frozenThrough, this.capture.first);
-    if (visible) this.presentLive();
+    if (this.live && this.preferCapture(this.live)) this.publish();
+    else if (visible) this.presentLive();
     if (this.ready && !this.needsRead) this.connection?.wake(this.ready.stream, this.ready.through);
     this.ready = undefined;
     if (this.needsRead) {

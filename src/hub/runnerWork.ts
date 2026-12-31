@@ -345,6 +345,7 @@ export interface WorkTransport {
   supervisedTask?(): RecoveryReference | undefined;
   identity(): ConfigIdentity | undefined;
   available(operation: WorkRequest['operation'], attachmentLease?: symbol): boolean;
+  whenAvailable?(ready: () => true | undefined, timeout: number): Promise<true | undefined>;
   submit(session: string, request: WorkRequest, ticket?: string): Promise<FeatureAdmission>;
 }
 const settled = (r: FeatureResult) => ['accepted', 'rejected', 'failure', 'outcome-unknown', 'not-sent'].includes(r.state);
@@ -620,7 +621,13 @@ export class RunnerWork {
   history(page: PageSelector, current: () => boolean) {
     if (this.reading && same(page, this.reading.page)) return this.reading.result;
     if (this.reading) throw new HubError(msg('work.unavailable'));
-    const result = readHistory(page, cursor => {
+    const result = readHistory(page, async cursor => {
+      // A background read can take the control channel between receipts.
+      // Keep the forward-only chain while waiting for the existing release signal.
+      if (cursor && current() && !this.transport.available('work.history')) {
+        await this.transport.whenAvailable?.(() =>
+          !current() || this.transport.available('work.history') ? true : undefined, deliveryTimeoutMs);
+      }
       if (!current()) throw new HubError(msg('work.unavailable'));
       return this.request({ operation: 'work.history', api_version: 1, page, cursor });
     }).finally(() => { this.reading = undefined; });

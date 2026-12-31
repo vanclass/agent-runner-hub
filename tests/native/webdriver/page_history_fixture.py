@@ -16,6 +16,17 @@ from tests.test_recovery_replay import MainBufferTerminalSurface, RecordingScope
 def connect(runner, signals, case):
     storage = RunnerStoragePaths(signals.parent / "history")
     runner._work_history.storage = storage
+    read = runner._work_history.read
+
+    def observe_history(request):
+        response = read(request)
+        if request.page["run_mode"] == "task-run":
+            phase = "restored" if (signals / "relaunch").exists() else "completed"
+            with (signals / phase).open("a", encoding="ascii") as log:
+                log.write(f"{bool(request.cursor)} {len(response.get('items', []))} {bool(response.get('next_cursor'))}\n")
+        return response
+
+    case.enterContext(patch.object(runner._work_history, "read", observe_history))
     if (signals / "registered.png").is_file():
         handle_image = runner._generated_images.handle
 
@@ -148,6 +159,12 @@ def publish(runner, case, mode):
             record_instruction(root / JOURNAL_NAME, history_owner, binding, body, key=key,
                                source="additional_input" if index and kind != "issue" else source)
         console.raw_output("Execution progress")
+        if kind == "task":
+            # Force two history cuts within one styled command.
+            spans = [("class:activity-text" if i % 2 else "class:runner-muted", f"segment{i:03} ")
+                     for i in range(800)]
+            console.styled_output(spans, plain_text="".join(text for _, text in spans))
+            console.raw_output("Command finished")
         if kind == "issue":
             for line in ("Work Group 1", "  agent execution", "VALIDATION_FAILED\n  missing input\n\n  retry detail",
                          "VALIDATION_FAILED\n  conflicting revision", "Paused", "Recovery complete", "Resume",

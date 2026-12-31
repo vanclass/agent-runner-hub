@@ -306,6 +306,7 @@ export class RunnerControl {
       submit: (id, request) => submitRunnerFeature(id, 'session_config', request),
     }, changed, catalogs);
     this.work = new RunnerWork({
+      whenAvailable: (ready, timeout) => this.when(ready, timeout),
       supervisedTask: () => this.observationFresh && !this.snapshot.deliveryIncomplete && stoppedTaskRecovery(this.snapshot)
         ? this.recovery.connectedReference : undefined,
       identity: () => this.id && this.snapshot.features
