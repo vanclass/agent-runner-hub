@@ -9,6 +9,7 @@ import { PreviewHelp } from './PreviewHelp';
 import { VideoEditor } from './videoEditor/VideoEditor';
 import type { VideoDropDestination } from './hubFileDrop';
 import { ShortcutSettings } from './ShortcutSettings';
+import { VideoAssociations, associationsAvailable } from './videoEditor/VideoAssociations';
 import { NumericPreferencePopover, RetentionPopover } from './RetentionPopover';
 import { NotificationPopupSettings, NotificationSoundSettings,
   type NotificationPopupSettingsProps, type NotificationSoundSettingsProps } from './NotificationSoundSettings';
@@ -54,7 +55,7 @@ const groupLabels = { runner: 'menu.runner', project: 'project.menu', view: 'men
 type Group = keyof typeof groupLabels;
 const groups = Object.keys(groupLabels) as Group[];
 type Trigger = Group | 'compact';
-type Editor = 'installation' | 'shortcuts' | 'preview' | 'video-editor' | 'bulk-settings';
+type Editor = 'installation' | 'shortcuts' | 'preview' | 'video-editor' | 'video-associations' | 'bulk-settings';
 type Submenu = 'allocation' | 'theme' | 'terminal-theme' | 'domain' | 'language' | 'close-behavior' | 'retention'
   | 'page-retention' | 'external-runners' | 'notification-sounds' | 'desktop-notification-settings';
 const numericEditor = (id?: Submenu) => id === 'retention' || id === 'page-retention' || id === 'external-runners';
@@ -341,6 +342,7 @@ export function ApplicationMenu({ workspace, projectStatus, videoDrop, onRestart
     settings: () => <>
       {choiceItem('language', 'preferences.language', '文', languages, language)}
       {editorItem('shortcuts', 'shortcuts.title', '⌨')}
+      {associationsAvailable() && editorItem('video-associations', 'videoAssociations.title', '▷')}
       <hr role="separator" />
       {props.closeBehavior && choiceItem('close-behavior', 'preferences.closeBehavior', '×',
         closeBehaviors, props.closeBehavior)}
@@ -428,6 +430,7 @@ export function ApplicationMenu({ workspace, projectStatus, videoDrop, onRestart
     {editor?.kind === 'bulk-settings' && <RunnerBulkSettings settingsSessions={settingsSessions}
       subscribe={subscribe} revision={revision} onClose={close} />}
     {editor?.kind === 'installation' && <InstallationDialog installation={props.installation} onVerified={props.onVerified} onClose={close} />}
+    {editor?.kind === 'video-associations' && <VideoAssociations onClose={close} />}
     {editor?.kind === 'shortcuts' && <ShortcutSettings value={props.shortcuts} onSave={props.onShortcutsSave} onClose={close} />}
     {editor?.kind === 'preview' && <PreviewHelp onClose={close} />}
     {videoMounted && <VideoEditor visible={editor?.kind === 'video-editor'}

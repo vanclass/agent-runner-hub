@@ -18,6 +18,14 @@ Only the ready session can consume the native selection once. The renderer recei
 
 A Windows kill-on-close job contains the editor and its children. The process holds an exclusive lease on its private session directory, which contains WebView2 data and media exchanges. Normal shutdown settles inspection and releases the authorized asset before cleanup. If the children have not exited or a file remains locked, cleanup can be deferred. A later dedicated launch can reclaim an abandoned work directory only after acquiring its lease. This recovery leaves export destinations alone.
 
+### Windows file associations
+
+The main Hub's [Settings dialog](../../src/hub/videoEditor/VideoAssociations.tsx) sends only a register, unregister or settings action. The [native owner](../../src-tauri/src/video_editor/associations.rs) belongs to the Hub command list. Standalone windows use their own handler. Neither startup nor installation registers a handler.
+
+Explicit registration uses the current process image and [supported extensions](../../src-tauri/src/video_editor/asset.rs). Under HKCU, each private ProgID and its named OpenWithProgids value commit together. A separate transaction publishes capabilities and RegisteredApplications after all formats succeed. An interrupted operation can leave a subset committed. Retrying checks each stored executable marker and expected value, restores missing values and refreshes commands and icons after a move. Removal deletes matching values and prunes only empty private keys. Conflicting entries block the affected transaction.
+
+The open verb passes one quoted path to the independent entry. Windows owns default selection. The settings action requests the registered application's page when supported and otherwise requests Default Apps. [Private registry tests](../../src-tauri/src/video_editor/associations/tests.rs) and [simulated settings interactions](../../tests/e2e/video-associations.spec.mjs) cover separate boundaries. Actual chooser identity, default selection and Explorer dispatch require an isolated Windows desktop.
+
 ## Playback and source coordinates
 
 On Windows x64, Open video and a drop of one supported local video converge on the same source inspection and replacement path. The native editor admits a dropped path only when it matches the single path attested from a WebView2 file object for the active editor session. The native producer records this selection before replying to the main WebView. Admission is single-use. Successful inspection replaces the current source and resets the timeline and playback. Chooser cancellation, rejected input and failed inspection preserve the current source and timeline.

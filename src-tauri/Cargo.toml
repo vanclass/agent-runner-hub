@@ -15,7 +15,7 @@ tauri = { version = "=2.12.2", features = [] }
 [features]
 default = []
 desktop-terminal = ["dep:portable-pty", "dep:serde", "dep:regex", "dep:serde_path_to_error", "dep:serde_json", "dep:windows-sys", "dep:windows", "dep:webview2-com", "dep:png", "dep:gif", "dep:base64", "dep:sha2", "dep:image", "dep:resvg", "dep:roxmltree", "dep:zip", "dep:tempfile"]
-native-io = ["dep:tauri-plugin-clipboard-manager", "dep:tauri-plugin-dialog", "dep:http-range"]
+native-io = ["dep:tauri-plugin-clipboard-manager", "dep:tauri-plugin-dialog", "dep:http-range", "dep:winreg"]
 native-webdriver = ["dep:tauri-plugin-wdio-webdriver"]
 
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
@@ -37,6 +37,7 @@ tauri-plugin-clipboard-manager = { version = "2", optional = true }
 tauri-plugin-dialog = { version = "2", optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
+winreg = { version = "=0.56.0", features = ["transactions"], optional = true }
 clipboard-win = "=5.5.1"
 webview2-com = { version = "=0.39.1", optional = true }
 tauri = { version = "=2.12.2", features = ["tray-icon"] }

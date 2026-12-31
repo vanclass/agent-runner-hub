@@ -1,0 +1,13 @@
+/* 버튼 간격과 위아래 여백이다. 늘리면 조작 영역이 넓어지고 줄이면 조밀해진다. */
+.association-actions { display: grid; gap: 8px; margin: 16px 0; }
+/* 버튼 안쪽 여백과 모서리 반경이다. 늘리면 더 넓고 둥글어지고 줄이면 좁고 각진다. */
+.association-actions button {
+  padding: 9px 12px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--inset);
+}
+.association-actions button:first-child { background: var(--accent); color: var(--surface); }
+.association-actions button[aria-disabled="true"] { background: var(--disabled-bg); color: var(--disabled); cursor: wait; }
+.video-associations > p[role="status"] { color: inherit; font-weight: bold; }
+.video-associations > p:is([data-result="registered"], [data-result="requested"], [data-result="removed"]) { color: var(--accent); }

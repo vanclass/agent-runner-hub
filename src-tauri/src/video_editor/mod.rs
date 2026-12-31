@@ -1,4 +1,5 @@
 mod asset;
+pub(crate) mod associations;
 mod exports;
 mod inspection;
 mod service;

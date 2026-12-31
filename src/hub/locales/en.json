@@ -238,6 +238,22 @@
       "coffee": "Coffee"
     }
   },
+  "videoAssociations": {
+    "title": "Video Editor file associations",
+    "help": "Register this copy for MP4, M4V, MOV, MKV and WebM. Register again if you move it. Choose your defaults in Windows.",
+    "register": "Register or refresh",
+    "settings": "Open Windows Default Apps",
+    "unregister": "Unregister Video Editor",
+    "busy": "Contacting Windows…",
+    "registered": "Video Editor is registered. You can now choose it in Windows.",
+    "removed": "Registration removed. Windows manages your defaults.",
+    "requested": "Requested Windows Default Apps.",
+    "partial": "Only some changes were applied. Retry the same action.",
+    "failed": "Couldn’t change registration. Check permissions and try again.",
+    "conflict": "A conflicting registration was left unchanged.",
+    "unavailable": "Couldn’t open Settings. Open Default Apps in Windows.",
+    "unknown": "Couldn’t confirm the result. Check Windows before trying again."
+  },
   "videoEditor": {
     "preparingEdits": "Preparing edits",
     "preparingFrames": "Analyzing frames",
