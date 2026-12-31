@@ -517,7 +517,7 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
         if (args.request.feature === 'session_config') return fixture.config.submit(args.id, args.request.request);
         if (args.request.request.operation === 'work.submit') deliveredSets.push({ id: args.id,
           ...(referenceOptions.latest && { selection: structuredClone(sessions.get(args.id).control.observation.selection) }),
-          instruction: args.request.request.instruction, ids: sessions.get(args.id).items.map(item => item.reference_id) });
+          instruction: args.request.request.instruction, ids: args.request.request.reference_ids ?? sessions.get(args.id).items.map(item => item.reference_id) });
         return fixture.submit(args.request.request);
       }
       if (command === 'runner_reference') {

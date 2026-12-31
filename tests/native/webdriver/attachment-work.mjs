@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import os from 'node:os';
 import fs from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { PNG } from 'pngjs';
 import { defineNativeCase, BlockedPrerequisite, UnverifiedObservation } from '../../../tools/native-probe/case.mjs';
 import { subagentCompletionMs } from '../../../tools/native-probe/limits.mjs';
@@ -9,6 +10,77 @@ import { HubActions } from './hub-actions.mjs';
 import { inspection, readyInstalledHub, stopWatching, visibleConfiguration, visibleConnection } from './runner-flow.mjs';
 import { workObservations, workSubmissions } from './runner-observations.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
+
+async function checkReceipt(hub, observe, original, code, submitted) {
+  let evidence;
+  await hub.wait(async () => {
+    const snapshot = await observe();
+    const ids = snapshot.references.results.filter(r => r.state === 'registered').map(r => r.reference.reference_id);
+    const state = await submitted();
+    const [first, second] = state.work;
+    const input = second?.evidence;
+    if (input?.state === 'rejected' || !input && (first.evidence?.terminal || state.draft && !state.submitting))
+      throw new Error(JSON.stringify({ detail: state.detail, ids, receipt: second?.receiptCode, code: input?.code }));
+    if (!input?.terminal) return false;
+    assert.equal(input.work_id.kind, 'direct_input');
+    assert.equal(ids.length, 2);
+    assert.equal(input.state, 'delivered');
+    assert.equal(input.execution_id, original.execution_id);
+    assert.ok(input.result.turn_id && input.result.confirmed && !input.result.predecessor_exec_run_id);
+    assert.deepEqual(input.result.reference_ids, ids);
+    assert.equal(state.work.length, 2);
+    evidence = { execution: original.execution_id, turn: input.result.turn_id,
+      references: ids, submission: input.submission_request_id, observation: input.observation_id };
+    return new RegExp('blue\\s+' + code, 'i').test((await hub.terminal.buffer()).full);
+  }, 'Missing active-turn confirmation or content answer', 120_000);
+  return evidence;
+}
+
+async function verifySteering(hub, observe, file, code, submitted) {
+  let original;
+  await hub.wait(async () => {
+    const snapshot = await observe();
+    const state = await submitted();
+    original = state.work[0]?.evidence;
+    if (original?.terminal || state.work[0]?.receiptState === 'rejected')
+      throw new Error('Original turn ended before steering: ' + JSON.stringify(state.detail));
+    return original?.started_event_id && snapshot.observation.execution.owned_execution_alive
+      && (await hub.terminal.buffer()).full.includes('I_AM_READY');
+  }, 'Active Codex execution unavailable', 90_000);
+  const files = hub.attachments;
+  await files.stageFixturePaths('runner', [file, file]);
+  await hub.wait(async () => (await files.inventory('runner')).items.length === 2, 'File staging failed');
+  await files.remove('runner', 1);
+  const bytes = PNG.sync.write({ width: 32, height: 32,
+    data: Buffer.alloc(32 * 32 * 4, Buffer.from([0, 0, 255, 255])) });
+  await files.pasteImage('runner', { bytes, name: 'probe.png', type: 'image/png' });
+  await hub.wait(async () => (await files.inventory('runner')).items.length === 2, 'Mixed staging failed');
+  await hub.draft('runner', 'Read only the attached text file. Reply with the image color in English followed by the file contents, separated by a space.');
+  await hub.submit('runner');
+  return checkReceipt(hub, observe, original, code, submitted);
+}
+
+async function steerActive(hub, connection, root) {
+  const observe = () => hub.observations.snapshot(connection);
+  await hub.wait(async () => (await observe()).observation?.run_mode === 'pure-direct-run', 'Pure Direct unavailable');
+  const current = (await observe()).observation;
+  if (current.selection.agent_id !== 'codex' || current.context_location?.kind !== 'direct_root')
+    throw new BlockedPrerequisite('Requires configured Codex and saved Direct Root');
+  const code = randomUUID().slice(0, 8);
+  const dir = path.join(root, 'temp');
+  await fs.mkdir(dir, { recursive: true });
+  const file = path.join(dir, 'steering-' + randomUUID() + '.txt');
+  await fs.writeFile(file, code, { flag: 'wx' });
+  try {
+    await hub.draft('runner', 'Read-only test. Say I_AM_READY as a progress message. Run Start-Sleep -Seconds 20 once in PowerShell, then answer any steering received. Otherwise reply DONE. Do not change files or settings.');
+    await hub.submit('runner');
+    const submitted = () => mountedRunner(hub.browser, 'submission-state', connection.session);
+    const evidence = await verifySteering(hub, observe, file, code, submitted);
+    return { session: connection.session, verified: true, ...evidence };
+  } finally {
+    await fs.unlink(file);
+  }
+}
 
 export function videoReferenceCase(runnerRoot, video, workRoot) {
   return defineNativeCase({
@@ -161,9 +233,9 @@ async function observeTiles(browser, names) {
   return { entries, background };
 }
 
-export function attachmentWorkCase(runnerRoot, workRoot) {
+export function attachmentWorkCase(runnerRoot, workRoot, steering = false) {
   return defineNativeCase({
-    id: 'attachment-work', presentation: 'background',
+    id: steering ? 'attachment-steering' : 'attachment-work', presentation: 'background',
     ready: browser => readyInstalledHub(browser, runnerRoot),
     async run(browser) {
       const hub = new HubActions(browser);
@@ -174,6 +246,7 @@ export function attachmentWorkCase(runnerRoot, workRoot) {
         const config = await visibleConfiguration(browser, connection);
         await hub.selectProviderAccount(config.effective.agent_id, config.current.account);
         await hub.edit('mode', 'pure-direct-run').catch(error => { throw new BlockedPrerequisite(error.message); });
+        if (steering) return await steerActive(hub, connection, workRoot);
         await hub.edit('directRoot', workRoot);
 
         const instruction = 'Name the solid color of the attached image in one English word. Use UNKNOWN if there is no image. Do not use tools or change any files or settings.';

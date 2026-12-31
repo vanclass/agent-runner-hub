@@ -1,6 +1,6 @@
 import { HubError, msg, type HubText } from './i18n';
 import type { RunnerStatusNotifications } from './RunnerStatusNotifications';
-import { failedBeforeExecution, isInputDelivery, matchesWorkReference, operationFailed, type WorkAttempt } from './runnerWork';
+import { explicitReferences, failedBeforeExecution, isInputDelivery, matchesWorkReference, operationFailed, type WorkAttempt } from './runnerWork';
 import type { RunnerControl, RunnerObservation } from './runnerControl';
 import type { CommandAttempt } from './RunnerCommands';
 import type { BriefResult } from './RunnerBrief';
@@ -17,7 +17,7 @@ export function takeSubmissionDraft(command: boolean, references: RunnerReferenc
 }
 
 export async function withPreparedReferences<T extends SubmissionReceipt | void>(
-  selection: RunnerReferenceSelection, preparation: 'assignment' | 'draft' | 'art' | 'none',
+  selection: RunnerReferenceSelection, preparation: 'assignment' | 'draft' | 'art' | 'fresh' | 'none',
   verify: () => void, deliver: () => Promise<T>,
 ): Promise<T> {
   verify();
@@ -31,11 +31,14 @@ export async function withPreparedReferences<T extends SubmissionReceipt | void>
 export async function submitInstruction(control: Pick<RunnerControl, 'snapshot' | 'language' | 'work' | 'brief'>,
   text: string, brief: boolean, selection: RunnerReferenceSelection, ticket: string) {
   const lease = selection.preparationLease;
-  const language = control.snapshot.observation?.run_mode === 'language-run' ? control.language : undefined;
+  const mode = control.snapshot.observation?.run_mode;
+  const language = mode === 'language-run' ? control.language : undefined;
+  const explicit = !brief && explicitReferences(mode);
   const receipt = brief ? await control.brief.submit(text, lease, undefined, ticket)
     : language ? await language.consult(checkpoint => control.work.submit(text, lease, ticket, checkpoint))
-    : await control.work.submit(text, lease, ticket);
-  if (!selection.ownsPendingReferences) selection.finishSubmission();
+    : await control.work.submit(text, lease, ticket, undefined,
+      explicit ? selection.ids : undefined);
+  if (!selection.ownsPendingReferences || explicit) selection.finishSubmission();
   return receipt;
 }
 
@@ -65,7 +68,7 @@ function submissionDisposition(control: RunnerControl, receipt: SubmissionReceip
     return control.snapshot.features?.results.find(result => result.id === request.id)?.presentation_disposition;
   }
   if ('notSent' in receipt) return receipt.work
-    ? receipt.work.presentation_disposition : receipt.submission?.presentation_disposition;
+    ? receipt.work.presentation_disposition ?? receipt.submission?.presentation_disposition : receipt.submission?.presentation_disposition;
   if ('state' in receipt) {
     const { admission: request, result: original } = receipt;
     if (original && request.state === 'submitted' && request.generation === control.snapshot.features?.generation) {
@@ -134,11 +137,11 @@ export function submissionOutcome(control: RunnerControl, receipt: SubmissionRec
     }
     const rejected = receipt.state === 'completed' && (receipt.result?.state !== 'accepted'
       || operationFailed(receipt.result.task_operation));
-    if (rejected && receipt.result?.code === 'LANGUAGE_TYPED_REQUEST_REQUIRED')
-      return { state: 'rejected' as const, detail: msg('language.input') };
-    if (rejected && receipt.result?.code === 'DESIGN_SUBJECT_REQUIRED')
-      return { state: 'rejected' as const, detail: msg('quick.designDraft') };
+    const guidance = receipt.result?.code === 'LANGUAGE_TYPED_REQUEST_REQUIRED' ? msg('language.input')
+      : receipt.result?.code === 'DESIGN_SUBJECT_REQUIRED' ? msg('quick.designDraft') : undefined;
     const task = receipt.result?.task_operation?.task_number ?? receipt.taskNumber;
+    if (rejected && guidance) return { state: 'rejected' as const,
+      detail: msg('runtime.withDiagnostic', { message: guidance, diagnostic: featureDetail(receipt.result) }) };
     return { state: rejected ? 'rejected' as const
       : receipt.state === 'completed' ? 'delivered' as const : receipt.state,
     detail: rejected ? msg('config.requestFailed', { code: [receipt.result?.command.trimStart().split(/\s+/)[0],
@@ -222,8 +225,14 @@ export function presentSubmission(notifications: RunnerStatusNotifications, cont
   } else if (state === 'pending' && 'state' in receipt && receipt.issue) {
     notifications.publish(receipt, { text: detail }, true, () => control.snapshot.state === 'disconnected');
   } else if (state === 'unknown') {
+    if (runnerOwnsPresentation(submissionDisposition(control, receipt))
+      && !('notSent' in receipt && (deliveryDiagnostic(receipt.status) || receipt.submission?.decodeError))) {
+      notifications.remove(receipt);
+      return;
+    }
     const code = 'notSent' in receipt ? [...new Set([
-      !runnerOwnsPresentation(submissionDisposition(control, receipt)) && receipt.work?.code,
+      !runnerOwnsPresentation(submissionDisposition(control, receipt)) && receipt.work
+        && workloadDetail({ code: receipt.work.code, reply: receipt.work.result }),
       deliveryDiagnostic(receipt.status), deliveryDiagnostic(receipt.submission),
     ].filter(Boolean))].join('\n') : undefined;
     notifications.publish(receipt, {

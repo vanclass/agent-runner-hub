@@ -2,12 +2,13 @@ import { msg, errorText, HubError, type HubText } from './i18n';
 import { selectFiles, selectFolder } from '../../.project-config/managed/web-app-desktop/io/nativeIO';
 import { same } from './runnerConfigContract';
 import type { AuthenticatedRunnerConnection } from './runnerControlTransport';
-import { clipboardMaxBytes, type RunnerAttachments } from './RunnerAttachments';
+import { clipboardMaxBytes, PublishedReferenceError, referenceFailure, type RunnerAttachments } from './RunnerAttachments';
 import { LocalPreviews } from './localPreviews';
 import { isVideoAttachment, previewFormat } from './previewCatalog';
 
 export type ReferenceRequest = { operation: 'references.register'; path: string; media_selection?: 'full' }
-  | { operation: 'references.list'; offset: number };
+  | { operation: 'references.list'; offset: number }
+  | { operation: 'references.remove'; reference_id: string };
 export type ReferenceAdmission = { state: 'admitted'; id: number } | { state: 'failure' | 'outcome-unknown'; detail: HubText };
 export type Reference = { reference_id: string; display_index: number; display_name: string;
   kind: string; image_detail: string | null; media_kind: string | null };
@@ -15,13 +16,13 @@ export type Inventory = { total_count: number; offset: number; next_offset: numb
 export type ReferenceResult = { id: number; operation: string; offset: number;
   state: 'sending' | 'queued' | 'pending-interaction' | 'registered' | 'removed' | 'accepted' | 'rejected' | 'failure' | 'outcome-unknown';
   code?: string | null; registrationStatus?: string | null; reference?: Reference | null; inventory?: Inventory | null;
-  detail?: string; diagnostic?: string };
+  detail?: string; diagnostic?: string; diagnostics?: string[]; presentation_disposition?: string };
 export type ReferenceSnapshot = { capability: { version: number; inventory_page_size: number; image_details: string[] } | null;
   mediaCapability?: { version: number; operations: string[]; media_selections: string[] } | null;
   results: ReferenceResult[] };
 type CandidateState = 'capturing' | 'staged' | 'registering' | 'outcome-unknown';
 export type Candidate = { key: number; path: string; sessionId?: string; source?: 'clipboard';
-  folder?: true; phase: CandidateState; requestId?: number; connection?: AuthenticatedRunnerConnection;
+  folder?: true; referenceId?: string; phase: CandidateState; requestId?: number; connection?: AuthenticatedRunnerConnection;
   thumbnail?: string; image?: Blob };
 
 // Selection and previews are process-local. Runner owns committed references.
@@ -45,9 +46,10 @@ export class RunnerReferenceSelection {
     for (const { imageData, ...item } of items) {
       const candidate: Candidate = { ...item, key: ++this.sequence };
       if (candidate.sessionId && candidate.sessionId !== this.owner?.sessionId) continue;
-      if (candidate.requestId !== undefined || candidate.phase === 'registering') {
+      if (!candidate.referenceId && (candidate.requestId !== undefined || candidate.phase === 'registering')) {
         candidate.connection ??= this.owner?.authenticated;
         candidate.phase = 'outcome-unknown';
+        this.owner?.unconfirmed.add(candidate);
       }
       if (imageData) {
         const bytes = Uint8Array.from(atob(imageData), ch => ch.charCodeAt(0));
@@ -55,6 +57,7 @@ export class RunnerReferenceSelection {
         this.images.set(candidate.image, imageData);
         candidate.thumbnail = URL.createObjectURL(candidate.image);
       }
+      if (candidate.referenceId) this.owner?.claimed.add(candidate.referenceId);
       if (candidate.path || candidate.image) this.candidates.push(candidate);
     }
     this.observe();
@@ -68,7 +71,10 @@ export class RunnerReferenceSelection {
   bind(control: RunnerAttachments) {
     if (this.owner && this.owner !== control) throw new HubError(msg('runtime.references.originChanged'));
     this.owner = control;
-    this.candidates.forEach(item => { item.sessionId ??= control.sessionId; });
+    for (const item of this.candidates) {
+      item.sessionId ??= control.sessionId;
+      if (item.referenceId) control.claimed.add(item.referenceId);
+    }
   }
   takeDraft() {
     if (!this.available) throw new HubError(msg('runtime.references.finishEditing'));
@@ -77,12 +83,9 @@ export class RunnerReferenceSelection {
     selection.takeFrom(this, false);
     return selection;
   }
-  retainUncertain(source: RunnerReferenceSelection) {
-    this.takeFrom(source, true, true);
-  }
-  takeFrom(source: RunnerReferenceSelection, preview = true, uncertainOnly = false) {
+  takeFrom(source: RunnerReferenceSelection, preview = true) {
     if (source.owner && source.owner !== this.owner) throw new HubError(msg('runtime.references.originChanged'));
-    const moved = source.candidates.filter(item => !uncertainOnly || item.phase === 'outcome-unknown');
+    const moved = source.candidates;
     for (const candidate of moved) {
       source.releasePreview(candidate);
       if (candidate.image) {
@@ -93,12 +96,13 @@ export class RunnerReferenceSelection {
       candidate.sessionId ??= this.owner?.sessionId;
       this.candidates.push(candidate);
       if (preview && candidate.image) candidate.thumbnail = URL.createObjectURL(candidate.image);
-      else if (preview && !candidate.folder && previewFormat(candidate.path)?.category === 'image')
+      else if (preview && !candidate.referenceId && !candidate.folder && previewFormat(candidate.path)?.category === 'image')
         this.previews.load(candidate.key, candidate.path);
     }
-    source.candidates = source.candidates.filter(item => !moved.includes(item));
+    source.candidates = [];
     this.observe();
   }
+  get bound() { return !!this.owner; }
   get hasDraft() { return this.candidates.length > 0; }
   get hasUncertainMutation() {
     return this.candidates.some(item => item.phase === 'outcome-unknown');
@@ -115,9 +119,43 @@ export class RunnerReferenceSelection {
     this.releasePreview(candidate);
     candidate.image = undefined;
   }
-  cancel(key: number) {
+  private readonly failed: { text: string; selection: RunnerReferenceSelection }[] = [];
+
+  recover(text: string, selection: RunnerReferenceSelection) {
+    if (this.disposed) selection.dispose();
+    else this.failed.push({ text, selection });
+  }
+  restoreFailed() {
+    if (this.hasDraft || !this.available) return;
+    const draft = this.failed.shift();
+    if (!draft) return;
+    this.takeFrom(draft.selection);
+    draft.selection.dispose();
+    return draft.text;
+  }
+
+  async cancel(key: number) {
     const item = this.candidates.find(candidate => candidate.key === key);
     if (!item || !this.available || item.phase !== 'staged') return;
+    if (item.referenceId) {
+      this.picking++;
+      this.changed();
+      try {
+        if (!same(item.connection, this.control.authenticated)) throw new HubError(msg('runtime.references.originChanged'));
+        if (!(await this.control.pendingReferences()).some(
+          reference => reference.reference_id === item.referenceId)) {
+          this.discard(item);
+          return;
+        }
+        const response = await this.control.reference({ operation: 'references.remove', reference_id: item.referenceId }, item.sessionId);
+        if (response.state !== 'admitted') throw new HubError(response.detail);
+        const result = await this.control.settled(response.id, item.connection);
+        if (result.state !== 'removed') throw referenceFailure(result);
+      } catch (reason) {
+        if (!(reason instanceof PublishedReferenceError)) this.report(errorText(reason));
+        return;
+      } finally { this.picking--; this.changed(); }
+    }
     this.discard(item);
     this.changed();
   }
@@ -130,14 +168,12 @@ export class RunnerReferenceSelection {
     if (this.locked || this.disposed) {
       this.report(msg('runtime.references.locked')); return;
     }
-    const room = Math.max(0, 128 - this.candidates.length);
-    for (const path of paths.slice(0, room)) {
+    for (const path of paths) {
       const candidate: Candidate = { key: ++this.sequence, path, sessionId: this.owner?.sessionId, phase: 'staged' };
       if (folders?.has(path) || /[\\/]$/.test(path)) candidate.folder = true;
       this.candidates.push(candidate);
       if (!candidate.folder && previewFormat(path)?.category === 'image') this.previews.load(candidate.key, path);
     }
-    if (paths.length > room) this.report(msg('runtime.references.selectionLimit', { skipped: paths.length - room }));
     this.changed();
   }
   async choose(folder: boolean) {
@@ -156,8 +192,8 @@ export class RunnerReferenceSelection {
     }
   }
   async captureImage(image: Blob) {
-    if (!this.available || this.candidates.length >= 16) {
-      this.report(msg(this.available ? 'runtime.references.pasteLimit' : 'runtime.references.locked'));
+    if (!this.available) {
+      this.report(msg('runtime.references.locked'));
       this.changed();
       return;
     }
@@ -187,7 +223,13 @@ export class RunnerReferenceSelection {
   private outcome(item: Candidate) {
     if (item.sessionId !== this.owner?.sessionId || !same(item.connection, this.owner?.authenticated)) return;
     const result = this.results.find(row => row.id === item.requestId && row.operation === 'references.register');
-    if (result?.state === 'registered' && result.reference?.reference_id) return 'registered';
+    if (result?.state === 'registered' && result.reference?.reference_id) {
+      item.referenceId = result.reference.reference_id;
+      this.control.claimed.add(item.referenceId);
+      item.requestId = undefined;
+      item.phase = 'staged';
+      return 'registered';
+    }
     if (result?.state === 'rejected' && result.code === 'REFERENCE_SELECTION_CANCELLED') return 'cancelled';
     if ((result?.state === 'failure' || result?.state === 'rejected') && !result.reference
       && (result.registrationStatus === 'not_registered'
@@ -197,7 +239,8 @@ export class RunnerReferenceSelection {
     for (const item of this.candidates) {
       if (item.phase !== 'outcome-unknown' && item.requestId === undefined) continue;
       const outcome = this.outcome(item);
-      if (outcome === 'registered' || outcome === 'cancelled') this.discard(item);
+      if (outcome) this.owner?.unconfirmed.delete(item);
+      if (outcome === 'cancelled') this.discard(item);
       else if (outcome === 'failed') this.reset(item);
     }
   }
@@ -207,23 +250,33 @@ export class RunnerReferenceSelection {
     item.connection = undefined;
   }
   private async register(item: Candidate, lease: symbol) {
+    if (item.referenceId) {
+      if (!same(item.connection, this.control.authenticated)) throw new HubError(msg('runtime.references.originChanged'));
+      return;
+    }
     const media = !item.folder && isVideoAttachment(item.path) ? { media_selection: 'full' as const } : {};
     item.requestId = undefined;
     item.phase = 'registering';
     item.connection = this.control.authenticated;
+    const before = new Set(this.results.map(row => row.id));
     let diagnostic: HubText = '';
+    let receipt: ReferenceResult | undefined;
     try {
       const admission = await this.control.reference(
         { operation: 'references.register', path: item.path, ...media }, item.sessionId, lease);
       if (admission.state === 'admitted') {
         item.requestId = admission.id;
         try {
-          const result = await this.control.settled(admission.id, item.connection);
-          diagnostic = [result.code, result.detail, result.diagnostic].filter(Boolean).join(' · ');
+          receipt = await this.control.settled(admission.id, item.connection);
         } catch (reason) { diagnostic = errorText(reason); }
       } else {
         diagnostic = admission.detail;
         if (admission.state === 'failure') this.reset(item);
+        else if (same(item.connection, this.control.authenticated)) {
+          // The exclusive lease can outlive a lost Tauri acknowledgement.
+          const receipts = this.results.filter(row => row.operation === 'references.register' && !before.has(row.id));
+          if (receipts.length === 1) item.requestId = receipts[0].id;
+        }
       }
     } catch (reason) {
       this.reset(item);
@@ -231,18 +284,32 @@ export class RunnerReferenceSelection {
     }
     const outcome = this.outcome(item);
     if (outcome === 'registered') {
-      this.discard(item);
       this.changed();
       return;
     }
     if (outcome === 'cancelled') this.discard(item);
     else if (outcome === 'failed') this.reset(item);
-    else if (item.phase === 'registering') item.phase = 'outcome-unknown';
+    else if (item.phase === 'registering') {
+      item.phase = 'outcome-unknown';
+      this.control.unconfirmed.add(item);
+    }
+    if (receipt) {
+      const failure = referenceFailure(receipt, item.path);
+      if (failure instanceof PublishedReferenceError) throw failure;
+      diagnostic = failure.text;
+    }
     const message = msg('runtime.references.registrationIncomplete');
     throw new HubError(diagnostic ? msg('runtime.withDiagnostic', { message, diagnostic }) : message);
   }
 
-  async preflight(preparation: 'assignment' | 'draft' | 'art', verify: () => void) {
+  get ids() {
+    return this.candidates.map(item => {
+      if (!item.referenceId) throw new HubError(msg('runtime.references.registrationIncomplete'));
+      return item.referenceId;
+    });
+  }
+
+  async preflight(preparation: 'assignment' | 'draft' | 'art' | 'fresh', verify: () => void) {
     this.bind(this.control);
     if (!this.available) throw new HubError(msg('runtime.references.finishEditing'));
     if (!this.capable) {
@@ -254,34 +321,32 @@ export class RunnerReferenceSelection {
     this.changed();
     this.observe();
     if (this.control.busy) throw new HubError(msg('runtime.references.unresolved'));
+    if (this.candidates.some(item => item.connection && !same(item.connection, this.control.authenticated)))
+      throw new HubError(msg('runtime.references.originChanged'));
     if (preparation === 'assignment') {
       if (await this.control.pendingCount(lease)) throw new HubError(msg('runtime.references.assignmentPending'));
-    } else if (this.hasUncertainMutation || this.control.unresolved) {
-      for (const item of this.candidates) {
-        if (item.phase === 'outcome-unknown' && !same(item.connection, this.control.authenticated)) {
-          this.discard(item);
-          throw new HubError(msg('runtime.references.originChanged'));
-        }
-      }
+    } else if (this.hasUncertainMutation || this.control.unresolved && preparation !== 'fresh') {
       const count = await this.control.pendingCount(lease);
       verify();
       this.observe();
-      for (const item of this.candidates) {
-        if (item.phase !== 'outcome-unknown') continue;
-        // An empty queue permits correction, not a repeat of the ambiguous write.
-        // Keep its request ID so a late receipt still retires this exact tile.
-        if (!count) {
-          item.phase = 'staged';
-          throw new HubError(msg('runtime.references.notPending'));
-        }
-        // A nonempty queue could contain only earlier references. Do not
-        // claim this file registered, repeat its write or dispatch on that guess.
-        this.discard(item);
-        throw new HubError(msg('runtime.references.unconfirmedFile'));
-      }
+      if (this.hasUncertainMutation)
+        throw new HubError(msg(count ? 'runtime.references.unconfirmedFile' : 'runtime.references.notPending'));
       this.submission.pending = !!count || this.hasDraft;
     } else if (preparation === 'art' && !this.hasDraft) {
       this.submission.pending = !!await this.control.pendingCount(lease);
+    }
+    if (preparation === 'fresh') {
+      const pending = await this.control.pendingReferences(lease);
+      verify();
+      const prior: Candidate[] = [];
+      // An unconfirmed registration in another draft may account for an otherwise unclaimed ID.
+      for (const reference of this.control.unconfirmed.size ? [] : pending) {
+        if (this.control.claimed.has(reference.reference_id)) continue;
+        this.control.claimed.add(reference.reference_id);
+        prior.push({ key: ++this.sequence, referenceId: reference.reference_id, phase: 'staged',
+          sessionId: this.control.sessionId, connection: this.control.authenticated, path: reference.display_name });
+      }
+      this.candidates.unshift(...prior);
     }
     for (const candidate of this.candidates) {
       if (candidate.image && !candidate.path) {
@@ -305,7 +370,7 @@ export class RunnerReferenceSelection {
     this.changed();
   }
   get prepared() {
-    if (!this.available || this.hasDraft || this.owner?.busy || this.owner?.unresolved) return true;
+    if (!this.available || this.hasDraft || this.failed.length || this.owner?.busy || this.owner?.unresolved) return true;
     const sampled = [...this.results].reverse().find(item => item.inventory);
     return !!sampled?.inventory?.total_count
       || this.results.some(item => item.state === 'registered' && item.id > (sampled?.id ?? 0));
@@ -319,6 +384,7 @@ export class RunnerReferenceSelection {
   dispose() {
     this.disposed = true;
     this.previews.dispose();
+    for (const draft of this.failed.splice(0)) draft.selection.dispose();
     for (const item of this.candidates) this.discard(item);
   }
 }

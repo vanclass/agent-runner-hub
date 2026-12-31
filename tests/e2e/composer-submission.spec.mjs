@@ -67,7 +67,7 @@ for (const single of [false, true]) test('Late published rejection releases only
   await page.waitForFunction(() => window.__nativeFixture.deliveredSets.length === 1);
   const session = await page.evaluate(() => window.__nativeFixture.deliveredSets[0].id);
   const state = () => mountedRunner(browser, 'submission-state', session);
-  await expect.poll(state).toMatchObject({ attachmentLocked: true });
+  await expect.poll(state).toMatchObject({ attachmentLocked: false });
   if (single) await home.click();
   await input.fill('Keep this edit');
   await attachments.dropPaths(surface, ['/fixture/new.txt']);
@@ -80,7 +80,7 @@ for (const single of [false, true]) test('Late published rejection releases only
   await expect.poll(state).toMatchObject({ attachmentLocked: false });
   await expect(page.locator('.runner-output-status')).toHaveCount(0);
   await expect(page.locator('.runner-output-diagnostic')).toHaveCount(0);
-  await expect(page.locator('.attachment-chip').filter({ hasText: 'first.txt' })).toHaveCount(0);
+  await expect(page.locator('.attachment-chip').filter({ hasText: 'first.txt' })).toHaveCount(single ? 1 : 0);
   expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toHaveLength(1);
 });
 
@@ -138,12 +138,14 @@ test('Late presentation retires only its own repeated Work rejection', async ({ 
   await expect(cards.filter({ hasText: code })).toHaveCount(0);
   await expect(cards.filter({ hasText: 'Instruction not sent' })).toHaveCount(0);
   expect(await page.evaluate(() => window.__nativeFixture.referenceRequests.map(r => r.request.operation)))
-    .toEqual(['references.register']);
+    .toEqual(['references.list', 'references.register', 'references.list']);
   await expect(page.getByRole('button', { name: /Restore failed draft|실패한 초안 복원/ })).toHaveCount(0);
-  await expect(input).toHaveValue('');
-  await input.press('Control+z');
   await expect(input).toHaveValue(instruction);
+  await expect(page.locator('.attachment-chip')).toHaveCount(1);
+  await new HubActions(browser).attachments.remove('runner', 0);
   await expect(page.locator('.attachment-chip')).toHaveCount(0);
+  expect(await page.evaluate(() => window.__nativeFixture.referenceRequests.at(-1).request))
+    .toEqual({ operation: 'references.remove', reference_id: '1'.padStart(32, '0') });
 });
 
 test('Admitted Task validation failure keeps the work identity without restoring or resending the draft', async ({ page }) => {
@@ -513,7 +515,7 @@ for (const single of [false, true]) test(`queued drafts stay editable in ${singl
 });
 
 for (const mode of ['direct-run', 'pure-direct-run', 'task-run']) test(`active ${mode} sends exact follow-up text`, async ({ page }) => {
-  await transport(page, undefined, { work: true, auto: true, workMode: 'dispatch', captureHubLog: true });
+  await transport(page, undefined, { work: true, auto: true, workMode: 'dispatch', captureHubLog: true, clipboard: true });
   await configure(page); await create(page);
   const { session: id } = await mountedRunner(testBrowser(page, expect), 'identity');
   const before = await page.evaluate(async ({ mode, id }) => {
@@ -528,17 +530,32 @@ for (const mode of ['direct-run', 'pure-direct-run', 'task-run']) test(`active $
     return session.feature.config.requests.length;
   }, { mode, id });
   const input = page.locator('.runner-composer textarea'), followup = '  Follow-up\n  Keep the original text.  ';
+  const ids = [];
+  if (mode === 'direct-run') {
+    const { attachments } = new HubActions(testBrowser(page, expect));
+    await attachments.dropPaths('runner', ['/fixture/direct.txt']);
+    const bytes = PNG.sync.write({ width: 1, height: 1, data: Buffer.from([0, 0, 255, 255]) });
+    await attachments.pasteImage('runner', { bytes, name: 'direct.png', type: 'image/png' });
+    await expect(page.locator('.attachment-chip')).toHaveCount(2);
+    ids.push('1'.padStart(32, '0'), '2'.padStart(32, '0'));
+  }
   await input.fill(followup); await input.press('Enter');
   const sent = () => page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.requests
     .filter(r => r.operation === 'work.submit').map(r => r.instruction), id);
   await expect.poll(sent).toEqual([followup]);
+  expect(await page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.requests
+    .find(r => r.operation === 'work.submit').reference_ids, id)).toEqual(ids);
   await input.fill('next draft');
-  await page.evaluate(({ mode, id }) => {
+  const delivery = terminal => page.evaluate(async ({ mode, id, terminal }) => {
     const f = window.__nativeFixture, work = f.sessions.get(id).feature.work;
-    f.notify(id, 'work.changed', { change: 'updated', work: { ...work, event_id: work.event_id + 1,
+    f.notify(id, 'work.changed', { change: 'updated', work: { ...work, event_id: work.event_id + (terminal ? 2 : 1),
       work_id: { kind: mode === 'task-run' ? 'task_input' : 'direct_input', id: 'message-1' },
-      state: 'delivered', admission: 'admitted', terminal: true, outcome: 'succeeded', owner: 'input_delivery' } });
-  }, { mode, id });
+      state: 'delivered', admission: 'admitted', terminal, outcome: terminal ? 'succeeded' : 'pending', owner: 'input_delivery' } });
+    await f.publish(id);
+    return f.logRecords.some(record => record.operation === 'work-input' && record.actual === 'delivered');
+  }, { mode, id, terminal });
+  expect(await delivery(false)).toBe(false);
+  await delivery(true);
   await expect.poll(() => page.evaluate(() => window.__nativeFixture.logRecords.some(record =>
     record.operation === 'work-input' && record.actual === 'delivered'))).toBe(true);
   await expect(input).toHaveValue('next draft');

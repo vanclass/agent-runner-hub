@@ -1,4 +1,5 @@
 import { test, expect, useRunnerTestSettings, transport, configure, createWork } from './runner-test-setup.mjs';
+import { PNG } from 'pngjs';
 import { chooseQuick, quickField } from './quick-settings-actions.mjs';
 import { mountedRunner } from '../native/webdriver/mounted-runner.mjs';
 import { testBrowser } from './test-browser.mjs';
@@ -7,7 +8,7 @@ import { HubActions } from '../native/webdriver/hub-actions.mjs';
 useRunnerTestSettings();
 
 async function runner(page, hold = false) {
-  await transport(page, undefined, { work: true, auto: true, workMode: 'dispatch' });
+  await transport(page, undefined, { work: true, auto: true, clipboard: true, workMode: 'dispatch' });
   if (hold) await page.addInitScript(() => {
     const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
     bridge.invoke = async (command, args) => {
@@ -26,7 +27,7 @@ async function runner(page, hold = false) {
   const trace = () => page.evaluate(id => {
     const f = window.__nativeFixture;
     return { work: f.sessions.get(id).feature.requests.filter(r => r.operation === 'work.submit').map(r => r.instruction),
-      references: f.referenceRequests.filter(r => r.id === id).map(r => r.request.operation), writes: f.writes.length };
+      references: f.referenceRequests.filter(r => r.id === id && r.request.operation !== 'references.list').map(r => r.request.operation), writes: f.writes.length };
   }, session);
   const publish = (phase, owner) => page.evaluate(async ({ id, phase, owner }) => {
     const f = window.__nativeFixture, { feature, control } = f.sessions.get(id);
@@ -53,6 +54,126 @@ async function runner(page, hold = false) {
   return { input, send, session, trace, publish, attachments: new HubActions(browser).attachments,
     cards: page.locator('.runner-output-diagnostic'), marker: page.locator('.runner-row.active .status-dot') };
 }
+
+async function verifySelections(page, session, text) {
+  const submissions = () => page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.requests
+    .filter(r => r.operation === 'work.submit').map(r => [r.instruction, r.reference_ids]), session);
+  const ids = Array.from({ length: 6 }, (_, i) => (i + 1).toString(16).padStart(32, '0'));
+  await expect.poll(submissions).toEqual([[text, ids.slice(0, 3)], [text, ids.slice(3)], ['only text', []]]);
+  const paths = await page.evaluate(() => window.__nativeFixture.referenceRequests.map(r => r.request.path));
+  expect(paths).toEqual(['/one/same.txt', '/two/same.txt', expect.any(String),
+    expect.any(String), '/two/same.txt', '/one/same.txt']);
+}
+
+test('active steering freezes mixed ordered IDs and exact text while a second draft is edited', async ({ page }) => {
+  const { send, input, session, publish, attachments, marker } = await runner(page, true);
+  await publish('execution', 'active');
+  await expect(marker).toHaveAttribute('title', /Executing work/);
+  const bytes = PNG.sync.write({ width: 1, height: 1, data: Buffer.from([255, 0, 0, 255]) });
+  const paste = () => attachments.pasteImage('runner', { bytes, name: 'paste.png', type: 'image/png' });
+  const files = ['/one/same.txt', '/two/same.txt'];
+  const text = '  inspect\nthese files  ';
+  await attachments.dropPaths('runner', files);
+  await paste();
+  await expect(page.locator('.attachment-chip')).toHaveCount(3);
+  await send(text);
+  await page.waitForFunction(() => !!window.releaseSubmit);
+  await paste();
+  await attachments.dropPaths('runner', files.reverse());
+  await expect(page.locator('.attachment-chip')).toHaveCount(3);
+  await send(text);
+  await send('only text');
+  await input.fill('independent');
+  await page.evaluate(() => window.releaseSubmit());
+  await verifySelections(page, session, text);
+  await expect(input).toHaveValue('independent');
+});
+
+for (const disposition of ['runner_published', 'client_required']) test('attachment registration diagnostic ' + disposition, async ({ page }) => {
+  const { send, trace, input, cards, attachments, publish, marker } = await runner(page);
+  await publish('execution', 'active');
+  await expect(marker).toHaveAttribute('title', /Executing work/);
+  await page.evaluate(disposition => {
+    const f = window.__nativeFixture, original = f.finishReference;
+    const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    bridge.invoke = async (command, args) => {
+      const result = await invoke(command, args);
+      if (command === 'runner_reference' && args.request.operation === 'references.register') {
+        original(args.id, result.id, 'rejected');
+        Object.assign(f.sessions.get(args.id).control.references.results.find(row => row.id === result.id),
+          { code: 'FILE_UNAVAILABLE', presentation_disposition: disposition, reference: null,
+            diagnostics: ['access denied', 'check permissions'] });
+        await f.publish(args.id);
+      }
+      return result;
+    };
+  }, disposition);
+  await attachments.dropPaths('runner', ['/fixture/reject.txt']);
+  await send('keep this');
+  await expect(input).toHaveValue('keep this');
+  await expect(page.locator('.attachment-chip')).toHaveCount(1);
+  expect((await trace()).work).toEqual([]);
+  if (disposition === 'runner_published') await expect(cards).toHaveCount(0);
+  else await expect(cards).toContainText(['references.register · rejected · /fixture/reject.txt · FILE_UNAVAILABLE · access denied · check permissions']);
+});
+
+test('an unconfirmed file parked behind a later draft cannot enter its empty selection', async ({ page }) => {
+  const { send, input, attachments, cards } = await runner(page);
+  await page.evaluate(() => {
+    const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    bridge.invoke = async (command, args) => {
+      if (command !== 'runner_reference' || args.request.operation !== 'references.register') return invoke(command, args);
+      await new Promise(resolve => { window.finishUncertain = resolve; });
+      const response = await invoke(command, args);
+      window.__nativeFixture.finishReference(args.id, response.id, 'outcome-unknown');
+      return response;
+    };
+  });
+  await attachments.stageFixturePaths('runner', ['/fixture/item.txt']);
+  await send('earlier');
+  await page.waitForFunction(() => !!window.finishUncertain);
+  await input.fill('later');
+  await page.evaluate(() => window.finishUncertain());
+  await expect(cards).toContainText('REFERENCE_OUTCOME_UNKNOWN');
+  await expect(input).toHaveValue('later');
+  await input.press('Enter');
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.deliveredSets.map(d => [d.instruction, d.ids])))
+    .toEqual([['later', []]]);
+  await expect(input).toHaveValue('earlier');
+  await expect(page.locator('.attachment-chip')).toHaveCount(1);
+});
+
+test('a lost registration acknowledgement uses the unique authenticated receipt', async ({ page }) => {
+  const { publish, send, attachments, trace } = await runner(page);
+  await publish('execution', 'active');
+  await page.evaluate(() => {
+    const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    bridge.invoke = async (command, args) => {
+      const response = await invoke(command, args);
+      if (command === 'runner_reference' && args.request.operation === 'references.register') {
+        await window.__nativeFixture.publish(args.id);
+        throw new Error('Acknowledgement lost');
+      }
+      return response;
+    };
+  });
+  await attachments.stageFixturePaths('runner', ['/fixture/item.txt']);
+  await send('one submission');
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.deliveredSets.map(d => d.ids)))
+    .toEqual([['1'.padStart(32, '0')]]);
+  expect((await trace()).references).toEqual(['references.register']);
+});
+
+test('commands during admission stay on the command channel with the draft files intact', async ({ page }) => {
+  const { publish, send, attachments, trace } = await runner(page);
+  await publish('admission');
+  await attachments.stageFixturePaths('runner', ['/fixture/later.txt']);
+  const command = '  /bad-command   ';
+  await send(command);
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.commands.map(c => c.command))).toContain(command);
+  expect((await attachments.inventory('runner')).items).toHaveLength(1);
+  expect((await trace()).work).toEqual([]);
+});
 
 test('an invalid command cannot overtake a held instruction', async ({ page }) => {
   const { send, session, input } = await runner(page, true);
@@ -173,8 +294,8 @@ test('admitted Task precedes the next activity observation after ' + prior, asyn
     await send('Retry');
     await expect(input).toHaveValue('');
     await expect.poll(async () => (await trace()).work).toEqual([...before.work, ...Array(n).fill('Retry')]);
-    await expect(page.locator('.attachment-chip')).toHaveCount(1);
-    expect((await trace()).references).toEqual(before.references);
+    await expect(page.locator('.attachment-chip')).toHaveCount(0);
+    expect((await trace()).references).toEqual([...before.references, 'references.register']);
     if (n === 1) {
       await page.evaluate(id => {
         const f = window.__nativeFixture, feature = f.sessions.get(id).feature;
@@ -213,7 +334,7 @@ for (const extra of [false, true]) test('Target correction after image registrat
   await expect.poll(async () => (await trace()).work).toEqual(['Describe the image']);
   await rejectMissingTarget(page, session, 'started');
   await expect(cards.filter({ hasText: 'TARGET_REQUIRED' })).toHaveCount(1);
-  await expect(page.locator('.attachment-chip')).toHaveCount(0);
+  await expect(page.locator('.attachment-chip')).toHaveCount(1);
   await chooseQuick(page, 'Project / Target', 'workspace');
   await expect(quickField(page, 'Project / Target')).toHaveText('workspace');
   if (extra) await attachments.dropPaths('runner', ['/fixture/added.txt']);
@@ -246,7 +367,7 @@ test('Target correction and two explicit attempts during admission', async ({ pa
   for (const [index, text] of additional.entries()) {
     await send(text);
     await expect(input).toHaveValue('');
-    await expect(page.locator('.attachment-chip')).toHaveCount(1);
+    await expect(page.locator('.attachment-chip')).toHaveCount(0);
     await expect.poll(async () => (await trace()).work).toEqual([...before.work, ...additional.slice(0, index + 1)]);
   }
   const ids = await page.evaluate(id => [...window.__nativeFixture.sessions.get(id).feature.observations.values()]
@@ -255,7 +376,7 @@ test('Target correction and two explicit attempts during admission', async ({ pa
   await expect(cards.filter({ hasText: 'awaiting admission' })).toHaveCount(0);
   await publish('execution');
   await expect(marker).toHaveAttribute('title', /Executing work/);
-  expect((await trace()).references).toEqual(before.references);
+  expect((await trace()).references).toEqual([...before.references, 'references.register']);
 });
 
 for (const phase of ['preparing', 'paused', 'replacement']) test('queued Task input during ' + phase, async ({ page }) => {
@@ -272,12 +393,11 @@ for (const phase of ['preparing', 'paused', 'replacement']) test('queued Task in
   await expect(marker).toHaveAttribute('title', /Executing work/);
   await page.evaluate(() => window.releaseSubmit());
   if (phase === 'replacement') await expect(cards.filter({ hasText: 'ownership changed' })).toHaveCount(1);
-  await expect.poll(trace).toEqual({ ...before, work: phase === 'replacement' ? ['first input'] : ['first input', 'second input'] });
+  await expect.poll(trace).toEqual({ ...before, references: [...before.references, 'references.register'], work: phase === 'replacement' ? ['first input'] : ['first input', 'second input'] });
   await expect(input).toHaveValue('later edit');
-  await expect(page.locator('.attachment-chip')).toHaveCount(1);
+  await expect(page.locator('.attachment-chip')).toHaveCount(0);
   if (phase === 'replacement') {
     await input.fill('');
-    await attachments.remove('runner', 0);
     await expect(page.getByRole('button', { name: /Restore failed draft|실패한 초안 복원/ })).toHaveCount(0);
     await expect(input).toHaveValue('');
     expect((await trace()).work).toEqual(['first input']);

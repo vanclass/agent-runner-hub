@@ -1,5 +1,5 @@
 import type { RunnerControl, RunnerObservation } from './runnerControl';
-import { browserAuthentication, issueUserAction, matchesWorkReference } from './runnerWork';
+import { explicitReferences, browserAuthentication, issueUserAction, matchesWorkReference } from './runnerWork';
 import { HubError, msg } from './i18n';
 import { conceptIdentity } from './runnerRunContract';
 import { copy, same } from './runnerConfigContract';
@@ -63,7 +63,8 @@ export function instructionRoute(control: Evidence) {
 export type InstructionRoute = NonNullable<ReturnType<typeof instructionRoute>>;
 
 export function usesDraftReferences(run: boolean, route?: InstructionRoute) {
-  return run || !route?.followup && route?.phase !== 'admission';
+  return run || (!route?.followup && route?.phase !== 'admission')
+    || explicitReferences(route?.destination.run_mode) && route?.response == null;
 }
 
 export class RouteError extends HubError {}

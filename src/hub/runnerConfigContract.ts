@@ -10,7 +10,8 @@ export function workloadDetail(result: Pick<FeatureResult, 'code' | 'reply' | 'd
     'actual_result', 'expected_condition', 'failure_detail', 'first_unproven_effect', 'child_code',
     'child_operation', 'child_reason', 'recommended_next_action', 'path', 'relevant_path', 'identity',
     'profile_id', 'resource_request_id', 'receipt', 'window_return_code', 'exception_type', 'owner',
-    'condition', 'owner_status', 'retained_reason'];
+    'condition', 'owner_status', 'retained_reason', 'reference_id', 'delivery_failure', 'delivery_state',
+    'message_id', 'exec_run_id', 'turn_id', 'predecessor_exec_run_id', 'reference_bundle_id', 'reference_input_sha256'];
   const reply = record(result.reply) ? result.reply : {};
   const operation = record(reply.task_operation) ? reply.task_operation : {};
   const describe = (source: Record<string, unknown>) => fields.flatMap(key => {

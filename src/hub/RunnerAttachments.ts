@@ -1,13 +1,24 @@
 import { sessionInvoke as invoke } from './hubAttachment';
 import { errorText, HubError, msg } from './i18n';
-import type { ReferenceAdmission, ReferenceRequest } from './referenceSelection';
+import type { Reference, ReferenceAdmission, ReferenceRequest, ReferenceResult } from './referenceSelection';
 import { same } from './runnerConfigContract';
 import { controlTiming, type AuthenticatedRunnerConnection, type RunnerControlConnection } from './runnerControlTransport';
 
 // Matches the native clipboard staging security ceiling, not image discovery capacity.
 export const clipboardMaxBytes = 64 * 1024 * 1024;
 
+export class PublishedReferenceError extends HubError {}
+
+export function referenceFailure(result: ReferenceResult, path?: string) {
+  const lines = [result.operation, result.state, path, result.code, result.detail, result.diagnostic, ...result.diagnostics ?? []];
+  const ErrorType = ['runner_published', 'silent'].includes(result.presentation_disposition ?? '')
+    ? PublishedReferenceError : HubError;
+  return new ErrorType([...new Set(lines.filter(Boolean))].join(' · '));
+}
+
 export class RunnerAttachments {
+  readonly claimed = new Set<string>();
+  readonly unconfirmed = new Set<object>();
   private referenceAdmissions = 0;
   private attachmentLease?: symbol;
 
@@ -37,15 +48,29 @@ export class RunnerAttachments {
     return result;
   }
 
-  async pendingCount(lease?: symbol) {
+  async inventory(lease?: symbol, offset = 0) {
     const origin = this.authenticated;
-    const admission = await this.reference({ operation: 'references.list', offset: 0 }, this.sessionId, lease);
+    const admission = await this.reference({ operation: 'references.list', offset }, this.sessionId, lease);
     if (admission.state !== 'admitted') throw new HubError(admission.detail);
     const result = await this.settled(admission.id, origin);
     if (result.state !== 'accepted')
-      throw new HubError([result.operation, result.state, result.code, result.detail, result.diagnostic].filter(Boolean).join(' · '));
+      throw referenceFailure(result);
     if (!result.inventory) throw new HubError(msg('runtime.references.inventoryUnverified'));
-    return result.inventory.total_count;
+    return result.inventory;
+  }
+  async pendingCount(lease?: symbol) {
+    return (await this.inventory(lease)).total_count;
+  }
+  async pendingReferences(lease?: symbol) {
+    const pending: Reference[] = [];
+    let offset = 0;
+    for (;;) {
+      const page = await this.inventory(lease, offset);
+      pending.push(...page.references);
+      if (page.next_offset === null) return pending;
+      if (page.next_offset <= offset) throw new HubError(msg('runtime.references.inventoryUnverified'));
+      offset = page.next_offset;
+    }
   }
 
   get locked() { return !!this.attachmentLease; }

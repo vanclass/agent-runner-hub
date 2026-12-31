@@ -151,7 +151,7 @@ export async function runProbe(args, { smoke = false } = {}) {
   if (process.platform === 'win32') cases.push(issueSidebarLifecycle(values.get('--producer-source'), 'settings-reservation'));
   if (process.platform === 'win32') cases.push(issueSidebarLifecycle(values.get('--producer-source'), 'startup-defaults'));
   if (process.platform === 'win32') cases.push(issueSidebarLifecycle(values.get('--producer-source'), 'sound'));
-  cases.push(attachmentWorkCase(runnerRoot, root));
+  cases.push(attachmentWorkCase(runnerRoot, root), attachmentWorkCase(runnerRoot, root, true));
   if (process.platform === 'win32') cases.push(attachmentTileCase(runnerRoot));
   cases.push(videoReferenceCase(runnerRoot, values.get('--attachment-video'), root));
   cases.push(backgroundWorkspace(runnerRoot), restartOperationPanel(runnerRoot), runnerPoolCase(runnerRoot), domainLocalAdd(runnerRoot));

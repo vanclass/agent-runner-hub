@@ -954,14 +954,14 @@ test('work Single Entry confirmed-unsent rejection keeps the composer empty with
   await expect(input).toHaveValue('independent tab draft');
 });
 
-test('Single Entry leaves uncertain registration on the Runner and requires manual reattachment', async ({ page }) => {
+test('Single Entry retains uncertain and unattempted files on the owning Runner', async ({ page }) => {
   await ready(page, { unknownAdmission: true });
   const editor = page.locator('textarea[data-instruction]');
   await drop(page, ['/fixture/unknown.txt', '/fixture/never-registered.txt']);
   await editor.fill('Unsent after registration');
   await assign(page);
   await expect(page.locator('.runner-output-diagnostic')).toContainText('Attachment registration did not complete');
-  await expect(page.locator('.attachment-chip')).toContainText('unknown.txt');
+  await expect(page.locator('.attachment-name')).toHaveText(['unknown.txt', 'never-registered.txt']);
   await home(page);
   await expect(page.locator('.runner-quick-settings + .composer-area')).toBeVisible();
   await editor.press('Control+z');
@@ -973,7 +973,7 @@ test('Single Entry leaves uncertain registration on the Runner and requires manu
     row => row.request.operation === 'references.register'))).toHaveLength(1);
 });
 
-test('Single Entry cancellation discards unattempted attachments after a registration', async ({ page }) => {
+test('Single Entry cancellation retains other attachments on the destination', async ({ page }) => {
   await ready(page, { auto: false });
   await drop(page, ['/fixture/first.txt', '/fixture/cancel.png', '/fixture/third.txt']);
   await page.locator('textarea[data-instruction]').fill('Cancelled preparation');
@@ -988,6 +988,7 @@ test('Single Entry cancellation discards unattempted attachments after a registr
     Object.assign(result, { state: 'rejected', code: 'REFERENCE_SELECTION_CANCELLED' });
     return f.publish(id);
   }, (await registrations())[1]);
+  await expect(page.locator('.attachment-name')).toHaveText(['first.txt', 'third.txt']);
   await home(page);
   await expect(page.locator('.runner-quick-settings + .composer-area')).toBeVisible();
   await expect(page.locator('.attachment-chip')).toHaveCount(0);
@@ -1015,7 +1016,8 @@ test('Single Entry partial preparation keeps registration with the destination a
   await expect.poll(registrations).toHaveLength(2);
   await finish('rejected');
   await page.locator('.runner-row .nav-row').first().click();
-  await expect(page.locator('.attachment-chip').filter({ hasText: 'one.txt' })).toHaveCount(0);
+  await expect(page.locator('.attachment-chip').filter({ hasText: 'one.txt' })).toHaveCount(1);
+  await expect(page.locator('.attachment-name')).toHaveText(['one.txt', 'two.txt']);
   expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
   await home(page);
   await expect(editor).toHaveValue('later');
@@ -1058,7 +1060,8 @@ test('confirmed-unsent Single Entry keeps the registered image on its Runner wit
   await expect(input).toHaveValue('Peer draft');
   await expect(page.locator('.attachment-chip')).toContainText('peer.png');
   await page.locator('.runner-row .nav-row').nth(1).click();
-  await expect(selected).toHaveCount(0);
+  await expect(selected).toHaveCount(1);
+  await expect(input).toHaveValue('Keep the rejected origin');
   await home(page);
   await input.press('Control+z');
   await expect(input).toHaveValue('Keep the rejected origin');

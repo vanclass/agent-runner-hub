@@ -137,7 +137,7 @@ fn language_requests_keep_checkpoint_and_reject_envelope_overrides() {
     assert!(p.feature_request(request(&fields),"private").is_err());
     assert!(submit().fields().get("checkpoint").is_none());
     let consultation = features::Request::Work(work::Request::Submit {
-        api_version: 1, checkpoint: Some("C".into()), instruction: "안녕 | 🚀".into()
+        api_version: 1, reference_ids: None, checkpoint: Some("C".into()), instruction: "안녕 | 🚀".into()
     });
     assert!(p.snapshot.features.supports(&consultation));
     assert_eq!(consultation.fields()["checkpoint"], "C");
@@ -221,7 +221,7 @@ fn configured() -> Protocol {
     p
 }
 fn submit() -> features::Request {
-    features::Request::Work(work::Request::Submit { api_version:1, checkpoint: None, instruction:"exact instruction\n한글".into() })
+    features::Request::Work(work::Request::Submit { api_version:1, checkpoint: None, reference_ids: None, instruction:"exact instruction\n한글".into() })
 }
 fn status(original: u64) -> features::Request {
     features::Request::Work(work::Request::Status { api_version:1, submission_request_id:original })
@@ -249,11 +249,24 @@ fn work_frames_exact_text_and_checks_only_capability_and_request_shape() {
     }
     let mut p = configured();
     for instruction in [" \n\t ", "\0", "/status"] {
-        let request = features::Request::Work(work::Request::Submit { api_version:1, checkpoint: None, instruction:instruction.into() });
+        let request = features::Request::Work(work::Request::Submit { api_version:1, checkpoint: None, reference_ids: Some(vec![]), instruction:instruction.into() });
         let wire: Value = serde_json::from_slice(&p.feature_request(request, "key").unwrap()).unwrap();
         assert_eq!(wire["instruction"], instruction);
+        assert_eq!(wire["reference_ids"], json!([]));
     }
     assert!(p.request(Some("/status".into()),"key").is_ok());
+}
+#[test]
+fn explicit_selection_survives_renderer_and_authenticated_frame() {
+    let mut p = configured();
+    let ids = json!(["b".repeat(32), "a".repeat(32)]);
+    let request = serde_json::from_value(json!({"feature":"work","request":{
+        "operation":"work.submit","api_version":1,"instruction":"  line\nnext ","reference_ids":ids
+    }})).unwrap();
+    let wire: Value = serde_json::from_slice(&p.feature_request(request, "key").unwrap()).unwrap();
+    assert_eq!(wire["reference_ids"], ids);
+    assert_eq!(wire["instruction"], "  line\nnext ");
+    assert!(wire.get("checkpoint").is_none());
 }
 #[test]
 fn runner_work_shape_refusal_preserves_the_original_receipt() {
@@ -340,7 +353,7 @@ fn followup_delivery_receipts_keep_their_message_identity_without_a_work_start()
         ("task-run", "task_input"), ("subagent-run", "dialogue_input"),
         ("design-run", "dialogue_input"), ("art-run", "dialogue_input"), ("language-run", "dialogue_input")] {
         for (state, outcome, terminal) in [("accepted", "pending", false),
-            ("pending", "pending", false), ("uncertain", "unknown", false),
+            ("pending", "pending", false), ("delivered", "pending", false), ("uncertain", "unknown", false),
             ("delivered", "succeeded", true), ("rejected", "rejected", true)] {
             let mut reply = packet(3, "accepted", "completed");
             let mut input = evidence(2, state, 5, 0);

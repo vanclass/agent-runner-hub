@@ -776,11 +776,12 @@ impl Protocol {
             Some(features::Request::Interaction(interaction::Request::Respond { .. })))
             && self.snapshot.features.results.iter().any(|r| r.id == id && r.state == "accepted")
             && matches!(packet["interaction_status"].as_str(), Some("completed" | "cancelled"));
-        if self.snapshot.references.response(id, state, finished, &packet).is_err() {
+        if let Err(reason) = self.snapshot.references.response(id, state, finished, &packet) {
             if let Some(result) = self.snapshot.references.results.iter_mut().find(|r| r.id == id) {
                 result.state = if state == "rejected" { "rejected" }
                     else if result.operation == "references.list" { "failure" } else { "outcome-unknown" }.into();
-                result.code = Some("REFERENCE_RECEIPT_UNVERIFIED".into());
+                result.diagnostics.push(format!("Hub {} response decoding: {reason}", result.operation));
+                result.code = result_code(&packet).or_else(|| Some("REFERENCE_RECEIPT_UNVERIFIED".into()));
             }
         }
         if finished && pending.feature.as_ref().and_then(features::Request::recovery_mutation).is_some() {
@@ -1023,7 +1024,8 @@ fn mask_diagnostic(text: &mut String) {
 
 const DIAGNOSTIC_FIELDS: &[&str] = &["messages", "message", "failure_detail", "actual_result",
     "expected_result", "recommended_next_action", "work_blocker", "work_next_command",
-    "diagnostics", "codes", "operation", "step", "failed_step"];
+    "diagnostics", "diagnostic", "detail", "path", "relevant_path", "exception_type",
+    "codes", "operation", "step", "failed_step"];
 
 // Mask before the same fields reach both the ordered causes and typed feature replies.
 fn mask_diagnostic_fields(packet: &mut Value) {

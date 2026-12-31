@@ -9,6 +9,7 @@ pub const RUN_MODES: [&str; 8] = ["pure-direct-run", "direct-run", "task-run", "
 pub enum Request {
     #[serde(rename = "work.submit")]
     Submit { api_version: u32, instruction: String,
+        #[serde(skip_serializing_if = "Option::is_none")] reference_ids: Option<Vec<String>>,
         #[serde(skip_serializing_if = "Option::is_none")] checkpoint: Option<String> },
     #[serde(rename = "work.status")]
     Status { api_version: u32, submission_request_id: u64 },
@@ -83,6 +84,7 @@ impl Request {
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Capability {
+    #[serde(skip_serializing_if = "Option::is_none")] pub reference_ids: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub history_version: Option<u32>,
     #[serde(default)] pub pending_publication_revision: bool,
     #[serde(default)] pub product_discussion: bool,
@@ -208,7 +210,7 @@ impl Observation {
         } else if input {
             self.started_event_id == 0 && self.admission == "admitted" && matches!(
                 (self.state.as_str(), self.outcome.as_str(), self.terminal),
-                ("accepted" | "pending", "pending", false) | ("delivered", "succeeded", true)
+                ("accepted" | "pending" | "delivered", "pending", false) | ("delivered", "succeeded", true)
                 | ("uncertain" | "unknown", "unknown", false) | ("rejected", "rejected", true)
             )
         } else {

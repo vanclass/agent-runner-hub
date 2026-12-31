@@ -59,15 +59,13 @@ test('composer attachments stage file and folder picker results in order without
   expect(await requests(page)).toEqual([]);
 });
 
-test('composer attachments report excess paths and clipboard images without registering them', async ({ page }) => {
+test('composer attachments accept large mixed drafts without registering them', async ({ page }) => {
   await ready(page);
   for (let i = 0; i < 17; i++) await paste(page);
   const items = page.locator('.pending-attachments > li');
-  await expect(items).toHaveCount(16);
-  await expect(page.locator('.runner-output-diagnostic').filter({ hasText: 'Remove an attachment before pasting another image.' })).toBeVisible();
+  await expect(items).toHaveCount(17);
   await drop(page, Array.from({ length: 113 }, (_, i) => `C:/fixture/path-${i}.txt`));
-  await expect(items).toHaveCount(128);
-  await expect(page.locator('.runner-output-diagnostic').filter({ hasText: 'Skipped 1 of the selected paths.' })).toBeVisible();
+  await expect(items).toHaveCount(130);
   expect(await requests(page)).toEqual([]);
 });
 
@@ -175,7 +173,7 @@ test('background composer helpers preserve text edits and isolate attachment own
   expect(await page.evaluate(() => window.__nativeFixture.clipboardReads)).toEqual([]);
 });
 
-for (const outcome of ['unknown', 'rejected']) test(`IssueRun clears submitted text and preserves image ownership on ${outcome}`, async ({ page }) => {
+for (const outcome of ['unknown', 'rejected']) test(`IssueRun preserves draft ownership on ${outcome}`, async ({ page }) => {
   await ready(page, { workMode: outcome });
   await chooseQuick(page, 'Run Mode', 'Issue Run');
   await paste(page);
@@ -184,17 +182,10 @@ for (const outcome of ['unknown', 'rejected']) test(`IssueRun clears submitted t
   await input.fill(draft); await input.press('Enter');
   await expect.poll(() => page.evaluate(() => window.__nativeFixture.deliveredSets.length)).toBe(1);
   await expect(input).toBeEditable();
-  await expect(input).toHaveValue('');
+  await expect(input).toHaveValue(outcome === 'rejected' ? draft : '');
   if (outcome === 'rejected') {
-    const mutations = await requests(page);
-    await expect(page.locator('.attachment-chip')).toHaveCount(0);
-    await expect(page.getByRole('button', { name: /Restore failed draft|실패한 초안 복원/ })).toHaveCount(0);
-    await input.press('Control+z');
-    await expect(input).toHaveValue(draft);
-    await input.press('Control+y');
-    await expect(input).toHaveValue('');
-    await expect(page.locator('.attachment-chip')).toHaveCount(0);
-    expect(await requests(page)).toEqual(mutations);
+    await expect(page.locator('.attachment-chip')).toHaveCount(1);
+    expect(await requests(page)).toHaveLength(1);
     expect(await page.evaluate(() => window.__nativeFixture.deliveredSets.length)).toBe(1);
     return;
   }
@@ -403,7 +394,7 @@ for (const fault of ['admissionFailure', 'unknownAdmission', 'staging', 'unsuppo
     await send(page, 'retain original draft');
     const input = page.getByRole('textbox', { name: 'Runner instructions', exact: true });
     await expect(input).toBeEditable();
-    await expect(input).toHaveValue('');
+    await expect(input).toHaveValue('retain original draft');
     await expect(page.locator('.attachment-chip')).toHaveCount(1);
     expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
     const before = await requests(page);
@@ -415,7 +406,7 @@ for (const fault of ['admissionFailure', 'unknownAdmission', 'staging', 'unsuppo
   });
 }
 
-test('composer attachments partial rejection retains only the failed tile and retries only that path', async ({ page }) => {
+test('composer attachments partial rejection retains both tiles and retries only that path', async ({ page }) => {
   await ready(page, { auto: false });
   await drop(page, ['/fixture/image.png']);
   await drop(page, ['/fixture/folder']); await send(page);
@@ -432,7 +423,7 @@ test('composer attachments partial rejection retains only the failed tile and re
   await expect(page.locator('.runner-output-diagnostic')).toContainText('REFERENCE_REJECTED · Folder unavailable · Check the source path');
   await expect(page.getByRole('textbox', { name: 'Runner instructions', exact: true })).toBeEnabled();
   expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
-  await expect(page.locator('.attachment-name')).toHaveText(['folder']);
+  await expect(page.locator('.attachment-name')).toHaveText(['image.png', 'folder']);
   await expect(page.locator('.attachment-chip > :not(.attachment-tile)')).toHaveCount(0);
   await send(page, 'corrected');
   await expect.poll(async () => (await requests(page)).map(r => r.request.path))

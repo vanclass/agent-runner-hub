@@ -38,8 +38,8 @@ export function registerAttachmentOutcomes({ test, expect, ready, paste, request
     const diagnostic = page.locator('.runner-output-diagnostic');
     await issueReceipt(page, id, outcome);
     const input = page.locator('textarea[data-instruction]');
-    await expect(input).toHaveValue('');
-    await expect(page.locator('.attachment-chip')).toHaveCount(0);
+    await expect(input).toHaveValue(outcome === 'rejected' ? draft : '');
+    await expect(page.locator('.attachment-chip')).toHaveCount(outcome === 'rejected' ? 1 : 0);
     const expected = {
       delivered: { key: 'work.inputDelivered' },
       rejected: { key: 'work.inputRejected', values: { code: 'ISSUE_RUN_DISCUSSION_WAIT_CHANGED' } },
@@ -99,20 +99,17 @@ export function registerAttachmentOutcomes({ test, expect, ready, paste, request
     await send(page, 'original');
     await expect.poll(async () => (await requests(page)).length).toBe(1);
     await page.evaluate(() => {
-      const f = window.__nativeFixture, r = f.referenceRequests[0];
+      const f = window.__nativeFixture, r = f.referenceRequests.find(row => row.request.operation === 'references.register');
       f.finishReference(r.id, r.requestId, 'outcome-unknown');
     });
-    await expect(page.locator('.attachment-chip')).toHaveCount(1);
+    await expect(page.locator('.attachment-name')).toHaveText(['image.png', 'image.png']);
     await send(page, 'attempt while unconfirmed');
     await expect(page.locator('.runner-output-diagnostic').filter({ hasText: 'registration is unconfirmed' })).toHaveCount(1);
-    await expect(page.locator('.attachment-chip')).toHaveCount(0);
+    await expect(page.locator('.attachment-chip')).toHaveCount(2);
     expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
-    await send(page, 'use pending');
-    await expect.poll(() => page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([
-      { id, instruction: 'use pending', ids: [original] },
-    ]);
-    expect(await page.evaluate(() => window.__nativeFixture.referenceRequests.map(r => r.request.operation)))
-      .toEqual(['references.register', 'references.list']);
+    expect(await requests(page)).toHaveLength(1);
+    expect(await page.evaluate(() => window.__nativeFixture.referenceRequests.at(-1).request.operation))
+      .toBe('references.list');
   });
   test('attachment outcomes late registration stays on original session and is never replayed', async ({ page }) => {
     await ready(page, { auto: false });
@@ -121,7 +118,7 @@ export function registerAttachmentOutcomes({ test, expect, ready, paste, request
     await expect.poll(async () => (await requests(page)).length).toBe(1);
     await page.evaluate(() => { const f = window.__nativeFixture, r = f.referenceRequests.find(r => r.request.operation === 'references.register'); f.finishReference(r.id, r.requestId, 'outcome-unknown'); });
     await expect(page.getByRole('textbox', { name: 'Runner instructions', exact: true })).toBeEnabled();
-    await page.getByRole('textbox', { name: 'Runner instructions', exact: true }).press('Control+z');
+    await expect(page.locator('.attachment-chip')).toHaveCount(1);
     await page.getByRole('textbox', { name: 'Runner instructions', exact: true }).press('Enter');
     await expect(page.locator('.runner-output-diagnostic').filter({ hasText: 'Runner has no pending references' })).toHaveCount(1);
     expect(await requests(page)).toHaveLength(1);
@@ -129,7 +126,7 @@ export function registerAttachmentOutcomes({ test, expect, ready, paste, request
     await page.evaluate(() => { const f = window.__nativeFixture, r = f.referenceRequests.find(r => r.request.operation === 'references.register'); f.finishReference(r.id, r.requestId); });
     await expect(page.locator('.attachment-chip')).toHaveCount(0);
     await page.locator('.runner-row').first().locator('.nav-row').click();
-    await expect(page.locator('.attachment-chip')).toHaveCount(0);
+    await expect(page.locator('.attachment-chip')).toHaveCount(1);
     expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
     await send(page, 'use the late image');
     await expect.poll(() => page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([
@@ -176,7 +173,7 @@ export function registerAttachmentOutcomes({ test, expect, ready, paste, request
         const selection = window.__capturedSelection;
         return { available: selection.available, locked: selection.locked,
           images: selection.candidates.some(item => item.image || item.thumbnail) };
-      })).toEqual({ available: false, locked: false, images: false });
+      })).toEqual({ available: !entry, locked: false, images: !entry });
       await expect(page.getByRole('button', { name: /Restore failed draft|실패한 초안 복원/ })).toHaveCount(0);
       await expect(input).toHaveValue('Independent newer draft');
       await expect(page.locator('.attachment-open')).toHaveAttribute('title', '/fixture/next.txt');

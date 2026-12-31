@@ -148,7 +148,8 @@ export function createHubLogCapture(log: HubLog) {
         const work = attempt.work;
         if (work) {
           if (isInputAttempt(attempt)) {
-            once(`input:${work.state}`, event('delivery', 'work-input', work.state, diagnosticCode(work.code) || work.state), attempt);
+            const state = work.state === 'delivered' && !work.terminal ? 'pending' : work.state;
+            once(`input:${state}`, event('delivery', 'work-input', state, diagnosticCode(work.code) || state), attempt);
             continue;
           }
           if (work.admission === 'admitted') once('admitted', event('task', 'work-admitted', 'admitted'), attempt);

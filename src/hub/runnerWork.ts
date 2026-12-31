@@ -16,7 +16,7 @@ export function supportsRunMode(mode: unknown): mode is typeof runModes[number] 
 
 // Hub delivery/start grace beyond the native FIFO deadline; all work waits share it.
 const deliveryTimeoutMs = 90000;
-export type WorkRequest = { operation: 'work.submit'; api_version: 1; instruction: string; checkpoint?: string }
+export type WorkRequest = { operation: 'work.submit'; api_version: 1; instruction: string; checkpoint?: string; reference_ids?: string[] }
   | { operation: 'work.status'; api_version: 1; submission_request_id: number }
   | { operation: 'work.list'; api_version: 1; after_event_id: number; limit: number }
   | { operation: 'work.history'; api_version: 1; page: PageSelector; cursor: string }
@@ -152,7 +152,11 @@ export class TaskOperations {
       this.returned.push({ key, item: merged, completion: item.outcome === 'succeeded' });
   }
 }
-export type WorkCapability = { version: 1; operations: string[]; run_modes: string[]; origins: string[];
+export function explicitReferences(mode?: string) {
+  return mode === 'task-run' || mode === 'direct-run' || mode === 'pure-direct-run';
+}
+
+export type WorkCapability = { reference_ids?: { ordered: boolean; empty: string; run_modes: string[] }; version: 1; operations: string[]; run_modes: string[]; origins: string[];
   history_version?: number;
   max_page_size: number; pending_publication_revision?: boolean;
   product_discussion?: boolean; discussion_run_id?: boolean };
@@ -396,11 +400,12 @@ function validWork(value: unknown, original?: number, allowUnknown = false): val
   const deliveryState = { accepted: 'pending', pending: 'pending', delivered: 'succeeded',
     rejected: 'rejected', uncertain: 'unknown', unknown: 'unknown' };
   const issueAdmission = { pending: 'pending', delivered: 'admitted', rejected: 'rejected', unknown: 'unknown' };
+  const confirming = input && value.state === 'delivered' && value.terminal === false && value.outcome === 'pending';
   const validState = input || issueInput ? typeof value.state === 'string' && Object.hasOwn(deliveryState, value.state)
-    && value.outcome === deliveryState[value.state as keyof typeof deliveryState] && value.started_event_id === 0
+    && (confirming || value.outcome === deliveryState[value.state as keyof typeof deliveryState]) && value.started_event_id === 0
     && (issueInput ? Object.hasOwn(issueAdmission, value.state)
       && value.admission === issueAdmission[value.state as keyof typeof issueAdmission] : value.admission === 'admitted')
-    && value.terminal === ['delivered', 'rejected'].includes(value.state)
+    && (confirming || value.terminal === ['delivered', 'rejected'].includes(value.state))
     : ['dispatching', 'instruction_admitted', 'execution_started', 'active', 'suspended', 'incomplete', 'succeeded',
       'failed', 'interrupted', 'unknown', 'rejected'].includes(String(value.state));
   return validState
@@ -501,7 +506,7 @@ export class RunnerWork {
   delivery(attempt: WorkAttempt, observation?: RunnerObservation) {
     const work = attempt.work;
     if (this.hasConfirmedStart(attempt) || observation && this.hasLiveIssueStart(attempt, observation)
-      || work?.state === 'delivered' && !attempt.uncertain) return 'delivered';
+      || work?.state === 'delivered' && work.terminal && !attempt.uncertain) return 'delivered';
     if (work?.admission === 'admitted' && !isInputDelivery(work)) {
       if (attempt.uncertain) return 'unknown';
       return work.terminal || ['suspended', 'failed', 'incomplete'].includes(work.state) ? 'delivered' : 'pending';
@@ -964,7 +969,7 @@ export class RunnerWork {
       }, reason => finish({ ...unknown(), code: transportDetail(request.operation, reason) }));
     });
   }
-  async submit(instruction: string, attachmentLease?: symbol, ticket?: string, checkpoint?: string) {
+  async submit(instruction: string, attachmentLease?: symbol, ticket?: string, checkpoint?: string, ids: string[] = []) {
     if ((this.runMode === 'language-run') !== !!checkpoint) throw new HubError(msg('work.unavailable'));
     const identity = this.transport.identity();
     if (!identity) throw new HubError(msg('work.unavailable'));
@@ -973,7 +978,9 @@ export class RunnerWork {
     const attempt: WorkAttempt = { identity: copy(identity), instruction, issueFollowup, uncertain: false, notSent: true };
     this.attempts.push(attempt);
     try {
-      const result = await this.request({ operation: 'work.submit', api_version: 1, instruction, ...(checkpoint && { checkpoint }) }, attempt, attachmentLease, ticket);
+      const result = await this.request({ operation: 'work.submit', api_version: 1, instruction,
+        ...(explicitReferences(this.runMode) && { reference_ids: ids }),
+        ...(checkpoint && { checkpoint }) }, attempt, attachmentLease, ticket);
       attempt.submission = copy(result);
       if (result.state === 'not-sent') { attempt.notSent = true; return attempt; }
       attempt.notSent = false;

@@ -7,7 +7,7 @@ import type { RunnerSession } from './RunnerSession';
 import type { RunnerObservation } from './runnerControl';
 import { commandNamed } from './RunnerCommands';
 import { submissionIntent } from './instructionInput';
-import { instructionRoute, submissionDestination, verifyRoute } from './instructionRoute';
+import { instructionRoute, submissionDestination, verifyDestination } from './instructionRoute';
 import { awaitingAdmission, deliveryReady, SubmissionQueue, submitInstruction, takeSubmissionDraft, withPreparedReferences,
   submissionOutcome, type SubmissionReceipt } from './runnerSubmission';
 import { copy, isSessionProvider, same, sameInstallation, type ConfigAccount, type SessionProvider } from './runnerConfigContract';
@@ -16,6 +16,7 @@ import type { QuickChange } from './QuickSettings';
 import { configuredTarget, entryMode, entrySettings, providerFor, settingChanges } from './runnerConfigDefaults';
 import { confirmedSettings } from './RunnerConfigService';
 import { modeAssignmentMessages } from './RunnerQuickConfig';
+import { PublishedReferenceError } from './RunnerAttachments';
 import { RunnerReferenceSelection } from './referenceSelection';
 import { InstructionHistory } from './instructionHistory';
 import { runModes, supportsRunMode } from './runnerWork';
@@ -278,6 +279,10 @@ export class SingleEntry {
       ...intent, defaults, roleId, selection, completionUrl,
       revision: this.draftRevision, token: Symbol('Single Entry submission'),
     };
+    if (!command) {
+      const failed = this.attachments.restoreFailed();
+      if (failed !== undefined) this.setDraft(failed);
+    }
     const pending = this.deliver(submission, location, focus);
     this.changed();
     await pending;
@@ -365,7 +370,8 @@ export class SingleEntry {
       this.receipts.set(receipt, { submission, session });
       this.observe(candidate => candidate === session);
     } catch (reason) {
-      this.settle(submission, session);
+      this.settle(submission, session, true);
+      if (reason instanceof PublishedReferenceError) { this.detail = ''; return; }
       const detail = errorText(reason);
       this.detail = msg('runtime.entry.unsent', { reason: detail });
       session?.showDiagnostic(msg('lifecycle.submissionBlocked', { reason: detail }));
@@ -508,7 +514,7 @@ export class SingleEntry {
     const observation = control.snapshot.observation;
     if (command && submission.name === '/run') input.designBinding = control.typedRun.currentDesignBinding;
     const commandTarget = workCommand && observation ? copy(submissionDestination(observation)) : undefined;
-    const destination = command ? undefined : verifyRoute(instructionRoute(control));
+    const destination = command ? undefined : verifyDestination(instructionRoute(control));
     const providerRevision = control.config.providerRevision;
     if (!command || workCommand) {
       this.detail = msg('runtime.session.deliveryPending');
@@ -534,11 +540,10 @@ export class SingleEntry {
     const attachments = selection!;
     attachments.bind(control.attachments);
     const verify = () => {
-      verifyRoute(instructionRoute(control), destination);
+      verifyDestination(instructionRoute(control), destination);
       if (!session.ownsAssignment(token, attachments.preparationLease) || session.foregroundInteraction
         || !same(connection, control.authenticatedConnection)
-        // Configuration guidance belongs to Runner. Never attach to a continuation or unverified workload.
-        || session.actions.freshWork.state !== 'available' && control.snapshot.observation?.execution.work_disposition !== 'configuration'
+        || destination?.followup || destination?.owner || destination?.response != null
         || control.config.providerRevision !== providerRevision)
         throw new HubError(msg('runtime.session.ownershipChanged'));
       this.verifyRole(submission, session);
@@ -551,15 +556,21 @@ export class SingleEntry {
     });
   }
 
-  private settle(submission: EntrySubmission, session?: RunnerSession) {
+  private settle(submission: EntrySubmission, session?: RunnerSession, failed = false) {
     if (!submission.input) { session?.release(submission.token); return; }
     this.inputs.finish(submission.input);
     const { selection, token } = submission;
     selection?.finishSubmission();
-    const { connection } = submission.input;
-    if (selection?.hasUncertainMutation && session && same(connection, session.control.authenticatedConnection))
-      session.references.retainUncertain(selection);
-    selection?.dispose();
+    if (failed && selection?.hasDraft) {
+      if (session && (selection.bound || session.view.status === 'running')) session.recoverSubmission(submission.text, selection);
+      else {
+        this.attachments.recover(submission.text, selection);
+        if (!this.draft) {
+          const text = this.attachments.restoreFailed();
+          if (text !== undefined) this.setDraft(text);
+        }
+      }
+    } else selection?.dispose();
     session?.release(token);
   }
 
@@ -585,7 +596,8 @@ export class SingleEntry {
       if (state === 'pending' || state === 'unknown') continue;
       if (submission.input && session.control.typedRun.holdsDesign(submission.input.ticket)) continue;
       this.receipts.delete(receipt);
-      this.settle(submission, session);
+      this.settle(submission, session, state === 'not-sent' || state === 'rejected'
+        && 'notSent' in receipt && receipt.work?.admission !== 'admitted');
     }
   }
 }

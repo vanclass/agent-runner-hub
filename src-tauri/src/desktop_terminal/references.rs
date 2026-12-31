@@ -66,9 +66,8 @@ impl Capability {
     pub fn read(value: &Value) -> Option<Self> {
         let item: Self = serde_json::from_value(value.clone()).ok()?;
         (item.version == 1 && !item.batch && item.inventory_page_size > 0
-            && item.operations == ["references.register", "references.list"]
-            && item.interaction_owner == "runner_terminal"
-            && item.image_details.iter().all(|s| matches!(s.as_str(), "auto" | "low" | "high" | "original")))
+            && ["references.register", "references.list"].iter().all(|op| item.operations.iter().any(|v| v == op))
+            && item.interaction_owner == "runner_terminal")
             .then_some(item)
     }
 }
@@ -140,6 +139,9 @@ impl Inventory {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReferenceResult {
+    pub diagnostics: Vec<String>,
+    #[serde(rename = "presentation_disposition")]
+    pub presentation_disposition: Option<Value>,
     pub id: u64, pub operation: String, pub offset: u64, pub state: String, pub code: Option<String>,
     pub registration_status: Option<String>, pub reference: Option<Reference>, pub inventory: Option<Inventory>,
     pub reference_id: Option<String>, pub removal_status: Option<String>,
@@ -156,11 +158,13 @@ impl References {
             offset: match request { ReferenceRequest::List { offset } => *offset, _ => 0 },
             state: "sending".into(), code: None, registration_status: None, reference: None, inventory: None,
             reference_id: match request { ReferenceRequest::Remove { reference_id } => Some(reference_id.clone()), _ => None },
-            removal_status: None });
+            removal_status: None, diagnostics: Vec::new(), presentation_disposition: None });
     }
     pub fn response(&mut self, id: u64, state: &str, finished: bool, packet: &Value) -> Result<(), &'static str> {
         let Some(result) = self.results.iter_mut().find(|r| r.id == id) else { return Ok(()); };
         if !finished { result.state = state.into(); return Ok(()); }
+        result.diagnostics = super::diagnostics(packet);
+        result.presentation_disposition = packet.get("presentation_disposition").cloned();
         let status = packet["registration_status"].as_str();
         let removal = packet["removal_status"].as_str();
         let unknown = state == "outcome-unknown" || status == Some("unknown") || removal == Some("unknown")

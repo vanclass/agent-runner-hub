@@ -124,6 +124,25 @@ fn missing_invalid_or_crossed_registration_receipts_remain_unknown_on_disconnect
     }
 }
 #[test]
+fn registration_failure_retains_action_and_presentation() {
+    let mut p = capable();
+    let id = register(&mut p);
+    let mut result = packet(id, "rejected", "completed");
+    result["code"] = json!("FILE_UNAVAILABLE");
+    result["path"] = json!("C:/missing/sample.txt");
+    result["operation"] = json!("references.register");
+    result["actual_result"] = json!("Access denied");
+    result["recommended_next_action"] = json!("Check file permissions");
+    result["presentation_disposition"] = json!("client_required");
+    p.response(result).unwrap();
+    let receipt = &p.snapshot.references.results[0];
+    assert_eq!(receipt.code.as_deref(), Some("FILE_UNAVAILABLE"));
+    assert_eq!(receipt.presentation_disposition, Some(json!("client_required")));
+    for detail in ["C:/missing/sample.txt", "Access denied", "Check file permissions", "references.register"] {
+        assert!(receipt.diagnostics.iter().any(|line| line == detail));
+    }
+}
+#[test]
 fn unknown_rejection_and_failure_do_not_register_or_replay() {
     for state in ["rejected", "failure", "outcome-unknown"] {
         let mut protocol = capable(); let id = register(&mut protocol);

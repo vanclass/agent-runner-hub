@@ -725,6 +725,9 @@ export class RunnerSession {
       .catch(reason => { this.error(reason); throw reason; });
   }
   rename(name: string) { this.tabRecord = { ...this.tab, name }; this.update({ name }); }
+  recoverSubmission(text: string, selection: RunnerReferenceSelection) {
+    this.submission.recover(text, selection);
+  }
   setDraft(draft: string) { this.submission.setDraft(draft); }
   presentSubmission(receipt: SubmissionReceipt) { this.submission.presentSubmission(receipt); }
   submit(briefRun = false) {
