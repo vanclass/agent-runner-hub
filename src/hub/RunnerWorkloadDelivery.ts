@@ -60,7 +60,7 @@ export class RunnerWorkloadDelivery {
       const candidate = await settlementCandidate(detached, source.connection, session.installationRoot);
       finish();
       if (this.settlementTab(source) !== session)
-        throw new HubError(msg('runtime.session.ownershipChanged'));
+        throw new HubError(msg('runtime.session.destinationChanged', { field: 'Runner' }));
       if (!candidate)
         return await showWorkloadManagement({ root: session.installationRoot }, appearance, { page: 'settle', settlementSource: source });
       const start: WorkloadActionStart = { id: crypto.randomUUID(), action: 'settle', candidate, settlementSource: source };

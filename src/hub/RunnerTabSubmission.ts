@@ -3,7 +3,7 @@ import { errorText, HubError, msg } from './i18n';
 import type { RunnerControl } from './runnerControl';
 import { controlTiming } from './runnerControlTransport';
 import { exactRunArgument, submissionIntent } from './instructionInput';
-import { instructionRoute, submissionDestination, usesDraftReferences, verifyDestination, verifyRoute, type InstructionRoute } from './instructionRoute';
+import { instructionRoute, submissionDestination, usesDraftReferences, verifyDestination, verifyFreshInput, verifyTarget, verifyRoute, type InstructionRoute } from './instructionRoute';
 import { explicitReferences, isWork, type WorkAttempt } from './runnerWork';
 import { PublishedReferenceError } from './RunnerAttachments';
 import { RunnerReferenceSelection } from './referenceSelection';
@@ -14,7 +14,7 @@ import type { RunnerProcess } from './RunnerProcess';
 import type { RunnerConfigRestoration } from './RunnerConfigRestoration';
 import type { RunnerTerminalPresentation } from './RunnerTerminalPresentation';
 import type { RunnerView } from './model';
-import { awaitingAdmission, deliveryReady, presentSubmission, SubmissionQueue, submitInstruction,
+import { awaitingAdmission, deliveryReady, verifyConnection, presentSubmission, SubmissionQueue, submitInstruction,
   submissionOutcome, takeSubmissionDraft, withPreparedReferences, type SubmissionReceipt } from './runnerSubmission';
 
 import { isDesignMode, productCheckpoint } from './runnerRunContract';
@@ -41,7 +41,7 @@ export class RunnerTabSubmission {
   private workSubmissionsPending = 0;
   private executingProduct: boolean | WorkAttempt = false;
   private readonly receipts = new Map<SubmissionReceipt, { input: ReturnType<PendingInputs['begin']>; selection?: RunnerReferenceSelection;
-    detail: RunnerView['detail']; draftRevision?: number }>();
+    detail: RunnerView['detail']; restoreText?: boolean }>();
   private draftRevision = 0;
   private latestTicket?: string;
 
@@ -152,8 +152,8 @@ export class RunnerTabSubmission {
       if (this.control.typedRun.holdsDesign(submission.input.ticket)) continue;
       this.inputs.finish(submission.input);
       this.receipts.delete(receipt);
-      if (selection && 'notSent' in receipt && receipt.instruction && (submission.draftRevision !== undefined || selection.hasDraft)
-        && (state === 'not-sent' || state === 'rejected' && receipt.work?.admission !== 'admitted')) {
+      if (selection && 'notSent' in receipt && receipt.instruction && (selection.hasDraft || submission.restoreText)
+        && (state === 'not-sent' || state === 'rejected')) {
         selection.finishSubmission();
         this.recover(receipt.instruction, selection);
         if (this.latestTicket === submission.input.ticket) this.host.patch({ detail });
@@ -215,10 +215,10 @@ export class RunnerTabSubmission {
     if (briefRun && empty) return;
     const productRun = briefRun && isDesignMode(this.control.snapshot.observation?.run_mode);
     if (productRun && (intent.kind === 'whitespace' || this.hasPendingWork)) return;
-    const { observation, presentationGeneration, features } = this.control.snapshot;
+    const { observation } = this.control.snapshot;
     if (!command && this.host.read().connected && this.control.snapshot.state === 'ready'
       && (!observation || !this.control.observationFresh)) {
-      this.unavailable('observation', new HubError(msg('runtime.control.freshUnavailable')),
+      this.unavailable('observation', new HubError(this.control.observationDiagnostic || msg('runtime.control.freshUnavailable')),
         () => this.control.observationFresh || this.control.snapshot.state === 'disconnected');
       return;
     }
@@ -238,9 +238,12 @@ export class RunnerTabSubmission {
     const captured = command ? undefined : instructionRoute(this.control);
     const destination = observation && (!command && !captured || command && isDesignMode(observation.run_mode))
       ? copy(submissionDestination(observation)) : undefined;
-    const generation = features?.generation || undefined;
     const connection = this.control.authenticatedConnection;
     const startup = !this.host.read().connected;
+    if (!connection && !startup) {
+      this.submissionBlocked(new HubError(this.control.snapshot.detail || msg('runtime.control.unavailable')));
+      return;
+    }
     if (!command && (!startup || captured)) {
       try { verifyDestination(captured); }
       catch (reason) { this.submissionBlocked(reason); return; }
@@ -258,34 +261,28 @@ export class RunnerTabSubmission {
     this.presentation.pages.follow();
     const input = this.inputs.begin();
     this.latestTicket = input.ticket;
-    const restoreDraft = !command && !briefRun && (mode === 'language-run' || isDesignMode(mode));
     this.clearSubmittedDraft(text);
     const revision = this.draftRevision;
+    // Plain text is already in Undo. Only park a separate draft when it carries selection state.
+    const restoreText = !briefRun && (mode === 'language-run' || isDesignMode(mode));
     if (!command) this.restoreFailed();
     const deliversWork = !command || workCommand;
     if (productRun) this.executingProduct = true;
     if (deliversWork) this.workSubmissionsPending++;
     const deliver = async () => {
       try {
-        await deliveryReady(this.control, !command, () => this.host.delivery(!command));
-        if (connection && !same(connection, this.control.authenticatedConnection)
-          || generation !== undefined && generation !== this.control.snapshot.features?.generation
-          || presentationGeneration && presentationGeneration !== this.control.snapshot.presentationGeneration
-          || this.foregroundInteraction)
-          throw new HubError(msg('runtime.session.ownershipChanged'));
-        input.connection = this.control.authenticatedConnection;
+        await deliveryReady(this.control, !command, () =>
+          this.foregroundInteraction ? 'foreground' : this.host.delivery(!command));
+        input.connection = verifyConnection(this.control, connection, this.foregroundInteraction);
         if (productRun || command && name === '/run')
           input.designBinding = this.control.typedRun.currentDesignBinding;
         await this.host.checkpoint();
         if (!command && revision === this.draftRevision) await this.host.fitBeforeInstruction();
-        if (this.host.delivery(!command) !== 'available' || !same(input.connection, this.control.authenticatedConnection))
-          throw new HubError(msg('runtime.session.ownershipChanged'));
-        await this.deliverSubmission(intent, destination, captured, selection, input,
-          restoreDraft ? revision : undefined);
+        await this.deliverSubmission(intent, destination, captured, selection, input, restoreText);
       } catch (reason) {
         selection?.finishSubmission();
         this.inputs.finish(input);
-        if (selection && (selection.hasDraft || restoreDraft)) this.recover(text, selection);
+        if (selection && (selection.hasDraft || restoreText)) this.recover(text, selection);
         else selection?.dispose();
         if (!(reason instanceof PublishedReferenceError)) this.submissionBlocked(reason, input);
       }
@@ -303,29 +300,31 @@ export class RunnerTabSubmission {
   private async deliverSubmission(intent: ReturnType<typeof submissionIntent>,
     destination: SubmissionDestination | undefined, captured: InstructionRoute | undefined,
     selection: RunnerReferenceSelection | undefined,
-    input: ReturnType<PendingInputs['begin']>, draftRevision?: number) {
+    input: ReturnType<PendingInputs['begin']>, restoreText: boolean) {
     const { control } = this;
     const { text, run: brief } = intent;
+    const verifyDelivery = () => {
+      verifyConnection(control, input.connection, this.foregroundInteraction);
+      if (this.host.delivery(!!selection) !== 'available')
+        throw new HubError(control.snapshot.detail || msg('runtime.session.inputUnavailable'));
+    };
     let receipt: SubmissionReceipt;
     if (!selection) {
+      verifyDelivery();
       const latest = control.snapshot.observation;
-      if (destination && (!latest || !same(destination, submissionDestination(latest))))
-        throw new HubError(msg('runtime.session.ownershipChanged'));
+      if (destination) verifyTarget(destination, latest && submissionDestination(latest));
       if (latest?.run_mode === 'issue-run' && intent.name === '/run'
         && (control.brief.blocked || control.typedRun.deliveryBlocked))
         throw new HubError(msg('runtime.control.finishPending'));
       receipt = await control.commands.submitCommand(text, input.ticket);
     } else {
       const context = verifyDestination(instructionRoute(control), captured);
-      if (!captured && (context.followup || context.owner || context.response != null)
-        || destination && !same(destination, context.destination))
-        throw new HubError(msg('runtime.session.ownershipChanged'));
+      if (!captured) verifyFreshInput(context);
+      if (destination) verifyTarget(destination, context.destination);
       const product = brief && isDesignMode(context.destination.run_mode);
       const binding = input.designBinding;
       const verify = () => {
-        if (this.host.delivery(true) !== 'available' || !input.connection
-          || !same(input.connection, control.authenticatedConnection))
-          throw new HubError(msg('runtime.session.ownershipChanged'));
+        verifyDelivery();
         verifyDestination(instructionRoute(control), context);
         if (this.references.hasUncertainMutation && !explicitReferences(context.destination.run_mode))
           throw new HubError(msg('runtime.references.unresolved'));
@@ -368,7 +367,7 @@ export class RunnerTabSubmission {
       receipt = result;
     }
     const { detail } = submissionOutcome(this.control, receipt, this.host.read().view.name);
-    this.receipts.set(receipt, { input, selection, detail, draftRevision });
+    this.receipts.set(receipt, { input, selection, detail, restoreText });
     if (this.latestTicket === input.ticket) this.update({ detail });
     this.observe();
     this.host.changed();
@@ -424,13 +423,14 @@ export class RunnerTabSubmission {
     input.designBinding = control.typedRun.currentDesignBinding;
     try {
       await this.host.checkpoint();
+      verifyConnection(control, input.connection, this.foregroundInteraction);
       verifyRoute(instructionRoute(control), context);
       if (!this.discussionResult(attempt, context, delivered) || !this.currentCheckpoint(attempt)
         || !control.commands.canRunTyped || input.designBinding !== control.typedRun.currentDesignBinding
-        || !this.canCompose || this.host.delivery(true) !== 'available' || !input.connection
-        || !same(input.connection, control.authenticatedConnection) || !control.commands.productReady
+        || !this.canCompose || this.host.delivery(true) !== 'available' || !control.commands.productReady
         || control.work.hasUnresolvedAttempts || control.tabCommand('/run').state !== 'available')
-        throw new HubError(msg('runtime.session.ownershipChanged'));
+        throw new HubError(control.typedRun.designDiagnostic || control.commands.diagnostic
+          || msg('runtime.session.discussionUnconfirmed'));
       const receipt = await control.commands.runTyped('', input.ticket);
       this.receipts.set(receipt, { input, detail: undefined });
       this.observe();

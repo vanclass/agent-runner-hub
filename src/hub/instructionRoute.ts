@@ -46,15 +46,20 @@ export function instructionRoute(control: Evidence) {
   const referenceId = reference?.family === 'task-run' ? reference.task_workload_id
     : reference?.family === 'issue-run' ? reference.issue_run_id : reference?.source_exec_run_id;
   const workId = direct && owner?.work.execution_id || owner?.work.work_id?.id;
-  const conflict = owner?.uncertain || reference && owner && !matchesWorkReference(owner.work, reference)
-    || observedId && referenceId && observedId !== referenceId
-    || observedId && workId && observedId !== workId;
+  const mismatch = reference && owner && !matchesWorkReference(owner.work, reference)
+    && !(direct && live && owner.started && control.work.completedBefore(reference, owner.work));
+  const conflictingId = mismatch || observedId && referenceId && observedId !== referenceId ? referenceId
+    : observedId && workId && observedId !== workId ? workId : undefined;
+  const conflict = owner?.uncertain ? msg('runtime.session.ownerUnknown', { id: workId || owner.work.observation_id })
+    : mismatch || conflictingId ? msg('runtime.session.ownerConflict', {
+      expected: observedId || workId, actual: conflictingId || reference?.family,
+    }) : undefined;
   const admission = blocker === 'admission' || awaitingBinding && !followup && !attention.foreground_interaction_active;
   const phase = conflict ? 'uncertain' : admission ? 'admission'
     : auth || action || attention.foreground_interaction_active ? 'response'
     : paused ? 'suspended' : live ? 'execution' : bound ? 'preparation'
     : fresh.state === 'available' && !owner && activity === 'idle' ? 'idle' : 'unverified';
-  return { phase, followup: !!followup, owner: observedId || workId || (followup || issue ? referenceId : undefined),
+  return { phase, conflict, followup: !!followup, owner: observedId || workId || (followup || issue ? referenceId : undefined),
     response: auth?.request_id ?? action?.state_revision, destination: copy(submissionDestination(observation)),
     blocker: blocker && ['admission', 'control', 'post_run_action', 'release', 'confirmation', 'foreground'].includes(blocker)
       ? fresh.reason || blocker : admission ? '/status' : undefined };
@@ -69,6 +74,21 @@ export function usesDraftReferences(run: boolean, route?: InstructionRoute) {
 
 export class RouteError extends HubError {}
 
+type Destination = InstructionRoute['destination'];
+
+export function verifyTarget(expected: Destination, actual?: Destination) {
+  if (!actual) throw new RouteError(msg('runtime.control.freshUnavailable'));
+  const field = (Object.keys({ ...expected, ...actual }) as (keyof Destination)[])
+    .find(key => !same(expected[key], actual[key]));
+  if (field) throw new RouteError(msg('runtime.session.destinationChanged', { field }));
+}
+
+export function verifyFreshInput(route: InstructionRoute) {
+  if (route.response != null) throw new RouteError(msg('runtime.session.foregroundConflict'));
+  if (route.followup || route.owner)
+    throw new RouteError(msg('runtime.session.executionChanged', { expected: '—', actual: route.owner || route.phase }));
+}
+
 export function verifyRoute(current: InstructionRoute | undefined, captured?: InstructionRoute) {
   if (current?.phase === 'admission')
     throw new RouteError(msg('runtime.session.admissionPending', { reason: current.blocker }));
@@ -77,9 +97,16 @@ export function verifyRoute(current: InstructionRoute | undefined, captured?: In
 }
 
 export function verifyDestination(current: InstructionRoute | undefined, captured?: InstructionRoute) {
-  if (!current || current.phase === 'uncertain'
-    || captured && (!same(current.destination, captured.destination) || captured.followup !== current.followup
-      || captured.owner !== current.owner || captured.response !== current.response))
-    throw new RouteError(msg('runtime.session.ownershipChanged'));
+  if (!current) throw new RouteError(msg('runtime.control.freshUnavailable'));
+  if (captured) verifyTarget(captured.destination, current.destination);
+  if (current.conflict) throw new RouteError(current.conflict);
+  if (captured && captured.response !== current.response)
+    throw new RouteError(msg('runtime.session.responseChanged', {
+      expected: captured.response ?? '—', actual: current.response ?? '—',
+    }));
+  if (captured && (captured.followup !== current.followup || captured.owner !== current.owner))
+    throw new RouteError(msg('runtime.session.executionChanged', {
+      expected: captured.owner || captured.phase, actual: current.owner || current.phase,
+    }));
   return current;
 }

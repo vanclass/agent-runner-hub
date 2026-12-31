@@ -287,11 +287,20 @@ export class RunnerCommands {
     const design = isDesignMode(this.connection.snapshot.observation?.run_mode);
 
     return this.commandAdmissions.enqueue(async () => {
-      if (this.commandSession() !== id || generation !== this.connection.snapshot.features?.generation
-        || connection !== this.connection.snapshot.presentationGeneration || stillAvailable && !stillAvailable())
-        throw new HubError(msg('runtime.session.ownershipChanged'));
+      const verify = () => {
+        const actual = this.commandSession();
+        const snapshot = this.connection.snapshot;
+        if (actual !== id)
+          throw new HubError(msg('runtime.session.sessionChanged', { expected: id, actual }));
+        if (generation !== snapshot.features?.generation || connection !== snapshot.presentationGeneration)
+          throw new HubError(msg('runtime.session.connectionChanged', {
+            expected: generation + '/' + connection, actual: snapshot.features?.generation + '/' + snapshot.presentationGeneration,
+          }));
+        if (stillAvailable && !stillAvailable()) throw new HubError(msg('runtime.session.inputUnavailable'));
+        if (design && epoch !== this.designEpoch) throw new HubError(msg('runtime.session.bindingChanged'));
+      };
+      verify();
       if (!design) return this.admitCommand(id, generation, text, ticket);
-      if (epoch !== this.designEpoch) throw new HubError(msg('runtime.session.ownershipChanged'));
       const name = runnerCommandName(text);
       if (!['/subject', '/resume', '/settings', '/clear'].includes(name))
         return this.admitCommand(id, generation, text, ticket);
@@ -299,9 +308,8 @@ export class RunnerCommands {
         const checking = this.typedRun.designBlocked;
         if (checking) await this.typedRun.checkDesign();
         if (!this.typedRun.designPending && (this.typedRun.designBlocked || this.workUnresolved)) await this.fresh();
-        if (this.commandSession() !== id || epoch !== this.designEpoch || stillAvailable && !stillAvailable()
-          || !this.typedRun.designMatches)
-          throw new HubError(msg('runtime.session.ownershipChanged'));
+        verify();
+        if (!this.typedRun.designMatches) throw new HubError(msg('runtime.session.bindingChanged'));
         const settled = this.typedRun.designRun;
         if (checking && settled?.art && settled.owner_status === 'SUCCESS' && settled.outcome)
           throw new HubError(settled.outcome);

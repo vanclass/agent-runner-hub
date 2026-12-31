@@ -127,7 +127,7 @@ test('Art recovery and result association stay with the selected concept', async
   await expect.poll(() => requests(page, id)).toHaveLength(1);
   await select('minigame');
   await send(page, '/resume');
-  await expect(page.getByRole('button', { name: /Runner input ownership changed/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: /selected discussion changed/ })).toBeVisible();
   expect(await page.evaluate(() => window.__nativeFixture.commands.some(c => c.command === '/resume'))).toBe(false);
   await expect(quickField(page, 'Design')).toContainText('minigame');
   await select('main');

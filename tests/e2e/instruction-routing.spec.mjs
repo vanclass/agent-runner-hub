@@ -7,6 +7,48 @@ import { HubActions } from '../native/webdriver/hub-actions.mjs';
 
 useRunnerTestSettings();
 
+for (const mode of ['direct-run', 'pure-direct-run']) test(mode + ' routes a successor past completed recovery only', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async run_mode => {
+    const { RunnerWork } = await import('/src/hub/runnerWork.ts');
+    const { instructionRoute, verifyDestination } = await import('/src/hub/instructionRoute.ts');
+    const { verifyConnection } = await import('/src/hub/runnerSubmission.ts');
+    const work = new RunnerWork({ identity: () => ({ session: '1', generation: 2 }) }, () => {});
+    work.observe('1', 'ready', { generation: 2, results: [] }, run_mode);
+    const turn = (id, start, terminal) => work.receive({ change: 'updated', work: {
+      run_mode, observation_id: 'api:' + start, submission_request_id: start, origin: 'api',
+      work_id: { kind: 'direct_turn', id: 'turn-' + id }, execution_id: id, owner: 'execution', owner_revision: 0,
+      admission: 'admitted', started_event_id: start, event_id: start + Number(terminal), terminal, code: '',
+      state: terminal ? 'succeeded' : 'active', outcome: terminal ? 'succeeded' : 'pending',
+    } });
+    turn('previous', 3, true);
+    turn('current', 8, false);
+    const reference = { family: 'direct-run', source_exec_run_id: 'previous' };
+    const execution = { owned_execution_alive: true };
+    const control = { work, observationFresh: true, freshWork: { state: 'blocked' },
+      recovery: { connectedRunMode: run_mode, connectedReference: reference, connectedLifecycle: { terminal: false } },
+      snapshot: { activity: 'running', observation: { run_mode, execution, attention: {} } } };
+    const reason = fn => { try { fn(); } catch (error) { return error.text.key; } };
+    const captured = verifyDestination(instructionRoute(control));
+    const verify = () => verifyDestination(instructionRoute(control), captured);
+    reference.source_exec_run_id = 'other';
+    const conflict = reason(verify);
+    reference.source_exec_run_id = 'current';
+    const refreshed = verify().owner;
+    turn('current', 8, true);
+    execution.owned_execution_alive = false;
+    const settled = reason(verify);
+    const connection = { id: '1', generation: 2, runnerSessionId: 'A', connectionGeneration: 2 };
+    control.authenticatedConnection = connection;
+    const foreground = reason(() => verifyConnection(control, connection, true));
+    const session = reason(() => verifyConnection(control, { ...connection, runnerSessionId: 'B' }, false));
+    return { owner: captured.owner, refreshed, conflict, settled, foreground, session };
+  }, mode);
+  expect(result).toEqual({ owner: 'current', refreshed: 'current', conflict: 'runtime.session.ownerConflict',
+    settled: 'runtime.session.executionChanged', foreground: 'runtime.session.foregroundConflict',
+    session: 'runtime.session.sessionChanged' });
+});
+
 async function runner(page, hold = false) {
   await transport(page, undefined, { work: true, auto: true, clipboard: true, workMode: 'dispatch' });
   if (hold) await page.addInitScript(() => {
@@ -117,6 +159,29 @@ for (const disposition of ['runner_published', 'client_required']) test('attachm
   else await expect(cards).toContainText(['references.register · rejected · /fixture/reject.txt · FILE_UNAVAILABLE · access denied · check permissions']);
 });
 
+test('Runner rejection after input admission restores ordered steering without replay', async ({ page }) => {
+  const { send, session, publish, marker, input, attachments, trace, cards } = await runner(page);
+  await publish('execution', 'active');
+  await expect(marker).toHaveAttribute('title', /Executing work/);
+  await attachments.dropPaths('runner', ['/fixture/a.txt', '/fixture/b.txt']);
+  const text = '  keep\nthis  ';
+  await send(text);
+  await expect.poll(async () => (await trace()).work).toEqual([text]);
+  await expect(input).toHaveValue('');
+  await page.evaluate(id => {
+    const f = window.__nativeFixture, feature = f.sessions.get(id).feature;
+    const work = { ...feature.work, state: 'rejected', admission: 'admitted', outcome: 'rejected',
+      terminal: true, event_id: 110, owner: 'input_delivery', code: 'TURN_CLOSED',
+      work_id: { kind: 'task_input', id: 'input' }, presentation_disposition: 'client_required' };
+    feature.observations.set(work.observation_id, work);
+    f.notify(id, 'work.changed', { change: 'updated', work });
+  }, session);
+  await expect(cards.filter({ hasText: 'TURN_CLOSED' })).toHaveCount(1);
+  await expect(input).toHaveValue(text);
+  await expect(page.locator('.attachment-chip')).toContainText(['a.txt', 'b.txt']);
+  expect((await trace()).work).toEqual([text]);
+});
+
 test('an unconfirmed file parked behind a later draft cannot enter its empty selection', async ({ page }) => {
   const { send, input, attachments, cards } = await runner(page);
   await page.evaluate(() => {
@@ -208,7 +273,7 @@ test('fresh draft cannot change destination during registration', async ({ page 
   await publish('execution', 'another-task');
   await expect(marker).toHaveAttribute('title', /Executing work/);
   await page.evaluate(() => window.releaseRegistration());
-  await expect(cards.filter({ hasText: 'ownership changed' })).toHaveCount(1);
+  await expect(cards.filter({ hasText: /execution changed.*another-task/ })).toHaveCount(1);
   await expect(input).toHaveValue('New edit');
   await input.fill('');
   await expect(page.getByRole('button', { name: /Restore failed draft|실패한 초안 복원/ })).toHaveCount(0);
@@ -392,7 +457,7 @@ for (const phase of ['preparing', 'paused', 'replacement']) test('queued Task in
   await publish('execution', phase === 'replacement' ? 'second' : undefined);
   await expect(marker).toHaveAttribute('title', /Executing work/);
   await page.evaluate(() => window.releaseSubmit());
-  if (phase === 'replacement') await expect(cards.filter({ hasText: 'ownership changed' })).toHaveCount(1);
+  if (phase === 'replacement') await expect(cards.filter({ hasText: /execution changed.*first.*second/ })).toHaveCount(1);
   await expect.poll(trace).toEqual({ ...before, references: [...before.references, 'references.register'], work: phase === 'replacement' ? ['first input'] : ['first input', 'second input'] });
   await expect(input).toHaveValue('later edit');
   await expect(page.locator('.attachment-chip')).toHaveCount(0);

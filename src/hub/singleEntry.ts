@@ -7,8 +7,8 @@ import type { RunnerSession } from './RunnerSession';
 import type { RunnerObservation } from './runnerControl';
 import { commandNamed } from './RunnerCommands';
 import { submissionIntent } from './instructionInput';
-import { instructionRoute, submissionDestination, verifyDestination } from './instructionRoute';
-import { awaitingAdmission, deliveryReady, SubmissionQueue, submitInstruction, takeSubmissionDraft, withPreparedReferences,
+import { instructionRoute, submissionDestination, verifyDestination, verifyTarget, verifyFreshInput } from './instructionRoute';
+import { awaitingAdmission, deliveryReady, verifyConnection, SubmissionQueue, submitInstruction, takeSubmissionDraft, withPreparedReferences,
   submissionOutcome, type SubmissionReceipt } from './runnerSubmission';
 import { copy, isSessionProvider, same, sameInstallation, type ConfigAccount, type SessionProvider } from './runnerConfigContract';
 import { modelCapabilities, type EntryCatalog } from './RunnerOptionCatalogs';
@@ -321,9 +321,7 @@ export class SingleEntry {
       const destination = session;
       await deliveryReady(control, !submission.command, () =>
         destination.ownsAssignment(token) ? 'available' : 'unavailable');
-      const connection = control.authenticatedConnection;
-      if (assigned.connection && !same(assigned.connection, connection))
-        throw new HubError(msg('runtime.session.ownershipChanged'));
+      const connection = verifyConnection(control, assigned.connection, session.foregroundInteraction);
       verifiedMode = control.snapshot.observation?.run_mode;
       if (!submission.command) {
         try { await this.configureAssignment(submission, session); }
@@ -521,17 +519,19 @@ export class SingleEntry {
       this.changed();
     }
     await this.checkpoint();
-    const ownsAssignment = () => !session.foregroundInteraction && session.ownsAssignment(token)
-      && !!connection && same(connection, control.authenticatedConnection);
-    if (!ownsAssignment()) throw new HubError(msg('runtime.entry.inputUnsettled'));
+    const verifyAssignment = (lease?: symbol) => {
+      verifyConnection(control, connection, session.foregroundInteraction);
+      if (!connection || !session.ownsAssignment(token, lease))
+        throw new HubError(msg('runtime.session.assignmentChanged'));
+    };
+    verifyAssignment();
     if (command) {
       if (reused && workCommand) {
         await session.references.verifyAssignment();
-        if (!ownsAssignment()) throw new HubError(msg('runtime.entry.inputUnsettled'));
+        verifyAssignment();
       }
       const current = control.snapshot.observation;
-      if (commandTarget && (!current || !same(commandTarget, submissionDestination(current))))
-        throw new HubError(msg('runtime.entry.inputUnsettled'));
+      if (commandTarget) verifyTarget(commandTarget, current && submissionDestination(current));
       if (completionUrl) session.setWorkCompletionUrl(completionUrl);
       session.quick.restoration.finish();
       session.presentation.pages.follow();
@@ -540,12 +540,10 @@ export class SingleEntry {
     const attachments = selection!;
     attachments.bind(control.attachments);
     const verify = () => {
-      verifyDestination(instructionRoute(control), destination);
-      if (!session.ownsAssignment(token, attachments.preparationLease) || session.foregroundInteraction
-        || !same(connection, control.authenticatedConnection)
-        || destination?.followup || destination?.owner || destination?.response != null
-        || control.config.providerRevision !== providerRevision)
-        throw new HubError(msg('runtime.session.ownershipChanged'));
+      verifyAssignment(attachments.preparationLease);
+      verifyFreshInput(verifyDestination(instructionRoute(control), destination));
+      if (control.config.providerRevision !== providerRevision)
+        throw new HubError(msg('runtime.session.destinationChanged', { field: 'Provider' }));
       this.verifyRole(submission, session);
     };
     control.assignmentLocked = false;

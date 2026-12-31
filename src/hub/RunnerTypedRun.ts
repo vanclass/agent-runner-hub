@@ -209,7 +209,7 @@ export class RunnerTypedRun {
       if (admission.state === 'not-sent') {
         this.finish(attempt, { state: 'not-sent', detail: msg('runtime.entry.unsent', { reason: admission.detail }) });
       } else if (admission.state !== 'submitted' || admission.generation !== identity.generation) {
-        this.unknown(attempt, admission.state === 'submitted' ? msg('runtime.session.ownershipChanged') : admission.detail);
+        this.unknown(attempt, admission.state === 'submitted' ? msg('runtime.session.connectionChanged', { expected: identity.generation, actual: admission.generation }) : admission.detail);
       } else {
         attempt.admission = admission;
         this.observe();
@@ -235,7 +235,7 @@ export class RunnerTypedRun {
     this.attempts.delete(attempt);
     attempt.design.retired = true;
     attempt.design.check?.finish();
-    this.unknown(attempt, msg('runtime.session.ownershipChanged'));
+    this.unknown(attempt, msg('runtime.session.runUnverified'));
   }
 
   checkDesign() {
@@ -273,7 +273,7 @@ export class RunnerTypedRun {
       if (attempt.design?.check !== check) return;
       if (admission.state !== 'submitted') return check.finish(admission.detail);
       if (admission.generation !== attempt.identity.generation || !this.ownsDesign(attempt))
-        return check.finish(msg('runtime.session.ownershipChanged'));
+        return check.finish(msg('runtime.session.runUnverified'));
       check.id = admission.id;
       this.readStatus(attempt, this.current().snapshot);
     } catch (error) {
@@ -312,7 +312,7 @@ export class RunnerTypedRun {
       this.connection = snapshot.presentationGeneration;
       this.generation = snapshot.features?.generation;
       this.statusError = undefined;
-      this.latest?.design?.check?.finish(msg('runtime.session.ownershipChanged'));
+      this.latest?.design?.check?.finish(msg('runtime.session.runUnverified'));
       this.observations.clear();
       this.runSubscription = undefined;
       this.needsReconciliation = false;
@@ -365,8 +365,13 @@ export class RunnerTypedRun {
     for (const attempt of this.attempts) {
       if (session !== attempt.identity.session || snapshot.features?.generation !== attempt.identity.generation
         || attempt.design && !this.ownsDesign(attempt)) {
-        this.unknown(attempt, msg('runtime.session.ownershipChanged'));
-        if (attempt.design) attempt.design.failure = msg('runtime.session.ownershipChanged');
+        const reason = attempt.design && !this.ownsDesign(attempt) ? msg('runtime.session.bindingChanged')
+          : msg('runtime.session.connectionChanged', {
+            expected: attempt.identity.session + '/' + attempt.identity.generation,
+            actual: session + '/' + snapshot.features?.generation,
+          });
+        this.unknown(attempt, reason);
+        if (attempt.design) attempt.design.failure = reason;
         continue;
       }
       this.observeAttempt(attempt, snapshot);

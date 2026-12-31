@@ -492,6 +492,14 @@ export class RunnerWork {
       && work.owner === 'input_admission' && work.state === 'instruction_admitted' && work.admission === 'admitted'
       && !work.terminal && !work.work_id && !work.started_event_id);
   }
+  // Direct recovery can still point at the completed turn while its successor is running.
+  completedBefore(reference: RecoveryReference, current: WorkObservation) {
+    return reference.family === 'direct-run' && !!current.execution_id && this.attempts.some(previous =>
+      same(previous.identity, this.identity) && !previous.uncertain && !previous.notSent
+      && previous.work?.run_mode === current.run_mode && previous.work.terminal
+      && previous.work.event_id < current.started_event_id && matchesWorkReference(previous.work, reference));
+  }
+
   instructionOwner(mode: string) {
     const attempt = this.latest(this.attempts.filter(a => a.work?.run_mode === mode && allocatedWork(a.work)
       && !a.notSent && !detached(a) && same(a.identity, this.identity)), workStartOrder);

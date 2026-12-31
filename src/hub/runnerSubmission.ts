@@ -243,16 +243,38 @@ export function presentSubmission(notifications: RunnerStatusNotifications, cont
   } else notifications.remove(receipt);
 }
 
+export function verifyConnection(control: Pick<RunnerControl, 'authenticatedConnection' | 'snapshot'>,
+  expected: RunnerControl['authenticatedConnection'], foreground: boolean) {
+  const actual = control.authenticatedConnection;
+  if (!actual) throw new HubError(control.snapshot.detail || msg('runtime.control.unavailable'));
+  if (expected) {
+    if (expected.id !== actual.id || expected.runnerSessionId !== actual.runnerSessionId)
+      throw new HubError(msg('runtime.session.sessionChanged', {
+        expected: expected.id + '/' + expected.runnerSessionId, actual: actual.id + '/' + actual.runnerSessionId,
+      }));
+    if (expected.generation !== actual.generation || expected.connectionGeneration !== actual.connectionGeneration)
+      throw new HubError(msg('runtime.session.connectionChanged', {
+        expected: expected.generation + '/' + expected.connectionGeneration,
+        actual: actual.generation + '/' + actual.connectionGeneration,
+      }));
+  }
+  if (foreground) throw new HubError(msg('runtime.session.foregroundConflict'));
+  return actual;
+}
+
 export async function deliveryReady(control: RunnerControl, instruction: boolean,
-  availability: () => 'available' | 'pending' | 'blocked' | 'unavailable') {
+  availability: () => 'available' | 'pending' | 'blocked' | 'unavailable' | 'foreground') {
   const ready = await control.when(() => {
     const state = availability();
+    if (state === 'foreground') return 'foreground' as const;
     if (state === 'blocked' || state === 'unavailable' || control.tabClosing
       || control.snapshot.state === 'disconnected' || instruction && control.observationFailed) return false;
     if (state === 'available' && control.authenticatedConnection
       && (!instruction || control.observationFresh)) return true;
   });
-  if (!ready) throw new HubError(control.snapshot.detail || msg('runtime.session.inputUnavailable'));
+  if (ready === 'foreground') throw new HubError(msg('runtime.session.foregroundConflict'));
+  if (!ready) throw new HubError(control.snapshot.detail || instruction && control.observationDiagnostic
+    || msg('runtime.session.inputUnavailable'));
 }
 
 /** One FIFO per composer owner. Items can settle later in their feature owners. */
