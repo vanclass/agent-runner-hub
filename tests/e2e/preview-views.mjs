@@ -192,6 +192,18 @@ export function registerPreviewViews({ test, expect, ready, drop }) {
     await expect(viewer.getByRole('button', { name: '닫기' })).toBeVisible();
     await expect(viewer).toHaveCSS('background-color', 'rgb(17, 18, 20)');
     await info.attach('archive-korean-black', { body: await viewer.screenshot(), contentType: 'image/png' });
+    await viewer.getByText('docs', { exact: true }).click();
+    const folder = viewer.locator('summary').filter({ hasText: 'nested' });
+    await folder.click({ button: 'right' });
+    const menu = viewer.getByRole('menu');
+    await expect(menu.getByRole('menuitem')).toHaveText([
+      '이름 복사', '압축파일 내 경로 복사', '파일 열기', '파일 위치 열기', '파일 복사', '경로 복사', '다른 이름으로 저장…', '파일 정보',
+    ]);
+    await expect(menu.locator('.hub-context-menu-heading')).toHaveText(['nested', 'listing.ZIP']);
+    await expect(menu.getByRole('separator')).toHaveCount(3);
+    await info.attach('zip-menu-ko', { body: await page.screenshot(), contentType: 'image/png' });
+    await page.keyboard.press('Escape');
+    await expect(folder).toBeFocused();
     await page.keyboard.press('Escape');
     await expect(opener).toBeFocused();
     const malformed = page.getByRole('button', { name: '첨부 파일 malformed.zip 열기' });
@@ -712,6 +724,62 @@ export function registerPreviewViews({ test, expect, ready, drop }) {
     await docs.getByText('nested', { exact: true }).click();
     await expect(notes).toBeVisible();
     await expect(notes.locator('..')).toContainText('1.5 KiB');
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    await page.evaluate(() => {
+      const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+      window.zipCommands = [];
+      bridge.invoke = async (name, args) => {
+        if (name === 'original_file') {
+          window.zipCommands.push([args.action, args.source.path]);
+          return { byteLength: 512, canCopy: true, canOpen: true };
+        }
+        if (name === 'plugin:clipboard-manager|write_text') return navigator.clipboard.writeText(args.text);
+        return invoke(name, args);
+      };
+      document.addEventListener('contextmenu', event => {
+        window.lastMenuEvent = event;
+      }, true);
+    });
+    const folder = docs.getByText('nested', { exact: true });
+    const menu = viewer.getByRole('menu');
+    const right = async node => {
+      await node.click({ button: 'right' });
+      await expect(menu).toBeVisible();
+      expect(await page.evaluate(() => window.lastMenuEvent.defaultPrevented)).toBe(true);
+    };
+    const choose = id => menu.locator('[data-context-item=' + id + ']').click();
+    const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+    for (const [node, name, path] of [[folder, 'nested', 'docs/nested'], [notes, 'notes.txt', 'docs/nested/notes.txt']]) {
+      await right(node);
+      await expect(menu.locator('.hub-context-menu-heading')).toHaveText([name, 'listing.ZIP']);
+      await choose('entryName');
+      await expect.poll(clipboard).toBe(name);
+      await right(node);
+      await choose('entryPath');
+      await expect.poll(clipboard).toBe(path);
+    }
+    for (const id of ['open', 'reveal', 'copyFile', 'saveAs', 'path', 'info']) {
+      await right(notes);
+      await choose(id);
+    }
+    await expect.poll(clipboard).toBe('/fixture/listing.ZIP');
+    expect(await page.evaluate(() => window.zipCommands)).toEqual(
+      ['inspect', 'open', 'reveal', 'copy', 'save'].map(id => [id, '/fixture/listing.ZIP']));
+    await expect(viewer.locator('.preview-properties dd')).toHaveText(['38', '4']);
+    await page.keyboard.press('Escape');
+    await right(viewer.locator('header strong'));
+    await expect(menu.getByRole('menuitem')).toHaveCount(6);
+    await page.mouse.click(2, 2);
+    await expect(menu).toBeHidden();
+    await contents.evaluate(node => {
+      window.suppressed = !node.dispatchEvent(new MouseEvent('contextmenu', {
+        bubbles: true, cancelable: true, clientX: innerWidth - 1, clientY: innerHeight - 1,
+      }));
+    });
+    expect(await page.evaluate(() => window.suppressed)).toBe(true);
+    await expect(menu.getByRole('menuitem')).toHaveCount(6);
+    await expect(menu).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press('Escape');
     await expect(contents.getByText('<script>.txt', { exact: true }).locator('..')).toContainText('25 B');
     await contents.getByText('..', { exact: true }).click();
     await expect(contents.getByText('literal.txt', { exact: true }).locator('..')).toContainText('0 B');
@@ -750,6 +818,11 @@ export function registerPreviewViews({ test, expect, ready, drop }) {
     const canvas = pageNumber => viewer.locator(`[data-page="${pageNumber}"] canvas[data-rendered]`);
     await expect(canvas(1)).toBeVisible();
     await expect(viewer.getByText('of 4')).toBeVisible();
+    await canvas(1).click({ button: 'right' });
+    await expect(viewer.getByRole('menuitem')).toHaveCount(6);
+    await viewer.locator('[data-context-item=info]').click();
+    await expect(viewer.locator('.preview-properties dd')).toHaveText('4');
+    await page.keyboard.press('Escape');
     await expect(viewer.getByRole('button', { name: 'Previous page' })).toBeDisabled();
     const first = await canvas(1).boundingBox();
     expect(first.width / first.height).toBeCloseTo(2 / 3, 2);
@@ -874,6 +947,17 @@ export function registerPreviewViews({ test, expect, ready, drop }) {
     await expect(viewer.getByRole('group', { name: 'Preview mode' })).toHaveCount(0);
     await expect(text.locator('.preview-token-keyword').first()).toHaveText('const');
     await expect(text.locator('.preview-line')).toHaveCount(67);
+    const token = text.locator('.preview-token-keyword').first();
+    await token.evaluate(node => window.getSelection().selectAllChildren(node));
+    await token.click({ button: 'right' });
+    await expect(viewer.getByRole('separator')).toHaveCount(3);
+    await viewer.locator('[data-context-item=selectedText]').click();
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('const');
+    await token.click({ button: 'right' });
+    await viewer.locator('[data-context-item=fullText]').click();
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(source);
+    await expect(viewer.locator('.image-notice')).toHaveText('Text copied');
+    await expect(viewer.locator('.image-notice')).toBeHidden();
     const gutter = await text.locator('.preview-line').first().evaluate(node => getComputedStyle(node, '::before').content);
     expect(gutter).toContain('counter(preview-line)');
     await text.hover();
@@ -888,6 +972,7 @@ export function registerPreviewViews({ test, expect, ready, drop }) {
     const pending = await controls();
     await page.evaluate(() => window.deliver());
     await expect(viewer.locator('.image-panel')).toContainText('8 KiB');
+    await expect(viewer.locator('.preview-properties dd')).toHaveText('67');
     await expect(viewer.getByRole('button', { name: 'Copy File', exact: true })).toBeDisabled();
     expect(await controls()).toEqual(pending);
     expect(await page.evaluate(() => window.lookups)).toBe(1);
@@ -981,6 +1066,9 @@ export function registerPreviewViews({ test, expect, ready, drop }) {
     await expect(wrap).toHaveCount(0);
     await expect(text).toBeHidden();
     const tree = dialog.getByRole('region', { name: 'JSON View' });
+    await dialog.locator('[data-image-panel=info]').click();
+    await expect(dialog.locator('.preview-properties dd')).toContainText(['{} (4)']);
+    await page.keyboard.press('Escape');
     await expect(tree.locator('.preview-json-key')).toHaveText(['"9"', '"2"', '"9"', '"nested"']);
     await expect(tree.locator('.preview-json-number')).toHaveText(['900719925474099312345', '1.234567890123456789e+400', '-0']);
     const nested = tree.getByRole('button', { name: /"nested"/ });
@@ -1041,6 +1129,9 @@ export function registerPreviewViews({ test, expect, ready, drop }) {
     await expect(dialog.getByRole('button', { name: 'JSON 보기', exact: true })).toHaveCount(0);
     await dialog.getByRole('button', { name: '레코드 보기' }).click();
     const list = dialog.getByRole('region', { name: '레코드 보기' });
+    await dialog.locator('[data-image-panel=info]').click();
+    await expect(dialog.locator('.preview-properties dd')).toContainText(['106']);
+    await page.keyboard.press('Escape');
     await expect(list).toHaveCSS('background-color', 'rgb(21, 22, 25)');
     const rows = list.locator('.preview-json-record');
     await expect(rows).toHaveCount(100);
@@ -1189,6 +1280,9 @@ export function registerPreviewViews({ test, expect, ready, drop }) {
       .toEqual(['=1+2', '<b>literal</b>']);
     await expect(table.locator('b')).toHaveCount(0);
     await verifyTablePaging(page, expect, viewer, table, info);
+    await viewer.locator('[data-image-panel=info]').click();
+    await expect(viewer.locator('.preview-properties dd')).toContainText(['101', '28']);
+    await page.keyboard.press('Escape');
     await viewer.getByRole('button', { name: 'Copy text' }).click();
     expect(await page.evaluate(() => window.previewClipboardInput)).toBe(csv);
     await raw.click();
@@ -1245,6 +1339,9 @@ export function registerPreviewViews({ test, expect, ready, drop }) {
     await viewer.getByRole('button', { name: 'Word wrap' }).click();
     await changes.click();
     const region = viewer.getByRole('region', { name: 'Changes View' });
+    await viewer.locator('[data-image-panel=info]').click();
+    await expect(viewer.locator('.preview-properties dd')).toContainText(['+3 / −3']);
+    await page.keyboard.press('Escape');
     await expect(region.locator('.preview-diff-file strong')).toHaveText(['a/file.txt → b/file.txt', 'b/new.txt', 'a/deleted.txt']);
     await expect(region.locator('.preview-diff-file [data-change="+"]')).toHaveText(['+2 added', '+1 added', '+0 added']);
     await expect(region.locator('.preview-diff-file [data-change="-"]')).toHaveText(['−2 removed', '−0 removed', '−1 removed']);

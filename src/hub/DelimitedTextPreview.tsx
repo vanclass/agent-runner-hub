@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { t } from './i18n';
+import { PreviewProperty } from './FocusedViewer';
 
 type Delimiter = ',' | '\t';
 
@@ -76,6 +77,8 @@ export function DelimitedTextPreview({ text, delimiter }: { text: string; delimi
   const columns = Array.from({ length: columnEnd - columnStart }, (_, index) => columnStart + index);
 
   return <div className="preview-table-pane">
+    <PreviewProperty label="preview.rows" value={rows.length} />
+    <PreviewProperty label="preview.columns" value={columnCount} />
     {(rows.length > rowsPerPage || columnCount > columnsPerPage) &&
       <div className="preview-table-pages">
         {rows.length > rowsPerPage && <div role="group" aria-label={t('preview.tableRowRange', {

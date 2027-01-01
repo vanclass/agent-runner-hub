@@ -28,7 +28,12 @@
 .preview-content .image-notice { bottom: auto; top: 12px; text-align: center; }
 .focused-viewer .image-menu-shield { position: fixed; inset: 0; z-index: 29; }
 .focused-viewer .hub-context-menu { width: max-content; }
-.focused-viewer .hub-context-menu-icon:empty { display: none; }
+.focused-viewer .hub-context-menu-heading {
+  max-width: 32ch; overflow-wrap: anywhere; unicode-bidi: isolate; white-space: pre-wrap;
+}
+.focused-viewer .hub-context-menu button[aria-disabled=true] {
+  color: var(--disabled); cursor: default; background: transparent;
+}
 .focused-viewer .hub-context-menu [role='menuitem'] > span:last-child {
   display: flex; flex: 1; justify-content: space-between; gap: 24px;
 }

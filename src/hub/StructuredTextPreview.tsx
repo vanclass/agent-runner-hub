@@ -1,5 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { t } from './i18n';
+import { PreviewProperty } from './FocusedViewer';
 import { parsePreviewJson, type JsonValue } from './previewJson';
 
 // 한 번에 표시하는 행 수입니다. 늘리면 한 번에 더 많이 표시하고, 줄이면 초기 렌더링 작업이 줄어듭니다.
@@ -52,6 +53,8 @@ function withoutInitialBom(text: string) {
 export function JsonPreview({ text }: { text: string }) {
   const root = useMemo(() => parsePreviewJson(withoutInitialBom(text)), [text]);
   return <div className="preview-json" tabIndex={0} role="region" aria-label={t('preview.jsonView')}>
+    {root && <PreviewProperty label="preview.structure" value={root.kind === 'object'
+      ? '{} (' + root.entries.length + ')' : root.kind === 'array' ? '[] (' + root.items.length + ')' : root.kind} />}
     {root ? <JsonTree value={root} initiallyExpanded /> :
       <p className="preview-json-error" role="status">{t('preview.invalidJson')}</p>}
   </div>;
@@ -73,6 +76,7 @@ export function JsonlPreview({ text }: { text: string }) {
     return records;
   }, [text]);
   return <div className="preview-json" tabIndex={0} role="region" aria-label={t('preview.recordView')}>
+    <PreviewProperty label="preview.records" value={lines.length} />
     {lines.length ? <JsonRows rows={lines} renderRow={(line, index) =>
       <JsonRecord key={index} number={index + 1} line={line} />} /> :
       <p role="status">{t('preview.noRecords')}</p>}

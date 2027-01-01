@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { t } from './i18n';
+import { PreviewProperty } from './FocusedViewer';
 import { syntaxSpans, type SyntaxSpan } from './textPreviewSyntax';
 
 type Line = { start: number; end: number; spans: readonly SyntaxSpan[] };
@@ -110,6 +111,7 @@ export function RawTextPreview({ text, syntax, visible, renderHeader }: {
   </>;
 
   return <>
+    <PreviewProperty label="preview.lines" value={lines.length} />
     {renderHeader(visible ? controls : null)}
     <pre hidden={!visible} className="focused-text" data-wrap={wrap} tabIndex={0} aria-label={t('preview.originalText')}>{visibleRows}</pre>
   </>;

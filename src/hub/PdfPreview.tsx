@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist';
-import { PreviewFooter } from './FocusedViewer';
+import { PreviewFooter, PreviewProperty } from './FocusedViewer';
 import { t } from './i18n';
 import { openPdf, PDF_ANNOTATION_MODE } from './pdfDocument';
 import './pdfPreview.css';
@@ -137,6 +137,7 @@ function PdfPages({ document, aspectRatio, onError }: {
   }
 
   return <>
+    <PreviewProperty label="preview.pages" value={count} />
     <PreviewFooter><div className="pdf-toolbar">
       <form className="pdf-controls" onSubmit={event => {
         event.preventDefault(); goTo(Number(draft ?? page));

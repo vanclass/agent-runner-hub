@@ -67,12 +67,14 @@ export function ImageMenu({ host, source, frame, turns, change, center, selectio
       setAnchor({ x, y, invoker: modal, inside });
     }
     function context(event: MouseEvent) {
+      if (!element.contains(event.target as Node)) return;
       event.preventDefault();
       event.stopPropagation();
-      if (element.contains(event.target as Node)) show(event.clientX, event.clientY);
+      show(event.clientX, event.clientY);
     }
     function key(event: KeyboardEvent) {
       if (event.altKey || event.metaKey || event.isComposing || (event.target as Element).closest('dialog') !== modal) return;
+      if (!anchor && (event.target as Element).closest('.hub-context-menu')) return;
       const key = event.key.toLowerCase();
       if (event.key === 'Escape' && !anchor && (event.repeat || panel || selection.escape())) {
         event.preventDefault();

@@ -18,7 +18,7 @@ export function LocalPreviewViewer({ name, content, onDismiss }: {
   const format = text && name ? previewFormat(name) : undefined;
   const pdf = content.kind === 'pdf';
   const archive = content.kind === 'archive';
-  return <FocusedViewer image={content.kind === 'image'} name={name}
+  return <FocusedViewer image={content.kind === 'image'} name={name} text={text ? content.text : undefined}
     original={content.kind === 'image' || 'path' in content ? content : undefined} onDismiss={onDismiss}
     className={pdf ? 'focused-pdf-dialog' : text ? 'focused-text-dialog' : archive ? 'focused-archive-dialog' : undefined}>
     {content.kind === 'image' && <ImageViewport key={content.url} url={content.url} metadata={content}

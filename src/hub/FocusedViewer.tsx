@@ -6,6 +6,7 @@ import { AttachmentIcon } from './AttachmentIcon';
 import { OriginalDetails, useOriginalFile, type OriginalFile } from './OriginalFile';
 import { Shortcuts } from './ImagePanels';
 import { HubModal } from './HubModal';
+import { usePreviewMenu } from './PreviewMenu';
 import './focusedViewer.css';
 import { useImageFullscreen } from './useImageFullscreen';
 
@@ -20,13 +21,19 @@ type PreviewControls = {
 };
 export const PreviewContext = createContext<PreviewControls | null>(null);
 
+export function PreviewProperty({ label, value }: { label: MessageKey; value: ReactNode }) {
+  const { properties } = useContext(PreviewContext)!;
+  return properties && createPortal(<div><dt>{t(label)}</dt><dd>{value}</dd></div>, properties);
+}
+
 export function PreviewFooter({ children }: { children: ReactNode }) {
   const { footer } = useContext(PreviewContext)!;
   return footer && createPortal(children, footer);
 }
 
 export function FocusedViewer({ name, onKeyDown, children, onDismiss, className, showTitle = true,
-  image = false, original = {}, navigation }: {
+  image = false, original = {}, navigation, text }: {
+  text?: string;
   image?: boolean; original?: OriginalFile; navigation?: ReactNode;
   name?: string; children: ReactNode; onDismiss: () => void; showTitle?: boolean;
   className?: string; onKeyDown?: React.KeyboardEventHandler<HTMLDialogElement>;
@@ -42,6 +49,7 @@ export function FocusedViewer({ name, onKeyDown, children, onDismiss, className,
   const region = useRef<HTMLElement>(null);
   const file = useOriginalFile(original, panel === 'info' ? 'details' : undefined, setNotice, () => setPanel('info'), pending);
   const title = file.path ? attachmentName(file.path) : name || t(image ? 'images.verifiedEnlarged' : 'preview.focus');
+  const context = usePreviewMenu(file, title, text, setNotice);
   useLayoutEffect(() => { region.current?.focus({ preventScroll: true }); }, [panel]);
   useLayoutEffect(() => { setNotice(undefined); }, [file.path]);
   useLayoutEffect(() => {
@@ -75,7 +83,7 @@ export function FocusedViewer({ name, onKeyDown, children, onDismiss, className,
   }
   return <HubModal className={className ? 'focused-viewer ' + className : 'focused-viewer'}
     data-image-fullscreen={fullscreen.active || undefined}
-    dismissOnClose={image}
+    dismissOnClose={image} onContextMenu={showTitle ? context.open : undefined}
     data-preview={showTitle || undefined} aria-label={name || title} onKeyDown={event => {
       if (panel === 'help' && event.key === 'Tab') {
         const help = header.current?.querySelector<HTMLButtonElement>('[data-image-panel=help]');
@@ -124,6 +132,7 @@ export function FocusedViewer({ name, onKeyDown, children, onDismiss, className,
         </aside>}
       </div>
       <footer ref={setFooter} className={image ? 'preview-status' : 'preview-footer'}>{navigation}</footer>
+      {context.menu}
     </PreviewContext.Provider>}
   </HubModal>;
 }

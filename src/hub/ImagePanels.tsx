@@ -60,6 +60,7 @@ export function Information({ metadata, image, file, turns, scale, region }: Det
   return <>
     {size && row(rasterized ? 'imageInfo.previewSize' : 'imageInfo.size', pixels(size))}
     {size && row(rasterized ? 'imageInfo.previewRatio' : 'imageInfo.ratio', aspect(size.width, size.height))}
+    {file.generated && row('preview.source', t('preview.generated'))}
     {row('imageInfo.format', type)}
     {format?.previewMime && row('imageInfo.preview', 'PNG')}
     {type && row('imageInfo.alpha', t(type === 'JPEG' ? 'imageInfo.no' :

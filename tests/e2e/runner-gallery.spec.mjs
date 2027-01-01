@@ -214,6 +214,7 @@ test('gallery follows work identity and visible demand in the mounted Runner log
   await page.keyboard.press('ArrowLeft');
   await expect(viewer).toContainText('26 / 27');
   await expect(viewer.locator('.image-details')).toContainText('26.image');
+  await expect(viewer.locator('.preview-properties')).toContainText('Runner-generated image');
   expect(await shellBounds()).toEqual(fixed);
   await page.keyboard.press('Escape');
   await expect(viewer.locator('.image-panel')).toBeHidden();
