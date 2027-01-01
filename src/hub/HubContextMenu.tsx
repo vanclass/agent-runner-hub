@@ -67,7 +67,14 @@ export function HubContextMenu({ anchor, label, groups, onDismiss, modal }: {
         window.innerHeight - child.offsetHeight - margin)) + 'px';
     }
     function outside(event: PointerEvent) {
-      if (!panel.contains(event.target as Node) && !flyout.current?.contains(event.target as Node)) onDismiss();
+      if (panel.contains(event.target as Node) || flyout.current?.contains(event.target as Node)) return;
+      onDismiss();
+      // Let the pointer's default focus action settle before recovering lost focus.
+      if (modal) requestAnimationFrame(() => {
+        const active = document.activeElement;
+        if (document.hasFocus() && (active === document.body || active === modal ||
+          active?.matches('div[tabindex="-1"]:not([role])'))) restoreFocus();
+      });
     }
     function keydown(event: KeyboardEvent) {
       if (event.key !== 'Escape') return;
@@ -83,12 +90,15 @@ export function HubContextMenu({ anchor, label, groups, onDismiss, modal }: {
     } else if (!panel.contains(document.activeElement) && !flyout.current?.contains(document.activeElement)) {
       (enabledItems()[0] ?? panel).focus({ preventScroll: true });
     }
+    const resize = new ResizeObserver(place);
+    resize.observe(panel);
     panel.addEventListener('scroll', place);
     window.addEventListener('resize', place);
     window.addEventListener('blur', onDismiss);
     document.addEventListener('pointerdown', outside, true);
     document.addEventListener('keydown', keydown, true);
     return () => {
+      resize.disconnect();
       panel.removeEventListener('scroll', place);
       window.removeEventListener('resize', place);
       window.removeEventListener('blur', onDismiss);
@@ -136,9 +146,11 @@ export function HubContextMenu({ anchor, label, groups, onDismiss, modal }: {
         {items.map(item => {
           const submenu = 'children' in item;
           const expanded = submenu && item.id === branch?.id;
+          const explain = modal && item.disabled && item.disabledReason;
           return <button type="button" role="menuitem" key={item.id} data-context-item={item.id}
             title={item.disabledReason ?? item.secondaryText} aria-description={item.disabledReason}
-            disabled={item.disabled} tabIndex={-1} aria-haspopup={submenu ? 'menu' : undefined}
+            disabled={item.disabled && !explain} aria-disabled={explain ? true : undefined}
+            tabIndex={-1} aria-haspopup={submenu ? 'menu' : undefined}
             aria-expanded={submenu ? expanded : undefined} aria-controls={expanded ? flyoutId : undefined}
             onPointerEnter={event => {
               if (event.pointerType !== 'mouse' || event.buttons) return;
@@ -146,6 +158,7 @@ export function HubContextMenu({ anchor, label, groups, onDismiss, modal }: {
               else if (branch) { event.currentTarget.focus(); setBranch(undefined); }
             }}
             onClick={event => {
+              if (item.disabled) return;
               if (submenu) open(item, event.currentTarget, true);
               else {
                 if (item.keepOpen) enabledItems().find(button => button !== event.currentTarget)?.focus();

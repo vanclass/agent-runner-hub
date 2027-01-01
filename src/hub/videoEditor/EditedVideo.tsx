@@ -231,7 +231,7 @@ export function EditedVideo({ tools, media, retry, source, visible, busy, activi
 
   useImperativeHandle(dismissEdit, () => {
     if (proposal) return () => { if (!busy) cancelProposal(); };
-    if (!marked) return null;
+    if (fullscreen || !marked) return null;
     return clearMarks;
   });
 
@@ -403,19 +403,6 @@ export function EditedVideo({ tools, media, retry, source, visible, busy, activi
         hidden={!segments.length} />
       <PreviewLoading activity={previewActivity} />
     </div>
-    {player.issue && <div role="alert" className="video-editor-issue video-editor-playback-issue">
-      <span>{t(player.issue)}</span>
-      {player.canRetry && <button type="button" disabled={busy} onClick={() => {
-        // Keep keyboard focus inside the editor when the alert unmounts on recovery.
-        workspace.current?.focus();
-        player.retry();
-      }}>{t('videoEditor.retryPlayback')}</button>}
-      {player.failure && <details>
-        <summary>{t('videoEditor.details')}</summary>
-        <ul><li><strong>{player.failure.diagnostic.code}</strong> · {player.failure.diagnostic.phase}
-          {player.failure.diagnostic.detail && <div>{player.failure.diagnostic.detail}</div>}</li></ul>
-      </details>}
-    </div>}
     <div className="video-bottom" data-timeline={showTimeline}>
     <Transport player={player} viewport={viewport} enabled={playable} fullscreen={fullscreen} toggleFullscreen={toggleFullscreen} />
     {visible && menu && <TimelineMenu menu={menu} plan={selected} actions={menuActions(menu.target)}
@@ -434,6 +421,20 @@ export function EditedVideo({ tools, media, retry, source, visible, busy, activi
       thumbnailsSuspended={!player.ready || !player.total || player.playing || busy}
       select={select} selectSpan={selectSpan} seek={player.seek} />
     </div>
+    <div className="video-feedback">
+    {player.issue && <div role="alert" className="video-editor-issue video-editor-playback-issue">
+      <span>{t(player.issue)}</span>
+      {player.canRetry && <button type="button" disabled={busy} onClick={() => {
+        // Keep keyboard focus inside the editor when the alert unmounts on recovery.
+        workspace.current?.focus();
+        player.retry();
+      }}>{t('videoEditor.retryPlayback')}</button>}
+      {player.failure && <details>
+        <summary>{t('videoEditor.details')}</summary>
+        <ul><li><strong>{player.failure.diagnostic.code}</strong> · {player.failure.diagnostic.phase}
+          {player.failure.diagnostic.detail && <div>{player.failure.diagnostic.detail}</div>}</li></ul>
+      </details>}
+    </div>}
     {marked && <div className="video-editor-range">
       <span role="status">
         {t('videoEditor.rangeTimes', {
@@ -477,5 +478,6 @@ export function EditedVideo({ tools, media, retry, source, visible, busy, activi
     </div>}
     {diagnostic && <p role="alert" className="video-editor-issue">{t(`videoEditor.${diagnostic}`)}</p>}
     {feedback}
+    </div>
   </div>;
 }

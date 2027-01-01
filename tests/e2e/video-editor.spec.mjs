@@ -1537,6 +1537,57 @@ test('export scope follows timeline order with independent full and selection fo
   ]);
 });
 
+test('save restrictions remain readable by keyboard and outside clicks respect focus', async ({ page }) => {
+  const { dialog } = await timelineFixture(page);
+  const save = dialog.locator('.video-editor-tools > [aria-haspopup=menu]');
+  const stage = dialog.locator('.video-editor-stage');
+  await page.keyboard.press('i');
+  for (const origin of [save, stage]) {
+    if (origin === save) await save.click();
+    else await videoMenu(dialog, 'mode');
+    await page.keyboard.press('End');
+    if (origin === stage) for (let i = 0; i < 2; i++) await page.keyboard.press('ArrowUp');
+    const blocked = dialog.locator('[data-context-item=marked]');
+    await expect(blocked).toBeFocused();
+    await expect(blocked).toBeDisabled();
+    const shortcut = blocked.locator('.hub-context-menu-detail');
+    expect(await shortcut.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    expect((await shortcut.boundingBox()).y).toBeLessThan((await blocked.boundingBox()).y + 20);
+    expect(await blocked.evaluate(el => getComputedStyle(el, '::after').content)).toContain(
+      await blocked.getAttribute('aria-description'));
+    await page.keyboard.press('Enter');
+    await expect(blocked).toBeFocused();
+    await dialog.locator('.video-editor-time').click();
+    await expect(origin).toBeFocused();
+  }
+  await save.click();
+  await dialog.locator('.video-editor-transport button').first().click();
+  await expect(dialog.locator('.video-editor-transport button').first()).toBeFocused();
+});
+
+test('fullscreen stacks mark feedback and confirmations for both bottoms', async ({ page }) => {
+  const { dialog, video } = await timelineFixture(page);
+  await markInterval(dialog, video, 7.31, 10.63);
+  await page.keyboard.press('f');
+  for (const variant of ['timeline0', 'timeline1']) {
+    await (await videoMenu(dialog, 'bottom', variant)).click();
+    await page.keyboard.press('Control+Shift+s');
+    const proposal = dialog.locator('.video-editor-proposal');
+    await expect(proposal).toBeVisible();
+    const range = dialog.locator('.video-editor-range');
+    const box = await range.boundingBox();
+    expect((await proposal.boundingBox()).y).toBeGreaterThanOrEqual(box.y + box.height);
+    await proposal.getByText('Accept and Save As…').click({ trial: true });
+    await proposal.getByText('Cancel').click();
+    await (await videoMenu(dialog, 'mode', 'exact')).click();
+    const note = dialog.locator('.video-editor-note');
+    await expect(note).toBeInViewport({ ratio: 1 });
+    const snapped = await range.boundingBox();
+    expect((await note.boundingBox()).y).toBeGreaterThanOrEqual(snapped.y + snapped.height);
+    await (await videoMenu(dialog, 'mode', 'fast')).click();
+  }
+});
+
 test('marks block fallback and Fast adjustment reviews only the proposed export', async ({ page }) => {
   const { dialog, video, segments } = await timelineFixture(page);
   const calls = await recordCanceledExports(page);
@@ -1812,12 +1863,16 @@ test('range marks protect segments and Escape dismisses one layer at a time', as
   await dialog.getByRole('button', { name: 'Keyboard shortcuts' }).click();
   await page.keyboard.press('Escape');
   await expect(range).toContainText('Duration');
-  await page.keyboard.press('Escape');
-  await expect(dialog.locator('.video-editor-range')).toHaveCount(0);
-  await expect(dialog).toHaveClass(/video-editor-fullscreen/);
-  await expect(segments.last()).toHaveAttribute('aria-pressed', 'true');
+  await dialog.locator('.video-editor-stage').focus();
+  await page.mouse.move(220, 210);
+  await expect(dialog).toHaveClass(/video-idle/);
+  await expect(range).toBeHidden();
   await page.keyboard.press('Escape');
   await expect(dialog).not.toHaveClass(/video-editor-fullscreen/);
+  await expect(range).toBeVisible();
+  await expect(segments.last()).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('Escape');
+  await expect(range).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(page.locator('dialog.video-editor[open]')).toHaveCount(0);
 });
@@ -2397,7 +2452,24 @@ test('Exact Save As guards fullscreen interaction and leaves results in the queu
   const layout = [await stage.boundingBox(), await toolbar.boundingBox()];
   await saveWhole(dialog);
   await expect(loader).toBeHidden();
-  await expect(save).toBeDisabled();
+  for (const toolbarMenu of [true, false]) {
+    if (toolbarMenu) await save.click();
+    else await videoMenu(dialog, 'mode');
+    const mode = dialog.locator('[data-context-item=mode]');
+    if (!toolbarMenu) {
+      await page.keyboard.press('End');
+      for (let i = 0; i < 4; i++) await page.keyboard.press('ArrowUp');
+    }
+    await expect(mode).toBeFocused();
+    await expect(mode).toBeDisabled();
+    await expect(mode).toHaveAttribute('aria-description', /.+/);
+    await page.keyboard.press('ArrowRight');
+    await expect(mode).toHaveAttribute('aria-expanded', 'false');
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter');
+    await expect(dialog.locator('[data-context-item=whole]')).toBeFocused();
+    await page.keyboard.press('Escape');
+  }
   await expect(video).toHaveJSProperty('paused', true);
   await expect(video).toHaveJSProperty('currentTime', frame);
   expect([await stage.boundingBox(), await toolbar.boundingBox()]).toEqual(layout);

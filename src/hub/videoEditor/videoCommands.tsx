@@ -117,7 +117,9 @@ export function useVideoCommands({ player, source, media, mode, changeMode, full
     select: () => save(plan),
   });
   const saveGroup: ContextMenuItem[] = [
-    { id: 'mode', label: t('videoEditor.exportMode'), disabled, children: (['fast', 'exact'] as const).map(value => ({
+    { id: 'mode', label: t('videoEditor.exportMode'), disabled,
+      disabledReason: disabled ? t('videoEditor.waitingForOperation') : undefined,
+      children: (['fast', 'exact'] as const).map(value => ({
       id: value, label: t(`videoEditor.${value}`), icon: check(mode === value), select: () => changeMode(value),
     })) },
     output(whole, t('videoEditor.whole'), 'Ctrl+S'),
@@ -167,7 +169,7 @@ export function useVideoCommands({ player, source, media, mode, changeMode, full
   const bar = <div className="video-editor-tools">
     {fullscreen && <span className="video-name">{source.name}</span>}
     <ExportStatus />
-    <button type="button" aria-label={t('videoEditor.saveMenu')} aria-haspopup="menu" disabled={disabled}
+    <button type="button" aria-label={t('videoEditor.saveMenu')} aria-haspopup="menu"
       onClick={e => {
         const box = e.currentTarget.getBoundingClientRect();
         show({ x: box.left, y: box.bottom, invoker: e.currentTarget, saveOnly: true });

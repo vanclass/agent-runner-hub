@@ -9,8 +9,8 @@ export function useOverlay(active: boolean) {
     if (!dialog || !active) return;
     let timeout: number;
     const held = new Set<number>();
-    const controls = '.video-editor-tools, .video-bottom';
-    const interactions = '[role="menu"], .video-settings-panel, .video-editor-shortcut-list, .video-editor-proposal, .video-info, .video-editor-range';
+    const controls = '.video-editor-tools, .video-bottom, .video-feedback';
+    const interactions = '[role="menu"], .video-settings-panel, .video-editor-shortcut-list, .video-editor-proposal, .video-info';
     function wake(event?: Event) {
       if (event instanceof PointerEvent) {
         if (event.type === 'pointerdown') held.add(event.pointerId);
