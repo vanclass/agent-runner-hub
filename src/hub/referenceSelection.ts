@@ -1,5 +1,4 @@
 import { msg, errorText, HubError, type HubText } from './i18n';
-import { selectFiles, selectFolder } from '../../.project-config/managed/web-app-desktop/io/nativeIO';
 import { same } from './runnerConfigContract';
 import type { AuthenticatedRunnerConnection } from './runnerControlTransport';
 import { clipboardMaxBytes, PublishedReferenceError, referenceFailure, type RunnerAttachments } from './RunnerAttachments';
@@ -179,21 +178,6 @@ export class RunnerReferenceSelection {
     }
     this.changed();
   }
-  async choose(folder: boolean) {
-    if (!this.available) throw new HubError(msg('runtime.references.finishChoosing'));
-    this.picking++; this.changed();
-    try {
-      const result = await (folder ? selectFolder() : selectFiles(true));
-      if (result && !this.disposed) {
-        const paths = Array.isArray(result) ? result : [result];
-        this.select(paths, folder ? new Set(paths) : undefined);
-      }
-    } catch (reason) {
-      this.report(errorText(reason));
-    } finally {
-      this.picking--; this.changed();
-    }
-  }
   async captureImage(image: Blob) {
     if (!this.available) {
       this.report(msg('runtime.references.locked'));
@@ -365,23 +349,6 @@ export class RunnerReferenceSelection {
       await this.register(candidate, lease);
     }
     if (!this.control.owns(lease)) throw new HubError(msg('runtime.references.originChanged'));
-  }
-  async registerDraft() {
-    if (!this.available || !this.hasDraft) return;
-    const key = this.control.draftKey;
-    const connection = this.control.authenticated;
-    const verify = () => {
-      this.control.verifyScope(key);
-      if (!connection || !same(connection, this.control.authenticated))
-        throw new HubError(msg('runtime.references.originChanged'));
-    };
-    try {
-      verify();
-      await this.preflight('draft', verify);
-      verify();
-    } catch (reason) {
-      if (!(reason instanceof PublishedReferenceError)) this.report(errorText(reason));
-    } finally { this.finishSubmission(); }
   }
   finishSubmission() {
     if (!this.submission) return;

@@ -26,6 +26,16 @@ async function event(page, type, selector = '.toolbar', paths = ['/fixture/image
   }, { type, paths });
 }
 
+test('unavailable file and folder drops show only the operation warning', async ({ page }) => {
+  await page.addInitScript(() => { window.__HUB_WEBVIEW2_FILE_DROP__ = true; });
+  await ready(page);
+  const warning = page.locator('.attachment-drop-hint[role="alert"]');
+  await expect(warning).toHaveText('Dropping files or folders is unavailable here.');
+  await chooseAppPreference(page, 'settings', 'language', 'ko');
+  await page.keyboard.press('Escape');
+  await expect(warning).toHaveText('여기서는 파일이나 폴더를 끌어다 놓을 수 없습니다.');
+});
+
 test('Hub native drops route once across regions and retain inactive ownership', async ({ page }) => {
   await ready(page);
   const listeners = await page.evaluate(() => window.__nativeFixture.dragListeners());

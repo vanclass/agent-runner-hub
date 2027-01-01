@@ -84,7 +84,7 @@ export function Workspace({ returnToProduct, runner, session, ownsLog, installat
     {session?.hasWorkspaceTab ? <RunnerComposer key={'composer-' + workspaceKey} session={session} /> : singleEntry ? <SingleEntryComposer entry={entry}
       location={installation?.root} onSelectRunner={onSelectRunner} /> : <section className="composer-area" aria-label={t('composer.label')}>
         <div className="composer"><textarea aria-label={t('composer.runnerInstructions')} disabled rows={3} />
-        </div><p className="composer-note">{t('workspace.attachmentsUnavailable')}</p></section>}
+        </div></section>}
     <HubActivity key={'activity-' + workspaceKey} config={session?.control.config} progress={session?.hubProgress}
       entryStatus={singleEntry || session ? entry.activity(session) : undefined}
       changeActive={!!(session?.quick.changeActive || session?.quick.confirmation.interactionBusy || session?.quick.restoration.active)} />

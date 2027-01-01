@@ -1437,10 +1437,7 @@
     "inputDelivered": "Follow-up delivered.",
     "scopeUnavailable": "Conflict edit changed or unavailable. Check the current destination.",
     "conflictEdit": "Conflict edit · {{id}}",
-    "register": "Register attachments only",
-    "registered": "Attachments registered",
     "steer": "Send guidance to the running task",
-    "steerFiles": "Send guidance and attachments to the running task",
     "written": "Input submitted. Waiting for delivery confirmation.",
     "acknowledged": "Input acknowledged. Waiting for delivery confirmation.",
     "inputRejected": "Follow-up rejected by Runner: {{code}}.",
@@ -1488,7 +1485,6 @@
     "withDiagnostic": "{{message}} {{diagnostic}}",
     "references": {
       "locked": "This Runner selection is locked. Paths were not submitted.",
-      "finishChoosing": "Finish the Runner interaction before choosing paths.",
       "selectionLimit": "The attachment selection is full. Skipped {{skipped}} of the selected paths.",
       "pasteLimit": "Remove an attachment before pasting another image.",
       "originChanged": "The originating Runner changed.",
@@ -1622,13 +1618,11 @@
     "verified": "Verified installation. Use New Runner to open an independent process."
   },
   "attachments": {
-    "chooseFiles": "Attach files",
-    "chooseFolder": "Attach folder",
     "dropRunner": "Drop to add files or folders to this Runner",
     "dropEntry": "Drop to add files or folders to Single Entry",
     "pending": "Pending attachments",
     "remove": "Remove attachment {{name}}",
-    "fallback": "Native file/folder drop is unavailable here. Image paste requires PNG data in the paste event."
+    "fallback": "Dropping files or folders is unavailable here."
   },
   "brief": {
     "input": "Brief",
@@ -1902,8 +1896,7 @@
     "outputLabel": "Output viewport",
     "connection": "Ready for a connection.",
     "noStream": "This Runner has no connected output stream.",
-    "previewDisconnected": "No connected process for this preview row.",
-    "attachmentsUnavailable": "No connected process. Attachments are unavailable."
+    "previewDisconnected": "No connected process for this preview row."
   },
   "common": {
     "singleEntry": "Single Entry"

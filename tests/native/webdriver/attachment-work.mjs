@@ -58,11 +58,11 @@ async function verifySteering(hub, observe, file, code, submitted) {
     data: Buffer.alloc(32 * 32 * 4, Buffer.from([0, 0, 255, 255])) });
   await files.pasteImage('runner', { bytes, name: 'probe.png', type: 'image/png' });
   await hub.wait(async () => (await files.inventory('runner')).items.length === 2, 'Mixed staging failed');
-  const button = '.runner-composer .register-draft:enabled';
+  assert.equal((await submitted()).work.length, 1);
+  await hub.draft('runner', 'Read only the attached text file. Reply with the image color in English followed by the file contents, separated by a space.');
+  await hub.submit('runner');
   let snapshot;
   try {
-    await hub.wait(() => hub.dom.state(button), 'Active registration unavailable', 8000);
-    await hub.dom.click(button);
     await hub.wait(async () => {
       snapshot = await observe();
       const rows = snapshot.references.results;
@@ -77,9 +77,6 @@ async function verifySteering(hub, observe, file, code, submitted) {
     throw new Error(error.message + ' ' + JSON.stringify({ receipts, execution: snapshot.observation.execution,
       detail: (await submitted()).detail }));
   }
-  assert.equal((await submitted()).work.length, 1);
-  await hub.draft('runner', 'Read only the attached text file. Reply with the image color in English followed by the file contents, separated by a space.');
-  await hub.submit('runner');
   return checkReceipt(hub, observe, original, code, submitted);
 }
 

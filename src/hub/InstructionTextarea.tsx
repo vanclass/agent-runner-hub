@@ -6,14 +6,13 @@ import { instructionKey } from './instructionKey';
 type Props = Omit<ComponentPropsWithoutRef<'textarea'>, 'value' | 'onChange'> & {
   value: string;
   history: InstructionHistory;
-  attachments?: import('./referenceSelection').RunnerReferenceSelection;
   edit: (value: string) => void;
   submit: (run: boolean) => void;
   readClipboardText: () => Promise<string | undefined>;
   terminalKey?: (event: KeyboardEvent) => boolean;
 };
 
-export function InstructionTextarea({ history, value, edit, submit, readClipboardText, terminalKey, attachments, ...props }: Props) {
+export function InstructionTextarea({ history, value, edit, submit, readClipboardText, terminalKey, ...props }: Props) {
   const input = useRef<HTMLTextAreaElement>(null);
   const unavailable = props.disabled || props.readOnly;
   useLayoutEffect(() => () => history.finishComposition(), [history]);
@@ -69,16 +68,6 @@ export function InstructionTextarea({ history, value, edit, submit, readClipboar
           <path d="M8 15h8m-3-3 3 3-3 3" />
         </svg>
       </button>
-      {attachments && <>
-        <button type="button" title={t('attachments.chooseFiles')} aria-label={t('attachments.chooseFiles')}
-          disabled={unavailable || !attachments.available} onClick={() => void attachments.choose(false)}>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11 11 20a6 6 0 0 1-8-9l9-9a4 4 0 0 1 6 6l-9 9a2 2 0 0 1-3-3l8-8" /></svg>
-        </button>
-        <button type="button" title={t('attachments.chooseFolder')} aria-label={t('attachments.chooseFolder')}
-          disabled={unavailable || !attachments.available} onClick={() => void attachments.choose(true)}>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 6a2 2 0 0 1 2-2h5l3 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z" /></svg>
-        </button>
-      </>}
       <button type="button" className="instruction-send" title={t('composer.send')} aria-label={t('composer.send')}
         disabled={unavailable} onClick={() => {
           if (!history.composing && !document.querySelector('dialog[open]')) submit(false);

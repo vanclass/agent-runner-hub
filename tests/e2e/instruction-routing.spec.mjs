@@ -113,8 +113,8 @@ test(mode + ' conflict edit isolates the caller and binds registration and Work 
   await scope(destination);
   await expect(input).toHaveValue('');
   await attachments.dropPaths('runner', ['/editor/한 글.txt']);
-  await page.getByRole('button', { name: 'Register attachments only' }).click();
-  await expect(page.getByRole('button', { name: 'Attachments registered' })).toBeVisible();
+  await expect(input).toHaveAttribute('placeholder', 'Send guidance to the running task');
+  expect(await page.evaluate(() => window.__nativeFixture.referenceRequests)).toEqual([]);
   expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
   await send('edit only');
   await expect.poll(() => page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.requests

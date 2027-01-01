@@ -411,7 +411,6 @@ button.runner-status-toggle .runner-status-summary {
 .composer-area { padding: 0 var(--composer-inline-inset) 13px; }.composer { border: 1px solid var(--border); border-radius: 10px; background: var(--inset); overflow: hidden; }
 .attachment-composer { position: relative; }
 .composer-destination { margin: 6px 10px; overflow-wrap: anywhere; font-weight: 600; }
-.register-draft { margin: 6px 10px 0; padding: 3px 8px; border: 1px solid var(--border); border-radius: 5px; background: transparent; color: var(--text); }
 .composer-reference-content { overflow-y: auto; overscroll-behavior: contain; }
 .instruction-editor { position: relative; --instruction-action-size: 30px; --instruction-action-inset: 6px; }
 .composer-area textarea[data-instruction] {
@@ -466,7 +465,6 @@ button.runner-status-toggle .runner-status-summary {
 .hub .composer textarea[data-instruction]:focus { outline: none; }
 .composer-actions { display: flex; gap: 8px; align-items: center; justify-content: space-between; padding: 0 10px 10px; }
 .send-button { background: var(--disabled-bg); border: 1px solid var(--border); border-radius: 5px; padding: 7px 10px; font-size: 11px !important; }.send-button > span { margin-left: 12px; }
-.composer-note { margin: 9px 0 0; text-align: center; font-size: 10px; color: var(--muted); }
 @media (max-width: 800px) {
   .workspace { --composer-inline-inset: 18px; }
   .toolbar { padding: 0 12px; }
@@ -498,12 +496,10 @@ button.runner-status-toggle .runner-status-summary {
   .empty-workspace p { line-height: 1.6; }
   .composer-actions { padding: 0 8px 8px; }
   .composer-area { padding-bottom: 8px; }
-  .composer-note { margin-top: 6px; }
 }
 @media (max-height: 650px) {
   .workspace:has(.runner-terminal) .output { --log-block-padding: 4px; padding-inline: 18px; }
   .workspace:has(.runner-terminal) .runner-terminal { margin-top: 4px; }
-  .workspace:has(.runner-terminal) .composer-note { margin-top: 4px; }
 }
 /* 단축키 행의 간격이다. 늘리면 더 넓고, 줄이면 더 조밀해진다. */
 .shortcut-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 16px 0; }

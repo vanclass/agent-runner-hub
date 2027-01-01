@@ -44,13 +44,23 @@ registerLocalPreviews({ test, expect, ready, paste, requests, drop });
 
 registerPreviewViews({ test, expect, ready, drop });
 
-test('composer attachments stage file and folder picker results in order without registering', async ({ page }) => {
+test('composer attachments keep only Paste and Send before and after file and folder drops', async ({ page }) => {
   await ready(page);
   for (const surface of ['runner', 'single-entry']) {
     if (surface === 'single-entry') await actions(page).selectSingleEntry();
-    await page.getByRole('button', { name: 'Attach files', exact: true }).click();
-    await page.getByRole('button', { name: 'Attach folder', exact: true }).click();
-    await expect(page.locator('.attachment-open > span')).toHaveText(['image.png', 'folder']);
+    const composer = page.locator('.attachment-composer');
+    const checkActions = async () => {
+      const buttons = composer.locator('button:not(.attachment-open, .attachment-remove)');
+      await expect(buttons).toHaveCount(2);
+      await expect(buttons.first()).toHaveAccessibleName('Paste (Ctrl+V)');
+      await expect(buttons.last()).toHaveAccessibleName('Send (Enter)');
+      await expect(composer.locator('.instruction-actions')).toHaveCSS('width', '64px');
+    };
+    await checkActions();
+    await expect(composer.locator('.composer-reference-content')).toHaveCSS('height', '0px');
+    await drop(page, ['/fixture/image.png', '/fixture/folder/']);
+    await expect(composer.locator('.attachment-open > span')).toHaveText(['image.png', 'folder']);
+    await checkActions();
   }
   expect(await requests(page)).toEqual([]);
 });
@@ -235,8 +245,7 @@ for (const kind of ['image', 'file', 'mixed']) for (const single of [false, true
   await expect.poll(() => input.evaluate(n => n.scrollTop)).toBeGreaterThan(100);
   const references = page.locator('.composer-reference-content');
   if (kind === 'mixed') {
-    await expect(references.locator('.register-draft')).toHaveCount(single ? 0 : 1);
-    await expect(references.locator(':scope > :not(.pending-attachments, .register-draft), .attachment-chip > :not(.attachment-tile)')).toHaveCount(0);
+    await expect(references.locator(':scope > :not(.pending-attachments), .attachment-chip > :not(.attachment-tile)')).toHaveCount(0);
     expect(await references.locator('.attachment-chip').evaluateAll(chips => chips.every(chip =>
       chip.offsetHeight === chip.firstElementChild.offsetHeight && chip.offsetWidth === 112))).toBe(true);
   }
@@ -323,7 +332,7 @@ test('composer attachments submit only remaining paths and frozen paste bytes to
   await ready(page);
   const composer = page.locator('.runner-composer');
   await expect(composer).toBeVisible();
-  await expect(composer.getByRole('button', { name: 'Attach files' })).toBeEnabled();
+  await expect(composer.getByRole('button', { name: 'Send (Enter)' })).toBeVisible();
   await drop(page, ['/fixture/image.png']);
   await paste(page);
   await drop(page, ['/fixture/dropped.txt']);
@@ -422,6 +431,7 @@ test('composer attachments partial rejection retains both tiles and retries only
   expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
   await expect(page.locator('.attachment-name')).toHaveText(['image.png', 'folder']);
   await expect(page.locator('.attachment-chip > :not(.attachment-tile)')).toHaveCount(0);
+  await expect(page.locator('.composer-reference-content button:not(.attachment-open, .attachment-remove)')).toHaveCount(0);
   await send(page, 'corrected');
   await expect.poll(async () => (await requests(page)).map(r => r.request.path))
     .toEqual(['/fixture/image.png', '/fixture/folder', '/fixture/folder']);
@@ -446,18 +456,17 @@ test('queued attachment registration still expires at the ordinary completion de
   expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
 });
 
-test('standalone registration waits for each authenticated receipt without losing the next file', async ({ page }) => {
+test('submission waits for each authenticated receipt without losing the next file', async ({ page }) => {
   await ready(page, { auto: false });
   await drop(page, ['/fixture/한 글.txt', '/fixture/image.png']);
-  await page.getByRole('button', { name: 'Register attachments only' }).click();
+  expect(await requests(page)).toEqual([]);
+  await send(page);
   for (let index = 0; index < 2; index++) {
+    expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
     await expect.poll(async () => (await requests(page)).length).toBe(index + 1);
     await page.evaluate(({ id, requestId }) => window.__nativeFixture.finishReference(id, requestId, 'registered'),
       (await requests(page))[index]);
   }
-  await expect(page.getByRole('button', { name: 'Attachments registered' })).toBeVisible();
-  expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
-  await send(page);
   await expect.poll(() => page.evaluate(() => window.__nativeFixture.deliveredSets.map(d => d.ids)))
     .toEqual([['1'.padStart(32, '0'), '2'.padStart(32, '0')]]);
   expect(await requests(page)).toHaveLength(2);

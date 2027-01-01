@@ -190,7 +190,7 @@ async function expectUpperSidebarLayout(page) {
 for (const theme of ['Light', 'Black']) {
   test(`${theme} covers every surface and remains usable when resized`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width: 1000, height: 700 });
-    await page.goto('/tests/fixtures/hub.html');
+    await page.goto('/tests/fixtures/hub.html?drag');
     await page.locator('[data-runner-id="third"] .nav-row').click();
     await chooseAppPreference(page, 'view', 'theme', theme.toLowerCase());
     const surfaces = ['.toolbar', '.sidebar', '.workspace', '.composer', '.application-menu-panel', '.runner-row.active'];
@@ -223,7 +223,7 @@ for (const theme of ['Light', 'Black']) {
       await expectUpperSidebarLayout(page);
       await expect(page.getByRole('button', { name: 'Send instruction' })).toHaveCount(0);
       await expect(page.getByRole('textbox', { name: 'Runner instructions' })).toBeInViewport();
-      await expect(page.locator('.composer-note')).toBeInViewport();
+      await expect(page.locator('.composer-note')).toHaveCount(0);
       expect((await page.locator('.output').boundingBox()).height).toBeGreaterThan(90);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       await testInfo.attach(`${theme}-${size.width}x${size.height}`, { body: await page.screenshot(), contentType: 'image/png' });

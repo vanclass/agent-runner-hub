@@ -39,12 +39,6 @@ export function RunnerComposer({ session }: { session: RunnerSession }) {
       </div>}
     {scope && <div className="composer-destination" role="status">{destination
       ? t('work.conflictEdit', { id: destination.exec_run_id }) : t('work.scopeUnavailable')}</div>}
-    {selection.hasDraft && selection.capable && !foreground &&
-      <button type="button" className="register-draft"
-        disabled={!ready || !session.canCompose || !selection.available || selection.candidates.every(item => item.referenceId)}
-        onClick={() => void selection.registerDraft()}>
-        {t(selection.candidates.every(item => item.referenceId) ? 'work.registered' : 'work.register')}
-      </button>}
   </>;
   const answering = foreground && (session.control.taskTabActionPending || session.quick.confirmation.handoffPending
     || session.quick.confirmation.hasContinuation || session.quick.confirmation.pendingConfigInteraction !== undefined
@@ -87,14 +81,14 @@ export function RunnerComposer({ session }: { session: RunnerSession }) {
       selection={selection} disabled={!session.canCompose}>
       {readClipboardText => answering
         ? <ForegroundReply key={session.view.id} session={session} readClipboardText={readClipboardText} foregroundKey={foregroundKey} />
-        : <InstructionTextarea readClipboardText={readClipboardText} attachments={selection}
+        : <InstructionTextarea readClipboardText={readClipboardText}
         key={session.view.id} aria-label={t(session.requestedRunMode === 'issue-run' ? 'brief.input' : 'composer.runnerInstructions')} value={text} rows={3}
         disabled={!session.canCompose || !!report || session.roles.pending || session.quick.confirmation.handoffPending}
         history={session.instructionHistory} edit={value => session.setDraft(value)}
         terminalKey={foregroundKey}
         submit={briefRun => void submit(briefRun)}
         placeholder={t(hint ?? (ready && capability?.active_text_input
-          ? capability.active_reference_input ? 'work.steerFiles' : 'work.steer' : 'composer.placeholder'))} />}
+          ? 'work.steer' : 'composer.placeholder'))} />}
     </ComposerAttachments>
   </ComposerPresentation>;
 }
