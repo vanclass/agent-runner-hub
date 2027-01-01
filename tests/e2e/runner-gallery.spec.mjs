@@ -175,7 +175,14 @@ test('gallery follows work identity and visible demand in the mounted Runner log
   await expect(viewer.getByRole('menu')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(viewer.locator('.image-panel')).toBeVisible();
+  const shellBounds = () => viewer.evaluate(node => [node, ...node.querySelectorAll('header button, footer, footer button')]
+    .map(el => el.getBoundingClientRect().toJSON()));
+  const fixed = await shellBounds();
   await viewer.locator('[data-image-panel=info]').click();
+  expect(await shellBounds()).toEqual(fixed);
+  const nav = await viewer.locator('.gallery-navigation').boundingBox();
+  expect(nav.x + nav.width / 2).toBeCloseTo(fixed[0].x + fixed[0].width / 2, 1);
+  await expect(viewer.locator('.preview-transform')).toContainText('120% 90°');
   await expect(viewer.locator('.image-details')).toContainText('90°');
   await expect(viewer.locator('.image-details')).toContainText('120%');
   await expect(viewer.locator('.image-details')).toContainText('C:\\원본 폴더\\30.image');
@@ -203,8 +210,13 @@ test('gallery follows work identity and visible demand in the mounted Runner log
   await expect(selection).toBeVisible();
   await page.keyboard.press('F11');
   await expect.poll(() => page.evaluate(() => window.fullscreen)).toBe(true);
+  await page.keyboard.press('i');
   await page.keyboard.press('ArrowLeft');
   await expect(viewer).toContainText('26 / 27');
+  await expect(viewer.locator('.image-details')).toContainText('26.image');
+  expect(await shellBounds()).toEqual(fixed);
+  await page.keyboard.press('Escape');
+  await expect(viewer.locator('.image-panel')).toBeHidden();
   await expect(selection).toHaveCount(0);
   await expect(viewer.locator('img')).toHaveJSProperty('naturalWidth', 480);
   await expect(viewer.locator('.focused-image-viewport')).toHaveAttribute('data-scale', '1');

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import type { ContextMenuItem } from './HubContextMenu';
@@ -32,21 +32,30 @@ export function useOriginalFile(source: OriginalFile, demand: 'menu' | 'details'
   notify: (notice?: Notice) => void, showInfo?: () => void, busy?: { current: boolean }) {
   const { path, byteLength, revision, digest, generated } = source;
   const [lookup, setLookup] = useState<{ path: string; details?: Details; unavailable?: boolean }>();
-  const request = useRef<{ path: string; result: Promise<Details> }>();
+  const request = useRef<Promise<Details>>();
+  const active = useRef<string>();
+  useLayoutEffect(() => {
+    active.current = path;
+    request.current = undefined;
+    setLookup(undefined);
+    return () => { active.current = undefined; request.current = undefined; };
+  }, [path]);
   const ownBusy = useRef(false);
   const pending = busy ?? ownBusy;
   const current = path && lookup?.path === path ? lookup : undefined;
   const needed = demand === 'menu' || demand === 'details' && byteLength == null;
-  useEffect(() => {
-    if (!path || !needed || current) return;
-    if (request.current?.path !== path) {
-      request.current = { path, result: invoke<Details>('original_file', { action: 'inspect', source: { path, byteLength } }) };
+  function inspect() {
+    if (!request.current && path) {
+      const result = invoke<Details>('original_file', { action: 'inspect', source: { path, byteLength } });
+      request.current = result;
+      result.then(details => {
+        if (request.current === result) setLookup({ path, details });
+      }, () => { if (request.current === result) setLookup({ path }); });
     }
-    let active = true;
-    request.current.result.then(details => {
-      if (active) setLookup({ path, details });
-    }, () => { if (active) setLookup({ path }); });
-    return () => { active = false; };
+    return request.current;
+  }
+  useEffect(() => {
+    if (needed && !current) inspect();
   }, [path, byteLength, needed, current]);
 
   const details = current?.details;
@@ -61,13 +70,20 @@ export function useOriginalFile(source: OriginalFile, demand: 'menu' | 'details'
         await writeText(path);
         notify({ key: 'imageMenu.pathCopied' });
       } else {
+        const checked = details ?? await inspect();
+        if (active.current !== path) return;
+        if (id === 'copyFile' && !checked?.canCopy) {
+          notify({ key: 'originalFile.windows', error: true });
+          return;
+        }
         const action = id === 'copyFile' ? 'copy' : id === 'saveAs' ? 'save' : id;
         await invoke('original_file', { action, source: {
-          path, byteLength: byteLength ?? details?.byteLength, digest, revision, generated,
+          path, byteLength: byteLength ?? checked?.byteLength, digest, revision, generated,
         } });
-        notify(id === 'copyFile' ? { key: 'originalFile.copied' } : undefined);
+        if (active.current === path) notify(id === 'copyFile' ? { key: 'originalFile.copied' } : undefined);
       }
     } catch (error) {
+      if (active.current !== path) return;
       const missing = error === 'unavailable' || error === 'changed' || error === 'unreadable' || error === 'directory';
       if (missing) setLookup({ path, details, unavailable: true });
       const key = missing ? 'imageMenu.sourceFailed' : error === 'original' ? 'imageMenu.original'
@@ -76,9 +92,9 @@ export function useOriginalFile(source: OriginalFile, demand: 'menu' | 'details'
       notify({ key, error: true });
     } finally { pending.current = false; }
   }
-  function item(id: Command): ContextMenuItem {
+  function item(id: Command, header = false): ContextMenuItem {
     const reason = id === 'info' || id === 'path' && path ? undefined
-      : unavailable ? 'originalFile.unavailable' : !details ? 'originalFile.checking'
+      : unavailable ? 'originalFile.unavailable' : !details ? header ? undefined : 'originalFile.checking'
       : id === 'open' && !details.canOpen ? 'originalFile.unsupported'
       : id === 'copyFile' && !details.canCopy ? 'originalFile.windows' : undefined;
     return {
@@ -90,7 +106,7 @@ export function useOriginalFile(source: OriginalFile, demand: 'menu' | 'details'
   }
   const groups = [[item('open'), item('reveal')], [item('copyFile'), item('path')],
     showInfo ? [item('saveAs'), item('info')] : [item('saveAs')]];
-  return { groups, item, path, byteLength: byteLength ?? details?.byteLength, unavailable, generated: !!generated };
+  return { groups, item, inspect, path, byteLength: byteLength ?? details?.byteLength, unavailable, generated: !!generated };
 }
 
 function readableSize(bytes: number) {

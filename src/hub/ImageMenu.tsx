@@ -1,8 +1,7 @@
-import { useContext, useEffect, useRef, useState, type RefObject } from 'react';
+import { useContext, useEffect, useState, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { useOriginalFile, type OriginalFile } from './OriginalFile';
-import { ImageDialog } from './FocusedViewer';
-import { ImagePanels, type ImageMetadata, type Panel } from './ImagePanels';
+import { PreviewContext, PreviewFooter } from './FocusedViewer';
+import { Information, type ImageMetadata } from './ImagePanels';
 import { HubContextMenu, type ContextMenuAnchor, type ContextMenuItem } from './HubContextMenu';
 import { t, type MessageKey } from './i18n';
 import { resetRotation, rotate, zoomBy, type Frame, type View } from './imageGeometry';
@@ -10,33 +9,17 @@ import { outputImage, type ImageSource } from './imageOutput';
 
 import type { SelectionCommands } from './useImageSelection';
 
-export function ImageMenu({ host, source, original, frame, turns, change, center, selection, metadata, gallery, scale }: {
-  original: OriginalFile;
-  metadata?: ImageMetadata; gallery?: boolean; scale?: number;
+export function ImageMenu({ host, source, frame, turns, change, center, selection, metadata, scale }: {
+  metadata?: ImageMetadata; scale?: number;
   selection: SelectionCommands;
   host: RefObject<HTMLDivElement>; source: ImageSource; frame?: Frame; turns: number;
   change: (update: (current: View) => View) => void; center: (zoom: View['zoom']) => void;
 }) {
-  const viewer = useContext(ImageDialog)!;
+  const viewer = useContext(PreviewContext)!;
+  const { panel, setPanel, dismissPanel, file, notice, pending, notify: setNotice, properties } = viewer;
   const [anchor, setAnchor] = useState<ContextMenuAnchor & { inside: boolean }>();
   const { region, hidden } = selection;
-  const [panel, setPanel] = useState<Panel>();
-  function dismissPanel() {
-    dialog?.querySelector<HTMLButtonElement>('[data-image-panel][aria-expanded=true]')?.focus({ preventScroll: true });
-    setPanel(undefined);
-  }
-  const [notice, setNotice] = useState<{ key: MessageKey; error?: boolean }>();
-  const pending = useRef(false);
-  const demand = anchor && !anchor.inside ? 'menu' : panel === 'info' ? 'details' : undefined;
-  const file = useOriginalFile(original, demand, setNotice, () => setPanel('info'), pending);
   const dialog = host.current?.closest('dialog');
-  useEffect(() => {
-    if (!notice || pending.current) return;
-    // 알림 표시 시간을 늘리면 더 오래 보이고 줄이면 더 빨리 사라진다.
-    const duration = notice.error ? 5000 : 1800;
-    const timer = setTimeout(() => setNotice(undefined), duration);
-    return () => clearTimeout(timer);
-  }, [notice]);
 
   async function perform(action: 'copy' | 'save', crop = false) {
     if (pending.current) return;
@@ -79,12 +62,14 @@ export function ImageMenu({ host, source, original, frame, turns, change, center
     const modal = element.closest('dialog')!;
     function show(x: number, y: number) {
       const rect = element.getBoundingClientRect();
-      setAnchor({ x, y, invoker: modal, inside: selection.contains({ x: x - rect.left, y: y - rect.top }) });
+      const inside = selection.contains({ x: x - rect.left, y: y - rect.top });
+      if (!inside) file.inspect();
+      setAnchor({ x, y, invoker: modal, inside });
     }
     function context(event: MouseEvent) {
       event.preventDefault();
       event.stopPropagation();
-      if (!(event.target as Element).closest('[role=menu], .image-tools')) show(event.clientX, event.clientY);
+      if (element.contains(event.target as Node)) show(event.clientX, event.clientY);
     }
     function key(event: KeyboardEvent) {
       if (event.altKey || event.metaKey || event.isComposing || (event.target as Element).closest('dialog') !== modal) return;
@@ -95,19 +80,11 @@ export function ImageMenu({ host, source, original, frame, turns, change, center
         if (!event.repeat && panel) dismissPanel();
         return;
       }
-      if (panel && !anchor && event.key === 'Tab') {
-        event.preventDefault();
-        event.stopPropagation();
-        const controls = [...modal.querySelectorAll<HTMLElement>('.image-tools button, .image-panel')];
-        const index = controls.indexOf(document.activeElement as HTMLElement);
-        controls[(index + (event.shiftKey ? -1 : 1) + controls.length) % controls.length]?.focus();
-        return;
-      }
       if (panel && !anchor && event.ctrlKey && key === 'c') {
         event.stopPropagation();
         return;
       }
-      if (panel && !anchor && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+      if (panel === 'help' && !anchor && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
         event.stopPropagation();
         return;
       }
@@ -162,9 +139,12 @@ export function ImageMenu({ host, source, original, frame, turns, change, center
 
   return <>
     {notice && <output role={notice.error ? 'alert' : 'status'} className="image-notice">{t(notice.key)}</output>}
-    {dialog && createPortal(<ImagePanels panel={panel} dismiss={dismissPanel} open={setPanel}
-      gallery={gallery} metadata={metadata} file={file} image={frame?.image} turns={turns}
-      scale={scale} region={region} />, dialog.querySelector('header') ?? dialog)}
+    <PreviewFooter>
+      {frame && <span className="preview-resolution">{metadata?.width ?? frame.image.width} × {metadata?.height ?? frame.image.height}</span>}
+      {scale && <span className="preview-transform"><span>{Number((scale * 100).toFixed(2))}%</span> <span>{turns * 90}°</span></span>}
+    </PreviewFooter>
+    {properties && createPortal(<Information metadata={metadata} file={file} image={frame?.image}
+      turns={turns} scale={scale} region={region} />, properties)}
     {anchor && dialog && <>
       {createPortal(<div className="image-menu-shield" />, dialog)}
       <HubContextMenu modal={dialog} anchor={anchor} label={t('imageMenu.actions')}

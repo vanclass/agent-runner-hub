@@ -112,7 +112,7 @@ async function exerciseArchive(browser, hub, surface, index) {
     const nested = row.closest('details'), folder = nested.parentElement.closest('details');
     return [folder.open, nested.open, row.querySelector('.archive-size').textContent];
   }), [true, true, '1.5 KiB']);
-  await hub.dom.click('.archive-toolbar button');
+  await hub.dom.click('.focused-archive-dialog .preview-header [aria-label="Close"]');
   await hub.wait(async () => !await attachments.viewer.state(), 'Native ZIP preview did not close');
   assert.equal(await browser.execute(() => document.activeElement?.title), zip);
   await attachments.openPreview(surface, index + 1);
@@ -208,10 +208,12 @@ const preview = defineNativeCase({
       const canvas = document.querySelector('[data-page="1"] canvas');
       const sample = canvas.getContext('2d').getImageData(Math.round(canvas.width / 2),
         Math.round(canvas.height * 95 / 720), 1, 1).data;
-      return { pixel: [...sample], toolbar: document.querySelector('.pdf-toolbar').textContent };
+      return { pixel: [...sample], title: document.querySelector('.focused-pdf-dialog .preview-header').textContent,
+        toolbar: document.querySelector('.pdf-toolbar').textContent };
     });
     assert.deepEqual(renderedPdf.pixel, [33, 79, 166, 255]);
-    assert.match(renderedPdf.toolbar, /preview-sample\.pdf.*of 4/);
+    assert.equal(renderedPdf.title, 'preview-sample.pdf');
+    assert.match(renderedPdf.toolbar, /of 4/);
     await hub.dom.click('.pdf-toolbar [aria-label="Next page"]');
     await hub.wait(async () => await browser.execute(() =>
       document.querySelector('.pdf-toolbar input')?.value === '2'), 'Native PDF did not navigate');
@@ -248,7 +250,7 @@ const preview = defineNativeCase({
     await hub.wait(async () => Math.abs((await viewer.state())?.image?.scale - 1) < 0.001, 'Image preview did not return to baseline');
     const state = await viewer.state();
     assert.equal(state.name, 'selected-image.png');
-    assert.equal(state.buttons, 2);
+    assert.equal(state.buttons, 5);
     assert.equal((await attachments.inventory(surface)).items.length, files.length + 1);
     return { images, texts, renderedPdf, help, state, method: 'Actual native filesystem IPC and production DOM consumer; scripted drop and clicks',
       physicalGestures: 'unverified; browser gesture evidence is separate' };
@@ -303,16 +305,17 @@ const fullscreenPreview = defineNativeCase({
     const panel = () => browser.execute(() => {
       const active = document.querySelector('[data-image-panel][aria-expanded=true]');
       const content = document.querySelector('.image-panel');
-      return active && content ? [active.dataset.imagePanel, content.innerText, content === document.activeElement] : null;
+      return active && content ? [active.dataset.imagePanel, content.innerText, content === document.activeElement,
+        content.querySelector('.image-details dd[title]')?.title] : null;
     });
     assert.ok(await key('F1'));
     await hub.wait(async () => (await panel())?.[0] === 'help', 'Shortcut help did not open');
     assert.ok(await key('i'));
     await hub.wait(async () => (await panel())?.[0] === 'info', 'Information did not replace help');
-    const [, text, focused] = await panel();
+    const [, text, focused, size] = await panel();
     assert.match(text, /640 × 320 px/);
     assert.match(text, /selected-image\.png/);
-    assert.ok(text.includes(String((await fs.stat(image)).size)));
+    assert.equal(size, (await fs.stat(image)).size + ' bytes');
     assert.ok(focused);
     assert.ok(await key('Escape'));
     await hub.wait(async () => !(await panel()), 'Information did not close');

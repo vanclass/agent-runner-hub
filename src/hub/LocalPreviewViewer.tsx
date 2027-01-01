@@ -18,17 +18,18 @@ export function LocalPreviewViewer({ name, content, onDismiss }: {
   const format = text && name ? previewFormat(name) : undefined;
   const pdf = content.kind === 'pdf';
   const archive = content.kind === 'archive';
-  return <FocusedViewer image={content.kind === 'image'} name={name} showTitle={!text && !pdf && !archive} onDismiss={onDismiss}
+  return <FocusedViewer image={content.kind === 'image'} name={name}
+    original={'path' in content ? content : undefined} onDismiss={onDismiss}
     className={pdf ? 'focused-pdf-dialog' : text ? 'focused-text-dialog' : archive ? 'focused-archive-dialog' : undefined}>
     {content.kind === 'image' && <ImageViewport key={content.url} url={content.url} metadata={content}
       path={content.path} digest={content.digest} name={name || t('images.verifiedEnlarged')} />}
-    {content.kind === 'text' && <TextPreview name={name ?? ''} text={content.text}
-      syntax={format?.syntax} structuredMode={format?.structuredMode} onDismiss={onDismiss} />}
+    {content.kind === 'text' && <TextPreview text={content.text}
+      syntax={format?.syntax} structuredMode={format?.structuredMode} />}
     {content.kind === 'pdf' && <Suspense fallback={<PreviewStatus />}>
-      <PdfPreview name={name ?? ''} bytes={content.bytes} onDismiss={onDismiss}
+      <PdfPreview bytes={content.bytes}
         loading={<PreviewStatus />} unavailable={<PreviewStatus unavailable />} />
     </Suspense>}
-    {content.kind === 'archive' && <ArchivePreview name={name ?? ''} entries={content.entries} onDismiss={onDismiss} />}
+    {content.kind === 'archive' && <ArchivePreview entries={content.entries} />}
     {content.kind === 'loading' && <PreviewStatus />}
     {content.kind === 'unavailable' && <PreviewStatus unavailable />}
   </FocusedViewer>;

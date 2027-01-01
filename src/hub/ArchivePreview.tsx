@@ -37,15 +37,11 @@ function formatSize(size: string) {
   return (Number(bytes) / Number(scale)).toLocaleString(undefined, { maximumFractionDigits: 1 }) + ' ' + units[unit];
 }
 
-export function ArchivePreview({ name, entries, onDismiss }: {
-  name: string; entries: ArchiveEntry[]; onDismiss: () => void;
+export function ArchivePreview({ entries }: {
+  entries: ArchiveEntry[];
 }) {
   const root = useMemo(() => archiveTree(entries), [entries]);
   return <>
-    <header className="archive-toolbar">
-      <strong title={name}>{name}</strong>
-      <button type="button" onClick={onDismiss}>{t('menu.close')}</button>
-    </header>
     <div className="archive-scroll" tabIndex={0} role="region" aria-label={t('preview.archiveContents')}>
       {entries.length ? <ArchiveList folder={root} /> : <p>{t('preview.archiveEmpty')}</p>}
     </div>

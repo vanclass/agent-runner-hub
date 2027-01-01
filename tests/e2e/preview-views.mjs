@@ -404,10 +404,23 @@ export function registerPreviewViews({ test, expect, ready, drop }) {
         return { ...result, path: args.path, original_size: 1234 };
       };
     });
-    await drop(page, ['/fixture/vector.svg']);
+    const filename = '겨울 풍경과 여행 사진'.repeat(12) + '.svg';
+    await drop(page, ['/fixture/' + filename]);
     await page.locator('.attachment-open').first().click();
     const dialog = page.locator('.focused-viewer');
-    await dialog.getByRole('button', { name: '이미지 정보' }).click();
+    const toggle = dialog.getByRole('button', { name: '파일 정보' });
+    const bounds = () => dialog.evaluate(node => [node, ...node.querySelectorAll('header button, footer')]
+      .map(el => el.getBoundingClientRect().toJSON()));
+    await expect(dialog.locator('.preview-resolution')).toContainText('640 × 320');
+    await expect(dialog.locator('.gallery-navigation')).toHaveCount(0);
+    await expect(dialog.locator('.image-panel')).toHaveCount(0);
+    const icon = await dialog.locator('.attachment-icon').boundingBox();
+    const label = await dialog.locator('header strong').boundingBox();
+    expect(icon.x + icon.width).toBeLessThanOrEqual(label.x);
+    const image = await dialog.locator('img').elementHandle();
+    await image.evaluate(node => node.addEventListener('load', () => { window.reloaded = true; }));
+    const before = await bounds();
+    await toggle.click();
     const panel = dialog.locator('.image-panel');
     await expect(panel).toContainText('SVG');
     await expect(panel).toContainText('PNG');
@@ -415,7 +428,26 @@ export function registerPreviewViews({ test, expect, ready, drop }) {
     await expect(panel.getByTitle('1234바이트')).toBeVisible();
     await expect(panel).toContainText('.svg');
     await expect(panel).toContainText('미리보기 크기');
+    await expect(panel).toContainText(filename);
+    expect(await bounds()).toEqual(before);
+    const content = dialog.locator('.preview-content');
+    const wide = await content.boundingBox();
+    expect(wide.x + wide.width).toBeLessThanOrEqual((await panel.boundingBox()).x);
     await info.attach('black-info', { body: await dialog.screenshot(), contentType: 'image/png' });
+    await page.mouse.down(); await page.mouse.up();
+    await expect(panel).toBeHidden();
+    await page.setViewportSize({ width: 380, height: 640 });
+    const narrow = await bounds();
+    await toggle.click();
+    const top = await content.boundingBox();
+    expect(top.y + top.height).toBeLessThanOrEqual((await panel.boundingBox()).y);
+    expect(await panel.evaluate(node => node.scrollHeight > node.clientHeight && node.scrollWidth === node.clientWidth)).toBe(true);
+    expect(await bounds()).toEqual(narrow);
+    await info.attach('narrow-info', { body: await dialog.screenshot(), contentType: 'image/png' });
+    await page.mouse.down(); await page.mouse.up();
+    await expect(panel).toBeHidden();
+    expect(await bounds()).toEqual(narrow);
+    expect(await image.evaluate(node => node.isConnected && !window.reloaded)).toBe(true);
     await page.keyboard.press('F1');
     await expect(panel).toContainText('단축키 도움말');
     await info.attach('black-help', { body: await dialog.screenshot(), contentType: 'image/png' });
@@ -461,6 +493,11 @@ export function registerPreviewViews({ test, expect, ready, drop }) {
     const viewport = page.locator('.focused-image-viewport');
     const menu = page.getByRole('menu');
     await expect(viewport.locator('img')).toHaveJSProperty('naturalWidth', 3);
+    const header = page.locator('.preview-header');
+    await header.getByRole('button', { name: 'Copy File' }).click();
+    await header.getByRole('button', { name: 'Show in Folder' }).click();
+    await expect.poll(() => page.evaluate(() => window.files)).toEqual([sourcePath, sourcePath]);
+    await page.evaluate(() => window.files.splice(0));
     await page.keyboard.press('i');
     const details = page.locator('.image-details');
     await expect(details).toContainText('3 × 2 px');
@@ -586,17 +623,20 @@ export function registerPreviewViews({ test, expect, ready, drop }) {
       await expect(page.getByRole('dialog', { name: 'first.png', exact: true })).toBeVisible();
       await expect(page.locator('.focused-viewer header')).toHaveText('first.png');
       const buttons = page.locator('.focused-viewer[open] header button');
-      await expect(buttons).toHaveCount(2);
+      await expect(buttons).toHaveCount(5);
+      expect(await buttons.evaluateAll(nodes => nodes.map(node => node.ariaLabel))).toEqual([
+        'Shortcut Help', 'Copy File', 'Show in Folder', 'File Information', 'Close',
+      ]);
       const first = await buttons.first().boundingBox();
       expect(first.width).toBe(32);
       expect(first.height).toBe(32);
-      expect((await buttons.last().boundingBox()).x - first.x).toBe(38);
+      expect((await buttons.nth(1).boundingBox()).x - first.x).toBe(38);
       expect((await buttons.first().locator('svg').boundingBox()).width).toBe(18);
       await buttons.first().click();
       const panel = page.locator('.image-panel');
       await expect(panel).toContainText('Ctrl+Shift+S');
       await info.attach('help', { body: await page.screenshot(), contentType: 'image/png' });
-      await buttons.last().click();
+      await buttons.nth(3).click();
       await expect(panel).toContainText('640 × 320 px');
       await page.keyboard.press('r');
       await page.keyboard.press('Control+1');
@@ -719,6 +759,13 @@ export function registerPreviewViews({ test, expect, ready, drop }) {
     await expect.poll(async () => (await canvas(3).boundingBox())?.width ?? 0).toBeGreaterThan(first.width);
     await viewer.getByRole('button', { name: 'Zoom out' }).click();
     await expect(viewer.getByText('100%')).toBeVisible();
+    const toggle = viewer.locator('[data-image-panel=info]');
+    await toggle.click();
+    await expect.poll(async () => (await canvas(3).boundingBox())?.width).toBeLessThan(first.width);
+    await expect(number).toHaveValue('3');
+    await toggle.click();
+    await expect.poll(async () => (await canvas(3).boundingBox())?.width).toBe(first.width);
+    await expect(number).toHaveValue('3');
     const retainedCanvas = await canvas(3).elementHandle();
     await viewer.getByRole('button', { name: 'Close' }).click();
     await expect(opener).toBeFocused();
@@ -790,6 +837,17 @@ export function registerPreviewViews({ test, expect, ready, drop }) {
   test('focused preview source tools preserve original text across search, wrapping and copying', async ({ page, context }, info) => {
 
     await setup(page);
+    await page.evaluate(() => {
+      const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+      window.lookups = 0;
+      bridge.invoke = async (name, args) => {
+        if (name !== 'original_file') return invoke(name, args);
+        window.lookups++;
+        return new Promise(resolve => {
+          window.deliver = () => resolve({ byteLength: 8192, canOpen: true, canCopy: false });
+        });
+      };
+    });
     await drop(page, ['/fixture/source.ts']);
     await context.grantPermissions(['clipboard-read', 'clipboard-write']);
     const opener = page.getByRole('button', { name: 'Open attachment source.ts' });
@@ -805,6 +863,21 @@ export function registerPreviewViews({ test, expect, ready, drop }) {
     await text.hover();
     await page.mouse.wheel(0, 400);
     await expect.poll(() => text.evaluate(node => node.scrollTop)).toBeGreaterThan(0);
+    const prior = await text.evaluate(node => node.scrollTop);
+    const details = viewer.locator('[data-image-panel=info]');
+    await details.click();
+    await expect(viewer.locator('.image-panel')).toContainText('/fixture/source.ts');
+    const controls = () => viewer.locator('header button, footer').evaluateAll(nodes =>
+      nodes.map(node => node.getBoundingClientRect().toJSON()));
+    const pending = await controls();
+    await page.evaluate(() => window.deliver());
+    await expect(viewer.locator('.image-panel')).toContainText('8 KiB');
+    await expect(viewer.getByRole('button', { name: 'Copy File', exact: true })).toBeDisabled();
+    expect(await controls()).toEqual(pending);
+    expect(await page.evaluate(() => window.lookups)).toBe(1);
+    await page.keyboard.press('Escape');
+    await expect(details).toBeFocused();
+    expect(await text.evaluate(node => node.scrollTop)).toBe(prior);
     const search = viewer.getByRole('searchbox', { name: 'Find in file' });
     await search.fill('find.me');
     await expect(viewer.getByRole('status')).toHaveText('1 of 2');

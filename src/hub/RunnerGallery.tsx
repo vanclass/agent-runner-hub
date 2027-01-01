@@ -64,6 +64,15 @@ function Gallery({ images, inventory, close }: { images: Source; inventory: Inve
     if (next) view(next);
   };
 
+  function arrow(direction: 'previous' | 'next') {
+    const next = direction === 'next';
+    const label = t(`images.${direction}`);
+    return <button type="button" aria-label={label} title={label}
+      aria-disabled={next ? index === count - 1 : !index} onClick={() => move(next ? 1 : -1)}>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d={next ? 'M9 6l6 6-6 6' : 'M15 6l-6 6 6 6'} /></svg>
+    </button>;
+  }
+
   return <>
     <HubModal className="image-gallery" aria-label={t('images.label')} onDismiss={close}
       onKeyDown={event => {
@@ -92,23 +101,22 @@ function Gallery({ images, inventory, close }: { images: Source; inventory: Inve
       </div>
     </HubModal>
     {current && index >= 0 && <FocusedViewer image className="generated-image-dialog" onDismiss={() => view(undefined)}
+      original={{ byteLength: current.image?.byteLength, ...images.originalFor(current) }}
+      navigation={count > 1 && <div className="gallery-navigation">
+        {arrow('previous')}
+        <span aria-live="polite">{index + 1} / {count}</span>
+        {arrow('next')}
+      </div>}
       onKeyDown={event => {
-        if ((event.target as Element).closest('[role=menu], .image-tools .image-panel')) return;
+        if ((event.target as Element).closest('[role=menu]')) return;
         if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
           event.preventDefault();
-          // The focused panel button belongs to the outgoing image.
-          if ((event.target as Element).closest('.image-tools')) event.currentTarget.focus({ preventScroll: true });
           move(event.key === 'ArrowLeft' ? -1 : 1);
         }
       }}>
       {current.url ? <ImageViewport key={current.imageId + current.url} url={current.url}
-        metadata={current.image} original={images.originalFor(current)} gallery name={t('images.verifiedEnlarged')} />
+        metadata={current.image} name={t('images.verifiedEnlarged')} />
         : <div className="focused-image-viewport"><Pending images={images} item={current} /></div>}
-      <div className="gallery-navigation">
-        <button type="button" aria-disabled={!index} aria-label={t('images.previous')} onClick={() => move(-1)}>‹</button>
-        <span aria-live="polite">{index + 1} / {count}</span>
-        <button type="button" aria-disabled={index === count - 1} aria-label={t('images.next')} onClick={() => move(1)}>›</button>
-      </div>
     </FocusedViewer>}
   </>;
 }

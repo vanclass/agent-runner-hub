@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { PreviewFooter } from './FocusedViewer';
 import { t } from './i18n';
 import { RawTextPreview } from './RawTextPreview';
 import { JsonPreview, JsonlPreview } from './StructuredTextPreview';
@@ -19,8 +20,8 @@ const structuredViews = {
     <DelimitedTextPreview text={text} delimiter={'\t'} /> },
 } as const;
 
-export function TextPreview({ name, text, syntax, structuredMode, onDismiss }: {
-  name: string; text: string; syntax?: string; structuredMode?: StructuredTextMode; onDismiss: () => void;
+export function TextPreview({ text, syntax, structuredMode }: {
+  text: string; syntax?: string; structuredMode?: StructuredTextMode;
 }) {
   const [mode, setMode] = useState<'raw' | 'structured'>();
   const [copyState, setCopyState] = useState<'copied' | 'copyFailed'>();
@@ -37,8 +38,7 @@ export function TextPreview({ name, text, syntax, structuredMode, onDismiss }: {
 
   return <>
     <RawTextPreview text={text} syntax={syntax} visible={!structured} renderHeader={rawControls => <>
-      <header className="preview-text-toolbar">
-        <strong title={name}>{name}</strong>
+      <PreviewFooter>
         <div className="preview-text-controls">
           {view && <div className="preview-text-modes" role="group" aria-label={t('preview.viewMode')}>
             <button type="button" aria-pressed={!structured} onClick={() => { if (structured) setMode('raw'); }}>
@@ -50,13 +50,12 @@ export function TextPreview({ name, text, syntax, structuredMode, onDismiss }: {
           </div>}
           {rawControls}
           <button type="button" onClick={() => void copy()}>{t('preview.copy')}</button>
-          <button type="button" aria-label={t('menu.close')} title={t('menu.close')} onClick={onDismiss}>×</button>
         </div>
-      </header>
       {copyState && <span className="preview-copy-status" role="status">{copyState === 'copied'
         ? t('preview.copied') : t('preview.copyFailed')}</span>}
+      </PreviewFooter>
     </>} />
-    {mode && view && <div hidden={!structured}>
+    {mode && view && <div className="preview-structured" hidden={!structured}>
       <view.View text={text} />
     </div>}
   </>;

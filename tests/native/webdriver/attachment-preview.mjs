@@ -138,8 +138,8 @@ export async function generatedSource(browser, { interact, observeAnimation = fa
   assert.ok(initial.width > 0 && initial.height > 0 && initial.contained);
   assert.ok(Math.abs(initial.width / initial.height - image.width / image.height) < 0.01);
   const header = { name, buttons };
-  // The current allowlisted GeneratedImage protocol has no trustworthy name field.
-  assert.equal(header.name, null); assert.equal(header.buttons, 4);
+  assert.ok(header.name);
+  assert.equal(header.buttons, inventory.images.length > 1 ? 7 : 5);
   const result = { outcome: 'supported', image: { imageId: image.imageId, sha256: image.sha256,
     width: image.width, height: image.height, mimeType: image.mimeType, byteLength: image.byteLength }, initial, header,
     inlineAnimation, focusedAnimation,

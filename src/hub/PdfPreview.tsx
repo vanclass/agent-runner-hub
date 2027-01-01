@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist';
+import { PreviewFooter } from './FocusedViewer';
 import { t } from './i18n';
 import { openPdf, PDF_ANNOTATION_MODE } from './pdfDocument';
 import './pdfPreview.css';
@@ -7,8 +8,8 @@ import './pdfPreview.css';
 type PdfState = { document: PDFDocumentProxy; aspectRatio: number } | 'unavailable' | undefined;
 const ZOOM_LEVELS = [50, 75, 100, 125, 150, 200, 250, 300];
 
-export function PdfPreview({ name, bytes, onDismiss, loading, unavailable }: {
-  name: string; bytes: Uint8Array<ArrayBuffer>; onDismiss: () => void;
+export function PdfPreview({ bytes, loading, unavailable }: {
+  bytes: Uint8Array<ArrayBuffer>;
   loading: ReactNode; unavailable: ReactNode;
 }) {
   const [state, setState] = useState<PdfState>();
@@ -35,19 +36,13 @@ export function PdfPreview({ name, bytes, onDismiss, loading, unavailable }: {
   }, [bytes, failed, markUnavailable]);
 
   if (state && state !== 'unavailable') {
-    return <PdfPages {...state} name={name} onDismiss={onDismiss} onError={markUnavailable} />;
+    return <PdfPages {...state} onError={markUnavailable} />;
   }
-  return <>
-    <header className="pdf-toolbar">
-      <strong title={name}>{name}</strong>
-      <button type="button" onClick={onDismiss}>{t('menu.close')}</button>
-    </header>
-    {failed ? unavailable : loading}
-  </>;
+  return failed ? unavailable : loading;
 }
 
-function PdfPages({ document, aspectRatio, name, onDismiss, onError }: {
-  document: PDFDocumentProxy; aspectRatio: number; name: string; onDismiss: () => void; onError: () => void;
+function PdfPages({ document, aspectRatio, onError }: {
+  document: PDFDocumentProxy; aspectRatio: number; onError: () => void;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   const pages = useRef<(HTMLDivElement | null)[]>([]);
@@ -82,7 +77,14 @@ function PdfPages({ document, aspectRatio, name, onDismiss, onError }: {
 
   useLayoutEffect(() => {
     const element = viewport.current!;
-    const measure = () => setFitWidth(Math.min(840, element.clientWidth - 32));
+    let measured = 0;
+    const measure = () => {
+      const next = Math.min(840, element.clientWidth - 32);
+      if (measured === next) return;
+      measured = next;
+      if (pages.current.length) rememberPosition(leadingPage(element.scrollTop));
+      setFitWidth(next);
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
@@ -97,7 +99,7 @@ function PdfPages({ document, aspectRatio, name, onDismiss, onError }: {
     if (slot && viewport.current) {
       viewport.current.scrollTop = slot.offsetTop + anchor.fraction * slot.offsetHeight;
     }
-  }, [zoom]);
+  }, [zoom, fitWidth]);
 
   function goTo(number: number) {
     setDraft(undefined);
@@ -107,8 +109,7 @@ function PdfPages({ document, aspectRatio, name, onDismiss, onError }: {
     setPage(number);
   }
 
-  function onScroll() {
-    const top = viewport.current!.scrollTop;
+  function leadingPage(top: number) {
     // Find the page at the leading edge without measuring every slot during scrolling.
     let first = 0, last = count - 1;
     while (first < last) {
@@ -116,20 +117,27 @@ function PdfPages({ document, aspectRatio, name, onDismiss, onError }: {
       if (pages.current[middle]!.offsetTop <= top + 1) first = middle;
       else last = middle - 1;
     }
-    setPage(first + 1);
+    return first + 1;
   }
 
-  function changeZoom(step: number) {
+  function onScroll() {
+    setPage(leadingPage(viewport.current!.scrollTop));
+  }
+
+  function rememberPosition(page: number) {
     const slot = pages.current[page - 1];
     if (slot && viewport.current) {
       zoomAnchor.current = { page, fraction: (viewport.current.scrollTop - slot.offsetTop) / slot.offsetHeight };
     }
+  }
+
+  function changeZoom(step: number) {
+    rememberPosition(page);
     setZoomIndex(zoomIndex + step);
   }
 
   return <>
-    <header className="pdf-toolbar">
-      <strong title={name}>{name}</strong>
+    <PreviewFooter><div className="pdf-toolbar">
       <form className="pdf-controls" onSubmit={event => {
         event.preventDefault(); goTo(Number(draft ?? page));
       }}>
@@ -148,8 +156,7 @@ function PdfPages({ document, aspectRatio, name, onDismiss, onError }: {
         <button type="button" aria-label={t('preview.zoomIn')} disabled={zoomIndex === ZOOM_LEVELS.length - 1}
           onClick={() => changeZoom(1)}>+</button>
       </div>
-      <button type="button" onClick={onDismiss}>{t('menu.close')}</button>
-    </header>
+    </div></PreviewFooter>
     <div className="pdf-scroll" ref={viewport} onScroll={onScroll} tabIndex={0}>
       {hasPageSlots && Array.from({ length: count }, (_, index) => {
         const number = index + 1;

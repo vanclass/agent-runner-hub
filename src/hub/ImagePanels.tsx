@@ -1,18 +1,16 @@
-import { useLayoutEffect, useRef } from 'react';
-import { OriginalDetails, type useOriginalFile } from './OriginalFile';
+import type { useOriginalFile } from './OriginalFile';
 import { orientedSize, type Frame, type Region } from './imageGeometry';
 import { previewFormat } from './previewCatalog';
 import { t, type MessageKey } from './i18n';
 import './imagePanels.css';
 
-export type Panel = 'help' | 'info';
 export type ImageMetadata = { mimeType?: string; byteLength?: number; width?: number; height?: number; revision?: string };
 type Details = {
   metadata?: ImageMetadata; file: ReturnType<typeof useOriginalFile>; image?: Frame['image'];
   turns: number; scale?: number; region?: Region;
 };
 
-function Shortcuts({ gallery }: { gallery?: boolean }) {
+export function Shortcuts({ gallery }: { gallery?: boolean }) {
   function group(title: MessageKey, rows: [string, MessageKey][]) {
     return <section>
       <h4>{t(title)}</h4>
@@ -25,7 +23,7 @@ function Shortcuts({ gallery }: { gallery?: boolean }) {
     {group('imageHelp.basic', [
       ['Ctrl+C', 'imageHelp.copy'], ['Ctrl+S', 'imageMenu.saveFull'],
       ['Ctrl+Shift+S', 'imageHelp.export'], [t('imageHelp.menu'), 'imageMenu.actions'],
-      ['F1', 'imageMenu.help'], ['I', 'imageMenu.info'], ['Esc', 'imageHelp.escape'],
+      ['F1', 'imageMenu.help'], ['I', 'originalFile.info'], ['Esc', 'imageHelp.escape'],
     ])}
     {group('imageHelp.selection', [
       ['Ctrl+A', 'imageMenu.selectAll'], ['Ctrl+H', 'imageHelp.hide'],
@@ -49,7 +47,7 @@ function aspect(w: number, h: number) {
   return `${w / a}:${h / a}`;
 }
 
-function Information({ metadata, image, file, turns, scale, region }: Details) {
+export function Information({ metadata, image, file, turns, scale, region }: Details) {
   const format = file.path && !file.generated ? previewFormat(file.path) : undefined;
   const mime = format?.mime ?? metadata?.mimeType;
   const type = mime?.split('/')[1]?.toUpperCase().replace('X-ICON', 'ICO').replace('SVG+XML', 'SVG');
@@ -60,47 +58,14 @@ function Information({ metadata, image, file, turns, scale, region }: Details) {
     return value && <div><dt>{t(label)}</dt><dd><bdi>{value}</bdi></dd></div>;
   }
   return <>
-    <dl className="image-details">
-      <OriginalDetails file={file} />
-      {size && row(rasterized ? 'imageInfo.previewSize' : 'imageInfo.size', pixels(size))}
-      {size && row(rasterized ? 'imageInfo.previewRatio' : 'imageInfo.ratio', aspect(size.width, size.height))}
-      {row('imageInfo.format', type)}
-      {format?.previewMime && row('imageInfo.preview', 'PNG')}
-      {type && row('imageInfo.alpha', t(type === 'JPEG' ? 'imageInfo.no' :
-        type === 'BMP' ? 'imageInfo.variant' : 'imageInfo.yes'))}
-      {scale && row('imageInfo.zoom', Number((scale * 100).toFixed(2)) + '%')}
-      {row('imageHelp.rotation', turns * 90 + '°')}
-      {region && row('imageHelp.selection', pixels(orientedSize(region, turns)))}
-    </dl>
+    {size && row(rasterized ? 'imageInfo.previewSize' : 'imageInfo.size', pixels(size))}
+    {size && row(rasterized ? 'imageInfo.previewRatio' : 'imageInfo.ratio', aspect(size.width, size.height))}
+    {row('imageInfo.format', type)}
+    {format?.previewMime && row('imageInfo.preview', 'PNG')}
+    {type && row('imageInfo.alpha', t(type === 'JPEG' ? 'imageInfo.no' :
+      type === 'BMP' ? 'imageInfo.variant' : 'imageInfo.yes'))}
+    {scale && row('imageInfo.zoom', Number((scale * 100).toFixed(2)) + '%')}
+    {row('imageHelp.rotation', turns * 90 + '°')}
+    {region && row('imageHelp.selection', pixels(orientedSize(region, turns)))}
   </>;
-}
-
-export function ImagePanels({ panel, dismiss, open, gallery, ...details }: Details & {
-  panel?: Panel; dismiss: () => void; open: (next: Panel) => void; gallery?: boolean;
-}) {
-  const content = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => { content.current?.focus({ preventScroll: true }); }, [panel]);
-  return <div className="image-tools" onDoubleClick={event => event.stopPropagation()}
-    onAuxClick={event => event.stopPropagation()}>
-    {panel && <div className="image-panel-shield" onPointerDown={event => {
-      event.preventDefault();
-      if (event.button === 0) dismiss();
-    }} />}
-    {(['help', 'info'] as const).map(id => {
-      const name = t(`imageMenu.${id}`);
-      return <button type="button" key={id} data-image-panel={id} aria-label={name}
-        title={name + (id === 'help' ? ' (F1)' : ' (I)')} aria-expanded={panel === id}
-        onClick={() => panel === id ? dismiss() : open(id)}>
-        <svg viewBox="0 0 24 24" aria-hidden="true">{id === 'help' ? <>
-          <rect x="1.5" y="5" width="21" height="14" rx="2" />
-          <path d="M5 9h.2M8.5 9h.2M12 9h.2M15.5 9h.2M19 9h.2M5 12h.2M8.5 12h.2M12 12h.2M15.5 12h.2M19 12h.2M8 15h8" />
-        </> : <><circle cx="12" cy="12" r="9.5" /><path d="M12 7.5v.2M11 11h1v5h1" /></>}</svg>
-      </button>;
-    })}
-    {panel && <div key={panel} ref={content} tabIndex={-1} role="region" aria-label={t(`imageMenu.${panel}`)}
-      className="image-panel">
-      <h3>{t(`imageMenu.${panel}`)}</h3>
-      {panel === 'help' ? <Shortcuts gallery={gallery} /> : <Information {...details} />}
-    </div>}
-  </div>;
 }

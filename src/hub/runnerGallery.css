@@ -65,4 +65,3 @@
 }
 .gallery-navigation { justify-content: center; padding: 8px 0 0; font-size: 14px; font-variant-numeric: tabular-nums; }
 .gallery-navigation button[aria-disabled=true] { opacity: .45; cursor: default; }
-.generated-image-dialog:has(.gallery-navigation) .focused-image-viewport { height: min(76vh, 90vh - 84px); }
