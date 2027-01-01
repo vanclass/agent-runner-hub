@@ -1,16 +1,20 @@
 import { memo, useLayoutEffect, useRef, useState, type MutableRefObject } from 'react';
+import { listen } from '@tauri-apps/api/event';
 import { HubDialog } from '../HubDialog';
 import type { VideoDropDestination } from '../hubFileDrop';
 import { msg, useHubTranslation, type HubText, type MessageKey } from '../i18n';
 import type { RunnerInstallation } from '../runnerInstallation';
 import { EditedVideo } from './EditedVideo';
-import { AnalysisStatus, Diagnostic, useInspection } from './inspection';
+import { Diagnostic, useInspection } from './inspection';
 import { ExportStatus } from './ExportStatus';
 import { mediaIssue, nativeIssue, type Issue } from './mediaIssue';
 import { PreviewLoading } from './PreviewLoading';
 import { ShortcutList, editorCommand, nativeInput, type EditKey } from './shortcuts';
 import { VideoMedia, videoEditorAvailable, type ExportSelection, type MediaOpen, type MediaStatus, type MediaReply } from './mediaService';
-import { duration, timeLabel } from './timeline';
+import { invoke } from '@tauri-apps/api/core';
+import { VideoAssociations } from './VideoAssociations';
+import { SaveIcon } from './videoCommands';
+import { useOverlay } from './overlay';
 import './videoEditor.css';
 
 type Operation = { stage: 'checking' | 'installing' | 'opening' | 'releasing' | 'resuming' | 'choosing' };
@@ -54,6 +58,14 @@ export const VideoEditor = memo(function VideoEditor({ visible, installation, vi
   const { source } = inspection;
   const [issue, setIssue] = useState<Issue>();
   const [fullscreen, setFullscreen] = useState(false);
+  const dedicated = '__VIDEO_EDITOR__' in window;
+  const title = source?.name ?? t('videoEditor.title');
+  useLayoutEffect(() => {
+    if (!dedicated) return;
+    document.title = title;
+    void invoke('video_editor', { id: '', action: { kind: 'title', title } }).catch(() => setIssue(nativeIssue({})));
+  }, [title, dedicated]);
+  useOverlay(visible && fullscreen);
   const transitioning = useRef(false);
 
   function perform(next: Operation, action: () => Promise<void>) {
@@ -126,6 +138,7 @@ export const VideoEditor = memo(function VideoEditor({ visible, installation, vi
   function release() {
     if (!source || busy) return;
     perform({ stage: 'releasing' }, async () => {
+      if (fullscreen) { await media.fullscreen(false); setFullscreen(false); }
       await media.release(source.assetKey);
       inspection.replace();
       if (available && root !== undefined && (changed || !readiness)) await checkStatus(root);
@@ -168,6 +181,14 @@ export const VideoEditor = memo(function VideoEditor({ visible, installation, vi
     }
   }
 
+  const dismiss = useRef(close);
+  dismiss.current = close;
+  useLayoutEffect(() => {
+    if (standalone || !('__VIDEO_EDITOR__' in window)) return;
+    const stop = listen('video-dismiss', () => void dismiss.current());
+    return () => { void stop.then(fn => fn()); };
+  }, [standalone]);
+
   async function close() {
     if (closing.current || transitioning.current || !visible) return;
     closing.current = true;
@@ -178,6 +199,7 @@ export const VideoEditor = memo(function VideoEditor({ visible, installation, vi
         await running;
       }
       setCloseState('closing');
+      if (fullscreen) { await media.fullscreen(false); setFullscreen(false); }
       if (videoEditorAvailable()) await media.hide();
       setHelp(false);
       setDropIssue(undefined);
@@ -243,7 +265,18 @@ export const VideoEditor = memo(function VideoEditor({ visible, installation, vi
       </details>}
     </div>}
   </>;
-  return <HubDialog presented={visible} modeless={standalone} dismissOnBackdrop={!standalone}
+  const tools = <>
+    <ShortcutList open={help} toggle={() => setHelp(value => !value)} />
+    <VideoAssociations />
+    <button type="button" className="video-editor-eject" aria-label={t('videoEditor.closeVideo')}
+      title={t('videoEditor.closeVideo')} disabled={!source || busy} onClick={release}>
+      <svg aria-hidden="true" width="16" height="16" viewBox="0 0 20 20" fill="currentColor">
+        <path d="M10 2 1 13h18ZM1 15h18v3H1z" />
+      </svg>
+    </button>
+  </>;
+  return <HubDialog presented={visible} modeless={dedicated} showCloseButton={!dedicated} dismissOnBackdrop={!dedicated}
+    initialFocus={dedicated ? dialog => dialog.focus() : undefined}
     className={'video-editor' + (fullscreen ? ' video-editor-fullscreen' : '')
     + (dropHighlighted ? ' video-editor-drop-active' : '')}
     title={t('videoEditor.title')} onClose={() => void (fullscreen ? toggleFullscreen() : close())}
@@ -265,6 +298,9 @@ export const VideoEditor = memo(function VideoEditor({ visible, installation, vi
         }
       }
       if (nativeInput(event)) return;
+      if (event.key === 'Escape' && dedicated && !fullscreen) { event.preventDefault(); return; }
+      if ((event.target as HTMLElement).closest('button, select, input, summary') &&
+        ['Enter', ' '].includes(event.key)) return;
       const command = editorCommand(event);
       if (help) {
         if (command) event.preventDefault();
@@ -280,29 +316,19 @@ export const VideoEditor = memo(function VideoEditor({ visible, installation, vi
       }
       if ((event.target as HTMLElement).closest('select') && event.key !== 'Escape') return;
       const escape = fullscreen && event.key === 'Escape';
-      const shortcut = event.key.toLowerCase() === 'f' && !event.ctrlKey && !event.metaKey && !event.altKey;
+      const shortcut = (event.key.toLowerCase() === 'f' || event.key === 'Enter') && !event.ctrlKey && !event.metaKey && !event.altKey;
       if (escape || shortcut && source) {
         event.preventDefault();
         event.stopPropagation();
         if (!event.repeat) void toggleFullscreen();
       }
     }}>
-    <div className="video-editor-tools">
+    {!source && <div className="video-editor-tools">
       <ExportStatus />
-      <ShortcutList open={help} toggle={() => setHelp(value => !value)} />
-      <button type="button" className="video-editor-eject" aria-label={t('videoEditor.closeVideo')}
-        title={t('videoEditor.closeVideo')} disabled={!source || busy} onClick={release}>
-        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 20 20" fill="currentColor">
-          <path d="M10 2 1 13h18ZM1 15h18v3H1z" />
-        </svg>
-      </button>
-    </div>
-    {source && <div className="video-editor-header">
-      <span className="video-editor-source" title={source.name}>{source.name}</span>
-      <AnalysisStatus source={source} retry={inspection.request} />
-      <span className="video-editor-length">{t('videoEditor.sourceDuration', { duration: timeLabel(duration(source.probe.source_range)) })}</span>
+      <button type="button" aria-label={t('videoEditor.saveMenu')} disabled><SaveIcon /></button>
+      {tools}
     </div>}
-    {source ? <EditedVideo key={source.assetKey} source={source} visible={visible} busy={busy || !canOpen} save={save} activity={activity}
+    {source ? <EditedVideo tools={tools} media={media} retry={inspection.request} key={source.assetKey} source={source} visible={visible} busy={busy || !canOpen} save={save} activity={activity}
       dismissEdit={dismissEdit} editKey={editKey} autoplay={source.assetKey === autoplayKey}
       requestFrames={() => inspection.request('frames')} onDuration={inspection.duration}
       previewSettled={inspection.previewSettled}

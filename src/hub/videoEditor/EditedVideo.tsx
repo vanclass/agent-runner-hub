@@ -1,14 +1,15 @@
 import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react';
 import { HubContextMenu, type ContextMenuAnchor, type ContextMenuItem } from '../HubContextMenu';
 import { useHubTranslation } from '../i18n';
-import { ExportControls } from './ExportControls';
+import { useVideoCommands } from './videoCommands';
+import type { Capability, VideoMedia } from './mediaService';
 import { prepareExport, type ExportPlan } from './exportPlan';
 import type { ExportSelection, MediaRange } from './mediaService';
 import type { SelectedVideo } from './inspection';
 import { useViewport } from './viewport';
 import { Transport, useEditedPlayer } from './player';
 import { PreviewLoading, type PreviewActivity } from './PreviewLoading';
-import { editorCommand, nativeInput, playbackShortcut, selectionKeys, type EditKey } from './shortcuts';
+import { editorCommand, nativeInput, playbackShortcut, type EditKey } from './shortcuts';
 import { useEditHistory, type Edit, type Selection } from './editHistory';
 import { TimelineView, type TimelineTarget } from './TimelineView';
 import { contiguousSelection, duration, fastProjection, formatsFor, joinedRanges,
@@ -41,8 +42,11 @@ function TimelineMenu({ menu, plan, actions, dismiss }: {
 
 type EditIssue = 'fastBoundary' | 'fastJoin' | 'fastUnavailable';
 
-export function EditedVideo({ source, visible, busy, activity, fullscreen, toggleFullscreen, feedback, save,
+export function EditedVideo({ tools, media, retry, source, visible, busy, activity, fullscreen, toggleFullscreen, feedback, save,
   dismissEdit, editKey, requestFrames, onDuration, previewSettled, autoplay }: {
+  media: VideoMedia;
+  tools: ReactNode;
+  retry: (key: Capability) => void;
   autoplay: boolean;
   previewSettled: (assetKey: string) => void;
   requestFrames: () => void;
@@ -79,7 +83,6 @@ export function EditedVideo({ source, visible, busy, activity, fullscreen, toggl
   }
   const [menu, setMenu] = useState<Menu>();
   const [rawMarks, setMarks] = useState<RangeMarks>({});
-  const [requestedFormat, setFormat] = useState<string>();
   const [proposal, setPending] = useState<Edit | { plan: ExportPlan }>();
   const pending = proposal && !('plan' in proposal) ? proposal : undefined;
   const review = proposal && 'plan' in proposal ? proposal.plan : undefined;
@@ -121,8 +124,8 @@ export function EditedVideo({ source, visible, busy, activity, fullscreen, toggl
     ? ['ready', 'unsupported'].includes(probe.capabilities.fast)
     : probe.capabilities.frames === 'ready');
   const original = source.name.split('.').at(-1)?.toLowerCase();
-  const whole = useMemo(() => prepareExport('whole', joined, mode, probe, requestedFormat, original),
-    [joined, mode, probe, requestedFormat, original]);
+  const whole = useMemo(() => prepareExport('whole', joined, mode, probe, undefined, original),
+    [joined, mode, probe, original]);
   const splitIndex = segments.findIndex(range => range.start <= player.position && player.position < range.end);
   const split = splitIndex < 0 ? undefined : splitPoint(points, segments[splitIndex], player.position);
   const merge = contiguousSelection(segments, selection.starts);
@@ -137,8 +140,8 @@ export function EditedVideo({ source, visible, busy, activity, fullscreen, toggl
   const selected = useMemo(() => {
     const ranges = marked ? resolved?.ranges ?? []
       : joinedRanges(segments.filter(segment => selection.starts.has(segment.start)));
-    return prepareExport(marked ? 'marked' : 'segments', ranges, mode, probe, requestedFormat, original);
-  }, [marked, resolved, segments, selection, mode, probe, requestedFormat, original]);
+    return prepareExport(marked ? 'marked' : 'segments', ranges, mode, probe, undefined, original);
+  }, [marked, resolved, segments, selection, mode, probe, original]);
   const start = marks.start === undefined ? undefined : sequenceTime(joined, marks.start);
   const end = marks.end === undefined ? undefined : sequenceTime(joined, marks.end);
   const canMark = playable && editable && (mode === 'fast' || !!probe.video_frame_pts.length);
@@ -150,7 +153,6 @@ export function EditedVideo({ source, visible, busy, activity, fullscreen, toggl
     if (!state) return;
     setMenu(undefined);
     setIssue(undefined);
-    if (mode !== state.mode) setFormat(undefined);
     setEdit({ mode: state.mode, segments: state.segments });
     setMarks(state.marks);
     setSelection(state.selection);
@@ -158,10 +160,27 @@ export function EditedVideo({ source, visible, busy, activity, fullscreen, toggl
     workspace.current?.focus({ preventScroll: true });
   }
 
+  const commands = useVideoCommands({ player, media, source, mode, fullscreen, toggleFullscreen, playable,
+    whole, selected, requestExport, disabled: busy || !!proposal, visible, retry, tools,
+    changeMode(next) {
+      if (next === 'exact' && probe.capabilities?.frames && probe.capabilities.frames !== 'ready') {
+        requestFrames();
+        setEdit({ mode: next, segments });
+      } else if (mode !== next) propose({ mode: next, segments });
+    },
+  });
+  const showTimeline = !fullscreen || commands.prefs.timeline;
   useImperativeHandle(editKey, () => (event, command) => {
+    if (commands.open) return;
     const key = event.key.toLowerCase();
     if (menu || proposal) {
       if (command || key === 'f') event.preventDefault();
+      return;
+    }
+    if (event.ctrlKey && key === 'c' && !event.shiftKey && !event.altKey && !event.metaKey
+      && !window.getSelection()?.toString()) {
+      event.preventDefault();
+      if (!event.repeat) commands.capture(false);
       return;
     }
     if (command === 'open') return;
@@ -172,7 +191,7 @@ export function EditedVideo({ source, visible, busy, activity, fullscreen, toggl
       if (event.repeat) return;
       if (command === 'undo' || command === 'redo') restore(command);
       else if (command === 'merge') { if (playable) mergeSegments(); }
-      else requestExport(command === 'save' ? whole : selected);
+      else commands.save(command === 'save' ? whole : selected);
     } else if (!event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey
       && ['s', 'delete', 'i', 'o'].includes(key)) {
       event.preventDefault();
@@ -252,7 +271,6 @@ export function EditedVideo({ source, visible, busy, activity, fullscreen, toggl
     const nextSegments = next.segments;
     const switching = next.mode !== mode;
     if (switching) {
-      setFormat(undefined);
       if (sameRanges(segments, nextSegments)) {
         setEdit({ mode: next.mode, segments });
         return;
@@ -364,15 +382,22 @@ export function EditedVideo({ source, visible, busy, activity, fullscreen, toggl
   const reviewCurrent = !!review?.output && !!currentPlan.output && review.target === currentPlan.target
     && review.output.mode === currentPlan.output.mode && review.output.outputFormat === currentPlan.output.outputFormat
     && sameRanges(review.requested, currentPlan.requested) && sameRanges(review.output.ranges, currentPlan.output.ranges);
-  const diagnostic = issue ?? whole.error;
+  const diagnostic = issue;
   const adjustedMarks = (marks.start !== rawMarks.start || marks.end !== rawMarks.end);
   return <div className="video-editor-workspace" ref={workspace} tabIndex={-1}
     onKeyDownCapture={event => {
       if (menu && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229
         && !nativeInput(event) && editorCommand(event)) event.preventDefault();
     }}>
-    <div className="video-editor-stage">
-      <video key={player.resource} {...player.elementProps} preload="auto" playsInline crossOrigin="anonymous" aria-label={source.name}
+    {commands.bar}
+    {commands.popup}
+    <div className="video-editor-stage" tabIndex={0}
+      onDoubleClick={event => { if (event.button === 0 && !proposal) toggleFullscreen(); }}
+      onContextMenu={event => {
+        event.preventDefault();
+        if (!proposal) commands.show({ x: event.clientX, y: event.clientY, invoker: event.currentTarget });
+      }}>
+      <video style={{ objectFit: commands.prefs.stretch ? 'fill' : 'contain' }} key={player.resource} {...player.elementProps} preload="auto" playsInline crossOrigin="anonymous" aria-label={source.name}
         onDurationChange={event => onDuration(source.assetKey, event.currentTarget.duration)}
         onLoadedMetadata={event => onDuration(source.assetKey, event.currentTarget.duration)}
         hidden={!segments.length} />
@@ -391,10 +416,11 @@ export function EditedVideo({ source, visible, busy, activity, fullscreen, toggl
           {player.failure.diagnostic.detail && <div>{player.failure.diagnostic.detail}</div>}</li></ul>
       </details>}
     </div>}
+    <div className="video-bottom" data-timeline={showTimeline}>
     <Transport player={player} viewport={viewport} enabled={playable} fullscreen={fullscreen} toggleFullscreen={toggleFullscreen} />
     {visible && menu && <TimelineMenu menu={menu} plan={selected} actions={menuActions(menu.target)}
       dismiss={() => setMenu(undefined)} />}
-    <TimelineView visible={visible} assetKey={source.assetKey} frames={probe.video_frame_pts}
+    <TimelineView visible={visible && showTimeline} assetKey={source.assetKey} frames={probe.video_frame_pts}
       segments={segments} selected={selection.starts} viewport={viewport} fast={mode === 'fast' ? points : undefined}
       mode={mode} openMenu={(anchor, target) => setMenu({ anchor, target })}
       startMark={start} endMark={end}
@@ -407,6 +433,7 @@ export function EditedVideo({ source, visible, busy, activity, fullscreen, toggl
       disabled={!playable || !player.total} mediaOffset={player.mediaOffset}
       thumbnailsSuspended={!player.ready || !player.total || player.playing || busy}
       select={select} selectSpan={selectSpan} seek={player.seek} />
+    </div>
     {marked && <div className="video-editor-range">
       <span role="status">
         {t('videoEditor.rangeTimes', {
@@ -449,35 +476,6 @@ export function EditedVideo({ source, visible, busy, activity, fullscreen, toggl
       <button type="button" disabled={busy} onClick={cancelProposal}>{t('videoEditor.cancel')}</button>
     </div>}
     {diagnostic && <p role="alert" className="video-editor-issue">{t(`videoEditor.${diagnostic}`)}</p>}
-    {selected.error && selected.error !== diagnostic && <p className="video-editor-issue">
-      {t(selected.target === 'marked' ? 'videoEditor.exportMarked' : 'videoEditor.exportSelection')}
-      {' · '}{t(`videoEditor.${selected.error}`)}
-    </p>}
-    {mode === 'fast' && !points.length && !!whole.formats.length && !!segments.length &&
-      <p className="video-editor-note">{t('videoEditor.fastNoCuts')}</p>}
-    {!probe.video_frame_pts.length && (!probe.capabilities || probe.capabilities.frames === 'unsupported') &&
-      <p className="video-editor-note">{t('videoEditor.framesUnavailable')}</p>}
     {feedback}
-    <div className="video-editor-toolbar">
-      <div className="video-editor-guidance">
-        {mode === 'fast' && probe.fast?.audio && <span className="video-editor-note">
-          {t('videoEditor.fastAudio', { rate: probe.fast.audio.sample_rate,
-            milliseconds: Math.ceil(probe.fast.audio.max_packet_duration_seconds * 1000) })}
-        </span>}
-        <span className="video-editor-selection" aria-disabled={busy || !!proposal || !selected.output}>
-          {t(selected.target === 'marked' ? 'videoEditor.exportMarked' : 'videoEditor.exportSelection')}
-          {' · '}{selected.output ? '.' + selected.output.outputFormat : '—'} · {selectionKeys}
-        </span>
-      </div>
-      <ExportControls mode={mode} whole={whole} disabled={busy || !!proposal}
-        changeMode={next => {
-          if (next === 'exact' && probe.capabilities?.frames && probe.capabilities.frames !== 'ready') {
-            requestFrames();
-            setFormat(undefined);
-            setEdit({ mode: next, segments });
-          } else if (mode !== next) propose({ mode: next, segments });
-        }}
-        changeFormat={setFormat} save={() => requestExport(whole)} />
-    </div>
   </div>;
 }

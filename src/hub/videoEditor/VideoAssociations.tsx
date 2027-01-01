@@ -1,18 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { HubDialog } from '../HubDialog';
 import { useHubTranslation } from '../i18n';
 import { videoEditorAvailable } from './mediaService';
 import './videoAssociations.css';
 
-export const associationsAvailable = () => videoEditorAvailable() && navigator.userAgent.includes('Win64; x64');
-
-const actions = ['register', 'settings', 'unregister'] as const;
-const labels = {
-  register: 'videoAssociations.register',
-  settings: 'videoAssociations.settings',
-  unregister: 'videoAssociations.unregister',
-} as const;
 const feedback = {
   busy: 'videoAssociations.busy',
   registered: 'videoAssociations.registered',
@@ -26,26 +17,58 @@ const feedback = {
 } as const;
 type Result = Exclude<keyof typeof feedback, 'busy'>;
 
-export function VideoAssociations({ onClose }: { onClose: () => void }) {
+export function VideoAssociations() {
+  const [open, show] = useState(false);
+  const [tip, explain] = useState(false);
+  const holder = useRef<HTMLDivElement>(null);
+  const gear = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    function outside(e: PointerEvent) {
+      if (!holder.current?.contains(e.target as Node)) show(false);
+    }
+    function escape(e: KeyboardEvent) {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.repeat) return;
+      if (tip) explain(false);
+      else { show(false); gear.current?.focus(); }
+    }
+    document.addEventListener('pointerdown', outside, true);
+    document.addEventListener('keydown', escape, true);
+    return () => {
+      document.removeEventListener('pointerdown', outside, true);
+      document.removeEventListener('keydown', escape, true);
+    };
+  }, [open, tip]);
   const { t } = useHubTranslation();
   const [status, setStatus] = useState<Result | 'busy'>();
   const busy = status === 'busy';
 
-  async function run(action: typeof actions[number]) {
+  async function run() {
     setStatus('busy');
     try {
-      setStatus(await invoke<Result>('video_associations', { action }));
+      setStatus(await invoke<Result>('video_associations'));
     } catch {
       setStatus('unknown');
     }
   }
 
-  return <HubDialog className="video-associations" title={t('videoAssociations.title')}
-    description={t('videoAssociations.help')} dismissible={!busy} onClose={onClose}>
-    <div className="association-actions">
-      {actions.map(action => <button type="button" key={action} aria-disabled={busy}
-        onClick={() => { if (!busy) void run(action); }}>{t(labels[action])}</button>)}
-    </div>
-    <p role="status" data-result={status}>{status && t(feedback[status])}</p>
-  </HubDialog>;
+  if (!videoEditorAvailable()) return null;
+  return <div ref={holder} className="video-settings">
+    <button type="button" ref={gear} aria-expanded={open} aria-label={t('videoEditor.gear')}
+      onClick={() => { explain(false); show(!open); }}>⚙</button>
+    {open && <div className="video-settings-panel">
+      <button disabled={busy} onClick={() => void run()}>{t('videoEditor.defaultViewer')}</button>
+      <div onMouseEnter={() => explain(true)} onMouseLeave={() => explain(false)}>
+        <button aria-label={t('videoEditor.defaultHelp')} onFocus={() => explain(true)}
+          onBlur={() => explain(false)} onClick={() => explain(true)}>?</button>
+        {tip && <aside role="tooltip">{t('videoEditor.defaultHelp')}
+          <small>{t('videoEditor.supported')}　MP4, M4V, MOV, MKV, WebM</small>
+        </aside>}
+      </div>
+      {status && status !== 'requested' && <span role="status">{t(feedback[status])}</span>}
+    </div>}
+  </div>;
 }

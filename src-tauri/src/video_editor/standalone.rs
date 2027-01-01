@@ -12,7 +12,7 @@ use windows_sys::Win32::{
     System::{JobObjects::AssignProcessToJobObject, Threading::GetCurrentProcess},
 };
 
-pub(super) struct Launch {
+pub(crate) struct Launch {
     pub location: Option<String>,
     pub path: Mutex<Option<PathBuf>>,
 }
@@ -107,7 +107,7 @@ pub(crate) fn run(builder: Builder<Wry>, mut context: Context<Wry>, path: PathBu
     for window in &mut context.config_mut().app.windows { window.create = false; }
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     let app = builder.plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![super::video_editor])
+        .invoke_handler(tauri::generate_handler![super::video_editor, super::associations::video_associations])
         .setup(move |app| {
             let root = app.path().app_local_data_dir()?;
             let scratch = Scratch::create(&root)?;

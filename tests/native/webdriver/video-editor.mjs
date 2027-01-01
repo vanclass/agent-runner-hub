@@ -11,14 +11,29 @@ const editor = '.video-editor[open]';
 const video = editor + ' video';
 const openButton = editor + ' .video-editor-open';
 const transport = editor + ' .video-editor-transport button:first-child';
-const save = editor + ' .video-editor-save';
-const close = editor + ' .settings-close';
+const save = editor + ' .video-editor-tools > [aria-haspopup=menu]';
+const label = 'video-editor';
+
+async function dismiss(hub) {
+  await hub.browser.closeWindow();
+  await hub.wait(async () => !await hub.dom.state(editor), 'Retained editor did not hide');
+  await hub.browser.switchToWindow('main');
+}
+
+async function saveCommand(hub, mode) {
+  await hub.dom.click(save);
+  if (mode) await hub.dom.click('[data-context-item=mode]');
+  await hub.dom.click('[data-context-item=' + (mode ?? 'whole') + ']');
+}
 const segment = editor + ' .video-editor-track button';
 const digest = async file => createHash('sha256').update(await fs.readFile(file)).digest('hex');
 
 async function enter(hub) {
+  await hub.browser.switchToWindow('main');
   await hub.settings.openMenu('tools');
   await hub.dom.click('[data-menu-item="video-editor"]');
+  await hub.wait(async () => (await hub.browser.getWindowHandles()).includes(label), 'No editor window');
+  await hub.browser.switchToWindow(label);
   await hub.wait(async () => {
     const state = await hub.browser.execute((selector, loaded) => {
       const button = document.querySelector(selector);
@@ -30,8 +45,10 @@ async function enter(hub) {
 
 async function observeOpening(hub) {
   const { browser } = hub;
-  await browser.execute(() => {
-    const times = window.videoTimes = { requests: [] };
+  const editorOpened = Date.now();
+  await enter(hub);
+  await browser.execute(editorOpened => {
+    const times = window.videoTimes = { editorOpened, requests: [], identity: performance.timeOrigin };
     const bridge = window.__TAURI_INTERNALS__;
     if (Object.getOwnPropertyDescriptor(bridge, 'invoke')?.writable === false) {
       const callbacks = bridge.callbacks, set = callbacks.set;
@@ -61,13 +78,7 @@ async function observeOpening(hub) {
       row.end = Date.now();
       return result;
     };
-  });
-  await hub.settings.openMenu('tools');
-  await browser.execute(() => {
-    window.videoTimes.editorOpened = Date.now();
-    document.querySelector('[data-menu-item="video-editor"]').click();
-  });
-  await hub.wait(async () => (await hub.dom.state(openButton))?.disabled === false, 'Editor readiness');
+  }, editorOpened);
 }
 
 export function videoEditorReadiness(runnerRoot) {
@@ -78,13 +89,15 @@ export function videoEditorReadiness(runnerRoot) {
       const hub = new HubActions(browser);
       try {
         await observeOpening(hub);
-        await hub.dom.click(close);
+        const identity = await browser.execute(() => performance.timeOrigin);
+        await dismiss(hub);
         await hub.wait(async () => !(await hub.dom.state(editor)), 'Editor did not hide');
         await enter(hub);
         const times = await browser.execute(() => window.videoTimes);
         console.log('Readiness reuse', JSON.stringify(times));
-        assert.equal(times.requests.filter(row => row.action === 'status').length, 1);
-        await hub.dom.click(close);
+        assert.equal(times.identity, identity);
+        assert.equal(times.requests.filter(row => row.action === 'status').length, 0);
+        await dismiss(hub);
         return times;
       } finally { await stopWatching(browser); }
     },
@@ -114,26 +127,26 @@ export function stagedVideoPlayback({ runnerRoot, source, choose, settle, captur
         const times = await browser.execute(() => window.videoTimes);
         console.log('Startup and Fast observation', JSON.stringify(times));
         assert.deepEqual(times.requests.filter(row => ['status', 'playback', 'probe', 'analyze'].includes(row.action))
-          .map(row => row.action), ['status', 'playback', 'analyze']);
+          .map(row => row.action), ['playback', 'analyze']);
         assert.equal(times.requests.find(row => row.action === 'analyze').capability, 'fast');
         assert.ok(times.chooserReturned && times.chooserReturned <= times.attached);
         assert.ok(times.metadata && times.frame && times.playing && times.advanced && times.uncovered);
         assert.ok(times.sought < times.fast);
         await hub.dom.click(editor + ' .video-editor-eject');
-        await hub.dom.click(close);
+        await dismiss(hub);
         return times;
       }
-      await hub.dom.click(editor + ' .video-editor-modes button:last-child');
+      await saveCommand(hub, 'exact');
       await waitForEvidence(hub, 'frames');
       const times = await browser.execute(() => window.videoTimes);
       console.log('Staged video observation', JSON.stringify(times));
       assert.ok(times.duration > 3500 && times.frame && times.playing && times.advanced && times.sought);
       assert.ok(times.sought < times.fast && times.fast < times.frames);
-      assert.equal(times.requests.filter(row => row.action === 'status').length, 1);
+      assert.equal(times.requests.filter(row => row.action === 'status').length, 0);
       assert.deepEqual(times.requests.filter(row => row.action === 'analyze').map(row => row.capability),
         ['fast', 'frames']);
       await hub.dom.click(editor + ' .video-editor-eject');
-      await hub.dom.click(close);
+      await dismiss(hub);
       return times;
     },
   });
@@ -149,11 +162,7 @@ async function observePlayback(browser) {
     const observer = new MutationObserver(() => {
       const video = document.querySelector('.video-editor-stage video');
       if (!video) return;
-      const status = document.querySelector('.video-analysis');
-      for (const key of ['fast', 'frames']) {
-        if (status?.dataset[key] === 'ready') times[key] ??= Date.now();
-      }
-      if (times.frames) observer.disconnect();
+      if (times.attached) observer.disconnect();
       if (times.attached) return;
       times.attached = Date.now();
       video.addEventListener('loadeddata', () => { times.loaded = Date.now(); }, { once: true });
@@ -197,10 +206,17 @@ async function observePlayback(browser) {
 }
 
 async function waitForEvidence(hub, capability) {
+  await hub.browser.execute(() => document.querySelector('video').dispatchEvent(
+    new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 })));
+  await hub.dom.click('[data-context-item=info]');
   await hub.wait(async () => hub.browser.execute(key => {
-    const status = document.querySelector('.video-analysis');
-    return !status || status.dataset[key] === 'ready';
+    const status = document.querySelector('.video-info .video-analysis');
+    if (status?.dataset[key] !== 'ready') return false;
+    if (window.videoTimes) window.videoTimes[key] = window.videoTimes.requests
+      .find(row => row.capability === key)?.end;
+    return true;
   }, capability), 'Missing ' + capability + ' evidence', 900000);
+  await hub.dom.click('.video-info .settings-close');
 }
 
 async function playback(browser) {
@@ -245,7 +261,7 @@ export function videoEditorAcceptance({ runnerRoot, source, destination, choose,
         const dialog = document.querySelector(selector);
         const rect = dialog.getBoundingClientRect();
         return { width: rect.width, height: rect.height, viewport: [innerWidth, innerHeight],
-          focused: document.activeElement?.classList.contains('settings-close') };
+          focused: dialog.contains(document.activeElement) };
       }, editor);
       assert.ok(panel.focused && panel.width > 0.8 * panel.viewport[0] && panel.height > 0.8 * panel.viewport[1]);
       await choose({ target, file: source, kind: 'open', trigger: () => hub.dom.click(openButton) });
@@ -277,20 +293,19 @@ export function videoEditorAcceptance({ runnerRoot, source, destination, choose,
       }, video, transport);
       assert.ok(audio.time > .2 && audio.paused && audio.amplitude > .01, JSON.stringify(audio));
 
-const format = editor + ' .video-editor-export select';
       await waitForEvidence(hub, 'fast');
-      const mode = name => editor + ' .video-editor-modes button:' + (name === 'fast' ? 'first-child' : 'last-child');
-      const value = selector => browser.execute(selector => document.querySelector(selector).value, selector);
       const text = async selector => (await hub.dom.state(selector))?.text ?? '';
       const publish = async file => {
-        await choose({ target, file, kind: 'save', trigger: () => hub.dom.click(save) });
+        await choose({ target, file, kind: 'save', trigger: () => saveCommand(hub) });
         await hub.dom.click(editor + ' .export-status');
         await hub.wait(async () => (await text('.export-list article:last-child .video-editor-saved')).includes(path.basename(file)),
           'Native export did not report publication of ' + path.basename(file));
         await hub.dom.click('.export-list .settings-close');
       };
-      assert.equal(await value(format), 'mp4');
-      assert.equal(await browser.execute(selector => document.querySelector(selector).ariaPressed, mode('fast')), 'true');
+      await hub.dom.click(save);
+      await hub.dom.click('[data-context-item=mode]');
+      assert.match(await text('[data-context-item=fast]'), /✓/);
+      await hub.dom.click('[data-context-item=fast]');
       const unchanged = destination.replace(/\.mp4$/i, '-unchanged.mp4');
       await publish(unchanged);
       assert.equal(await digest(unchanged), before);
@@ -308,7 +323,7 @@ const format = editor + ' .video-editor-export select';
         }));
       }, segment);
       await hub.browser.keys('Delete');
-      await hub.wait(async () => (await text(editor + ' .video-editor-transport .video-editor-length')).endsWith('00:10.000'),
+      await hub.wait(async () => (await text(editor + ' .video-editor-transport .video-editor-time')).endsWith('00:10.000'),
         'Batch removal did not leave 10 seconds');
       const count = () => browser.execute(selector => document.querySelectorAll(selector).length, segment);
       await browser.keys(['Control', 'z']);
@@ -334,8 +349,8 @@ const format = editor + ' .video-editor-export select';
         const visible = child => !!dialog.querySelector(child)?.getClientRects().length;
         return { stageTop: stage.top, stageWidth: stage.width, stageHeight: stage.height,
           width: innerWidth, height: innerHeight, screenWidth: screen.width, screenHeight: screen.height,
-          title: visible('h1'), source: visible('.video-editor-header'), close: visible('.settings-close'),
-          toolbar: visible('.video-editor-toolbar'), track: visible('.video-editor-track'),
+          title: !dialog.classList.contains('video-editor-fullscreen'), source: visible('.video-editor-header'), close: visible('.settings-close'),
+          toolbar: visible('.video-editor-tools'), track: visible('.video-editor-track'),
           selected: [...dialog.querySelectorAll('.video-editor-track [aria-pressed=true]')].map(item => item.ariaLabel) };
       }, editor);
       const press = key => browser.execute((selector, key) => {
@@ -348,7 +363,7 @@ const format = editor + ' .video-editor-export select';
         return !state.title && state.width === state.screenWidth && state.height === state.screenHeight;
       }, 'Native borderless fullscreen did not fill the monitor');
       const fullscreen = await layout();
-      assert.ok(!fullscreen.close && !fullscreen.source && fullscreen.track && fullscreen.toolbar);
+      assert.ok(!fullscreen.close && !fullscreen.source && fullscreen.toolbar);
       assert.equal(fullscreen.stageTop, 0);
       assert.equal(fullscreen.stageWidth, fullscreen.width);
       assert.ok(fullscreen.stageHeight > fullscreen.height * .7, JSON.stringify(fullscreen));
@@ -360,12 +375,7 @@ const format = editor + ' .video-editor-export select';
       assert.deepEqual((await layout()).selected, windowed.selected);
       assert.ok(Math.abs((await playback(browser)).time - editedPreviewTime) < .04);
 
-      await browser.execute(selector => {
-        const select = document.querySelector(selector);
-        select.value = 'mov';
-        select.dispatchEvent(new Event('change', { bubbles: true }));
-      }, format);
-      assert.equal(await value(format), 'mov');
+      // The chooser must select MOV in the native File type list.
       const trimmed = destination.replace(/\.mp4$/i, '-trimmed.mov');
       await publish(trimmed);
       await hub.dom.click(editor + ' .export-status');
@@ -377,16 +387,15 @@ const format = editor + ' .video-editor-export select';
       assert.match(timing, /Video source PTS 12–18/);
       assert.match(timing, /AAC source 2\.00533/);
       const fastOutput = await inspectOutput(trimmed);
-      await hub.dom.click(mode('exact'));
+      await saveCommand(hub, 'exact');
       await waitForEvidence(hub, 'frames');
-      assert.equal(await value(format), 'mp4');
       await publish(destination);
       const output = await inspectOutput(destination);
       assert.equal(await digest(source), before);
       assert.equal(await runnerTabs(), 0);
       assert.deepEqual((await fs.readdir(temp)).filter(name => name.startsWith('hub-video-')), []);
 
-      await hub.dom.click(close);
+      await dismiss(hub);
       await hub.wait(async () => !await hub.dom.state(editor), 'Video Editor did not close');
       await enter(hub);
       const retained = await playback(browser);
@@ -394,13 +403,13 @@ const format = editor + ' .video-editor-export select';
       assert.ok(retained.paused);
       await hub.dom.click(editor + ' .video-editor-eject');
       await hub.wait(async () => !await playback(browser), 'Close video did not release the player');
-      await hub.dom.click(close);
+      await dismiss(hub);
       await hub.wait(async () => !await hub.dom.state(editor), 'Empty editor did not hide');
       const released = await browser.execute(async source => {
         const response = await fetch(source, { headers: { Range: 'bytes=0-0' } });
         return { status: response.status, focused: document.activeElement?.dataset.menuTrigger };
       }, loaded.source);
-      assert.deepEqual(released, { status: 404, focused: 'tools' });
+      assert.equal(released.status, 403);
       return { panel, loaded, audio, editedPreviewTime, windowed, fullscreen, fastOutput, output, sourcePreserved: true,
         requestDirectoriesAfterExport: 0, activeRunnerTabs: 0, released };
     },
@@ -428,20 +437,20 @@ export function videoQueueAcceptance({ runnerRoot, source, destination, choose, 
       await hub.wait(async () => (await playback(browser))?.width > 0 && !(await state(save)).disabled,
         'Source did not become playable', 90000);
       const loaded = await playback(browser);
-      await hub.dom.click(editor + ' .video-editor-modes button:last-child');
+      await saveCommand(hub, 'exact');
       await waitForEvidence(hub, 'frames');
-      await choose({ target, file: destination, kind: 'save', trigger: () => hub.dom.click(save) });
+      await choose({ target, file: destination, kind: 'save', trigger: () => saveCommand(hub) });
       await hub.wait(() => state(editor + ' ' + running), 'Exact was not running');
       await seek(hub, 2, 2);
       await hub.dom.click(transport);
       await hub.wait(async () => (await playback(browser)).time > 2.15, 'Playback stalled');
       await hub.dom.click(transport);
       const played = await playback(browser);
-      await hub.dom.click(editor + ' .video-editor-modes button:first-child');
-      await choose({ target, file: copy, kind: 'save', trigger: () => hub.dom.click(save) });
+      await saveCommand(hub, 'fast');
+      await choose({ target, file: copy, kind: 'save', trigger: () => saveCommand(hub) });
       const queued = running + '[data-queued="1"]';
       await hub.wait(() => state(editor + ' ' + queued), 'Fast did not queue behind Exact');
-      await hub.dom.click(close);
+      await dismiss(hub);
       await hub.wait(async () => !await state(editor), 'Editor remained open');
       assert.ok(await state('.toolbar > ' + queued));
       await hub.dom.click('.toolbar > ' + queued);
@@ -460,7 +469,7 @@ export function videoQueueAcceptance({ runnerRoot, source, destination, choose, 
       await enter(hub);
       const retained = await playback(browser);
       assert.ok(retained.paused && retained.source === loaded.source);
-      await hub.dom.click(close);
+      await dismiss(hub);
       return { played, first, output, byteCopyVerified: true, retained };
     },
     async settle(browser) { await stopWatching(browser); return settle(); },
@@ -526,7 +535,7 @@ async function checkFrameSequence(hub, points, offset) {
   await step(',', 1);
   await step(',', 0);
 
-  await hub.dom.click(editor + ' .video-editor-modes button:last-child');
+  await saveCommand(hub, 'exact');
   for (const index of [3, 6]) {
     const target = points[index];
     const start = target - (target - points[index - 1]) / 4;
@@ -588,7 +597,7 @@ export function videoEditorFrameNavigation({ runnerRoot, source, probe, choose, 
         new KeyboardEvent('keydown', { key: ',', bubbles: true, cancelable: true })), editor);
       await waitForEvidence(hub, 'frames');
       const steps = await checkFrameSequence(hub, points, offset);
-      await hub.dom.click(close);
+      await dismiss(hub);
       return { sourceFramePts: points, offset, removed: { start: points[3], end: points[6] }, steps };
     },
     async settle(browser) { await stopWatching(browser); return settle(); },
@@ -609,9 +618,10 @@ async function observeCommandWithEditor(hub, connection) {
   await hub.wait(pending, 'Owned Runner did not open the model interaction');
   const command = await pending();
   await enter(hub);
+  await hub.browser.switchToWindow('main');
   assert.equal((await pending())?.id, command.id, 'The pending Runner interaction changed while opening the editor');
-  await hub.dom.click(close);
-  await hub.wait(async () => !await hub.dom.state(editor), 'Editor did not close during the Runner interaction');
+  await hub.browser.switchToWindow(label);
+  await dismiss(hub);
   assert.equal((await pending())?.id, command.id, 'The pending Runner interaction changed while closing the editor');
   return { command: command.command, commandId: command.id, editorReadyWhileActive: true, editorClosed: true };
 }
@@ -679,6 +689,7 @@ async function observeProviderWorkWithEditor(hub, observeActive) {
   let ready;
   try {
     await enter(hub);
+    await hub.browser.switchToWindow('main');
     ready = await observeActive('after native media status reached ready');
     assert.deepEqual(await runnerState(), runners, 'Opening the editor changed Runner tabs or sessions');
   } catch (error) {
@@ -688,8 +699,9 @@ async function observeProviderWorkWithEditor(hub, observeActive) {
     if (issue) error.message += ' / ' + issue.text;
     throw error;
   } finally {
-    if (ready || await hub.dom.state(editor)) {
-      await hub.dom.click(close);
+    if ((await hub.browser.getWindowHandles()).includes(label)) {
+      await hub.browser.switchToWindow(label);
+      await dismiss(hub);
       await hub.wait(async () => !await hub.dom.state(editor), 'Editor did not close during Provider work');
     }
   }

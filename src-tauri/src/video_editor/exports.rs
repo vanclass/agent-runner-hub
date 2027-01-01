@@ -122,6 +122,7 @@ pub(super) struct Exports {
 
 fn changed<R: Runtime>(app: &AppHandle<R>) {
     let _ = app.emit_to("main", "video-exports-changed", ());
+    let _ = app.emit_to(super::window::LABEL, "video-exports-changed", ());
 }
 
 impl Exports {

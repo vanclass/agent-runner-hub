@@ -1,5 +1,5 @@
 use super::asset::EXTENSIONS;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::{io, ptr};
 use tauri::{Runtime, WebviewWindow};
 use windows_sys::Win32::UI::Shell::{ShellExecuteW, SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
@@ -12,9 +12,6 @@ const CAPS: &str = r"Software\AgentRunnerHub.VideoEditor\Capabilities";
 const OWNER: &str = "AgentRunnerHub.VideoEditor.Executable";
 const DESCRIPTION: &str = "Open and edit local videos in an independent Video Editor window.";
 
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum Action { Register, Unregister, Settings }
 
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -22,25 +19,20 @@ pub(crate) enum Outcome { Registered, Removed, Partial, Failed, Conflict, Reques
 
 #[tauri::command]
 pub(crate) async fn video_associations<R: Runtime>(
-    window: WebviewWindow<R>, action: Action,
+    window: WebviewWindow<R>,
 ) -> Result<Outcome, String> {
-    if window.label() != "main" {
-        return Err("Expected Hub settings".into());
+    use tauri::Manager;
+    if window.label() != super::window::LABEL && window.try_state::<super::standalone::Launch>().is_none() {
+        return Err("Expected video editor".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
-        let target = match action {
-            Action::Settings => return settings(),
-            Action::Unregister => None,
-            Action::Register => match std::env::current_exe().ok().and_then(|p| p.into_os_string().into_string().ok()) {
-                Some(path) => Some(path),
-                None => return Outcome::Failed,
-            },
-        };
-        let result = update(HKCU, target.as_deref());
+        let Some(path) = std::env::current_exe().ok().and_then(|p| p.into_os_string().into_string().ok())
+            else { return Outcome::Failed };
+        let result = update(HKCU, Some(&path));
         if matches!(result, Outcome::Registered | Outcome::Removed | Outcome::Partial) {
             unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED as i32, SHCNF_IDLIST, ptr::null(), ptr::null()) };
         }
-        result
+        if result == Outcome::Registered { settings() } else { result }
     }).await.map_err(|e| e.to_string())
 }
 

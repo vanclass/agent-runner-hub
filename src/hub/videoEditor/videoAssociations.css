@@ -1,13 +1,20 @@
 /* 버튼 간격과 위아래 여백이다. 늘리면 조작 영역이 넓어지고 줄이면 조밀해진다. */
-.association-actions { display: grid; gap: 8px; margin: 16px 0; }
+.video-settings-panel { display: flex; flex-wrap: wrap; gap: 12px; padding: 12px; }
 /* 버튼 안쪽 여백과 모서리 반경이다. 늘리면 더 넓고 둥글어지고 줄이면 좁고 각진다. */
-.association-actions button {
-  padding: 9px 12px;
-  border-radius: 5px;
+.video-editor .video-settings-panel > button:first-child { background: var(--accent); color: var(--surface); font-weight: 600; padding: 8px 16px; }
+.video-settings-panel, .video-settings-panel aside {
+  position: absolute;
+  inset: 100% 6px auto auto;
+  align-items: center;
+  background: var(--surface);
   border: 1px solid var(--border);
-  background: var(--inset);
+  border-radius: 8px;
+  box-shadow: 0 4px 14px #0005;
+  line-height: 1.5;
+  max-width: calc(100vw - 20px);
 }
-.association-actions button:first-child { background: var(--accent); color: var(--surface); }
-.association-actions button[aria-disabled="true"] { background: var(--disabled-bg); color: var(--disabled); cursor: wait; }
-.video-associations > p[role="status"] { color: inherit; font-weight: bold; }
-.video-associations > p:is([data-result="registered"], [data-result="requested"], [data-result="removed"]) { color: var(--accent); }
+.video-settings-panel > div > button:not(.settings-close) { border-radius: 50%; color: var(--accent); width: 30px; }
+.video-settings-panel aside { word-break: keep-all; width: min(330px, 90vw); padding: 12px; right: 0; }
+.video-settings-panel aside::before { content: ''; position: absolute; inset: -20px 0 100%; }
+.video-settings-panel small { display: block; margin-top: 6px; color: var(--muted); }
+.video-settings-panel > span { flex-basis: 100%; }

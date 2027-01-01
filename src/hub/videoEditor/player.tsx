@@ -15,6 +15,7 @@ type Playback = { phase: 'loading' } | { phase: 'ready' }
 
 export function useEditedPlayer(assetKey: string, probe: MediaProbe, ranges: readonly MediaRange[], busy: boolean) {
   const video = useRef<HTMLVideoElement>(null);
+  const [loop, setLoop] = useState(false);
   const offset = useRef<number>();
   // The first validated media-clock offset is reused when only the player resource is reloaded.
   const validatedOffset = useRef<number>();
@@ -210,6 +211,7 @@ export function useEditedPlayer(assetKey: string, probe: MediaProbe, ranges: rea
     const next = ranges.find(range => range.end > pts);
     if (!next) {
       if (scrubbing.current) return;
+      if (loop) { seekSource(ranges[0].start); return; }
       element.pause();
       seekSource(ranges.at(-1)!.end, ranges.at(-1));
     } else if (pts < next.start) {
@@ -431,12 +433,16 @@ export function useEditedPlayer(assetKey: string, probe: MediaProbe, ranges: rea
       if (busyNow.current) video.current?.pause();
       else if (!video.current?.paused) setPlaying(true);
     },
-    onPause: () => { setPlaying(false); sync(); }, onEnded: () => { setPlaying(false); sync(); },
+    onPause: () => { setPlaying(false); sync(); }, onEnded: () => {
+      setPlaying(false);
+      sync();
+      if (loop && !busyNow.current && ranges.length) { seekSource(ranges[0].start); void toggle(); }
+    },
     onSeeking: () => window.clearTimeout(cut.current), onWaiting: () => window.clearTimeout(cut.current),
     onRateChange: sync,
   };
   return {
-    elementProps, resource, position, currentPosition, ready: playback.phase === 'ready', playing,
+    elementProps, resource, loop, setLoop, position, currentPosition, ready: playback.phase === 'ready', playing,
     issue: failure && failureText[failure.kind], failure, canRetry, retry,
     recovering: playback.phase === 'recovering',
     total, playhead, seek, scrub, holdScrub, seekSource, toggle, frame,
@@ -452,6 +458,10 @@ export function useEditedPlayer(assetKey: string, probe: MediaProbe, ranges: rea
   };
 }
 
+export function playbackRates(speed: number) {
+  return [...new Set([.25, .5, .75, 1, 1.25, 1.5, 1.75, 2, 3, 4, speed])].sort((a, b) => a - b);
+}
+
 export function Transport({ player, viewport, enabled, fullscreen, toggleFullscreen }: {
   viewport: Viewport;
   player: ReturnType<typeof useEditedPlayer>;
@@ -461,15 +471,14 @@ export function Transport({ player, viewport, enabled, fullscreen, toggleFullscr
 }) {
   const { t } = useHubTranslation();
   const { playing, playhead, total, muted, volume, speed } = player;
-  const speeds = [...new Set([.25, .5, .75, 1, 1.25, 1.5, 1.75, 2, 3, 4, speed])].sort((a, b) => a - b);
+  const speeds = playbackRates(speed);
   const playLabel = t(playing ? 'videoEditor.pause' : 'videoEditor.play');
   const muteLabel = t(muted ? 'videoEditor.unmute' : 'videoEditor.mute');
   const screenLabel = t(fullscreen ? 'videoEditor.exitFullscreen' : 'videoEditor.fullscreen');
   return <div className="video-editor-transport">
     <button type="button" aria-label={playLabel} title={playLabel} disabled={!enabled}
       onClick={() => void player.toggle()}>{playing ? 'Ⅱ' : '▶'}</button>
-    <span className="video-editor-time">{timeLabel(playhead)}</span>
-    <span className="video-editor-length">{t('videoEditor.duration', { duration: timeLabel(total) })}</span>
+    <span className="video-editor-time">{timeLabel(playhead)} / {timeLabel(total)}</span>
     <div className="video-editor-navigator">
       {viewport.span < total && <span aria-hidden="true" style={{
         left: 100 * viewport.start / total + '%', width: 100 * viewport.span / total + '%',

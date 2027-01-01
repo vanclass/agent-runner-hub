@@ -1,4 +1,7 @@
 mod asset;
+mod picker;
+mod frame;
+pub(crate) mod window;
 pub(crate) mod associations;
 mod exports;
 mod inspection;
@@ -92,8 +95,15 @@ pub enum Action {
     OpenLaunch,
     OpenDrop { path: PathBuf },
     Analyze { asset_key: String, capability: String },
-    Save { title: String, asset_key: String, ranges: Vec<Range>, mode: ExportMode, output_format: String },
+    Save { title: String, asset_key: String, ranges: Vec<Range>, mode: ExportMode, output_formats: Vec<String> },
     Fullscreen { enabled: bool },
+    Display,
+    Reveal { asset_key: String },
+    Frame { asset_key: String, stamp: String, png: String },
+    Stretch { enabled: bool },
+    Timeline { enabled: bool },
+    Pin { enabled: bool },
+    Title { title: String },
     Hide,
     Exports,
     CancelExport { job: usize },
@@ -196,8 +206,37 @@ impl Editor {
                 self.open(session.as_mut().unwrap(), path)
             }
             Action::Analyze { asset_key, capability } => self.analyze(&id, &asset_key, &capability),
-            Action::Save { title, asset_key, ranges, mode, output_format } =>
-                self.save(window, &id, title, &asset_key, &ranges, mode, &output_format),
+            Action::Save { title, asset_key, ranges, mode, output_formats } =>
+                self.save(window, &id, title, &asset_key, &ranges, mode, &output_formats),
+            Action::Reveal { asset_key } => {
+                let session = self.active(&id)?;
+                let path = &session.as_ref().unwrap().source(&asset_key)?.path;
+                std::process::Command::new("explorer.exe").arg("/select,").arg(path).spawn()
+                    .map_err(|e| Failure::new("SOURCE_INVALID", e.to_string()))?;
+                Ok(Value::Null)
+            }
+            Action::Frame { asset_key, stamp, png } => {
+                let source = self.active(&id)?.as_ref().unwrap().source(&asset_key)?.clone();
+                frame::save(window, &source.path, &stamp, png)?;
+                Ok(Value::Null)
+            }
+            Action::Display | Action::Stretch { .. } | Action::Timeline { .. } => {
+                use winreg::{HKCU, enums::KEY_READ};
+                let key = r"Software\AgentRunnerHub.VideoEditor.Display";
+                let failure = |e: std::io::Error| Failure::new("DISPLAY_FAILED", e.to_string());
+                if let Action::Stretch { enabled } | Action::Timeline { enabled } = action {
+                    let name = if matches!(action, Action::Stretch { .. }) { "Stretch" } else { "Timeline" };
+                    HKCU.create_subkey(key).map_err(failure)?.0.set_value(name, &(enabled as u32)).map_err(failure)?;
+                }
+                let display = HKCU.open_subkey_with_flags(key, KEY_READ).ok();
+                let value = |name: &str| display.as_ref().and_then(|d| d.get_value::<u32, _>(name).ok()) == Some(1);
+                Ok(json!({ "stretch": value("Stretch"), "timeline": value("Timeline"),
+                    "pin": window.is_always_on_top().unwrap_or(false) }))
+            }
+            Action::Title { title } => window.set_title(&title).map(|_| Value::Null)
+                .map_err(|e| Failure::new("DISPLAY_FAILED", e.to_string())),
+            Action::Pin { enabled } => window.set_always_on_top(enabled).map(|_| Value::Null)
+                .map_err(|e| Failure::new("DISPLAY_FAILED", e.to_string())),
             Action::Fullscreen { enabled } => {
                 let mut session = self.active(&id)?;
                 session.as_mut().unwrap().fullscreen(window, enabled)?;
@@ -226,6 +265,9 @@ impl Editor {
                 let session = self.session.lock().unwrap();
                 if session.as_ref().is_some_and(|current| current.id == id) {
                     *self.drop_selection.lock().unwrap() = None;
+                }
+                if window.label() == window::LABEL {
+                    window.hide().map_err(|e| Failure::new("EDITOR_CLOSED", e.to_string()))?;
                 }
                 Ok(Value::Null)
             }
@@ -275,32 +317,33 @@ impl Editor {
     }
 
     fn save<R: Runtime>(&self, window: &WebviewWindow<R>, id: &str, title: String, asset_key: &str,
-        ranges: &[Range], mode: ExportMode, output_format: &str) -> Result<Value, Failure> {
-        if output_format.is_empty() || !output_format.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
-            || matches!(mode, ExportMode::Exact) && output_format != "mp4" {
+        ranges: &[Range], mode: ExportMode, formats: &[String]) -> Result<Value, Failure> {
+        if formats.is_empty() || formats.iter().any(|ext| ext.is_empty()
+            || !ext.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+            || matches!(mode, ExportMode::Exact) && ext != "mp4") {
             return Err(Failure::new("DESTINATION_INVALID", "Invalid output extension."));
         }
         let default_name = {
             let session = self.active(id)?;
             let source = session.as_ref().unwrap().source(asset_key)?;
             if let Some(evidence) = &session.as_ref().unwrap().inspection {
-                evidence.allow(mode, ranges, output_format)?;
+                for ext in formats { evidence.allow(mode, ranges, ext)?; }
             }
             let stem = source.path.file_stem().unwrap_or_default().to_string_lossy();
-            format!("{stem}-edited.{output_format}")
+            format!("{stem}-edited.{}", formats[0])
         };
-        let destination = window.app_handle().dialog().file().set_parent(window).set_title(title)
-            .add_filter(output_format.to_ascii_uppercase(), &[output_format]).set_file_name(default_name).blocking_save_file();
-        let Some(destination) = destination else { return Ok(Value::Null) };
-        let destination = destination.into_path()
-            .map_err(|error| Failure::new("DESTINATION_INVALID", error.to_string()))?;
+        let Some((destination, output_format)) = picker::choose(window, &title, &default_name, formats)?
+            else { return Ok(Value::Null) };
 
         let request = {
             let session = self.active(id)?;
             let session = session.as_ref().unwrap();
+            if let Some(evidence) = &session.inspection {
+                evidence.allow(mode, ranges, &output_format)?;
+            }
             exports::Request {
                 source: session.source(asset_key)?.clone(), service: session.service.clone(),
-                destination, ranges: ranges.to_vec(), mode, output_format: output_format.to_owned(),
+                destination, ranges: ranges.to_vec(), mode, output_format,
             }
         };
         self.exports.submit(window.app_handle(), request)
@@ -347,7 +390,8 @@ pub fn configure<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         // The built-in asset scope also admits paths from other Tauri dialogs and drops.
         // Register the asset protocol with just this editor's revocable selected-file handle.
         .register_asynchronous_uri_scheme_protocol("asset", |context, request, responder| {
-            if context.webview_label() != "main" {
+            if context.webview_label() != window::LABEL && !(context.webview_label() == "main"
+                && context.app_handle().try_state::<standalone::Launch>().is_some()) {
                 responder.respond(asset::empty(StatusCode::FORBIDDEN));
                 return;
             }
@@ -373,8 +417,10 @@ pub fn configure<R: Runtime>(builder: Builder<R>) -> Builder<R> {
 pub async fn video_editor<R: Runtime>(
     window: WebviewWindow<R>, state: State<'_, Arc<Editor>>, id: String, action: Action,
 ) -> Result<Value, Failure> {
-    if window.label() != "main" {
-        return Err(Failure::new("EDITOR_CLOSED", "Video editing is available only in the main Hub window."));
+    let shared = matches!(action, Action::Exports | Action::CancelExport { .. } | Action::ExportFolder { .. });
+    if window.label() != window::LABEL && !(window.label() == "main"
+        && (shared || window.try_state::<standalone::Launch>().is_some())) {
+        return Err(Failure::new("EDITOR_CLOSED", "Expected video editor."));
     }
     let editor = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || editor.execute(&window, id, action)).await
@@ -382,7 +428,18 @@ pub async fn video_editor<R: Runtime>(
 }
 
 pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
+    if window.label() == window::LABEL {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            use tauri::Emitter;
+            api.prevent_close();
+            let _ = window.emit_to(window::LABEL, "video-dismiss", ());
+        }
+        return;
+    }
     if window.label() != "main" { return; }
+    if matches!(event, WindowEvent::Destroyed) {
+        if let Some(editor) = window.get_webview_window(window::LABEL) { let _ = editor.destroy(); }
+    }
     let editor = window.state::<Arc<Editor>>();
     match event {
         WindowEvent::Destroyed => {

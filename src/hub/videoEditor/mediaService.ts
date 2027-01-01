@@ -30,7 +30,7 @@ export type MediaProbe = {
   timing?: 'provisional' | 'unavailable';
   range_coordinates: 'absolute_source_pts_seconds';
   source_range: MediaRange;
-  metadata: { start: number | null; duration: number | null; sha256?: string };
+  metadata: { streams?: { kind: string; codec?: string; frame_rate?: string }[]; start: number | null; duration: number | null; sha256?: string };
   video_frame_pts: number[];
   video_frame_pts_error: string | null;
   fast?: {
@@ -57,7 +57,7 @@ export type MediaExport = {
   effective_duration: number;
   effective_audio_ranges?: { range_index: number; source_range: MediaRange; output_range: MediaRange }[];
 };
-export type ExportSelection = { ranges: MediaRange[]; mode: ExportMode; outputFormat: string };
+export type ExportSelection = { ranges: MediaRange[]; mode: ExportMode; outputFormat: string; formats: string[] };
 
 export const videoEditorAvailable = () => isTauri() && navigator.userAgent.includes('Windows');
 export const videoAssetUrl = (assetKey: string) => convertFileSrc(assetKey);
@@ -90,8 +90,14 @@ export class VideoMedia {
   save(title: string, assetKey: string, selection: ExportSelection) {
     return this.request<boolean | null>({
       kind: 'save', title, asset_key: assetKey, ranges: selection.ranges,
-      mode: selection.mode, output_format: selection.outputFormat,
+      mode: selection.mode, output_formats: selection.formats,
     });
+  }
+  frame(assetKey: string, stamp: string, png: string) {
+    return this.request<void>({ kind: 'frame', asset_key: assetKey, stamp, png });
+  }
+  reveal(assetKey: string) {
+    return this.request<void>({ kind: 'reveal', asset_key: assetKey });
   }
   fullscreen(enabled: boolean) {
     return this.request<void>({ kind: 'fullscreen', enabled });

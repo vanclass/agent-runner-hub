@@ -69,6 +69,8 @@ pub fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
         #[cfg(all(target_arch = "x86_64", feature = "native-io"))]
         crate::video_editor::associations::video_associations,
         #[cfg(all(target_arch = "x86_64", feature = "native-io"))]
+        crate::video_editor::window::show_video_editor,
+        #[cfg(all(target_arch = "x86_64", feature = "native-io"))]
         crate::video_editor::video_editor];
     #[cfg(not(windows))]
     let commands: fn(tauri::ipc::Invoke<R>) -> bool = tauri::generate_handler![runner_resolve, runner_observe, runner_command,
@@ -99,6 +101,11 @@ pub fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
             && !matches!(invoke.message.command(), "hub_process_subscribe" | "hub_process_settings"
                 | "hub_process_pin" | "hub_process_snapshot" | "hub_process_details") {
             invoke.resolver.reject("Process Management is read-only");
+            return true;
+        }
+        if invoke.message.webview_ref().label() == "video-editor"
+            && !matches!(invoke.message.command(), "video_editor" | "video_associations") {
+            invoke.resolver.reject("Expected editor command");
             return true;
         }
         commands(invoke)

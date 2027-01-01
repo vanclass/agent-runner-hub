@@ -27,7 +27,9 @@ enum Message {
 pub fn install<R: tauri::Runtime>(window: &WebviewWindow<R>, https: bool) -> tauri::Result<()> {
     let origin = if https { "https://tauri.localhost" } else { "http://tauri.localhost" };
     #[cfg(all(target_arch = "x86_64", feature = "native-io"))]
-    let editor = window.state::<Arc<crate::video_editor::Editor>>().inner().clone();
+    let editor = (window.label() == crate::video_editor::window::LABEL
+        || window.try_state::<crate::video_editor::standalone::Launch>().is_some())
+        .then(|| window.state::<Arc<crate::video_editor::Editor>>().inner().clone());
 
     window.with_webview(move |view| unsafe {
         let result = (|| -> windows::core::Result<()> {
@@ -50,7 +52,7 @@ pub fn install<R: tauri::Runtime>(window: &WebviewWindow<R>, https: bool) -> tau
                 let id = match message {
                     Message::Clear => {
                         #[cfg(all(target_arch = "x86_64", feature = "native-io"))]
-                        editor.record_file_drop(&[]);
+                        if let Some(editor) = &editor { editor.record_file_drop(&[]); }
                         return Ok(());
                     }
                     Message::Drop { id } => id,
@@ -58,7 +60,7 @@ pub fn install<R: tauri::Runtime>(window: &WebviewWindow<R>, https: bool) -> tau
 
                 let paths = file_paths(&args);
                 #[cfg(all(target_arch = "x86_64", feature = "native-io"))]
-                editor.record_file_drop(paths.as_deref().unwrap_or_default());
+                if let Some(editor) = &editor { editor.record_file_drop(paths.as_deref().unwrap_or_default()); }
                 let json = json!({ "kind": "hub-file-drop-result", "id": id, "paths": paths }).to_string();
                 let json = CoTaskMemPWSTR::from(json.as_str());
                 let json = CoTaskMemRef::from(&json);

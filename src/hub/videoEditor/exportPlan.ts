@@ -26,7 +26,8 @@ export function prepareExport(target: ExportPlan['target'], requested: MediaRang
     ?? formats.find(item => item.format === original)?.format ?? formats[0]?.format;
   if (!outputFormat) return { ...unavailable, error: 'fastUnavailable' };
   return {
-    target, requested, formats, output: { ranges, mode, outputFormat },
+    target, requested, formats, output: { ranges, mode, outputFormat,
+      formats: [outputFormat, ...formats.map(item => item.format).filter(ext => ext !== outputFormat)] },
     adjusted: !sameRanges(requested, ranges),
     duration: ranges.reduce((sum, range) => sum + duration(range), 0),
   };

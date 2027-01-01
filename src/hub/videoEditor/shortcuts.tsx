@@ -41,7 +41,8 @@ export function ShortcutList({ open, toggle }: { open: boolean; toggle: () => vo
     [mac() ? '⌥ + ← / →' : 'Ctrl + ← / →', t('videoEditor.shortcutBoundary')],
     [', / .', t('videoEditor.shortcutFrame')], ['< / >', t('videoEditor.shortcutSpeed')],
     ['↑ / ↓', t('videoEditor.shortcutVolume')], ['M', t('videoEditor.shortcutMute')],
-    ['F / Esc', t('videoEditor.shortcutFullscreen')],
+    ['Ctrl+C', t('videoEditor.copyFrame')],
+    ['F / Enter / Esc', t('videoEditor.shortcutFullscreen')],
   ] as const;
   return <div className="video-editor-shortcuts">
     <button type="button" aria-expanded={open} aria-controls="video-editor-shortcut-list"

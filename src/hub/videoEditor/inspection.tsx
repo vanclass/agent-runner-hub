@@ -112,7 +112,7 @@ export function useInspection(media: VideoMedia) {
     setSource(current => {
       if (!current?.probe.capabilities) return current;
       const state = current.probe.capabilities[key];
-      if (state === 'ready' || state === 'unsupported') return current;
+      if (state === 'ready' || state === 'unsupported' || state === 'failed' && !recoverable(current.errors[key])) return current;
       const errors = { ...current.errors };
       delete errors[key];
       return { ...current, demandFrames: current.demandFrames || key === 'frames', errors,
@@ -139,6 +139,10 @@ export function Diagnostic({ item }: { item: MediaDiagnostic }) {
   </li>;
 }
 
+function recoverable(issue?: Issue) {
+  return issue?.diagnostics.some(d => d.native_classification === 'timeout' || d.code === 'MEDIA_PROCESS_START');
+}
+
 export function AnalysisStatus({ source, retry }: { source: SelectedVideo; retry: (key: Capability) => void }) {
   const { t, tr } = useHubTranslation();
   const states = source.probe.capabilities;
@@ -158,11 +162,11 @@ export function AnalysisStatus({ source, retry }: { source: SelectedVideo; retry
             <ul>{issue.diagnostics.map((item, index) => <Diagnostic key={index} item={item} />)}</ul>
           </div>
         </details>}
-        <button type="button" aria-label={mode + ' · ' + t('videoEditor.analysisRetry')}
+        {(states[key] === 'cancelled' || recoverable(issue)) && <button type="button" aria-label={mode + ' · ' + t('videoEditor.analysisRetry')}
           onClick={event => {
             event.currentTarget.closest('dialog')?.querySelector<HTMLElement>('.video-editor-workspace')?.focus();
             retry(key);
-          }}>{t('videoEditor.analysisRetry')}</button>
+          }}>{t('videoEditor.analysisRetry')}</button>}
       </div>;
     })}
   </div>;
