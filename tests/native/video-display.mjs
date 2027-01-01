@@ -137,6 +137,77 @@ async function copy(browser, playing) {
   assert.ok(result.bracketStable && result.equal && result.width === 640 && result.height === 360);
 }
 
+async function interruptSlide(browser, shown) {
+  const trace = await browser.execute(async () => {
+    const stage = document.querySelector('.video-editor-stage');
+    const video = stage.querySelector('video');
+    const bars = ['.video-editor-tools', '.video-bottom'].map(s => document.querySelector(s));
+    const wake = () => stage.dispatchEvent(new PointerEvent('pointermove', {
+      bubbles: true, pointerType: 'mouse', clientX: innerWidth / 2, clientY: innerHeight / 2
+    }));
+    stage.focus();
+    wake();
+    const frames = [];
+    const losses = [];
+    const lost = event => losses.push([event.type, performance.now()]);
+    window.addEventListener('blur', lost, true);
+    const start = performance.now();
+    let interrupted = null;
+    let settled = 0;
+    try {
+      while (performance.now() - start < 5000) {
+        const time = await new Promise(resolve => requestAnimationFrame(resolve));
+        const [top, bottom] = bars.map(bar => bar.getBoundingClientRect());
+        const rect = video.getBoundingClientRect();
+        const idle = !!document.querySelector('.video-idle');
+        const frame = {
+          time, idle, top: top.y, bottom: bottom.y,
+          video: [rect.left, rect.top, rect.right, rect.bottom],
+          cursor: getComputedStyle(stage).cursor,
+          stageFocused: document.activeElement === stage, focused: document.hasFocus(),
+          visible: [video, ...bars].every(el => el.checkVisibility({ opacityProperty: true, visibilityProperty: true }))
+        };
+        if (!idle && interrupted === null) frames.length = 0;
+        frames.push(frame);
+        if (idle && interrupted === null && top.y < -top.height / 4 && top.bottom > 0 &&
+            bottom.bottom > innerHeight + bottom.height / 4 && bottom.y < innerHeight) {
+          interrupted = { index: frames.length - 1, time: performance.now() };
+          wake();
+        }
+        if (interrupted && !idle && time - interrupted.time > 350) {
+          if (++settled === 3) break;
+        }
+      }
+    } finally {
+      window.removeEventListener('blur', lost, true);
+    }
+    return { frames, losses, interrupted, scale: devicePixelRatio };
+  });
+  console.log('Synthetic pointermove', JSON.stringify(trace));
+  const { frames, losses, interrupted } = trace;
+  assert.ok(interrupted, 'No mid-slide wake');
+  assert.deepEqual(losses, []);
+  const first = frames[0];
+  assert.notEqual(first.cursor, 'none');
+  for (const [i, frame] of frames.entries()) {
+    assert.deepEqual(frame.video, shown.stage);
+    assert.ok(frame.stageFocused && frame.focused && frame.visible);
+    assert.equal(frame.idle, i > 0 && i <= interrupted.index);
+    assert.equal(frame.cursor, frame.idle ? 'none' : first.cursor);
+  }
+  for (const [bar, height] of [['top', shown.top[3] - shown.top[1]],
+    ['bottom', shown.bottom[3] - shown.bottom[1]]]) {
+    const offsets = frames.map(f => (f[bar] - shown[bar][1]) / height * (bar === 'top' ? -1 : 1));
+    const peak = offsets.indexOf(Math.max(...offsets));
+    assert.ok(peak >= interrupted.index && peak <= interrupted.index + 1);
+    assert.ok(offsets[interrupted.index - 1] > 0 && offsets[peak + 1] > 0);
+    assert.ok(offsets.every(v => v >= -0.001 && v < 1));
+    assert.ok(offsets.every((v, i) => !i || (i <= peak
+      ? v >= offsets[i - 1] - 0.001 : v <= offsets[i - 1] + 0.001)));
+    assert.ok(offsets.slice(-3).every(v => Math.abs(v) < 0.001));
+  }
+}
+
 async function capture(browser, dir, name) {
   await delay(400);
   const geometry = await browser.execute(() => {
@@ -214,6 +285,11 @@ export async function verify(attempt, executable, clip) {
     const hidden = await capture(browser, attempt, 'hidden');
     assert.deepEqual(hidden.stage, shown.stage);
     assert.ok(hidden.top[3] <= 1 && hidden.bottom[1] >= hidden.viewport[1] - 1);
+    await browser.execute(() => document.querySelector('.video-editor-stage')
+      .dispatchEvent(new PointerEvent('pointermove', { bubbles: true })));
+    await browser.waitUntil(() => browser.execute(() =>
+      !document.querySelector('.video-idle') && !document.querySelector('.video-bottom').getAnimations().length));
+    await interruptSlide(browser, shown);
     await menu(browser, 'bottom');
     const edge = await capture(browser, attempt, 'edge');
     assert.equal(edge.menus.length, 2);
@@ -227,6 +303,7 @@ export async function verify(attempt, executable, clip) {
     const seek = await capture(browser, attempt, 'seek');
     assert.deepEqual(seek.stage, shown.stage);
     assert.ok(!seek.track);
+    await interruptSlide(browser, seek);
     await key(browser, 'Escape');
     await browser.waitUntil(() => browser.execute(() => !document.querySelector('.video-editor-fullscreen')));
     assert.ok((await capture(browser, attempt, 'normal')).track);
