@@ -1037,8 +1037,12 @@ test('cold v2 transcript preserves progress, Markdown, and the mixed reader on d
     bridge.invoke = (name, args) => name === 'plugin:clipboard-manager|write_text'
       ? navigator.clipboard.writeText(args.text) : invoke(name, args);
     pages.select(1);
-  }, completedMarkdown(false));
+  }, completedMarkdown(false) + '\n\n[Restored file](D:/history/report.pdf)');
   const reader = page.locator('.mixed-output');
+  await trackReferenceFiles(page);
+  await reader.getByRole('button', { name: 'Restored file' }).click({ button: 'right' });
+  await page.getByRole('menu').locator('[data-context-item=path]').click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('D:/history/report.pdf');
   await expect(reader.locator('strong')).toHaveCount(2);
   await expect(reader.locator('th')).toHaveCount(3);
   await expect(reader.locator('h1')).toHaveText('한글 😊');
@@ -1715,6 +1719,94 @@ test('Agent images leave identical code, ambiguous and unsupported nodes inert',
   expect(await page.evaluate(() => window.unverifiedImageReads)).toEqual([]);
 });
 
+async function trackReferenceFiles(page) {
+  await page.evaluate(() => {
+    const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    window.fileCalls = [];
+    bridge.invoke = (name, args) => {
+      if (name === 'original_file') {
+        window.fileCalls.push(args);
+        if (args.source.path.endsWith('missing.txt')) return Promise.reject('unavailable');
+        return Promise.resolve({ byteLength: 24, canOpen: true, canCopy: true });
+      }
+      if (name === 'plugin:clipboard-manager|write_text') return navigator.clipboard.writeText(args.text);
+      if (name === 'local_file_preview') {
+        window.fileCalls.push({ preview: args.path });
+        return Promise.resolve({ kind: 'archive', path: args.path,
+          entries: [{ name: 'docs/readme.txt', directory: false, size: '24' }] });
+      }
+      return invoke(name, args);
+    };
+  });
+}
+
+test('Agent file menu targets only the invoked reference', async ({ page, context }, info) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  const archive = 'D:/자료/Review archive.zip';
+  const photo = 'D:/outside/photo.png';
+  const notes = 'D:/outside/notes.txt';
+  await imagePage(page, [
+    { kind: 'agent_message', raw: '[Photo](' + photo + ')\n\nSee ' + notes, split: true },
+    { kind: 'agent_message', raw: '[**Review archive**](<' + archive + '>)\n\n[Missing](D:/missing.txt)' +
+      '\n\n[HTTP](http://example.invalid) [HTTPS](https://example.invalid) [Relative](file.md)' },
+  ], { delayed: true });
+  await trackReferenceFiles(page);
+  await page.evaluate(() => window.pagesTest.send(window.pagesTest.publishImages()));
+  const link = name => page.locator('.output-message').getByRole('button', { name, exact: true });
+  const menu = page.getByRole('menu');
+  const calls = () => page.evaluate(() => window.fileCalls);
+  for (const name of ['HTTP', 'HTTPS', 'Relative']) {
+    expect(await link(name).evaluate(node => node.dispatchEvent(
+      new MouseEvent('contextmenu', { bubbles: true, cancelable: true })))).toBe(true);
+    await expect(menu).toHaveCount(0);
+  }
+  expect(await calls()).toEqual([]);
+  const zip = link('Review archive');
+  const right = { button: 'right' };
+  const items = menu.getByRole('menuitem');
+  await page.evaluate(() => document.addEventListener('contextmenu', event => {
+    window.lastContext = event;
+  }, { capture: true, once: true }));
+  await zip.locator('strong').click(right);
+  expect(await page.evaluate(() => window.lastContext.defaultPrevented)).toBe(true);
+  await expect(items.first()).toBeEnabled();
+  await expect(items).toHaveText(['Open File', 'Show in Folder', 'Copy File', 'Copy Path', 'Save As…']);
+  await expect(menu.locator('svg')).toHaveCount(5);
+  await expect(menu.getByRole('separator')).toHaveCount(2);
+  await expect(page.locator('dialog[open]')).toHaveCount(0);
+  await info.attach('reference-menu', { body: await page.screenshot(), contentType: 'image/png' });
+  await page.keyboard.press('Escape');
+  await expect(zip).toBeFocused();
+  await link('Photo').click(right);
+  await expect(menu).toHaveAccessibleName('photo.png');
+  // The photo menu covers the middle of the following link.
+  await zip.click({ ...right, position: { x: 2, y: 6 } });
+  await expect(menu).toHaveAccessibleName('Review archive.zip');
+  await items.first().click();
+  expect(await calls()).toEqual([
+    ...[archive, photo, archive].map(path => ({ action: 'inspect', source: { path } })),
+    { action: 'open', source: { path: archive, byteLength: 24 } },
+  ]);
+  for (const [name, path, id, action] of [
+    ['Photo', photo, 'reveal', 'reveal'], [notes, notes, 'copyFile', 'copy'],
+    ['Review archive', archive, 'saveAs', 'save'],
+  ]) {
+    await link(name).click(right);
+    await menu.locator('[data-context-item=' + id + ']').click();
+    expect((await calls()).slice(-2)).toEqual([
+      { action: 'inspect', source: { path } }, { action, source: { path, byteLength: 24 } },
+    ]);
+  }
+  await link('Missing').click(right);
+  await expect(items.first()).toHaveAttribute('title', 'The original file is unavailable.');
+  await expect(menu.locator('button:disabled')).toHaveCount(4);
+  await menu.locator('[data-context-item=path]').click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('D:/missing.txt');
+  await zip.click();
+  await expect(page.locator('dialog[open]')).toContainText('readme.txt');
+  expect((await calls()).at(-1)).toEqual({ preview: archive });
+});
+
 test('Agent references open local previews and dispatch only explicit system actions', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   const image = 'D:\\외부 자료\\사진 (1) & #50%.png';
@@ -1806,6 +1898,10 @@ test('Agent references open local previews and dispatch only explicit system act
   const first = article.locator('img[alt="First photo"]');
   await expect(first).toHaveJSProperty('naturalWidth', 2);
   const url = await first.getAttribute('src');
+  await trackReferenceFiles(page);
+  await first.click({ button: 'right' });
+  await page.getByRole('menu').locator('[data-context-item=path]').click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(image);
   await first.click();
   await expect(dialog.locator('img')).toHaveAttribute('src', url);
   await page.keyboard.press('Escape');
@@ -2819,9 +2915,8 @@ test('WG4 presents inert GFM from a producer receipt, then retires on a gap', as
 });
 
 
-async function completedAnswer(page, combined, delayed) {
+async function completedAnswer(page, combined, delayed, text = completedMarkdown(!combined)) {
   await setup(page, true, false, false, true);
-  const text = completedMarkdown(!combined);
   if (!combined) {
     expect(text.length).toBe(1296);
     expect(Buffer.byteLength(text)).toBe(1298);
@@ -2869,6 +2964,24 @@ async function completedAnswer(page, combined, delayed) {
     }
   }, { text, combined, delayed });
 }
+
+test('Agent file menu retains the final answer target on an older page', async ({ page }) => {
+  await completedAnswer(page, true, false, '[Final file](D:/final/notes.txt)');
+  await trackReferenceFiles(page);
+  const reveal = async () => {
+    await page.getByRole('button', { name: 'Final file' }).click({ button: 'right' });
+    await page.getByRole('menu').locator('[data-context-item=reveal]').click();
+  };
+  await reveal();
+  await page.evaluate(() => {
+    const { send, bind, packet } = window.pagesTest;
+    return send(packet('one', 'done', { start: false }) + bind(2, 'two') + packet('two', 'next'));
+  });
+  await page.locator('.work-pages').getByText('2', { exact: true }).click();
+  await reveal();
+  expect(await page.evaluate(() => window.fileCalls.filter(call => call.action === 'reveal')))
+    .toEqual(Array(2).fill({ action: 'reveal', source: { path: 'D:/final/notes.txt', byteLength: 24 } }));
+});
 
 for (const scenario of ['combined', 'standalone', 'delayed']) test('completed Task Markdown ' + scenario, async ({ page }) => {
   const combined = scenario === 'combined';

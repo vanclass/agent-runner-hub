@@ -29,5 +29,9 @@
 .hub .output-image-open.agent-image-open { width: auto; }
 .output-image-open.agent-image-open img { width: auto; max-width: 100%; max-height: var(--image-limit); }
 .agent-reference-path { overflow-wrap: anywhere; white-space: pre-wrap; }
+.agent-file-notice {
+  margin-inline-start: .5em; color: var(--text); font: 13px/1.4 system-ui, sans-serif; user-select: none;
+}
+.agent-file-notice[role=alert] { color: var(--danger, #e08372); }
 ::highlight(log-match) { background: #ffd677; color: #161616; }
 ::highlight(log-current) { background: #3267ab; color: white; }

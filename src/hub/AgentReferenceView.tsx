@@ -1,11 +1,13 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore,
-  type ReactNode } from 'react';
+  type MouseEventHandler, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { invoke } from '@tauri-apps/api/core';
 import { readReferenceImage, showReferenceImage, subscribeReferenceImage } from './agentReferenceImages';
 import { localReferenceKey, type AgentReference } from './agentReferences';
 import { FocusedViewer } from './FocusedViewer';
-import { t } from './i18n';
+import { HubContextMenu, type ContextMenuAnchor } from './HubContextMenu';
+import { t, type MessageKey } from './i18n';
+import { useOriginalFile } from './OriginalFile';
 import { LocalPreviews, type LocalPreview } from './localPreviews';
 import { LocalPreviewViewer } from './LocalPreviewViewer';
 import { attachmentName, previewFormat } from './previewCatalog';
@@ -44,18 +46,58 @@ function useImagePreview(path: string) {
 
 type Props = { reference: AgentReference; copy: (text: string) => void; children: ReactNode; inline?: boolean };
 
+type ReferenceControl = Props & { scope: AgentReferencePreviews; onContextMenu?: MouseEventHandler<HTMLButtonElement> };
+type FileNotice = { key: MessageKey; error?: boolean };
+
 export function AgentReferenceView(props: Props) {
   const scope = useContext(AgentReferenceScope);
   if (!scope) return props.inline ? <span className="agent-local-image">{props.children}</span> : props.children;
-  return props.inline ? <InlineImage {...props} scope={scope} /> : <ReferenceLink {...props} scope={scope} />;
+  if (props.reference.kind !== 'local') return <ReferenceLink {...props} scope={scope} />;
+  return <LocalReference key={props.reference.target} {...props} scope={scope} />;
 }
 
-function ReferenceLink({ reference, copy, children, scope }: Props & { scope: AgentReferencePreviews }) {
+function LocalReference(props: Props & { scope: AgentReferencePreviews }) {
+  const [anchor, setAnchor] = useState<ContextMenuAnchor>();
+  const [notice, setNotice] = useState<FileNotice>();
+  const Control = props.inline ? InlineImage : ReferenceLink;
+  return <>
+    <Control {...props} onContextMenu={event => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (notice?.key === 'originalFile.working') return;
+      setNotice(undefined);
+      setAnchor({ x: event.clientX, y: event.clientY, invoker: event.currentTarget });
+    }} />
+    {anchor && <ReferenceMenu path={props.reference.target} anchor={anchor}
+      dismiss={() => setAnchor(undefined)} notify={setNotice} />}
+    {notice && <ReferenceNotice notice={notice} clear={setNotice} />}
+  </>;
+}
+
+function ReferenceMenu({ path, anchor, dismiss, notify }: {
+  path: string; anchor: ContextMenuAnchor; dismiss: () => void; notify: (value?: FileNotice) => void;
+}) {
+  const file = useOriginalFile({ path }, 'menu', notify);
+  return <HubContextMenu anchor={anchor} label={attachmentName(path)} groups={file.groups} onDismiss={dismiss} />;
+}
+
+function ReferenceNotice({ notice, clear }: { notice: FileNotice; clear: (value: undefined) => void }) {
+  useEffect(() => {
+    if (notice.key === 'originalFile.working') return;
+    // 알림 표시 시간을 늘리면 더 오래 보이고 줄이면 더 빨리 사라진다.
+    const duration = notice.error ? 5000 : 1800;
+    const timer = setTimeout(() => clear(undefined), duration);
+    return () => clearTimeout(timer);
+  }, [notice, clear]);
+  return <output className="agent-file-notice" role={notice.error ? 'alert' : 'status'}>{t(notice.key)}</output>;
+}
+
+function ReferenceLink({ reference, copy, children, scope, onContextMenu }: ReferenceControl) {
   const [dialog, setDialog] = useState<{ preview: boolean; host: Element }>();
   const pending = useRef(false);
   const { kind, target, original } = reference;
   return <>
-    <button type="button" className="agent-reference" title={original} onClick={async event => {
+    <button type="button" className="agent-reference" title={original} onContextMenu={onContextMenu} onClick={async event => {
       const host = event.currentTarget.closest('.hub') ?? document.body;
       if (pending.current) return;
       if (kind === 'local' && previewFormat(target)) {
@@ -75,7 +117,7 @@ function ReferenceLink({ reference, copy, children, scope }: Props & { scope: Ag
   </>;
 }
 
-function InlineImage({ reference, copy, children, scope }: Props & { scope: AgentReferencePreviews }) {
+function InlineImage({ reference, copy, children, scope, onContextMenu }: ReferenceControl) {
   const { target, original } = reference;
   const preview = useImagePreview(target);
   const node = useRef<HTMLSpanElement>(null);
@@ -105,7 +147,7 @@ function InlineImage({ reference, copy, children, scope }: Props & { scope: Agen
       style={placeholder && { width: `min(${placeholder.width}px, calc(var(--image-limit) * ${placeholder.width} / ${placeholder.height}))`,
         aspectRatio: `${placeholder.width} / ${placeholder.height}` }}
       aria-label={t('preview.openReference', { name: typeof children === 'string' && children || attachmentName(target) })}
-      title={original} onClick={event => setHost(event.currentTarget.closest('.hub') ?? document.body)}>
+      title={original} onContextMenu={onContextMenu} onClick={event => setHost(event.currentTarget.closest('.hub') ?? document.body)}>
       {image ? <><img src={image} alt={typeof children === 'string' ? children : ''} draggable={false} loading="lazy"
         onLoad={({ currentTarget }) => setSize({ width: currentTarget.naturalWidth, height: currentTarget.naturalHeight })}
         onError={() => setBroken(image)} /><span aria-hidden="true" /></> : children || attachmentName(target)}
