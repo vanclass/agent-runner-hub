@@ -7,7 +7,9 @@ import { npm } from '../../.project-config/managed/web-app-tauri/project.mjs';
 import { command } from '../../.project-config/managed/web-app-tauri/native/process.mjs';
 
 // Reuse managed preparation/staging; only the application-owned test overlay differs.
-export async function buildProbe(root, attempt, target, signal, { focusRequired = false, visibleAtCreation = false } = {}) {
+export async function buildProbe(root, attempt, target, signal, {
+  focusRequired = false, visibleAtCreation = false, isolateVideo = false
+} = {}) {
   if (focusRequired && process.platform !== 'win32') throw new Error('Focus-required probe supports Windows only');
   if (visibleAtCreation && !focusRequired) throw new Error('Visible startup requires the Windows focus-required probe');
   let result;
@@ -21,6 +23,10 @@ export async function buildProbe(root, attempt, target, signal, { focusRequired 
       }
       const backend = path.join(attempt, 'src-tauri');
       const config = await stageBackend(root, backend);
+      if (isolateVideo) {
+        const { bindVideoFixture } = await import('../../tests/native/video-fixture.mjs');
+        await bindVideoFixture(backend);
+      }
       const env = await prepareCargo(environment, backend, target, signal, command);
       const tree = await command(environment.cargo, ['tree', '--locked', '-e', 'normal', '--depth', '1', '--features', config.build.features.join(',')], backend, signal, { env });
       if (tree.code || tree.truncated || tree.stdout.includes('tauri-plugin-wdio')) {
