@@ -317,12 +317,13 @@ button.runner-status-toggle .runner-status-summary {
 .control-status { font-size: 11px; margin: 8px 0 0; }
 .output { --output-inline-inset: 28px; flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; padding: 18px var(--output-inline-inset); }
 .runner-log-viewport, .hub-log-viewport {
-  --bookmark-size: 30px;
+  /* 책갈피·갤러리·보고서 버튼 크기입니다. 키우면 더 크게 보이고 줄이면 더 많이 표시됩니다. */
+  --bookmark-size: 36px;
   --bookmark-inset: 12px;
   --bookmark-control-gap: 4px;
   --bookmark-right: max(
     calc(var(--bookmark-inset) + var(--log-scrollbar-width, 0px)),
-    calc(var(--hub-operation-width, 0px) - var(--output-inline-inset) + var(--bookmark-control-gap))
+    calc(var(--hub-operation-width, 0px) - var(--output-inline-inset) + var(--bookmark-inset))
   );
 }
 .runner-log-viewport:has(> .terminal-host) {
@@ -491,14 +492,14 @@ button.runner-status-toggle .runner-status-summary {
 @media (max-height: 550px) {
   .workspace h1 { margin-top: 5px; font-size: 18px; }
   .setting { gap: 4px; }
-  .output { padding: 10px 18px; }
+  .output { --output-inline-inset: 18px; padding: 10px var(--output-inline-inset); }
   .empty-workspace { padding: 8px 0; }
   .empty-workspace p { line-height: 1.6; }
   .composer-actions { padding: 0 8px 8px; }
   .composer-area { padding-bottom: 8px; }
 }
 @media (max-height: 650px) {
-  .workspace:has(.runner-terminal) .output { --log-block-padding: 4px; padding-inline: 18px; }
+  .workspace:has(.runner-terminal) .output { --log-block-padding: 4px; --output-inline-inset: 18px; }
   .workspace:has(.runner-terminal) .runner-terminal { margin-top: 4px; }
 }
 /* 단축키 행의 간격이다. 늘리면 더 넓고, 줄이면 더 조밀해진다. */

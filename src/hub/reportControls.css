@@ -1,10 +1,13 @@
-.report-rail {
-  /* 보고서 버튼 크기입니다. 키우면 더 크게 보이고 줄이면 더 많이 표시됩니다. */
-  --report-size: 36px;
+.runner-log-viewport {
   /* 버튼 간격입니다. 키우면 여백이 늘고 줄이면 더 촘촘해집니다. */
   --report-gap: 10px;
+  --report-size: var(--bookmark-size);
+  /* 배지가 버튼 밖으로 나오는 거리입니다. 키우면 더 멀어지고 줄이면 버튼 안쪽에 가까워집니다. */
+  --badge-overhang: 4px;
+}
+.report-rail {
   --report-top: var(--bookmark-inset);
-  --report-right: calc(var(--bookmark-right) + (var(--bookmark-size) - var(--report-size)) / 2);
+  --report-right: var(--bookmark-right);
   --report-color: var(--accent);
   position: absolute;
   z-index: 3;
@@ -19,17 +22,17 @@
   --report-top: calc(var(--bookmark-inset) + var(--bookmark-size) + var(--report-gap));
 }
 .report-rail[data-compact=true] {
-  --report-top: 3px;
+  --report-top: clamp(6px, calc(var(--report-height) - var(--report-size) - var(--badge-overhang)), var(--bookmark-inset));
 }
 :is(.work-url-bookmark, .gallery-entry) ~ .report-rail[data-compact=true] {
   --report-right: calc(var(--bookmark-right) + var(--bookmark-size) + var(--report-gap));
 }
-.report-rail ~ .runner-log-search {
+.runner-log-viewport .report-rail ~ .runner-log-search {
   --search-right: calc(var(--bookmark-right) + var(--report-size) + var(--report-gap));
   right: var(--search-right);
   max-width: calc(100% - var(--search-right) - 6px);
 }
-.report-rail[data-compact=true] ~ .runner-log-search {
+:is(.gallery-entry, .work-url-bookmark) ~ .report-rail[data-compact=true] ~ .runner-log-search {
   --search-right: calc(var(--bookmark-right) + var(--bookmark-size) + var(--report-size) + 2 * var(--report-gap));
 }
 .report-slot, .report-row { position: relative; }
@@ -64,10 +67,10 @@
 .report-rail button:focus-visible { outline: 2px solid var(--accent); }
 .report-rail [aria-disabled=true] { opacity: .7; cursor: default; }
 .report-rail [aria-busy=true] { cursor: progress; }
-.report-badge, .report-check {
+.report-badge {
   position: absolute;
-  bottom: -4px;
-  right: -4px;
+  bottom: calc(-1 * var(--badge-overhang));
+  right: calc(-1 * var(--badge-overhang));
   min-width: 16px;
   padding: 0 3px;
   border-radius: 6px;
@@ -77,11 +80,6 @@
   font-variant-numeric: tabular-nums;
 }
 .report-more[data-unread=false] .report-badge { background: var(--muted); color: var(--surface); }
-.report-check {
-  inset: -4px auto auto -4px;
-  background: #74e3bc;
-  text-align: center;
-}
 .hub .report-slot .report-dismiss {
   position: absolute;
   right: -6px;
@@ -114,7 +112,11 @@
 .report-rail[data-compact=false] .report-panel {
   max-height: min(calc(100% + var(--report-top) - 3px), calc(var(--report-height) - 6px));
 }
-.report-rail[data-compact=true] .report-panel { bottom: auto; top: 0; }
+.report-rail[data-compact=true] .report-panel {
+  bottom: auto;
+  top: 0;
+  max-height: calc(var(--report-height) - var(--report-top));
+}
 .report-slot[data-final=false] .report-badge, .report-more[data-unread=true] .report-badge {
   color: var(--surface);
 }

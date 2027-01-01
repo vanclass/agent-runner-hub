@@ -203,7 +203,7 @@ test('completion URL settings are independent, localized and restored by stable 
   await expect(button(page).locator('path')).toHaveAttribute('fill', 'none');
   await expect(button(page)).toHaveAttribute('title', 'Work Completion URL Integration');
   const hubBookmark = await button(page).boundingBox();
-  expect(hubBookmark).toMatchObject({ width: 30, height: 30 });
+  expect(hubBookmark).toMatchObject({ width: 36, height: 36 });
   await expect(button(page)).toHaveCSS('border-radius', '9px');
   const hubContentRight = await hubViewport.evaluate(node => node.getBoundingClientRect().left + node.clientWidth);
   expect(hubContentRight - hubBookmark.x - hubBookmark.width).toBeCloseTo(12);
@@ -238,7 +238,7 @@ test('completion URL settings are independent, localized and restored by stable 
   await page.mouse.move(0, 0);
   const runnerBookmark = await button(page).boundingBox();
   const track = await page.locator('.terminal-host .scrollbar.vertical').boundingBox();
-  expect(runnerBookmark).toMatchObject({ width: 30, height: 30 });
+  expect(runnerBookmark).toMatchObject({ width: 36, height: 36 });
   expect(track.x - runnerBookmark.x - runnerBookmark.width).toBeCloseTo(12);
   expect(runnerBookmark.y - original.y).toBeCloseTo(12);
 

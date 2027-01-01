@@ -93,7 +93,7 @@ export function WorkCompletionUrlSettings({ owner, lastTrigger, saveTrigger, sch
     <button type="button" className={`work-url-bookmark${saved?.url ? ' configured' : ''}`}
       aria-label={label} aria-haspopup="dialog" title={saved?.url ? `${saved.url}\n${triggerLabel(saved.trigger)}` : label}
       onClick={open}>
-      <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true">
+      <svg width="19" height="19" viewBox="0 0 16 16" aria-hidden="true">
         <path d="M4 2.5h8v11L8 11l-4 2.5z" stroke="currentColor" strokeLinejoin="round" fill="none" />
       </svg>
     </button>

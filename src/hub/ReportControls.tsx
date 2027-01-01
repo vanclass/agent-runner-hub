@@ -52,7 +52,9 @@ function ReportGroup({ owner, state, visible }: { owner: RunnerReports; state: S
       column.style.setProperty('--viewport-width', box.width + 'px');
       const start = parseFloat(style.getPropertyValue('--bookmark-inset'))
         + (viewport.querySelector('.work-url-bookmark, .gallery-entry') ? parseFloat(style.getPropertyValue('--bookmark-size')) + gap : 0);
-      setCapacity(Math.floor((height - start) / (size + gap)));
+      const overhang = parseFloat(style.getPropertyValue('--badge-overhang'));
+      // Only adjacent buttons need a gap. Reserve the last badge above page actions.
+      setCapacity(Math.floor((height - start - overhang + gap) / (size + gap)));
     }
     const resize = new ResizeObserver(measure);
     resize.observe(viewport);
@@ -119,10 +121,11 @@ function ReportGroup({ owner, state, visible }: { owner: RunnerReports; state: S
         <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
           <rect x="8" y="8" width="13" height="14" rx="2" />
           <path d="M5 16H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v1" />
+          {item.copied && <path className="report-tick" d="m11 15 2.5 2.5 4.5-5"
+            strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />}
         </svg>
         {row ? <span>{name} {latest && <strong>{latest}</strong>}<small>{time} · {status}</small></span>
-          : <span className="report-badge">{final ? 'F' : item.sequence}</span>}
-        {item.copied && <span className="report-check" aria-hidden="true">✓</span>}
+          : !final && <span className="report-badge">{item.sequence}</span>}
       </button>
       <button type="button" className="report-dismiss" aria-label={dismiss} title={dismiss}
         onClick={event => {
@@ -145,8 +148,16 @@ function ReportGroup({ owner, state, visible }: { owner: RunnerReports; state: S
     {!!overflow.length && <button type="button" className="report-more" ref={more}
       title={summary} aria-label={summary} aria-haspopup="dialog" aria-expanded={open}
       data-unread={remaining > 0} onClick={() => setExpanded(!open)}>
-      •••<span className="report-badge">{overflow.length}</span>
-      {!remaining && <span className="report-check">✓</span>}
+      <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        <g transform={remaining ? undefined : 'translate(0 -5)'}>
+          <circle cx="4" cy="12" r="2" />
+          <circle cx="12" cy="12" r="2" />
+          <circle cx="20" cy="12" r="2" />
+        </g>
+        {!remaining && <path className="report-tick" d="m7 16 3 3 7-7" stroke="currentColor"
+          fill="none" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />}
+      </svg>
+      <span className="report-badge">{overflow.length}</span>
     </button>}
     {open && <div className="report-panel" ref={panel} role="dialog" aria-label={heading}>
       <header><span>{heading}<small>{issue}</small></span>
