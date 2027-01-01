@@ -145,15 +145,15 @@ export class RunnerTabRestoration {
     return this.present(notifications, diagnostic.source, failure, diagnostic.text, truncation);
   }
 
-  launchFailed(notifications: RunnerStatusNotifications, detail: HubText) {
-    notifications.publish({}, { kind: 'replacement', text: detail });
+  launchFailed(notifications: RunnerStatusNotifications, detail: HubText, uncertain = false) {
+    notifications.publish({}, { tone: uncertain ? 'warning' : 'error', kind: 'replacement', text: detail });
   }
 
   private present(notifications: RunnerStatusNotifications, source: object, failure: Pick<RunnerFailure, 'exitCode' | 'output' | 'truncated'>,
     text: HubText, truncation = {}) {
     const id = publishTermination(notifications, source, failure, text);
     if (failure.truncated && notifications.entries.some(entry => entry.id === id)) notifications.publish(truncation, {
-      kind: 'truncation', text: msg('lifecycle.crashOutputTruncated'), tone: 'result',
+      kind: 'truncation', text: msg('lifecycle.crashOutputTruncated'), tone: 'warning',
     });
     return id;
   }

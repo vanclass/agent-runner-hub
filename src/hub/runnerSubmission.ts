@@ -154,7 +154,7 @@ export function submissionOutcome(control: RunnerControl, receipt: SubmissionRec
       !receipt.result?.code && !receipt.result?.task_operation?.failure_code && receipt.result?.ownerStatus,
       receipt.result?.task_operation?.first_unproven_effect].filter(Boolean).join(' · ') })
       : receipt.admission.state === 'not-sent' ? receipt.admission.detail
-        : receipt.state === 'not-sent' ? msg('runtime.entry.unsent', { reason: receipt.result?.code || '' })
+        : receipt.state === 'not-sent' ? msg('runtime.entry.unsent', { reason: featureDetail(receipt.result) })
         : receipt.state === 'unknown' ? msg('runtime.session.deliveryFailure', {
           diagnostic: deliveryDiagnostic(receipt.result) || (receipt.admission.state === 'outcome-unknown' ? receipt.admission.detail : ''),
         }) : msg('interaction.commandSubmitted') };
@@ -192,7 +192,7 @@ export function presentWorkFailure(notifications: RunnerStatusNotifications, con
     source = { outcome };
     failureSources.set(attempt, source);
   }
-  if (!redundant()) notifications.publish(source, { text: admittedFailure(control, work) }, undefined, redundant);
+  if (!redundant()) notifications.publish(source, { tone: 'error', text: admittedFailure(control, work) }, undefined, redundant);
 }
 
 function workOutcome(work: WorkAttempt['work']) {
@@ -213,26 +213,36 @@ export function presentSubmission(notifications: RunnerStatusNotifications, cont
   if ('brief' in receipt && typeof detail === 'object' && detail.key === 'brief.pending') {
     notifications.remove(receipt);
   } else if (state === 'rejected') {
+    const decodeError = 'notSent' in receipt ? receipt.submission?.decodeError || receipt.status?.decodeError
+      : 'settlement' in receipt && receipt.admission?.state === 'submitted'
+        && receipt.admission.generation === control.snapshot.features?.generation
+        ? control.snapshot.features?.results.find(item => item.id === receipt.admission?.id)?.decodeError : undefined;
     const original = 'notSent' in receipt ? workOutcome(receipt.work) : undefined;
     const redundant = () => (!('notSent' in receipt) || same(original, workOutcome(receipt.work)))
       && runnerOwnsPresentation(submissionDisposition(control, receipt));
-    if (redundant()) notifications.remove(receipt);
-    else notifications.publish(receipt, {
+    const cancelled = 'state' in receipt && receipt.result?.ownerStatus === 'CANCELLED'
+      && !operationFailed(receipt.result.task_operation);
+    if (redundant()) {
+      if (decodeError) notifications.publish(receipt, { text: decodeError, tone: 'error' });
+      else notifications.remove(receipt);
+    } else if (cancelled) {
+      notifications.publish(receipt, {
+        tone: 'result', text: msg('interaction.commandCancelled', { command: command || '' }),
+        status: featureDetail(receipt.result),
+      }, undefined, redundant);
+    } else notifications.publish(receipt, {
+      tone: 'error',
       resumeTarget: command === '/resume' ? target : undefined,
       text: 'notSent' in receipt && typeof detail === 'object' && detail.key === 'work.rejected'
         ? msg('lifecycle.submissionRejected', { code: detail.values?.code }) : msg('lifecycle.submissionResult', { detail }),
     }, undefined, redundant);
   } else if (state === 'not-sent') {
     const reason = 'notSent' in receipt ? featureDetail(receipt.submission) || msg('runtime.session.inputUnavailable') : detail;
-    notifications.publish(receipt, { text: 'notSent' in receipt
+    notifications.publish(receipt, { tone: 'error', text: 'notSent' in receipt
       ? msg('lifecycle.submissionBlocked', { reason }) : msg('lifecycle.submissionResult', { detail }) });
-  } else if (state === 'pending' && 'notSent' in receipt && receipt.work?.state === 'delivered'
-    && !runnerOwnsPresentation(submissionDisposition(control, receipt))) {
-    notifications.publish(receipt, { text: detail }, true);
-  } else if (state === 'pending' && 'state' in receipt && receipt.issue) {
-    notifications.publish(receipt, { text: detail }, true, () => control.snapshot.state === 'disconnected');
   } else if (state === 'unknown') {
     if (runnerOwnsPresentation(submissionDisposition(control, receipt))
+      && !('state' in receipt && receipt.admission.state === 'outcome-unknown')
       && !('notSent' in receipt && (deliveryDiagnostic(receipt.status) || receipt.submission?.decodeError))) {
       notifications.remove(receipt);
       return;

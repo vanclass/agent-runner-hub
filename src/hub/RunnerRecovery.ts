@@ -240,7 +240,7 @@ export class RunnerRecovery {
 
   reportDetach(intent: DetachedRecovery, text: HubText) {
     if (intent !== this.detached || intent.state !== 'detaching') return;
-    this.notifications?.publish(intent, { text, uncertainty: 'detach', workloadTarget: referenceKey(intent.reference) });
+    this.notifications?.publish(intent, { tone: 'warning', text, uncertainty: 'detach', workloadTarget: referenceKey(intent.reference) });
     this.changed();
   }
 
@@ -270,7 +270,7 @@ export class RunnerRecovery {
         && (this.failure.outcome === 'partial' || this.failure.outcome === 'unverified');
       const workloadTarget = target ?? referenceKey(this.saved?.reference) ?? 'no-reference';
       const notice = {
-        kind: 'recovery', recoveryTarget: target, text: detail,
+        tone: uncertain ? 'warning' : 'error', kind: 'recovery', recoveryTarget: target, text: detail,
         ...(uncertain ? { uncertainty: target ? 'adoption' as const : 'current' as const, workloadTarget } : {}),
       } as const;
       const migrated = this.migratedFailure;
@@ -647,7 +647,7 @@ export class RunnerRecovery {
         if (this.detached !== intent || !this.valid(epoch, snapshot.generation)) return;
         if (outcome === 'rejected') {
           if (typeof result === 'function' && intent)
-            this.notifications?.publish(intent, { text: msg('tabMenu.detachFailed') });
+            this.notifications?.publish(intent, { tone: 'error', text: msg('tabMenu.detachFailed') });
           this.commit(this.saved, prior ?? null, true);
         }
         else if (outcome === 'detached') this.confirmRelease(reference);
@@ -741,7 +741,7 @@ export class RunnerRecovery {
         if (late?.phase !== 'completed' && late?.admission !== 'rejected') return;
         this.lateReceipt = undefined;
         const detail = this.settleManual(reference, options, late);
-        if (detail) this.notifications?.publish(intent, { text: detail });
+        if (detail) this.notifications?.publish(intent, { tone: 'error', text: detail });
         else if (detail === '') this.notifications?.remove(intent);
         this.changed();
       };
@@ -751,7 +751,7 @@ export class RunnerRecovery {
     if (!current() || !this.valid(epoch, generation)) return msg('tabMenu.recoverLastUnknown');
     if (this.confirmManualFromCurrent(connected)) return '';
     if (intent === this.detached) this.notifications?.publish(intent, {
-      text: msg('tabMenu.recoverLastUnknown'), uncertainty: 'manual', workloadTarget: referenceKey(reference),
+      tone: 'warning', text: msg('tabMenu.recoverLastUnknown'), uncertainty: 'manual', workloadTarget: referenceKey(reference),
     });
     return '';
   }
@@ -1074,7 +1074,7 @@ export class RunnerRecovery {
     if (this.explicitOperation && this.detached && this.detached.state !== 'detached') {
       const release = this.detached.state === 'detaching';
       this.notifications?.publish(this.detached, {
-        text: msg(release ? 'tabMenu.detachUnknown' : 'tabMenu.recoverLastUnknown'),
+        tone: 'warning', text: msg(release ? 'tabMenu.detachUnknown' : 'tabMenu.recoverLastUnknown'),
         uncertainty: release ? 'detach' : 'manual', workloadTarget: referenceKey(this.detached.reference),
       });
     } else if (this.pending || this.restoring)

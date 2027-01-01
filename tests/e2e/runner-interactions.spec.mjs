@@ -37,6 +37,7 @@ for (const state of ['active', 'pending-command']) {
     await input.press('Enter');
     const owner = await activePty(page);
     await expect.poll(() => writes(page)).toEqual([[owner, '\x1b[0;0;49;1;0;1_']]);
+    await expect(page.locator('.runner-status-incident')).toHaveCount(0);
     await input.press('ArrowDown');
     await input.press('Enter');
     await input.press('Escape');
@@ -52,6 +53,7 @@ for (const state of ['active', 'pending-command']) {
     ]);
     expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests
       .filter(r => r.operation === 'work.submit'))).toEqual([]);
+    await expect(page.locator('.runner-status-incident')).toHaveCount(0);
     expect(await page.locator('.workspace > *').evaluateAll(nodes => nodes.map(n => n.className)))
       .toEqual(['workspace-log-area', 'runner-quick-settings', 'composer-area runner-composer', 'hub-activity']);
     expect(await page.locator('.workspace-log-area > *').evaluateAll(nodes => nodes.map(n => n.className)))

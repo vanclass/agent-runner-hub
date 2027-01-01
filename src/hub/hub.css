@@ -40,24 +40,27 @@
 .runner-status-incident {
   border: 1px solid var(--border); border-radius: 8px; background: var(--inset);
 }
-.runner-status-header { position: relative; height: 38px; }
+.runner-status-header { position: relative; min-height: 38px; }
 .runner-status-header button { height: 100%; border: 0; border-radius: 7px; background: transparent; }
 .runner-status-toggle[aria-expanded='true'] { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
 .runner-status-header button:hover { background: var(--hover); }
 .runner-status-header button:focus-visible { outline-offset: -2px; }
 .runner-status-toggle {
   display: flex; align-items: center; gap: 8px; width: 100%; padding: 0 38px 0 10px;
-  text-align: left;
+  text-align: left; min-height: 38px;
 }
 .runner-status-toggle[aria-expanded='true'] { padding-right: 76px; }
 div.runner-status-toggle { height: 100%; }
 .runner-status-header div.runner-status-toggle + .runner-status-dismiss { right: 4px; }
 .runner-status-header div.runner-status-toggle + .runner-status-dismiss::after { display: none; }
-.runner-status-title, .runner-status-summary {
-  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+.runner-status-title, .runner-status-summary, .runner-status-code {
+  min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; padding-block: 6px;
 }
 .runner-status-title { font-weight: 600; }
-.runner-status-code { flex: none; }
+button.runner-status-toggle .runner-status-summary {
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.runner-status-code { flex: 0 1 auto; }
 .runner-status-summary, .runner-status-code { color: var(--muted); font-size: 12px; }
 .runner-status-header svg {
   flex: none; width: 16px; height: 16px; fill: none; stroke: currentColor;

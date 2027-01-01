@@ -91,7 +91,7 @@ export async function applySelections(session: Pick<RunnerSession, 'control' | '
   const fail = (detail: HubText, uncertain = config.uncertain) => {
     const text = msg(launched ? 'tabMenu.copyFailed' : 'tabMenu.restoreFailed', { setting: field, detail });
     if (!problem || uncertain) problem = { state: uncertain ? 'restoration-uncertain' : 'restoration-failed', detail: text };
-    if (session.ownsAssignment(token)) quick.feedback.showCommandDetail(text);
+    if (session.ownsAssignment(token)) quick.feedback.showCommandDetail(text, undefined, uncertain ? 'warning' : 'error');
     return false;
   };
   try {

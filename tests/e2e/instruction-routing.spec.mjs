@@ -144,7 +144,7 @@ for (const submission_only of [true, false]) test('steering confirmation after '
   }, { id: session, confirmed, submission_only });
   await update(false);
   const status = cards.filter({ hasText: submission_only ? 'Input submitted' : 'Input acknowledged' });
-  await expect(status).toHaveCount(1);
+  await expect(status).toHaveCount(0);
   await update(true);
   await expect(status).toHaveCount(0);
   expect((await trace()).work).toEqual(['follow']);

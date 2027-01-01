@@ -25,7 +25,18 @@ export function RunnerComposer({ session }: { session: RunnerSession }) {
   const capability = scope ?? observation?.execution;
   const selection = session.references;
   const ready = session.control.observationFresh && (!scope || !!destination);
+  const needsSelection = ready && text && !foreground && !text.trimStart().startsWith('/')
+    && observation?.execution.work_disposition !== 'dialogue_input' && !session.control.commands.productReady;
+  const guidance = !foreground && (session.quick.initializationFailed && session.initializingMode
+    ? 'assignment.initializeMode' : session.quick.confirmation.pendingConfigInteraction !== undefined
+      ? 'quick.interactionPending' : session.roles.pending || session.quick.confirmation.handoffPending
+        ? 'runtime.control.finishPending' : undefined);
   const controls = <>
+    {guidance && <div className="composer-destination" role="status">{t(guidance)}</div>}
+    {!guidance && needsSelection && (observation?.run_mode === 'design-run' || observation?.run_mode === 'art-run') &&
+      <div className="composer-destination" role="status">
+        {t(observation.run_mode === 'art-run' ? 'quick.artDraft' : 'quick.designDraft')}
+      </div>}
     {scope && <div className="composer-destination" role="status">{destination
       ? t('work.conflictEdit', { id: destination.exec_run_id }) : t('work.scopeUnavailable')}</div>}
     {selection.hasDraft && selection.capable && !foreground &&

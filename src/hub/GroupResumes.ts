@@ -1,3 +1,4 @@
+import { runnerOwnsPresentation } from './runnerSubmission';
 import type { CommandAttempt, RunnerCommands } from './RunnerCommands';
 import type { RunnerControl } from './runnerControl';
 import type { ActivitySample, ActivityStore } from './runnerStructuredActivity';
@@ -139,16 +140,16 @@ export class GroupResumes {
     if (this.requests.get(id) === request) this.changed();
   }
 
-  private finish(request: Request, outcome: 'success' | 'stale' | 'failed', reason?: HubText) {
+  private finish(request: Request, outcome: 'success' | 'stale' | 'failed', reason?: HubText, cancelled = false) {
     request.phase = 'settled';
     if (outcome !== 'failed') request.blockedAt = this.control.snapshot.observationSerial;
     if (!reason) this.notices.remove(request);
-    else this.warn(request, reason);
+    else this.warn(request, reason, cancelled ? 'result' : outcome === 'stale' ? 'warning' : 'error');
   }
 
-  private warn(request: Request, reason: HubText) {
+  private warn(request: Request, reason: HubText, tone: 'warning' | 'error' | 'result' = 'warning') {
     const group = request.offer.work_group_id;
-    this.notices.publish(request, { tone: 'warning', text: msg('executionActivity.groupNotice', { group, reason }) }, true);
+    this.notices.publish(request, { tone, text: msg('executionActivity.groupNotice', { group, reason }) }, true);
   }
 
   observe() {
@@ -192,8 +193,10 @@ export class GroupResumes {
         const reason = msg(stale ? 'executionActivity.staleGroup'
           : cancelled ? 'executionActivity.cancelledGroup' : 'executionActivity.failedGroup');
         if (success) this.finish(request, 'success');
+        else if (!result && runnerOwnsPresentation(reply?.presentation_disposition))
+          this.finish(request, stale ? 'stale' : 'failed');
         else this.finish(request, stale ? 'stale' : 'failed', detail
-          ? msg('executionActivity.groupNotice', { group: reason, reason: detail }) : reason);
+          ? msg('executionActivity.groupNotice', { group: reason, reason: detail }) : reason, cancelled);
         if (stale) void this.control.fresh().catch(() => {});
         continue;
       }

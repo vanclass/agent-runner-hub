@@ -51,14 +51,15 @@ export class RunnerConfigReservations {
     if (previous?.outcome === settlement.outcome) return;
     const source = { outcome: settlement.outcome };
     this.settledActions.set(key, source);
+    if (previous?.outcome === 'uncertain') this.feedback.report('', 'warning', previous);
     if (action.phase !== 'cancelled' && settlement.outcome !== 'completed') {
       const redundant = settlement.outcome === 'failed' ? () => {
         const latest = this.control.config.postRunActions.find(candidate => this.actionKey(candidate) === key);
         return same(latest?.settlement, settlement) && runnerOwnsPresentation(latest?.presentation_disposition);
       } : undefined;
       this.feedback.report(msg(settlement.outcome === 'failed' ? 'quick.reservationFailed' : 'quick.reservationUncertain',
-        { setting: msg(label), code: settlement.evidence }), source, redundant,
-        settlement.outcome === 'uncertain' ? 'warning' : undefined);
+        { setting: msg(label), code: settlement.evidence }), settlement.outcome === 'uncertain' ? 'warning' : 'error',
+        source, redundant);
     }
     if (settlement.outcome !== 'completed') return;
     const { config } = this.control, current = config.settings;

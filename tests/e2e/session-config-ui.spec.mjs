@@ -8,6 +8,30 @@ import { test, expect, useRunnerTestSettings, transport, configure } from './run
 
 useRunnerTestSettings();
 
+test('Quick Settings keeps mixed outcomes separate and retires the original unknown receipt', async ({ page }) => {
+  await page.goto('/');
+  const tones = await page.evaluate(async () => {
+    const { RunnerStatusNotifications } = await import('/src/hub/RunnerStatusNotifications.ts');
+    const { RunnerQuickConfig } = await import('/src/hub/RunnerQuickConfig.ts');
+    const notices = new RunnerStatusNotifications();
+    const quick = new RunnerQuickConfig({ config: { providerRevision: 1 } }, () => {}, () => true, () => {},
+      undefined, undefined, notices);
+    const receipt = { state: 'outcome-unknown', operation: 'session_config.apply' };
+    const application = { receipt, verification: 'unknown' };
+    quick.presentApplication(application);
+    const id = notices.entries[0].id;
+    Object.assign(application, { verification: 'verified', receipt: { ...receipt, state: 'failure' },
+      result: { apply_status: 'partial', results: [
+        { setting: 'automatic_art_director', outcome: 'success' },
+        { setting: 'model', outcome: 'failed', code: 'MODEL_DENIED' },
+        { setting: 'automatic_language_director', outcome: 'not_attempted' },
+      ] } });
+    quick.observeApplications();
+    return [notices.entries[0].id === id, ...notices.entries.map(e => e.tone), JSON.stringify(notices.entries).includes('MODEL_DENIED')];
+  });
+  expect(tones).toEqual([true, 'warning', 'result', 'result', 'error', true]);
+});
+
 const composer = page => page.locator('textarea[data-instruction]');
 
 const send = page => composer(page).press('Enter');
@@ -194,7 +218,7 @@ test('session submission uses confirmed Quick Settings on its own tab', async ({
     model: { id: 'm2', reasoning_effort: 'high' }, service_tier: 'fast', run_mode: 'direct-run', root: 'C:/explicit-root' });
   expect(submitted.applies).toEqual(before.tabs[0].applies);
   expect(submitted.requests.filter(r => r.operation === 'work.submit')).toEqual([
-    { operation: 'work.submit', api_version: 1, instruction: 'exact once\n안녕 🌍' },
+    { operation: 'work.submit', api_version: 1, instruction: 'exact once\n안녕 🌍', reference_ids: [] },
   ]);
   expect(peer.applies).toEqual([]);
   expect(peer.requests.filter(r => r.operation === 'work.submit')).toEqual([]);
@@ -985,7 +1009,7 @@ test('session foreground ownership delivers the answer via PTY without queuing W
   expect(await writes()).toEqual([['pty-1', '\x1b[200~foreground answer\x1b[201~']]);
 });
 
-test('session registration receipt suffices before API work', async ({ page }) => {
+test('session fresh submission checks inventory and sends the registered reference once', async ({ page }) => {
   await open(page, { clipboard: true });
   await drop(page, ['/fixture/image.png']);
   await expect(page.locator('.attachment-chip')).toContainText('image.png');
@@ -999,7 +1023,8 @@ test('session registration receipt suffices before API work', async ({ page }) =
   expect(registration.receipts).toHaveLength(1); expect(registration.inventory).toHaveLength(1);
   expect(registration.receipts[0].registrationStatus).toBe('registered');
   expect(registration.inventory[0].reference_id).toBe(registration.receipts[0].reference.reference_id);
-  expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests.filter(r => r.operation === 'work.submit'))).toHaveLength(1);
-  expect(await page.evaluate(() => window.__nativeFixture.referenceRequests.filter(r => r.request.operation === 'references.list').length)).toBe(0);
+  expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests
+    .filter(r => r.operation === 'work.submit').map(r => r.reference_ids))).toEqual([[registration.inventory[0].reference_id]]);
+  expect(await page.evaluate(() => window.__nativeFixture.referenceRequests.filter(r => r.request.operation === 'references.list').length)).toBe(1);
   expect(await page.evaluate(() => window.__nativeFixture.writes)).toEqual([]);
 });

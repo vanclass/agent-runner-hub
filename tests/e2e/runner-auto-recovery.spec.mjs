@@ -554,7 +554,7 @@ test('a disconnected live tab keeps its Runner until genuine exit', async ({ pag
   await expect(page.locator('.runner-output-diagnostic')).toContainText('Runner control is unavailable');
   const recover = page.getByRole('button', { name: 'Recover', exact: true });
   await expect(recover).toHaveCount(0);
-  await expect(page.locator('.runner-row .status-dot')).toHaveClass('status-dot idle');
+  await expect(page.locator('.runner-row .status-dot')).toHaveClass('status-dot unknown');
   expect((await terminal(page)).identity.session).toBe(session);
   expect(await page.evaluate(() => window.__nativeFixture.closed)).not.toContain(session);
   await page.evaluate(id => window.__nativeFixture.exit(id, 31), session);
@@ -752,8 +752,12 @@ test('legacy crash, truncation and replacement evidence retire independently', a
   await expect(notices).toHaveCount(3);
   await expect(notices.nth(1)).toHaveAttribute('data-tone', 'warning');
   const dismiss = async position => {
-    await notices.nth(position).locator('.runner-status-toggle').click();
-    await notices.nth(position).locator('.runner-status-dismiss').click();
+    const card = notices.nth(position);
+    await expect(card.locator('.runner-status-chevron, .runner-status-detail')).toHaveCount(0);
+    const button = card.locator('.runner-status-dismiss');
+    await button.focus();
+    await expect(button).toBeFocused();
+    await button.press('Enter');
   };
   await dismiss(1);
   expect((await saved(page)).tabs[0].incidents.map(incident => incident.kind)).toEqual(['termination', 'replacement']);
@@ -1081,7 +1085,7 @@ test('late replay refines its own incident without retiring unrelated notices', 
       recovery.presentNotices(stack, true);
       return stack.entries.map(e => e.id);
     };
-    stack.publish({}, { text: 'retry' });
+    stack.publish({}, { tone: 'error', text: 'retry' });
     const [a, b] = targets;
     const initial = show(a);
     const both = show(b, { disposition: 'failed' });

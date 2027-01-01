@@ -361,7 +361,6 @@ export class SingleEntry {
         submission.selection!.dispose();
         session.release(token);
         this.detail = msg(verifiedMode === 'art-run' ? 'quick.artDraft' : 'quick.designDraft');
-        session.showDiagnostic(this.detail);
         return;
       }
       submission.input!.connection = connection;

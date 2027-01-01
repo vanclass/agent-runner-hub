@@ -484,7 +484,7 @@ test('Individual WG3 resume keeps WG7 live and correlates guarded outcomes', asy
   await commit(page, group('WG3', 'failed'));
   await push({ groups: [], results: [failure] });
   await push({ groups: [], results: [failure] });
-  await expect(page.getByRole('button', { name: /WG3.*Checkpoint failed/ })).toHaveCount(1);
+  await expect(page.locator('.runner-status-incident').filter({ hasText: /WG3.*Checkpoint failed/ })).toHaveAttribute('data-tone', 'error');
   await expect(play).toHaveCount(0);
   await push({ groups: [{ ...offer, target: 'opaque.B' }], results: [failure] });
   await expect(play).toHaveAttribute('title', 'WG3 재개 시도');
@@ -494,7 +494,7 @@ test('Individual WG3 resume keeps WG7 live and correlates guarded outcomes', asy
   const priorReads = await refreshes();
   await push({ groups: [], receipt: { state: 'rejected', code: 'ISSUE_RUN_RESUME_TARGET_CHANGED',
     diagnostics: ['Refresh required'] } });
-  await expect(page.getByRole('button', { name: /WG3.*Refresh required/ })).toBeVisible();
+  await expect(page.locator('.runner-status-incident').filter({ hasText: /WG3.*Refresh required/ })).toHaveAttribute('data-tone', 'warning');
   await expect.poll(refreshes).toBeGreaterThan(priorReads);
   await expect(play).toHaveCount(0);
   await push({ groups: [{ ...offer, target: 'opaque.C' }] });
@@ -503,7 +503,7 @@ test('Individual WG3 resume keeps WG7 live and correlates guarded outcomes', asy
   await push({ groups: [], receipt: accepted });
   await push({ groups: [], results: [{ ...failure, resume_target: 'opaque.C',
     live_resume_outcome: 'cancelled', actual_result: 'Pause requested' }] });
-  await expect(page.getByRole('button', { name: /WG3.*Pause requested/ })).toBeVisible();
+  await expect(page.locator('.runner-status-incident').filter({ hasText: /WG3.*Pause requested/ })).toHaveAttribute('data-tone', 'result');
   await expect(wg).not.toContainText('재개 요청');
   expect(await sent()).toHaveLength(3);
 });
@@ -609,7 +609,7 @@ test('Individual WG3 reconciles uncertain delivery without replaying retained re
     { ...prior, actual_result: 'Dispatch declined', live_resume_outcome: 'rejected' },
     { ...prior, resume_target: 'another', actual_result: 'Different target' },
   ] } });
-  await expect(page.getByRole('button', { name: /WG3.*Dispatch declined/ })).toHaveCount(1);
+  await expect(page.locator('.runner-status-incident').filter({ hasText: /WG3.*Dispatch declined/ })).toHaveAttribute('data-tone', 'error');
   await expect(page.getByRole('button', { name: /Different target/ })).toHaveCount(0);
   expect(await page.evaluate(() => window.requests.length)).toBe(1);
 });

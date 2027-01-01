@@ -4,6 +4,53 @@ import { test, expect, useRunnerTestSettings, transport, configure, createPrepar
 
 useRunnerTestSettings();
 
+test('Runner dispositions keep independent Hub decoding evidence', async ({ page }) => {
+  await page.goto('/');
+  const entries = await page.evaluate(async () => {
+    const { presentSubmission } = await import('/src/hub/runnerSubmission.ts');
+    const { RunnerStatusNotifications } = await import('/src/hub/RunnerStatusNotifications.ts');
+    const notices = new RunnerStatusNotifications();
+    const control = { work: { delivery: () => 'rejected' } };
+    for (const disposition of ['silent', 'runner_published']) {
+      const receipt = { notSent: false, submission: { code: 'OWNER_REASON', presentation_disposition: disposition } };
+      presentSubmission(notices, control, receipt, 'test');
+      receipt.status = { decodeError: 'Hub status decoding failed ' + disposition };
+      presentSubmission(notices, control, receipt, 'test');
+      presentSubmission(notices, control, receipt, 'test');
+    }
+    notices.reconcilePresentation();
+    return notices.entries.map(e => [e.tone, e.text]);
+  });
+  expect(entries).toEqual([['error', 'Hub status decoding failed silent'],
+    ['error', 'Hub status decoding failed runner_published']]);
+});
+
+test('Run initiation uncertainty follows its invocation through settlement and dismissal', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { RunnerTypedRun } = await import('/src/hub/RunnerTypedRun.ts');
+    const { RunnerStatusNotifications } = await import('/src/hub/RunnerStatusNotifications.ts');
+    const notices = new RunnerStatusNotifications();
+    notices.bindDismissal(() => true);
+    const runs = new RunnerTypedRun(() => ({ snapshot: { features: { generation: 1 } } }));
+    const project = (id, initiation_status, outcome_unknown) => {
+      runs.observations.set(id, { invocation_request_id: id, initiation_status, outcome_unknown, code: 'START_FAILED' });
+      runs.presentInitiations(notices);
+    };
+    for (const id of [1, 2, 3]) {
+      runs.attempts.add({ identity: { generation: 1 }, admission: { id }, settlement: { state: 'accepted' } });
+      project(id, 'not_started', true);
+    }
+    const before = notices.entries;
+    notices.dismiss(before[2].id);
+    project(3, 'not_started', true);
+    project(1, 'started', false);
+    project(2, 'not_started', false);
+    return [before.map(e => e.tone), notices.entries.map(e => [e.id === before[1].id, e.tone, e.status])];
+  });
+  expect(result).toEqual([['warning', 'warning', 'warning'], [[true, 'error', 'START_FAILED']]]);
+});
+
 test('Idle unknown Work cannot schedule restart and exact not_started restores Restart', async ({ page }) => {
   const id = await setup(page, 1, { workMode: 'dispatch' });
   await draft(page).fill('First instruction');
@@ -81,7 +128,7 @@ test('Runner tab menu follows visible enabled Run with a typed transport except 
 for (const [fault, detail] of [
   ['held', 'Runner accepted the Run request.'],
   ['rejected', 'Runner rejected or failed the request: /run'],
-  ['outcome-unknown', 'Run delivery is unconfirmed'],
+  ['outcome-unknown', 'Delivery outcome unknown: RUN_UNAVAILABLE'],
 ]) test(`Runner tab menu Run preserves the composer after ${fault} delivery`, async ({ page }) => {
   const background = fault === 'held';
   await setup(page, background ? 2 : 1, { brief: 'accepted', runResult: background ? 'pending' : fault });
@@ -1628,6 +1675,7 @@ test('IssueRun interim report in Korean preserves pending decisions and reconcil
   await openTabMenu(row(page));
   await expect(report).toHaveText('중간 보고서 작성');
   await report.click();
+  await expect(page.locator('.runner-status-incident')).toHaveCount(0);
   await expect.poll(() => commandLog(page)).toEqual([{ id, command: '/report' }]);
   await state(page, { receipt: null, result: { state: 'outcome-unknown', phase: 'queued', code: 'CONTROL_COMPLETION_TIMEOUT' } });
   await openTabMenu(row(page));
@@ -1636,6 +1684,7 @@ test('IssueRun interim report in Korean preserves pending decisions and reconcil
   await state(page, { receipt: 'SUCCESS', result: { issueRunId: 'ir-199', reportId: 'late', code: null } });
   await openTabMenu(row(page));
   await expect(report).toBeVisible();
+  await expect(page.locator('.runner-status-incident')).toHaveCount(0);
   expect(await commandLog(page)).toEqual([{ id, command: '/report' }]);
 });
 
@@ -1709,6 +1758,28 @@ async function issueControlState(page, { revision, pause, ownership, ...availabi
   }, { revision, pause, ownership, availability });
 }
 
+test('IssueRun keeps a queued Resume silent while the composer delivers the Korean answer', async ({ page }) => {
+  const id = await setup(page);
+  await advertiseRun(page);
+  await issueControlState(page, { revision: 1, pause: 'paused', ownership: 'absent', resume: true });
+  await page.evaluate(async () => (await import('/src/hub/i18n.ts')).i18n.changeLanguage('ko'));
+  await tabAction(row(page), 'resume');
+  await expect.poll(() => commandLog(page)).toEqual([{ id, command: '/resume' }]);
+  await state(page, { foreground: true, receipt: null, result: { state: 'queued', phase: 'queued' } });
+  const input = page.locator('.runner-composer textarea');
+  await input.fill('2번으로 진행한다');
+  await input.press('Enter');
+  await expect.poll(() => page.evaluate(id => window.__nativeFixture.writes
+    .filter(write => write.id === id).map(write => new TextDecoder().decode(Uint8Array.from(write.bytes))).join(''), id))
+    .toContain('2번으로 진행한다');
+  await expect(page.locator('.runner-status-incident')).toHaveCount(0);
+  await state(page, { foreground: false, receipt: 'SUCCESS', result: { executionCompleted: false } });
+  await issueControlState(page, { revision: 2, pause: 'inactive', ownership: 'present', resume: false });
+  await expect(row(page).locator('.status-dot.running')).toBeVisible();
+  await expect(page.locator('.runner-status-incident')).toHaveCount(0);
+  await expect(input).toHaveValue('');
+});
+
 test('IssueRun controls reconcile a timed-out pause and an accepted Resume against Runner evidence', async ({ page }) => {
   const id = await setup(page, 2), target = row(page);
   await advertiseRun(page);
@@ -1720,10 +1791,13 @@ test('IssueRun controls reconcile a timed-out pause and an accepted Resume again
   await item('interrupt').click();
   await page.getByRole('dialog', { name: 'Interrupt active work?' }).getByRole('button', { name: 'Yes' }).click();
   await expect.poll(() => commandLog(page)).toEqual([{ id, command: '/interrupt' }]);
-  const notice = page.locator('.runner-output-diagnostic');
-  await expect(notice).toContainText('Command submitted through authenticated control');
+  const notice = page.locator('.runner-status-incident');
+  await expect(notice).toHaveCount(0);
   await state(page, { receipt: null, result: { state: 'outcome-unknown', phase: 'queued', code: 'CONTROL_COMPLETION_TIMEOUT' } });
   await expect(notice).toContainText('CONTROL_COMPLETION_TIMEOUT');
+  await expect(notice).toHaveAttribute('data-tone', 'warning');
+  await expect(notice.locator('.runner-status-chevron, .runner-status-detail')).toHaveCount(0);
+  await expect(notice.locator('.runner-status-dismiss')).toBeVisible();
   await issueControlState(page, { revision: 2, pause: 'paused', ownership: 'absent', run: false, resume: true, interrupt: false });
   await openTabMenu(target);
   await expect(item('resume')).toHaveCount(0);
@@ -1731,8 +1805,7 @@ test('IssueRun controls reconcile a timed-out pause and an accepted Resume again
   await page.keyboard.press('Escape');
   await issueControlState(page, { revision: 2, pause: 'pending', ownership: 'present', resume: false });
   await state(page, { receipt: 'WAITING_USER_COMMAND', result: { code: null, userPauseStatus: 'pending' } });
-  await expect(notice).toHaveText(/Suspension is pending/);
-  await expect(notice).not.toContainText('CONTROL_COMPLETION_TIMEOUT');
+  await expect(notice).toHaveCount(0);
   await expect(target.locator('.status-dot.running')).toBeVisible();
   await issueControlState(page, { revision: 3, pause: 'paused', ownership: 'absent', resume: true });
   await expect(notice).toHaveCount(0);
@@ -1741,7 +1814,7 @@ test('IssueRun controls reconcile a timed-out pause and an accepted Resume again
   // Make the next observation non-authoritative, even if its command list enables Resume.
   await issueControlState(page, { revision: 4, pause: 'inactive', ownership: 'unknown', resume: true });
   await state(page, { receipt: 'SUCCESS', result: { executionCompleted: false } });
-  await expect(notice).toContainText('Execution completion is still pending');
+  await expect(notice).toHaveCount(0);
   await openTabMenu(target);
   await expect(item('resume')).toHaveCount(0);
   await issueControlState(page, { revision: 5, pause: 'inactive', ownership: 'present', resume: false, interrupt: true });
@@ -1778,7 +1851,7 @@ test('IssueRun lost admission resolves only on its own ticket and keeps Runner f
   expect(await commandLog(page)).toEqual([{ id, command: '/resume' }]);
   await issueControlState(page, { revision: 3, pause: 'inactive', ownership: 'present', interrupt: true });
   await state(page, { receipt: null, result: { state: 'queued', phase: 'queued' } });
-  await expect(notice).toContainText('Command submitted through authenticated control');
+  await expect(notice).toHaveCount(0);
   await expect(menu.locator('[data-context-item="interrupt"]')).toBeVisible();
   await expect(resume).toHaveCount(0);
   await state(page, { receipt: null, result: { state: 'outcome-unknown', phase: 'queued', code: 'CONTROL_COMPLETION_TIMEOUT' } });

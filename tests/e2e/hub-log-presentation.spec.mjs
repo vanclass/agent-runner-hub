@@ -2,6 +2,7 @@ import { test, expect } from '../../.project-config/managed/web-app-testing/fixt
 test.use({ timezoneId: 'Asia/Seoul' });
 async function mount(page, count = 450, loading = false) {
   await page.goto('/');
+  await page.locator('#app .hub-log').waitFor({ state: 'attached' });
   await page.evaluate(async ({ count, loading }) => {
     const resources = performance.getEntriesByType('resource').map(e => e.name);
     const { default: React } = await import(resources.find(u => /\/react\.js\?/.test(u)));

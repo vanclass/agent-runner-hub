@@ -362,6 +362,7 @@ for (const mode of ['failed', 'unconfirmed']) {
     expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(before);
     await expect(page.getByRole('button', { name: /Dismiss retained log|Retry (Runner )?termination/i })).toHaveCount(0);
     const incident = page.locator('.runner-output-diagnostic').last();
+    await expect(incident).toHaveAttribute('data-tone', mode === 'failed' ? 'error' : 'warning');
     if (mode === 'failed') {
       await incident.locator('.runner-status-toggle').click();
       await expect(incident.locator('.runner-status-detail')).toContainText('fixture exact termination failed');

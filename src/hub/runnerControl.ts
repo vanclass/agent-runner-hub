@@ -181,7 +181,7 @@ export class RunnerControl {
     const text = this.observationDiagnostic;
     if (!text || state !== 'ready') return;
     return { text, key: JSON.stringify([presentationGeneration, runnerSessionId, features?.generation,
-      observationFailure?.requestId]), tone: observationFailure?.status === 'timeout' ? 'warning' as const : undefined };
+      observationFailure?.requestId]), tone: observationFailure?.status === 'timeout' ? 'warning' as const : 'error' as const };
   }
   get communicationDiagnostic(): HubText {
     const { state, detail } = this.snapshot;

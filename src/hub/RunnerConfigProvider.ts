@@ -28,11 +28,13 @@ export class RunnerConfigProvider {
     if (assignment === undefined) this.control.assignmentLocked = true;
     if (explicit) this.feedback.changing = true;
     this.feedback.detail = ''; this.feedback.changed();
+    let tone: 'error' | 'warning' = 'error';
     let redundant: (() => boolean) | undefined;
     try {
       const result = await config.selectProvider(agentId, action);
       if (!result) { this.feedback.detail = config.error || msg('config.notSent'); return; }
       if (!result.confirmed) {
+        if (result.receipt?.state === 'outcome-unknown' || result.confirmations?.length) tone = 'warning';
         const parts = [result.code, result.reason, ...result.confirmations ?? []].filter(Boolean);
         if (result.confirmations?.length) parts.push(tr(msg('quick.openCommand', { command: '/provider' })));
         this.feedback.detail = parts.join('\n') || msg('config.requestFailed', { code: 'CONFIG_PROVIDER_REJECTED' });
@@ -49,7 +51,7 @@ export class RunnerConfigProvider {
       return true;
     } catch (reason) { this.feedback.detail = errorText(reason); }
     finally {
-      if (explicit && assignment === undefined) this.feedback.report(this.feedback.detail, undefined, redundant);
+      if (explicit && assignment === undefined) this.feedback.report(this.feedback.detail, tone, undefined, redundant);
       this.feedback.changing = false;
       if (assignment === undefined) this.control.assignmentLocked = false;
       this.feedback.changed();

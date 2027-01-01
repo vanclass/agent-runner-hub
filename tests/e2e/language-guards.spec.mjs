@@ -7,14 +7,14 @@ test('Repeated observation failures resolve in the originating tab only', async 
     const { RunnerStatusNotifications } = await import('/src/hub/RunnerStatusNotifications.ts');
     const tab = () => {
       const notifications = new RunnerStatusNotifications();
-      const control = { snapshot: { state: 'ready', observation: { run_mode: 'design-run' } } };
+      const control = { attachments: { draftKey: '' }, snapshot: { state: 'ready', observation: { run_mode: 'design-run' } } };
       const host = { read: () => ({ connected: true, view: { status: 'running', draft: 'Keep' } }),
         changed() {}, patch() {} };
       const submission = new RunnerTabSubmission(control, {}, {}, { notifications }, {}, {}, host);
       return { notifications, control, submission };
     };
     const a = tab(), b = tab();
-    a.notifications.publish({}, { text: 'Unrelated' });
+    a.notifications.publish({}, { tone: 'error', text: 'Unrelated' });
     for (const { submission } of [a, b, a, b]) await submission.submit(false, false);
     const sizes = () => [a.notifications.entries.length, b.notifications.entries.length];
     const before = sizes();

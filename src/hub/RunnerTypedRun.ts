@@ -86,6 +86,7 @@ export class RunnerTypedRun {
     }
   }
   private readonly attempts = new Set<Attempt>();
+  private readonly uncertainStarts = new Map<Attempt, object>();
   private latest?: Attempt;
   private matchesRegistration(run: RunObservation) {
     const observation = this.current().snapshot.observation;
@@ -314,6 +315,7 @@ export class RunnerTypedRun {
       this.statusError = undefined;
       this.latest?.design?.check?.finish(msg('runtime.session.runUnverified'));
       this.observations.clear();
+      this.uncertainStarts.clear();
       this.runSubscription = undefined;
       this.needsReconciliation = false;
     }
@@ -394,7 +396,7 @@ export class RunnerTypedRun {
     if (diagnostic && this.latest?.settlement?.state === 'accepted')
       notifications.publish(this, { text: diagnostic, tone: 'warning' }, true);
     else notifications.remove(this);
-    for (const attempt of this.attempts) {
+    for (const attempt of [...this.attempts, ...this.uncertainStarts.keys()]) {
       if (attempt.settlement?.state !== 'accepted') continue;
       const connected = attempt.identity.generation === snapshot.features?.generation;
       const id = attempt.admission?.id;
@@ -402,19 +404,24 @@ export class RunnerTypedRun {
       if (attempt.design && (this.designBlocked || attempt.design.retired)) continue;
       if (connected && snapshot.state !== 'disconnected' && (!run || run.initiation_status === 'pending')) continue;
       this.attempts.delete(attempt);
+      const source = this.uncertainStarts.get(attempt) ?? {};
       if (!run || run.initiation_status === 'pending' || run.outcome_unknown) {
-        notifications.publish({}, { text: msg('runtime.session.runStartUnconfirmed'), tone: 'warning' });
-      } else if (run.initiation_status === 'not_started' && !(attempt.design && run.user_input_required)
+        if (connected && id !== undefined) this.uncertainStarts.set(attempt, source);
+        notifications.publish(source, { text: msg('runtime.session.runStartUnconfirmed'), tone: 'warning' });
+        continue;
+      }
+      this.uncertainStarts.delete(attempt);
+      if (run.initiation_status === 'not_started' && !(attempt.design && run.user_input_required)
         && !runnerOwnsPresentation(run.presentation_disposition)) {
-        notifications.publish({}, {
-          text: msg('runtime.session.runNotStarted'), status: run.code || run.owner_status,
+        notifications.publish(source, {
+          tone: 'error', text: msg('runtime.session.runNotStarted'), status: run.code || run.owner_status,
         }, undefined, () => {
           const latest = this.observation(run.invocation_request_id);
           return attempt.identity.generation === this.current().snapshot.features?.generation
             && latest?.initiation_status === 'not_started' && latest.code === run.code
             && latest.owner_status === run.owner_status && runnerOwnsPresentation(latest.presentation_disposition);
         });
-      }
+      } else notifications.remove(source);
     }
   }
 

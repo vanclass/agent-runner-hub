@@ -142,7 +142,7 @@ export class RunnerTabSubmission {
     const condition = this.blocked.get(operation) ?? { resolved };
     this.blocked.set(operation, condition);
     this.presentation.notifications.publish(condition,
-      { text: msg('lifecycle.submissionBlocked', { reason: reason.text }) }, true);
+      { tone: 'warning', text: msg('lifecycle.submissionBlocked', { reason: reason.text }) }, true);
     this.host.changed();
   }
 
@@ -150,7 +150,7 @@ export class RunnerTabSubmission {
     const { disposed, view } = this.host.read();
     if (!disposed && !this.process.exited && !view.closing && view.status !== 'failed') {
       const detail = msg('lifecycle.submissionBlocked', { reason: errorText(reason) });
-      this.presentation.notifications.publish(input ?? {}, { text: detail });
+      this.presentation.notifications.publish(input ?? {}, { tone: 'error', text: detail });
       if (!input) this.latestTicket = undefined;
       if (input?.ticket === this.latestTicket) this.update({ detail });
       else this.host.changed();

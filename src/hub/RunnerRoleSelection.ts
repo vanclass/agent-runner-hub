@@ -101,7 +101,7 @@ export class RunnerRoleSelection {
         || live.subagent_run_id || live.invocation_id) throw new HubError(msg('quick.reviewAgain'));
       return true;
     } catch (error) {
-      if (current()) this.quick.feedback.report(errorText(error));
+      if (current()) this.quick.feedback.report(errorText(error), 'error');
       return false;
     } finally {
       this.selection = undefined;

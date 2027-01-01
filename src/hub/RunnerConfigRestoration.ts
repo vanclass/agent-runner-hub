@@ -125,7 +125,7 @@ export class RunnerConfigRestoration {
       this.restoring = false;
       this.finished = true;
       this.feedback.detail = latest ? failure : '';
-      if (this.feedback.detail) this.feedback.report(this.feedback.detail);
+      if (this.feedback.detail) this.feedback.report(this.feedback.detail, 'error');
       this.feedback.changed();
     }
   }

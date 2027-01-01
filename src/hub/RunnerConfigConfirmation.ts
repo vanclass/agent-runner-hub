@@ -8,6 +8,7 @@ import { isUnboundTarget } from './runnerConfigDefaults';
 
 export class RunnerConfigConfirmation {
   interactionBusy = false;
+  private readonly unconfirmed = new Set<CommandAttempt>();
   private continuation?: { command: string; attempt: CommandAttempt; provider: string | undefined };
 
   constructor(private readonly control: Pick<QuickConfigSession, 'snapshot' | 'config' | 'commands'
@@ -60,35 +61,58 @@ export class RunnerConfigConfirmation {
     this.interactionBusy = true; this.feedback.changed();
     try {
       const attempt = await this.control.commands.command(command, stillAvailable);
-      if (attempt.admission.state !== 'submitted') throw new HubError(attempt.admission.state === 'not-sent'
-        ? msg('runtime.entry.unsent', { reason: attempt.admission.detail })
-        : msg('quick.outcome', { status: msg('config.receiptUnknown'), code: attempt.admission.detail }));
+      if (attempt.admission.state !== 'submitted') {
+        const unsent = attempt.admission.state === 'not-sent';
+        this.feedback.report(unsent ? msg('runtime.entry.unsent', { reason: attempt.admission.detail })
+          : msg('quick.outcome', { status: msg('config.receiptUnknown'), code: attempt.admission.detail }),
+        unsent ? 'error' : 'warning', attempt);
+        return;
+      }
       this.continuation = { command, attempt, provider };
       this.observeConfigInteraction();
       return attempt.state === 'pending' || attempt.result?.state === 'accepted';
-    } catch (reason) { this.feedback.report(errorText(reason)); }
+    } catch (reason) { this.feedback.report(errorText(reason), 'error'); }
     finally { this.interactionBusy = false; this.feedback.changed(); }
   }
 
   observeConfigInteraction() {
+    for (const attempt of this.unconfirmed) {
+      if (attempt.state === 'unknown' || attempt.state === 'pending') continue;
+      this.unconfirmed.delete(attempt);
+      this.presentResult(attempt);
+    }
     const continuation = this.continuation;
     if (!continuation || continuation.attempt.state === 'pending') return;
     this.continuation = undefined;
-    const result = continuation.attempt.result;
+    if (continuation.attempt.state === 'unknown') this.unconfirmed.add(continuation.attempt);
+    if (!this.presentResult(continuation.attempt)) return;
+    this.confirmSelection(continuation);
+  }
+
+  private presentResult(attempt: CommandAttempt) {
+    const result = attempt.result;
     const detail = featureDetail(result);
-    if (continuation.attempt.state === 'unknown') {
+    if (attempt.state === 'unknown') {
       this.feedback.report(detail && !runnerOwnsPresentation(result?.presentation_disposition)
-        ? msg('quick.outcome', { status: msg('config.receiptUnknown'), code: detail }) : msg('config.receiptUnknown'));
+        ? msg('quick.outcome', { status: msg('config.receiptUnknown'), code: detail }) : msg('config.receiptUnknown'), 'warning', attempt);
       return;
     }
     if (result?.state !== 'accepted' || result.ownerStatus === 'CANCELLED') {
-      this.feedback.report(continuation.attempt.state === 'not-sent'
+      this.feedback.report(attempt.state === 'not-sent'
         ? detail ? msg('runtime.entry.unsent', { reason: detail }) : msg('config.notSent')
-        : msg('config.requestFailed', { code: detail || result?.ownerStatus || 'INTERACTION_CANCELLED' }),
-      continuation.attempt, () => continuation.attempt.state !== 'not-sent'
-        && runnerOwnsPresentation(continuation.attempt.result?.presentation_disposition));
+        : result?.ownerStatus === 'CANCELLED'
+          ? detail ? msg('quick.outcome', { status: msg('quick.cancelled'), code: detail }) : msg('quick.cancelled')
+          : msg('config.requestFailed', { code: detail || result?.ownerStatus || 'INTERACTION_CANCELLED' }),
+      result?.ownerStatus === 'CANCELLED' ? 'result' : 'error',
+      attempt, () => attempt.state !== 'not-sent'
+        && runnerOwnsPresentation(attempt.result?.presentation_disposition));
       return;
     }
+    this.feedback.report('', 'result', attempt);
+    return true;
+  }
+
+  private confirmSelection(continuation: NonNullable<RunnerConfigConfirmation['continuation']>) {
     if (continuation.provider !== this.control.config.observedAgentId)
       this.selections()?.synchronizeProvider(this.control.config);
     else if (continuation.command === '/clear') {
@@ -96,7 +120,7 @@ export class RunnerConfigConfirmation {
         if (this.targetUnset) this.selections()?.synchronizeConfirmed(this.control.config, { target: '' });
       };
       if (this.control.observationFresh) update();
-      else void this.control.fresh(true).then(update, reason => this.feedback.report(errorText(reason)));
+      else void this.control.fresh(true).then(update, reason => this.feedback.report(errorText(reason), 'error'));
     }
   }
 

@@ -169,7 +169,7 @@ export class RunnerReplacement {
     if (!this.owns(replacement)) return;
     if (typeof outcome === 'object' && !outcome.state.startsWith('restoration-')
       && !replacement.replacementProblem && !replacement.recoveryFailureDetail)
-      replacement.showDiagnostic(outcome.detail);
+      replacement.showDiagnostic(outcome.detail, outcome.state === 'unconfirmed' ? 'warning' : 'error');
   }
   private finishReplacement(replacement: RunnerSession, outcome: RestartOutcome, manual: boolean) {
     if (manual) {
@@ -178,8 +178,9 @@ export class RunnerReplacement {
         replacement.quick.restoration.finish();
         // A ready Runner retires its launch notice. An unrestored context stays actionable.
         if (replacement.view.status === 'running' && !replacement.recoveryFailureDetail)
-          if (outcome.state.startsWith('restoration-')) replacement.showDiagnostic(outcome.detail);
-          else replacement.showCrashRecoveryFailure(outcome.detail);
+          if (outcome.state.startsWith('restoration-'))
+            replacement.showDiagnostic(outcome.detail, outcome.state === 'restoration-uncertain' ? 'warning' : 'error');
+          else replacement.showCrashRecoveryFailure(outcome.detail, outcome.state === 'unconfirmed');
       } else replacement.confirmCrashRecovery();
       this.changed(replacement);
     } else if (typeof outcome !== 'object' && replacement.tab.manualRecoveryRequired

@@ -34,8 +34,9 @@ export class QuickConfigFeedback {
   constructor(private readonly connection: Pick<QuickConfigSession, 'snapshot'>, readonly changed: () => void,
     private readonly notifications?: RunnerStatusNotifications) {}
 
-  report(text: HubText, source: object = {}, redundant?: () => boolean, tone?: 'warning') {
+  report(text: HubText, tone: 'error' | 'warning' | 'result', source: object = {}, redundant?: () => boolean) {
     if (text && !redundant?.()) this.notifications?.publish(source, { text, tone }, undefined, redundant);
+    else this.notifications?.remove(source);
   }
 
   get available() { return !this.unavailableReason; }
@@ -44,8 +45,8 @@ export class QuickConfigFeedback {
     return state === 'ready' ? '' : msg(state === 'connecting' ? 'quick.connecting' : 'runtime.control.unavailable');
   }
 
-  showCommandDetail(detail: HubText, source?: object) {
-    this.report(detail, source);
+  showCommandDetail(detail: HubText, source?: object, tone: 'error' | 'warning' = 'error') {
+    this.report(detail, tone, source);
     this.changed();
   }
 }
@@ -156,8 +157,7 @@ export class RunnerQuickConfig {
     const fail = () => {
       if (!current()) return;
       attempt.failed = true;
-      if (product) this.feedback.changed();
-      else this.feedback.showCommandDetail(msg('assignment.initializeMode'));
+      this.feedback.changed();
     };
     void config.serializeSelection(async () => {
       if (!current()) return;
@@ -228,7 +228,7 @@ export class RunnerQuickConfig {
 
   rejectBeforeDispatch(detail: HubText, assigned = false) {
     this.feedback.detail = detail;
-    if (!assigned) this.feedback.report(detail);
+    if (!assigned) this.feedback.report(detail, 'error');
     this.feedback.changed();
   }
 
@@ -238,7 +238,7 @@ export class RunnerQuickConfig {
     if (assignment !== undefined) return this.applySelection(desired, modelProvider, assignment);
     this.restoration.finish();
     if (this.confirmation.pendingConfigInteraction !== undefined) {
-      this.feedback.showCommandDetail(msg('quick.interactionPending'));
+      this.feedback.changed();
       return Promise.resolve({ failure: { status: 'unavailable' } } as const);
     }
     const selection = copy(desired);
@@ -279,6 +279,7 @@ export class RunnerQuickConfig {
     this.feedback.changing = true;
     this.feedback.detail = ''; this.feedback.changed();
     let applied = false;
+    let planTone: 'warning' | 'error' = 'error';
     let planRedundant: (() => boolean) | undefined;
     try {
       if (modelProvider && modelProvider !== (config.reservedProvider ?? config.observedAgentId))
@@ -288,6 +289,7 @@ export class RunnerQuickConfig {
       const planOutcome = await config.createPlan();
       const plan = config.plan;
       const planReceipt = config.progress;
+      if (planOutcome === 'outcome-unknown' || plan?.plan_status === 'confirmation_required') planTone = 'warning';
       planRedundant = () => !planReceipt?.decodeError && runnerOwnsPresentation(planReceipt?.presentation_disposition
         ?? plan?.presentation_disposition);
       if (planOutcome !== 'accepted' && planOutcome !== 'rejected') {
@@ -393,7 +395,7 @@ export class RunnerQuickConfig {
       return { failure: { status: 'failed' } } as const;
     }
     finally {
-      if (assignment === undefined && !applied) this.feedback.report(this.feedback.detail, undefined, planRedundant);
+      if (assignment === undefined && !applied) this.feedback.report(this.feedback.detail, planTone, undefined, planRedundant);
       this.feedback.changing = false;
       if (assignment === undefined) this.control.assignmentLocked = false;
       this.feedback.changed();
@@ -436,13 +438,23 @@ export class RunnerQuickConfig {
         : confirmed !== requested ? msg('assignment.mismatch') : '';
     }
     const status = msg(applyOutcomes[result.apply_status]);
-    if (published) return assigned || result.apply_status === 'partial' ? withEvidence(status) : '';
+    if (published) return assigned || receipt.decodeError ? withEvidence(status) : '';
     const code = [causes, ...result.plan?.errors ?? [], result.plan?.recommended_next_action].filter(Boolean).join('\n');
     if (!assigned && !code && result.results.length && result.apply_status !== 'partial') return '';
     return code ? msg('quick.outcome', { status, code }) : status;
   }
 
+  private readonly waiting = new Map<ConfigApplication, ConfigApplication['receipt']>();
+
+  observeApplications() {
+    for (const [application, receipt] of this.waiting) {
+      if (application.receipt === receipt && application.verification === 'unknown') continue;
+      this.presentApplication(application);
+    }
+  }
+
   private presentApplication(application: ConfigApplication) {
+    this.waiting.delete(application);
     const { receipt, result, verification } = application;
     const independent = !!receipt.decodeError || receipt.state === 'not-sent' || verification === 'unknown'
       || verification === 'observed' || verification === 'different'
@@ -456,18 +468,22 @@ export class RunnerQuickConfig {
         && runnerOwnsPresentation(step?.presentation_disposition);
     };
     if (verification === 'unknown' && !result) {
-      this.feedback.report(this.applicationDiagnostic(application), {}, () => application.verification !== 'unknown'
-        || application.settingsVerifiedRevision === this.control.config.providerRevision, 'warning');
+      this.waiting.set(application, receipt);
+      this.feedback.report(this.applicationDiagnostic(application), 'warning', application,
+        () => application.settingsVerifiedRevision === this.control.config.providerRevision);
       return;
     }
-    this.feedback.report(this.applicationDiagnostic(application), application, redundant, independent ? 'warning' : undefined);
+    const tone = verification === 'different' || receipt.state === 'not-sent'
+      || verification === 'unavailable' && receipt.state === 'failure' ? 'error'
+      : result?.apply_status === 'cancelled' ? 'result'
+      : independent ? 'warning' : 'error';
+    this.feedback.report(this.applicationDiagnostic(application), tone, application, redundant);
     if (result && result.results.length > 1 && result.apply_status !== 'applied') {
       for (const step of result.results) {
-        if (!isDirector(step.setting)) continue;
+        if (!isDirector(step.setting) || step.outcome !== 'success' && step.outcome !== 'not_attempted') continue;
         const setting = msg(step.setting === 'automatic_art_director' ? 'quick.artDirector' : 'quick.languageDirector');
-        const status = msg(step.outcome === 'success' ? 'quick.directorApplied'
-          : step.outcome === 'not_attempted' ? 'quick.directorSkipped' : applyOutcomes[step.outcome]);
-        this.feedback.report(msg('quick.directorResult', { setting, status }), step,
+        const status = msg(step.outcome === 'success' ? 'quick.directorApplied' : 'quick.directorSkipped');
+        this.feedback.report(msg('quick.directorResult', { setting, status }), 'result', step,
           () => runnerOwnsPresentation(step.presentation_disposition));
       }
     }
@@ -477,17 +493,18 @@ export class RunnerQuickConfig {
         ? '' : featureDetail(receipt) || result?.code;
       const causes = [...new Set([step.code, ...step.codes ?? [], ...step.diagnostics ?? []])]
         .filter(code => code && !aggregate?.split('\n').includes(code));
-      if (causes.length || !aggregate && !step.code && !step.codes?.length && !step.diagnostics?.length)
+      if (causes.length || result?.apply_status === 'partial' || !aggregate && !step.code && !step.codes?.length && !step.diagnostics?.length)
         this.feedback.report(msg('quick.outcome', {
           status: msg(applyOutcomes[step.outcome]), code: [...causes, receipt.operation, step.setting].join('\n'),
-        }), step, () => runnerOwnsPresentation(step.presentation_disposition));
+        }), step.outcome === 'unknown' ? 'warning' : step.outcome === 'cancelled' ? 'result' : 'error',
+        step, () => runnerOwnsPresentation(step.presentation_disposition));
     }
   }
 
   async selectProvider(agentId: string) {
     this.restoration.finish();
     if (this.confirmation.pendingConfigInteraction !== undefined) {
-      this.feedback.showCommandDetail(msg('quick.interactionPending'));
+      this.feedback.changed();
       return;
     }
     const action = this.control.config.providerAction;

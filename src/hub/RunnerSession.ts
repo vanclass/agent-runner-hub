@@ -170,7 +170,7 @@ export class RunnerSession {
     const notifications = this.presentation.notifications;
     if (!this.view.id) return this.process.presentTerminationIssue(notifications);
     const connection = this.connectionDiagnostic;
-    if (connection) notifications.publish(connection.source, { text: connection.text });
+    if (connection) notifications.publish(connection.source, { tone: 'error', text: connection.text });
     else if (this.replacementReady) notifications.reconcilePresentation(entry =>
       entry.kind === 'replacement' || typeof entry.text === 'object' && entry.text.key === 'lifecycle.connection');
     const observation = !connection && this.view.status === 'running' && !this.view.closing
@@ -405,6 +405,7 @@ export class RunnerSession {
         if (this.control.observationFresh) this.hubSelections?.observeTarget(this.control.config.settings?.target);
         if (this.connected && this.control.snapshot.state !== 'ready') this.quick.restoration.finish();
         this.quick.reservations.observe();
+        this.quick.observeApplications();
         this.quick.confirmation.observeConfigInteraction();
         this.restoration.observe(this.control, this.tabRecord, this.canConfirmRestoration, this.recoveringCrash,
           tab => { this.tabRecord = tab; }, this.quick.restoration);
@@ -678,11 +679,12 @@ export class RunnerSession {
   private processLaunchFailed(detail: HubText) {
     this.output.retireWait(true);
     this.quick.restoration.finish();
+    const uncertain = this.process.launchIssue?.definitive === false;
     if (this.tabRecord && !this.view.closing) {
       this.tabRecord = this.restoration.failed(this.tabRecord, this.control.recovery.busy, this.connected);
       if (this.hubSelections?.resume) this.tabRecord.launchOnOpen = false;
-      this.restoration.launchFailed(this.presentation.notifications, detail);
-    } else if (this.view.id) this.presentation.notifications.publish({}, { text: detail });
+      this.restoration.launchFailed(this.presentation.notifications, detail, uncertain);
+    } else if (this.view.id) this.presentation.notifications.publish({}, { tone: uncertain ? 'warning' : 'error', text: detail });
     this.control.stop(msg('runtime.control.launchFailed'));
     this.update({ status: 'failed', detail });
   }
@@ -705,7 +707,7 @@ export class RunnerSession {
     if (this.view.id && !unexpected && !detail && event.code === 0 && !closing)
       this.presentation.notifications.publish({}, { text: msg('lifecycle.normalExit'), tone: 'result' });
     else if (this.view.id && detail && !closing && !this.tabRecord)
-      this.presentation.notifications.publish({}, { text: detail });
+      this.presentation.notifications.publish({}, { tone: 'error', text: detail });
     const status = unexpected ? 'failed' : 'exited';
     this.view = { ...this.view, status, canSubmit: false, exitCode: event.code, detail };
     this.control.stop(msg('runtime.control.processExited'), event.control, event.settled);
@@ -733,20 +735,14 @@ export class RunnerSession {
   setDraft(draft: string) { this.submission.setDraft(draft); }
   presentSubmission(receipt: SubmissionReceipt) { this.submission.presentSubmission(receipt); }
   submit(briefRun = false) {
-    if (this.reservation?.restoring) {
-      this.quick.feedback.showCommandDetail(msg('runtime.control.finishPending'));
-      return Promise.resolve();
-    }
+    if (this.reservation?.restoring) return Promise.resolve();
     const foreground = this.foregroundInteraction;
     if (this.initializingMode && !foreground) {
       this.quick.retryMode();
       return Promise.resolve();
     }
     if (foreground && briefRun) return Promise.resolve();
-    if (!foreground && (this.roles.pending || this.quick.confirmation.handoffPending)) {
-      this.quick.feedback.showCommandDetail(msg('runtime.control.finishPending'));
-      return Promise.resolve();
-    }
+    if (!foreground && (this.roles.pending || this.quick.confirmation.handoffPending)) return Promise.resolve();
     if (briefRun) {
       const actions = this.actions;
       if (!actions.brief && !(actions.compose && this.control.commands.productReady
@@ -755,9 +751,9 @@ export class RunnerSession {
     return this.submission.submit(briefRun, foreground);
   }
 
-  showDiagnostic(text: HubText) {
+  showDiagnostic(text: HubText, tone: 'error' | 'warning' = 'error') {
     if (text && !this.disposed && !this.presentationTransferred) {
-      this.presentation.notifications.publish({}, { text });
+      this.presentation.notifications.publish({}, { text, tone });
       this.changed();
     }
   }
@@ -773,11 +769,12 @@ export class RunnerSession {
   closeFailure(reason: unknown) {
     const detail = errorText(reason);
     if (['failed', 'exited'].includes(this.view.status) && detail)
-      this.presentation.notifications.publish({}, { text: detail });
+      this.presentation.notifications.publish({}, { tone: 'error', text: detail });
     this.update({ detail });
   }
-  showCrashRecoveryFailure(detail: ReturnType<typeof errorText>) {
-    if (!this.connectionDiagnostic) this.restoration.launchFailed(this.presentation.notifications, detail);
+  showCrashRecoveryFailure(detail: ReturnType<typeof errorText>, uncertain = false) {
+    if (!this.connectionDiagnostic && !this.process.launchIssue)
+      this.restoration.launchFailed(this.presentation.notifications, detail, uncertain);
     this.changed();
   }
   attach(container: HTMLElement) { return this.geometry.attach(container); }

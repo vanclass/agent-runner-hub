@@ -28,7 +28,11 @@ export async function detachTabWork(session: RunnerSession, inspection: DetachIn
   const serial = control.snapshot.observationSerial;
   const { delivery, outcome } = await control.detachments.detach(inspection, recent);
   const sameConnection = () => same(connection, control.authenticatedConnection);
-  if (!sameConnection()) return;
+  if (!sameConnection()) {
+    if ('state' in delivery && delivery.state === 'not-sent' && !delivery.recoveryFailure)
+      session.showDiagnostic(delivery.detail || msg('tabMenu.detachStale'), 'warning');
+    return;
+  }
   const result = 'result' in delivery ? delivery.result : undefined;
   const detail = result ? workloadDetail(result) : 'detail' in delivery ? delivery.detail : undefined;
   if (outcome === 'detached') {
@@ -112,10 +116,13 @@ export function presentTabSettlement({ presentation, quick }: RunnerSession, sou
     return quick.feedback.showCommandDetail('');
   }
   const code = result.diagnostic?.failure_code ?? result.diagnostic?.actual_result;
-  if (result.outcome === 'outcome_unknown' && code === 'CONTROL_COMPLETION_TIMEOUT')
-    return quick.feedback.showCommandDetail(msg('runtime.session.deliveryFailure', { diagnostic: code }), source);
-  const detail = ['workload.settle', result.outcome, code, result.diagnostic?.actual_result,
-    result.diagnostic?.recommended_next_action].filter(Boolean).join(' · ');
+  const detail = [...new Set(['workload.settle', result.outcome, code, result.diagnostic?.actual_result,
+    result.diagnostic?.recommended_next_action].filter(Boolean))].join(' · ');
+  if (result.outcome === 'outcome_unknown') {
+    const diagnostic = [...new Set([code, result.diagnostic?.actual_result,
+      result.diagnostic?.recommended_next_action].filter(Boolean))].join(' · ') || detail;
+    return quick.feedback.showCommandDetail(msg('runtime.session.deliveryFailure', { diagnostic }), source, 'warning');
+  }
   quick.feedback.showCommandDetail(msg('config.requestFailed', { code: detail }), source);
 }
 
@@ -149,7 +156,7 @@ export async function runTabFinalize(session: RunnerSession, connection: Authent
     || record(result.reply) && operationFailed(result.reply.task_operation);
   const fail = (code?: string | null) => feedback.showCommandDetail(code
     ? msg('config.requestFailed', { code: 'Task ' + reference.task_number + ' · /finalize · ' + code })
-    : msg('runtime.references.receiptUnknown'));
+    : msg('runtime.references.receiptUnknown'), undefined, code ? 'error' : 'warning');
   try {
     const inspection = await finalizeReceipt(control, connection, { ...fields, operation: 'workload.finalize.inspect' });
     if (!current()) return;
@@ -175,7 +182,7 @@ export async function runTabFinalize(session: RunnerSession, connection: Authent
       // observing the original request without flagging confirmed work as unsent.
       const notice = {};
       if (!control.operations.observedPending)
-        feedback.showCommandDetail(msg('runtime.references.receiptUnknown'), notice);
+        feedback.showCommandDetail(msg('runtime.references.receiptUnknown'), notice, 'warning');
       if (result && result.phase === 'queued') {
         void control.when(() => {
           if (!current()) return false;
@@ -213,6 +220,11 @@ export async function runTabWork(session: RunnerSession, action: Exclude<TabWork
       const attempt = await pending;
       await control.when(() => attempt.settlement);
       session.presentSubmission(attempt);
+      if (attempt.settlement?.state === 'unknown') void control.when(() => {
+        if (control.snapshot.features?.generation !== generation) return false;
+        session.presentSubmission(attempt);
+        if (attempt.settlement?.state !== 'unknown') return true;
+      });
       return quick.feedback.showCommandDetail('');
     }
     const attempt = await control.commands.command(commands[action], () => session.actions.work?.[action] === target);
@@ -228,18 +240,14 @@ export async function runTabWork(session: RunnerSession, action: Exclude<TabWork
     if (attempt.state === 'pending') {
       await control.when(() => attempt.state !== 'pending' || undefined, controlTiming.completionMs);
     }
-    if (attempt.state === 'pending') return quick.feedback.showCommandDetail(msg('config.receiptUnknown'));
     const outcome = submissionOutcome(control, attempt, session.view.name);
     if (outcome.state !== 'delivered') {
-      const present = () => session.presentSubmission(attempt);
-      present();
-      if (attempt.state === 'unknown' && attempt.result?.code === 'CONTROL_COMPLETION_TIMEOUT') {
-        void control.when(() => attempt.state !== 'unknown' ? true
-          : control.snapshot.state === 'disconnected' || control.snapshot.features?.generation !== generation
-            ? false : undefined).then(settled => {
-          if (settled) present();
-        });
-      }
+      session.presentSubmission(attempt);
+      if (attempt.state === 'unknown' || attempt.state === 'pending') void control.when(() => {
+        if (control.snapshot.features?.generation !== generation) return false;
+        session.presentSubmission(attempt);
+        if (attempt.state !== 'unknown' && attempt.state !== 'pending') return true;
+      });
       return quick.feedback.showCommandDetail('');
     }
     if (action !== 'cancel') return quick.feedback.showCommandDetail('');
@@ -252,6 +260,6 @@ export async function runTabWork(session: RunnerSession, action: Exclude<TabWork
     const confirmed = await control.when(() => control.snapshot.state === 'disconnected'
       || control.snapshot.features?.generation !== generation ? false
       : control.observationFresh && autoResumeOff(control.snapshot.observation) ? true : undefined, controlTiming.refreshMs);
-    quick.feedback.showCommandDetail(confirmed ? '' : msg('tabMenu.autoResumeUnconfirmed'));
+    quick.feedback.showCommandDetail(confirmed ? '' : msg('tabMenu.autoResumeUnconfirmed'), undefined, 'warning');
   } catch (reason) { quick.feedback.showCommandDetail(errorText(reason)); }
 }

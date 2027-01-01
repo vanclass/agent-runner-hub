@@ -5,7 +5,7 @@ type Notice = {
   summary?: HubText;
   text: HubText;
   status?: HubText;
-  tone?: 'error' | 'previous' | 'result' | 'warning';
+  tone: 'error' | 'previous' | 'result' | 'warning';
   kind?: 'termination' | 'truncation' | 'replacement' | 'recovery';
   output?: string;
   recoveryTarget?: string;
@@ -38,7 +38,8 @@ export function statusIncidents(value: unknown): StatusIncident[] | undefined {
     incidents.set(id, { id, text,
       ...(hubText(candidate.summary) ? { summary: candidate.summary } : {}),
       ...(hubText(title) ? { title } : {}), ...(hubText(status) ? { status } : {}),
-      ...(['error', 'previous', 'result', 'warning'].includes(tone) ? { tone } : {}),
+      tone: kind === 'truncation' || candidate.uncertainty ? 'warning'
+        : ['error', 'previous', 'result', 'warning'].includes(tone) ? tone : 'error',
       ...(['termination', 'replacement', 'truncation', 'recovery'].includes(kind) ? { kind } : {}),
       ...(kind === 'termination' && typeof output === 'string' ? { output: output.slice(-64 * 1024) } : {}),
       ...(kind === 'recovery' && typeof recoveryTarget === 'string' ? { recoveryTarget } : {}),
@@ -114,7 +115,8 @@ export class RunnerStatusNotifications {
 
   remove(source: object) {
     const id = this.sources.get(source);
-    if (id && this.incidents.delete(id)) this.sources.delete(source);
+    if (id) this.incidents.delete(id);
+    this.sources.delete(source);
   }
 
   dismiss(id: string) {

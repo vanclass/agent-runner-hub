@@ -284,7 +284,8 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
       if (!current() || !session.actions.recoveryIdle) return;
       void session.control.recovery.recoverLast(candidate, connection.connectionGeneration, current, () =>
         session.actions.recoveryIdle).then(detail => {
-        if (current()) session.quick.feedback.showCommandDetail(detail);
+        if (current()) session.quick.feedback.showCommandDetail(detail, undefined,
+          typeof detail === 'object' && detail.key === 'tabMenu.recoverLastUnknown' ? 'warning' : 'error');
       });
     }));
   }

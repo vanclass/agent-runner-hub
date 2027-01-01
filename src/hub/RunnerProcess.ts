@@ -41,7 +41,7 @@ export class RunnerProcess {
     if (this.terminationIssue) {
       const source = this.terminationNotice ??= {};
       const failed = this.terminationProblem?.state === 'failed';
-      notifications.publish(source, { kind: 'termination', text: this.terminationIssue },
+      notifications.publish(source, { tone: failed ? 'error' : 'warning', kind: 'termination', text: this.terminationIssue },
         undefined, () => !failed && (source !== this.terminationNotice || !this.terminationIssue));
     }
   }
