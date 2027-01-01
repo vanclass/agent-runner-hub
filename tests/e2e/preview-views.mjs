@@ -420,6 +420,22 @@ export function registerPreviewViews({ test, expect, ready, drop }) {
     const image = await dialog.locator('img').elementHandle();
     await image.evaluate(node => node.addEventListener('load', () => { window.reloaded = true; }));
     const before = await bounds();
+    await expect(toggle).toBeEnabled();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    const feedback = () => toggle.evaluate(button => ({
+      background: getComputedStyle(button).backgroundColor,
+      stroke: getComputedStyle(button.querySelector('svg')).stroke,
+    }));
+    await page.mouse.move(0, 0);
+    const rest = await feedback();
+    expect(rest.background).toBe('rgba(0, 0, 0, 0)');
+    await toggle.hover();
+    await expect(toggle).toHaveAttribute('title', '파일 정보 (I)');
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    const hovered = await feedback();
+    expect(hovered.background).not.toBe(rest.background);
+    expect(hovered.stroke).not.toBe(rest.stroke);
+    await info.attach('info-hover', { body: await dialog.screenshot(), contentType: 'image/png' });
     await toggle.click();
     const panel = dialog.locator('.image-panel');
     await expect(panel).toContainText('SVG');

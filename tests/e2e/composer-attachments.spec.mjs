@@ -44,6 +44,22 @@ registerLocalPreviews({ test, expect, ready, paste, requests, drop });
 
 registerPreviewViews({ test, expect, ready, drop });
 
+test('pasted PNG shows its byte count without a filesystem identity', async ({ page }, info) => {
+  await ready(page);
+  await paste(page);
+  await page.locator('.attachment-open').click();
+  const viewer = page.locator('.focused-viewer');
+  await expect(viewer.getByRole('button', { name: 'Copy File' })).toBeDisabled();
+  await expect(viewer.getByRole('button', { name: 'Show in Folder' })).toBeDisabled();
+  await viewer.getByRole('button', { name: 'File Information' }).click();
+  const panel = viewer.locator('.image-details');
+  await expect(panel.getByText('File size', { exact: true })).toBeVisible();
+  await expect(panel.getByTitle(png.length + ' bytes', { exact: true })).toHaveText(png.length + ' B');
+  await expect(panel.locator(':scope > div > dd > bdi')).toHaveCount(0);
+  await expect(panel.getByRole('button')).toHaveCount(0);
+  await info.attach('paste-size', { body: await viewer.screenshot(), contentType: 'image/png' });
+});
+
 test('composer attachments keep only Paste and Send before and after file and folder drops', async ({ page }) => {
   await ready(page);
   for (const surface of ['runner', 'single-entry']) {
