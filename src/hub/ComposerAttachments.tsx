@@ -47,10 +47,10 @@ function AttachmentIcon({ item }: { item: Candidate }) {
   </svg>;
 }
 
-export function ComposerAttachments({ selection, disabled, chooseFiles, children }: {
+export function ComposerAttachments({ selection, disabled, children, controls }: {
+  controls?: ReactNode;
   selection: RunnerReferenceSelection; disabled: boolean;
   children: (readClipboardText: () => Promise<string | undefined>) => ReactNode;
-  chooseFiles?: boolean;
 }) {
   const [focusedKey, setFocusedKey] = useState<number>();
   async function readClipboardText() {
@@ -82,8 +82,7 @@ export function ComposerAttachments({ selection, disabled, chooseFiles, children
       void selection.captureImage(image);
     }}>
     <div className="composer-reference-content">
-    {chooseFiles && <button type="button" className="attachment-pick" disabled={!available}
-      onClick={() => void selection.choose(false)}>{t('attachments.chooseFiles')}</button>}
+    {controls}
     {!!items.length && <ul className="pending-attachments" aria-label={t('attachments.pending')}>
       {items.map(item => { const thumbnail = selection.thumbnail(item);
         const name = item.image ? t('references.clipboardNumber', { index: item.key }) : attachmentName(item.path);

@@ -16,7 +16,9 @@ export function supportsRunMode(mode: unknown): mode is typeof runModes[number] 
 
 // Hub delivery/start grace beyond the native FIFO deadline; all work waits share it.
 const deliveryTimeoutMs = 90000;
-export type WorkRequest = { operation: 'work.submit'; api_version: 1; instruction: string; checkpoint?: string; reference_ids?: string[] }
+type ScopedDestination = import('./runnerControl').ScopedDestination;
+export type WorkRequest = { operation: 'work.submit'; api_version: 1; instruction: string; checkpoint?: string;
+  scoped_destination?: ScopedDestination; reference_ids?: string[] }
   | { operation: 'work.status'; api_version: 1; submission_request_id: number }
   | { operation: 'work.list'; api_version: 1; after_event_id: number; limit: number }
   | { operation: 'work.history'; api_version: 1; page: PageSelector; cursor: string }
@@ -193,6 +195,7 @@ export type WorkObservation = {
 };
 export type WorkAttempt = { identity: ConfigIdentity; readonly instruction?: string; readonly issueFollowup?: boolean;
   submissionId?: number; submission?: FeatureResult; observationId?: string;
+  scopedDestination?: ScopedDestination; referenceIds?: string[];
   historicalInterruption?: number;
   status?: FeatureResult; work?: WorkObservation; uncertain: boolean; notSent: boolean; notified?: boolean;
   completion?: 'WORK_SUCCESS_LIVE' | 'WORK_SUCCESS_RECONCILED' | 'WORK_SUCCESS_HISTORICAL' | 'WORK_SUCCESS_DUPLICATE' };
@@ -513,8 +516,20 @@ export class RunnerWork {
   }
   delivery(attempt: WorkAttempt, observation?: RunnerObservation) {
     const work = attempt.work;
-    if (this.hasConfirmedStart(attempt) || observation && this.hasLiveIssueStart(attempt, observation)
-      || work?.state === 'delivered' && work.terminal && !attempt.uncertain) return 'delivered';
+    if (work?.state === 'delivered' && isInputDelivery(work)) {
+      const result = work.result;
+      if (attempt.uncertain) return 'unknown';
+      if (!work.terminal) return 'pending';
+      if (work.outcome !== 'succeeded') return 'unknown';
+      if (work.work_id?.kind === 'task_input' || work.work_id?.kind === 'direct_input') {
+        if (!record(result) || result.message_id !== work.work_id.id) return 'unknown';
+        if (attempt.referenceIds && !same(result.reference_ids ?? [], attempt.referenceIds)) return 'unknown';
+      }
+      if (record(result) && !('predecessor_exec_run_id' in result) && !result.confirmed
+        && (result.confirmation_required || result.reference_input_sha256 || result.submission_only)) return 'unknown';
+      return 'delivered';
+    }
+    if (this.hasConfirmedStart(attempt) || observation && this.hasLiveIssueStart(attempt, observation)) return 'delivered';
     if (work?.admission === 'admitted' && !isInputDelivery(work)) {
       if (attempt.uncertain) return 'unknown';
       return work.terminal || ['suspended', 'failed', 'incomplete'].includes(work.state) ? 'delivered' : 'pending';
@@ -819,9 +834,14 @@ export class RunnerWork {
       this.attempts.push(attempt);
     }
     const previous = attempt.work;
+    if (previous && work.event_id < previous.event_id) return;
+    if (attempt.scopedDestination && (work.run_mode !== 'direct-run'
+      || work.execution_id && work.execution_id !== attempt.scopedDestination.exec_run_id)) {
+      attempt.uncertain = true;
+      return;
+    }
     const bindingSubagent = previous?.run_mode === work.run_mode
       && bindsSubagent(provisionalSubagentInvocation(previous), work);
-    if (previous && work.event_id < previous.event_id) return;
     if (previous && (previous.run_mode !== work.run_mode || previous.observation_id !== key)) return;
     if (previous?.discussion) {
       const next = work.discussion, prior = previous.discussion;
@@ -977,24 +997,28 @@ export class RunnerWork {
       }, reason => finish({ ...unknown(), code: transportDetail(request.operation, reason) }));
     });
   }
-  async submit(instruction: string, attachmentLease?: symbol, ticket?: string, checkpoint?: string, ids: string[] = []) {
+  async submit(instruction: string, attachmentLease?: symbol, ticket?: string, checkpoint?: string,
+    ids: string[] = [], scoped_destination?: ScopedDestination) {
     if ((this.runMode === 'language-run') !== !!checkpoint) throw new HubError(msg('work.unavailable'));
     const identity = this.transport.identity();
     if (!identity) throw new HubError(msg('work.unavailable'));
     const parent = this.current?.work;
     const issueFollowup = this.runMode === 'issue-run' && parent?.work_id?.kind === 'issue' && !parent.terminal;
-    const attempt: WorkAttempt = { identity: copy(identity), instruction, issueFollowup, uncertain: false, notSent: true };
+    const referenceIds = scoped_destination || explicitReferences(this.runMode) ? [...ids] : undefined;
+    const attempt: WorkAttempt = { identity: copy(identity), instruction, issueFollowup, uncertain: false, notSent: true,
+      scopedDestination: scoped_destination, referenceIds };
     this.attempts.push(attempt);
     try {
       const result = await this.request({ operation: 'work.submit', api_version: 1, instruction,
-        ...(explicitReferences(this.runMode) && { reference_ids: ids }),
+        ...(scoped_destination && { scoped_destination }),
+        ...(referenceIds && { reference_ids: referenceIds }),
         ...(checkpoint && { checkpoint }) }, attempt, attachmentLease, ticket);
       attempt.submission = copy(result);
       if (result.state === 'not-sent') { attempt.notSent = true; return attempt; }
       attempt.notSent = false;
       if (rejectedBeforeWork(result)) return attempt;
       if (!attempt.submissionId || !attempt.work) attempt.uncertain = true;
-      this.pendingDelivery.set(attempt, this.coverage ? this.coverageRevision : undefined);
+      this.pendingDelivery.set(attempt, this.coverage && !attempt.uncertain ? this.coverageRevision : undefined);
       this.changed();
       return attempt;
     } catch (reason) {
@@ -1011,7 +1035,8 @@ export class RunnerWork {
   }
   private refreshRequest(attempt?: WorkAttempt): WorkRequest | undefined {
     if (!attempt || attempt.notSent || this.closed
-      || attempt.work?.terminal && attempt.work.discussion?.state !== 'pending') return;
+      || attempt.work?.terminal && attempt.work.discussion?.state !== 'pending'
+        && !(isInputDelivery(attempt.work) && this.delivery(attempt) === 'unknown')) return;
     if (!same(attempt.identity, this.transport.identity()) || !same(attempt.identity, this.identity)) return;
     if (this.supports('work.observe') && attempt.observationId)
       return { operation: 'work.observe', api_version: 1, observation_id: attempt.observationId };

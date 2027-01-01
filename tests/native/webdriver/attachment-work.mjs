@@ -25,12 +25,15 @@ async function checkReceipt(hub, observe, original, code, submitted) {
     assert.equal(input.work_id.kind, 'direct_input');
     assert.equal(ids.length, 2);
     assert.equal(input.state, 'delivered');
+    assert.equal(input.outcome, 'succeeded');
+    assert.equal(input.work_id.id, input.result.message_id);
+    assert.equal(second.uncertain, false);
     assert.equal(input.execution_id, original.execution_id);
     assert.ok(input.result.turn_id && input.result.confirmed && !input.result.predecessor_exec_run_id);
     assert.deepEqual(input.result.reference_ids, ids);
     assert.equal(state.work.length, 2);
     evidence = { execution: original.execution_id, turn: input.result.turn_id,
-      references: ids, submission: input.submission_request_id, observation: input.observation_id };
+      references: ids, message: input.work_id.id, submission: input.submission_request_id, observation: input.observation_id };
     return new RegExp('blue\\s+' + code, 'i').test((await hub.terminal.buffer()).full);
   }, 'Missing active-turn confirmation or content answer', 120_000);
   return evidence;
@@ -46,7 +49,7 @@ async function verifySteering(hub, observe, file, code, submitted) {
       throw new Error('Original turn ended before steering: ' + JSON.stringify(state.detail));
     return original?.started_event_id && snapshot.observation.execution.owned_execution_alive
       && (await hub.terminal.buffer()).full.includes('I_AM_READY');
-  }, 'Active Codex execution unavailable', 90_000);
+  }, 'Active execution unavailable', 90_000);
   const files = hub.attachments;
   await files.stageFixturePaths('runner', [file, file]);
   await hub.wait(async () => (await files.inventory('runner')).items.length === 2, 'File staging failed');
@@ -55,17 +58,40 @@ async function verifySteering(hub, observe, file, code, submitted) {
     data: Buffer.alloc(32 * 32 * 4, Buffer.from([0, 0, 255, 255])) });
   await files.pasteImage('runner', { bytes, name: 'probe.png', type: 'image/png' });
   await hub.wait(async () => (await files.inventory('runner')).items.length === 2, 'Mixed staging failed');
+  const button = '.runner-composer .register-draft:enabled';
+  let snapshot;
+  try {
+    await hub.wait(() => hub.dom.state(button), 'Active registration unavailable', 8000);
+    await hub.dom.click(button);
+    await hub.wait(async () => {
+      snapshot = await observe();
+      const rows = snapshot.references.results;
+      if (rows.some(r => ['rejected', 'failure', 'outcome-unknown'].includes(r.state)))
+        throw new Error('Registration refused');
+      return rows.filter(r => r.state === 'registered').length === 2;
+    }, 'Active registration did not settle', 15000);
+  } catch (error) {
+    snapshot ??= await observe();
+    const receipts = snapshot.references.results.map(({ id, operation, state, code, diagnostics }) =>
+      ({ id, operation, state, code, diagnostics }));
+    throw new Error(error.message + ' ' + JSON.stringify({ receipts, execution: snapshot.observation.execution,
+      detail: (await submitted()).detail }));
+  }
+  assert.equal((await submitted()).work.length, 1);
   await hub.draft('runner', 'Read only the attached text file. Reply with the image color in English followed by the file contents, separated by a space.');
   await hub.submit('runner');
   return checkReceipt(hub, observe, original, code, submitted);
 }
 
-async function steerActive(hub, connection, root) {
+async function steerActive(hub, connection, root, provider) {
   const observe = () => hub.observations.snapshot(connection);
-  await hub.wait(async () => (await observe()).observation?.run_mode === 'pure-direct-run', 'Pure Direct unavailable');
+  await hub.wait(async () => {
+    const observation = (await observe()).observation;
+    return observation?.run_mode === 'pure-direct-run' && observation.selection.agent_id === provider;
+  }, 'Pure Direct unavailable for ' + provider, 20000);
   const current = (await observe()).observation;
-  if (current.selection.agent_id !== 'codex' || current.context_location?.kind !== 'direct_root')
-    throw new BlockedPrerequisite('Requires configured Codex and saved Direct Root');
+  if (current.selection.agent_id !== provider || current.context_location?.kind !== 'direct_root')
+    throw new BlockedPrerequisite('Requires configured ' + provider + ' and saved Direct Root');
   const code = randomUUID().slice(0, 8);
   const dir = path.join(root, 'temp');
   await fs.mkdir(dir, { recursive: true });
@@ -233,9 +259,10 @@ async function observeTiles(browser, names) {
   return { entries, background };
 }
 
-export function attachmentWorkCase(runnerRoot, workRoot, steering = false) {
+export function attachmentWorkCase(runnerRoot, workRoot, steering = false, provider = 'codex') {
   return defineNativeCase({
-    id: steering ? 'attachment-steering' : 'attachment-work', presentation: 'background',
+    id: steering ? provider === 'claude' ? 'attachment-steering-claude' : 'attachment-steering' : 'attachment-work',
+    presentation: 'background',
     ready: browser => readyInstalledHub(browser, runnerRoot),
     async run(browser) {
       const hub = new HubActions(browser);
@@ -245,8 +272,13 @@ export function attachmentWorkCase(runnerRoot, workRoot, steering = false) {
         const connection = await visibleConnection(browser, runnerRoot);
         const config = await visibleConfiguration(browser, connection);
         await hub.selectProviderAccount(config.effective.agent_id, config.current.account);
+        if (steering && config.effective.agent_id !== provider) {
+          await hub.edit('provider', provider === 'claude' ? 'Claude' : 'Codex');
+          await hub.wait(async () => (await hub.observations.snapshot(connection)).observation?.selection.agent_id === provider,
+            'Configured provider did not become effective');
+        }
         await hub.edit('mode', 'pure-direct-run').catch(error => { throw new BlockedPrerequisite(error.message); });
-        if (steering) return await steerActive(hub, connection, workRoot);
+        if (steering) return await steerActive(hub, connection, workRoot, provider);
         await hub.edit('directRoot', workRoot);
 
         const instruction = 'Name the solid color of the attached image in one English word. Use UNKNOWN if there is no image. Do not use tools or change any files or settings.';

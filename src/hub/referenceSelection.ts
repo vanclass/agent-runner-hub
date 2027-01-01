@@ -6,9 +6,9 @@ import { clipboardMaxBytes, PublishedReferenceError, referenceFailure, type Runn
 import { LocalPreviews } from './localPreviews';
 import { isVideoAttachment, previewFormat } from './previewCatalog';
 
-export type ReferenceRequest = { operation: 'references.register'; path: string; media_selection?: 'full' }
+export type ReferenceRequest = ({ operation: 'references.register'; path: string; media_selection?: 'full' }
   | { operation: 'references.list'; offset: number }
-  | { operation: 'references.remove'; reference_id: string };
+  | { operation: 'references.remove'; reference_id: string }) & { scoped_destination?: import('./runnerControl').ScopedDestination };
 export type ReferenceAdmission = { state: 'admitted'; id: number } | { state: 'failure' | 'outcome-unknown'; detail: HubText };
 export type Reference = { reference_id: string; display_index: number; display_name: string;
   kind: string; image_detail: string | null; media_kind: string | null };
@@ -76,10 +76,11 @@ export class RunnerReferenceSelection {
       if (item.referenceId) control.claimed.add(item.referenceId);
     }
   }
+  fork() { return new RunnerReferenceSelection(this.owner, this.changed, this.report); }
   takeDraft() {
     if (!this.available) throw new HubError(msg('runtime.references.finishEditing'));
     this.observe();
-    const selection = new RunnerReferenceSelection(this.owner, this.changed, this.report);
+    const selection = this.fork();
     selection.takeFrom(this, false);
     return selection;
   }
@@ -142,11 +143,13 @@ export class RunnerReferenceSelection {
       this.changed();
       try {
         if (!same(item.connection, this.control.authenticated)) throw new HubError(msg('runtime.references.originChanged'));
+        const key = this.control.draftKey;
         if (!(await this.control.pendingReferences()).some(
           reference => reference.reference_id === item.referenceId)) {
           this.discard(item);
           return;
         }
+        this.control.verifyScope(key);
         const response = await this.control.reference({ operation: 'references.remove', reference_id: item.referenceId }, item.sessionId);
         if (response.state !== 'admitted') throw new HubError(response.detail);
         const result = await this.control.settled(response.id, item.connection);
@@ -237,7 +240,8 @@ export class RunnerReferenceSelection {
   }
   observe() {
     for (const item of this.candidates) {
-      if (item.phase !== 'outcome-unknown' && item.requestId === undefined) continue;
+      // An in-flight registration owns its receipt until its waiter returns.
+      if (item.phase !== 'outcome-unknown') continue;
       const outcome = this.outcome(item);
       if (outcome) this.owner?.unconfirmed.delete(item);
       if (outcome === 'cancelled') this.discard(item);
@@ -361,6 +365,23 @@ export class RunnerReferenceSelection {
       await this.register(candidate, lease);
     }
     if (!this.control.owns(lease)) throw new HubError(msg('runtime.references.originChanged'));
+  }
+  async registerDraft() {
+    if (!this.available || !this.hasDraft) return;
+    const key = this.control.draftKey;
+    const connection = this.control.authenticated;
+    const verify = () => {
+      this.control.verifyScope(key);
+      if (!connection || !same(connection, this.control.authenticated))
+        throw new HubError(msg('runtime.references.originChanged'));
+    };
+    try {
+      verify();
+      await this.preflight('draft', verify);
+      verify();
+    } catch (reason) {
+      if (!(reason instanceof PublishedReferenceError)) this.report(errorText(reason));
+    } finally { this.finishSubmission(); }
   }
   finishSubmission() {
     if (!this.submission) return;

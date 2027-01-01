@@ -33,11 +33,13 @@ export async function submitInstruction(control: Pick<RunnerControl, 'snapshot' 
   const lease = selection.preparationLease;
   const mode = control.snapshot.observation?.run_mode;
   const language = mode === 'language-run' ? control.language : undefined;
-  const explicit = !brief && explicitReferences(mode);
+  const scope = control.snapshot.observation?.scoped_direct;
+  if (scope && (brief || !scope.scoped_destination)) throw new HubError(msg('work.scopeUnavailable'));
+  const explicit = !brief && (!!scope || explicitReferences(mode));
   const receipt = brief ? await control.brief.submit(text, lease, undefined, ticket)
     : language ? await language.consult(checkpoint => control.work.submit(text, lease, ticket, checkpoint))
     : await control.work.submit(text, lease, ticket, undefined,
-      explicit ? selection.ids : undefined);
+      explicit ? selection.ids : undefined, scope?.scoped_destination ?? undefined);
   if (!selection.ownsPendingReferences || explicit) selection.finishSubmission();
   return receipt;
 }
@@ -113,6 +115,8 @@ export function submissionOutcome(control: RunnerControl, receipt: SubmissionRec
     if (state === 'rejected' && receipt.work && failedBeforeExecution(receipt.work))
       return { state, detail: admittedFailure(control, receipt.work) };
     const result = receipt.work?.result;
+    if (state === 'pending' && receipt.work?.state === 'delivered' && isInputDelivery(receipt.work))
+      return { state, detail: msg(record(result) && result.submission_only ? 'work.written' : 'work.acknowledged') };
     const reason = record(result) && typeof result.reason === 'string' ? result.reason : '';
     const code = state === 'rejected' ? [...new Set([
       featureDetail(receipt.submission), workloadDetail({ code: receipt.work?.code, reply: result }), reason,
@@ -222,6 +226,9 @@ export function presentSubmission(notifications: RunnerStatusNotifications, cont
     const reason = 'notSent' in receipt ? featureDetail(receipt.submission) || msg('runtime.session.inputUnavailable') : detail;
     notifications.publish(receipt, { text: 'notSent' in receipt
       ? msg('lifecycle.submissionBlocked', { reason }) : msg('lifecycle.submissionResult', { detail }) });
+  } else if (state === 'pending' && 'notSent' in receipt && receipt.work?.state === 'delivered'
+    && !runnerOwnsPresentation(submissionDisposition(control, receipt))) {
+    notifications.publish(receipt, { text: detail }, true);
   } else if (state === 'pending' && 'state' in receipt && receipt.issue) {
     notifications.publish(receipt, { text: detail }, true, () => control.snapshot.state === 'disconnected');
   } else if (state === 'unknown') {

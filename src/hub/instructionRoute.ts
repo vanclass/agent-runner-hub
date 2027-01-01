@@ -4,8 +4,9 @@ import { HubError, msg } from './i18n';
 import { conceptIdentity } from './runnerRunContract';
 import { copy, same } from './runnerConfigContract';
 
-export function submissionDestination({ language_run, art_run, design_run, run_mode, target, context_location, subagent_run }: RunnerObservation) {
+export function submissionDestination({ language_run, art_run, design_run, run_mode, target, context_location, subagent_run, scoped_direct }: RunnerObservation) {
   return { run_mode, target, root: context_location?.kind === 'direct_root' ? context_location.path : undefined,
+    ...(scoped_direct && { scoped_destination: scoped_direct.scoped_destination ?? null }),
     ...(run_mode === 'design-run' && { domain: design_run?.domain, concept_id: design_run?.concept_id,
       inheritance_source: design_run?.inheritance_source, binding: design_run?.target, operation: design_run?.operation }),
     ...(run_mode === 'language-run' && { checkpoint: language_run?.checkpoint, binding: language_run?.target,
@@ -20,6 +21,13 @@ export function instructionRoute(control: Evidence) {
   const { observation, deliveryIncomplete, activity } = control.snapshot;
   if (!control.observationFresh || deliveryIncomplete || !observation) return;
   const { execution, run_mode: mode, attention } = observation;
+  const scope = observation.scoped_direct;
+  if (scope) {
+    const id = scope.scoped_destination;
+    return { phase: 'execution', followup: true, owner: id?.exec_run_id, response: undefined,
+      conflict: id?.session_id && id.generation_id && id.exec_run_id ? undefined : msg('work.scopeUnavailable'),
+      destination: copy(submissionDestination(observation)), blocker: undefined };
+  }
   const fresh = control.freshWork;
   const blocker = fresh.state === 'blocked' ? execution.work_blocker : undefined;
   // Work admission can precede the next activity snapshot. A still-idle
@@ -38,7 +46,8 @@ export function instructionRoute(control: Evidence) {
   const paused = activity === 'suspended' || attention.suspension_status === 'active';
   const bound = task && (execution.task_phase_active || execution.task_authority_retained
     || execution.lifecycle_state === 'TASK_STARTING' || !!owner || !!reference && fresh.state === 'blocked');
-  const followup = execution.work_disposition === 'dialogue_input'
+  const followup = execution.active_text_input || execution.active_reference_input
+    || ['task_input', 'direct_input', 'dialogue_input'].includes(execution.work_disposition ?? '')
     || (task || direct) && (bound || live || !!auth || !!owner?.started
     || direct && !!reference && paused);
   const observedId = action?.issue_run_id || (issue && observation.issue_run_execution?.status === 'running'
@@ -68,7 +77,7 @@ export function instructionRoute(control: Evidence) {
 export type InstructionRoute = NonNullable<ReturnType<typeof instructionRoute>>;
 
 export function usesDraftReferences(run: boolean, route?: InstructionRoute) {
-  return run || (!route?.followup && route?.phase !== 'admission')
+  return run || !!route?.destination.scoped_destination || (!route?.followup && route?.phase !== 'admission')
     || explicitReferences(route?.destination.run_mode) && route?.response == null;
 }
 

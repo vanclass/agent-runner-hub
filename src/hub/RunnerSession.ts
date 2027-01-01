@@ -76,7 +76,7 @@ export class RunnerSession {
   readonly reports: RunnerReports;
   readonly quick: RunnerQuickConfig;
   readonly roles: RunnerRoleSelection;
-  readonly references: RunnerReferenceSelection;
+  get references() { return this.submission.references; }
   private readonly process: RunnerProcess;
   private readonly output: RunnerProcessOutput;
   get startupCacheWait() { return this.output.startupCacheWait; }
@@ -409,6 +409,7 @@ export class RunnerSession {
         this.restoration.observe(this.control, this.tabRecord, this.canConfirmRestoration, this.recoveringCrash,
           tab => { this.tabRecord = tab; }, this.quick.restoration);
         this.captureVerified();
+        this.submission.syncDraft();
         this.references.observe();
         this.submission.observe();
         this.geometry.observe();
@@ -465,7 +466,7 @@ export class RunnerSession {
       () => { if (!this.disposed && this.tabRecord && !this.presentationTransferred) this.changed(); },
       !retainedPresentation ? record?.pageImages : undefined, !retainedPresentation ? record?.workPages : undefined);
     this.restoration.initialize(this.control.recovery, record);
-    this.references = new RunnerReferenceSelection(this.control.attachments, () => { if (!this.disposed) this.changed(); },
+    const references = new RunnerReferenceSelection(this.control.attachments, () => { if (!this.disposed) this.changed(); },
       detail => this.showDiagnostic(detail));
     this.geometry = new RunnerGeometry(this.presentation, this.control,
       () => ({ disposed: this.disposed, closing: this.view.closing, running: this.view.status === 'running', pty: this.pty }),
@@ -473,7 +474,7 @@ export class RunnerSession {
     this.input = new RunnerInput(this.terminal, bytes => this.process.write(bytes),
       () => this.protocolChanged(), reason => this.error(reason));
     this.parsed = this.terminal.onWriteParsed(() => this.protocolChanged());
-    this.submission = new RunnerTabSubmission(this.control, this.references, this.input, this.presentation,
+    this.submission = new RunnerTabSubmission(this.control, references, this.input, this.presentation,
       this.process, this.quick.restoration, {
         fitBeforeInstruction: () => this.geometry.fitBeforeInstruction(),
         checkpoint: () => this.checkpoint(),
@@ -510,7 +511,7 @@ export class RunnerSession {
     if (control.config.uncertain || control.recovery.adoptionUnresolved || control.detachments.unsettled
       || control.snapshot.deliveryIncomplete || this.submissionUncertain
       || control.snapshot.results.some(result => result.state === 'outcome-unknown')) return 'unverified';
-    if (view.draft || this.references.prepared || control.work.blocked) return 'blocked';
+    if (control.attachments.scope || view.draft || this.references.prepared || control.work.blocked) return 'blocked';
     return view.status === 'starting' ? 'starting' : 'available';
   }
   get assignmentReserved() { return this.restoredAssignment || !!this.reservation; }
@@ -644,7 +645,7 @@ export class RunnerSession {
   }
   private edits() {
     return { inputs: this.submission.inputs.checkpoint(), draft: this.view.draft,
-      references: this.references.checkpoint(),
+      references: this.references.checkpoint(), drafts: this.submission.checkpointDrafts(),
       reservations: this.quick.reservations.checkpoint(),
       settings: this.control.config.draft, connection: this.control.authenticatedConnection };
   }
@@ -657,13 +658,14 @@ export class RunnerSession {
       this.quick.reservations.restore(saved.reservations);
     await this.open(this.installationRoot, member);
     if (!saved || !saved.inputs) return;
-    this.setDraft(saved.draft ?? '');
     this.submission.inputs.hydrate(saved.inputs);
-    this.submission.observe();
     if (!saved.connection || same(saved.connection, this.control.authenticatedConnection)) {
-      this.references.restore(saved.references);
+      this.submission.restoreDraft(saved.drafts?.key ?? '', saved.draft ?? '', saved.references);
+      for (const item of saved.drafts?.parked ?? [])
+        this.submission.restoreDraft(item.key, item.draft, item.references);
       if (Object.keys(saved.settings).length) this.control.config.setDraft(saved.settings);
-    }
+    } else if (!saved.drafts?.key) this.submission.restoreDraft('', saved.draft ?? '', []);
+    this.submission.observe();
   }
   private standby?: string;
   open(location: string, existing?: Member, standby?: string) {
@@ -708,7 +710,7 @@ export class RunnerSession {
     this.view = { ...this.view, status, canSubmit: false, exitCode: event.code, detail };
     this.control.stop(msg('runtime.control.processExited'), event.control, event.settled);
     this.quick.restoration.finish();
-    this.references.dispose();
+    this.submission.disposeDrafts();
     this.changed();
   }
   promote(tab: RunnerTabRecord, changed: () => void) {
@@ -809,7 +811,7 @@ export class RunnerSession {
     this.control.stop(msg('runtime.control.workspaceClosed'));
     this.groupResumes.dispose();
     this.submission.dispose();
-    this.references.dispose();
+    this.submission.disposeDrafts();
     if (!this.presentationTransferred) {
       this.releaseTerminalBindings();
       this.presentation.dispose();

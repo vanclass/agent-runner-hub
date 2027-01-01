@@ -8,13 +8,18 @@ pub enum ReferenceRequest {
     #[serde(rename = "references.register")]
     Register {
         path: String,
+        #[serde(skip_serializing_if = "Option::is_none")] scoped_destination: Option<super::ScopedDestination>,
         #[serde(skip_serializing_if = "Option::is_none")]
         media_selection: Option<MediaSelection>,
     },
     #[serde(rename = "references.list")]
-    List { offset: u64 },
+    List { offset: u64,
+        #[serde(skip_serializing_if = "Option::is_none")] scoped_destination: Option<super::ScopedDestination>,
+    },
     #[serde(rename = "references.remove")]
-    Remove { reference_id: String },
+    Remove { reference_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")] scoped_destination: Option<super::ScopedDestination>,
+    },
 }
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -49,7 +54,7 @@ impl ReferenceRequest {
                 return Err("Choose an absolute native file or folder path");
             }
         }
-        if let Self::Remove { reference_id } = self {
+        if let Self::Remove { reference_id, .. } = self {
             if reference_id.len() != 32 || !reference_id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
                 return Err("Choose the exact committed reference ID");
             }
@@ -155,9 +160,9 @@ pub struct References {
 impl References {
     pub fn begin(&mut self, id: u64, request: &ReferenceRequest) {
         self.results.push(ReferenceResult { id, operation: request.operation().into(),
-            offset: match request { ReferenceRequest::List { offset } => *offset, _ => 0 },
+            offset: match request { ReferenceRequest::List { offset, .. } => *offset, _ => 0 },
             state: "sending".into(), code: None, registration_status: None, reference: None, inventory: None,
-            reference_id: match request { ReferenceRequest::Remove { reference_id } => Some(reference_id.clone()), _ => None },
+            reference_id: match request { ReferenceRequest::Remove { reference_id, .. } => Some(reference_id.clone()), _ => None },
             removal_status: None, diagnostics: Vec::new(), presentation_disposition: None });
     }
     pub fn response(&mut self, id: u64, state: &str, finished: bool, packet: &Value) -> Result<(), &'static str> {

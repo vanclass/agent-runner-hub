@@ -26,6 +26,15 @@ export class RunnerAttachments {
     'sessionId' | 'authenticated' | 'snapshot' | 'stopped' | 'tabClosing' | 'assignmentLocked' | 'when'>, private readonly changed: () => void) {}
 
   get sessionId() { return this.connection.sessionId; }
+  get scope() { return this.connection.snapshot.observation?.scoped_direct; }
+  get draftKey() {
+    const d = this.scope?.scoped_destination;
+    return !this.scope ? '' : d ? JSON.stringify([d.session_id, d.generation_id, d.exec_run_id]) : 'unavailable';
+  }
+  private leaseDestination?: string;
+  verifyScope(key: string) {
+    if (key !== this.draftKey || key === 'unavailable') throw new HubError(msg('work.scopeUnavailable'));
+  }
   get references() { return this.connection.snapshot.references; }
   get authenticated() { return this.connection.authenticated; }
   get results() { return this.references?.results ?? []; }
@@ -62,10 +71,12 @@ export class RunnerAttachments {
     return (await this.inventory(lease)).total_count;
   }
   async pendingReferences(lease?: symbol) {
+    const key = this.draftKey;
     const pending: Reference[] = [];
     let offset = 0;
     for (;;) {
       const page = await this.inventory(lease, offset);
+      this.verifyScope(key);
       pending.push(...page.references);
       if (page.next_offset === null) return pending;
       if (page.next_offset <= offset) throw new HubError(msg('runtime.references.inventoryUnverified'));
@@ -79,6 +90,7 @@ export class RunnerAttachments {
     if (this.connection.stopped || this.connection.tabClosing || this.connection.snapshot.state !== 'ready'
       || this.connection.assignmentLocked || this.locked)
       throw new HubError(msg('runtime.control.finishAttachments'));
+    this.leaseDestination = this.draftKey;
     this.attachmentLease = Symbol('attachment submission');
     this.changed();
     return this.attachmentLease;
@@ -122,6 +134,9 @@ export class RunnerAttachments {
       throw new HubError(msg('runtime.control.entryHolds'));
     if (this.attachmentLease && this.attachmentLease !== lease)
       throw new HubError(msg('runtime.control.attachmentsLocked'));
+    this.verifyScope(lease ? this.leaseDestination! : this.draftKey);
+    const scoped_destination = this.scope?.scoped_destination;
+    if (scoped_destination) request = { ...request, scoped_destination };
     this.referenceAdmissions++; this.changed();
     try { return await invoke<ReferenceAdmission>('runner_reference', { id, request }); }
     catch (reason) { return { state: 'outcome-unknown', detail: errorText(reason) }; }

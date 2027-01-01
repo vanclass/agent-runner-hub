@@ -1,6 +1,6 @@
 import { sessionInvoke as invoke } from './hubAttachment';
 import { HubError, msg, type HubText } from './i18n';
-import { transportDetail, type FeatureAdmission } from './runnerConfigContract';
+import { same, transportDetail, type FeatureAdmission } from './runnerConfigContract';
 import { deliveryDiagnostic, SubmissionQueue } from './runnerSubmission';
 import { conceptId, conceptIdentity, matchesArt, isDesignMode, readyProduct, selectedArt, supportsRun } from './runnerRunContract';
 import type { RunnerTypedRun } from './RunnerTypedRun';
@@ -243,6 +243,7 @@ export class RunnerCommands {
   get canRunTyped() {
     const { features, observation } = this.connection.snapshot;
     const cap = features?.run;
+    if (observation?.scoped_direct) return false;
     if (observation?.run_mode === 'art-run') {
       const art = selectedArt(observation);
       if (!art?.operation || art.workload_id || this.typedRun.designRun?.art?.workload_id) return false;
@@ -284,6 +285,7 @@ export class RunnerCommands {
     const generation = this.connection.snapshot.features?.generation;
     const connection = this.connection.snapshot.presentationGeneration;
     const epoch = this.designEpoch;
+    const scope = this.connection.snapshot.observation?.scoped_direct;
     const design = isDesignMode(this.connection.snapshot.observation?.run_mode);
 
     return this.commandAdmissions.enqueue(async () => {
@@ -296,6 +298,9 @@ export class RunnerCommands {
           throw new HubError(msg('runtime.session.connectionChanged', {
             expected: generation + '/' + connection, actual: snapshot.features?.generation + '/' + snapshot.presentationGeneration,
           }));
+        const current = snapshot.observation?.scoped_direct;
+        if (!!scope !== !!current || !same(scope?.scoped_destination, current?.scoped_destination))
+          throw new HubError(msg('work.scopeUnavailable'));
         if (stillAvailable && !stillAvailable()) throw new HubError(msg('runtime.session.inputUnavailable'));
         if (design && epoch !== this.designEpoch) throw new HubError(msg('runtime.session.bindingChanged'));
       };

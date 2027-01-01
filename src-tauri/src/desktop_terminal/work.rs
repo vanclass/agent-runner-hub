@@ -9,6 +9,7 @@ pub const RUN_MODES: [&str; 8] = ["pure-direct-run", "direct-run", "task-run", "
 pub enum Request {
     #[serde(rename = "work.submit")]
     Submit { api_version: u32, instruction: String,
+        #[serde(skip_serializing_if = "Option::is_none")] scoped_destination: Option<super::ScopedDestination>,
         #[serde(skip_serializing_if = "Option::is_none")] reference_ids: Option<Vec<String>>,
         #[serde(skip_serializing_if = "Option::is_none")] checkpoint: Option<String> },
     #[serde(rename = "work.status")]

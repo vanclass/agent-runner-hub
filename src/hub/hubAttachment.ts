@@ -57,9 +57,7 @@ export function reportRendering(workspace: HTMLElement) {
 
 // Keep immutable base64 strings from active attachment previews in JSON traversal order.
 function project(key: string, data: unknown): Edit {
-  const composer = data as { references?: unknown[] } | undefined;
-  if ((key !== 'entry' && !key.startsWith('tab:')) ||
-      !composer?.references?.length)
+  if (key !== 'entry' && !key.startsWith('tab:'))
     return JSON.stringify(data) ?? '';
   const images: string[] = [];
   const json = JSON.stringify(data, (name, value) => {

@@ -19,6 +19,22 @@ export function RunnerComposer({ session }: { session: RunnerSession }) {
   const text = session.view.draft ?? '';
   const { report, hint } = rolePresentation(session.roles.committed);
   const foreground = session.foregroundInteraction;
+  const { observation } = session.control.snapshot;
+  const scope = observation?.scoped_direct;
+  const destination = scope?.scoped_destination;
+  const capability = scope ?? observation?.execution;
+  const selection = session.references;
+  const ready = session.control.observationFresh && (!scope || !!destination);
+  const controls = <>
+    {scope && <div className="composer-destination" role="status">{destination
+      ? t('work.conflictEdit', { id: destination.exec_run_id }) : t('work.scopeUnavailable')}</div>}
+    {selection.hasDraft && selection.capable && !foreground &&
+      <button type="button" className="register-draft"
+        disabled={!ready || !session.canCompose || !selection.available || selection.candidates.every(item => item.referenceId)}
+        onClick={() => void selection.registerDraft()}>
+        {t(selection.candidates.every(item => item.referenceId) ? 'work.registered' : 'work.register')}
+      </button>}
+  </>;
   const answering = foreground && (session.control.taskTabActionPending || session.quick.confirmation.handoffPending
     || session.quick.confirmation.hasContinuation || session.quick.confirmation.pendingConfigInteraction !== undefined
     || session.roles.pending || report);
@@ -56,16 +72,18 @@ export function RunnerComposer({ session }: { session: RunnerSession }) {
     catch { /* The session publishes delivery failures to the Hub log. */ }
   }
   return <ComposerPresentation text={text} compact={session.composerCompact} className="runner-composer">
-    <ComposerAttachments selection={session.references} disabled={!session.canCompose}>
+    <ComposerAttachments key={session.control.attachments.draftKey} controls={controls}
+      selection={selection} disabled={!session.canCompose}>
       {readClipboardText => answering
         ? <ForegroundReply key={session.view.id} session={session} readClipboardText={readClipboardText} foregroundKey={foregroundKey} />
-        : <InstructionTextarea readClipboardText={readClipboardText}
+        : <InstructionTextarea readClipboardText={readClipboardText} attachments={selection}
         key={session.view.id} aria-label={t(session.requestedRunMode === 'issue-run' ? 'brief.input' : 'composer.runnerInstructions')} value={text} rows={3}
         disabled={!session.canCompose || !!report || session.roles.pending || session.quick.confirmation.handoffPending}
         history={session.instructionHistory} edit={value => session.setDraft(value)}
         terminalKey={foregroundKey}
         submit={briefRun => void submit(briefRun)}
-        placeholder={t(hint ?? 'composer.placeholder')} />}
+        placeholder={t(hint ?? (ready && capability?.active_text_input
+          ? capability.active_reference_input ? 'work.steerFiles' : 'work.steer' : 'composer.placeholder'))} />}
     </ComposerAttachments>
   </ComposerPresentation>;
 }

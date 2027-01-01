@@ -546,15 +546,22 @@ for (const mode of ['direct-run', 'pure-direct-run', 'task-run']) test(`active $
   expect(await page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.requests
     .find(r => r.operation === 'work.submit').reference_ids, id)).toEqual(ids);
   await input.fill('next draft');
-  const delivery = terminal => page.evaluate(async ({ mode, id, terminal }) => {
+  const delivery = (terminal, crossed = false) => page.evaluate(async ({ mode, id, terminal, crossed, ids }) => {
     const f = window.__nativeFixture, work = f.sessions.get(id).feature.work;
-    f.notify(id, 'work.changed', { change: 'updated', work: { ...work, event_id: work.event_id + (terminal ? 2 : 1),
+    f.notify(id, 'work.changed', { change: 'updated', work: { ...work, event_id: work.event_id + (crossed ? 2 : terminal ? 3 : 1),
+      result: { message_id: 'message-1', confirmed: terminal, confirmation_required: true,
+        reference_ids: crossed ? ids.reverse() : ids },
       work_id: { kind: mode === 'task-run' ? 'task_input' : 'direct_input', id: 'message-1' },
       state: 'delivered', admission: 'admitted', terminal, outcome: terminal ? 'succeeded' : 'pending', owner: 'input_delivery' } });
     await f.publish(id);
     return f.logRecords.some(record => record.operation === 'work-input' && record.actual === 'delivered');
-  }, { mode, id, terminal });
+  }, { mode, id, terminal, crossed, ids });
   expect(await delivery(false)).toBe(false);
+  if (ids.length) {
+    expect(await delivery(true, true)).toBe(false);
+    await expect.poll(() => page.evaluate(() => window.__nativeFixture.logRecords.some(record =>
+      record.operation === 'work-input' && record.actual === 'unknown'))).toBe(true);
+  }
   await delivery(true);
   await expect.poll(() => page.evaluate(() => window.__nativeFixture.logRecords.some(record =>
     record.operation === 'work-input' && record.actual === 'delivered'))).toBe(true);
@@ -595,7 +602,8 @@ for (const single of [false, true]) for (const variant of [
     const unset = variant === 'complete-unset';
     const singleRejection = single && (variant === 'missing' || variant === 'mismatch');
     await transport(page, undefined, { work: true, auto: true, quick: unset, quickConfirm: unset, quickAccept: unset,
-      captureHubLog: variant === 'mismatch', workMode: singleRejection ? 'dispatch' : variant === 'mismatch' ? 'rejected' : 'started' });
+      captureHubLog: singleRejection || variant === 'mismatch',
+      workMode: singleRejection ? 'dispatch' : variant === 'mismatch' ? 'rejected' : 'started' });
     await configure(page); await create(page);
     await chooseQuick(page, 'Project / Target', 'Exact');
     const entry = page.getByRole('button', { name: 'Single Entry', exact: true });

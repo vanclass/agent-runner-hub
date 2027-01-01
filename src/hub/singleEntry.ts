@@ -279,6 +279,7 @@ export class SingleEntry {
       ...intent, defaults, roleId, selection, completionUrl,
       revision: this.draftRevision, token: Symbol('Single Entry submission'),
     };
+    if (selection && !brief) this.inputs.capture(submission.input!, '', text, selection);
     if (!command) {
       const failed = this.attachments.restoreFailed();
       if (failed !== undefined) this.setDraft(failed);
@@ -547,7 +548,11 @@ export class SingleEntry {
       this.verifyRole(submission, session);
     };
     control.assignmentLocked = false;
-    return withPreparedReferences(attachments, 'assignment', verify, () => {
+    return withPreparedReferences(attachments, 'assignment', verify, async () => {
+      if (attachments.hasDraft && !brief) {
+        await this.checkpoint();
+        verify();
+      }
       session.presentation.pages.follow();
       if (completionUrl) session.setWorkCompletionUrl(completionUrl);
       return submitInstruction(control, text, brief, attachments, input.ticket);
@@ -576,7 +581,16 @@ export class SingleEntry {
     if (this.inputs.uncertain) {
       const sessions = this.list();
       const invocationFailures = this.inputs.reconcile(id =>
-        sessions.find(session => session.view.id === id)?.control);
+        sessions.find(session => session.view.id === id)?.control, ({ text, references }, tab) => {
+          const session = sessions.find(candidate => candidate.view.id === tab);
+          const selection = (session?.references ?? this.attachments).fork();
+          selection.restore(references);
+          if (session) session.recoverSubmission(text, selection);
+          else {
+            this.attachments.recover(text, selection);
+            if (!this.draft) this.setDraft(this.attachments.restoreFailed() ?? '');
+          }
+        });
       for (const input of invocationFailures) {
         if (!input.brief) continue;
         const session = sessions.find(candidate => candidate.view.id === input.tab);

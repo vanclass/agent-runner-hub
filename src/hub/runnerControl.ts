@@ -19,6 +19,7 @@ import { RunnerLanguage } from './RunnerLanguage';
 import { RunnerInteraction } from './RunnerInteraction';
 import { RunnerAccountUsage } from './RunnerAccountUsage';
 import { RunnerAttachments } from './RunnerAttachments';
+export type ScopedDestination = { session_id: string; generation_id: string; exec_run_id: string };
 import { RunnerDetach } from './RunnerDetach';
 import { controlTiming, submitRunnerFeature, type AuthenticatedRunnerConnection, type RunnerControlConnection } from './runnerControlTransport';
 
@@ -74,7 +75,10 @@ export type RunnerObservation = {
     | ({ kind: 'target'; label: string } & RunnerObservation['target']) | { kind: 'unbound' };
   selection: { agent_id?: string; model_selection?: QualifiedModel; account: string; model: string; reasoning_effort: string; service_tier: string; source: string;
     next_model: string; next_reasoning_effort: string; next_service_tier: string };
+  scoped_direct?: { scoped_destination: ScopedDestination | null; active_text_input: boolean;
+    active_reference_input: boolean; allowed_commands: string[] };
   execution: { lifecycle_state: string; owned_execution_alive: boolean; workflow_kind: string;
+    active_text_input?: boolean; active_reference_input?: boolean;
     task_phase_active?: boolean; recovery_supervision_active?: boolean; task_authority_retained?: boolean;
     fresh_work_eligible?: boolean; work_disposition?: string; work_blocker?: string;
     work_blocking_reason?: string; work_next_command?: string };
@@ -466,6 +470,12 @@ export class RunnerControl {
     if (this.taskTabAction?.settlement && !same(this.taskTabAction.settlement, this.authenticatedConnection))
       this.taskTabAction = undefined;
     this.operations.observe(this.id, snapshot);
+    const changedScope = (rows: { id: number; code?: string | null }[] = [],
+      before: { id: number; code?: string | null }[] = []) => rows.some(row =>
+        row.code === 'SCOPED_DESTINATION_CHANGED' && !before.some(old => old.id === row.id && old.code === row.code));
+    if (!rotated && (changedScope(snapshot.references?.results, previous.references?.results)
+      || changedScope(snapshot.features?.results, previous.features?.results)))
+      void this.fresh().catch(() => this.changed());
     if (this.observationFresh && snapshot.observationSerial !== previous.observationSerial)
       this.refreshDiagnostic = '';
     const subscriptionChanged = (snapshot.subscription ?? null) !== (previous.subscription ?? null);

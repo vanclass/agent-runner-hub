@@ -67,12 +67,12 @@ fn installed_clipboard_terminal_selection_and_cancellation() {
     let mut harness = Harness::new(); let id = harness.open_runner(&root);
     let session = harness.sessions.owned(&id, "main").unwrap(); wait_ready(&mut harness, &session);
     let bytes = image(); let path = session.stage_clipboard(&bytes, &staging_root()).unwrap();
-    let request = submit(&session, ReferenceRequest::Register { path: path.clone(), media_selection: None });
+    let request = submit(&session, ReferenceRequest::Register { scoped_destination: None, path: path.clone(), media_selection: None });
     let cancelled = answer(&mut harness, &session, request, true);
     assert_eq!(cancelled.state, "rejected"); assert!(cancelled.reference.is_none());
     assert_eq!(cancelled.code.as_deref(), Some("REFERENCE_SELECTION_CANCELLED"));
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
-    let request = submit(&session, ReferenceRequest::Register { path: path.clone(), media_selection: None });
+    let request = submit(&session, ReferenceRequest::Register { scoped_destination: None, path: path.clone(), media_selection: None });
     assert_eq!(answer(&mut harness, &session, request, false).state, "registered");
     session.close().unwrap(); harness.exited(&id); assert!(!std::path::Path::new(&path).exists());
 }
@@ -104,13 +104,13 @@ fn installed_clipboard_staging_receipts_inventory_and_scoped_cleanup() {
     assert_ne!(session_id, image_id);
     println!("Native staged source: {path}");
     assert!(std::path::Path::new(&path).canonicalize().unwrap().starts_with(storage.canonicalize().unwrap()));
-    let id = submit(&a, ReferenceRequest::Register { path: path.clone(), media_selection: None });
+    let id = submit(&a, ReferenceRequest::Register { scoped_destination: None, path: path.clone(), media_selection: None });
     assert_eq!(std::fs::read(&path).unwrap(), bytes, "readable after admission");
     let mut registered = wait_result(&mut harness, &a, id);
     if registered.state == "pending-interaction" { registered = answer(&mut harness, &a, id, false); }
     assert_eq!(registered.state, "registered");
     let stable = registered.reference.unwrap().reference_id;
-    let list = submit(&a, ReferenceRequest::List { offset: 0 });
+    let list = submit(&a, ReferenceRequest::List { scoped_destination: None, offset: 0 });
     let inventory = wait_result(&mut harness, &a, list).inventory.unwrap();
     assert!(inventory.references.iter().any(|r| r.reference_id == stable));
     assert_eq!(std::fs::read(&path).unwrap(), bytes, "completed receipt does not release live bytes");
@@ -120,16 +120,16 @@ fn installed_clipboard_staging_receipts_inventory_and_scoped_cleanup() {
         &path]).output().unwrap();
     assert!(read.status.success(), "installed Python must read with the original Hub handle retained");
     assert_eq!(String::from_utf8(read.stdout).unwrap().trim(), bytes.len().to_string());
-    let remove_id = submit(&a, ReferenceRequest::Remove { reference_id: stable.clone() });
+    let remove_id = submit(&a, ReferenceRequest::Remove { scoped_destination: None, reference_id: stable.clone() });
     let removed = wait_result(&mut harness, &a, remove_id);
     assert_eq!(removed.state, "removed"); assert_eq!(removed.reference_id.as_deref(), Some(stable.as_str()));
     assert_eq!(removed.removal_status.as_deref(), Some("removed"));
-    let list = submit(&a, ReferenceRequest::List { offset: 0 });
+    let list = submit(&a, ReferenceRequest::List { scoped_destination: None, offset: 0 });
     assert!(!wait_result(&mut harness, &a, list).inventory.unwrap().references.iter().any(|r| r.reference_id == stable));
     assert_eq!(std::fs::read(&path).unwrap(), bytes, "removed pending reference may already belong to a frozen workload");
     println!("Installed Runner register request {id}, committed {stable}; removal request {remove_id}, removed receipt and authoritative absence; PNG still readable.");
     let other = b.stage_clipboard(&bytes, &storage).unwrap();
-    let rejected_id = submit(&a, ReferenceRequest::Register { path: format!("{path}-missing"), media_selection: None });
+    let rejected_id = submit(&a, ReferenceRequest::Register { scoped_destination: None, path: format!("{path}-missing"), media_selection: None });
     let rejected = wait_result(&mut harness, &a, rejected_id);
     assert_eq!(rejected.state, "rejected"); assert!(rejected.reference.is_none());
     a.control.lock().unwrap().as_ref().unwrap().close();

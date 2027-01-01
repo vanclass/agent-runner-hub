@@ -35,24 +35,63 @@ type SubmissionHost = {
 
 export class RunnerTabSubmission {
   readonly inputs = new PendingInputs();
-  readonly instructionHistory = new InstructionHistory();
+  instructionHistory = new InstructionHistory();
+  private draftKey = '';
+  private readonly parked = new Map<string, { references: RunnerReferenceSelection; draft: string;
+    history: InstructionHistory }>();
+
+  syncDraft() {
+    if (!this.control.observationFresh) return;
+    const key = this.control.attachments.draftKey;
+    if (key === this.draftKey) return;
+    this.parked.set(this.draftKey, { references: this.references, draft: this.host.read().view.draft ?? '',
+      history: this.instructionHistory });
+    const next = this.parked.get(key);
+    this.parked.delete(key);
+    this.draftKey = key;
+    this.references = next?.references ?? this.references.fork();
+    this.instructionHistory = next?.history ?? new InstructionHistory();
+    this.draftRevision++;
+    this.host.patch({ draft: next?.draft ?? '' });
+    this.restoreFailed();
+  }
   composerCompact = false;
   private readonly submissions = new SubmissionQueue();
   private workSubmissionsPending = 0;
   private executingProduct: boolean | WorkAttempt = false;
   private readonly receipts = new Map<SubmissionReceipt, { input: ReturnType<PendingInputs['begin']>; selection?: RunnerReferenceSelection;
     detail: RunnerView['detail']; restoreText?: boolean }>();
+  private readonly origins = new WeakMap<RunnerReferenceSelection, RunnerReferenceSelection>();
   private draftRevision = 0;
   private latestTicket?: string;
 
   constructor(private readonly control: RunnerControl,
-    private readonly references: RunnerReferenceSelection,
+    public references: RunnerReferenceSelection,
     private readonly input: Pick<RunnerInput, 'submitForeground'>,
     private readonly presentation: Pick<RunnerTerminalPresentation, 'pages' | 'logViewport' | 'notifications'>,
     private readonly process: Pick<RunnerProcess, 'exited'>,
     private readonly startupSelections: Pick<RunnerConfigRestoration, 'finish'>,
     private readonly host: SubmissionHost) {}
 
+  checkpointDrafts() {
+    return { key: this.draftKey, parked: Array.from(this.parked, ([key, item]) =>
+      ({ key, draft: item.draft, references: item.references.checkpoint() })) };
+  }
+  restoreDraft(key: string, draft: string, items: ReturnType<RunnerReferenceSelection['checkpoint']>) {
+    if (key === this.draftKey) {
+      this.references.restore(items);
+      this.setDraft(draft);
+    } else {
+      const references = this.parked.get(key)?.references ?? this.references.fork();
+      references.restore(items);
+      this.parked.set(key, { references, draft, history: new InstructionHistory() });
+    }
+  }
+  disposeDrafts() {
+    this.references.dispose();
+    for (const { references } of this.parked.values()) references.dispose();
+    this.parked.clear();
+  }
   get hasPendingWork() { return this.workSubmissionsPending > 0; }
   get progress() {
     const discussion = typeof this.executingProduct === 'object' && this.executingProduct;
@@ -132,7 +171,14 @@ export class RunnerTabSubmission {
       this.blocked.delete(key);
     }
     if (this.inputs.uncertain) {
-      this.inputs.reconcile(() => this.control);
+      this.inputs.reconcile(() => this.control, ({ key, text, references }) => {
+        const origin = key === this.draftKey ? this.references : this.parked.get(key)?.references;
+        if (!origin) { this.restoreDraft(key, text, references); return; }
+        const selection = origin.fork();
+        selection.restore(references);
+        origin.recover(text, selection);
+        if (origin === this.references) this.restoreFailed();
+      });
       if (this.inputs.uncertain) this.presentation.notifications.publish(this.inputs,
         { text: msg('lifecycle.submissionUnverified'), tone: 'warning' }, true);
       else this.presentation.notifications.remove(this.inputs);
@@ -152,6 +198,8 @@ export class RunnerTabSubmission {
       if (this.control.typedRun.holdsDesign(submission.input.ticket)) continue;
       this.inputs.finish(submission.input);
       this.receipts.delete(receipt);
+      if ('notSent' in receipt && receipt.work?.code === 'SCOPED_DESTINATION_CHANGED')
+        void this.control.fresh().catch(reason => this.submissionBlocked(reason));
       if (selection && 'notSent' in receipt && receipt.instruction && (selection.hasDraft || submission.restoreText)
         && (state === 'not-sent' || state === 'rejected')) {
         selection.finishSubmission();
@@ -166,8 +214,10 @@ export class RunnerTabSubmission {
   }
 
   recover(text: string, selection: RunnerReferenceSelection) {
-    this.references.recover(text, selection);
-    this.restoreFailed();
+    // Assigned Single Entry drafts always belong to the caller.
+    const origin = this.origins.get(selection) ?? this.parked.get('')?.references ?? this.references;
+    origin.recover(text, selection);
+    if (origin === this.references) this.restoreFailed();
   }
 
   private restoreFailed() {
@@ -180,6 +230,11 @@ export class RunnerTabSubmission {
     const intent = submissionIntent(this.host.read().view.draft ?? '', briefRun);
     const { text, command, name, workCommand } = intent;
     const empty = intent.kind === 'empty';
+    if (!foreground && (briefRun && this.control.attachments.scope
+      || this.draftKey !== this.control.attachments.draftKey)) {
+      this.submissionBlocked(new HubError(msg('work.scopeUnavailable')));
+      return;
+    }
     if (!this.canCompose) { this.submissionBlocked(new HubError(msg('runtime.session.inputUnavailable'))); return; }
     const mode = this.control.snapshot.observation?.run_mode;
     if (!foreground && mode === 'language-run') {
@@ -236,7 +291,7 @@ export class RunnerTabSubmission {
       return;
     }
     const captured = command ? undefined : instructionRoute(this.control);
-    const destination = observation && (!command && !captured || command && isDesignMode(observation.run_mode))
+    const destination = observation && (!command && !captured || command)
       ? copy(submissionDestination(observation)) : undefined;
     const connection = this.control.authenticatedConnection;
     const startup = !this.host.read().connected;
@@ -264,7 +319,11 @@ export class RunnerTabSubmission {
     this.clearSubmittedDraft(text);
     const revision = this.draftRevision;
     // Plain text is already in Undo. Only park a separate draft when it carries selection state.
-    const restoreText = !briefRun && (mode === 'language-run' || isDesignMode(mode));
+    if (selection) {
+      this.origins.set(selection, this.references);
+      if (!briefRun) this.inputs.capture(input, this.draftKey, text, selection);
+    }
+    const restoreText = !briefRun && (!!captured?.destination.scoped_destination || mode === 'language-run' || isDesignMode(mode));
     if (!command) this.restoreFailed();
     const deliversWork = !command || workCommand;
     if (productRun) this.executingProduct = true;
@@ -313,7 +372,7 @@ export class RunnerTabSubmission {
       verifyDelivery();
       const latest = control.snapshot.observation;
       if (destination) verifyTarget(destination, latest && submissionDestination(latest));
-      if (latest?.run_mode === 'issue-run' && intent.name === '/run'
+      if (latest?.run_mode === 'issue-run' && !latest.scoped_direct && intent.name === '/run'
         && (control.brief.blocked || control.typedRun.deliveryBlocked))
         throw new HubError(msg('runtime.control.finishPending'));
       receipt = await control.commands.submitCommand(text, input.ticket);
@@ -326,7 +385,7 @@ export class RunnerTabSubmission {
       const verify = () => {
         verifyDelivery();
         verifyDestination(instructionRoute(control), context);
-        if (this.references.hasUncertainMutation && !explicitReferences(context.destination.run_mode))
+        if (!context.destination.scoped_destination && this.references.hasUncertainMutation && !explicitReferences(context.destination.run_mode))
           throw new HubError(msg('runtime.references.unresolved'));
         if (product && (!control.commands.productReady || !control.commands.canRunTyped
           || binding !== control.typedRun.currentDesignBinding
@@ -338,7 +397,13 @@ export class RunnerTabSubmission {
           && context.phase !== 'admission' ? 'fresh'
         : product && context.destination.run_mode === 'art-run' && exactRunArgument(text) ? 'art' : 'draft';
       const result = await withPreparedReferences(selection, preparation, verify, async () => {
-        if (!product) return submitInstruction(control, text, brief, selection, input.ticket);
+        if (!product) {
+          if (!brief && selection.hasDraft) {
+            await this.host.checkpoint();
+            verify();
+          }
+          return submitInstruction(control, text, brief, selection, input.ticket);
+        }
         // Design accepts confirmation references inline. Art only binds references during discussion.
         const discussion = !exactRunArgument(text)
           || context.destination.run_mode === 'art-run' && selection.ownsPendingReferences;

@@ -210,7 +210,7 @@ async fn runner_reference<R: Runtime>(window: Window<R>, state: State<'_, Arc<Se
     mut request: control::references::ReferenceRequest) -> Result<control::references::ReferenceAdmission, String> {
     let session = state.attached(window.label(), epoch, &id)?;
     tauri::async_runtime::spawn_blocking(move || {
-        if let control::references::ReferenceRequest::Register { path, media_selection } = &mut request {
+        if let control::references::ReferenceRequest::Register { path, media_selection, .. } = &mut request {
             // A dropped directory can have a video suffix. Keep it on the ordinary path.
             let source = std::path::Path::new(path);
             if media_selection.is_some() && source.is_absolute() && source.is_dir() {

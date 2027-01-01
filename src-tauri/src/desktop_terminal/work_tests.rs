@@ -136,7 +136,7 @@ fn language_requests_keep_checkpoint_and_reject_envelope_overrides() {
     fields["session_id"] = json!("different");
     assert!(p.feature_request(request(&fields),"private").is_err());
     assert!(submit().fields().get("checkpoint").is_none());
-    let consultation = features::Request::Work(work::Request::Submit {
+    let consultation = features::Request::Work(work::Request::Submit { scoped_destination: None,
         api_version: 1, reference_ids: None, checkpoint: Some("C".into()), instruction: "안녕 | 🚀".into()
     });
     assert!(p.snapshot.features.supports(&consultation));
@@ -221,7 +221,7 @@ fn configured() -> Protocol {
     p
 }
 fn submit() -> features::Request {
-    features::Request::Work(work::Request::Submit { api_version:1, checkpoint: None, reference_ids: None, instruction:"exact instruction\n한글".into() })
+    features::Request::Work(work::Request::Submit { scoped_destination: None, api_version:1, checkpoint: None, reference_ids: None, instruction:"exact instruction\n한글".into() })
 }
 fn status(original: u64) -> features::Request {
     features::Request::Work(work::Request::Status { api_version:1, submission_request_id:original })
@@ -249,7 +249,7 @@ fn work_frames_exact_text_and_checks_only_capability_and_request_shape() {
     }
     let mut p = configured();
     for instruction in [" \n\t ", "\0", "/status"] {
-        let request = features::Request::Work(work::Request::Submit { api_version:1, checkpoint: None, reference_ids: Some(vec![]), instruction:instruction.into() });
+        let request = features::Request::Work(work::Request::Submit { scoped_destination: None, api_version:1, checkpoint: None, reference_ids: Some(vec![]), instruction:instruction.into() });
         let wire: Value = serde_json::from_slice(&p.feature_request(request, "key").unwrap()).unwrap();
         assert_eq!(wire["instruction"], instruction);
         assert_eq!(wire["reference_ids"], json!([]));
@@ -261,10 +261,12 @@ fn explicit_selection_survives_renderer_and_authenticated_frame() {
     let mut p = configured();
     let ids = json!(["b".repeat(32), "a".repeat(32)]);
     let request = serde_json::from_value(json!({"feature":"work","request":{
-        "operation":"work.submit","api_version":1,"instruction":"  line\nnext ","reference_ids":ids
+        "operation":"work.submit","api_version":1,"instruction":"  line\nnext ","reference_ids":ids,
+        "scoped_destination":{"session_id":"edit","generation_id":"g","exec_run_id":"run"}
     }})).unwrap();
     let wire: Value = serde_json::from_slice(&p.feature_request(request, "key").unwrap()).unwrap();
     assert_eq!(wire["reference_ids"], ids);
+    assert_eq!(wire["scoped_destination"], json!({"session_id":"edit","generation_id":"g","exec_run_id":"run"}));
     assert_eq!(wire["instruction"], "  line\nnext ");
     assert!(wire.get("checkpoint").is_none());
 }

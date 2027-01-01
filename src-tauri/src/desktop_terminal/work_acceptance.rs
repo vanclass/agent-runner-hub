@@ -76,7 +76,7 @@ fn public_work_identity_receipts_status_and_exact_owned_shutdown() {
     // Missing test-account evidence stops before this single submission; there is no startup-account fallback.
     let instruction = std::env::var("HUB_TEST_RUNNER_INSTRUCTION").unwrap_or_else(|_|
         "Reply READY without modifying files. This is one isolated transport acceptance instruction.".into());
-    let submit = call(&mut harness, &first, work::Request::Submit { api_version:1, checkpoint: None, reference_ids: Some(vec![]),
+    let submit = call(&mut harness, &first, work::Request::Submit { scoped_destination: None, api_version:1, checkpoint: None, reference_ids: Some(vec![]),
         instruction });
     let original = submit.id;
     assert_eq!(submit.phase.as_deref(), Some("completed"));

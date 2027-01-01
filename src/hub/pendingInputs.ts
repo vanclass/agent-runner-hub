@@ -2,7 +2,10 @@ import { rejectedBeforeWork } from './runnerWork';
 import { inventory } from './hubAttachment';
 import type { RunnerControl } from './runnerControl';
 
+type Selection = import('./referenceSelection').RunnerReferenceSelection;
+type CapturedDraft = { key: string; text: string; references: ReturnType<Selection['checkpoint']> };
 export type Input = {
+  draft?: CapturedDraft;
   brief?: boolean;
   ticket: string;
   connection?: RunnerControl['authenticatedConnection'];
@@ -68,6 +71,10 @@ function outcome(input: Input, control: RunnerControl) {
 export class PendingInputs {
   private readonly active = new Set<Input>();
   private restored: Input[] = [];
+  private readonly captures = new WeakMap<Input, () => CapturedDraft>();
+  capture(input: Input, key: string, text: string, selection: Selection) {
+    this.captures.set(input, () => ({ key, text, references: selection.checkpoint() }));
+  }
   get uncertain() { return this.restored.length > 0; }
   get blocksInstruction() { return this.restored.some(input => !input.designBinding); }
   begin(brief = false) {
@@ -76,19 +83,25 @@ export class PendingInputs {
     return input;
   }
   finish(input: Input) { this.active.delete(input); }
-  checkpoint() { return [...this.restored, ...this.active]; }
-  hydrate(inputs: Input[]) {
-    this.restored = inputs.map(({ ticket, connection, tab, designBinding, brief }) =>
-      ({ ticket, connection, tab, designBinding, brief }));
+  checkpoint() {
+    return [...this.restored, ...Array.from(this.active, input => ({ ...input, draft: this.captures.get(input)?.() }))];
   }
-  reconcile(lookup: (tab?: string) => RunnerControl | undefined) {
+  hydrate(inputs: Input[]) {
+    this.restored = inputs.map(({ ticket, connection, tab, designBinding, brief, draft }) =>
+      ({ ticket, connection, tab, designBinding, brief, draft }));
+  }
+  reconcile(lookup: (tab?: string) => RunnerControl | undefined,
+    recover?: (draft: CapturedDraft, tab?: string) => void) {
+    const rejected: Input[] = [];
     const invocationFailures: Input[] = [];
     this.restored = this.restored.filter(input => {
       const control = lookup(input.tab);
       const state = !input.connection ? 'rejected' : control && outcome(input, control);
       if (state === 'invocation-failed') invocationFailures.push(input);
+      if (state === 'rejected' && input.draft) rejected.push(input);
       return state !== 'delivered' && state !== 'rejected' && state !== 'invocation-failed' && state !== 'retired';
     });
+    for (const input of rejected) recover?.(input.draft!, input.tab);
     return invocationFailures;
   }
   holds(tab: string) { return this.restored.some(input => input.tab === tab); }

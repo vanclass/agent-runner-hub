@@ -88,6 +88,8 @@ pub struct Selection {
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Execution {
+    #[serde(default)] pub active_text_input: bool,
+    #[serde(default)] pub active_reference_input: bool,
     pub lifecycle_state: String, pub owned_execution_alive: bool, pub workflow_kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_phase_active: Option<bool>,
@@ -210,7 +212,23 @@ fn subagent_workload<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Opt
                     .all(|field| field.as_ref().is_some_and(|value| !value.is_empty())))))
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScopedDestination {
+    pub session_id: String,
+    pub generation_id: String,
+    pub exec_run_id: String,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ScopedDirect {
+    pub scoped_destination: Option<ScopedDestination>,
+    pub active_text_input: bool,
+    pub active_reference_input: bool,
+    pub allowed_commands: Vec<String>,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Observation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scoped_direct: Option<ScopedDirect>,
     #[serde(default, deserialize_with = "group_resume", skip_serializing_if = "Option::is_none")]
     pub issue_run_group_resume: Option<GroupResume>,
     #[serde(default, deserialize_with = "operations", skip_serializing_if = "Option::is_none")]

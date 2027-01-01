@@ -97,6 +97,116 @@ async function runner(page, hold = false) {
     cards: page.locator('.runner-output-diagnostic'), marker: page.locator('.runner-row.active .status-dot') };
 }
 
+for (const mode of ['task-run', 'issue-run'])
+test(mode + ' conflict edit isolates the caller and binds registration and Work to scoped Direct', async ({ page }) => {
+  const { send, input, session, attachments } = await runner(page);
+  await input.fill('caller draft');
+  await attachments.dropPaths('runner', ['/caller/keep.txt']);
+  const destination = { session_id: 'editor', generation_id: 'generation', exec_run_id: 'execution' };
+  const scope = value => page.evaluate(async ([id, scoped_destination, run_mode]) => {
+    const f = window.__nativeFixture, { observation } = f.sessions.get(id).control;
+    observation.run_mode = run_mode;
+    observation.scoped_direct = scoped_destination && { scoped_destination, active_text_input: true,
+      active_reference_input: true, allowed_commands: ['/interrupt', '/files'] };
+    await f.publish(id);
+  }, [session, value, mode]);
+  await scope(destination);
+  await expect(input).toHaveValue('');
+  await attachments.dropPaths('runner', ['/editor/한 글.txt']);
+  await page.getByRole('button', { name: 'Register attachments only' }).click();
+  await expect(page.getByRole('button', { name: 'Attachments registered' })).toBeVisible();
+  expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
+  await send('edit only');
+  await expect.poll(() => page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.requests
+    .find(r => r.operation === 'work.submit'), session)).toMatchObject({ scoped_destination: destination,
+    reference_ids: ['1'.padStart(32, '0')] });
+  expect(await page.evaluate(() => window.__nativeFixture.referenceRequests.map(r => r.request)))
+    .toEqual([{ operation: 'references.register', path: '/editor/한 글.txt', scoped_destination: destination }]);
+  await scope(undefined);
+  await expect(input).toHaveValue('caller draft');
+  await expect(page.locator('.attachment-open > span')).toHaveText(['keep.txt']);
+});
+
+for (const submission_only of [true, false]) test('steering confirmation after ' +
+  (submission_only ? 'native write' : 'acknowledgement'), async ({ page }) => {
+  const { send, session, publish, trace, cards } = await runner(page);
+  await publish('execution', 'active');
+  await send('follow');
+  await expect.poll(async () => (await trace()).work).toEqual(['follow']);
+  const update = confirmed => page.evaluate(({ id, confirmed, submission_only }) => {
+    const f = window.__nativeFixture, feature = f.sessions.get(id).feature;
+    const work = { ...feature.work, state: 'delivered', admission: 'admitted', outcome: confirmed ? 'succeeded' : 'pending',
+      terminal: confirmed, event_id: confirmed ? 111 : 110, owner: 'input_delivery', execution_id: 'active',
+      work_id: { kind: 'task_input', id: 'm' }, presentation_disposition: 'client_required',
+      result: { submission_only, confirmation_required: true, confirmed, message_id: 'm' } };
+    feature.observations.set(work.observation_id, work);
+    f.notify(id, 'work.changed', { change: 'updated', work });
+  }, { id: session, confirmed, submission_only });
+  await update(false);
+  const status = cards.filter({ hasText: submission_only ? 'Input submitted' : 'Input acknowledged' });
+  await expect(status).toHaveCount(1);
+  await update(true);
+  await expect(status).toHaveCount(0);
+  expect((await trace()).work).toEqual(['follow']);
+});
+
+test('Issue edit without an active destination cannot submit to the caller or a replacement', async ({ page }) => {
+  const { session, input, send, trace, attachments } = await runner(page);
+  const scope = generation => page.evaluate(async ([id, generation_id]) => {
+    const f = window.__nativeFixture, { observation } = f.sessions.get(id).control;
+    observation.run_mode = 'issue-run';
+    observation.scoped_direct = { scoped_destination: generation_id
+      ? { session_id: 'editor', generation_id, exec_run_id: 'run-' + generation_id } : null };
+    await f.publish(id);
+  }, [session, generation]);
+  await scope(null);
+  await expect(page.locator('.composer-destination')).toContainText('Conflict edit changed');
+  await send('no destination');
+  await expect(input).toHaveValue('no destination');
+  await scope('old');
+  await expect(input).toHaveValue('');
+  await send('/run invalid scoped arguments');
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.commands.map(c => c.command)))
+    .toContain('/run invalid scoped arguments');
+  await input.fill('old draft');
+  await attachments.dropPaths('runner', ['/edit/one.txt']);
+  await scope('new');
+  await expect(input).toHaveValue('');
+  await expect(page.locator('.attachment-chip')).toHaveCount(0);
+  await scope('old');
+  await expect(input).toHaveValue('old draft');
+  await expect(page.locator('.attachment-chip')).toHaveCount(1);
+  expect(await trace()).toMatchObject({ work: [], references: [] });
+});
+
+test('a rejected scoped registration refreshes once and retains the original action', async ({ page }) => {
+  const { session, send, input, trace, attachments } = await runner(page);
+  await page.evaluate(async id => {
+    const f = window.__nativeFixture, { control } = f.sessions.get(id);
+    control.observation.scoped_direct = { scoped_destination: { session_id: 'editor', generation_id: 'g', exec_run_id: 'e' } };
+    await f.publish(id);
+    const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    window.refreshes = 0;
+    bridge.invoke = async (command, args) => {
+      if (command === 'runner_refresh_observation') window.refreshes++;
+      const result = await invoke(command, args);
+      if (command === 'runner_reference' && args.request.operation === 'references.register') {
+        f.finishReference(id, result.id, 'rejected');
+        Object.assign(control.references.results.find(r => r.id === result.id),
+          { code: 'SCOPED_DESTINATION_CHANGED', registrationStatus: 'not_registered', reference: null });
+        await f.publish(id);
+      }
+      return result;
+    };
+  }, session);
+  await attachments.dropPaths('runner', ['/edit/scoped.txt']);
+  await send('keep edit');
+  await expect.poll(() => page.evaluate(() => window.refreshes)).toBe(1);
+  await expect(input).toHaveValue('keep edit');
+  await expect(page.locator('.attachment-chip')).toHaveCount(1);
+  expect(await trace()).toMatchObject({ work: [], references: ['references.register'] });
+});
+
 async function verifySelections(page, session, text) {
   const submissions = () => page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.requests
     .filter(r => r.operation === 'work.submit').map(r => [r.instruction, r.reference_ids]), session);
