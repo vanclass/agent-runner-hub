@@ -156,6 +156,15 @@ impl Client {
                 && state.0.subscription == snapshot.subscription && !state.0.delivery_incomplete
         })
     }
+    pub fn confirm_original(&self, original: generated_images::Original, path: &str)
+        -> Result<generated_images::Metadata, generated_images::Failure> {
+        let generation = self.state.lock().unwrap().0.presentation_generation;
+        let image = original.confirm(path, |request| self.image_reply(request))?;
+        if !self.image_alive() || self.state.lock().unwrap().0.presentation_generation != generation {
+            return Err(generated_images::Failure::unavailable());
+        }
+        Ok(image)
+    }
     pub fn images_list(&self) -> Result<generated_images::Inventory, generated_images::Failure> {
         self.images.list(|request| self.image_reply(request), || self.image_alive())
     }

@@ -1,5 +1,5 @@
 import { t } from './i18n';
-import { createContext, useLayoutEffect, useState } from 'react';
+import { createContext, useContext, useLayoutEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { FocusedViewer } from './FocusedViewer';
 import { ImageViewport } from './ImageViewport';
@@ -16,6 +16,7 @@ export function ImageButton({ item, url }: {
   item: OutputResource; url: string;
 }) {
   const { image } = item;
+  const images = useContext(OutputImages);
   const [enlarged, setEnlarged] = useState<Element | null>(null);
   useLayoutEffect(() => enlarged ? item.preview.pin() : undefined, [enlarged, item]);
   if (!image) return null;
@@ -27,7 +28,8 @@ export function ImageButton({ item, url }: {
       <span aria-hidden="true" />
     </button>
     {enlarged && createPortal(<FocusedViewer image className="generated-image-dialog" onDismiss={() => setEnlarged(null)}>
-      <ImageViewport key={url} url={url} metadata={image} name={t('images.verifiedEnlarged')} />
+      <ImageViewport key={url} url={url} metadata={image} original={images?.originalFor(item)}
+        name={t('images.verifiedEnlarged')} />
     </FocusedViewer>, enlarged)}
   </>;
 }

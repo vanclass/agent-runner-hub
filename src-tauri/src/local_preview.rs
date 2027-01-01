@@ -116,10 +116,8 @@ fn read_text(path: &str) -> Result<Preview, &'static str> {
 fn read_image(path: &str, format: &'static Format) -> Result<Preview, &'static str> {
     let mime = format.mime.as_deref().ok_or("unsupported")?;
     let bytes = read_bounded(path, MAX_FILE_BYTES)?;
-    let original_digest = format.preview_mime.as_ref().map(|_| {
-        use sha2::{Digest, Sha256};
-        format!("{:x}", Sha256::digest(&bytes))
-    });
+    use sha2::{Digest, Sha256};
+    let original_digest = Some(format!("{:x}", Sha256::digest(&bytes)));
     let original_size = bytes.len();
     let bytes = image::decode(bytes, mime, MAX_FILE_BYTES)?;
     Ok(Preview::Image {

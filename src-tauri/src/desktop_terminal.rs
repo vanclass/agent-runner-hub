@@ -1,4 +1,6 @@
 mod message_export;
+#[cfg(feature = "native-io")]
+mod original_file;
 mod pty;
 #[cfg(windows)]
 #[path = "desktop_terminal/job.rs"]
@@ -44,7 +46,7 @@ pub fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
         #[cfg(feature = "native-io")]
         crate::local_preview::output::image_output,
         #[cfg(feature = "native-io")]
-        crate::local_preview::output::image_source,
+        original_file::original_file,
         crate::hub_log::hub_log, crate::hub_instance::hub_instance_language,
         crate::notification_sounds::list_notification_sounds, crate::notification_sounds::read_notification_sound,
         crate::notification_sounds::open_notification_sound_folder,
@@ -81,7 +83,7 @@ pub fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
         #[cfg(feature = "native-io")]
         crate::local_preview::output::image_output,
         #[cfg(feature = "native-io")]
-        crate::local_preview::output::image_source,
+        original_file::original_file,
         crate::hub_log::hub_log,
         crate::hub_instance::hub_instance_language,
         crate::notification_sounds::list_notification_sounds, crate::notification_sounds::read_notification_sound,
@@ -266,11 +268,11 @@ async fn runner_images_list<R: Runtime>(window: Window<R>, state: State<'_, Arc<
 #[cfg(windows)]
 #[tauri::command]
 async fn runner_image_read<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>, id: String, image_id: String,
-    expected: Option<serde_json::Value>, retained: Option<control::generated_images::RetainedSelector>)
+    expected: Option<serde_json::Value>, retained: Option<control::generated_images::RetainedSelector>, include_path: Option<bool>)
     -> Result<tauri::ipc::InvokeResponseBody, control::generated_images::Failure> {
     let session = state.owned(&id, window.label()).map_err(|_| control::generated_images::Failure::unavailable())?;
     let retained = retained.map(|selector| (selector, expected.clone().unwrap_or(serde_json::Value::Null)));
-    tauri::async_runtime::spawn_blocking(move || session.acquire_image(&image_id, retained)?.into_response(expected)).await
+    tauri::async_runtime::spawn_blocking(move || session.acquire_image(&image_id, retained)?.into_response(expected, include_path == Some(true))).await
         .map_err(|_| control::generated_images::Failure::failed("Image retrieval failed"))?
 }
 

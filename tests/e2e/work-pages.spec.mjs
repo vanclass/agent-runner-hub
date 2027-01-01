@@ -1454,7 +1454,8 @@ test('Design Run keeps labeled mockups and their refinement together across remo
     };
   });
   await page.locator('.focused-image-viewport').click({ button: 'right' });
-  await expect(page.locator('.focused-viewer [role=menuitem]')).toHaveCount(15);
+  await expect(page.locator('.focused-viewer [role=menuitem]')).toHaveCount(20);
+  await expect(page.locator('[data-context-item=copyFile]')).toBeDisabled();
   await page.locator('[data-context-item=info]').click();
   const panel = page.locator('.image-panel');
   await expect(panel).toContainText('304 ×');
@@ -1625,7 +1626,7 @@ test('file-backed Work placements survive the workspace round trip and read on d
       }
       if (name !== 'runner_image_read' || args.id !== pty || !args.retained) return invoke(name, args);
       window.retainedReads.push(args.retained);
-      return Promise.resolve(Uint8Array.from(bytes).buffer);
+      return Promise.resolve({ image: args.expected, bytes, originalPath: 'D:\\기록\\과거.image' });
     };
     const history = { text: markdown, incomplete: false, messages: [{ start: 0, end: markdown.length }] };
     const record = { selector, history, completed: true, links: [], imageRecords: placements };
@@ -1637,6 +1638,15 @@ test('file-backed Work placements survive the workspace round trip and read on d
   const restored = page.locator('.mixed-output');
   await expect(restored.locator('.output-message img').first()).toHaveJSProperty('naturalWidth', 2);
   await expect(restored.getByAltText('Ordinary photo')).toHaveJSProperty('naturalWidth', 2);
+  await restored.locator('figure .output-image-open').first().click();
+  await page.keyboard.press('i');
+  const details = page.locator('.image-details');
+  await expect(details).toContainText('과거.image');
+  await expect(details).toContainText('D:\\기록\\과거.image');
+  await expect(details).toContainText('PNG');
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  expect(await page.evaluate(key => localStorage.getItem(key), key)).not.toContain('과거.image');
   await recordMessages(page);
   await restored.getByRole('button', { name: 'Copy message' }).click();
   await expect.poll(() => page.evaluate(() => window.exportsTest.results[0]?.split('data:image/').length)).toBe(3);

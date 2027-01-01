@@ -1,14 +1,14 @@
-import { useLayoutEffect, useRef, useState } from 'react';
-import { writeText } from '@tauri-apps/plugin-clipboard-manager';
+import { useLayoutEffect, useRef } from 'react';
+import { OriginalDetails, type useOriginalFile } from './OriginalFile';
 import { orientedSize, type Frame, type Region } from './imageGeometry';
-import { attachmentName, previewFormat } from './previewCatalog';
+import { previewFormat } from './previewCatalog';
 import { t, type MessageKey } from './i18n';
 import './imagePanels.css';
 
 export type Panel = 'help' | 'info';
-export type ImageMetadata = { mimeType?: string; byteLength?: number; width?: number; height?: number };
+export type ImageMetadata = { mimeType?: string; byteLength?: number; width?: number; height?: number; revision?: string };
 type Details = {
-  metadata?: ImageMetadata; path?: string; image?: Frame['image'];
+  metadata?: ImageMetadata; file: ReturnType<typeof useOriginalFile>; image?: Frame['image'];
   turns: number; scale?: number; region?: Region;
 };
 
@@ -49,41 +49,29 @@ function aspect(w: number, h: number) {
   return `${w / a}:${h / a}`;
 }
 
-function Information({ metadata, image, path, turns, scale, region }: Details) {
-  const [result, setResult] = useState<MessageKey>();
-  const format = path ? previewFormat(path) : undefined;
+function Information({ metadata, image, file, turns, scale, region }: Details) {
+  const format = file.path && !file.generated ? previewFormat(file.path) : undefined;
   const mime = format?.mime ?? metadata?.mimeType;
   const type = mime?.split('/')[1]?.toUpperCase().replace('X-ICON', 'ICO').replace('SVG+XML', 'SVG');
   const size = metadata?.width && metadata.height ? { width: metadata.width, height: metadata.height } : image;
   const pixels = ({ width, height }: Frame['image']) => `${width} × ${height} px`;
   const rasterized = type === 'SVG' || type === 'ICO';
-  function row(label: MessageKey, value?: string, copy?: MessageKey) {
-    if (!value) return null;
-    return <div><dt>{t(label)}</dt><dd><bdi>{value}</bdi>
-      {copy && <button type="button" title={t(copy)} aria-label={t(copy)}
-        onClick={() => writeText(value).then(() => setResult('imageInfo.copied'),
-          () => setResult('imageMenu.copyFailed'))}>
-        <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2" />
-          <path d="M15 5V3H3v12h2" /></svg>
-      </button>}
-    </dd></div>;
+  function row(label: MessageKey, value?: string) {
+    return value && <div><dt>{t(label)}</dt><dd><bdi>{value}</bdi></dd></div>;
   }
   return <>
     <dl className="image-details">
-      {path && row('imageInfo.filename', attachmentName(path), 'imageInfo.copyName')}
+      <OriginalDetails file={file} />
       {size && row(rasterized ? 'imageInfo.previewSize' : 'imageInfo.size', pixels(size))}
       {size && row(rasterized ? 'imageInfo.previewRatio' : 'imageInfo.ratio', aspect(size.width, size.height))}
       {row('imageInfo.format', type)}
       {format?.previewMime && row('imageInfo.preview', 'PNG')}
-      {metadata?.byteLength != null && row('imageInfo.fileSize', t('imageInfo.bytes', { count: metadata.byteLength }))}
       {type && row('imageInfo.alpha', t(type === 'JPEG' ? 'imageInfo.no' :
         type === 'BMP' ? 'imageInfo.variant' : 'imageInfo.yes'))}
       {scale && row('imageInfo.zoom', Number((scale * 100).toFixed(2)) + '%')}
       {row('imageHelp.rotation', turns * 90 + '°')}
       {region && row('imageHelp.selection', pixels(orientedSize(region, turns)))}
-      {row('imageInfo.path', path, 'imageMenu.path')}
     </dl>
-    {result && <div role="status">{t(result)}</div>}
   </>;
 }
 

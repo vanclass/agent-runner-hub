@@ -8,20 +8,6 @@ use tauri::{ipc::{InvokeBody, Request}, Manager, Runtime, WebviewWindow};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_dialog::DialogExt;
 
-#[tauri::command]
-pub(crate) async fn image_source<R: Runtime>(window: WebviewWindow<R>, path: String, reveal: bool)
-    -> Result<(), String> {
-    if window.label() != "main" { return Err("Expected Hub window".into()); }
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::local_reference::preview(&path)?;
-        if !reveal { return Ok(()); }
-        #[cfg(windows)]
-        let result = std::process::Command::new("explorer.exe").arg(format!("/select,{path}")).spawn();
-        #[cfg(target_os = "macos")]
-        let result = std::process::Command::new("/usr/bin/open").arg("-R").arg(path).spawn();
-        result.map(|_| ()).map_err(|error| error.to_string())
-    }).await.map_err(|error| error.to_string())?
-}
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "lowercase")]

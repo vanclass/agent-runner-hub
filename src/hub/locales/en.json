@@ -1726,6 +1726,22 @@
     "navigate": "Previous / next image (close help first)",
     "rotation": "Rotation"
   },
+  "originalFile": {
+    "open": "Open File",
+    "reveal": "Show in Folder",
+    "copyFile": "Copy File",
+    "path": "Copy Path",
+    "saveAs": "Save As…",
+    "info": "File Information",
+    "extension": "Extension",
+    "unavailable": "The original file is unavailable.",
+    "unsupported": "Opening this file type is unsupported.",
+    "windows": "File copy requires Windows.",
+    "working": "Processing original file…",
+    "copied": "File copied",
+    "checking": "Checking file…",
+    "failed": "Could not complete the file action."
+  },
   "imageInfo": {
     "filename": "Filename",
     "size": "Original size",
@@ -1761,8 +1777,6 @@
     "actions": "Image actions",
     "copy": "Copy Image",
     "save": "Save Image As…",
-    "open": "Open Original File",
-    "reveal": "Show in Folder",
     "path": "Copy File Path",
     "clockwise": "Rotate Clockwise 90°",
     "counterclockwise": "Rotate Counterclockwise 90°",

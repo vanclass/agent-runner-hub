@@ -1,7 +1,6 @@
 import { useContext, useEffect, useRef, useState, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { invoke } from '@tauri-apps/api/core';
-import { writeText } from '@tauri-apps/plugin-clipboard-manager';
+import { useOriginalFile, type OriginalFile } from './OriginalFile';
 import { ImageDialog } from './FocusedViewer';
 import { ImagePanels, type ImageMetadata, type Panel } from './ImagePanels';
 import { HubContextMenu, type ContextMenuAnchor, type ContextMenuItem } from './HubContextMenu';
@@ -11,7 +10,8 @@ import { outputImage, type ImageSource } from './imageOutput';
 
 import type { SelectionCommands } from './useImageSelection';
 
-export function ImageMenu({ host, source, frame, turns, change, center, selection, metadata, gallery, scale }: {
+export function ImageMenu({ host, source, original, frame, turns, change, center, selection, metadata, gallery, scale }: {
+  original: OriginalFile;
   metadata?: ImageMetadata; gallery?: boolean; scale?: number;
   selection: SelectionCommands;
   host: RefObject<HTMLDivElement>; source: ImageSource; frame?: Frame; turns: number;
@@ -25,19 +25,11 @@ export function ImageMenu({ host, source, frame, turns, change, center, selectio
     dialog?.querySelector<HTMLButtonElement>('[data-image-panel][aria-expanded=true]')?.focus({ preventScroll: true });
     setPanel(undefined);
   }
-  const [available, setAvailable] = useState(false);
   const [notice, setNotice] = useState<{ key: MessageKey; error?: boolean }>();
   const pending = useRef(false);
-  const { path } = source;
+  const demand = anchor && !anchor.inside ? 'menu' : panel === 'info' ? 'details' : undefined;
+  const file = useOriginalFile(original, demand, setNotice, () => setPanel('info'), pending);
   const dialog = host.current?.closest('dialog');
-  useEffect(() => {
-    if (!anchor || anchor.inside || !path) return;
-    let active = true;
-    invoke('image_source', { path, reveal: false }).then(() => {
-      if (active) setAvailable(true);
-    }, () => setAvailable(false));
-    return () => { active = false; };
-  }, [anchor, path]);
   useEffect(() => {
     if (!notice || pending.current) return;
     // 알림 표시 시간을 늘리면 더 오래 보이고 줄이면 더 빨리 사라진다.
@@ -46,26 +38,17 @@ export function ImageMenu({ host, source, frame, turns, change, center, selectio
     return () => clearTimeout(timer);
   }, [notice]);
 
-  async function perform(action: 'copy' | 'save' | 'open' | 'reveal' | 'path', crop = false) {
+  async function perform(action: 'copy' | 'save', crop = false) {
     if (pending.current) return;
     pending.current = true;
     try {
-      if (action === 'copy' || action === 'save') {
-        setNotice({ key: action === 'copy' ? 'imageMenu.copying' : 'imageMenu.saving' });
-        await outputImage(source, turns, action, crop ? region : undefined);
-        setNotice(action === 'copy' ? { key: 'imageMenu.copied' } : undefined);
-      } else if (path) {
-        if (action === 'path') {
-          await writeText(path);
-          setNotice({ key: 'imageMenu.pathCopied' });
-        } else if (action === 'open') {
-          await invoke('agent_reference_open', { reference: { kind: 'local', target: path } });
-        } else await invoke('image_source', { path, reveal: true });
-      }
+      setNotice({ key: action === 'copy' ? 'imageMenu.copying' : 'imageMenu.saving' });
+      await outputImage(source, turns, action, crop ? region : undefined);
+      setNotice(action === 'copy' ? { key: 'imageMenu.copied' } : undefined);
     } catch (error) {
       const key = action === 'save' ? error === 'original' ? 'imageMenu.original'
         : error === 'extension' ? 'imageMenu.extension' : 'imageMenu.saveFailed'
-        : action === 'copy' || action === 'path' ? 'imageMenu.copyFailed' : 'imageMenu.sourceFailed';
+        : 'imageMenu.copyFailed';
       setNotice({ key, error: true });
     } finally { pending.current = false; }
   }
@@ -78,7 +61,6 @@ export function ImageMenu({ host, source, frame, turns, change, center, selectio
     copySelection: () => perform('copy', true), exportSelection: () => perform('save', true),
     selectRegion: selection.selectRegion, selectAll: selection.selectAll, deselect: selection.clear,
     hide: selection.toggle, show: selection.toggle,
-    open: () => perform('open'), reveal: () => perform('reveal'), path: () => perform('path'),
     clockwise: () => frame && change(view => rotate(frame, view, 1)),
     counterclockwise: () => frame && change(view => rotate(frame, view, -1)),
     reset: () => frame && change(view => resetRotation(frame, view)),
@@ -96,7 +78,6 @@ export function ImageMenu({ host, source, frame, turns, change, center, selectio
     const element = host.current!;
     const modal = element.closest('dialog')!;
     function show(x: number, y: number) {
-      setAvailable(false);
       const rect = element.getBoundingClientRect();
       setAnchor({ x, y, invoker: modal, inside: selection.contains({ x: x - rect.left, y: y - rect.top }) });
     }
@@ -182,7 +163,7 @@ export function ImageMenu({ host, source, frame, turns, change, center, selectio
   return <>
     {notice && <output role={notice.error ? 'alert' : 'status'} className="image-notice">{t(notice.key)}</output>}
     {dialog && createPortal(<ImagePanels panel={panel} dismiss={dismissPanel} open={setPanel}
-      gallery={gallery} metadata={metadata} path={path} image={frame?.image} turns={turns}
+      gallery={gallery} metadata={metadata} file={file} image={frame?.image} turns={turns}
       scale={scale} region={region} />, dialog.querySelector('header') ?? dialog)}
     {anchor && dialog && <>
       {createPortal(<div className="image-menu-shield" />, dialog)}
@@ -196,13 +177,13 @@ export function ImageMenu({ host, source, frame, turns, change, center, selectio
             item('deselect', 'Escape'), item('selectAll', 'Ctrl+A')],
           [item('copy'), item('save', 'Ctrl+S')],
         ] : [
+          ...file.groups,
           [item('copy', region ? undefined : 'Ctrl+C'), item('save', 'Ctrl+S')],
           [item('selectRegion'), item('selectAll', 'Ctrl+A'),
             ...(region ? [item(hidden ? 'show' : 'hide', 'Ctrl+H')] : [])],
-          available && path ? [...(/\.svg$/i.test(path) ? [] : [item('open')]), item('reveal'), item('path')] : [],
           [item('clockwise', 'R'), item('counterclockwise', 'Shift+R'), item('reset')],
           [item('zoomIn', 'Ctrl++'), item('zoomOut', 'Ctrl+−'), item('fit', 'Ctrl+0'), item('actual', 'Ctrl+1')],
-          [item('info', 'I'), item('help', 'F1'), item('fullscreen', 'F11'), item('close', region ? undefined : 'Escape')],
+          [item('help', 'F1'), item('fullscreen', 'F11'), item('close', region ? undefined : 'Escape')],
         ]} />
     </>}
   </>;

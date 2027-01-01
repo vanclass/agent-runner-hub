@@ -8,7 +8,7 @@ use crate::image_validation::{validate_gif, validate_png};
 
 #[path = "generated_image_files.rs"]
 mod files;
-pub use files::{FileCapability, RetainedSelector};
+pub use files::{FileCapability, Original, RetainedSelector};
 
 #[path = "generated_inventory.rs"]
 mod inventory;
@@ -182,16 +182,30 @@ pub use files::locate_response;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Verified { pub image: Metadata, pub bytes: Vec<u8> }
+pub struct Verified {
+    pub image: Metadata,
+    pub bytes: Vec<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub original_path: Option<String>,
+}
 impl Verified {
-    pub fn into_response(self, expected: Option<Value>) -> Result<tauri::ipc::InvokeResponseBody> {
+    pub fn into_response(mut self, expected: Option<Value>, include_path: bool) -> Result<tauri::ipc::InvokeResponseBody> {
+        if !include_path { self.original_path = None; }
         use tauri::ipc::{InvokeResponseBody, IpcResponse};
         // ID-only callers still need the verified metadata. A caller that supplied
         // the full inventory identity can receive just the original bytes.
         match expected {
             // Compare the exact camelCase projection sent to the view. Metadata
             // deserialization belongs to Runner's snake_case wire format.
-            Some(image) if json!(self.image) == image => Ok(InvokeResponseBody::Raw(self.bytes)),
+            Some(image) if json!(self.image) == image => {
+                // Keep binary delivery. Only a verified file adds a NUL and UTF-8 path
+                // after the exact registered byte length. Chunks have no path.
+                if let Some(path) = self.original_path {
+                    self.bytes.push(0);
+                    self.bytes.extend_from_slice(path.as_bytes());
+                }
+                Ok(InvokeResponseBody::Raw(self.bytes))
+            }
             Some(_) => Err(Failure::failed("Image identity changed during retrieval")),
             None => self.body().map_err(|_| Failure::failed("Image response encoding failed")),
         }
@@ -312,7 +326,7 @@ impl Images {
         }
         verify(&image, &bytes)?;
         if !alive() || !current() { return Err(Failure::unavailable()); }
-        Ok(Verified { image, bytes })
+        Ok(Verified { image, bytes, original_path: None })
     }
 }
 fn verify(image: &Metadata, bytes: &[u8]) -> Result<()> {

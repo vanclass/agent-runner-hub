@@ -7,7 +7,7 @@ import { t, tr, useHubTranslation } from './i18n';
 import { rejectRendering, type OutputResource, type RunnerImages } from './runnerImages';
 import './runnerGallery.css';
 
-type Source = Pick<RunnerImages, 'showGallery' | 'retryResource' | 'warning' | 'canReadRetained' | 'resource'>;
+type Source = Pick<RunnerImages, 'showGallery' | 'retryResource' | 'warning' | 'canReadRetained' | 'resource' | 'originalFor'>;
 type Inventory = RunnerImages['collection']['value'];
 
 export function RunnerGallery({ images }: { images: RunnerImages }) {
@@ -102,7 +102,7 @@ function Gallery({ images, inventory, close }: { images: Source; inventory: Inve
         }
       }}>
       {current.url ? <ImageViewport key={current.imageId + current.url} url={current.url}
-        metadata={current.image} gallery name={t('images.verifiedEnlarged')} />
+        metadata={current.image} original={images.originalFor(current)} gallery name={t('images.verifiedEnlarged')} />
         : <div className="focused-image-viewport"><Pending images={images} item={current} /></div>}
       <div className="gallery-navigation">
         <button type="button" aria-disabled={!index} aria-label={t('images.previous')} onClick={() => move(-1)}>‹</button>

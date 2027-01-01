@@ -411,7 +411,9 @@ export function registerPreviewViews({ test, expect, ready, drop }) {
     const panel = dialog.locator('.image-panel');
     await expect(panel).toContainText('SVG');
     await expect(panel).toContainText('PNG');
-    await expect(panel).toContainText('1234바이트');
+    await expect(panel).toContainText('1.21 KiB');
+    await expect(panel.getByTitle('1234바이트')).toBeVisible();
+    await expect(panel).toContainText('.svg');
     await expect(panel).toContainText('미리보기 크기');
     await info.attach('black-info', { body: await dialog.screenshot(), contentType: 'image/png' });
     await page.keyboard.press('F1');
@@ -434,11 +436,16 @@ export function registerPreviewViews({ test, expect, ready, drop }) {
       window.files = [];
       native.invoke = async (command, args, options) => {
         if (command === 'local_file_preview') return { kind: 'image', mime: 'image/png', path: args.path, base64 };
-        if (command === 'image_source') {
-          if (args.reveal) window.files.push(args.path);
+        if (command === 'original_file') {
+          if (args.action === 'inspect') return { byteLength: 128, canOpen: true, canCopy: true };
+          if (args.action === 'save') {
+            if (window.deleted) throw 'unreadable';
+            window.fileSave = args.source;
+            return null;
+          }
+          window.files.push(args.source.path);
           return;
         }
-        if (command === 'agent_reference_open') { window.files.push(args.reference.target); return; }
         if (command === 'plugin:clipboard-manager|write_text') { window.files.push(args.text); return; }
         if (command === 'image_output') {
           if (window.failCopy) throw Error('clipboard unavailable');
@@ -467,12 +474,28 @@ export function registerPreviewViews({ test, expect, ready, drop }) {
     await page.keyboard.press('Escape');
     await expect(page.locator('[data-image-panel=info]')).toBeFocused();
     await viewport.click({ button: 'right', position: { x: 5, y: 6 } });
-    await expect(menu.getByRole('menuitem')).toHaveCount(18);
+    await expect(menu.getByRole('menuitem')).toHaveCount(20);
+    expect(await menu.getByRole('menuitem').evaluateAll(items => items.slice(0, 6).map(i => i.dataset.contextItem)))
+      .toEqual(['open', 'reveal', 'copyFile', 'path', 'saveAs', 'info']);
     for (const id of ['open', 'reveal', 'path']) {
       await menu.locator('[data-context-item=' + id + ']').click();
       await viewport.click({ button: 'right' });
     }
     expect(await page.evaluate(() => window.files)).toEqual(Array(3).fill('/fixture/사진.png'));
+    await menu.locator('[data-context-item=saveAs]').click();
+    await expect.poll(() => page.evaluate(() => window.fileSave)).toMatchObject({ path: '/fixture/사진.png', byteLength: 128 });
+    await expect(viewport.locator('.image-notice')).toHaveCount(0);
+    await page.evaluate(() => { window.deleted = true; });
+    await viewport.click({ button: 'right' });
+    await menu.locator('[data-context-item=saveAs]').click();
+    await expect(viewport.getByRole('alert')).toContainText('accessible');
+    await page.keyboard.press('i');
+    await expect(details).toContainText('128 B');
+    await expect(details).toContainText('/fixture/사진.png');
+    await expect(details.getByRole('button', { name: 'Copy File Path' })).toBeEnabled();
+    await page.keyboard.press('Escape');
+    await viewport.click({ button: 'right' });
+    await expect(menu.locator('[data-context-item=saveAs]')).toBeDisabled();
     await page.keyboard.press('Escape');
     await expect(menu).toBeHidden();
     await page.keyboard.press('Shift+F10');

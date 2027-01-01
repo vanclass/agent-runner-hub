@@ -7,12 +7,14 @@ import { Preview, trimPreviews, type PreviewUse } from './runnerImageCache';
 
 export type GeneratedImage = { imageId: string; sourceSequence: number; outputIndex: number;
   source: string; mimeType: string; byteLength: number; sha256: string; width: number; height: number };
-type Verified = { image: GeneratedImage; bytes: number[] };
+type Verified = { image: GeneratedImage; bytes: number[]; originalPath?: string };
+export type GeneratedOriginal = { path: string; generated: { id: string; expected: GeneratedImage; retained?: RetainedImage } };
 type Inventory = { images: GeneratedImage[]; incomplete: { detail: string } | null };
 type State = 'loading' | 'available' | 'empty' | 'unsupported' | 'unavailable' | 'failed';
 export type RetainedImage = { executionId: string; page: PageSelector };
 export type Resource<T = GeneratedImage> = {
   image: T;
+  original?: GeneratedOriginal;
   imageId: string;
   retained?: RetainedImage;
   owner?: string;
@@ -264,6 +266,17 @@ export class RunnerImages {
   }
 
   resource(id: string) { return this.resources.get(id); }
+
+  originalFor(item: OutputResource): GeneratedOriginal | undefined {
+    const original = item.original;
+    if (!original || this.resource(item.imageId) === item) return original;
+    // A retained Blob can outlive its original terminal. Confirm actions
+    // through the current connection with the original page and execution.
+    if (item.retained && this.id) return {
+      path: original.path, generated: { id: this.id, expected: original.generated.expected, retained: item.retained },
+    };
+    return original;
+  }
   private retain(id: string, retained: RetainedImage, image?: GeneratedImage) {
     const key = JSON.stringify([pageKey(retained.page), retained.executionId, id]);
     let group = this.history.get(key);
@@ -565,17 +578,23 @@ export class RunnerImages {
     if (retained) item.changed();
     try {
       const verified = await invoke<ArrayBuffer | Verified>('runner_image_read', {
-        id, imageId, expected: selected, ...(retained && { retained }),
+        id, imageId, expected: selected, includePath: true, ...(retained && { retained }),
       });
       if (!current() || item.state !== 'reading') return;
       // Native binary delivery compares the full identity before returning bytes.
       // A structured reply still carries its own metadata for us to compare.
       const image = verified instanceof ArrayBuffer ? selected : verified.image;
-      const bytes = verified instanceof ArrayBuffer ? verified : new Uint8Array(verified.bytes);
+      let bytes = verified instanceof ArrayBuffer ? new Uint8Array(verified) : new Uint8Array(verified.bytes);
+      let path = verified instanceof ArrayBuffer ? undefined : verified.originalPath;
+      if (verified instanceof ArrayBuffer && image && bytes[image.byteLength] === 0) {
+        path = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(image.byteLength + 1));
+        bytes = bytes.subarray(0, image.byteLength);
+      }
       if (!image || image.imageId !== imageId || bytes.byteLength !== image.byteLength
         || selected && !same(image, selected) || !['image/png', 'image/gif'].includes(image.mimeType))
         throw { state: 'failed', detail: msg('runtime.images.mismatch') };
       item.image = image;
+      item.original = path ? { path, generated: { id, expected: image, retained } } : undefined;
       item.detail = undefined;
       if (!item.preview.pinned || !item.url) {
         item.preview.publish(new Blob([bytes], { type: image.mimeType }));

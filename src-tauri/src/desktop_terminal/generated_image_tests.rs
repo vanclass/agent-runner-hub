@@ -70,7 +70,14 @@ fn file_acquisition_uses_original_bytes_once_and_rejects_changed_or_missing_file
                 attempts += 1;
                 locate_response(&request, &capability, &packet, "accepted", "owner")
             }, || true);
-        assert_eq!(acquire().unwrap().bytes, bytes);
+        let live = acquire().unwrap();
+        assert_eq!(live.bytes, bytes);
+        assert_eq!(live.original_path.as_deref(), path.to_str());
+        let tauri::ipc::InvokeResponseBody::Raw(raw) = live.into_response(Some(json!(image)), true).unwrap()
+            else { panic!() };
+        assert_eq!(&raw[..bytes.len()], bytes);
+        assert_eq!(raw[bytes.len()], 0);
+        assert_eq!(&raw[bytes.len()+1..], path.to_str().unwrap().as_bytes());
         let mut retained_packet = packet.clone();
         retained_packet["binding"]["execution_id"] = json!("execution");
         let selector = RetainedSelector { execution_id: "execution".into(), page: [
@@ -83,7 +90,13 @@ fn file_acquisition_uses_original_bytes_once_and_rejects_changed_or_missing_file
                 assert!(matches!(request, Request::Locate { .. }));
                 locate_response(&request, &capability, &retained_packet, "accepted", "fresh-session")
             }, || true);
-        assert_eq!(restore(selector.clone()).unwrap().bytes, bytes);
+        let restored = restore(selector.clone()).unwrap();
+        assert_eq!(restored.bytes, bytes);
+        assert_eq!(json!(restored)["originalPath"], json!(path));
+        let original = |selector| Original { id: "pty".into(), expected: json!(image), retained: Some(selector) };
+        let lookup = |request| locate_response(&request, &capability, &retained_packet, "accepted", "fresh-session");
+        assert_eq!(original(selector.clone()).confirm(path.to_str().unwrap(), lookup).unwrap(), image);
+        assert!(original(selector.clone()).confirm("wrong", lookup).is_err());
         assert!(restore(RetainedSelector { execution_id: "foreign-execution".into(), ..selector }).is_err());
         let mut modified = bytes.clone();
         modified[0] ^= 1;
@@ -436,17 +449,17 @@ fn live_list_failure_preserves_catalog_but_replacement_fences_a_read() {
 fn binary_response_requires_the_verified_identity_and_keeps_id_only_delivery() {
     use tauri::ipc::InvokeResponseBody;
     let (image, bytes) = fixture();
-    let verified = || Verified { image: image.clone(), bytes: bytes.clone() };
+    let verified = || Verified { image: image.clone(), bytes: bytes.clone(), original_path: None };
     let inventory = json!(Inventory { images: vec![image.clone()], incomplete: None });
     let expected = inventory["images"][0].clone();
     assert_eq!(expected["imageId"], image.image_id);
     let mut changed = expected.clone();
     changed["sourceSequence"] = json!(image.source_sequence + 1);
-    assert!(verified().into_response(Some(changed)).is_err());
-    assert!(verified().into_response(Some(wire(&image))).is_err());
-    let InvokeResponseBody::Raw(raw) = verified().into_response(Some(expected)).unwrap() else { panic!() };
+    assert!(verified().into_response(Some(changed), false).is_err());
+    assert!(verified().into_response(Some(wire(&image)), false).is_err());
+    let InvokeResponseBody::Raw(raw) = verified().into_response(Some(expected), false).unwrap() else { panic!() };
     assert_eq!(raw, bytes);
-    let InvokeResponseBody::Json(data) = verified().into_response(None).unwrap() else { panic!() };
+    let InvokeResponseBody::Json(data) = verified().into_response(None, false).unwrap() else { panic!() };
     assert_eq!(serde_json::from_str::<Value>(&data).unwrap(), json!(verified()));
 }
 

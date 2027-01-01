@@ -38,7 +38,7 @@ pub(crate) fn read(path: &str, known_revision: Option<&str>) -> Result<Vec<u8>, 
     Ok(bytes)
 }
 
-fn revision(file: &File, metadata: &Metadata) -> Option<u64> {
+pub(crate) fn revision(file: &File, metadata: &Metadata) -> Option<u64> {
     let mut stamp = DefaultHasher::new();
     metadata.len().hash(&mut stamp);
     metadata.modified().ok()?.hash(&mut stamp);

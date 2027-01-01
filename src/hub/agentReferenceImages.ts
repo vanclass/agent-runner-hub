@@ -82,7 +82,7 @@ class ReferenceImage {
       this.preview.publish(new Blob([new Uint8Array(bytes, 0, length)], { type: mime }));
       this.revision = revision ? revision.toString(16) : undefined;
       this.update({ kind: 'image', url: this.preview.url!, path: this.path,
-        byteLength: format.previewMime ? undefined : length });
+        revision: this.revision, byteLength: format.previewMime ? undefined : length });
     } catch (error) {
       if (!this.visible) return;
       this.preview.release();

@@ -18,7 +18,7 @@ pub fn select_file(path: &Path) -> Result<(), String> {
 }
 
 #[cfg(windows)]
-fn select_in_explorer(path: &Path) -> bool {
+pub(crate) fn select_in_explorer(path: &Path) -> bool {
     use std::{os::windows::ffi::OsStrExt, ptr::{null, null_mut}};
     use windows_sys::Win32::{
         System::Com::{CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED},

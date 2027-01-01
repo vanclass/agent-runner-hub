@@ -6,8 +6,8 @@ export type ArchiveEntry = { name: string; directory: boolean; size: string };
 type ArchivePreview = { kind: 'archive'; entries: ArchiveEntry[] };
 
 export type LocalPreview = { kind: 'image'; url: string; path?: string; digest?: string;
-  mimeType?: string; byteLength?: number } | { kind: 'text'; text: string }
-  | { kind: 'pdf'; bytes: Uint8Array<ArrayBuffer> } | ArchivePreview
+  mimeType?: string; byteLength?: number; revision?: string } | { kind: 'text'; text: string; path?: string }
+  | { kind: 'pdf'; bytes: Uint8Array<ArrayBuffer>; path?: string } | (ArchivePreview & { path?: string })
   | { kind: 'loading' } | { kind: 'unavailable'; reason: string };
 type NativePreview = { path: string } & ({ kind: 'image'; base64: string; mime: string;
   original_digest?: string; original_size?: number }
@@ -45,10 +45,10 @@ export class LocalPreviews<Key = number> {
           const binary = atob(result.base64);
           const bytes = new Uint8Array(binary.length);
           for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
-          entry.value = { kind: 'pdf', bytes };
+          entry.value = { kind: 'pdf', bytes, path };
         } else if (result.kind === 'archive') {
           if (previewFormat(path)?.category !== 'archive') throw new Error('Unexpected archive preview');
-          entry.value = { kind: 'archive', entries: result.entries };
+          entry.value = { kind: 'archive', entries: result.entries, path };
         } else entry.value = result;
       } catch { if (this.entries.get(key) === entry) entry.value = { kind: 'unavailable', reason: 'unreadable' }; }
       finally { if (!this.disposed && this.entries.get(key) === entry) this.changed(key); }

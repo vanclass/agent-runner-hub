@@ -1726,6 +1726,22 @@
     "navigate": "이전 / 다음 이미지(도움말 닫은 후)",
     "rotation": "회전"
   },
+  "originalFile": {
+    "open": "파일 열기",
+    "reveal": "파일 위치 열기",
+    "copyFile": "파일 복사",
+    "path": "경로 복사",
+    "saveAs": "다른 이름으로 저장…",
+    "info": "파일 정보",
+    "extension": "확장자",
+    "unavailable": "원본 파일을 확인할 수 없습니다.",
+    "unsupported": "이 형식은 기본 앱으로 열 수 없습니다.",
+    "windows": "파일 복사는 Windows에서만 지원합니다.",
+    "working": "원본 파일 처리 중…",
+    "copied": "파일을 복사했습니다.",
+    "checking": "파일 확인 중…",
+    "failed": "원본 파일 작업을 완료하지 못했습니다."
+  },
   "imageInfo": {
     "filename": "파일 이름",
     "size": "원본 크기",
@@ -1761,8 +1777,6 @@
     "actions": "이미지 작업",
     "copy": "이미지 복사",
     "save": "다른 이름으로 이미지 저장…",
-    "open": "원본 파일 열기",
-    "reveal": "폴더에서 보기",
     "path": "파일 경로 복사",
     "clockwise": "시계 방향으로 90° 회전",
     "counterclockwise": "반시계 방향으로 90° 회전",

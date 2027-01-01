@@ -4,13 +4,15 @@ import { ImageMenu } from './ImageMenu';
 import type { ImageMetadata } from './ImagePanels';
 import { useImageSelection } from './useImageSelection';
 import type { ImageSource } from './imageOutput';
+import type { OriginalFile } from './OriginalFile';
 
 function centered(view: View, zoom: View['zoom']): View {
   return { ...initialView, turns: view.turns, zoom };
 }
 
-export function ImageViewport({ name, metadata, gallery, ...source }: ImageSource & {
-  name: string; metadata?: ImageMetadata; gallery?: boolean;
+
+export function ImageViewport({ name, metadata, gallery, original, ...source }: ImageSource & {
+  name: string; metadata?: ImageMetadata; gallery?: boolean; original?: OriginalFile;
 }) {
   const { url } = source;
   const host = useRef<HTMLDivElement>(null);
@@ -73,6 +75,7 @@ export function ImageViewport({ name, metadata, gallery, ...source }: ImageSourc
     {selection.overlay}
     <ImageMenu host={host} source={source} frame={frame} turns={view.turns} change={change} selection={selection.commands}
       metadata={metadata} gallery={gallery} scale={transform?.scale}
+      original={{ byteLength: metadata?.byteLength, revision: metadata?.revision, path: source.path, digest: source.digest, ...original }}
       center={zoom => change(current => centered(current, zoom))} />
   </div>;
 }

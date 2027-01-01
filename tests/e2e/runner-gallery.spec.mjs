@@ -58,7 +58,17 @@ test('gallery follows work identity and visible demand in the mounted Runner log
       }
       if (name === 'runner_image_read') {
         window.reads.push(args.imageId);
-        return { image: args.expected, bytes: args.expected.width === 60 ? data.portrait : data.generatedPng };
+        const path = 'C:\\원본 폴더\\' + Number(args.imageId) + '.image';
+        return new Uint8Array([...(args.expected.width === 60 ? data.portrait : data.generatedPng),
+          0, ...new TextEncoder().encode(path)]).buffer;
+      }
+      if (name === 'original_file') {
+        if (args.action === 'inspect') {
+          if (!window.delayed) await new Promise(resolve => { window.delayed = resolve; });
+          return { canOpen: false, canCopy: true, byteLength: args.source.byteLength };
+        }
+        window.originalAction = args;
+        throw 'unavailable';
       }
       return invoke(name, args);
     };
@@ -151,7 +161,8 @@ test('gallery follows work identity and visible demand in the mounted Runner log
   await expect.poll(() => page.evaluate(() => window.fullscreen)).toBe(true);
   await expect(viewer).toHaveAttribute('data-image-fullscreen', 'true');
   await viewer.locator('.focused-image-viewport').click({ button: 'right' });
-  await expect(viewer.getByRole('menuitem')).toHaveCount(15);
+  await expect(viewer.getByRole('menuitem')).toHaveCount(20);
+  await expect(viewer.locator('[data-context-item=copyFile]')).toBeDisabled();
   await viewer.locator('[data-context-item=help]').click();
   await expect(viewer.locator('.image-panel')).toContainText('← / →');
   await page.keyboard.press('Tab');
@@ -167,6 +178,8 @@ test('gallery follows work identity and visible demand in the mounted Runner log
   await viewer.locator('[data-image-panel=info]').click();
   await expect(viewer.locator('.image-details')).toContainText('90°');
   await expect(viewer.locator('.image-details')).toContainText('120%');
+  await expect(viewer.locator('.image-details')).toContainText('C:\\원본 폴더\\30.image');
+  await expect(viewer.locator('.image-details')).toContainText('PNG');
   await capture('fullscreen-information');
   await page.keyboard.press('Escape');
   await expect(viewer.getByRole('menu')).toBeHidden();
@@ -199,6 +212,24 @@ test('gallery follows work identity and visible demand in the mounted Runner log
   await page.keyboard.press('Escape');
   await expect.poll(() => page.evaluate(() => window.fullscreen)).toBe(false);
   await expect(viewer).toBeVisible();
+  await page.evaluate(() => window.delayed());
+  await page.keyboard.press('i');
+  await expect(viewer.locator('.image-details')).toContainText('C:\\원본 폴더\\26.image');
+  await expect(viewer.locator('.image-details')).not.toContainText('30.image');
+  await page.keyboard.press('Escape');
+  await viewer.locator('.focused-image-viewport').click({ button: 'right' });
+  await expect(viewer.locator('[data-context-item=open]')).toBeDisabled();
+  await viewer.locator('[data-context-item=copyFile]').click();
+  await expect(viewer.getByRole('alert')).toContainText('accessible');
+  expect(await page.evaluate(() => window.originalAction)).toMatchObject({
+    action: 'copy', source: { path: 'C:\\원본 폴더\\26.image', generated: {
+      expected: { imageId: '26'.padStart(32, '0') },
+    } },
+  });
+  await viewer.locator('.focused-image-viewport').click({ button: 'right' });
+  await expect(viewer.locator('[data-context-item=copyFile]')).toBeDisabled();
+  await expect(viewer.locator('[data-context-item=path]')).toBeEnabled();
+  await page.keyboard.press('Escape');
   await capture('enlarged');
   await page.keyboard.press('Escape');
   await expect(tiles.last().locator('button')).toBeFocused();

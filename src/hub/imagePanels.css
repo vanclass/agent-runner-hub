@@ -44,6 +44,8 @@
 }
 .image-panel dd { margin: 0; display: flex; align-items: start; justify-content: space-between; gap: 4px; }
 .image-panel .image-details > div { grid-template-columns: 34% minmax(0, 1fr); padding-block: 5px; }
+.image-details bdi { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.image-panel .image-details > [role=status] { display: block; }
 .image-details button { flex: 0 0 24px; height: 24px; }
 .image-details svg { width: 15px; height: 15px; }
 .image-panel [role=status] { margin-top: 8px; }

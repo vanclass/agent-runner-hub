@@ -20,10 +20,14 @@ fn local_path(value: &str) -> Result<&Path, &'static str> {
 }
 
 pub fn preview(path: &str) -> Result<(), &'static str> {
+    file_metadata(path).map(drop)
+}
+
+pub(crate) fn file_metadata(path: &str) -> Result<fs::Metadata, &'static str> {
     let metadata = fs::metadata(local_path(path)?).map_err(|_| "unreadable")?;
     if metadata.is_dir() { return Err("directory"); }
     if !metadata.is_file() { return Err("unsupported"); }
-    Ok(())
+    Ok(metadata)
 }
 
 #[tauri::command]
@@ -57,12 +61,20 @@ pub(crate) async fn agent_reference_open<R: Runtime>(window: Window<R>, referenc
     }).await.map_err(|error| error.to_string())?
 }
 
+pub(crate) fn open_file(value: &str) -> Result<(), String> {
+    open_local_target(value, false)
+}
+
 fn open_local(value: &str) -> Result<(), String> {
+    open_local_target(value, true)
+}
+
+fn open_local_target(value: &str, allow_directory: bool) -> Result<(), String> {
     let path = local_path(value)?;
     let resolved = fs::canonicalize(path).map_err(|_| "unreadable")?;
     let metadata = fs::metadata(&resolved).map_err(|_| "unreadable")?;
     let resolved = shell_path(resolved)?;
-    if metadata.is_dir() { return crate::desktop_folder::open(&resolved); }
+    if allow_directory && metadata.is_dir() { return crate::desktop_folder::open(&resolved); }
     if !metadata.is_file() || !shell_document(path) || !shell_document(&resolved) {
         return Err("unsupported".into());
     }
@@ -76,7 +88,7 @@ fn shell_path(path: PathBuf) -> Result<PathBuf, &'static str> {
     Ok(local_path(value.strip_prefix(r"\\?\").unwrap_or(value))?.into())
 }
 
-fn shell_document(path: &Path) -> bool {
+pub(crate) fn shell_document(path: &Path) -> bool {
     let Some(extension) = path.extension().and_then(|value| value.to_str()) else { return false; };
     matches!(extension.to_ascii_lowercase().as_str(),
         "txt" | "md" | "pdf" | "rtf" | "doc" | "docx" | "odt" | "xls" | "xlsx" | "ods" | "csv" | "tsv"

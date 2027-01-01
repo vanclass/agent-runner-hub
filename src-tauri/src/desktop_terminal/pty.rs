@@ -123,6 +123,15 @@ impl Session {
         if self.closing.load(Ordering::Acquire) { return Err(control::generated_images::Failure::unavailable()); }
         Ok(image)
     }
+    #[cfg(windows)]
+    pub fn confirm_original(&self, original: control::generated_images::Original, path: &str)
+        -> Result<control::generated_images::Metadata, &'static str> {
+        let client = self.control.lock().unwrap().clone().ok_or("unavailable")?;
+        if self.closing.load(Ordering::Acquire) { return Err("unavailable"); }
+        let image = client.confirm_original(original, path).map_err(|_| "unavailable")?;
+        if self.closing.load(Ordering::Acquire) { return Err("unavailable"); }
+        Ok(image)
+    }
     pub fn control_snapshot(&self) -> Result<control::Snapshot, String> {
         #[cfg(windows)]
         {

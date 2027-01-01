@@ -41,6 +41,26 @@ impl RetainedSelector {
 
 pub struct Located { image: Metadata, path: PathBuf }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Original {
+    pub id: String,
+    pub expected: Value,
+    pub retained: Option<RetainedSelector>,
+}
+
+impl Original {
+    pub fn confirm(self, path: &str, send: impl FnOnce(Request) -> Result<Reply>) -> Result<Metadata> {
+        if let Some(selector) = &self.retained { selector.validate()?; }
+        let image_id = self.expected["imageId"].as_str().filter(|id| hex(id, 32))
+            .ok_or_else(unavailable)?.to_owned();
+        match send(Request::Locate { image_id, expected: self.expected, retained: self.retained })? {
+            Reply::File(file) if file.path.as_os_str() == std::ffi::OsStr::new(path) => Ok(file.image),
+            _ => Err(unavailable()),
+        }
+    }
+}
+
 #[cfg(windows)]
 pub fn locate_response(request: &Request, cap: &Capability, packet: &Value, state: &str, session: &str)
     -> Result<Reply> {
@@ -101,7 +121,7 @@ pub(super) fn acquire(send: &mut impl FnMut(Request) -> Result<Reply>, id: &str,
         BoundedReadError::NotFile | BoundedReadError::Oversize => changed(),
     })?;
     verify(&image, &bytes).map_err(|_| changed())?;
-    Ok(Some(Verified { image, bytes }))
+    Ok(Some(Verified { image, bytes, original_path: path.into_os_string().into_string().ok() }))
 }
 
 fn file_error(code: &'static str, detail: &'static str) -> Failure {
