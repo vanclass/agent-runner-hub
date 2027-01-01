@@ -1726,6 +1726,7 @@ async function trackReferenceFiles(page) {
     bridge.invoke = (name, args) => {
       if (name === 'original_file') {
         window.fileCalls.push(args);
+        if (args.action === 'save') return new Promise(resolve => { window.cancelSave = resolve; });
         if (args.source.path.endsWith('missing.txt')) return Promise.reject('unavailable');
         return Promise.resolve({ byteLength: 24, canOpen: true, canCopy: true });
       }
@@ -1767,7 +1768,9 @@ test('Agent file menu targets only the invoked reference', async ({ page, contex
   await page.evaluate(() => document.addEventListener('contextmenu', event => {
     window.lastContext = event;
   }, { capture: true, once: true }));
-  await zip.locator('strong').click(right);
+  const label = zip.locator('strong');
+  const bounds = await label.boundingBox();
+  await label.click({ ...right, position: { x: bounds.width - 2, y: bounds.height - 1 } });
   expect(await page.evaluate(() => window.lastContext.defaultPrevented)).toBe(true);
   await expect(items.first()).toBeEnabled();
   await expect(items).toHaveText(['Open File', 'Show in Folder', 'Copy File', 'Copy Path', 'Save As…']);
@@ -1796,7 +1799,14 @@ test('Agent file menu targets only the invoked reference', async ({ page, contex
     expect((await calls()).slice(-2)).toEqual([
       { action: 'inspect', source: { path } }, { action, source: { path, byteLength: 24 } },
     ]);
+    if (action === 'copy') await expect(page.locator('.agent-file-notice')).toHaveText('File copied');
   }
+  await expect(page.getByText('Processing original file…')).toBeVisible();
+  await page.evaluate(() => window.cancelSave(null));
+  await expect(page.getByText('Processing original file…')).toHaveCount(0);
+  await zip.click(right);
+  await expect(menu).toHaveAccessibleName('Review archive.zip');
+  await page.keyboard.press('Escape');
   await link('Missing').click(right);
   await expect(items.first()).toHaveAttribute('title', 'The original file is unavailable.');
   await expect(menu.locator('button:disabled')).toHaveCount(4);

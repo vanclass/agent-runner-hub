@@ -68,16 +68,17 @@ function LocalReference(props: Props & { scope: AgentReferencePreviews }) {
       setNotice(undefined);
       setAnchor({ x: event.clientX, y: event.clientY, invoker: event.currentTarget });
     }} />
-    {anchor && <ReferenceMenu path={props.reference.target} anchor={anchor}
+    {(anchor || notice?.key === 'originalFile.working') && <ReferenceMenu path={props.reference.target} anchor={anchor}
       dismiss={() => setAnchor(undefined)} notify={setNotice} />}
     {notice && <ReferenceNotice notice={notice} clear={setNotice} />}
   </>;
 }
 
 function ReferenceMenu({ path, anchor, dismiss, notify }: {
-  path: string; anchor: ContextMenuAnchor; dismiss: () => void; notify: (value?: FileNotice) => void;
+  path: string; anchor?: ContextMenuAnchor; dismiss: () => void; notify: (value?: FileNotice) => void;
 }) {
-  const file = useOriginalFile({ path }, 'menu', notify);
+  const file = useOriginalFile({ path }, anchor ? 'menu' : undefined, notify);
+  if (!anchor) return null;
   return <HubContextMenu anchor={anchor} label={attachmentName(path)} groups={file.groups} onDismiss={dismiss} />;
 }
 

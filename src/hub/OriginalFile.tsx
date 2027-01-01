@@ -32,13 +32,13 @@ export function useOriginalFile(source: OriginalFile, demand: 'menu' | 'details'
   notify: (notice?: Notice) => void, showInfo?: () => void, busy?: { current: boolean }) {
   const { path, byteLength, revision, digest, generated } = source;
   const [lookup, setLookup] = useState<{ path: string; details?: Details; unavailable?: boolean }>();
-  const request = useRef<Promise<Details>>();
+  const request = useRef<{ path: string; result: Promise<Details> }>();
   const active = useRef<string>();
   useLayoutEffect(() => {
     active.current = path;
-    request.current = undefined;
+    if (request.current?.path !== path) request.current = undefined;
     setLookup(undefined);
-    return () => { active.current = undefined; request.current = undefined; };
+    return () => { active.current = undefined; };
   }, [path]);
   const ownBusy = useRef(false);
   const pending = busy ?? ownBusy;
@@ -47,12 +47,13 @@ export function useOriginalFile(source: OriginalFile, demand: 'menu' | 'details'
   function inspect() {
     if (!request.current && path) {
       const result = invoke<Details>('original_file', { action: 'inspect', source: { path, byteLength } });
-      request.current = result;
-      result.then(details => {
-        if (request.current === result) setLookup({ path, details });
-      }, () => { if (request.current === result) setLookup({ path }); });
+      request.current = { path, result };
+      const settle = (details?: Details) => {
+        if (active.current === path && request.current?.result === result) setLookup({ path, details });
+      };
+      result.then(settle, () => settle());
     }
-    return request.current;
+    return request.current?.result;
   }
   useEffect(() => {
     if (needed && !current) inspect();

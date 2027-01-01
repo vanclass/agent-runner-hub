@@ -976,6 +976,7 @@ export function registerPreviewViews({ test, expect, ready, drop }) {
     await expect(viewer.getByRole('button', { name: 'Copy File', exact: true })).toBeDisabled();
     expect(await controls()).toEqual(pending);
     expect(await page.evaluate(() => window.lookups)).toBe(1);
+    await info.attach('text-details', { body: await page.screenshot(), contentType: 'image/png' });
     await page.keyboard.press('Escape');
     await expect(details).toBeFocused();
     expect(await text.evaluate(node => node.scrollTop)).toBe(prior);
