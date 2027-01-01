@@ -423,7 +423,7 @@ export function registerPreviewViews({ test, expect, ready, drop }) {
     await expect(panel).toBeHidden();
   });
 
-  test('image actions keep full pixels and source independent of viewport', async ({ page, context }) => {
+  test('image actions keep full pixels and source independent of viewport', async ({ page, context }, info) => {
     await context.grantPermissions(['clipboard-read', 'clipboard-write']);
     await setup(page);
     const pixels = Buffer.alloc(6 * 4);
@@ -455,7 +455,8 @@ export function registerPreviewViews({ test, expect, ready, drop }) {
         return invoke(command, args, options);
       };
     }, original.toString('base64'));
-    await drop(page, ['/fixture/사진.png']);
+    const sourcePath = '/fixture/원본 폴더/photographs-from-the-winter-field-trip/edited images/사진.png';
+    await drop(page, [sourcePath]);
     await page.getByRole('button', { name: 'Open attachment 사진.png', exact: true }).click();
     const viewport = page.locator('.focused-image-viewport');
     const menu = page.getByRole('menu');
@@ -465,12 +466,31 @@ export function registerPreviewViews({ test, expect, ready, drop }) {
     await expect(details).toContainText('3 × 2 px');
     await expect(details).toContainText('3:2');
     await details.getByRole('button', { name: 'Copy filename' }).click();
-    await details.getByRole('button', { name: 'Copy File Path' }).click();
+    const pathRow = details.locator('dd').filter({ has: page.getByRole('button', { name: 'Copy File Path' }) });
+    await expect(pathRow.locator('bdi')).toHaveText(sourcePath);
+    const layout = await pathRow.evaluate(row => {
+      const range = document.createRange();
+      range.selectNodeContents(row.querySelector('bdi'));
+      const fragments = [...range.getClientRects()];
+      const bounds = row.getBoundingClientRect();
+      const button = row.querySelector('button').getBoundingClientRect();
+      return {
+        wrapped: fragments.some(rect => rect.top >= fragments[0].bottom),
+        contained: fragments.every(rect => rect.left >= bounds.left && rect.right <= button.left &&
+          rect.top >= bounds.top && rect.bottom <= bounds.bottom),
+        buttonInside: button.right <= bounds.right && button.bottom <= bounds.bottom,
+      };
+    });
+    expect(layout.wrapped).toBe(true);
+    expect(layout.contained).toBe(true);
+    expect(layout.buttonInside).toBe(true);
+    await info.attach('wrapped-path', { body: await details.screenshot(), contentType: 'image/png' });
+    await pathRow.getByRole('button', { name: 'Copy File Path' }).click();
     await details.locator('bdi').first().selectText();
     await page.keyboard.press('Control+c');
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('사진.png');
     expect(await page.evaluate(() => window.outputs)).toEqual([]);
-    expect(await page.evaluate(() => window.files.splice(0))).toEqual(['사진.png', '/fixture/사진.png']);
+    expect(await page.evaluate(() => window.files.splice(0))).toEqual(['사진.png', sourcePath]);
     await page.keyboard.press('Escape');
     await expect(page.locator('[data-image-panel=info]')).toBeFocused();
     await viewport.click({ button: 'right', position: { x: 5, y: 6 } });
@@ -481,9 +501,9 @@ export function registerPreviewViews({ test, expect, ready, drop }) {
       await menu.locator('[data-context-item=' + id + ']').click();
       await viewport.click({ button: 'right' });
     }
-    expect(await page.evaluate(() => window.files)).toEqual(Array(3).fill('/fixture/사진.png'));
+    expect(await page.evaluate(() => window.files)).toEqual(Array(3).fill(sourcePath));
     await menu.locator('[data-context-item=saveAs]').click();
-    await expect.poll(() => page.evaluate(() => window.fileSave)).toMatchObject({ path: '/fixture/사진.png', byteLength: 128 });
+    await expect.poll(() => page.evaluate(() => window.fileSave)).toMatchObject({ path: sourcePath, byteLength: 128 });
     await expect(viewport.locator('.image-notice')).toHaveCount(0);
     await page.evaluate(() => { window.deleted = true; });
     await viewport.click({ button: 'right' });
@@ -491,7 +511,7 @@ export function registerPreviewViews({ test, expect, ready, drop }) {
     await expect(viewport.getByRole('alert')).toContainText('accessible');
     await page.keyboard.press('i');
     await expect(details).toContainText('128 B');
-    await expect(details).toContainText('/fixture/사진.png');
+    await expect(details).toContainText(sourcePath);
     await expect(details.getByRole('button', { name: 'Copy File Path' })).toBeEnabled();
     await page.keyboard.press('Escape');
     await viewport.click({ button: 'right' });
@@ -506,7 +526,7 @@ export function registerPreviewViews({ test, expect, ready, drop }) {
     await page.keyboard.press('Control+s');
     await expect.poll(() => page.evaluate(() => window.outputs.length)).toBe(1);
     expect(await page.evaluate(() => window.outputs[0])).toMatchObject({
-      action: 'save', path: '/fixture/사진.png', mime: 'image/png', data: [...original],
+      action: 'save', path: sourcePath, mime: 'image/png', data: [...original],
     });
     await page.keyboard.press('r');
     await page.keyboard.press('Control+Equal');
