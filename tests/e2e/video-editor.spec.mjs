@@ -1,4 +1,5 @@
 import { test, expect } from '../../.project-config/managed/web-app-testing/fixture.mjs';
+import { landscapeFrames } from './video-landscape.mjs';
 import { appItem, appTrigger, chooseAppPreference, openAppEntry } from './application-menu.mjs';
 
 async function simulateMedia(page, status = 'ready', originalStreamCopy = false, standalone = false) {
@@ -86,8 +87,8 @@ async function simulateMedia(page, status = 'ready', originalStreamCopy = false,
       // Fall through for valid launch selections.
       case 'open': return {
         preview: { assetKey: 'video-fixture-' + window.mediaCalls.length, name: action.path?.split('/').at(-1) ?? 'clip.mkv' },
-        media: reply({ metadata: { start: 6.979, duration: 6.021, sha256: 'a'.repeat(64) },
-          range_coordinates: 'absolute_source_pts_seconds', source_range: { start: 7, end: 13 },
+        media: reply({ metadata: { start: 6.979, duration: (window.clipLength ?? 6) + .021, sha256: 'a'.repeat(64) },
+          range_coordinates: 'absolute_source_pts_seconds', source_range: { start: 7, end: 7 + (window.clipLength ?? 6) },
           video_frame_pts: window.previewPoints ?? [7, 7.05, 7.18, 8, 8.12, 8.84, 9, 9.2, 10, 10.9, 11, 12, 12.8],
           fast: {
             formats: [{ format: 'mkv', byte_copy: true, stream_copy: originalStreamCopy },
@@ -96,7 +97,8 @@ async function simulateMedia(page, status = 'ready', originalStreamCopy = false,
             boundary_precision_seconds: .000001, decode_join_min_gap_seconds: .000002,
             boundaries: (window.fastPoints ?? [7, 8, 9, 10, 11, 12, 13]).map(time =>
               ({ time, previous_video_dts_offset: -.1, next_video_dts_offset: window.rejectJoin ? -.1 : -.05 })),
-            audio: { sample_rate: 48000, max_packet_duration_seconds: .021334, source_range: { start: 6.979, end: 13 } },
+            audio: { sample_rate: 48000, max_packet_duration_seconds: .021334,
+              source_range: { start: 6.979, end: 7 + (window.clipLength ?? 6) } },
           } }),
       };
       case 'save': {
@@ -545,6 +547,209 @@ async function timelineFixture(page, boundaries) {
     cut: track.locator('.video-editor-cut'), label: track.locator('.video-editor-cut-label'),
     clock: () => video.evaluate(element => element.currentTime) };
 }
+
+test('long timeline viewport edits and navigates in Korean', async ({ page }, info) => {
+  await page.setViewportSize({ width: 1440, height: 930 });
+  await simulateMedia(page);
+  await chooseAppPreference(page, 'view', 'theme', 'black');
+  await chooseAppPreference(page, 'settings', 'language', 'ko');
+  await page.evaluate(landscapeFrames);
+  await openAppEntry(page, 'tools', 'video-editor');
+  const dialog = page.locator('.video-editor');
+  await dialog.locator('.video-editor-open').click();
+  const track = dialog.locator('.video-editor-track');
+  const ruler = dialog.locator('.video-editor-ruler');
+  const indicator = dialog.locator('.video-editor-navigator span');
+  const seek = dialog.locator('.video-editor-seek');
+  const video = dialog.locator('video');
+  const labels = ruler.locator('span');
+  const selected = track.locator('button[aria-pressed=true]');
+  const segments = track.locator('button');
+  const press = key => page.keyboard.press(key);
+  const view = () => indicator.evaluate(node => [parseFloat(node.style.left), parseFloat(node.style.width)]);
+  const capture = async name => {
+    await expect(track.locator('img').first()).toBeVisible();
+    await expect(track.locator('button > span:not(.video-editor-segment-caption)')).toHaveCount(0);
+    expect(await track.locator('img').count()).toBeLessThanOrEqual(16);
+    await page.evaluate(() => window.showFrame());
+    await expect.poll(() => labels.evaluateAll(nodes => {
+      const bounds = nodes[0].parentElement.getBoundingClientRect();
+      let end = bounds.left;
+      for (const node of nodes.filter(n => n.textContent)) {
+        const box = node.getBoundingClientRect();
+        if (box.left < end || box.right > bounds.right) return false;
+        end = box.right;
+      }
+      return true;
+    })).toBe(true);
+    await dialog.screenshot({ path: info.outputPath(name + '.png') });
+  };
+  await expect(seek).toHaveAttribute('max', '4800');
+  await press('5');
+  await expect(indicator).toHaveCount(0);
+  await capture('overview');
+  const calls = await page.evaluate(() => window.mediaCalls.length);
+  const box = await track.boundingBox();
+  const x = Math.round(box.x + box.width * .25), y = box.y + 36;
+  await page.mouse.move(x, y);
+  await page.mouse.wheel(0, -240);
+  await expect(indicator).toBeVisible();
+  expect((await view())[0]).toBeCloseTo((x - box.x) / box.width * 50, 1);
+  await page.mouse.wheel(0, 240);
+  await expect(indicator).toHaveCount(0);
+  await press('NumpadAdd');
+  await press('Minus');
+  await expect(indicator).toHaveCount(0);
+  await ruler.hover();
+  await page.mouse.wheel(0, -240);
+  await expect(indicator).toBeVisible();
+  await page.mouse.wheel(0, -240);
+  await expect.poll(async () => (await view())[1]).toBeCloseTo(25);
+  await capture('detail');
+  await page.keyboard.down('Shift');
+  await page.mouse.wheel(0, 120);
+  await page.keyboard.up('Shift');
+  await expect.poll(async () => (await view())[0]).toBeGreaterThan(39);
+  const shifted = (await view())[0];
+  await page.mouse.move(x, y);
+  await page.mouse.down({ button: 'middle' });
+  await page.mouse.move(x + 100, y);
+  await page.mouse.up({ button: 'middle' });
+  expect((await view())[0]).toBeLessThan(shifted);
+  await expect(seek).toHaveValue('2400');
+  await page.mouse.dblclick(x, y, { button: 'middle' });
+  await expect(indicator).toHaveCount(0);
+  const before = await page.evaluate(() => window.samples.length);
+  await ruler.evaluate(node => {
+    const box = node.getBoundingClientRect();
+    for (let i = 0; i < 14; i++) {
+      const event = new WheelEvent('wheel', { bubbles: true, cancelable: true,
+        clientX: box.x + box.width / 2, deltaY: -240 });
+      if (node.dispatchEvent(event)) throw Error('wheel default');
+    }
+  });
+  await expect(indicator).toBeVisible();
+  expect((await view())[1] * 48).toBeCloseTo(5);
+  await expect.poll(() => page.evaluate(() => window.samples.length)).toBeGreaterThan(before);
+  expect(await page.evaluate(() => window.samples.length)).toBeLessThanOrEqual(before + 16);
+  expect(await page.evaluate(() => window.mediaCalls.length)).toBe(calls);
+  await press('0');
+  await expect(seek).toHaveValue('0');
+  expect((await view())[0]).toBe(0);
+  await scrubTo(seek, 4800);
+  await expect.poll(async () => (await view())[0] + (await view())[1]).toBeCloseTo(100);
+  await scrubTo(seek, 2400);
+  for (const time of [2399, 2400, 2401]) {
+    await scrubTo(seek, time);
+    await press('s');
+  }
+  await expect(segments).toHaveCount(4);
+  const short = await segments.nth(1).boundingBox();
+  expect(short.width).toBeCloseTo(box.width / 5, 0);
+  await page.mouse.click(short.x + short.width / 2, y);
+  await expect(selected).toHaveCount(1);
+  expect(Number(await seek.inputValue())).toBeCloseTo(2399.5, 2);
+  await scrubTo(seek, 2401.8);
+  const cut = track.locator('.video-editor-cut');
+  await cut.hover();
+  await capture('split');
+  await cut.click();
+  await expect(seek).toHaveValue('2402');
+  await press('f');
+  await expect(dialog).toHaveClass(/video-editor-fullscreen/);
+  await page.mouse.move(120, 120);
+  await capture('fullscreen');
+  await press('Escape');
+  await expect(dialog).not.toHaveClass(/video-editor-fullscreen/);
+  await page.setViewportSize({ width: 1360, height: 900 });
+  await dialog.locator('.settings-close').click();
+  await openAppEntry(page, 'tools', 'video-editor');
+  expect((await view())[1] * 48).toBeCloseTo(5);
+  const a = await segments.nth(1).boundingBox(), b = await segments.nth(2).boundingBox();
+  for (const button of ['left', 'right']) {
+    await page.mouse.move(a.x + 20, a.y + 32);
+    await page.mouse.down({ button });
+    await page.mouse.move(b.x + 20, b.y + 32);
+    await page.mouse.up({ button });
+    await expect(selected).toHaveCount(2);
+    if (button === 'right') await press('Escape');
+  }
+  await page.mouse.click(a.x + 15, a.y + 34, { button: 'right' });
+  await expect(selected).toHaveCount(2);
+  await press('Escape');
+  await press('Delete');
+  await expect(seek).toHaveAttribute('max', '4798');
+  await expect(segments).toHaveCount(2);
+  await expect(track.locator('button > span:not(.video-editor-segment-caption)')).toHaveCount(0);
+  const samples = await segments.evaluateAll(nodes => nodes.map(node =>
+    [...node.querySelectorAll('img')].map(image => window.renderedSamples.get(image.src))));
+  expect(samples[0].length).toBeGreaterThan(0);
+  expect(samples[1].length).toBeGreaterThan(0);
+  expect(samples[0].every(time => time >= 2404.5 && time < 2406)).toBe(true);
+  expect(samples[1].every(time => time >= 2408 && time < 2411.5)).toBe(true);
+  const right = await segments.last().boundingBox();
+  await page.mouse.click(right.x + right.width / 4, right.y + 34);
+  expect(await video.evaluate(node => node.currentTime)).toBeCloseTo(2408.875, 2);
+  await press('Control+z');
+  await expect(segments).toHaveCount(4);
+  await press('Control+y');
+  await expect(segments).toHaveCount(2);
+  await press('Shift+Digit0');
+  await expect(indicator).toHaveCount(0);
+  await press('NumpadAdd');
+  await expect(indicator).toBeVisible();
+  const zoom = await view();
+  await holdMedia(page, 'open');
+  for (const outcome of ['cancel', 'fail']) {
+    await press('Control+o');
+    await finishMedia(page, 'open', outcome);
+    await expect(seek).toBeEnabled();
+    expect(await view()).toEqual(zoom);
+  }
+  await press('Control+o');
+  await finishMedia(page, 'open', 'success');
+  await expect(indicator).toHaveCount(0);
+  await expect(seek).toHaveAttribute('max', '4800');
+});
+
+test('viewport follows playback crossings, permits browsing away and fits a short edit', async ({ page }) => {
+  const { dialog, track, video, segments, clock } = await timelineFixture(page);
+  const indicator = dialog.locator('.video-editor-navigator span');
+  const seek = dialog.locator('.video-editor-seek');
+  await page.keyboard.press('NumpadAdd');
+  await expect(indicator).toBeVisible();
+  await track.evaluate(node => node.dispatchEvent(new KeyboardEvent('keydown',
+    { key: ')', shiftKey: true, bubbles: true, cancelable: true })));
+  await expect(indicator).toHaveCount(0);
+  await page.keyboard.press('NumpadAdd');
+  const left = () => indicator.evaluate(node => parseFloat(node.style.left));
+  await page.keyboard.press('k');
+  await position(video, 12.5);
+  await expect.poll(left).toBeCloseTo(100 / 6);
+  await track.hover();
+  await page.keyboard.down('Shift');
+  await page.mouse.wheel(0, -500);
+  await page.keyboard.up('Shift');
+  await expect.poll(left).toBe(0);
+  await position(video, 12.7);
+  expect(await left()).toBe(0);
+  expect(await clock()).toBe(12.7);
+  expect(await video.evaluate(node => node.paused)).toBe(false);
+  await page.keyboard.press('k');
+  await scrubTo(seek, 2);
+  await page.keyboard.press('s');
+  await segments.first().press('Enter');
+  await page.keyboard.press('Delete');
+  await expect(seek).toHaveAttribute('max', '4');
+  await page.keyboard.press('NumpadAdd');
+  await expect(indicator).toHaveCount(0);
+  await segments.first().press('Enter');
+  await page.keyboard.press('Delete');
+  await expect(seek).toBeDisabled();
+  await page.keyboard.press('Control+z');
+  await expect(seek).toHaveAttribute('max', '4');
+  await expect(indicator).toHaveCount(0);
+});
 
 async function recordCanceledExports(page) {
   await page.evaluate(() => {

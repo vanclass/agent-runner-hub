@@ -2,7 +2,8 @@ import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ContextMenuAnchor } from '../HubContextMenu';
 import { useHubTranslation } from '../i18n';
 import { videoAssetUrl, type MediaRange } from './mediaService';
-import { duration, frameAt, sequenceLocation, splitDifference, timeLabel } from './timeline';
+import { duration, frameAt, lowerBound, sequenceLocation, splitDifference, timeLabel } from './timeline';
+import { ruler, useNavigation, type Viewport } from './viewport';
 
 function useThumbnails(assetKey: string, points: readonly number[], frames: readonly number[],
   offset: number | undefined, suspended: boolean) {
@@ -80,15 +81,20 @@ function useThumbnails(assetKey: string, points: readonly number[], frames: read
     decoder.onerror = release;
     // A stalled background decoder must not outlive the current batch indefinitely.
     deadline = window.setTimeout(release, 60_000);
-    decoder.src = videoAssetUrl(assetKey);
-    return release;
+    // 대기 시간을 늘리면 연속 조작 중 디코딩이 줄고 줄이면 썸네일이 더 빨리 나타난다.
+    const delay = 120;
+    const pending = window.setTimeout(() => { decoder.src = videoAssetUrl(assetKey); }, delay);
+    return () => {
+      clearTimeout(pending);
+      release();
+    };
   }, [assetKey, points, frames, offset, suspended, cache]);
   return cache;
 }
 
 export type TimelineTarget = 'segments' | 'marked' | { split: number };
 
-export function TimelineView({ visible, assetKey, frames, segments, selected, position, total, splitAt, disabled, mediaOffset,
+export function TimelineView({ visible, assetKey, frames, segments, selected, position, viewport, fast, splitAt, disabled, mediaOffset,
   startMark, endMark, thumbnailsSuspended, select, selectSpan, seek, inspectSplit, openMenu, mode }: {
   visible: boolean;
   mode: string;
@@ -100,7 +106,8 @@ export function TimelineView({ visible, assetKey, frames, segments, selected, po
   segments: readonly MediaRange[];
   selected: ReadonlySet<number>;
   position: number;
-  total: number;
+  viewport: Viewport;
+  fast?: readonly number[];
   splitAt: number | undefined;
   inspectSplit: (() => number) | undefined;
   disabled: boolean;
@@ -138,29 +145,50 @@ export function TimelineView({ visible, assetKey, frames, segments, selected, po
     return () => resize.disconnect();
   }, [visible]);
 
+  const navigation = useNavigation(viewport, visible && !disabled, () => !!gesture.current);
+  const { start: left, end: right, span, percent, timeAt, contains } = viewport;
+  const slices = useMemo(() => {
+    let elapsed = 0;
+    return segments.flatMap((range, index) => {
+      const start = elapsed;
+      elapsed += duration(range);
+      const from = Math.max(start, left), to = Math.min(elapsed, right);
+      if (from >= to) return [];
+      return [{ index, range, start, end: elapsed, from, to,
+        sourceStart: range.start + (from - start), sourceEnd: range.end - (elapsed - to) }];
+    });
+  }, [segments, left, right]);
+
   const tiles = useMemo(() => {
     const density = Math.min(16, Math.floor(width / 76));
-    return segments.map(segment => {
-      const count = total ? Math.floor(density * duration(segment) / total) : 0;
+    return slices.map(({ from, to, sourceStart, sourceEnd }) => {
+      const count = Math.floor(density * ((to - from) / span) + 1e-9);
       return Array.from({ length: count }, (_, index) => {
         // Interpolate integral probe ticks before division so an exact boundary
         // such as 1.11 cannot round down into the preceding frame.
-        const start = Math.round(segment.start * 1_000_000);
-        const end = Math.round(segment.end * 1_000_000);
+        const start = Math.round(sourceStart * 1_000_000);
+        const end = Math.round(sourceEnd * 1_000_000);
         const point = (start + (end - start) * (2 * index + 1) / (2 * count)) / 1_000_000;
         return frames[frameAt(frames, point)] ?? point;
       });
     });
-  }, [width, segments, total, frames]);
+  }, [width, slices, span, frames]);
   const points = useMemo(() => tiles.flat(), [tiles]);
-  const thumbnails = useThumbnails(assetKey, points, frames, mediaOffset, thumbnailsSuspended);
-  const ticks = Math.max(2, Math.min(8, Math.floor(width / 120)));
-  const percent = (time: number) => total ? (100 * time / total) + '%' : '0%';
-
-  function timeAt(element: Element, x: number) {
-    const { left, width } = element.getBoundingClientRect();
-    return Math.max(0, Math.min(1, (x - left) / width)) * total;
-  }
+  const thumbnails = useThumbnails(assetKey, points, frames, mediaOffset, thumbnailsSuspended || !visible);
+  const guides = useMemo(() => {
+    if (!fast || !width || !span) return [];
+    const scale = width / span;
+    return slices.flatMap(({ range, start, sourceStart, sourceEnd }) => {
+      const ticks = [];
+      for (let i = lowerBound(fast, sourceStart); i < fast.length && fast[i] < sourceEnd; i++) {
+        const point = fast[i];
+        const spacing = scale * Math.min(point - Math.max(range.start, fast[i - 1] ?? range.start),
+          Math.min(range.end, fast[i + 1] ?? range.end) - point);
+        if (spacing >= 4) ticks.push({ time: start + (point - range.start), strong: spacing > 12 });
+      }
+      return ticks;
+    });
+  }, [fast, slices, width, span]);
 
   function segmentAt(x: number) {
     const time = timeAt(track.current!, x);
@@ -169,14 +197,14 @@ export function TimelineView({ visible, assetKey, frames, segments, selected, po
 
   const time = splitAt === undefined ? '' : timeLabel(splitAt, true);
   const difference = splitAt === undefined ? '' : splitDifference(splitAt, position);
-  let elapsed = 0;
-  return <section className="video-editor-timeline" aria-label={t('videoEditor.timeline')}
+  return <section {...navigation} className="video-editor-timeline" aria-label={t('videoEditor.timeline')}
     onContextMenu={event => { event.preventDefault(); event.stopPropagation(); }}>
     <div className="video-editor-ruler" onClick={event => {
       if (disabled) return;
       seek(timeAt(event.currentTarget, event.clientX));
     }}>
-      {Array.from({ length: ticks + 1 }, (_, index) => <span key={index}>{timeLabel(total * index / ticks)}</span>)}
+      {ruler(viewport, width).map(tick =>
+        <span key={tick.time} style={{ left: percent(tick.time) }}>{tick.label}</span>)}
     </div>
     <div ref={track} className="video-editor-track" tabIndex={-1}
       onPointerDown={event => {
@@ -229,35 +257,37 @@ export function TimelineView({ visible, assetKey, frames, segments, selected, po
       }}
       onLostPointerCapture={event => { if (gesture.current?.pointer === event.pointerId) cancelGesture(); }}
       onPointerCancel={event => { if (gesture.current?.pointer === event.pointerId) cancelGesture(); }}>
-      {segments.map((range, index) => {
-        const start = elapsed;
-        elapsed += duration(range);
+      {slices.map(({ range, index, start, end, from, to }, slice) => {
         const active = dragSpan ? index >= Math.min(...dragSpan) && index <= Math.max(...dragSpan)
           : selected.has(range.start);
         return <button type="button" key={range.start} disabled={disabled}
-          style={{ flexGrow: total ? 100 * duration(range) / total : 0 }} aria-pressed={active}
-          aria-label={t('videoEditor.segment', { number: index + 1, start: timeLabel(start), end: timeLabel(elapsed) })}
+          data-clipped-start={from > start || undefined} data-clipped-end={to < end || undefined}
+          style={{ left: percent(from), right: 100 * (right - to) / span + '%' }} aria-pressed={active}
+          aria-label={t('videoEditor.segment', { number: index + 1, start: timeLabel(start), end: timeLabel(end) })}
           onClick={event => {
             if (!event.detail) select(index, event.shiftKey, event.ctrlKey || event.metaKey);
           }}>
-          {tiles[index].map((point, tile) => {
+          {tiles[slice].map((point, tile) => {
             const thumbnail = thumbnails.get(point);
             return thumbnail ? <img key={tile} src={thumbnail} alt="" draggable={false} /> : <span key={tile} />;
           })}
-          <span className="video-editor-segment-caption" aria-hidden="true">{timeLabel(start)}</span>
+          {from === start && (to - from) * width / span > 96 &&
+            <span className="video-editor-segment-caption" aria-hidden="true">{timeLabel(start)}</span>}
         </button>;
       })}
       {!segments.length && <span>{t('videoEditor.noSegments')}</span>}
-      {startMark !== undefined && endMark !== undefined && endMark > startMark &&
+      {guides.map(tick => <i aria-hidden="true" key={tick.time} className="video-editor-guide"
+        style={{ left: percent(tick.time), height: tick.strong ? 9 : 4 }} />)}
+      {startMark !== undefined && endMark !== undefined && Math.min(endMark, right) > Math.max(startMark, left) &&
         <span className="video-editor-interval" aria-hidden="true"
-          style={{ left: percent(startMark), width: percent(endMark - startMark) }} />}
-      {startMark !== undefined && <span aria-hidden="true" className="video-editor-in"
+          style={{ left: percent(Math.max(startMark, left)), right: 100 * Math.max(0, right - endMark) / span + '%' }} />}
+      {startMark !== undefined && contains(startMark) && <span aria-hidden="true" className="video-editor-in"
         style={{ left: `min(${percent(startMark)}, 100% - 14px)` }}>I</span>}
-      {endMark !== undefined && <span aria-hidden="true" className="video-editor-out"
+      {endMark !== undefined && contains(endMark) && <span aria-hidden="true" className="video-editor-out"
         style={{ left: `max(${percent(endMark)}, 14px)`,
-          bottom: startMark !== undefined && Math.abs(endMark - startMark) * width / total < 32 ? 1 : 22 }}>O</span>}
-      {!!total && <span className="video-editor-cursor" aria-hidden="true" style={{ left: percent(position) }} />}
-      {splitAt !== undefined && <>
+          bottom: startMark !== undefined && Math.abs(endMark - startMark) * width / span < 32 ? 1 : 22 }}>O</span>}
+      {!!span && contains(position) && <span className="video-editor-cursor" aria-hidden="true" style={{ left: percent(position) }} />}
+      {splitAt !== undefined && contains(splitAt) && <>
         <span className="video-editor-cut" role="button" tabIndex={0} data-time={splitAt}
           aria-label={t('videoEditor.previewSplit', { time, difference })} style={{ left: percent(splitAt) }}
           onClick={event => { if (!event.detail) inspectSplit?.(); }}

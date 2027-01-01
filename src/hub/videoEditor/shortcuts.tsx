@@ -36,6 +36,8 @@ export function ShortcutList({ open, toggle }: { open: boolean; toggle: () => vo
     ['K / Space', t('videoEditor.shortcutPlay')], ['← / →', t('videoEditor.shortcutSeek5')],
     ['J / L', t('videoEditor.shortcutSeek10')], ['0–9', t('videoEditor.shortcutPercent')],
     ['Home / End', t('videoEditor.shortcutEnds')],
+    ['+ / −', t('videoEditor.zoom')],
+    ['Shift+0', t('videoEditor.fit')],
     [mac() ? '⌥ + ← / →' : 'Ctrl + ← / →', t('videoEditor.shortcutBoundary')],
     [', / .', t('videoEditor.shortcutFrame')], ['< / >', t('videoEditor.shortcutSpeed')],
     ['↑ / ↓', t('videoEditor.shortcutVolume')], ['M', t('videoEditor.shortcutMute')],
@@ -61,6 +63,7 @@ export function ShortcutList({ open, toggle }: { open: boolean; toggle: () => vo
         <li>{t('videoEditor.clickHelp')}</li>
         <li>{t('videoEditor.selectHelp')}</li>
         <li>{t('videoEditor.dragHelp')}</li>
+        <li>{t('videoEditor.zoomHelp')}</li>
         <li>{t('videoEditor.splitHelp')}</li>
         <li>{t('videoEditor.rangeHelp')}</li>
         <li>{t('videoEditor.dropHelp')}</li>
@@ -70,7 +73,11 @@ export function ShortcutList({ open, toggle }: { open: boolean; toggle: () => vo
 }
 
 export function playbackShortcut(event: KeyboardEvent, player: ReturnType<typeof useEditedPlayer>,
-  segments: readonly MediaRange[]) {
+  segments: readonly MediaRange[], reveal: (time: number) => void) {
+  function seek(time: number) {
+    reveal(time);
+    player.seek(time);
+  }
   const target = event.target as HTMLElement;
   const key = event.key.toLowerCase();
   const arrow = key === 'arrowleft' || key === 'arrowright';
@@ -86,15 +93,15 @@ export function playbackShortcut(event: KeyboardEvent, player: ReturnType<typeof
     const edges = [0, ...segments.map(segment => elapsed += duration(segment))];
     const point = direction < 0 ? edges.reverse().find(edge => edge < playhead - .000001)
       : edges.find(edge => edge > playhead + .000001);
-    if (point !== undefined) player.seek(point);
+    if (point !== undefined) seek(point);
   } else if (key === '<' || key === '>' || event.shiftKey && (key === ',' || key === '.')) {
     player.adjustSpeed(player.speed + (key === '<' || key === ',' ? -.25 : .25));
   } else if (event.shiftKey) return;
   else if (key === 'k' || key === ' ') { if (!event.repeat) void player.toggle(); }
-  else if (arrow) player.seek(playhead + direction * 5);
-  else if (key === 'j' || key === 'l') player.seek(playhead + (key === 'j' ? -10 : 10));
-  else if (/^[0-9]$/.test(key)) player.seek(total * Number(key) / 10);
-  else if (key === 'home' || key === 'end') player.seek(key === 'home' ? 0 : total);
+  else if (arrow) seek(playhead + direction * 5);
+  else if (key === 'j' || key === 'l') seek(playhead + (key === 'j' ? -10 : 10));
+  else if (/^[0-9]$/.test(key)) seek(total * Number(key) / 10);
+  else if (key === 'home' || key === 'end') seek(key === 'home' ? 0 : total);
   else if (key === ',' || key === '.') player.frame(key === ',' ? -1 : 1);
   else if (key === 'arrowup' || key === 'arrowdown') player.adjustVolume(player.volume + (key === 'arrowup' ? .05 : -.05));
   else if (key === 'm') { if (!event.repeat) player.toggleMute(); }

@@ -5,6 +5,7 @@ import { ExportControls } from './ExportControls';
 import { prepareExport, type ExportPlan } from './exportPlan';
 import type { ExportSelection, MediaRange } from './mediaService';
 import type { SelectedVideo } from './inspection';
+import { useViewport } from './viewport';
 import { Transport, useEditedPlayer } from './player';
 import { PreviewLoading, type PreviewActivity } from './PreviewLoading';
 import { editorCommand, nativeInput, playbackShortcut, selectionKeys, type EditKey } from './shortcuts';
@@ -97,6 +98,7 @@ export function EditedVideo({ source, visible, busy, activity, fullscreen, toggl
 
   const joined = useMemo(() => joinedRanges(segments), [segments]);
   const player = useEditedPlayer(source.assetKey, probe, joined, busy);
+  const viewport = useViewport(player.total, player.playhead);
   const startPlayback = useRef(autoplay);
   useEffect(() => {
     if (startPlayback.current && player.ready && !busy && visible) {
@@ -181,12 +183,13 @@ export function EditedVideo({ source, visible, busy, activity, fullscreen, toggl
       else if (key === 'delete') remove();
       else mark(key === 'i' ? 'start' : 'end');
     } else if (playable) {
+      if (viewport.shortcut(event)) return;
       if (!event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey
         && (key === ',' || key === '.') && probe.capabilities?.frames !== undefined
         && probe.capabilities.frames !== 'ready') {
         event.preventDefault();
         if (!event.repeat) requestFrames();
-      } else playbackShortcut(event, player, segments);
+      } else playbackShortcut(event, player, segments, viewport.reveal);
     }
   });
 
@@ -388,11 +391,11 @@ export function EditedVideo({ source, visible, busy, activity, fullscreen, toggl
           {player.failure.diagnostic.detail && <div>{player.failure.diagnostic.detail}</div>}</li></ul>
       </details>}
     </div>}
-    <Transport player={player} enabled={playable} fullscreen={fullscreen} toggleFullscreen={toggleFullscreen} />
+    <Transport player={player} viewport={viewport} enabled={playable} fullscreen={fullscreen} toggleFullscreen={toggleFullscreen} />
     {visible && menu && <TimelineMenu menu={menu} plan={selected} actions={menuActions(menu.target)}
       dismiss={() => setMenu(undefined)} />}
     <TimelineView visible={visible} assetKey={source.assetKey} frames={probe.video_frame_pts}
-      segments={segments} selected={selection.starts} total={player.total}
+      segments={segments} selected={selection.starts} viewport={viewport} fast={mode === 'fast' ? points : undefined}
       mode={mode} openMenu={(anchor, target) => setMenu({ anchor, target })}
       startMark={start} endMark={end}
       position={player.playhead} splitAt={split === undefined || !playable ? undefined : sequenceTime(joined, split)}

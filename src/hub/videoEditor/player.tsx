@@ -3,6 +3,7 @@ import { useHubTranslation } from '../i18n';
 import { videoAssetUrl, type MediaProbe, type MediaRange } from './mediaService';
 import { assetAccess, classifyPlaybackFailure, failureText, mediaEvidence, type PlaybackFailure,
   type PlaybackStage } from './playbackFailure';
+import type { Viewport } from './viewport';
 import { duration, frameAt, frameClock, lowerBound, sequenceTime, sourceTime, timeLabel } from './timeline';
 
 type SeekTarget = { pts: number; finalRange?: MediaRange };
@@ -451,7 +452,8 @@ export function useEditedPlayer(assetKey: string, probe: MediaProbe, ranges: rea
   };
 }
 
-export function Transport({ player, enabled, fullscreen, toggleFullscreen }: {
+export function Transport({ player, viewport, enabled, fullscreen, toggleFullscreen }: {
+  viewport: Viewport;
   player: ReturnType<typeof useEditedPlayer>;
   enabled: boolean;
   fullscreen: boolean;
@@ -468,10 +470,19 @@ export function Transport({ player, enabled, fullscreen, toggleFullscreen }: {
       onClick={() => void player.toggle()}>{playing ? 'Ⅱ' : '▶'}</button>
     <span className="video-editor-time">{timeLabel(playhead)}</span>
     <span className="video-editor-length">{t('videoEditor.duration', { duration: timeLabel(total) })}</span>
-    <input className="video-editor-seek" type="range" aria-label={t('videoEditor.seek')}
-      aria-valuetext={timeLabel(playhead)} min={0} max={total} step="any" value={playhead}
-      disabled={!enabled || !total} onPointerDown={event => { if (event.isPrimary) player.holdScrub(); }}
-      onChange={event => player.scrub(event.currentTarget.valueAsNumber)} />
+    <div className="video-editor-navigator">
+      {viewport.span < total && <span aria-hidden="true" style={{
+        left: 100 * viewport.start / total + '%', width: 100 * viewport.span / total + '%',
+      }} />}
+      <input className="video-editor-seek" type="range" aria-label={t('videoEditor.seek')}
+        aria-valuetext={timeLabel(playhead)} min={0} max={total} step="any" value={playhead}
+        disabled={!enabled || !total} onPointerDown={event => { if (event.isPrimary) player.holdScrub(); }}
+        onChange={event => {
+          const time = event.currentTarget.valueAsNumber;
+          viewport.reveal(time);
+          player.scrub(time);
+        }} />
+    </div>
     <button type="button" aria-label={muteLabel} title={muteLabel} disabled={!enabled} onClick={player.toggleMute}>
       {muted ? '🔇' : '🔊'}
     </button>
