@@ -1,4 +1,4 @@
-import { quickField } from './quick-settings-actions.mjs';
+import { chooseQuick, quickField } from './quick-settings-actions.mjs';
 import { drop } from './composer-drop.mjs';
 import { test, expect, useRunnerTestSettings, transport, configure, createPrepared as create } from './runner-test-setup.mjs';
 import { records } from './runner-terminal-fixture.mjs';
@@ -110,10 +110,13 @@ for (const operation of ['work.observe', 'work.status']) {
   const singleEntry = operation === 'work.status';
   test(`Work start reconciles after a coverage gap with a retained attachment via ${operation}`, async ({ page }) => {
     await transport(page, undefined, { auto: true, work: true, workMode: 'dispatch',
+      // IssueRun retains implicit references until start. Task Run sends explicit IDs.
+      startupConfig: { 'pty-1': { current: { run_mode: 'issue-run' } } },
       workOperations: ['work.list', 'work.submit', operation] });
     await configure(page);
     if (!singleEntry) await create(page);
-    const draft = page.getByRole('textbox', { name: `${singleEntry ? 'Single Entry' : 'Runner'} instructions`, exact: true });
+    else await chooseQuick(page, 'Run Mode', 'Issue Run');
+    const draft = page.locator('textarea[data-instruction]');
     await draft.evaluate(element => {
       let fiber = element[Object.keys(element).find(key => key.startsWith('__reactFiber$'))];
       for (; fiber; fiber = fiber.return) {
@@ -140,7 +143,7 @@ for (const operation of ['work.observe', 'work.status']) {
       const native = fixture.sessions.get(id);
       // The next snapshot has a new subscription. The missed event never reached the old one.
       const work = native.feature.work;
-      const started = { ...work, state: 'active', admission: 'admitted', work_id: { kind: 'task', id: 'missed-start' },
+      const started = { ...work, state: 'active', admission: 'admitted', work_id: { kind: 'issue', id: 'missed-start' },
         event_id: work.event_id + 1, started_event_id: work.event_id + 1 };
       native.feature.work = started;
       native.feature.observations.set(started.observation_id, started);

@@ -186,6 +186,45 @@ test('IssueRun keeps mixed counts with the accepted activity when an older revis
   await expect(marker).toHaveAccessibleName('Running');
 });
 
+test('command-ready idle cannot mask a current IssueRun interruption', async ({ page }) => {
+  await transport(page, undefined, { auto: true, work: true });
+  await configure(page); await create(page);
+  const marker = page.locator('.runner-row .status-dot');
+  const publish = (activity, revision, issue = 'current') => page.evaluate(async ({ activity, revision, issue }) => {
+    const f = window.__nativeFixture, { control, feature } = f.sessions.get('pty-1');
+    feature.config.current.run_mode = 'issue-run';
+    control.activity = activity;
+    control.observation.execution.lifecycle_state = 'INTERACTIVE_READY';
+    control.observation.issue_run_user_action = { schema_version: 'issue-run-user-action-v1',
+      issue_run_id: issue, status: 'not_required', state_revision: revision, requirements: [] };
+    if (activity === 'mixed') control.observation.issue_run_activity_groups = { active: 1, suspended: 1 };
+    await f.publish('pty-1');
+  }, { activity, revision, issue });
+  const work = (event, interrupted) => page.evaluate(async ({ event, interrupted }) => {
+    const { terminalWork } = await import('/tests/fixtures/work.ts');
+    const f = window.__nativeFixture;
+    f.notify('pty-1', 'work.changed', { change: event === 1 ? 'created' : 'updated',
+      work: terminalWork(1, event, { run_mode: 'issue-run', work_id: { kind: 'issue', id: 'current' },
+        started_event_id: 1, owner_revision: 7, state: interrupted ? 'suspended' : 'active',
+        outcome: interrupted ? 'interrupted' : 'pending', interruption_event_id: interrupted ? event : 0 }) });
+  }, { event, interrupted });
+  await publish('idle', 6);
+  await work(1, false);
+  await work(2, true);
+  await expect(marker).toHaveAccessibleName('Suspended');
+  await publish('idle', 7);
+  await expect(marker).toHaveAttribute('title', 'Suspended');
+  await publish('mixed', 7);
+  await expect(marker).toHaveAccessibleName('Mixed · Running 1 · Suspended 1');
+  await publish('idle', 7, 'another');
+  await expect(marker).toHaveAccessibleName('Verified idle');
+  await publish('suspended', 7);
+  await work(3, false);
+  await work(2, true);
+  await publish('idle', 8);
+  await expect(marker).toHaveAccessibleName('Verified idle');
+});
+
 test('conflicting Issue evidence and disconnection cannot display verified idle or running', async ({ page }) => {
   await transport(page, undefined, { auto: true, work: true });
   await configure(page); await create(page);

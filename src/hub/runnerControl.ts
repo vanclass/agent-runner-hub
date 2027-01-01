@@ -144,6 +144,9 @@ export class RunnerControl {
     if (!this.activityCurrent) return { activity: 'unknown' as const, observation: undefined };
     if (activity !== 'attention' && activity !== 'mixed' && this.operations.executing)
       return { activity: 'running' as const, observation };
+    if (activity === 'idle' && observation && (executionActive(observation)
+      || observation.run_mode === 'issue-run' && observation.issue_run_execution_ownership?.status === 'present'))
+      return { activity: 'unknown' as const, observation: undefined };
     if (observation?.run_mode === 'issue-run') {
       const { issue_run_user_action: action, issue_run_execution: interpreter,
         issue_run_execution_ownership: owner } = observation;
@@ -152,10 +155,15 @@ export class RunnerControl {
         || signal?.state_revision != null && signals[0]?.state_revision != null
           && signal.state_revision !== signals[0].state_revision))
         return { activity: 'unknown' as const, observation: undefined };
+      // Work can reach the Hub before the matching Activity. Command readiness
+      // cannot resolve an interruption at the same or an earlier Issue revision.
+      if (activity === 'idle') {
+        const stop = this.work.interruptedIssue;
+        if (stop?.interruption_event_id && stop.started_event_id && signals.every(signal =>
+          signal?.issue_run_id === stop.work_id?.id && (signal?.state_revision ?? 0) <= stop.owner_revision))
+          return { activity: 'suspended' as const, observation };
+      }
     }
-    if (activity === 'idle' && observation && (executionActive(observation)
-      || observation.run_mode === 'issue-run' && observation.issue_run_execution_ownership?.status === 'present'))
-      return { activity: 'unknown' as const, observation: undefined };
     return { activity, observation };
   }
   private assignment = false;

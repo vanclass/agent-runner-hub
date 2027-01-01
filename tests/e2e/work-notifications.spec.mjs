@@ -1917,6 +1917,61 @@ test('a new execution keeps its predecessor and publication cancels only its own
   expect(await page.evaluate(() => window.exportFixture.actions.map(([name]) => name))).toEqual(['activate_hub']);
 });
 
+test('IssueRun interruption honors both switches without replay and opens the originating tab', async ({ page }) => {
+  const id = await setupTaskNotifications(page);
+  const toggle = async sound => {
+    await openAppEntry(page, 'settings', sound ? 'notification-sounds' : 'desktop-notification-settings');
+    await appItem(page, sound ? 'notification-sounds-enabled' : 'notification-popups').click();
+    await page.keyboard.press('Tab');
+  };
+  const issue = { run_mode: 'issue-run', work_id: { kind: 'issue', id: 'retry' } };
+  const stop = event => publishExportWork(page, id, event, 'suspended', { ...issue,
+    owner: 'issue_stage_control', outcome: 'interrupted', interruption_event_id: event,
+    result: { interruptions: [{ work_group_id: '', action_id: 'same', interruption_event_id: event }] } });
+  const next = async event => {
+    await publishExportWork(page, id, event - 1, 'active', { ...issue, interruption_event_id: 0 });
+    await stop(event);
+  };
+  const notices = () => page.evaluate(() => [window.exportFixture.cards.map(c => JSON.parse(c.id)[2]),
+    window.exportFixture.sounds]);
+  await next(2);
+  await expect.poll(notices).toEqual([[1], ['interrupt.wav']]);
+  await toggle(true);
+  await next(4);
+  await expect.poll(notices).toEqual([[2], ['interrupt.wav']]);
+  await toggle(false);
+  await next(6);
+  await toggle(true);
+  await stop(6);
+  await next(8);
+  await expect.poll(notices).toEqual([[2], ['interrupt.wav', 'interrupt.wav']]);
+  await toggle(false);
+  await stop(8);
+  await create(page);
+  await next(10);
+  await expect.poll(notices).toEqual([[5], Array(3).fill('interrupt.wav')]);
+  await page.evaluate(() => window.exportEvent('desktop-notification-clicked', {
+    id: window.exportFixture.cards[0].id, generation: window.exportFixture.settings.generation, intent: 'execute',
+  }));
+  await expect.poll(() => activeFixtureSession(page)).toBe(id);
+});
+
+test('IssueRun manual pause stays silent before an abnormal stop on the same Work', async ({ page }) => {
+  const id = await setupTaskNotifications(page);
+  const issue = { run_mode: 'issue-run', work_id: { kind: 'issue', id: 'paused' }, execution_id: 'initial' };
+  const active = { ...issue, owner: 'issue_lifecycle', interruption_event_id: 0 };
+  const pause = { ...issue, outcome: 'interrupted', owner: 'issue_user_pause', interruption_event_id: 2 };
+  await publishExportWork(page, id, 1, 'execution_started', active);
+  await publishExportWork(page, id, 2, 'suspended', pause);
+  await publishExportWork(page, id, 3, 'suspended', pause);
+  await publishExportWork(page, id, 4, 'active', active);
+  await publishExportWork(page, id, 5, 'suspended', { ...issue, outcome: 'interrupted',
+    owner: 'issue_stage_control', interruption_event_id: 5,
+    result: { interruptions: [{ work_group_id: '', interruption_event_id: 5 }] } });
+  await expect.poll(() => page.evaluate(() => [window.exportFixture.cards.map(c => c.heading),
+    window.exportFixture.sounds])).toEqual([['Work Interrupted'], ['interrupt.wav']]);
+});
+
 test('IssueRun admits every current scope once across partial resume and recurrence', async ({ page }) => {
   const id = await setupTaskNotifications(page);
   const send = (event, ...ids) => publishExportWork(page, id, event, ids.length ? 'suspended' : 'active', {
@@ -1941,16 +1996,22 @@ test('IssueRun admits every current scope once across partial resume and recurre
     const fixture = window.__nativeFixture, session = fixture.sessions.get(id);
     Object.assign(session, { subscription: null, incomplete: true });
     await fixture.publish(id);
+  }, id);
+  await expect(page.locator('.runner-row .status-dot')).toHaveAccessibleName('Synchronizing status');
+  const observation = await page.evaluate(async () => {
     const { terminalWork } = await import('/tests/fixtures/work.ts');
-    const work = terminalWork(1, 11, { started_event_id: 1, state: 'suspended', outcome: 'interrupted',
+    return terminalWork(1, 11, { started_event_id: 1, state: 'suspended', outcome: 'interrupted',
       run_mode: 'issue-run', work_id: { kind: 'issue', id: 'ir-parallel' }, execution_id: 'execution',
       owner: 'issue_lifecycle', owner_revision: 11, interruption_event_id: 10,
       result: { interruptions: [['B3-D', 8], ['A', 9], ['B', 10], ['restored', 0]]
         .map(([work_group_id, interruption_event_id]) => ({ work_group_id, interruption_event_id })) } });
+  });
+  await page.evaluate(async ({ id, work }) => {
+    const fixture = window.__nativeFixture, session = fixture.sessions.get(id);
     session.feature.observations.set(work.observation_id, work);
     Object.assign(session, { subscription: 2, incomplete: false });
     await fixture.publish(id);
-  }, id);
+  }, { id, work: observation });
   await expect.poll(counts).toEqual([4, 5]);
   await publishExportWork(page, id, 12, 'succeeded', { run_mode: 'issue-run',
     work_id: { kind: 'issue', id: 'ir-parallel' }, execution_id: 'execution', owner_revision: 12,
@@ -2799,4 +2860,35 @@ test('work notifications follow live authoritative events across inactive tabs a
   const log = page.locator('.hub-log-records');
   await expect(log).toContainText('Work completion popup · send-cards · Toast state event rejected · WORK_POPUP_SEND_FAILED');
   await expect(log).not.toContainText('private fixture payload');
+});
+
+test('IssueRun Activity before or after Work never consumes or repeats the incident', async ({ page }) => {
+  const id = await setupTaskNotifications(page);
+  const marker = page.locator('.runner-row .status-dot');
+  const activity = value => page.evaluate(async ({ id, value }) => {
+    const f = window.__nativeFixture, session = f.sessions.get(id);
+    session.feature.config.current.run_mode = 'issue-run';
+    session.control.activity = value;
+    await f.publish(id);
+  }, { id, value });
+  const issue = { run_mode: 'issue-run', work_id: { kind: 'issue', id: 'ordered' } };
+  const work = (event, stopped) => publishExportWork(page, id, event, stopped ? 'suspended' : 'active',
+    { ...issue, owner: 'issue_stage_control', owner_revision: event, outcome: stopped ? 'interrupted' : 'pending',
+      interruption_event_id: stopped ? event : 0 });
+  const counts = () => page.evaluate(() => [window.exportFixture.cards.length, window.exportFixture.sounds.length]);
+  await work(1, false);
+  await activity('suspended');
+  await expect(marker).toHaveAccessibleName('Suspended');
+  expect(await counts()).toEqual([0, 0]);
+  await work(2, true);
+  await expect.poll(counts).toEqual([1, 1]);
+  await work(3, false);
+  await activity('running');
+  await expect(marker).toHaveAccessibleName('Running');
+  await work(4, true);
+  await expect.poll(counts).toEqual([1, 2]);
+  await activity('suspended');
+  await work(4, true);
+  await expect(marker).toHaveAccessibleName('Suspended');
+  expect(await counts()).toEqual([1, 2]);
 });

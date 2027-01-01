@@ -241,7 +241,9 @@ export class HubWorkNotifications {
       }
       return;
     }
-    if (!control.work.hasConfirmedStart(attempt) || work.termination_action || work.operation_id) return;
+    // A requested IssueRun pause can also carry a positive interruption event.
+    if (!control.work.hasConfirmedStart(attempt) || work.termination_action || work.operation_id
+      || work.owner === 'issue_user_pause') return;
     if (work.interruption_event_id !== undefined) {
       const after = Math.max(progress.incident ?? 0, work.started_event_id, attempt.historicalInterruption ?? 0);
       for (const [id, group] of [...interruptions(work, after)].sort(([a], [b]) => a - b)) {
@@ -263,7 +265,7 @@ export class HubWorkNotifications {
       this.tabs.get(view.id)?.interruptions.delete(key);
     if (work.state === 'failed' && work.outcome === 'failed' && (work.terminal || work.owner === 'task_lifecycle')
       || work.outcome === 'interrupted' && (work.terminal && work.state === 'interrupted'
-        || work.state === 'suspended' && ['task_suspension', 'issue_user_pause'].includes(work.owner)))
+        || work.state === 'suspended' && work.owner === 'task_suspension'))
       this.interrupt(session, work.run_mode, key, { transition });
   }
 

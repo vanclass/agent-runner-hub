@@ -43,9 +43,10 @@ def main():
         repository, _ = registered_target_repositories(root, local=True)
     else:
         repository = SystemAcceptanceRepository.create(root)
+    correction = (installation / "signals/correction").exists()
     harness = InteractiveDiscussionHarness(
         repository.root, target=None if unbound else {"owner": "Workspace", "project": "agent-workspace"},
-        semantic_outputs=SystemAcceptanceRoleProcess(), session_id=args.session_id)
+        semantic_outputs=SystemAcceptanceRoleProcess(malformed_plan_count=int(correction)), session_id=args.session_id)
     if toolchain.get("completion"):
         from runner.configuration.issue_run_review import capture_plan_reviewer, persist_plan_reviewer
         from tests.issue_run.test_reporter import ScriptedFactory
@@ -138,8 +139,33 @@ def main():
                             operation="validate_worker_result", actual_result="Verification input unavailable",
                             recommended_next_action="Restore verification input and resume.")
 
-            resources.enter_context(patch.object(IssueRunCandidateExecutionService,
-                                                 "_validate_worker_result", fail_twice))
+            if correction:
+                from runner.issue_run.semantics import IssueRunSemanticPromotionService as Promotion
+                prepare = Promotion._optional_candidate_correction_authority
+
+                def prepare_correction(service, state):
+                    nonlocal stops
+                    action = state.front_end.action_authority
+                    if action.action == "INVOKE_PLANNER_CORRECTION" and stops < 3:
+                        harness.observed_issue_run_id = state.identity.issue_run_id
+                        stops += 1
+                        delivered = [r.invocation_id for r in state.role_execution.role_invocations
+                                     if r.role_id == "planner"]
+                        save_json(signals / f"correction-{stops}.json", dict(
+                            actionId=action.action_id, reservation=action.status, planners=delivered,
+                            issue=state.identity.issue_run_id, revision=state.persistence.state_revision))
+                        if not gates[stops - 1].wait(harness.watchdog_seconds) or stop.is_set():
+                            raise RuntimeError("Missing correction observation")
+                        if stops < 3:
+                            raise ValueError("Fixture correction input unavailable")
+                    return prepare(service, state)
+
+                gates.append(threading.Event())
+                resources.enter_context(patch.object(Promotion, "_optional_candidate_correction_authority",
+                                                     prepare_correction))
+            else:
+                resources.enter_context(patch.object(IssueRunCandidateExecutionService,
+                                                     "_validate_worker_result", fail_twice))
     controller.retain_context(harness.state, None, None)
     harness.process.retain_history = True
     release = repository.root / "local/profiles/codex/accounts/selected-account/fixture-turn-release"
@@ -202,7 +228,8 @@ def main():
                 "workspaceRuns": (repository.root / "runs").as_posix(),
                 "workspaceGit": (repository.root / ".git").as_posix(),
                 "repoOwner": "SystemAcceptanceRepository",
-                "inputOwner": "Runner.dispatch_user_input" if validation else "InteractiveDiscussionHarness.submit",
+                "inputOwner": ("run.invoke" if correction else "Runner.dispatch_user_input" if validation
+                               else "InteractiveDiscussionHarness.submit"),
             })
             reply = signals / "reply.json"
             while not channel.closed and not stop.wait(0.05) and not (signals / "stop").exists():
