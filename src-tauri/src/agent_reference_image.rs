@@ -33,6 +33,10 @@ pub(crate) fn read(path: &str, known_revision: Option<&str>) -> Result<Vec<u8>, 
     }
     let mut bytes = image::decode(bytes, mime, MAX_AGENT_IMAGE_BYTES)?;
     // The renderer takes a view of the image portion of this one allocation.
+    // Rasterized images need the original length before the revision trailer.
+    if format.preview_mime.is_some() {
+        bytes.extend_from_slice(&(before.len() as u32).to_le_bytes());
+    }
     // Zero is reserved for filesystems without a usable revision observation.
     bytes.extend_from_slice(&revision.unwrap_or_default().to_le_bytes());
     Ok(bytes)

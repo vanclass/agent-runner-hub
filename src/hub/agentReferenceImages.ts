@@ -76,13 +76,16 @@ class ReferenceImage {
       if (!this.visible) return;
       if (!(bytes instanceof ArrayBuffer)) throw 'decoding';
       if (!bytes.byteLength && this.preview.url && this.revision) return;
-      const length = bytes.byteLength - 8;
+      const trailer = new DataView(bytes);
+      const revisionOffset = bytes.byteLength - 8;
+      const length = revisionOffset - (format.previewMime ? 4 : 0);
       if (length <= 0) throw 'decoding';
-      const revision = new DataView(bytes).getBigUint64(length, true);
+      const revision = trailer.getBigUint64(revisionOffset, true);
+      const byteLength = format.previewMime ? trailer.getUint32(length, true) : length;
       this.preview.publish(new Blob([new Uint8Array(bytes, 0, length)], { type: mime }));
       this.revision = revision ? revision.toString(16) : undefined;
       this.update({ kind: 'image', url: this.preview.url!, path: this.path,
-        revision: this.revision, byteLength: format.previewMime ? undefined : length });
+        revision: this.revision, byteLength });
     } catch (error) {
       if (!this.visible) return;
       this.preview.release();

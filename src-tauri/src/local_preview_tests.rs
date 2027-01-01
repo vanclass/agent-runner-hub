@@ -210,6 +210,14 @@ fn selected_images(root: &std::path::Path) {
         assert_eq!(expected_mime, mime);
         let preview = STANDARD.decode(base64).unwrap();
         if mime == "image/png" {
+            let response = agent_image::read(&identity, None).unwrap();
+            let (image, trailer) = response.split_at(preview.len());
+            assert_eq!(image, preview);
+            assert_eq!(trailer.len(), 12);
+            assert_eq!(u32::from_le_bytes(trailer[..4].try_into().unwrap()) as usize, original.len());
+            let revision = u64::from_le_bytes(trailer[4..].try_into().unwrap());
+            let known = format!("{revision:x}");
+            assert!(agent_image::read(&identity, Some(&known)).unwrap().is_empty());
             let mut reader = png::Decoder::new(std::io::Cursor::new(preview)).read_info().unwrap();
             let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
             let info = reader.next_frame(&mut pixels).unwrap();

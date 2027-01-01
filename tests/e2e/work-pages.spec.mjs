@@ -1829,6 +1829,50 @@ test('Agent references open local previews and dispatch only explicit system act
   expect(images.filter(({ bytes }) => bytes > 0).map(({ path }) => path.replaceAll('/', '\\'))).toEqual([image]);
 });
 
+test('converted Agent image retains its source size after replacement before first details', async ({ page }) => {
+  await imagePage(page, [null], { markdown: '![Diagram](D:/outside/diagram.svg)', delayed: true });
+  await page.evaluate(async png => {
+    const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    window.inspections = [];
+    bridge.invoke = (name, args) => {
+      if (name === 'agent_reference_image') {
+        if (args.knownRevision === 'a') return new ArrayBuffer(0);
+        const body = new Uint8Array(png.length + 12);
+        body.set(png);
+        const view = new DataView(body.buffer);
+        view.setUint32(png.length, 1536, true);
+        view.setBigUint64(png.length + 4, 10n, true);
+        return body.buffer;
+      }
+      if (name === 'original_file') {
+        window.inspections.push(args);
+        if (args.source.byteLength !== undefined && args.source.byteLength !== window.diskSize)
+          return Promise.reject('changed');
+        return { byteLength: window.diskSize, canOpen: true, canCopy: true };
+      }
+      return invoke(name, args);
+    };
+    window.diskSize = 1536;
+    await window.pagesTest.send(window.pagesTest.publishImages());
+  }, [...generatedFixture().generatedPng]);
+  await page.getByAltText('Diagram').click();
+  const viewport = page.locator('.focused-image-viewport');
+  await expect(viewport.locator('img')).toHaveJSProperty('naturalWidth', 2);
+  await page.evaluate(() => { window.diskSize = 4096; });
+  await page.keyboard.press('i');
+  const size = page.locator('.image-details [title="1536 bytes"]');
+  await expect(size).toHaveText('1.5 KiB');
+  expect(await page.evaluate(() => window.inspections)).toEqual([]);
+  await page.keyboard.press('Escape');
+  await viewport.click({ button: 'right' });
+  await expect(page.locator('[data-context-item=copyFile]')).toBeDisabled();
+  expect(await page.evaluate(() => window.inspections)).toEqual([
+    { action: 'inspect', source: { path: 'D:/outside/diagram.svg', byteLength: 1536 } },
+  ]);
+  await page.locator('[data-context-item=info]').click();
+  await expect(size).toHaveText('1.5 KiB');
+});
+
 test('ordinary Markdown images share resident bytes and recover under encoded pressure', async ({ page }) => {
   const count = 24;
   const paths = Array.from({ length: count }, (_, index) => `D:/outside/photo-${index}.png`);
