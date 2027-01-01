@@ -303,6 +303,24 @@ async function staged(page, unavailable = false, earlyExact = false) {
   await expect(dialog.locator('.video-editor-transport button').first()).toBeEnabled();
   return dialog;
 }
+test('held Enter activates the focused fullscreen button once per press', async ({ page }) => {
+  await simulateMedia(page, 'ready', false, true);
+  const dialog = page.locator('dialog.video-editor');
+  const button = dialog.locator('.video-editor-transport button').last();
+  await button.focus();
+  await page.keyboard.down('Enter');
+  await expect(dialog).toHaveClass(/fullscreen/);
+  await expect(button).toBeFocused();
+  await page.keyboard.down('Enter');
+  await page.keyboard.up('Enter');
+  const calls = () => page.evaluate(() => window.mediaCalls.filter(call => call.kind === 'fullscreen').length);
+  expect(await calls()).toBe(1);
+  await expect(dialog).toHaveClass(/fullscreen/);
+  await page.keyboard.press('Enter');
+  await expect(dialog).not.toHaveClass(/fullscreen/);
+  expect(await calls()).toBe(2);
+});
+
 test('video surface owns commands, display, fullscreen and typed export', async ({ page }) => {
   await simulateMedia(page, 'ready', false, true);
   const dialog = page.locator('dialog.video-editor');
@@ -1535,6 +1553,32 @@ test('export scope follows timeline order with independent full and selection fo
     { output_format: 'mov', ranges: [d] }, { output_format: 'mov', ranges: [b, d] }, whole,
     { output_format: 'mov', ranges: [{ start: 8, end: 11 }] }, whole,
   ]);
+});
+
+test('held Escape dismisses one video menu layer per press in fullscreen', async ({ page }) => {
+  const { dialog } = await timelineFixture(page);
+  const stage = dialog.locator('.video-editor-stage');
+  await stage.focus();
+  await page.keyboard.press('Enter');
+  await expect(dialog).toHaveClass(/fullscreen/);
+  const bottom = await videoMenu(dialog, 'bottom');
+  await bottom.focus();
+  await page.keyboard.down('Enter');
+  await expect(dialog.locator('[data-context-item=timeline0]')).toBeFocused();
+  await page.keyboard.down('Enter');
+  await page.keyboard.up('Enter');
+  await expect(bottom).toHaveAttribute('aria-expanded', 'true');
+  await page.keyboard.down('Escape');
+  await expect(bottom).toBeFocused();
+  await page.keyboard.down('Escape');
+  await page.keyboard.up('Escape');
+  await expect(bottom).toHaveAttribute('aria-expanded', 'false');
+  await expect(bottom).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(stage).toBeFocused();
+  await expect(dialog).toHaveClass(/fullscreen/);
+  await page.keyboard.press('Escape');
+  await expect(dialog).not.toHaveClass(/fullscreen/);
 });
 
 test('save restrictions remain readable by keyboard and outside clicks respect focus', async ({ page }) => {

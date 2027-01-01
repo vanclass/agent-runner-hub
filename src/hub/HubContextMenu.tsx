@@ -80,6 +80,7 @@ export function HubContextMenu({ anchor, label, groups, onDismiss, modal }: {
       if (event.key !== 'Escape') return;
       event.preventDefault();
       event.stopPropagation();
+      if (event.repeat) return;
       if (branch) back();
       else { restoreFocus(); onDismiss(); }
     }

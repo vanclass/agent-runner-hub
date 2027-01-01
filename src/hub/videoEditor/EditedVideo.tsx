@@ -386,6 +386,9 @@ export function EditedVideo({ tools, media, retry, source, visible, busy, activi
   const adjustedMarks = (marks.start !== rawMarks.start || marks.end !== rawMarks.end);
   return <div className="video-editor-workspace" ref={workspace} tabIndex={-1}
     onKeyDownCapture={event => {
+      if (event.key === 'Enter' && event.repeat && (event.target as HTMLElement).closest('button')) {
+        event.preventDefault();
+      }
       if (menu && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229
         && !nativeInput(event) && editorCommand(event)) event.preventDefault();
     }}>
