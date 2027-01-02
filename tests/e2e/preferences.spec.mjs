@@ -1008,7 +1008,7 @@ test('shortcuts scope the six defaults to the supported focus pairs', async ({ p
   const all = 'duplicate menu bookmark openUrl next previous', single = '- - bookmark openUrl next previous';
   const held = '- - - - - -';
   expect(matrix).toEqual([all, all, all, held, single, held, held, held, 'entry menu bookmark openUrl next previous',
-    '- - bookmark openUrl - -']);
+    'next previous bookmark openUrl - -']);
 });
 
 for (const failure of ['write', 'concurrent', 'read']) {

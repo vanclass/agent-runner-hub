@@ -20,7 +20,8 @@ const projectConversation = conversation.replace('/c/', '/g/g-p-disposable/c/');
 
 const button = page => page.locator('.work-url-bookmark');
 
-const revisionTooltip = `${projectConversation}\nSend Revision`;
+const hints = '\nBookmark settings (Ctrl+B)\nOpen saved URL (Ctrl+Shift+B)';
+const revisionTooltip = `${projectConversation}\nSend Revision${hints}`;
 
 const dialog = page => page.locator('.work-url-dialog[open]');
 
@@ -201,7 +202,7 @@ test('completion URL settings are independent, localized and restored by stable 
   expect(await hubViewport.boundingBox()).toEqual(hubGeometry);
   await expect(button(page)).not.toHaveClass(/configured/);
   await expect(button(page).locator('path')).toHaveAttribute('fill', 'none');
-  await expect(button(page)).toHaveAttribute('title', 'Work Completion URL Integration');
+  await expect(button(page)).toHaveAttribute('title', 'Work Completion URL Integration' + hints);
   const hubBookmark = await button(page).boundingBox();
   expect(hubBookmark).toMatchObject({ width: 36, height: 36 });
   await expect(button(page)).toHaveCSS('border-radius', '9px');
@@ -301,14 +302,14 @@ test('completion URL settings are independent, localized and restored by stable 
   await expect.poll(() => activeFixtureSession(page)).not.toBe(originalPty);
   await expect(button(page)).toHaveAttribute('title', revisionTooltip);
   await home(page);
-  await expect(button(page)).toHaveAttribute('title', `${ordinary}\nNone`);
+  await expect(button(page)).toHaveAttribute('title', `${ordinary}\nNone${hints}`);
 
   await chooseAppPreference(page, 'view', 'theme', 'black');
   await chooseAppPreference(page, 'settings', 'language', 'ko');
   await dismissMenu(page);
   await expect(page.locator('.hub')).toHaveAttribute('data-theme', 'black');
   await expect(button(page)).toHaveAccessibleName('작업 완료 URL 연동');
-  await expect(button(page)).toHaveAttribute('title', `${ordinary}\n없음`);
+  await expect(button(page)).toHaveAttribute('title', `${ordinary}\n없음\n북마크 설정 (Ctrl+B)\n저장된 URL 열기 (Ctrl+Shift+B)`);
   await expect(button(page)).toHaveCSS('color', 'rgb(166, 202, 255)');
   await button(page).click();
   await expect(trigger(page).locator('option')).toHaveText(['없음', '리비전 보내기']);

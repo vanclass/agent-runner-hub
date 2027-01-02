@@ -1,4 +1,6 @@
 import { useEffect, useId, useMemo, useState, useSyncExternalStore } from 'react';
+import { useContext } from 'react';
+import { ShortcutContext } from './shortcuts';
 import { ConfirmationDialog } from './ConfirmationDialog';
 import { copyManagementText } from './ProjectDiagnostic';
 import { HubContextMenu, type ContextMenuAnchor, type ContextMenuChild, type ContextMenuItem } from './HubContextMenu';
@@ -123,6 +125,7 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
   onExport: ExportWork;
   onSettle: (source: SettlementSource) => void;
 }) {
+  const entryShortcut = useContext(ShortcutContext)?.shortcuts.entry;
   const [confirmation, setConfirmation] = useState<Confirmation>();
   const [attempt, retry] = useState(0);
   const [detach, setDetach] = useState<{ anchor: ContextMenuAnchor; session: RunnerSession; key: string; decision: DetachDecision }>();
@@ -304,13 +307,21 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
     if (ownsSession()) controls.restarts.recover(id);
   }));
   if (settlement) workload.push(settlement);
-  const tabs: ContextMenuItem[] = [item('rename', 'sidebar.rename', onRename)];
+  const tabs: ContextMenuItem[] = [{
+    ...item('rename', 'sidebar.rename', onRename), shortcut: entryShortcut === 'F2' ? undefined : 'F2',
+  }];
   if (anchor.destinations) tabs.push({
     id: 'move', label: t('tabMenu.move'), icon: icon('move'),
     children: anchor.destinations, disabled: !anchor.destinations.length,
   });
   return <TabCommands {...{ id, name, anchor, controls, onDismiss, onSelect, tabs, workItems, workload, lifecycle }}
     onClose={() => onRemove(anchor.invoker)} />;
+}
+
+export function duplicateTab(controls: Pick<RunnerTabControls, 'duplicate'>, id: string,
+  onSelect: (id: string) => void, retained?: RunnerSession) {
+  const copy = controls.duplicate(id, retained);
+  if (copy) onSelect(copy);
 }
 
 function TabCommands({ id, name, anchor, controls, onDismiss, onSelect, tabs = [], workItems = [],
@@ -320,12 +331,14 @@ function TabCommands({ id, name, anchor, controls, onDismiss, onSelect, tabs = [
   tabs?: ContextMenuItem[]; workItems?: ContextMenuItem[]; workload: ContextMenuItem[];
   lifecycle: ContextMenuItem[]; onClose: () => void;
 }) {
+  const bindings = useContext(ShortcutContext)?.shortcuts;
   const tabItems = [...tabs];
   if (!retained || retained.retiredTab) {
-    tabItems.push(item('duplicate', retained ? 'tabMenu.duplicateRetained' : 'tabMenu.duplicate', () => {
-      const copy = controls.duplicate(id, retained);
-      if (copy) onSelect(copy);
-    }));
+    tabItems.push({
+      ...item('duplicate', retained ? 'tabMenu.duplicateRetained' : 'tabMenu.duplicate',
+        () => duplicateTab(controls, id, onSelect, retained)),
+      shortcut: bindings?.duplicate,
+    });
   }
   return <HubContextMenu anchor={anchor} label={t('tabMenu.label', { name })}
     groups={[

@@ -38,7 +38,7 @@ import { useHubWorkloadManagement } from './useHubWorkloadManagement';
 import { useHubWorkloadExport } from './useHubWorkloadExport';
 import { InstallationDialog } from './InstallationDialog';
 import { loadRunnerInstallation, type InstallationDraft, type RunnerInstallation } from './runnerInstallation';
-import { defaultShortcuts, useHubShortcuts } from './shortcuts';
+import { defaultShortcuts, ShortcutContext, useHubShortcuts } from './shortcuts';
 import type { RunnerView } from './model';
 import { visibleRunners, type RunnerPlacement } from './RunnerNavigation';
 import { RetainedSearch, SearchContext } from './retainedSearch';
@@ -178,7 +178,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
   }, [projectStatus.settle, settleWorkloads]);
   const { issue: windowIssue, dialog: exitDialog, trayAvailable } =
     useHubWindowLifecycle(sessions, settleManagement, language, closeBehavior);
-  useHubShortcuts(shortcuts, runners.map(runner => runner.id), selectedId === null && !!installation, {
+  const shortcutContext = useHubShortcuts(shortcuts, runners.map(runner => runner.id), selectedId === null && !!installation, {
     selectedId, logSearch,
     select: id => { setSelectedId(id); requestAnimationFrame(() => {
       document.querySelector<HTMLElement>(id === null ? '.composer textarea' : '.runner-row.active .nav-row')?.focus();
@@ -340,6 +340,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     {workloadExport}
     {attachmentError ? <p role="alert">{attachmentError}</p>
       : setup === undefined ? <p role="status">{t('location.verifying')}</p> : <div ref={workspace} className="shell-body">
+      <ShortcutContext.Provider value={shortcutContext}>
       <Sidebar domains={domains} runners={allRunners} tabControls={sessions}
         managementGroups={[usageGroup]}
         selectedId={selectedId} onSelect={setSelectedId} onRename={rename}
@@ -356,6 +357,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
         refreshPreferences(revision => revision + 1);
       }} />
       <SearchContext.Provider value={logSearch}>{selectedWorkspace}</SearchContext.Provider>
+      </ShortcutContext.Provider>
       <HubOperationPanel rows={operations.rows} dismiss={operations.dismiss} externalUsage={operations.externalUsage}
         focusWorkspace={focusOperationWorkspace} />
     </div>}

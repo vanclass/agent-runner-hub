@@ -6,6 +6,7 @@ type ContextMenuAction = {
   id: string;
   label: string;
   secondaryText?: string;
+  shortcut?: string;
   icon?: ReactNode;
   disabled?: boolean;
   disabledReason?: string;
@@ -142,9 +143,13 @@ export function HubContextMenu({ anchor, label, groups, onDismiss, modal, dismis
       const next = event.key === 'ArrowDown' ? (current + 1) % items.length
         : event.key === 'ArrowUp' ? (current <= 0 ? items.length - 1 : current - 1)
         : event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : undefined;
-      if (event.key === 'Tab') onDismiss();
+      if (event.key === 'Tab') {
+        if (event.ctrlKey) { event.preventDefault(); restoreFocus(); }
+        onDismiss();
+      }
       if (next !== undefined) {
         event.preventDefault();
+        if (!inFlyout && branch) setBranch(undefined);
         items[next]?.focus();
       }
     }}>
@@ -181,6 +186,7 @@ export function HubContextMenu({ anchor, label, groups, onDismiss, modal, dismis
             <span>{item.label}
               {item.secondaryText && <span className="hub-context-menu-detail">{item.secondaryText}</span>}
             </span>
+            {item.shortcut && <kbd aria-hidden="true" data-shortcut={item.shortcut} />}
             {submenu && <span className="menu-arrow" aria-hidden="true">›</span>}
           </button>;
         })}

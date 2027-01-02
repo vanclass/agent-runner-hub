@@ -45,6 +45,10 @@ test('navigation arrows select Runner workspaces across domains and after reorde
   await expect(selected).toHaveAttribute('data-runner-id', peer);
   await observeSameListMove(page, issue, 1, 0, 'runner-arrow-order', info);
   await tab(peer).focus();
+  await page.keyboard.press('Control+Shift+Tab');
+  await expectWorkspace(dragged, taskPty);
+  await page.keyboard.press('Control+Tab');
+  await expectWorkspace(peer, issuePty);
   await page.keyboard.press('ArrowDown');
   await expectWorkspace(dragged, taskPty);
   await page.keyboard.press('ArrowUp');

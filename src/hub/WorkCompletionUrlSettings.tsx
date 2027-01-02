@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useContext, useImperativeHandle } from 'react';
+import { ShortcutContext } from './shortcuts';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { readText } from '@tauri-apps/plugin-clipboard-manager';
 import { HubDialog } from './HubDialog';
@@ -34,6 +36,26 @@ export function WorkCompletionUrlSettings({ owner, lastTrigger, saveTrigger, sch
   const openLabel = t('completionUrl.openPage');
   const triggerLabel = (trigger: WorkCompletionTrigger) =>
     t(trigger === 'send-revision' ? 'completionUrl.sendRevision' : 'completionUrl.none');
+
+  const context = useContext(ShortcutContext);
+  const bindings = context?.shortcuts;
+  const title = [
+    saved?.url ? `${saved.url}\n${triggerLabel(saved.trigger)}` : label,
+    bindings?.bookmark && `${t('shortcuts.bookmark')} (${bindings.bookmark})`,
+    bindings?.openUrl && `${t('shortcuts.openUrl')} (${bindings.openUrl})`,
+  ].filter(Boolean).join('\n');
+  useImperativeHandle(context?.url, () => ({
+    bookmark: open,
+    openUrl() {
+      const value = owner.workCompletionUrl;
+      const url = value && normalizeWorkCompletionUrl(value.url, 'none');
+      if (url) void openPage(url);
+      else {
+        open();
+        if (value?.url.trim()) setInvalid(true);
+      }
+    },
+  }));
 
   function open() {
     const value = saved ?? { url: '', trigger: readOnly ? 'none' : lastTrigger };
@@ -91,12 +113,14 @@ export function WorkCompletionUrlSettings({ owner, lastTrigger, saveTrigger, sch
 
   return <>
     <button type="button" className={`work-url-bookmark${saved?.url ? ' configured' : ''}`}
-      aria-label={label} aria-haspopup="dialog" title={saved?.url ? `${saved.url}\n${triggerLabel(saved.trigger)}` : label}
+      aria-label={label} aria-haspopup="dialog" title={title}
       onClick={open}>
       <svg width="19" height="19" viewBox="0 0 16 16" aria-hidden="true">
         <path d="M4 2.5h8v11L8 11l-4 2.5z" stroke="currentColor" strokeLinejoin="round" fill="none" />
       </svg>
     </button>
+    {!draft && feedback === 'openFailed' && <span role="alert">{t('completionUrl.openFailed')}</span>}
+    {!draft && feedback === 'openInterrupted' && <span role="status">{t('completionUrl.openInterrupted')}</span>}
     {draft && <HubDialog className="work-url-dialog" title={label} showCloseButton={false}
       initialFocus={focusUrlInput} onClose={close}>
       <form noValidate onSubmit={event => {

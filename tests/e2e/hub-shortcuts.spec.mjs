@@ -28,7 +28,7 @@ test('shortcuts preserve entry priority over rename and Runner search after relo
   await create(page);
   const runner = rows(page).first();
   const input = page.locator('.composer textarea');
-  for (const entry of ['Alt+F2', 'Ctrl+F2', 'Ctrl+Shift+F', 'Ctrl+F']) {
+  for (const entry of ['F2', 'Alt+F2', 'Ctrl+F2', 'Ctrl+Shift+F', 'Ctrl+F']) {
     await page.evaluate(entry => {
       const key = 'agent-runner-hub.preferences.v1';
       const prefs = JSON.parse(localStorage.getItem(key)) ??
@@ -39,6 +39,14 @@ test('shortcuts preserve entry priority over rename and Runner search after relo
     await page.reload();
     await runner.click();
     await expect(runner).toHaveAttribute('aria-current', 'page');
+    if (entry.endsWith('F2')) {
+      await runner.press('Control+Shift+m');
+      const rename = page.locator('[data-context-item="rename"]');
+      await expect(rename).toBeEnabled();
+      if (entry === 'F2') await expect(rename.locator('kbd')).toHaveCount(0);
+      else await expect(rename.locator('kbd')).toHaveAttribute('data-shortcut', 'F2');
+      await page.keyboard.press('Escape');
+    }
     if (entry === 'Ctrl+F') {
       await page.locator('.xterm-helper-textarea').press('Control+f');
       const query = page.locator('.runner-log-search input').first();
@@ -98,20 +106,22 @@ test('Single Entry Tab reaches Paste and keeps sidebar shortcuts separate', asyn
   await input.press('Tab');
   const paste = page.getByRole('button', { name: 'Paste (Ctrl+V)', exact: true });
   await expect(paste).toBeFocused();
-  const matches = () => page.evaluate(async () => {
-    const { shortcutAction, defaultShortcuts } = await import('/src/hub/shortcuts.ts');
-    return ['d', 'M', 'b', 'B', 'Tab', 'Tab'].map((key, i) => {
-      const event = new KeyboardEvent('keydown', { key, ctrlKey: true, shiftKey: !!(i % 2) });
-      document.activeElement.dispatchEvent(event);
-      return shortcutAction(event, defaultShortcuts, null) ?? '-';
-    });
-  });
-  expect(await matches()).toEqual(['-', '-', 'bookmark', 'openUrl', 'next', 'previous']);
+  await paste.press('Control+d');
+  await paste.press('Control+Shift+m');
+  await expect(rows(page)).toHaveCount(0);
+  await expect(page.getByRole('menu')).toHaveCount(0);
   await page.keyboard.press('Shift+Tab');
   await expect(input).toBeFocused();
   await page.locator('.nav-row.single-entry').focus();
   await expect(page.locator('.nav-row.single-entry')).toBeFocused();
-  expect(await matches()).toEqual(Array(6).fill('-'));
+  await create(page);
+  await page.locator('.nav-row.single-entry').click();
+  await page.keyboard.press('Control+Tab');
+  await expect(page.locator('.nav-row.single-entry')).toHaveAttribute('aria-current', 'page');
+  await input.press('Tab');
+  await expect(paste).toBeFocused();
+  await paste.press('Control+Tab');
+  await expect(rows(page).first()).toBeFocused();
 });
 
 test('shortcuts navigate endpoints and preserve textarea selection in both composers', async ({ page }) => {
@@ -215,6 +225,10 @@ test('shortcuts use current order after removal rename addition and custom reloa
   await expect(rows(page)).toHaveCount(2);
   await page.keyboard.press('Control+2');
   await expect(page.locator(`[data-runner-id="${thirdId}"] .nav-row`)).toHaveAttribute('aria-current', 'page');
+  await rows(page).nth(1).press('Control+Tab');
+  await expect(rows(page).first()).toBeFocused();
+  await page.keyboard.press('Control+Shift+Tab');
+  await expect(rows(page).nth(1)).toBeFocused();
   await rows(page).nth(1).dblclick(); await page.locator('.rename-row input').fill('Renamed third');
   await page.locator('.rename-row input').press('Enter'); await create(page);
   await page.keyboard.press('Control+2'); await expect(rows(page).nth(1)).toContainText('Renamed third');

@@ -12,7 +12,9 @@ import { AccountAvatar, EditAccountAvatarButton } from './AccountAvatar';
 import { ProviderIcon } from './ProviderIcon';
 import { RunnerTabContent, RunnerTabMarker, StatusMarker } from './RunnerTabAppearance';
 import { RunnerTabRemoval } from './RunnerTabRemoval';
-import { RetainedTabMenu, RunnerTabMenu, type RunnerTabControls, type TabMenuAnchor } from './RunnerTabMenu';
+import { useContext, useImperativeHandle } from 'react';
+import { ShortcutContext } from './shortcuts';
+import { duplicateTab, RetainedTabMenu, RunnerTabMenu, type RunnerTabControls, type TabMenuAnchor } from './RunnerTabMenu';
 import { runModeLabel } from './runModeLabel';
 import type { ExportRequest, SettlementSource } from './workloadManagement';
 import type { ContextMenuAnchor } from './HubContextMenu';
@@ -51,6 +53,15 @@ function FailureRow({ runner, selectedId, tabControls, onSelect, onExport }: Pic
   const [menu, setMenu] = useState<ContextMenuAnchor>();
   const session = tabControls.getFailure(runner.id);
   const rowButton = useRef<HTMLButtonElement>(null);
+  const shortcuts = useContext(ShortcutContext);
+  useImperativeHandle(selectedId === runner.id && session ? shortcuts?.tab : null, () => ({
+    id: runner.id,
+    duplicate: session?.retiredTab ? () => duplicateTab(tabControls, runner.id, onSelect, session) : undefined,
+    menu(invoker: HTMLElement) {
+      const rect = rowButton.current!.getBoundingClientRect();
+      setMenu({ x: rect.left, y: rect.bottom, invoker });
+    },
+  }));
   if (!session) return null;
   return <li onContextMenu={event => {
     event.preventDefault();
@@ -88,6 +99,15 @@ const RunnerRow = memo(function RunnerRow({ runner, active, editingDomain, tabCo
   const openMenu = (anchor: ContextMenuAnchor) =>
     setMenu({ ...anchor, destinations: actions.current!.destinations(runner.id) });
   const rowButton = useRef<HTMLButtonElement>(null);
+  const shortcuts = useContext(ShortcutContext);
+  useImperativeHandle(active && !editing ? shortcuts?.tab : null, () => ({
+    id: runner.id,
+    duplicate: () => duplicateTab(tabControls, runner.id, onSelect),
+    menu(invoker: HTMLElement) {
+      const rect = rowButton.current!.getBoundingClientRect();
+      openMenu({ x: rect.left, y: rect.bottom, invoker });
+    },
+  }));
   function startRename() {
     setMenu(undefined);
     onSelect();

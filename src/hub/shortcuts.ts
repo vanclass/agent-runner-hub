@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { createContext, useEffect, useMemo, useRef, type RefObject } from 'react';
 import { logKeyAction, logKeyContext } from './runnerLogKeys';
 
 export const shortcutDefinitions = {
@@ -107,14 +107,12 @@ export function shortcutAction(event: KeyboardEvent, shortcuts: ShortcutMap, sel
       if (editingMovement.test(chord) && isEditable(target) && logKeyContext(target) !== 'terminal') return;
       return id;
     }
-    // Only the observed Windows chords are eligible for the six pending commands.
-    const observed = editableShortcuts.find(item => item.chord === chord);
-    if (!observed || (observed.scope !== 'both' && observed.scope !== 'selected')) return;
-    if (!selectedId && (scope === 'selected' || observed.scope === 'selected')) return;
+    if (!selectedId && scope === 'selected') return;
     if (!(target instanceof HTMLElement) || target !== document.activeElement) return;
     if (instruction) return id;
     if (selectedId) {
-      if (target.matches('.runner-row.active .nav-row') || logKeyContext(target) === 'query') return id;
+      if (target.matches('.runner-row.active .nav-row, .termination-failures .nav-row[aria-current="page"]')
+          || logKeyContext(target) === 'query') return id;
     } else if (target.matches('button.instruction-paste:enabled')) return id;
   }
 }
@@ -128,9 +126,19 @@ function isEditable(target: EventTarget | null) {
   return target instanceof HTMLElement && target.isContentEditable;
 }
 
+type TabTarget = { id: string; menu: (invoker: HTMLElement) => void; duplicate?: () => void };
+type BookmarkTarget = { bookmark: () => void; openUrl: () => void };
+export const ShortcutContext = createContext<{
+  shortcuts: ShortcutMap;
+  tab: RefObject<TabTarget>;
+  url: RefObject<BookmarkTarget>;
+} | null>(null);
+
 type ShortcutActions = { assign: () => void; select: (id: string | null) => void; selectedId: string | null;
   logSearch: import('./retainedSearch').RetainedSearch };
 export function useHubShortcuts(shortcuts: ShortcutMap, runnerIds: readonly string[], canAssign: boolean, actions: ShortcutActions) {
+  const tab = useRef<TabTarget>(null);
+  const url = useRef<BookmarkTarget>(null);
   const current = useRef({ shortcuts, runnerIds, canAssign, actions });
   current.current = { shortcuts, runnerIds, canAssign, actions };
   useEffect(() => {
@@ -177,14 +185,29 @@ export function useHubShortcuts(shortcuts: ShortcutMap, runnerIds: readonly stri
         if (!event.repeat) search.open();
         return;
       }
-      if (action !== 'assign' && action !== 'entry' && action !== 'runner') return;
+      if (!action) return;
+      const selected = state.actions.selectedId;
+      const row = tab.current?.id === selected ? tab.current : null;
+      const bookmark = url.current;
+      if (action === 'duplicate' && !row?.duplicate || action === 'menu' && !row ||
+          (action === 'bookmark' || action === 'openUrl') && !bookmark) return;
       if (action === 'assign' && state.shortcuts.assign === 'Enter') return;
       const target = action === 'runner' ? state.runnerIds[Number(chord.slice(-1)) - 1] : undefined;
       if (action === 'assign' && !state.canAssign || action === 'runner' && !target) return;
       stop(event); held.add(identity);
       if (event.repeat) return;
       if (action === 'assign') state.actions.assign();
-      else state.actions.select(action === 'entry' ? null : target!);
+      else if (action === 'entry' || action === 'runner') state.actions.select(action === 'entry' ? null : target!);
+      else if (action === 'duplicate') row?.duplicate?.();
+      else if (action === 'menu') row?.menu(event.target as HTMLElement);
+      else if (action === 'bookmark' || action === 'openUrl') bookmark?.[action]();
+      else {
+        const ids = state.runnerIds, index = selected ? ids.indexOf(selected) : -1;
+        if (!ids.length || selected && index < 0) return;
+        const next = action === 'next' ? index + 1 : index < 0 ? ids.length - 1 : index - 1;
+        const destination = ids[(next + ids.length) % ids.length];
+        if (destination !== selected) state.actions.select(destination);
+      }
     };
     const start = () => { composing = true; };
     const end = () => { composing = false; };
@@ -204,4 +227,5 @@ export function useHubShortcuts(shortcuts: ShortcutMap, runnerIds: readonly stri
       window.removeEventListener('blur', blur);
     };
   }, []);
+  return useMemo(() => ({ shortcuts, tab, url }), [shortcuts]);
 }

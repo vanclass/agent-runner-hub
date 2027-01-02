@@ -54,7 +54,7 @@ export function Workspace({ returnToProduct, runner, session, ownsLog, installat
   const retired = session?.retiredTab;
   const urlOwner = singleEntry ? entry : session?.hasWorkspaceTab || retired ? session : undefined;
   const bookmark = completionUrl && urlOwner
-    ? <WorkCompletionUrlSettings owner={urlOwner} readOnly={!!retired} {...completionUrl} /> : undefined;
+    ? <WorkCompletionUrlSettings key={workspaceKey} owner={urlOwner} readOnly={!!retired} {...completionUrl} /> : undefined;
   return <main className={`workspace${fileDropActive ? ' attachment-drop-active' : ''}`} aria-label={singleEntry ? t('workspace.singleLabel') : t('workspace.runnerLabel')}>
     {fileDropActive && <div className="attachment-drop-hint" role="status">
       {t(singleEntry ? 'attachments.dropEntry' : 'attachments.dropRunner')}

@@ -26,8 +26,16 @@
   background: transparent;
   overflow-wrap: anywhere;
 }
+.hub-context-menu:has(.hub-context-menu-heading) [role='menuitem']:enabled:focus,
 .hub-context-menu [role='menuitem']:enabled:hover,
 .hub-context-menu [role='menuitem']:focus-visible { background: var(--hover); }
+.hub-context-menu kbd::before { content: attr(data-shortcut); }
+.hub-context-menu kbd {
+  margin-inline-start: auto;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.9em;
+}
 .hub-context-menu:has(.hub-context-menu-heading) { width: max-content; }
 .hub-context-menu-heading,
 .hub-context-menu-detail {
