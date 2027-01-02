@@ -22,5 +22,5 @@ export async function expectQuickChoice(page, field, choice) {
 
 export async function setQuickRoot(page, root) {
   await quickRoot(page).fill(root);
-  await quickMenu(page).locator('button[type=submit]').click();
+  await quickRoot(page).press('Enter');
 }

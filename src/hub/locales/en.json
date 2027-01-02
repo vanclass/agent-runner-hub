@@ -1286,6 +1286,9 @@
     "changeHelp": "Verify a location for new Runners. Open tabs keep their own installation and work context."
   },
   "directory": {
+    "working": "Working directory",
+    "notSet": "Not set",
+    "enterPath": "Enter a path and press Enter",
     "browse": "Browse…",
     "browseFor": "Browse for {{field}}",
     "picking": "Choosing folder…",

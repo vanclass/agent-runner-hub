@@ -391,8 +391,7 @@ export function quickSettings(runnerRoot, entryOnly = false, latestOnly = false,
           !!document.querySelector('.quick-popover .directory-input input:enabled')),
         'Direct Root editor did not become available');
         assert.ok(!await hub.dom.state('.quick-popover button[value="workspace"]'));
-        await hub.dom.changeValue('.quick-popover input', 'hub-relative-root-validation');
-        await hub.dom.click('.quick-popover button[type="submit"]');
+        await hub.edit('directRoot', 'hub-relative-root-validation');
         let rejectedRoot;
         await hub.wait(async () => {
           rejectedRoot = await hub.observations.snapshot(connection);

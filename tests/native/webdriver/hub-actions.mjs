@@ -132,7 +132,7 @@ export class HubActions {
       if (!await this.dom.state(input)) await this.dom.click(trigger(name));
       if (!await this.dom.state(input)) await this.chooseQuickLabel('Direct / Pure Direct Root');
       await this.dom.changeValue(input, value);
-      await this.dom.click(popup + ' form > button[type=submit]');
+      await this.browser.execute(selector => document.querySelector(selector).form.requestSubmit(), input);
       return;
     }
     if (name === 'fast') {

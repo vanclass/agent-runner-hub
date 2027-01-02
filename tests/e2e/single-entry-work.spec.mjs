@@ -619,8 +619,10 @@ test('Single Entry preserves independently configured Direct Root and Target acr
   await page.keyboard.press('Escape');
   await chooseQuick(page, 'Run Mode', 'Pure Direct Run');
   await expect(root).toHaveText('D:/chosen directory');
-  await chooseQuick(page, 'Direct / Pure Direct Root', 'Clear Direct Root');
-  await expect(root).toHaveText('Direct / Pure Direct Root · —');
+  await root.click();
+  await quickMenu(page).getByRole('textbox').fill('/unfinished');
+  await page.keyboard.press('Escape');
+  await expect(root).toHaveText('D:/chosen directory');
   await chooseQuick(page, 'Run Mode', 'Task Run');
   await expect(target).toHaveText('Exact');
 });

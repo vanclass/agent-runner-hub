@@ -109,7 +109,7 @@ async function cancelRootConsent(hub, connection) {
   const prior = new Set((await hub.observations.snapshot(connection)).features.results.map(r => r.id));
   const trigger = '.quick-grid button[name="location"]';
   await hub.dom.click(trigger);
-  await hub.chooseQuickLabel('Clear Direct Root');
+  await hub.edit('directRoot', '');
   await hub.wait(async () => (await hub.observations.snapshot(connection)).features.results.some(r =>
     !prior.has(r.id) && r.operation === 'session_config.confirm_reservation' && r.state === 'pending-interaction'), 'Consent unavailable');
   assert.equal(await hub.dom.state('.quick-interaction, .quick-feedback'), null);

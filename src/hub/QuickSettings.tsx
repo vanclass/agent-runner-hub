@@ -87,7 +87,8 @@ function QuickSettingsView({ values, popover, panel, onOpen, fast, directRoot, l
         })}
       </div>
     </div>
-    {open && panel && <QuickPopover anchor={open.anchor} label={panel.heading ?? label(open.field)}
+    {open && panel && <QuickPopover anchor={open.anchor}
+      label={open.field === 'location' && directRoot ? t('directory.working') : panel.heading ?? label(open.field)}
       showHeading={open.field !== 'location' || !directRoot} onDismiss={close}>
       {panel.notice}
       {panel.contents}
@@ -389,10 +390,11 @@ export function QuickSettings({ catalog, startupControl = catalog.startupControl
       {reserved.root != null && cancel('cancel-root', { root: null })}
       {directory !== undefined
         ? <DirectRootForm value={directory} disabled={!!blocked?.('root')} scope={open} allowClear={!preconfigure && !!root}
+          currentRoot={direct ? root ?? '' : undefined}
           onApply={value => apply({ root: value })} onChange={setDirectory} />
         : row('direct-root', t('config.root'), false, () => setDirectory(reserved.root ?? root ?? ''), {}, 'root')}
-      {root && (preconfigure || direct) && row('unset-root', t('quick.unsetRoot'), false,
-        () => apply({ root: preconfigure ? null : '' }), { action: true }, 'root')}
+      {root && preconfigure && !direct && row('unset-root', t('quick.unsetRoot'), false,
+        () => apply({ root: null }), { action: true }, 'root')}
     </>;
   }
 

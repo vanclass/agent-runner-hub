@@ -3,7 +3,8 @@ import { t, tr } from './i18n';
 import { useNativePathPicker } from './useNativePathPicker';
 
 /** A picker edits one directory draft; verification and apply stay with its owner. */
-export function DirectoryInput({ label, value, onChange, onPick = onChange, disabled = false, placeholder, scope, isCurrent }: {
+export function DirectoryInput({ label, value, onChange, onPick = onChange, disabled = false, placeholder, scope, isCurrent, children }: {
+  children?: React.ReactNode;
   label: string; value: string; onChange: (value: string) => void; disabled?: boolean;
   onPick?: (value: string) => void;
   placeholder?: string; scope?: unknown; isCurrent: () => boolean;
@@ -21,6 +22,7 @@ export function DirectoryInput({ label, value, onChange, onPick = onChange, disa
   }
   return <div className="directory-field setting">
     <label htmlFor={id}>{label}</label>
+    {children}
     <div className="directory-input">
       <input id={id} aria-label={label} value={value} disabled={disabled} placeholder={placeholder} autoComplete="off"
         onChange={event => { invalidate(); onChange(event.target.value); }} />
@@ -31,17 +33,30 @@ export function DirectoryInput({ label, value, onChange, onPick = onChange, disa
   </div>;
 }
 
-export function DirectRootForm({ value, onChange, onApply, disabled = false, scope, allowClear }: {
+export function DirectRootForm({ value, onChange, onApply, disabled = false, scope, allowClear, currentRoot }: {
+  currentRoot?: string;
   value: string; onChange: (value: string) => void; onApply: (value: string) => void;
   disabled?: boolean; scope: unknown; allowClear?: boolean;
 }) {
   const applicable = !disabled && (!!value.trim() || allowClear && value === '');
-  return <form onSubmit={event => {
+  const direct = currentRoot !== undefined;
+  const folder = currentRoot?.split(/[\\/]/).filter(Boolean).at(-1) || currentRoot;
+  return <form className={direct ? 'working-directory' : undefined} onSubmit={event => {
     event.preventDefault();
     if (applicable) onApply(value);
   }}>
-    <DirectoryInput label={t('config.root')} value={value} disabled={disabled} scope={scope}
-      isCurrent={() => !disabled} onChange={onChange} onPick={onApply} />
-    <button type="submit" disabled={!applicable}>{t('quick.apply')}</button>
+    <DirectoryInput label={t(direct ? 'directory.working' : 'config.root')} value={value} disabled={disabled}
+      placeholder={direct ? t('directory.enterPath') : undefined} scope={scope}
+      isCurrent={() => !disabled} onChange={onChange} onPick={onApply}>
+      {direct && <div className="current-folder">
+        <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none"
+          stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round">
+          <path d="M2 19V5a1 1 0 0 1 1-1h6l3 3h9a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1ZM2 10h20" />
+        </svg>
+        <strong>{folder || t('directory.notSet')}</strong>
+        {currentRoot && <span>{currentRoot}</span>}
+      </div>}
+    </DirectoryInput>
+    {!direct && <button type="submit" disabled={!applicable}>{t('quick.apply')}</button>}
   </form>;
 }

@@ -116,6 +116,26 @@
   padding: 6px;
   overflow: auto;
 }
+.quick-popover:has(.working-directory) {
+  width: min(460px, calc(100vw - 16px));
+  padding: 14px;
+}
+.working-directory .directory-field { gap: 10px; font-size: 13px; }
+.working-directory .current-folder {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  align-items: start;
+  gap: 4px 9px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.current-folder svg { color: var(--text); margin-top: 1px; }
+.current-folder strong { color: var(--text); font-size: 16px; }
+.current-folder span { grid-column: 2; color: color-mix(in srgb, var(--text) 60%, var(--muted)); }
+.working-directory .directory-input { gap: 8px; }
+.working-directory .directory-input input { padding: 8px; font-size: 13px; }
+.working-directory .directory-input button { padding-inline: 12px; font-size: 13px; }
 .quick-heading { color: var(--muted); font-size: 12px; padding: 5px 6px; }
 .runner-quick-settings button.quick-option {
   width: 100%;

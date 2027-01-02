@@ -496,7 +496,7 @@ test('location follows committed mode and retains independent destinations', asy
     await expect(menu).not.toContainText('/clear');
     if (!direct) await expect(menu).not.toContainText('Direct / Pure Direct');
     await expect(menu.locator('.quick-heading, .directory-field label')).toHaveText([
-      direct ? 'Direct / Pure Direct Root' : 'Project / Target',
+      direct ? 'Working directory' : 'Project / Target',
     ]);
   };
   await open(false);
@@ -507,6 +507,8 @@ test('location follows committed mode and retains independent destinations', asy
   await expect(field).toHaveText('—');
   await open(true);
   const input = menu.getByRole('textbox');
+  await expect(menu.locator('.current-folder strong')).toHaveText('Not set');
+  await menu.screenshot({ path: info.outputPath('unset.png') });
   await input.fill(path);
   await input.selectText();
   await input.press('ControlOrMeta+x');
@@ -526,7 +528,14 @@ test('location follows committed mode and retains independent destinations', asy
   await open(true);
   await expect(menu.getByRole('textbox')).toHaveValue(path);
   await menu.screenshot({ path: info.outputPath('directory.png') });
-  await menu.getByRole('button', { name: 'Clear Direct Root' }).click();
+  await expect(menu.getByRole('button')).toHaveCount(1);
+  await input.fill('');
+  await page.keyboard.press('Escape');
+  await expect(field).toHaveText(path);
+  await open(true);
+  await expect(input).toHaveValue(path);
+  await input.fill('');
+  await input.press('Enter');
   await expect(field).toHaveText('—');
   await mode('Task Run');
   await expect(field).toHaveText(/^Exact/);
@@ -578,7 +587,9 @@ test('a reserved directory clear stays visible and cancels with null', async ({ 
       pending_settings: { target: 'project:Exact', ...c.rootReservation } });
     await f.publish('pty-1', true);
   });
-  await chooseQuick(page, 'Direct / Pure Direct Root', 'Clear Direct Root');
+  await field.click();
+  await quickMenu(page).getByRole('textbox').fill('');
+  await quickMenu(page).getByRole('textbox').press('Enter');
   await expect(field).toHaveAttribute('aria-description', 'Reserved: Clear Direct Root');
   await expect(field).toContainText('/kept');
   await chooseQuick(page, 'Direct / Pure Direct Root', 'Cancel reservation');

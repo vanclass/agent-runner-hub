@@ -133,7 +133,9 @@ for (const language of ['en', 'ko']) for (const theme of ['light', 'black']) {
     await expectQuickChoice(page, 'Model', 'm0');
     await chooseQuick(page, 'Run Mode', 'Direct Run');
     await quickField(page, 'Direct / Pure Direct Root').click();
-    await setQuickRoot(page, '/fixture/original');
+    const folder = language === 'ko' ? '매우긴한글작업디렉터리이름'.repeat(4) : 'original';
+    const path = language === 'ko' ? 'D:\\프로젝트\\' + folder + '\\' : '/fixture/' + folder;
+    await setQuickRoot(page, path);
     await picker(page);
     await chooseAppPreference(page, 'settings', 'language', language);
     await chooseAppPreference(page, 'view', 'theme', theme);
@@ -153,9 +155,14 @@ for (const language of ['en', 'ko']) for (const theme of ['light', 'black']) {
     await page.keyboard.press('Escape');
     const rootLabel = language === 'en' ? 'Direct / Pure Direct Root' : 'Direct / Pure Direct 작업 경로';
     await quickField(page, rootLabel).click();
-    await expect(page.locator('.quick-popover .quick-option-label')).toHaveText([
-      language === 'en' ? 'Clear Direct Root' : 'Direct 루트 지우기',
-    ]);
+    const menu = page.locator('.quick-popover');
+    await expect(menu.locator('label')).toHaveText(language === 'en' ? 'Working directory' : '작업 경로');
+    await expect(menu.locator('.current-folder strong')).toHaveText(folder);
+    await expect(menu.locator('.current-folder span')).toHaveText(path);
+    await expect(menu.getByRole('button')).toHaveCount(1);
+    await expect(root(page).locator('button')).toBeInViewport({ ratio: 1 });
+    expect(await menu.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await menu.screenshot({ path: info.outputPath('folder.png') });
     await root(page).locator('button').click();
     await expect(quickField(page, rootLabel)).toHaveText('/fixture/chosen folder');
     expect(await page.evaluate(() => window.__directoryPicker.resolves)).toBe(0);

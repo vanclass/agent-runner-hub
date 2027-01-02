@@ -141,8 +141,7 @@ export function singleEntryLocationCase(source, interrupted = false) {
         await hub.selectSingleEntry();
         await hub.selectEntrySetting('mode', 'direct-run');
         await hub.dom.click('.quick-grid button[name="location"]');
-        await hub.dom.changeValue('.quick-popover input', root);
-        await hub.dom.click('.quick-popover button[type="submit"]');
+        await hub.edit('directRoot', root);
         await hub.wait(async () => (await hub.field('directRoot'))?.value === root, 'Missing retained Root');
         await hub.selectEntrySetting('mode', 'issue-run');
         await hub.selectEntrySetting('location', desired.target);
