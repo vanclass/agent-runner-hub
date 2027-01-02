@@ -80,6 +80,7 @@ impl Images {
         alive: impl Fn() -> bool) -> Result<Collection> {
         if let Some(selector) = &page {
             let history = super::super::work::Request::History {
+                reference_context_version: None,
                 api_version: 1, page: selector.clone(), cursor: String::new(),
             };
             history.validate().map_err(|_| Failure::failed("Invalid image page selector"))?;

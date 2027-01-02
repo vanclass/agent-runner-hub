@@ -28,6 +28,7 @@ pub struct RetainedSelector {
 impl RetainedSelector {
     fn validate(&self) -> Result<()> {
         let request = super::super::work::Request::History {
+            reference_context_version: None,
             api_version: 1, page: self.page.clone(), cursor: String::new(),
         };
         if self.execution_id.is_empty() || self.execution_id.len() > 256

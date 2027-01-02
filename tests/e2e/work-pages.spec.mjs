@@ -12,7 +12,7 @@ import { chooseQuick, quickField } from './quick-settings-actions.mjs';
 
 useRunnerTestSettings();
 
-async function setup(page, mounted = false, quick = false, viewportFixture = false, content = false, images = {}) {
+async function setup(page, mounted = false, quick = false, viewportFixture = false, content = false, images = {}, referenceVersion) {
   const workHistory = mounted ? Array.from({ length: 6 }, (_, i) => ({
     observation_id: 'terminal:' + (i + 1), origin: 'terminal', submission_request_id: null, run_mode: 'task-run',
     work_id: { kind: 'task', id: String(i + 1) }, execution_id: String(i + 1), event_id: i + 1, started_event_id: i + 1,
@@ -21,7 +21,7 @@ async function setup(page, mounted = false, quick = false, viewportFixture = fal
   await transport(page, undefined, { auto: true, work: true, workHistory, quick, ...images });
   if (mounted || viewportFixture) { await configure(page); await create(page); }
   else await page.goto('/');
-  await page.evaluate(async ([pty, content]) => {
+  await page.evaluate(async ([pty, content, referenceVersion]) => {
     const { RunnerTerminalPresentation } = await import('/src/hub/RunnerTerminalPresentation.ts');
     const presentation = new RunnerTerminalPresentation();
     const { pages, terminal } = presentation;
@@ -35,12 +35,14 @@ async function setup(page, mounted = false, quick = false, viewportFixture = fal
       if (command !== 'runner_presentation' || args.id !== (pty ?? 'fixture')) return original(command, args);
       requests.push(args.request);
       const cursor = args.request.after_sequence;
-      return { subscription_id: 'sub', stream_id: 'stream', events: events.slice(cursor), coverage: 'complete',
+      return { subscription_id: 'sub', stream_id: 'stream', events: events.slice(cursor),
+        reference_contexts: window.locationGroups, coverage: 'complete',
         next_sequence: events.length, caught_up: true };
     };
     if (pty) {
       window.__nativeFixture.sessions.get(pty).control.presentationSupported = true;
       window.__nativeFixture.sessions.get(pty).control.presentationContent = content;
+      window.__nativeFixture.sessions.get(pty).control.presentationReferenceContextVersion = referenceVersion;
       await window.__nativeFixture.publish(pty);
     } else pages.observe(control);
     let first = true, batch = 0;
@@ -98,7 +100,7 @@ async function setup(page, mounted = false, quick = false, viewportFixture = fal
       stream.streamId = String(control.snapshot.presentationGeneration).repeat(32);
     };
     window.pagesTest = { pty, events, frame, stream, pages, terminal, requests, presentation, packet, send, bind, settle, lines, control, restart };
-  }, [mounted ? await activePty(page) : undefined, content]);
+  }, [mounted ? await activePty(page) : undefined, content, referenceVersion]);
 }
 
 test('generated collection follows page identity, deletion, capacity and restoration', async ({ page }) => {
@@ -947,7 +949,7 @@ test('a rejected batch between valid starts only marks its own occurrence', asyn
 const producer = JSON.parse(readFileSync(new URL('./runner-content.json', import.meta.url), 'utf8'));
 
 async function imagePage(page, order, { delayed = false, invalid = false, fail = false, markdown = '# Result',
-  references, split, characters, art = false, issue = false, direct = false, inventorySize, fileBacked = false, cold = false } = {}) {
+  references, split, characters, referenceVersion, art = false, issue = false, direct = false, inventorySize, fileBacked = false, cold = false } = {}) {
   const fixture = generatedFixture();
   const count = inventorySize ?? characters?.length ?? order.filter(Number.isInteger).length;
   fixture.generatedImages = Array.from({ length: count }, (_, i) => ({
@@ -962,7 +964,7 @@ async function imagePage(page, order, { delayed = false, invalid = false, fail =
       { source: source ?? fixture.generatedImages[i].source, width, height,
         byteLength: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') }));
   }
-  await setup(page, true, false, false, true, fixture);
+  await setup(page, true, false, false, true, fixture, referenceVersion);
   const pty = await activePty(page);
   if (count) await expect(page.locator('.gallery-entry')).toHaveText(String(count));
   return page.evaluate(async ({ cold, pty, large, order, delayed, invalid, fail, markdown, references, split, portraits, art, issue, direct, fileBacked }) => {
@@ -1113,8 +1115,10 @@ test('cold v2 transcript preserves progress, Markdown, and the mixed reader on d
       item(4, 'abcdef123456', 'published_revision'), item(4, 'Revision · abcdef123456', 'output'),
       item(5, '**done**', 'completion')];
     const read = items => readHistory({ run_mode: 'task-run' }, async () => ({
-      state: 'accepted', phase: 'completed', reply: { items, coverage: 'observed', next_cursor: '' },
-    }));
+      state: 'accepted', phase: 'completed', reply: { items, coverage: 'observed', next_cursor: '',
+        reference_contexts: [{ sequences: [2], kind: 'published', base: 'D:/history',
+          directory_id: ['9007199254740993', '9007199254740994', '0'] }] },
+    }), true);
     const { markdown: parser } = await import('/src/hub/agentImageReferences.ts');
     const lexer = parser.lexer;
     const cold = window.cold = { pages, parsed: 0, item, read };
@@ -1126,12 +1130,17 @@ test('cold v2 transcript preserves progress, Markdown, and the mixed reader on d
     bridge.invoke = (name, args) => name === 'plugin:clipboard-manager|write_text'
       ? navigator.clipboard.writeText(args.text) : invoke(name, args);
     pages.select(1);
-  }, completedMarkdown(false) + '\n\n[Restored file](D:/history/report.pdf)');
+  }, completedMarkdown(false) + '\n\n[Restored file](D:/history/report.pdf) [Relative report](report.md)');
   const reader = page.locator('.mixed-output');
   await trackReferenceFiles(page);
   await reader.getByRole('button', { name: 'Restored file' }).click({ button: 'right' });
   await page.getByRole('menu').locator('[data-context-item=path]').click();
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('D:/history/report.pdf');
+  await reader.getByRole('button', { name: 'Relative report' }).click({ button: 'right' });
+  await page.getByRole('menu').locator('[data-context-item=path]').click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('D:\\history\\report.md');
+  expect(await page.evaluate(() => window.fileCalls.at(-1).origin.directory_id))
+    .toEqual(['9007199254740993', '9007199254740994', '0']);
   await expect(reader.locator('strong')).toHaveCount(2);
   await expect(reader.locator('th')).toHaveCount(3);
   await expect(reader.locator('h1')).toHaveText('한글 😊');
@@ -1829,6 +1838,132 @@ async function trackReferenceFiles(page) {
     };
   });
 }
+
+test('relative Agent report, folder and inline image use their live origin', async ({ page, context }, info) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  const report = readFileSync(new URL('../../reports/report_1008.md', import.meta.url), 'utf8');
+  const markdown = ['## 작업 결과', '[Task report](reports/report_1008.md) · [압축 파일](./reports/result.zip) · [폴더](reports)',
+    '[한글](<결과 요약.md>) · [상위](../notes.txt) · [누락](missing.txt) · [이미지](images/result.png)',
+    '![미리 보기](images/result.png)'].join('\n\n');
+  const raw = '[이전 기록](reports/report_1008.md)';
+  await imagePage(page, [{ kind: 'agent_message', raw: markdown, split: true }, { kind: 'agent_message', raw }],
+    { direct: true, delayed: true, referenceVersion: 1 });
+  await chooseAppPreference(page, 'view', 'theme', 'black');
+  await chooseAppPreference(page, 'settings', 'language', 'ko');
+  await page.keyboard.press('Escape');
+  await trackReferenceFiles(page);
+  await page.evaluate(({ report, png }) => {
+    const { send, publishImages, events } = window.pagesTest;
+    const data = publishImages();
+    const first = events.find(row => row.content_id === 'rich-0' && !row.start_offset);
+    window.locationGroups = [{ kind: 'direct', base: 'D:\\작업', sequences: [first.sequence] }];
+    const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    bridge.invoke = (name, args) => {
+      if (name === 'agent_reference_image') {
+        window.fileCalls.push({ image: args.path });
+        const bytes = new Uint8Array(png.length + 8);
+        bytes.set(png);
+        new DataView(bytes.buffer).setBigUint64(png.length, 1n, true);
+        return Promise.resolve(bytes.buffer);
+      }
+      if (name === 'local_file_preview' && !args.path.endsWith('.zip')) {
+        window.fileCalls.push({ preview: args.path });
+        const path = args.path;
+        return Promise.resolve(path.endsWith('missing.txt') ? { kind: 'unavailable', path, reason: 'unreadable' }
+          : { kind: 'text', path, text: path.endsWith('report_1008.md') ? report : path });
+      }
+      if (name === 'original_file' && args.source.path === 'D:\\작업\\reports') return Promise.reject('directory');
+      if (name === 'agent_reference_open') return Promise.resolve(window.fileCalls.push(args.reference));
+      return invoke(name, args);
+    };
+    return send(data);
+  }, { report, png: [...portrait(1).bytes] });
+  const link = name => page.locator('.output-message').getByRole('button', { name, exact: true });
+  const menu = page.getByRole('menu'), dialog = page.locator('dialog[open]');
+  const calls = () => page.evaluate(() => window.fileCalls);
+  const capture = async name => {
+    const path = info.outputPath(name + '.png');
+    await page.screenshot({ path });
+    await info.attach(name, { path, contentType: 'image/png' });
+  };
+  await expect(page.locator('.agent-local-image img')).toBeVisible();
+  expect(await calls()).toEqual([{ image: 'D:\\작업\\images\\result.png' }]);
+  expect(await page.evaluate(() => window.pagesTest.requests.filter(r => r.operation === 'presentation.read')
+    .every(r => r.reference_context_version === 1))).toBe(true);
+  await capture('relative-image');
+  await recordMessages(page);
+  const footer = page.locator('.message-footer').first();
+  await footer.getByLabel('메시지 복사').click();
+  await expect.poll(() => page.evaluate(() => window.exportsTest.drafts[0]?.markdown)).toBe(markdown);
+  await footer.getByLabel('메시지 저장').click();
+  await page.locator('.message-save-menu').getByRole('menuitem').first().click();
+  await expect.poll(() => page.evaluate(() => window.exportsTest.results.at(-1))).toBe(markdown);
+  const file = link('Task report');
+  await file.click({ button: 'right' });
+  const items = menu.getByRole('menuitem');
+  await expect(items.first()).toBeEnabled();
+  await expect(items).toHaveText(['파일 열기', '파일 위치 열기', '파일 복사', '경로 복사', '다른 이름으로 저장…']);
+  await capture('relative-file');
+  await items.nth(3).click();
+  const path = 'D:\\작업\\reports\\report_1008.md';
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(path);
+  await file.click();
+  await expect(dialog).toContainText('Task Number: 1008');
+  expect((await calls()).at(-1)).toEqual({ preview: path });
+  await dialog.getByText('MD 보기', { exact: true }).click();
+  await expect(dialog.getByRole('heading', { name: 'Task Report', exact: true })).toBeVisible();
+  await capture('relative-preview');
+  await page.keyboard.press('Escape');
+  await link('폴더').click({ button: 'right' });
+  await expect(items).toHaveText(['폴더 열기', '경로 복사']);
+  await capture('relative-folder');
+  await items.first().click();
+  await expect.poll(async () => (await calls()).at(-1)).toEqual({ kind: 'local', target: 'D:\\작업\\reports' });
+  await link('폴더').click();
+  await expect.poll(async () => (await calls()).filter(r => r.target === 'D:\\작업\\reports').length).toBe(2);
+  for (const [label, text] of [['한글', '결과 요약.md'], ['상위', 'notes.txt'], ['압축 파일', 'readme.txt'],
+    ['누락', 'D:\\작업\\missing.txt'], ['이전 기록', '기준 폴더가 없습니다']]) {
+    await link(label).click();
+    await expect(dialog).toContainText(text);
+    if (label === '이전 기록') await capture('relative-fallback');
+    await page.keyboard.press('Escape');
+  }
+  expect(await calls()).toEqual(expect.arrayContaining([{ preview: 'D:\\notes.txt' },
+    { preview: 'D:\\작업\\reports\\result.zip' }, { preview: 'D:\\작업\\결과 요약.md' }]));
+});
+
+test('ambiguous and retired live references retain their Markdown and fall back to original paths', async ({ page }) => {
+  const row = name => ({ kind: 'agent_message', raw: '[' + name + '](report.md)', split: true });
+  await imagePage(page, [row('First'), row('Second'), row('Conflict')], { direct: true, delayed: true, referenceVersion: 1 });
+  await page.evaluate(() => {
+    const { send, publishImages, events } = window.pagesTest;
+    const data = publishImages();
+    const group = (index, base) => ({ kind: 'execution', base, directory_id: ['123', '456', '0'],
+      sequences: [events.find(row => row.content_id === 'rich-' + index && row.start_offset === 0).sequence] });
+    window.locationGroups = [group(0, '/a'), group(1, '/b'), group(2, '/a'), group(2, '/b')];
+    const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    window.paths = [];
+    bridge.invoke = (name, args) => {
+      if (name !== 'local_file_preview') return invoke(name, args);
+      window.paths.push(args.path);
+      return Promise.resolve(args.origin?.base === '/a' ? { kind: 'unavailable', path: args.path, reason: 'referenceBase' }
+        : { kind: 'text', path: args.path, text: 'Second report' });
+    };
+    return send(data);
+  });
+  const link = name => page.locator('.output-message').getByRole('button', { name, exact: true });
+  const dialog = page.locator('dialog[open]');
+  await expect(link('First')).toBeVisible();
+  expect(await page.evaluate(() => window.paths)).toEqual([]);
+  await create(page);
+  await page.locator('.runner-row .nav-row').first().click();
+  for (const name of ['Conflict', 'First', 'First', 'Second']) {
+    await link(name).click();
+    await expect(dialog).toContainText(name === 'Second' ? 'Second report' : 'no folder for resolving');
+    await page.keyboard.press('Escape');
+  }
+  expect(await page.evaluate(() => window.paths)).toEqual(['/a/report.md', '/b/report.md']);
+});
 
 test('Pure Direct Agent artifacts bind menus to the invoked target', async ({ page }, info) => {
   const markdown = 'Validation complete.\n\n- [**Validation ZIP**](D:/result/check.zip)\n' +

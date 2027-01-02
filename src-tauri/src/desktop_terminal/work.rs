@@ -19,7 +19,8 @@ pub enum Request {
     #[serde(rename = "work.observe")]
     Observe { api_version: u32, observation_id: String },
     #[serde(rename = "work.history")]
-    History { api_version: u32, page: std::collections::BTreeMap<String, String>, cursor: String },
+    History { api_version: u32, page: std::collections::BTreeMap<String, String>, cursor: String,
+        #[serde(skip_serializing_if = "Option::is_none")] reference_context_version: Option<u8> },
 }
 impl Request {
     pub fn operation(&self) -> &'static str {
@@ -30,7 +31,8 @@ impl Request {
     pub fn validate(&self) -> Result<(), &'static str> {
         let valid = match self {
             Self::Submit { api_version, .. } => *api_version == 1,
-            Self::History { api_version, page, cursor } => {
+            Self::History { api_version, page, cursor, reference_context_version } => {
+                if reference_context_version.is_some_and(|v| v != 1) { return Err("INVALID_WORK_REQUEST"); }
                 let keys = match page.get("run_mode").map(String::as_str) {
                     Some("task-run") => "repository_namespace task_number task_workload_id",
                     Some("direct-run" | "pure-direct-run") => "session_id direct_generation_id direct_turn_id",
@@ -85,6 +87,7 @@ impl Request {
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Capability {
+    #[serde(skip_serializing_if = "Option::is_none")] pub reference_context_version: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")] pub reference_ids: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub history_version: Option<u32>,
     #[serde(default)] pub pending_publication_revision: bool,
@@ -250,6 +253,7 @@ pub struct HistoryItem {
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Response {
+    #[serde(skip_serializing_if = "Option::is_none")] pub reference_contexts: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")] pub items: Option<Vec<HistoryItem>>,
     #[serde(skip_serializing_if = "Option::is_none")] pub coverage: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub next_cursor: Option<String>,

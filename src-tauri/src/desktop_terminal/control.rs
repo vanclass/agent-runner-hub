@@ -384,6 +384,7 @@ pub struct Snapshot {
     pub generated_image_files: Option<generated_images::FileCapability>,
     pub features: features::Features,
     pub presentation_supported: bool,
+    pub presentation_reference_context_version: Option<u8>,
     pub presentation_content: bool,
     pub structured_activity: Option<presentation::activity::Capability>,
     pub activity_presentation_seconds: Option<u64>,
@@ -404,7 +405,7 @@ impl Default for Snapshot {
             #[cfg(windows)] generated_image_inventory: None,
             structured_activity: None,
             activity_presentation_seconds: None,
-            presentation_content: false, presentation_supported: false, presentation_generation: 0, terminal_geometry_supported: false,
+            presentation_content: false, presentation_supported: false, presentation_reference_context_version: None, presentation_generation: 0, terminal_geometry_supported: false,
             terminal_geometry_recovery_supported: false }
     }
 }
@@ -495,6 +496,7 @@ impl Protocol {
         self.snapshot.runner_session_id = verified.snapshot.runner_session_id;
         self.snapshot.presentation_generation = verified.snapshot.presentation_generation;
         self.snapshot.presentation_supported = false;
+        self.snapshot.presentation_reference_context_version = None;
         self.snapshot.presentation_content = false;
         self.snapshot.structured_activity = None;
         self.snapshot.activity_presentation_seconds = None;
@@ -643,6 +645,8 @@ impl Protocol {
         request.validate()?;
         if generation != self.snapshot.presentation_generation || self.snapshot.state != "ready"
             || !self.snapshot.presentation_supported || self.recovering_direct()
+            || matches!(&request, presentation::Request::Read { reference_context_version: Some(1), .. }
+                if self.snapshot.presentation_reference_context_version != Some(1))
             || request.structured() && self.snapshot.structured_activity.is_none()
             || matches!(&request, presentation::Request::Subscribe { structured_activity_version: Some(v), .. }
                 if self.snapshot.structured_activity.as_ref().map(|cap| cap.schema()) != Some(*v))
@@ -910,6 +914,8 @@ impl Protocol {
         self.snapshot.activity_presentation_seconds = presentation::activity::presentation_seconds(
             &capabilities["activity_presentation"]);
         self.snapshot.presentation_supported = presentation::supported(&capabilities["presentation"]);
+        self.snapshot.presentation_reference_context_version =
+            (capabilities["presentation"]["reference_context_version"] == 1).then_some(1);
         self.snapshot.presentation_content = self.snapshot.presentation_supported
             && capabilities["presentation"]["types"].as_array().is_some_and(|types|
                 types.contains(&json!("content")));

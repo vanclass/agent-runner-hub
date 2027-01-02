@@ -134,9 +134,9 @@ fn structured_page_and_ack_use_bound_projection() {
     }
 }
 #[test]
-fn structured_read_preserves_v1_on_malformed_delta() {
+fn local_reference_structured_read_preserves_v1_on_malformed_delta() {
     let sub = "c".repeat(32);
-    let request = presentation::Request::Read { api_version: 1, subscription_id: sub.clone(), after_sequence: 0 };
+    let request = presentation::Request::Read { api_version: 1, subscription_id: sub.clone(), after_sequence: 0, reference_context_version: Some(1) };
     let mut packet = json!({"api_version":1,"status":"accepted","stream_id":"b".repeat(32),
         "subscription_id":sub,"next_sequence":5,"through_sequence":5,"caught_up":true,
         "coverage":"complete","structured_activity":{"sync_id":"d".repeat(32),
@@ -145,7 +145,9 @@ fn structured_read_preserves_v1_on_malformed_delta() {
           "commit_sequence":3,"action":"retire","activity_id":"old"},
           {"type":"structured_activity","sequence":3,"commit_sequence":3,"action":"coverage",
            "coverage":"complete","reasons":[]}]});
+    packet["reference_contexts"] = json!([{"kind":"direct","sequences":[1],"base":"D:/work"}]);
     let good = request.response(&packet, 1).unwrap();
+    assert_eq!(good["reference_contexts"], packet["reference_contexts"]);
     assert_eq!(good["events"], packet["events"]);
     assert_eq!(good["structured_activity"], packet["structured_activity"]);
     let mut v2 = packet.clone();
@@ -250,7 +252,7 @@ fn presentation_requests_are_authenticated_generation_bound_and_independent() {
 }
 #[test]
 fn presentation_subscription_mismatch_and_disconnect_are_not_success() {
-    let request = presentation::Request::Read { api_version: 1, subscription_id: "c".repeat(32), after_sequence: 0 };
+    let request = presentation::Request::Read { api_version: 1, subscription_id: "c".repeat(32), after_sequence: 0, reference_context_version: None };
     assert!(request.response(&json!({"status":"accepted", "api_version":1,"stream_id":"b".repeat(32),"subscription_id":"d".repeat(32)}), 1).is_err());
     let mut p = ready(); p.snapshot.presentation_supported = true;
     let (send, receive) = mpsc::channel(); let generation = p.snapshot.features.generation;
@@ -260,7 +262,7 @@ fn presentation_subscription_mismatch_and_disconnect_are_not_success() {
 }
 #[test]
 fn presentation_read_and_release_validate_without_feature_admission() {
-    for request in [presentation::Request::Read { api_version: 1, subscription_id: "c".repeat(32), after_sequence: 123 },
+    for request in [presentation::Request::Read { api_version: 1, subscription_id: "c".repeat(32), after_sequence: 123, reference_context_version: None },
         presentation::Request::Unsubscribe { api_version: 1, subscription_id: "c".repeat(32) }] {
         assert!(request.validate().is_ok());
     }

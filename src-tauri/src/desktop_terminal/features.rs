@@ -206,7 +206,9 @@ impl Features {
         },
         Request::SessionConfig(_) => self.session_config.as_ref().is_some_and(|cap| cap.supports(request)),
         Request::StartupDefaults(r) => self.startup_defaults.as_ref().is_some_and(|cap| cap.supports(r)),
-        Request::Work(r) => self.work.as_ref().is_some_and(|cap| cap.operations.iter().any(|op| op == r.operation())),
+        Request::Work(r) => self.work.as_ref().is_some_and(|cap| cap.operations.iter().any(|op| op == r.operation())
+            && (!matches!(r, work::Request::History { reference_context_version: Some(1), .. })
+                || cap.reference_context_version.as_ref().and_then(Value::as_u64) == Some(1))),
         Request::Brief(_) => self.brief.is_some(),
         Request::Run(r) => self.run.as_ref().is_some_and(|cap| cap.operations.iter().any(|op| op == r.operation())) && match r {
             run::Request::Invoke { .. } => true,

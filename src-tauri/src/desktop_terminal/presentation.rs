@@ -50,7 +50,8 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "visual_flag")]
         presentation_ready: Option<bool> },
     #[serde(rename = "presentation.read")]
-    Read { api_version: u64, subscription_id: String, after_sequence: u64 },
+    Read { api_version: u64, subscription_id: String, after_sequence: u64,
+        #[serde(skip_serializing_if = "Option::is_none")] reference_context_version: Option<u8> },
     #[serde(rename = "presentation.unsubscribe")]
     Unsubscribe { api_version: u64, subscription_id: String },
 }
@@ -86,7 +87,8 @@ impl Request {
                     && types.len() == 1 + usize::from(has("work")) + usize::from(has("activity"))
                         + usize::from(has("content"))
             }
-            Self::Read { api_version, subscription_id, .. } |
+            Self::Read { api_version, subscription_id, reference_context_version, .. } =>
+                *api_version == 1 && identity(subscription_id) && reference_context_version.is_none_or(|v| v == 1),
             Self::Unsubscribe { api_version, subscription_id } => *api_version == 1 && identity(subscription_id),
         };
         if valid { Ok(()) } else { Err("Invalid presentation request") }
@@ -132,7 +134,7 @@ impl Request {
         }
         let fields: &[&str] = match self {
             Self::Subscribe { .. } => &["api_version", "stream_id", "subscription_id", "snapshot_sequence", "activities", "closed", "first_sequence"],
-            _ => &["api_version", "stream_id", "subscription_id", "events", "next_sequence", "through_sequence", "caught_up", "coverage", "missing_range", "closed"],
+            _ => &["api_version", "stream_id", "subscription_id", "events", "reference_contexts", "next_sequence", "through_sequence", "caught_up", "coverage", "missing_range", "closed"],
         };
         // Never expose the authenticated envelope (or private pipe identity) to the WebView.
         let mut reply = Value::Object(fields.iter().map(|key| ((*key).into(), packet[*key].clone())).collect());

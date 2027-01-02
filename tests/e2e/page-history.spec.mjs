@@ -7,6 +7,55 @@ test.beforeEach(async ({ page }) => {
   await page.goto('/');
 });
 
+test('history negotiates one location option per chain and scopes split Markdown to the page', async ({ page }) => {
+  const rows = await page.evaluate(async () => {
+    const { RunnerWork } = await import('/src/hub/runnerWork.ts');
+    const { agentReference } = await import('/src/hub/agentReferences.ts');
+    const calls = [], results = [];
+    const snapshot = { generation: 1, work: { version: 1, history_version: 2, origins: ['api', 'terminal'],
+      max_page_size: 100, operations: ['work.history'], run_modes: ['issue-run'] }, results: [] };
+    const work = new RunnerWork({
+      identity: () => ({ session: 's', generation: 1 }), available: () => true,
+      submit: async (_, request) => {
+        calls.push(request);
+        const { page: { issue_run_id: key }, cursor } = request;
+        const item = { sequence: 7, kind: 'markdown', text: cursor ? 'file.md)' : '[file](', style: '',
+          execution_id: 'exec', content_id: 'c', final_fragment: !!cursor, terminate_line: false };
+        const context = { kind: key === 'published' ? 'published' : 'execution', base: '/' + key,
+          directory_id: ['123456789123456789', '987654321987654321', '0'], sequences: [7] };
+        if (key === 'conflict' && cursor) context.base = '/other';
+        const reply = { items: cursor ? [item] : [
+          { ...item, kind: 'agent_message', text: 'echo', final_fragment: true, terminate_line: true }, item],
+          coverage: 'observed', next_cursor: cursor ? '' : 'next',
+          reference_contexts: key === 'missing' ? undefined : [context] };
+        const id = calls.length;
+        snapshot.results.push({ id, operation: request.operation, feature: 'work', state: 'accepted', phase: 'completed', reply });
+        return { state: 'submitted', generation: 1, id };
+      },
+    }, () => {}, () => {});
+    for (const key of ['a', 'b', 'published', 'conflict', 'missing', 'legacy']) {
+      snapshot.work.reference_context_version = key === 'legacy' ? 0 : 1;
+      work.observe('s', 'ready', snapshot, 'issue-run');
+      const history = await work.history({ run_mode: 'issue-run', issue_run_id: key }, () => true);
+      const { source, origin } = history.messages[0].markdown;
+      const resolve = path => agentReference(path, source, origin).target;
+      results.push([source, resolve('file.md'), resolve('%2e%2e/up.md')]);
+    }
+    return { results, calls };
+  });
+  expect(rows.calls).toHaveLength(12);
+  for (const [i, call] of rows.calls.entries()) {
+    expect(call.api_version).toBe(1);
+    expect(call.cursor).toBe(i % 2 ? 'next' : '');
+    if (i < 10) expect(call.reference_context_version).toBe(1);
+    else expect(call).not.toHaveProperty('reference_context_version');
+  }
+  const raw = '[file](file.md)';
+  const fallback = [raw, 'file.md', '%2e%2e/up.md'];
+  expect(rows.results).toEqual([[raw, '/a/file.md', '/up.md'], [raw, '/b/file.md', '/up.md'],
+    [raw, '/published/file.md', '%2e%2e/up.md'], fallback, fallback, fallback]);
+});
+
 test('one history cursor chain uses the original mode without touching work progress', async ({ page }) => {
   const result = await page.evaluate(async () => {
     const { RunnerWork } = await import('/src/hub/runnerWork.ts');
@@ -187,6 +236,55 @@ test('a cold response cannot establish an empty committed terminal', async ({ pa
     ]);
   });
   expect(results).toEqual(['unverified', 'unverified', 'unverified', 'incomplete', 'unavailable', 'failed']);
+});
+
+test('publication retires the restored execution and refreshes only its original page once', async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const { RunnerTerminalPresentation } = await import('/src/hub/RunnerTerminalPresentation.ts');
+    const { readHistory } = await import('/src/hub/runnerPageHistory.ts');
+    const { TaskOperations } = await import('/src/hub/runnerWork.ts');
+    const { agentReference } = await import('/src/hub/agentReferences.ts');
+    const presentation = new RunnerTerminalPresentation();
+    const { pages } = presentation;
+    const operations = new TaskOperations();
+    const selector = { run_mode: 'task-run', task_workload_id: 'w', task_number: '1', repository_namespace: 'project' };
+    const requests = [];
+    const work = { presentedAttempts: [], supports: () => true, capability: { reference_context_version: 1 },
+      historyReady: true, history(page) {
+        requests.push(page);
+        const kind = requests.length === 1 ? 'execution' : 'published';
+        const row = { sequence: 4, text: '[Task report](reports/report_1008.md)', style: '',
+          terminate_line: true, final_fragment: true };
+        return readHistory(page, async () => ({ state: 'accepted', phase: 'completed', reply: {
+          items: [{ ...row, kind: 'agent_message' }, { ...row, kind: 'markdown', execution_id: 'a', content_id: 'm' }],
+          coverage: 'observed', next_cursor: '', reference_contexts: [
+            { kind, base: '/' + kind, sequences: [4], directory_id: ['1', '2', '0'] }],
+        } }), true);
+      } };
+    const control = { sessionId: 'fixture', work, operations, recovery: {},
+      snapshot: { state: 'ready', runnerSessionId: 'runner', results: [], features: { generation: 1, results: [] } } };
+    operations.observe(control.sessionId, control.snapshot);
+    pages.bind(control, selector, false, () => {}, undefined, [{ selector, completed: true }]);
+    pages.select(1);
+    const current = () => pages.searchSource(pages.identity(1)).history.messages[0].markdown;
+    const wait = () => new Promise(resolve => setTimeout(resolve, 0));
+    await wait();
+    const old = current();
+    for (const id of ['other', 'w', 'w']) {
+      operations.receive({ operation_id: id, kind: 'settle', task_workload_id: id,
+        task_number: '1', outcome: 'succeeded', published_revision: 'abcdef123456' });
+      pages.observe(control);
+      await wait();
+    }
+    const { source, origin } = current();
+    pages.select(0);
+    pages.select(1);
+    await wait();
+    const target = agentReference('reports/report_1008.md', source, origin).target;
+    presentation.dispose();
+    return [requests.map(row => row.task_workload_id), old.origin.lifetime.signal.aborted, target, source];
+  });
+  expect(result).toEqual([['w', 'w'], true, '/published/reports/report_1008.md', '[Task report](reports/report_1008.md)']);
 });
 
 test('retained pages keep selection through an in-flight read and Runner reconnection', async ({ page }) => {

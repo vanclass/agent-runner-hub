@@ -21,7 +21,7 @@ export type WorkRequest = { operation: 'work.submit'; api_version: 1; instructio
   scoped_destination?: ScopedDestination; reference_ids?: string[] }
   | { operation: 'work.status'; api_version: 1; submission_request_id: number }
   | { operation: 'work.list'; api_version: 1; after_event_id: number; limit: number }
-  | { operation: 'work.history'; api_version: 1; page: PageSelector; cursor: string }
+  | { operation: 'work.history'; api_version: 1; page: PageSelector; cursor: string; reference_context_version?: 1 }
   | { operation: 'work.observe'; api_version: 1; observation_id: string };
 export type TaskOperation = {
   operation_id: string; kind: 'finalize' | 'settle';
@@ -114,6 +114,13 @@ export class TaskOperations {
     if (record(operation) && operation.kind === kind) this.receive(operation, baseline && !tracked);
   }
 
+  publicationFor(page: PageSelector) {
+    if (page.run_mode !== 'task-run') return;
+    for (const item of this.observed.values())
+      if (item.published_revision && item.task_workload_id === page.task_workload_id &&
+        (!item.task_number || item.task_number === page.task_number)) return item.published_revision;
+  }
+
   takeOutcomes() {
     return this.returned.splice(0);
   }
@@ -159,7 +166,7 @@ export function explicitReferences(mode?: string) {
 }
 
 export type WorkCapability = { reference_ids?: { ordered: boolean; empty: string; run_modes: string[] }; version: 1; operations: string[]; run_modes: string[]; origins: string[];
-  history_version?: number;
+  history_version?: number; reference_context_version?: number;
   max_page_size: number; pending_publication_revision?: boolean;
   product_discussion?: boolean; discussion_run_id?: boolean };
 
@@ -275,7 +282,7 @@ export function taskPreparationFailed(work: WorkObservation) {
     && (work.terminal || work.state === 'suspended');
 }
 
-function publishedRevision(work?: WorkObservation) {
+export function publishedRevision(work?: WorkObservation) {
   const revision = work?.run_mode === 'task-run' && record(work.result) ? work.result.published_revision : undefined;
   return typeof revision === 'string' && revision.trim() ? revision : undefined;
 }
@@ -649,6 +656,7 @@ export class RunnerWork {
   history(page: PageSelector, current: () => boolean) {
     if (this.reading && same(page, this.reading.page)) return this.reading.result;
     if (this.reading) throw new HubError(msg('work.unavailable'));
+    const references = this.capability?.reference_context_version === 1;
     const result = readHistory(page, async cursor => {
       // A background read can take the control channel between receipts.
       // Keep the forward-only chain while waiting for the existing release signal.
@@ -657,8 +665,9 @@ export class RunnerWork {
           !current() || this.transport.available('work.history') ? true : undefined, deliveryTimeoutMs);
       }
       if (!current()) throw new HubError(msg('work.unavailable'));
-      return this.request({ operation: 'work.history', api_version: 1, page, cursor });
-    }).finally(() => { this.reading = undefined; });
+      return this.request({ operation: 'work.history', api_version: 1, page, cursor,
+        ...references && { reference_context_version: 1 } });
+    }, references).finally(() => { this.reading = undefined; });
     this.reading = { page, result };
     return result;
   }

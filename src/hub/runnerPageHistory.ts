@@ -1,3 +1,4 @@
+import { referenceContexts, sameContext, type ReferenceContext } from './referenceContext';
 import { record, type FeatureResult } from './runnerConfigContract';
 import type { PageSelector } from './runnerPageStream';
 import type { RunnerControl } from './runnerControl';
@@ -12,10 +13,11 @@ export class HistoryReadError extends Error {
 
 type Range = { start: number; end: number };
 export type HistoryMessage = Range & { code?: Range[]; framed?: boolean;
-  markdown?: { source: string; contentId: string; executionId: string } };
+  markdown?: { origin?: ReferenceContext; source: string; contentId: string; executionId: string } };
 export type HistoryAttachment = { at: number; referenceId?: string; imageId?: string; executionId?: string;
   startOffset?: number; endOffset?: number; messageStart?: number };
 export type HistoryPage = { text: string; incomplete: boolean; messages?: HistoryMessage[];
+  referenceOption?: boolean;
   retrievalFailure?: HistoryReadError['status'];
   attachments?: HistoryAttachment[]; publishedRevision?: string };
 
@@ -247,7 +249,7 @@ const styles: Record<string, string> = {
 };
 
 const visibleKinds = ['instruction', 'agent_message', 'output', 'reporter', 'completion'];
-type TranscriptRecord = { kind: string; sequence: number; spans: { style: string; text: string }[];
+type TranscriptRecord = { origin?: ReferenceContext; kind: string; sequence: number; spans: { style: string; text: string }[];
   data: Record<string, unknown>; terminate: boolean; markdown?: HistoryMessage['markdown'] };
 const identifier = (value: unknown) => typeof value === 'string' && value.length > 0 ? value : undefined;
 const plain = (value: string) => value.replace(/\r\n/g, '\n').replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '');
@@ -259,7 +261,7 @@ class Transcript {
   private agent?: TranscriptRecord;
   private incomplete = false;
 
-  append(item: unknown) {
+  append(item: unknown, contexts?: Map<number, ReferenceContext | undefined>) {
     if (!record(item) || typeof item.kind !== 'string' || !Number.isInteger(item.sequence)
       || typeof item.text !== 'string' || typeof item.style !== 'string'
       || typeof item.final_fragment !== 'boolean' || typeof item.terminate_line !== 'boolean'
@@ -269,7 +271,10 @@ class Transcript {
       return;
     }
     if (this.fragment && (this.fragment.kind !== item.kind || this.fragment.sequence !== item.sequence)) this.flushPartial();
-    const current = this.fragment ??= { kind: item.kind, sequence: item.sequence as number, spans: [], data: item, terminate: false };
+    const origin = item.kind === 'markdown' ? contexts?.get(item.sequence as number) : undefined;
+    const current = this.fragment ??= { kind: item.kind, sequence: item.sequence as number, spans: [], data: item, terminate: false, origin };
+    if (current.origin && (!sameContext(current.origin, origin) || item.execution_id !== current.data.execution_id
+      || item.content_id !== current.data.content_id)) current.origin = undefined;
     current.spans.push({ style: item.style.replace(/^class:/, ''), text: item.text });
     if (item.final_fragment) this.commit(current, item.terminate_line);
   }
@@ -288,6 +293,7 @@ class Transcript {
       const contentId = identifier(item.data.content_id), executionId = identifier(item.data.execution_id);
       const source = bodyOf(item);
       if (this.agent && !this.agent.markdown && contentId && executionId && source) {
+        if (this.agent.sequence !== item.sequence) item.origin = undefined;
         // Runner can publish one accepted message in several committed chunks.
         // A terminated or already attributed message is its own occurrence.
         const end = this.records.length - 1;
@@ -302,7 +308,7 @@ class Transcript {
           const chunks = this.records.splice(start, end - start);
           this.agent.spans = [...chunks.flatMap(chunk => chunk.spans), ...this.agent.spans];
         }
-        this.agent.markdown = { source, contentId, executionId };
+        this.agent.markdown = { origin: item.origin, source, contentId, executionId };
       }
       return;
     }
@@ -373,7 +379,7 @@ function historyAttachment(data: Record<string, unknown>, at: number, message?: 
     messageStart: message?.markdown?.executionId === executionId ? message.start : undefined };
 }
 
-export async function readHistory(_page: PageSelector, request: (cursor: string) => Promise<FeatureResult>): Promise<HistoryPage> {
+export async function readHistory(_page: PageSelector, request: (cursor: string) => Promise<FeatureResult>, references = false): Promise<HistoryPage> {
   const cursors = new Set<string>();
   const transcript = new Transcript();
   let cursor = '', incomplete = false;
@@ -394,9 +400,12 @@ export async function readHistory(_page: PageSelector, request: (cursor: string)
       || typeof reply.next_cursor !== 'string' || cursors.has(reply.next_cursor)
       || reply.coverage !== 'observed' && reply.coverage !== 'incomplete') return partial();
     incomplete ||= reply.coverage === 'incomplete';
-    for (const item of reply.items) transcript.append(item);
+    const contexts = references ? referenceContexts(reply.reference_contexts) : undefined;
+    for (const item of reply.items) transcript.append(item, contexts);
     cursor = reply.next_cursor;
     cursors.add(cursor);
   } while (cursor);
-  return transcript.finish(incomplete, incomplete ? 'incomplete' : undefined);
+  const history = transcript.finish(incomplete, incomplete ? 'incomplete' : undefined);
+  if (references) history.referenceOption = true;
+  return history;
 }

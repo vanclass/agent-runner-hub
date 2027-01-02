@@ -12,6 +12,7 @@ import { boundaryLimit, RunnerPageStream, type PageSelector, type RetainedWorkPa
 import type { RunnerControl } from './runnerControl';
 import { coversPage, HistoryReadError, latestPageAttempt, refersTo, settledForHistory, settledPage, type HistoryPage } from './runnerPageHistory';
 import { same } from './runnerConfigContract';
+import { publishedRevision } from './runnerWork';
 import type { RecoveryReference, RecoveryRecord } from './RunnerRecovery';
 import { msg } from './i18n';
 import { presentHistory, type HistoryStatus } from './runnerHistoryFeedback';
@@ -25,6 +26,7 @@ type RecordState = { key?: string; selector?: PageSelector; completed: boolean; 
   history?: HistoryPage; incomplete?: boolean; imageRecords?: PageImage[] };
 type Page = RecordState & { reference?: RecoveryReference; replayMode?: string; replayWarning?: boolean;
   top?: number; content?: PageContent; cells?: PageSnapshot; imageOutput?: HistoryImages; releaseImages?: () => void;
+  publication?: string; refreshOrigins?: boolean;
   historyAttempt?: string; historyFallback?: 'unverified' | 'incomplete' };
 type Span = { writer: string; batch: number; start: Cut; end?: Cut; page: Page };
 export type RunnerPageState = { pages: RecordState[]; selected: number; following: boolean;
@@ -289,7 +291,8 @@ export class RunnerPages {
       const capability = control.snapshot.structuredActivity;
       const selection = capability?.version === 1 ? { store: this.activityStore, capability,
         seconds: control.snapshot.activityPresentationSeconds } : undefined;
-      this.connection = new RunnerPageStream(id, generation, () => this.reconcile(), control.snapshot.presentationContent, selection);
+      this.connection = new RunnerPageStream(id, generation, () => this.reconcile(), control.snapshot.presentationContent,
+        selection, control.snapshot.presentationReferenceContextVersion === 1);
       if (this.slot || selection) this.connection.wake(undefined, 0, !!this.slot);
     }
     // Management adoption has an exact receipt before connected-context observation.
@@ -415,10 +418,13 @@ export class RunnerPages {
     if (!control || control.tabClosing || control.snapshot.state !== 'ready'
       || this.cold?.current || !control.work.historyReady) return;
     const { sessionId, snapshot: { features, presentationGeneration, runnerSessionId } } = control;
-    const attempt = JSON.stringify([sessionId, features?.generation, presentationGeneration, runnerSessionId]);
+    const references = control.work.capability?.reference_context_version === 1;
+    const attempt = JSON.stringify([sessionId, features?.generation, presentationGeneration, runnerSessionId, references]);
     const readable = (row: Page) => {
       const selector = row.selector;
-      if (!selector || row.historyAttempt === attempt || row.history?.text.trim() && !row.history.retrievalFailure
+      const upgrade = references && !row.history?.referenceOption && row.history?.messages?.some(m => m.markdown);
+      if (!selector || row.historyAttempt === attempt
+        || !upgrade && !row.refreshOrigins && row.history?.text.trim() && !row.history.retrievalFailure
         || !control.work.supports('work.history', selector.run_mode)) return false;
       const advisory = selector.run_mode === 'art-run' || selector.run_mode === 'subagent-run';
       if (row === this.live && (row === this.liveOnly || !row.completed && !advisory)) return false;
@@ -462,6 +468,7 @@ export class RunnerPages {
       page.historyFallback = undefined;
       this.releaseTranscript(page);
       page.history = history;
+      page.refreshOrigins = false;
       void this.projectImages(page);
       this.publish();
     }, error => {
@@ -508,6 +515,23 @@ export class RunnerPages {
       if (page === this.live && latest?.work && reference && !latest.uncertain && refersTo(page.selector, reference, latest.work)
         && (!page.reference || reference.family !== 'issue-run')) page.reference = reference;
       const completed = settledPage(page.selector, latest, control, page.completed);
+      const revision = publishedRevision(latest?.work) ?? (page.publication || control?.operations?.publicationFor(page.selector));
+      const published = revision && revision !== page.publication;
+      if (published) page.publication = revision;
+      if ((completed && !page.completed || published) &&
+        (page.selector.run_mode === 'task-run' || page.selector.run_mode === 'issue-run')) {
+        page.content?.retireExecutions();
+        if (published && page.history?.publishedRevision !== revision || completed && !page.completed && page.history) {
+          for (const message of page.history?.messages ?? []) {
+            const origin = message.markdown?.origin;
+            if (origin?.kind === 'execution') origin.lifetime.abort();
+          }
+          if (control?.work.capability?.reference_context_version === 1) {
+            page.refreshOrigins = true;
+            page.historyAttempt = undefined;
+          }
+        }
+      }
       if (completed !== page.completed) {
         changed = true;
         page.completed = completed;
@@ -839,6 +863,9 @@ export class RunnerPages {
     if (reader) for (const page of this.records) {
       if (page.incomplete) page.content?.clear(reader, true);
       else page.content?.resolve(reader, page.links, content => {
+        if ((page.completed || page.publication) && content.origin?.kind === 'execution' &&
+          (page.selector?.run_mode === 'task-run' || page.selector?.run_mode === 'issue-run'))
+          content.origin.lifetime.abort();
         const capture = page.selector && this.owner?.snapshot.generatedImageFiles?.retainedWorkPage
           ? captureImages(page.selector, content, placement => this.saveImage(page, placement)) : undefined;
         return this.owner?.images.place(content, capture);

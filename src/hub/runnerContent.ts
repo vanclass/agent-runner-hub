@@ -1,3 +1,4 @@
+import { sameContext, type ReferenceContext } from './referenceContext';
 import { parseRich, type RichContent } from './richContent';
 import { collectReferences, resolveImages, type AgentImages } from './agentImageReferences';
 
@@ -11,6 +12,7 @@ export type ContentFragment = {
 export type Content = Readonly<{
   id: string; contentId: string; kind: string; sequence: number; text: string; rich?: RichContent;
   executionId?: string;
+  origin?: ReferenceContext;
   images?: AgentImages;
   blockOrdinaryImages?: boolean;
 }>;
@@ -41,7 +43,7 @@ export class RunnerContent {
     this.epoch++;
   }
 
-  accept(event: ContentFragment) {
+  accept(event: ContentFragment, origin?: ReferenceContext) {
     const { anchor, sequence, kind, execution_id, turn_id, content_id, text, start_offset, end_offset } = event;
     if (!anchor || ![anchor.stream_id, anchor.writer_id, kind, execution_id, turn_id, content_id].every(identity)
       || !Number.isSafeInteger(anchor.batch) || anchor.batch < 1 || !Number.isSafeInteger(anchor.index)
@@ -52,6 +54,8 @@ export class RunnerContent {
     const key = address(anchor);
     const id = JSON.stringify([execution_id, turn_id, kind, content_id]);
     const prior = this.pending.get(key);
+    if (prior && !start_offset && prior.value.id === id && !sameContext(prior.value.origin, origin))
+      prior.value = { ...prior.value, origin: undefined };
     if (prior && sequence <= prior.last) return;
     if (prior && prior.value.id === id && start_offset < prior.offset && end_offset <= prior.offset
       && Array.from(prior.value.text).slice(start_offset, end_offset).join('') === text
@@ -70,6 +74,7 @@ export class RunnerContent {
       (!Array.isArray(event.image_references) || event.image_references.length !== (references?.length ?? 0) - previousReferences);
     this.pending.set(key, { references, rejectedReferences: prior?.rejectedReferences || rejectedReferences,
       value: { id, contentId: content_id, kind, sequence: prior?.value.sequence ?? sequence,
+      origin: prior ? prior.value.origin : kind === 'agent_message' ? origin : undefined,
       executionId: execution_id, text: (prior?.value.text ?? '') + text },
     offset: end_offset, last: sequence, complete: event.final_fragment });
     while (this.size > windowLimit || this.pending.size > 2048) this.drop(this.pending.keys().next().value!);

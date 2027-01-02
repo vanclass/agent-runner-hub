@@ -167,11 +167,13 @@ async fn shutdown_hub<R: Runtime>(window: Window<R>, epoch: u64) -> Result<(), S
 }
 
 #[tauri::command]
-async fn local_file_preview<R: Runtime>(window: Window<R>, path: String, agent_reference: Option<bool>) -> Result<crate::local_preview::Preview, String> {
+async fn local_file_preview<R: Runtime>(window: Window<R>, path: String, agent_reference: Option<bool>,
+    origin: Option<crate::local_reference::directory::Directory>) -> Result<crate::local_preview::Preview, String> {
     if window.label() != "main" { return Err("Local previews are available only to the main window".into()); }
     tauri::async_runtime::spawn_blocking(move || {
         if agent_reference == Some(true) {
-            if let Err(reason) = crate::local_reference::preview(&path) {
+            if let Err(reason) = crate::local_reference::directory::verify(origin.as_ref())
+                .and_then(|_| crate::local_reference::preview(&path)) {
                 return crate::local_preview::Preview::Unavailable { path, reason };
             }
         }

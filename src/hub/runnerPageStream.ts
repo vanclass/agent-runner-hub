@@ -1,6 +1,7 @@
 import { ActivitySync, activityVersion, subscriptionReplaced, type ActivityCapability, type ActivityReply, type ActivityProgress,
   type ActivityStore, type ActivityWake } from './runnerStructuredActivity';
 import { sessionInvoke } from './hubAttachment';
+import { referenceContexts } from './referenceContext';
 import { RunnerContent, type ContentFragment } from './runnerContent';
 
 // Resource limit for unmatched stream evidence and retained physical links.
@@ -27,7 +28,7 @@ export function selector(page: PageSelector) {
 
 type Event = { type: string; sequence: number; page: PageSelector; boundary_id: string; after_sequence: number;
   boundary: string; presentation_id: string; record_id: number; start_offset: number; end_offset: number; final_fragment: boolean };
-type Reply = { stream_id: string; subscription_id: string; events: Event[]; coverage: string;
+type Reply = { reference_contexts?: unknown; stream_id: string; subscription_id: string; events: Event[]; coverage: string;
   next_sequence: number; caught_up: boolean; missing_range?: [number, number] | null;
   structured_activity?: ActivityProgress };
 type Selection = { store: ActivityStore; capability: ActivityCapability; seconds?: number };
@@ -52,7 +53,7 @@ export class RunnerPageStream {
   readonly content = new RunnerContent();
 
   constructor(readonly id: string, readonly generation: number, private readonly changed: () => void,
-    readonly supportsContent = false, private readonly selection?: Selection) {}
+    readonly supportsContent = false, private readonly selection?: Selection, private readonly references = false) {}
 
   private request<T = Reply>(operation: string, fields: object) {
     return sessionInvoke<T>('runner_presentation', { id: this.id, generation: this.generation,
@@ -133,7 +134,8 @@ export class RunnerPageStream {
         this.requested = false;
         ordinary = this.ordinary;
         this.ordinary = false;
-        const reply = await this.request('read', { subscription_id, after_sequence: this.cursor });
+        const reply = await this.request('read', { subscription_id, after_sequence: this.cursor,
+          ...this.references && { reference_context_version: 1 } });
         if (this.stopped) return;
         if (reply.stream_id !== stream_id || reply.subscription_id !== subscription_id)
           throw Error('Presentation subscription changed');
@@ -145,6 +147,7 @@ export class RunnerPageStream {
           this.content.clear();
           this.fragment = undefined;
         }
+        const contexts = this.references && referenceContexts(reply.reference_contexts);
         for (const event of reply.events) {
           if (event.type === 'structured_activity') continue;
           pages = true;
@@ -154,7 +157,8 @@ export class RunnerPageStream {
             this.content.clear();
           } else if (event.sequence > this.floor && event.sequence > this.cursor) {
             if (event.type === 'content' && this.supportsContent)
-              this.content.accept(event as Event & ContentFragment);
+              this.content.accept(event as Event & ContentFragment, contexts && event.start_offset === 0
+                ? contexts.get(event.sequence) : undefined);
             else this.accept(event);
           }
         }

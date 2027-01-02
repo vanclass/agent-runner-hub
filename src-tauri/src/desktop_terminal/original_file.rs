@@ -26,10 +26,12 @@ pub(super) struct Source {
 pub(super) struct Details { byte_length: u64, can_open: bool, can_copy: bool }
 
 #[tauri::command]
-pub(super) async fn original_file<R: Runtime>(window: WebviewWindow<R>, source: Source, action: Action)
+pub(super) async fn original_file<R: Runtime>(window: WebviewWindow<R>, source: Source, action: Action,
+    origin: Option<local_reference::directory::Directory>)
     -> Result<Option<Details>, String> {
     if window.label() != "main" { return Err("Expected Hub window".into()); }
     tauri::async_runtime::spawn_blocking(move || {
+        local_reference::directory::verify(origin.as_ref())?;
         let path = Path::new(&source.path);
         let metadata = local_reference::file_metadata(&source.path)?;
         if source.byte_length.is_some_and(|size| size != metadata.len()) { return Err("changed".into()); }
@@ -42,6 +44,7 @@ pub(super) async fn original_file<R: Runtime>(window: WebviewWindow<R>, source: 
             let name = path.file_name().and_then(|name| name.to_str()).ok_or("unsupported")?;
             let choice = window.dialog().file().set_parent(&window).set_file_name(name).blocking_save_file();
             let Some(choice) = choice else { return Ok(None); };
+            local_reference::directory::verify(origin.as_ref())?;
             Some(choice.into_path().map_err(|e| e.to_string())?)
         } else { None };
         #[cfg(windows)]

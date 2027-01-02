@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
-import { localReferenceKey } from './agentReferences';
+import { referenceKey } from './agentReferences';
+import { directoryGuard, referenceFailure, type ReferenceContext } from './referenceContext';
 import type { LocalPreview } from './localPreviews';
 import { previewFormat } from './previewCatalog';
 import { Preview, trimPreviews } from './runnerImageCache';
@@ -35,7 +36,7 @@ class ReferenceImage {
       this.prune();
     });
 
-  constructor(private readonly key: string, private readonly path: string) {}
+  constructor(private readonly key: string, private readonly path: string, private readonly origin?: ReferenceContext) {}
 
   subscribe(notify: () => void) {
     this.listeners.add(notify);
@@ -71,7 +72,7 @@ class ReferenceImage {
       if (format?.category !== 'image' || !mime) throw 'unsupported';
 
       const bytes = await invoke<ArrayBuffer>('agent_reference_image', {
-        path: this.path, knownRevision: this.revision,
+        path: this.path, knownRevision: this.revision, origin: directoryGuard(this.origin),
       });
       if (!this.visible) return;
       if (!(bytes instanceof ArrayBuffer)) throw 'decoding';
@@ -87,6 +88,7 @@ class ReferenceImage {
       this.update({ kind: 'image', url: this.preview.url!, path: this.path,
         revision: this.revision, byteLength });
     } catch (error) {
+      referenceFailure(this.origin, error);
       if (!this.visible) return;
       this.preview.release();
       this.revision = undefined;
@@ -105,10 +107,10 @@ class ReferenceImage {
   }
 }
 
-function resource(path: string) {
-  const key = localReferenceKey(path);
+function resource(path: string, origin?: ReferenceContext) {
+  const key = referenceKey(path, origin);
   let item = resources.get(key);
-  if (!item) resources.set(key, item = new ReferenceImage(key, path));
+  if (!item) resources.set(key, item = new ReferenceImage(key, path, origin));
   return item;
 }
 
@@ -137,14 +139,14 @@ export async function exportReferenceImage(path: string, signal: AbortSignal) {
   }
 }
 
-export function readReferenceImage(path: string) {
-  return resources.get(localReferenceKey(path))?.value;
+export function readReferenceImage(path: string, origin?: ReferenceContext) {
+  return resources.get(referenceKey(path, origin))?.value;
 }
 
-export function subscribeReferenceImage(path: string, notify: () => void) {
-  return resource(path).subscribe(notify);
+export function subscribeReferenceImage(path: string, notify: () => void, origin?: ReferenceContext) {
+  return resource(path, origin).subscribe(notify);
 }
 
-export function showReferenceImage(path: string, viewer = false) {
-  return resource(path).show(viewer);
+export function showReferenceImage(path: string, viewer = false, origin?: ReferenceContext) {
+  return resource(path, origin).show(viewer);
 }

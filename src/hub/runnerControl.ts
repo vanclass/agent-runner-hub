@@ -121,7 +121,7 @@ export type ControlSnapshot = { task_operations?: TaskOperation[]; state: 'conne
   structuredActivity?: import('./runnerStructuredActivity').ActivityCapability;
   activityPresentationSeconds?: number;
   generatedImageInventory?: { retainedWorkPage: boolean };
-  generatedImagesSupported?: boolean; presentationContent?: boolean; presentationSupported?: boolean; presentationGeneration?: number;
+  generatedImagesSupported?: boolean; presentationContent?: boolean; presentationReferenceContextVersion?: number; presentationSupported?: boolean; presentationGeneration?: number;
   generatedImageFiles?: { retainedWorkPage: boolean };
   terminalGeometrySupported?: boolean; terminalGeometryRecoverySupported?: boolean; features?: FeatureSnapshot };
 

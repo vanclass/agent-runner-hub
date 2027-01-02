@@ -2,6 +2,9 @@ use std::{fs, path::{Path, PathBuf}};
 use serde::Deserialize;
 use tauri::{Runtime, Window};
 
+#[path = "reference_directory.rs"]
+pub(crate) mod directory;
+
 fn local_path(value: &str) -> Result<&Path, &'static str> {
     let path = Path::new(value);
     if !path.is_absolute() || value.chars().any(char::is_control) {
@@ -31,10 +34,14 @@ pub(crate) fn file_metadata(path: &str) -> Result<fs::Metadata, &'static str> {
 }
 
 #[tauri::command]
-pub(crate) async fn agent_reference_image<R: Runtime>(window: Window<R>, path: String, known_revision: Option<String>)
+pub(crate) async fn agent_reference_image<R: Runtime>(window: Window<R>, path: String, known_revision: Option<String>,
+    origin: Option<directory::Directory>)
     -> Result<tauri::ipc::Response, String> {
     if window.label() != "main" { return Err("Expected Hub window".into()); }
-    tauri::async_runtime::spawn_blocking(move || crate::local_preview::agent_image::read(&path, known_revision.as_deref()))
+    tauri::async_runtime::spawn_blocking(move || {
+        directory::verify(origin.as_ref())?;
+        crate::local_preview::agent_image::read(&path, known_revision.as_deref())
+    })
         .await.map_err(|error| error.to_string())?
         .map(tauri::ipc::Response::new).map_err(str::to_owned)
 }
@@ -47,10 +54,14 @@ pub(crate) enum Target {
 }
 
 #[tauri::command]
-pub(crate) async fn agent_reference_open<R: Runtime>(window: Window<R>, reference: Target) -> Result<(), String> {
+pub(crate) async fn agent_reference_open<R: Runtime>(window: Window<R>, reference: Target,
+    origin: Option<directory::Directory>) -> Result<(), String> {
     if window.label() != "main" { return Err("Expected Hub window".into()); }
     tauri::async_runtime::spawn_blocking(move || match reference {
-        Target::Local { target } => open_local(&target),
+        Target::Local { target } => {
+            directory::verify(origin.as_ref())?;
+            open_local(&target)
+        }
         Target::Web { target } => {
             let url = tauri::Url::parse(&target).map_err(|_| "unsupported")?;
             if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {

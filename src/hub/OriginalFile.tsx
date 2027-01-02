@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { directoryGuard, referenceFailure, type ReferenceContext } from './referenceContext';
 import { invoke } from '@tauri-apps/api/core';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import type { ContextMenuItem } from './HubContextMenu';
@@ -7,6 +8,7 @@ import { attachmentName } from './previewCatalog';
 import { t, type MessageKey } from './i18n';
 
 export type OriginalFile = {
+  origin?: ReferenceContext;
   path?: string; byteLength?: number; digest?: string; revision?: string;
   generated?: GeneratedOriginal['generated'];
 };
@@ -30,7 +32,8 @@ const labels: Record<Command, MessageKey> = {
 // missing properties or native command availability are needed.
 export function useOriginalFile(source: OriginalFile, demand: 'menu' | 'details' | undefined,
   notify: (notice?: Notice) => void, showInfo?: () => void, busy?: { current: boolean }) {
-  const { path, byteLength, revision, digest, generated } = source;
+  const { path, revision, digest, generated, origin } = source;
+  const byteLength = origin ? undefined : source.byteLength;
   const [lookup, setLookup] = useState<{ path: string; details?: Details; unavailable?: boolean; directory?: boolean }>();
   const request = useRef<{ path: string; result: Promise<Details> }>();
   const active = useRef<string>();
@@ -46,12 +49,16 @@ export function useOriginalFile(source: OriginalFile, demand: 'menu' | 'details'
   const needed = demand === 'menu' || demand === 'details' && byteLength == null;
   function inspect() {
     if (!request.current && path) {
-      const result = invoke<Details>('original_file', { action: 'inspect', source: { path, byteLength } });
+      const result = invoke<Details>('original_file', { action: 'inspect', origin: directoryGuard(origin),
+        source: { path, byteLength } });
       request.current = { path, result };
       const settle = (details?: Details, directory = false) => {
         if (active.current === path && request.current?.result === result) setLookup({ path, details, directory });
       };
-      result.then(settle, error => settle(undefined, error === 'directory'));
+      result.then(settle, error => {
+        referenceFailure(origin, error);
+        settle(undefined, error === 'directory');
+      });
     }
     return request.current?.result;
   }
@@ -78,12 +85,14 @@ export function useOriginalFile(source: OriginalFile, demand: 'menu' | 'details'
           return;
         }
         const action = id === 'copyFile' ? 'copy' : id === 'saveAs' ? 'save' : id;
-        await invoke('original_file', { action, source: {
-          path, byteLength: byteLength ?? checked?.byteLength, digest, revision, generated,
+        await invoke('original_file', { action, origin: directoryGuard(origin), source: {
+          path, byteLength: origin ? undefined : (byteLength ?? checked?.byteLength),
+          digest, revision: origin ? undefined : revision, generated,
         } });
         if (active.current === path) notify(id === 'copyFile' ? { key: 'originalFile.copied' } : undefined);
       }
     } catch (error) {
+      referenceFailure(origin, error);
       if (active.current !== path) return;
       const missing = error === 'unavailable' || error === 'changed' || error === 'unreadable' || error === 'directory';
       if (missing) setLookup({ path, details, unavailable: true });

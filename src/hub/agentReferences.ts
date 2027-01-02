@@ -1,4 +1,6 @@
-export type AgentReference = { kind: 'web' | 'local' | 'relative'; target: string; original: string };
+import { relativeTarget, type ReferenceContext } from './referenceContext';
+
+export type AgentReference = { origin?: ReferenceContext; kind: 'web' | 'local' | 'relative'; target: string; original: string };
 
 const drive = /^[a-z]:[\\/](?![\\/])/i;
 const absolute = (value: string) => drive.test(value) || /^\/(?![\\/])/.test(value);
@@ -8,7 +10,13 @@ export function localReferenceKey(path: string) {
   return drive.test(path) ? path[0].toUpperCase() + path.slice(1).replaceAll('\\', '/') : path;
 }
 
-export function agentReference(original: string, raw: string): AgentReference | undefined {
+export function referenceKey(path: string, origin?: ReferenceContext) {
+  const key = localReferenceKey(path);
+  // A guarded resource keeps its owner's abort signal, even for a reused directory.
+  return origin?.directory_id ? JSON.stringify([key, origin.scope]) : key;
+}
+
+export function agentReference(original: string, raw: string, origin?: ReferenceContext): AgentReference | undefined {
   if (!original || control.test(original)) return;
   if (absolute(original)) {
     let target = original;
@@ -32,9 +40,14 @@ export function agentReference(original: string, raw: string): AgentReference | 
     }
     return;
   }
-  // The presentation stream and cold history have no message-scoped CWD.
-  if (!/^(?:[\\/]|[#?~]|[a-z][a-z\d+.-]*:)/i.test(original))
-    return { kind: 'relative', original, target: original };
+  if (!/^(?:[\\/]|[#?~]|[a-z][a-z\d+.-]*:)/i.test(original)) {
+    let destination = original;
+    if (!raw.includes('](<')) {
+      try { destination = decodeURIComponent(original); } catch { /* Literal percent. */ }
+    }
+    const target = origin && relativeTarget(origin, destination);
+    return target ? { kind: 'local', original, target, origin } : { kind: 'relative', original, target: original };
+  }
 }
 
 export function agentImageKey(href: string, raw: string) {
@@ -44,9 +57,9 @@ export function agentImageKey(href: string, raw: string) {
 
 // A rejected or reserved generated destination cannot become an ordinary file read.
 export function ordinaryImageReference(href: string, raw: string, protectedKeys: ReadonlySet<string>,
-  protectedImages?: ReadonlySet<string>) {
+  protectedImages?: ReadonlySet<string>, origin?: ReferenceContext) {
   if (protectedImages?.has(raw)) return;
-  const ref = agentReference(href, raw);
+  const ref = agentReference(href, raw, origin);
   if (ref?.kind === 'local' && protectedKeys.has(localReferenceKey(ref.target))) return;
   return ref;
 }

@@ -25,7 +25,7 @@ function agentDocument(message: Message, copy: Props['copy'], reconstructed = fa
       onClick={() => copy(text)}>⧉</button>, images,
     image => <GeneratedImageOutput content={image} inline />, {
       link(href, label, raw) {
-        const reference = agentReference(href, raw);
+        const reference = agentReference(href, raw, message.origin);
         return reference ? <AgentReferenceView reference={reference} copy={copy}>{label}</AgentReferenceView> : <span>{label}</span>;
       },
       text(value) {
@@ -39,7 +39,7 @@ function agentDocument(message: Message, copy: Props['copy'], reconstructed = fa
       },
       imageKey: agentImageKey,
       image: blockOrdinaryImages ? undefined : (href, label, raw, protectedKeys) => {
-        const reference = ordinaryImageReference(href, raw, protectedKeys, protectedImages);
+        const reference = ordinaryImageReference(href, raw, protectedKeys, protectedImages, message.origin);
         return reference?.kind === 'local' && previewFormat(reference.target)?.category === 'image'
           ? <AgentReferenceView reference={reference} copy={copy} inline>{label}</AgentReferenceView>
           : reference && reference.kind !== 'web'
@@ -54,7 +54,7 @@ function agentDocument(message: Message, copy: Props['copy'], reconstructed = fa
 }
 
 const AgentMessage = memo(function AgentMessage({ content, copy, fallback, readMarkdown }: Props) {
-  return useMemo(() => agentDocument({ source: content.text, images: content.images, readMarkdown,
+  return useMemo(() => agentDocument({ source: content.text, origin: content.origin, images: content.images, readMarkdown,
     blockOrdinaryImages: content.blockOrdinaryImages }, copy),
     [content, copy, readMarkdown]) ?? fallback;
 });
@@ -81,7 +81,7 @@ export function historyOutput(history: HistoryPage, copy: Props['copy'], suffix:
   }
   for (const message of history.messages ?? []) {
     const source = historySource(history, message);
-    const document = source?.trim() && agentDocument({ source, images: images?.inline.get(message.start),
+    const document = source?.trim() && agentDocument({ source, origin: message.markdown?.origin, images: images?.inline.get(message.start),
       blockOrdinaryImages: images?.unmatchedInline, protectedImages: images?.protectedImages.get(message.start) },
       copy, !message.markdown);
     if (!document) continue;

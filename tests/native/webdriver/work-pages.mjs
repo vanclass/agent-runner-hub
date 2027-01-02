@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { PNG } from 'pngjs';
 import { defineNativeCase } from '../../../tools/native-probe/case.mjs';
@@ -144,6 +144,10 @@ async function verifyLocalReferences(browser, hub, pid) {
     button.scrollIntoView({ block: 'center' });
     button.click();
   }, label);
+  await open('Task report');
+  await hub.wait(async () => (await viewer.state())?.text?.includes('Task Number: 1008'),
+    'Relative report did not open through Runner presentation');
+  await close();
   await open('Local notes');
   await hub.wait(async () => (await viewer.state())?.text?.includes('Native local reference'),
     'Native local Markdown document did not open');
@@ -170,7 +174,7 @@ async function verifyLocalReferences(browser, hub, pid) {
     const root = document.querySelector('.mixed-output');
     root.scrollTop = root.scrollHeight;
   });
-  return { document: 'Native local reference', image: [photo.naturalWidth, photo.naturalHeight], cold, warm, large };
+  return { relativeReport: '1008', document: 'Native local reference', image: [photo.naturalWidth, photo.naturalHeight], cold, warm, large };
 }
 
 async function observeMixed(browser, snapshot) {
@@ -304,7 +308,11 @@ export function pageCase(source, coverage = false, mixed = false, latency = fals
         }
         await writeFile(text, 'Native local reference\n');
         await writeFile(photo, Buffer.from(generatedFixture().generatedPng));
+        await mkdir(path.join(root, 'signals/reports'));
+        await writeFile(path.join(root, 'signals/reports/report_1008.md'),
+          await readFile(new URL('../../../reports/report_1008.md', import.meta.url)));
         await writeFile(path.join(root, 'signals/ordinary-references.md'),
+          '[Task report](reports/report_1008.md)\n\n' +
           [[text, 'Local notes'], [photo, 'Local photo'], [benchmark, 'Local benchmark photo'], [large, 'Large local photo']]
             .map(([file, label]) => `[${label}](<${file}>)`).join('\n\n'));
       }
@@ -525,8 +533,15 @@ export function pageCase(source, coverage = false, mixed = false, latency = fals
         const live = await observeMixed(browser, snapshot);
         await signal('next-page');
         const hub = new HubActions(browser);
-        await hub.wait(async () => (await inspect(browser)).output?.includes('independent eight'),
+        // Resizing a scrolled reader can preserve the prior page when new output arrives.
+        await hub.wait(async () => (await mountedRunner(browser, 'page-status')).occurrences.at(-1)?.[1] === '8',
           'Missing next work after mixed output');
+        if ((await inspect(browser)).current === '2') {
+          await browser.execute(() => [...document.querySelectorAll('.work-pages button')]
+            .find(el => el.textContent === '1').click());
+        }
+        await hub.wait(async () => (await inspect(browser)).output?.includes('independent eight'),
+          'Missing output on the new page');
         for (const number of ['2', '1', '2']) {
           await browser.execute(number => [...document.querySelectorAll('.work-pages button')]
             .find(el => el.textContent === number).click(), number);

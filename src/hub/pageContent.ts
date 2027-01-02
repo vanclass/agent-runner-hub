@@ -182,6 +182,12 @@ export class PageContent {
     this.earliest = Math.min(this.earliest, start);
   }
 
+  retireExecutions() {
+    for (const { content } of this.receipts.values()) {
+      if (content?.origin?.kind === 'execution') content.origin.lifetime.abort();
+    }
+  }
+
   disconnect() {
     this.partial = undefined;
     for (const item of this.receipts.values()) {

@@ -11,7 +11,8 @@ const PdfPreview = lazy(() => import('./PdfPreview')
   .then(({ PdfPreview }) => ({ default: PdfPreview }))
   .catch(() => ({ default: () => <PreviewStatus unavailable /> })));
 
-export function LocalPreviewViewer({ name, content, onDismiss }: {
+export function LocalPreviewViewer({ name, content, onDismiss, origin }: {
+  origin?: import('./referenceContext').ReferenceContext;
   name?: string; content: LocalPreview; onDismiss: () => void;
 }) {
   const text = content.kind === 'text';
@@ -19,7 +20,7 @@ export function LocalPreviewViewer({ name, content, onDismiss }: {
   const pdf = content.kind === 'pdf';
   const archive = content.kind === 'archive';
   return <FocusedViewer image={content.kind === 'image'} name={name} text={text ? content.text : undefined}
-    original={content.kind === 'image' || 'path' in content ? content : undefined} onDismiss={onDismiss}
+    original={content.kind === 'image' || 'path' in content ? { ...content, origin } : undefined} onDismiss={onDismiss}
     className={pdf ? 'focused-pdf-dialog' : text ? 'focused-text-dialog' : archive ? 'focused-archive-dialog' : undefined}>
     {content.kind === 'image' && <ImageViewport key={content.url} url={content.url} metadata={content}
       path={content.path} digest={content.digest} />}

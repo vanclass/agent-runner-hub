@@ -1,18 +1,22 @@
 use super::*;
 
 #[test]
-fn work_history_v2_projects_cursor_and_metadata_without_reordering() {
+fn local_reference_work_history_v2_projects_cursor_and_metadata_without_reordering() {
     let mut capability = cap();
     capability["operations"] = json!(["work.history"]);
     capability["history_version"] = json!(2);
+    capability["reference_context_version"] = json!(1);
     let projected = json!(work::Capability::read(&capability).unwrap());
     assert_eq!(projected["history_version"], 2);
+    assert_eq!(projected["reference_context_version"], 1);
     let request: work::Request = serde_json::from_value(json!({"operation":"work.history", "api_version":1,
-        "page":{"run_mode":"issue-run", "issue_run_id":"exact"}, "cursor":"first"})).unwrap();
+        "page":{"run_mode":"issue-run", "issue_run_id":"exact"}, "cursor":"first", "reference_context_version":1})).unwrap();
     assert!(request.validate().is_ok());
     let mut reply = packet(3, "accepted", "completed");
     reply["coverage"] = json!("observed");
     reply["next_cursor"] = json!("second");
+    reply["reference_contexts"] = json!([{"kind":"published","sequences":[8],"base":"D:/work",
+        "directory_id":["42949672960","18446744073709551619","0"]}]);
     reply["items"] = json!([
         {"sequence":8,"kind":"markdown","style":"","text":"🚀 **source**",
             "final_fragment":true,"terminate_line":false,"content_id":"message","execution_id":"successor"},
@@ -25,6 +29,7 @@ fn work_history_v2_projects_cursor_and_metadata_without_reordering() {
     let result = json!(request.response(&reply, 3).unwrap());
     assert_eq!(result["items"], reply["items"]);
     assert_eq!(result["next_cursor"], reply["next_cursor"]);
+    assert_eq!(result["reference_contexts"], reply["reference_contexts"]);
 }
 
 #[test]

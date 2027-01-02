@@ -1,3 +1,4 @@
+import { directoryGuard, referenceFailure, type ReferenceContext } from './referenceContext';
 import { invoke } from '@tauri-apps/api/core';
 import { LocalImageResources } from './localImageResources';
 import { previewFormat } from './previewCatalog';
@@ -22,7 +23,7 @@ export class LocalPreviews<Key = number> {
   private disposed = false;
   get(key: Key) { return this.entries.get(key)?.value; }
   constructor(private readonly changed: (key: Key) => void, private readonly agentReference = false) {}
-  load(key: Key, path: string) {
+  load(key: Key, path: string, origin?: ReferenceContext) {
     if (this.disposed || this.entries.has(key)) return;
     const entry: { value: LocalPreview; release?: () => void } = { value: { kind: 'loading' } };
     this.entries.set(key, entry);
@@ -31,8 +32,9 @@ export class LocalPreviews<Key = number> {
       if (this.entries.get(key) !== entry) return;
       try {
         const result = await invoke<NativePreview>('local_file_preview',
-          this.agentReference ? { path, agentReference: true } : { path });
+          this.agentReference ? { path, agentReference: true, origin: directoryGuard(origin) } : { path });
         if (this.entries.get(key) !== entry || this.disposed) return;
+        if (result.kind === 'unavailable') referenceFailure(origin, result.reason);
         if (result.path !== path) throw new Error('Preview source identity mismatch');
         if (result.kind === 'image') {
           const format = previewFormat(path);
@@ -50,7 +52,10 @@ export class LocalPreviews<Key = number> {
           if (previewFormat(path)?.category !== 'archive') throw new Error('Unexpected archive preview');
           entry.value = { kind: 'archive', entries: result.entries, path };
         } else entry.value = result;
-      } catch { if (this.entries.get(key) === entry) entry.value = { kind: 'unavailable', reason: 'unreadable' }; }
+      } catch (error) {
+        referenceFailure(origin, error);
+        if (this.entries.get(key) === entry) entry.value = { kind: 'unavailable', reason: 'unreadable' };
+      }
       finally { if (!this.disposed && this.entries.get(key) === entry) this.changed(key); }
     });
   }

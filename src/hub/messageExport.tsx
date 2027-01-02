@@ -10,6 +10,7 @@ import type { RunnerImages } from './runnerImages';
 import style from './messageDocument.css?inline';
 
 export type Message = {
+  origin?: import('./referenceContext').ReferenceContext;
   source: string;
   readMarkdown?: () => ReturnType<typeof parseDocument>;
   images?: AgentImages;

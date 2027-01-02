@@ -141,7 +141,7 @@ export function mountedRunner(browser, operation, argument) {
           if (!reader?.supportsContent) return false;
           const { content } = reader, accept = content.accept;
           const gate = window.markdownGate = { sizes: [] };
-          content.accept = function (event) {
+          content.accept = function (event, origin) {
             if (event.content_id === 'final') {
               gate.sizes.push(event.text.length);
               if (event.final_fragment) {
@@ -149,13 +149,13 @@ export function mountedRunner(browser, operation, argument) {
                 gate.key = JSON.stringify([stream_id, writer_id, batch, index]);
                 gate.release = () => {
                   delete content.accept;
-                  content.accept(event);
+                  content.accept(event, origin);
                   reader.changed();
                 };
                 return;
               }
             }
-            accept.call(this, event);
+            accept.call(this, event, origin);
           };
           return true;
         }
