@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { HubDialog } from './HubDialog';
-import { captureShortcut, defaultShortcuts, projectShortcuts, shortcutLabel, type ShortcutMap } from './shortcuts';
+import { captureShortcut, defaultShortcuts, editableShortcuts, projectShortcuts, shortcutLabel, type ShortcutMap } from './shortcuts';
 import { useHubTranslation, type HubText } from './i18n';
 
 export function ShortcutSettings({ value, onSave, onClose }: {
@@ -10,25 +10,25 @@ export function ShortcutSettings({ value, onSave, onClose }: {
   const [draft, setDraft] = useState(value);
   const [capturing, setCapturing] = useState<keyof ShortcutMap>();
   const [issue, setIssue] = useState<HubText>('');
-  const valid = projectShortcuts(draft);
-  const labels = { assign: t('shortcuts.assign'), entry: t('shortcuts.entry'), runner: t('shortcuts.runner') };
+  const valid = projectShortcuts(draft, value);
   return <HubDialog className="shortcut-settings" title={t('shortcuts.title')} description={t('shortcuts.help')}
     showCloseButton={false} dismissOnBackdrop={!capturing} onClose={() => {
       if (capturing) setCapturing(undefined); else onClose();
     }} onKeyDown={event => {
-      if (!capturing || event.key === 'Escape' || event.key === 'Tab') return;
+      if (!capturing || event.key === 'Escape' || (event.key === 'Tab' && !event.ctrlKey)) return;
+      if (['Control', 'Shift', 'Meta', 'Alt'].includes(event.key)) return;
       event.preventDefault(); event.stopPropagation();
-      if (event.repeat) return;
+      if (event.repeat || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
       const chord = captureShortcut(event.nativeEvent, capturing === 'runner');
       if (!chord) { setIssue(t('shortcuts.invalid')); return; }
       setDraft(current => ({ ...current, [capturing]: chord }));
       setCapturing(undefined); setIssue('');
     }}>
-    {(['assign', 'entry', 'runner'] as const).map(action => <div className="shortcut-row" key={action}>
-      <span>{labels[action]}</span>
-      <button type="button" aria-label={labels[action]} aria-pressed={capturing === action}
+    {editableShortcuts.map(({ id: action, label, scope }) => <div className="shortcut-row" key={action}>
+      <span>{t(label)}{scope === 'selected' && <small> · {t('shortcuts.selected')}</small>}</span>
+      <button type="button" aria-label={t(label)} aria-pressed={capturing === action}
         onClick={() => { setCapturing(action); setIssue(''); }}>
-        {capturing === action ? t('shortcuts.capture') : shortcutLabel(draft[action])}
+        {capturing === action ? t('shortcuts.capture') : shortcutLabel((valid ?? draft)[action]) || t('shortcuts.held')}
       </button>
     </div>)}
     {!valid && <p role="alert">{t('shortcuts.conflict')}</p>}

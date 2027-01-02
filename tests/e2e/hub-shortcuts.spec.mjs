@@ -1,6 +1,6 @@
 import { appTrigger, openAppEntry } from './application-menu.mjs';
 import { quickField } from './quick-settings-actions.mjs';
-import { test, expect, useRunnerTestSettings, transport, configure, create, activePty } from './runner-test-setup.mjs';
+import { test, expect, useRunnerTestSettings, transport, configure, create, createWork, activePty } from './runner-test-setup.mjs';
 
 useRunnerTestSettings();
 
@@ -22,6 +22,55 @@ async function remap(page) {
   await page.getByRole('button', { name: 'Apply and save', exact: true }).click();
   await page.keyboard.press('Escape');
 }
+
+test('shortcuts execute remapped Ctrl Tab after reload and leave a saved Ctrl D exclusive', async ({ page }) => {
+  await ready(page); await create(page);
+  const key = 'agent-runner-hub.preferences.v1';
+  await page.evaluate(key => {
+    const prefs = JSON.parse(localStorage.getItem(key)) ??
+      { version: 1, language: 'en', theme: 'light', singleEntry: {}, confirmRunnerRemoval: true };
+    prefs.shortcuts = { assign: 'Enter', entry: 'Ctrl+D', runner: 'Ctrl+Digit' };
+    localStorage.setItem(key, JSON.stringify(prefs));
+  }, key);
+  await page.reload();
+  await rows(page).first().click();
+  await page.keyboard.press('Control+d');
+  await expect(page.locator('.single-entry')).toHaveAttribute('aria-current', 'page');
+  await expect(rows(page)).toHaveCount(1);
+  for (const [index, chord] of [[3, 'Control+Tab'], [4, 'Control+Shift+Tab']]) {
+    await openAppEntry(page, 'settings', 'shortcuts');
+    const buttons = page.locator('.shortcut-row button');
+    await buttons.nth(index).click(); await page.keyboard.press(index === 3 ? 'Alt+k' : 'Alt+j');
+    await buttons.nth(1).click(); await page.keyboard.press(chord);
+    await page.getByRole('button', { name: 'Apply and save' }).click();
+    await page.reload();
+    await rows(page).first().click(); await page.keyboard.press(chord);
+    await expect(page.locator('.single-entry')).toHaveAttribute('aria-current', 'page');
+    await expect(rows(page)).toHaveCount(1);
+  }
+});
+
+test('Single Entry Tab reaches Paste and keeps sidebar shortcuts separate', async ({ page }) => {
+  await ready(page);
+  const input = page.locator('.composer textarea');
+  await input.press('Tab');
+  const paste = page.getByRole('button', { name: 'Paste (Ctrl+V)', exact: true });
+  await expect(paste).toBeFocused();
+  const matches = () => page.evaluate(async () => {
+    const { shortcutAction, defaultShortcuts } = await import('/src/hub/shortcuts.ts');
+    return ['d', 'M', 'b', 'B', 'Tab', 'Tab'].map((key, i) => {
+      const event = new KeyboardEvent('keydown', { key, ctrlKey: true, shiftKey: !!(i % 2) });
+      document.activeElement.dispatchEvent(event);
+      return shortcutAction(event, defaultShortcuts, null) ?? '-';
+    });
+  });
+  expect(await matches()).toEqual(['-', '-', 'bookmark', 'openUrl', 'next', 'previous']);
+  await page.keyboard.press('Shift+Tab');
+  await expect(input).toBeFocused();
+  await page.locator('.nav-row.single-entry').focus();
+  await expect(page.locator('.nav-row.single-entry')).toBeFocused();
+  expect(await matches()).toEqual(Array(6).fill('-'));
+});
 
 test('shortcuts navigate endpoints and preserve textarea selection in both composers', async ({ page }) => {
   await ready(page);
@@ -68,6 +117,25 @@ test('shortcuts navigate endpoints and preserve textarea selection in both compo
   }
 });
 
+test('Enter sends only the selected Runner draft once while Single Entry assignment is enabled', async ({ page }) => {
+  await ready(page, { workMode: 'dispatch' });
+  await page.locator('.composer textarea').fill('unsent Single Entry draft');
+  await create(page);
+  await createWork(page);
+  const selected = await activePty(page);
+  const input = page.locator('.runner-composer textarea');
+  await expect(input).toBeEnabled();
+  await input.fill('selected Runner only');
+  await input.press('Enter');
+  const submissions = () => page.evaluate(() => [...window.__nativeFixture.sessions].flatMap(([id, session]) =>
+    session.feature.requests.filter(r => r.operation === 'work.submit').map(r => [id, r.instruction])));
+  await expect.poll(submissions).toEqual([[selected, 'selected Runner only']]);
+  await home(page);
+  await expect(page.locator('.composer textarea')).toHaveValue('unsent Single Entry draft');
+  await expect(rows(page)).toHaveCount(2);
+  expect(await submissions()).toEqual([[selected, 'selected Runner only']]);
+});
+
 test('shortcuts assign exactly once with defaults and custom restored keys through Single Entry', async ({ page }) => {
   await ready(page);
   await page.keyboard.press('Control+Enter');
@@ -78,7 +146,9 @@ test('shortcuts assign exactly once with defaults and custom restored keys throu
   await page.keyboard.down('Enter'); await page.keyboard.down('Enter');
   await page.keyboard.up('Enter');
   await expect.poll(() => page.evaluate(() => [...window.__nativeFixture.sessions.values()].map(s => s.feature.work).filter(Boolean)), { timeout: 35000 }).toEqual(expect.arrayContaining([expect.objectContaining({ started_event_id: expect.any(Number), work_id: expect.any(Object) })]));
-  expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests.filter(r => r.operation === 'work.submit').length)).toBe(1);
+  expect(await page.evaluate(() => [...window.__nativeFixture.sessions].flatMap(([id, session]) =>
+    session.feature.requests.filter(r => r.operation === 'work.submit').map(r => [id, r.instruction]))))
+    .toEqual([['pty-1', 'default shortcut once']]);
   await home(page); await remap(page); await page.reload();
   await expect(page.locator('.spare-status')).toHaveCount(0);
   await expect(quickField(page, 'Run Mode')).toBeEnabled();

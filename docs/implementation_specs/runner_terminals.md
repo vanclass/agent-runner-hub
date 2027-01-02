@@ -232,6 +232,8 @@ On macOS, the [file-only Wry patch](../../src-tauri/vendor/wry/src/wkwebview/dra
 
 ## Hub keyboard navigation
 
+The [shortcut preferences](hub_preferences.md#independent-preference-storage) and matcher share the editable definitions. Capture accepts Ctrl+Tab and Ctrl+Shift+Tab while Tab and Shift+Tab retain focus traversal. The six additional commands have no dispatch handlers. Matching is limited to observed chords outside menus, dialogs and composition. Runner targets are the active row, instruction field and log query. Single Entry supports the bookmark and cycling chords on the instruction field and its Paste button, excluding the sidebar. Duplicate and menu require a selected Runner.
+
 Ctrl+Home/End/PageUp/PageDown and their Ctrl+Shift variants retain normal editing and selection in focused text editors.
 
 `shortcuts.ts` owns Hub chord matching and capture-phase registration/cleanup. `Hub.tsx` supplies current visible Runner IDs and selected identity. The configured Single Entry chord defaults to Ctrl+0. Outside text editors, Ctrl+Shift+End selects the last Runner and Ctrl+Shift+PageUp/PageDown moves through `[Single Entry, Runner 1, …, Runner N]` without wrapping. With no Runners, Single Entry is the only destination. Ctrl+1–9 selects the corresponding current Runner position by default. The configurable number family follows the visible order. Deletion closes gaps, and missing positions do nothing. The order includes Single Entry and Runner tabs, with unrestricted Runner tab count.

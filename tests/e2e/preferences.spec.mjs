@@ -8,6 +8,8 @@ test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => { window.hubFixtureEvents = true; });
 });
 const key = 'agent-runner-hub.preferences.v1';
+const addedKeys = { next: 'Ctrl+Tab', previous: 'Ctrl+Shift+Tab', duplicate: 'Ctrl+D', menu: 'Ctrl+Shift+M',
+  bookmark: 'Ctrl+B', openUrl: 'Ctrl+Shift+B' };
 const defaults = { version: 1, language: 'en', theme: 'light', singleEntry: {}, confirmRunnerRemoval: true };
 const defaultSounds = { projectCompleted: null, projectFailed: null, projectRequest: null, workloadCompleted: null, workloadFailed: null };
 
@@ -840,7 +842,7 @@ for (const language of ['en', 'ko']) for (const theme of ['light', 'black']) {
     await expect(appTrigger(page, 'settings')).toBeFocused();
     const saved = await page.evaluate(key => JSON.parse(localStorage.getItem(key)), key);
     expect(saved).toEqual({ ...defaults, language, theme, singleEntry: { runMode: 'task-run' }, notificationSounds: defaultSounds,
-      shortcuts: { assign: 'Alt+Enter', entry: 'Alt+Home', runner: 'Alt+Digit' } });
+      shortcuts: { assign: 'Alt+Enter', entry: 'Alt+Home', ...addedKeys, runner: 'Alt+Digit' } });
     await page.reload(); await openAppEntry(page, 'settings', 'shortcuts');
     await expect(buttons.nth(0)).toHaveText('Alt+Enter'); await expect(buttons.nth(1)).toHaveText('Alt+Home');
     await expect(buttons.nth(2)).toContainText('Alt+1, 2, 3');
@@ -848,19 +850,113 @@ for (const language of ['en', 'ko']) for (const theme of ['light', 'black']) {
     await expect(buttons.nth(1)).toHaveText('Ctrl+0');
     await dialog.locator('.composer-actions button').last().click();
     expect(await page.evaluate(key => JSON.parse(localStorage.getItem(key)).shortcuts, key)).toEqual({
-      assign: 'Enter', entry: 'Ctrl+0', runner: 'Ctrl+Digit' });
+      assign: 'Enter', entry: 'Ctrl+0', ...addedKeys, runner: 'Ctrl+Digit' });
   });
 }
+test('shortcuts capture modified Tab, keep focus travel and restore both directions', async ({ page }) => {
+  await seed(page, JSON.stringify({ ...defaults, shortcuts: { assign: 'Alt+Enter', entry: 'Ctrl+D', runner: 'Alt+Digit' } }));
+  await page.goto('/tests/fixtures/hub.html');
+  await openAppEntry(page, 'settings', 'shortcuts');
+  const buttons = page.locator('.shortcut-row button'), save = page.getByRole('button', { name: 'Apply and save' });
+  await expect(buttons).toHaveCount(9);
+  await expect(buttons.nth(5)).toHaveText('Unassigned (conflict)');
+  await buttons.nth(3).click();
+  await page.keyboard.press('Escape');
+  await expect(buttons.nth(3)).toHaveAttribute('aria-pressed', 'false');
+  await expect(buttons.nth(3)).toHaveText('Ctrl+Tab');
+  await buttons.nth(3).click();
+  await page.keyboard.press('Tab'); await expect(buttons.nth(4)).toBeFocused();
+  await page.keyboard.press('Shift+Tab'); await expect(buttons.nth(3)).toBeFocused();
+  await page.keyboard.press('Control+Shift+Tab'); await expect(save).toBeDisabled();
+  await buttons.nth(4).click(); await page.keyboard.press('Control+Tab');
+  await save.click(); await page.reload();
+  await openAppEntry(page, 'settings', 'shortcuts');
+  await expect(buttons.nth(3)).toHaveText('Ctrl+Shift+Tab');
+  await expect(buttons.nth(4)).toHaveText('Ctrl+Tab');
+  await expect(buttons.nth(5)).toHaveText('Unassigned (conflict)');
+  await page.getByRole('button', { name: 'Restore defaults' }).click();
+  await page.keyboard.press('Escape');
+  await expect(buttons.first()).toBeHidden();
+  await openAppEntry(page, 'settings', 'shortcuts');
+  await expect(buttons.nth(1)).toHaveText('Ctrl+D');
+  await expect(buttons.nth(5)).toHaveText('Unassigned (conflict)');
+  await page.getByRole('button', { name: 'Restore defaults' }).click();
+  await buttons.nth(1).click(); await page.keyboard.press('Control+d');
+  await expect(save).toBeDisabled();
+  await expect(page.getByRole('dialog').getByRole('alert')).toContainText('overlap');
+  expect(await page.evaluate(key => JSON.parse(localStorage.getItem(key)).shortcuts.entry, key)).toBe('Ctrl+D');
+});
+
+test('shortcuts resolve saved siblings first and reject overlapping edits', async ({ page }) => {
+  await page.goto('/tests/fixtures/hub.html');
+  const result = await page.evaluate(async () => {
+    const { restoreShortcuts, projectShortcuts, defaultShortcuts } = await import('/src/hub/shortcuts.ts');
+    const old = { assign: 'Enter', entry: 'Ctrl+0', runner: 'Ctrl+Digit' };
+    const shifted = restoreShortcuts({ runner: 'Ctrl+Shift+Digit', next: 'Ctrl+Shift+9' });
+    const { captureShortcut } = await import('/src/hub/shortcuts.ts');
+    const key = new KeyboardEvent('keydown', { ctrlKey: true, shiftKey: true, key: '(', code: 'Digit9' });
+    if (shifted.runner !== captureShortcut(key, true) || shifted.next !== 'Ctrl+Tab') throw Error('Shifted family overlap');
+    const conflicts = ['F2', 'Shift+F10', 'ArrowLeft', 'F3', 'Shift+F3', 'Ctrl+F', 'Ctrl+Shift+F', 'Ctrl+Shift+End', 'Ctrl+V',
+      'Ctrl+Z', 'Shift+Enter', 'Ctrl+Enter', 'Ctrl+0', 'Ctrl+Tab', 'Tab', 'Shift+Tab',
+      ...Array.from('123456789', digit => 'Ctrl+' + digit)];
+    return {
+      old: restoreShortcuts(old), fresh: restoreShortcuts(null),
+      partial: restoreShortcuts({ assign: 'Ctrl+D', entry: 7, runner: 'Alt+Digit', menu: 'Alt+M' }),
+      saved: restoreShortcuts({ assign: 'Ctrl+1', entry: 'Ctrl+B', runner: 'Alt+Digit' }),
+      accepted: conflicts.filter(duplicate => projectShortcuts({ ...defaultShortcuts, duplicate })),
+    };
+  });
+  const normal = { assign: 'Enter', entry: 'Ctrl+0', runner: 'Ctrl+Digit', ...addedKeys };
+  expect(result).toEqual({ fresh: normal, old: normal, accepted: [],
+    partial: { ...normal, assign: 'Ctrl+D', runner: 'Alt+Digit', duplicate: '', menu: 'Alt+M' },
+    saved: { ...normal, assign: 'Ctrl+1', entry: 'Ctrl+B', runner: 'Alt+Digit', bookmark: '' } });
+});
+
+test('shortcuts scope the six defaults to the supported focus pairs', async ({ page }) => {
+  await page.goto('/tests/fixtures/hub.html');
+  const matrix = await page.evaluate(async () => {
+    const { shortcutAction, restoreShortcuts } = await import('/src/hub/shortcuts.ts');
+    const keys = restoreShortcuts(null);
+    const host = document.createElement('div');
+    document.body.append(host);
+    host.innerHTML = '<div class="runner-row active"><button class="nav-row"></button></div>' +
+      '<textarea data-instruction="true"></textarea><div data-runner-log-search><input></div>' +
+      '<button class="nav-row single-entry"></button><button></button>';
+    const inputs = [...host.querySelectorAll('button,textarea,input')];
+    const read = (index, selected, bindings = keys, extra = {}) => {
+      const node = inputs[index];
+      node.focus();
+      return ['d', 'M', 'b', 'B', 'Tab', 'Tab'].map((key, i) => {
+        const event = new KeyboardEvent('keydown', { key, ctrlKey: true, shiftKey: !!(i % 2), ...extra });
+        node.dispatchEvent(event);
+        return shortcutAction(event, bindings, selected) ?? '-';
+      }).join(' ');
+    };
+    return [read(0, 'r'), read(1, 'r'), read(2, 'r'), read(3, null), read(1, null), read(4, null),
+      read(1, 'r', keys, { isComposing: true }), read(1, 'r', keys, { keyCode: 229 }),
+      read(0, 'r', restoreShortcuts({ entry: 'Ctrl+D' })),
+      read(1, null, restoreShortcuts({ next: 'Ctrl+D', previous: 'Ctrl+Shift+M' }))];
+  });
+  const all = 'duplicate menu bookmark openUrl next previous', single = '- - bookmark openUrl next previous';
+  const held = '- - - - - -';
+  expect(matrix).toEqual([all, all, all, held, single, held, held, held, 'entry menu bookmark openUrl next previous',
+    '- - bookmark openUrl - -']);
+});
+
 for (const failure of ['write', 'concurrent', 'read']) {
   test('shortcuts save reports ' + failure + ' failure and protects the original', async ({ page }) => {
-    await page.goto('/tests/fixtures/hub.html');
     const raw = JSON.stringify({ ...defaults, theme: 'black' });
+    if (failure !== 'concurrent') await seed(page, raw);
+    await page.goto('/tests/fixtures/hub.html');
+    await page.locator('.application-menu').waitFor();
     await page.evaluate(({ key, raw, failure }) => {
-      localStorage.setItem(key, raw);
-      if (failure === 'concurrent') return;
+      if (failure === 'concurrent') { localStorage.setItem(key, raw); return; }
       const method = failure === 'read' ? 'getItem' : 'setItem', original = Storage.prototype[method];
       Storage.prototype[method] = function(name, ...args) {
-        if (name === key) throw new DOMException('shortcut fixture denied', 'SecurityError');
+        if (name === key) {
+          Storage.prototype[method] = original;
+          throw new DOMException('shortcut fixture denied', 'SecurityError');
+        }
         return original.call(this, name, ...args);
       };
     }, { key, raw, failure });
@@ -868,8 +964,15 @@ for (const failure of ['write', 'concurrent', 'read']) {
     await page.locator('.shortcut-row button').first().click(); await page.keyboard.press('Alt+Enter');
     await page.getByRole('button', { name: 'Apply and save' }).click();
     await expect(page.getByRole('dialog')).toBeVisible();
-    await expect(page.getByRole('dialog').getByRole('alert')).toBeVisible();
-    if (failure !== 'read') expect(await page.evaluate(key => localStorage.getItem(key), key)).toBe(raw);
+    const alert = page.getByRole('dialog').getByRole('alert');
+    await expect(alert).toBeVisible();
+    await expect(alert).toContainText(failure === 'concurrent' ? 'another window' : 'shortcut fixture denied');
+    if (failure !== 'concurrent') await expect(alert).toContainText('previous shortcuts are still active');
+    await expect(page.locator('.shortcut-row button').first()).toHaveText('Alt+Enter');
+    expect(await page.evaluate(key => localStorage.getItem(key), key)).toBe(raw);
+    await page.keyboard.press('Escape');
+    await openAppEntry(page, 'settings', 'shortcuts');
+    await expect(page.locator('.shortcut-row button').first()).toHaveText('Enter');
   });
 }
 for (const entry of ['Home', 'Ctrl+Home', 'Ctrl+Shift+Home']) test('saved shortcut ' + entry + ' restores without rewriting unrelated or custom preferences', async ({ page }) => {
@@ -892,7 +995,7 @@ for (const entry of ['Home', 'Ctrl+Home', 'Ctrl+Shift+Home']) test('saved shortc
   expect(await page.evaluate(key => JSON.parse(localStorage.getItem(key)), key)).toEqual({
     ...defaults, theme: 'black', singleEntry: { runMode: 'issue-run' },
     notificationSounds: defaultSounds,
-    shortcuts: { assign: 'Alt+Enter', entry: restoredEntry, runner: 'Alt+Digit' } });
+    shortcuts: { assign: 'Alt+Enter', entry: restoredEntry, ...addedKeys, runner: 'Alt+Digit' } });
 });
 
 for (const shortcuts of [null, 'Home', {}, { assign: 'Home', entry: 'Home', runner: 'Ctrl+Digit' },

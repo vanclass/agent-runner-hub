@@ -339,20 +339,26 @@ export class HubPreferences {
     if (change.runnerSelections !== undefined && !runnerSelections) return;
     const accountAvatars = change.accountAvatars === undefined ? undefined : projectAccountAvatars(change.accountAvatars);
     if (change.accountAvatars !== undefined && !accountAvatars) return;
-    const shortcuts = change.shortcuts === undefined ? this.value.shortcuts : projectShortcuts(change.shortcuts);
+    const shortcuts = change.shortcuts === undefined ? this.value.shortcuts : projectShortcuts(change.shortcuts, this.value.shortcuts);
     if (change.shortcuts !== undefined && !shortcuts) return;
-    this.value = { ...this.value, ...change, singleEntry, ...(runnerSelections ? { runnerSelections } : {}),
+    const next = { ...this.value, ...change, singleEntry, ...(runnerSelections ? { runnerSelections } : {}),
       ...(shortcuts ? { shortcuts } : {}), ...(accountAvatars ? { accountAvatars } : {}) };
+    // Other preferences retain their session-only fallback when storage is unavailable.
+    if (change.shortcuts === undefined) this.value = next;
     if (!this.writable) return;
-    const raw = JSON.stringify(this.value);
-    if (raw === this.committed) return true;
+    const raw = JSON.stringify(next);
+    if (raw === this.committed && change.shortcuts === undefined) return true;
     try {
       // Do not replace data modified by another window after this store loaded it.
       if (hubStorage.getItem(hubPreferencesKey) !== this.committed) { this.retainOriginal(); return; }
-      hubStorage.setItem(hubPreferencesKey, raw);
+      if (raw !== this.committed) hubStorage.setItem(hubPreferencesKey, raw);
+      this.value = next;
       this.committed = raw;
       this.issue = '';
       return true;
-    } catch (reason) { this.issue = msg('preferences.saveFailed', { diagnostic: errorText(reason) }); }
+    } catch (reason) {
+      this.issue = msg(change.shortcuts === undefined ? 'preferences.saveFailed' : 'shortcuts.saveFailed',
+        { diagnostic: errorText(reason) });
+    }
   }
 }

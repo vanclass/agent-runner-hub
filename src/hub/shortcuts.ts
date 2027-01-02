@@ -1,8 +1,23 @@
 import { useEffect, useRef } from 'react';
 import { logKeyAction, logKeyContext } from './runnerLogKeys';
 
-export type ShortcutMap = { assign: string; entry: string; runner: string };
-export const defaultShortcuts: ShortcutMap = { assign: 'Enter', entry: 'Ctrl+0', runner: 'Ctrl+Digit' };
+export const shortcutDefinitions = {
+  assign: { label: 'shortcuts.assign', chord: 'Enter', scope: 'instruction' },
+  entry: { label: 'shortcuts.entry', chord: 'Ctrl+0', scope: 'global' },
+  runner: { label: 'shortcuts.runner', chord: 'Ctrl+Digit', scope: 'global' },
+  next: { label: 'shortcuts.next', chord: 'Ctrl+Tab', scope: 'both' },
+  previous: { label: 'shortcuts.previous', chord: 'Ctrl+Shift+Tab', scope: 'both' },
+  duplicate: { label: 'shortcuts.duplicate', chord: 'Ctrl+D', scope: 'selected' },
+  menu: { label: 'shortcuts.menu', chord: 'Ctrl+Shift+M', scope: 'selected' },
+  bookmark: { label: 'shortcuts.bookmark', chord: 'Ctrl+B', scope: 'both' },
+  openUrl: { label: 'shortcuts.openUrl', chord: 'Ctrl+Shift+B', scope: 'both' },
+} as const;
+type Command = keyof typeof shortcutDefinitions;
+export type ShortcutMap = Record<Command, string>;
+export const editableShortcuts = (Object.keys(shortcutDefinitions) as Command[]).map(id => ({
+  id, ...shortcutDefinitions[id],
+}));
+export const defaultShortcuts = Object.fromEntries(editableShortcuts.map(({ id, chord }) => [id, chord])) as ShortcutMap;
 const lastRunner = 'Ctrl+Shift+End';
 const previousTab = 'Ctrl+Shift+PageUp';
 const nextTab = 'Ctrl+Shift+PageDown';
@@ -16,51 +31,89 @@ function parts(value: string) {
   const tokens = value.split('+'), key = tokens.pop()!;
   if (tokens.some((token, index) => !modifiers.includes(token) || tokens.indexOf(token) !== index)
     || tokens.join('+') !== modifiers.filter(token => tokens.includes(token)).join('+')) return;
-  if (!specialKeys.test(key) && !/^[A-Z0-9]$/.test(key) && key !== 'Digit') return;
+  if (key === 'Tab') {
+    if (value !== 'Ctrl+Tab' && value !== 'Ctrl+Shift+Tab') return;
+  } else if (!specialKeys.test(key) && !/^[A-Z0-9]$/.test(key) && key !== 'Digit') return;
   if ((key === 'Digit' || /^[A-Z0-9]$/.test(key)) && !tokens.some(token => token !== 'Shift')) return;
   if (tokens.join('+') === 'Ctrl' && /^[ACVXYZ]$/.test(key)) return;
   return { key, prefix: tokens.join('+') };
 }
-export function projectShortcuts(value: unknown): ShortcutMap | undefined {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return;
-  const record = value as Record<string, unknown>;
-  if (Object.keys(record).length !== 3 || !['assign', 'entry', 'runner'].every(key => typeof record[key] === 'string')) return;
-  const result = { assign: record.assign as string, entry: record.entry as string, runner: record.runner as string };
-  const assign = parts(result.assign), entry = parts(result.entry), runner = parts(result.runner);
-  if (!assign || !entry || !runner || assign.key === 'Digit' || entry.key === 'Digit' || runner.key !== 'Digit') return;
-  if ((result.assign !== 'Enter' && reserved.includes(result.assign))
-    || (result.entry !== selectToStart && reserved.includes(result.entry))) return;
-  if (result.assign === result.entry || [assign, entry].some(chord => chord.prefix === runner.prefix && /^[1-9]$/.test(chord.key))) return;
-  return result;
+const editingMovement = /^(Ctrl\+)?(Shift\+)?(Arrow\w+|Home|End|PageUp|PageDown)$/;
+const searchKeys = ['F3', 'Shift+F3', 'Ctrl+F'];
+function allowed(id: Command, value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const parsed = parts(value);
+  if (!parsed || (id === 'runner') !== (parsed.key === 'Digit')) return false;
+  if (id === 'assign' && value === 'Enter' || id === 'entry' && value === selectToStart) return true;
+  if (reserved.includes(value) || value === 'Ctrl+Shift+Z' || value === 'Ctrl+Shift+V') return false;
+  if (id !== 'assign' && (parsed.key === 'F2' || value === 'Ctrl+Shift+F'
+    || parsed.key === 'F10' && parsed.prefix.includes('Shift'))) return false;
+  if (id !== 'assign' && id !== 'entry' && searchKeys.includes(value)) return false;
+  if (id !== 'entry' && editingMovement.test(value)) return false;
+  return true;
 }
-export function restoreShortcuts(value: unknown) {
-  const current = projectShortcuts(value);
-  if (current) return current;
-  const result = { ...defaultShortcuts };
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return result;
-  const record = value as Record<string, unknown>;
-  for (const key of ['assign', 'entry', 'runner'] as const) {
-    const candidate = projectShortcuts({ ...result, [key]: record[key] });
-    if (candidate) Object.assign(result, candidate);
+
+function overlaps(a: string, b: string) {
+  const family = (value: string) => value.replace(/\+[1-9]$/, '+Digit');
+  return a === b || (a.endsWith('+Digit') || b.endsWith('+Digit')) && family(a) === family(b);
+}
+export function restoreShortcuts(value: unknown): ShortcutMap {
+  const saved = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+  const result = {} as ShortcutMap;
+  const available = (value: string) => !Object.values(result).some(taken => overlaps(value, taken));
+  for (const { id } of editableShortcuts) {
+    const chord = saved[id];
+    if (allowed(id, chord) && available(chord)) result[id] = chord;
+  }
+  for (const { id, chord } of editableShortcuts) {
+    result[id] ??= available(chord) ? chord : '';
   }
   return result;
 }
+export function projectShortcuts(value: ShortcutMap, current?: ShortcutMap): ShortcutMap | undefined {
+  if (!value || Object.keys(value).length !== editableShortcuts.length) return;
+  if (searchKeys.includes(value.entry) && current?.entry !== value.entry) return;
+  const effective = restoreShortcuts(value);
+  if (editableShortcuts.every(({ id }) => value[id] === effective[id] || value[id] === '' && current?.[id] === '')) {
+    return effective;
+  }
+}
+
 function prefix(event: KeyboardEvent) {
   return [event.ctrlKey && 'Ctrl', event.altKey && 'Alt', event.shiftKey && 'Shift', event.metaKey && 'Meta'].filter(Boolean).join('+');
 }
 export function captureShortcut(event: KeyboardEvent, ordinal = false): string | undefined {
   if (event.isComposing || event.keyCode === 229
     || ['Process', 'Dead', 'Unidentified'].includes(event.key) || event.getModifierState('AltGraph')) return;
-  const key = event.key.length === 1 ? event.key.toUpperCase() : event.key;
+  const key = /^Digit[0-9]$/.test(event.code) ? event.code.slice(-1)
+    : event.key.length === 1 ? event.key.toUpperCase() : event.key;
   if (ordinal && !/^[1-9]$/.test(key)) return;
   const value = [prefix(event), ordinal ? 'Digit' : key].filter(Boolean).join('+');
   return parts(value) ? value : undefined;
 }
-export function shortcutAction(event: KeyboardEvent, shortcuts: ShortcutMap): keyof ShortcutMap | undefined {
+export function shortcutAction(event: KeyboardEvent, shortcuts: ShortcutMap, selectedId: string | null): Command | undefined {
   const chord = captureShortcut(event);
-  if (chord === shortcuts.assign) return 'assign';
-  if (chord === shortcuts.entry) return 'entry';
-  if (/^[1-9]$/.test(event.key) && captureShortcut(event, true) === shortcuts.runner) return 'runner';
+  if (!chord || event.defaultPrevented || document.querySelector('dialog[open], .application-menu-panel, [role="menu"]')) return;
+  const target = event.target;
+  const instruction = target instanceof HTMLTextAreaElement && target === document.activeElement
+    && !!target.dataset.instruction && !target.disabled;
+  for (const { id, scope } of editableShortcuts) {
+    if (shortcuts[id] !== (id === 'runner' ? captureShortcut(event, true) : chord)) continue;
+    if (scope === 'instruction') return selectedId === null && instruction ? id : undefined;
+    if (scope === 'global') {
+      if (editingMovement.test(chord) && isEditable(target) && logKeyContext(target) !== 'terminal') return;
+      return id;
+    }
+    // Only the observed Windows chords are eligible for the six pending commands.
+    const observed = editableShortcuts.find(item => item.chord === chord);
+    if (!observed || (observed.scope !== 'both' && observed.scope !== 'selected')) return;
+    if (!selectedId && (scope === 'selected' || observed.scope === 'selected')) return;
+    if (!(target instanceof HTMLElement) || target !== document.activeElement) return;
+    if (instruction) return id;
+    if (selectedId) {
+      if (target.matches('.runner-row.active .nav-row') || logKeyContext(target) === 'query') return id;
+    } else if (target.matches('button.instruction-paste:enabled')) return id;
+  }
 }
 export function shortcutLabel(value: string) { return value.replace('Digit', '1, 2, 3…'); }
 
@@ -89,7 +142,7 @@ export function useHubShortcuts(shortcuts: ShortcutMap, runnerIds: readonly stri
         return;
       }
       if (event.type !== 'keydown' || composing || event.isComposing
-        || document.querySelector('dialog[open], .application-menu-panel')) return;
+        || document.querySelector('dialog[open], .application-menu-panel, [role="menu"]')) return;
       const state = current.current, chord = captureShortcut(event);
       if (!chord) return;
       const navigation = tabNavigation.includes(chord);
@@ -115,17 +168,15 @@ export function useHubShortcuts(shortcuts: ShortcutMap, runnerIds: readonly stri
       }
       if (logAction === 'latest' && event.key === 'Enter') return;
       if (logAction && !['top', 'latest', 'lineUp', 'lineDown', 'pageUp', 'pageDown'].includes(logAction)) return;
-      const action = shortcutAction(event, state.shortcuts);
+      const action = shortcutAction(event, state.shortcuts, state.actions.selectedId);
       if (chord === 'Ctrl+Shift+F' && state.actions.selectedId && (!action || action === 'assign')) {
         stop(event); held.add(identity);
         if (!event.repeat) search.open();
         return;
       }
-      if (!action) return;
-      if (action === 'assign' && (!(event.target instanceof HTMLTextAreaElement)
-        || event.target !== document.activeElement || !event.target.dataset.instruction || event.target.disabled)) return;
+      if (action !== 'assign' && action !== 'entry' && action !== 'runner') return;
       if (action === 'assign' && state.shortcuts.assign === 'Enter') return;
-      const target = action === 'runner' ? state.runnerIds[Number(event.key) - 1] : undefined;
+      const target = action === 'runner' ? state.runnerIds[Number(chord.slice(-1)) - 1] : undefined;
       if (action === 'assign' && !state.canAssign || action === 'runner' && !target) return;
       stop(event); held.add(identity);
       if (event.repeat) return;

@@ -12,6 +12,7 @@ import '../../src/style.css';
 const events = (window as Window & { hubFixtureEvents?: boolean }).hubFixtureEvents === true;
 Object.assign(window, { isTauri: true, __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} },
   __TAURI_INTERNALS__: {
+  metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
   ...(events ? { transformCallback: () => 0 } : {}),
   invoke: async (command: string, args?: { action?: { kind?: string } }) => {
     if (command === 'video_editor' && args?.action?.kind === 'exports') return { jobs: [], revision: 0 };

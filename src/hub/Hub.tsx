@@ -287,9 +287,9 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     allocationPolicy: sessions.entry.allocationPolicy,
     onAllocationPolicy: value => sessions.entry.setAllocationPolicy(value),
     onShortcutsSave: value => {
-      preferences.update({ shortcuts: value });
-      setShortcuts(preferences.value.shortcuts ?? defaultShortcuts);
-      return preferences.issue;
+      if (!preferences.update({ shortcuts: value })) return preferences.issue || t('shortcuts.conflict');
+      setShortcuts(preferences.value.shortcuts!);
+      return '';
     },
     onRetentionDays: value => {
       preferences.update({ hubLogRetentionDays: value });
