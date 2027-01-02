@@ -136,7 +136,7 @@ export function useDesktopNotifications(theme: DesktopToastState['theme'], langu
         ? 'work-completion-url/open-page' : 'desktop-work-popup/completion-url',
         runner: clicked?.runner ?? '', target: failure.evidence ?? 'Chrome',
         expected: 'confirmed-outcome', actual: cause, code,
-        nextAction: code === 'WORK_POPUP_BROWSER_INVOKED' ? 'none' : failure.review ? 'check-conversation' : 'inspect-browser' });
+        nextAction: code === 'WORK_POPUP_BROWSER_OBSERVED' ? 'none' : failure.review ? 'check-conversation' : 'inspect-browser' });
       return;
     }
     const { cards } = currentQueue.current;

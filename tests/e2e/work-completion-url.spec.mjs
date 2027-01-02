@@ -722,10 +722,10 @@ test('a retained destination timeout starts a visible new acquisition on click',
   expect(await page.evaluate(() => window.exportFixture.cards[0].result)).toBeUndefined();
   await page.evaluate(() => window.exportFixture.finishAction());
   await expect(card).toHaveCount(0);
-  expect((await browserLogs(page))[1].actual).toBe('revision send/invoked route/reused delivery/unknown');
+  expect((await browserLogs(page))[1].actual).toBe('revision registration/observed route/reused delivery/unknown');
 });
 
-test('Send Revision closes the visible popup on Send invocation alone and retains uncertain attempts', async ({ page }) => {
+test('Send Revision waits for registration and only rechecks an uncertain submission', async ({ page }) => {
   await transport(page);
   await configure(page);
   await settings(page);
@@ -741,8 +741,10 @@ test('Send Revision closes the visible popup on Send invocation alone and retain
   await expect(card).toBeVisible();
   const requests = () => page.evaluate(() => window.exportFixture.actions.filter(([cmd]) => cmd === 'work_completion_url').length);
   const uncertain = [
+    { outcome: 'interrupted', reason: 'check_conversation', baseline: { window: [1], tab: [2], document: [3], last_user: [987654] },
+      diagnostic: { stage: 'registration', condition: 'not_observed', route: 'reused', timeout: true } },
+    { outcome: 'send_invoked' },
     { outcome: 'completed' },
-    { outcome: 'send_invoked', submission_uncertain: true },
     { outcome: 'interrupted', reason: 'check_conversation',
       diagnostic: { stage: 'revision_entry', condition: 'empty', timeout: false, route: 'reused' } },
     { code: 'WORK_POPUP_BROWSER_SUBMIT', cause: 'Chrome did not confirm Send invocation',
@@ -761,24 +763,33 @@ test('Send Revision closes the visible popup on Send invocation alone and retain
   }
   await page.evaluate(() => {
     window.exportFixture.browserFailure = null;
-    window.exportFixture.browserOutcome = { outcome: 'send_invoked' };
+    window.exportFixture.browserOutcome = { outcome: 'message_registered' };
     window.exportFixture.holdAction = 'work_completion_url';
   });
   await card.click();
   await expect.poll(requests).toBe(uncertain.length + 1);
   await expect(card).toBeVisible();
+  await expect(card.locator('.work-toast-spinner')).toBeVisible();
+  const calls = await page.evaluate(() => window.exportFixture.actions
+    .filter(([cmd]) => cmd === 'work_completion_url').map(([, args]) => args));
+  expect(calls[0].action).toBeUndefined();
+  for (const call of calls.slice(1)) expect(call).toMatchObject({
+    action: 'check_submission', url: conversation, baseline: { window: [1], tab: [2], document: [3], last_user: [987654] },
+  });
   expect(await browserLogs(page)).toHaveLength(uncertain.length);
   await page.evaluate(() => window.exportFixture.finishAction());
   await expect(card).toHaveCount(0);
   expect(await requests()).toBe(uncertain.length + 1);
   const logs = await browserLogs(page);
   expect(logs.map(log => log.nextAction)).toEqual([...Array(uncertain.length).fill('check-conversation'), 'none']);
+  expect(JSON.stringify(logs)).not.toContain('987654');
   expect(logs.map(log => log.actual)).toEqual([
+    'revision registration/not_observed route/reused timeout check_conversation',
     'revision unknown/unknown route/unknown check_conversation',
     'revision unknown/unknown route/unknown check_conversation',
     'revision revision_entry/empty route/reused check_conversation',
     'revision send/unconfirmed route/reused check_conversation',
-    'revision send/invoked route/unknown delivery/unknown',
+    'revision registration/observed route/unknown delivery/unknown',
   ]);
 });
 
@@ -839,7 +850,7 @@ for (const count of [2, 3]) test(`Send Revision keeps ${count} clicked cards vis
     await expect(entry('WORK_POPUP_DISMISSING')).toContainText('remaining/' + (count - index - 1));
     const codes = await page.evaluate(event => window.__nativeFixture.logRecords
       .filter(row => row.target.includes('event/' + event)).map(row => row.code), event);
-    expect(codes).toEqual(['WORK_POPUP_RESERVED', 'WORK_POPUP_EXECUTING', 'WORK_POPUP_BROWSER_INVOKED',
+    expect(codes).toEqual(['WORK_POPUP_RESERVED', 'WORK_POPUP_EXECUTING', 'WORK_POPUP_BROWSER_OBSERVED',
       'WORK_POPUP_SETTLED', 'WORK_POPUP_DISMISSING']);
   }
 });
@@ -1111,6 +1122,7 @@ test('completion URL popup uses click-time originating tab and captured publicat
   await page.evaluate(() => {
     window.exportFixture.holdAction = null;
     window.exportFixture.browserOutcome = { outcome: 'interrupted', reason: 'check_conversation',
+      baseline: { window: [1], tab: [2], document: [3], last_user: [987654] },
       diagnostic: { stage: 'focus', condition: 'lost', route: 'reused', timeout: false } };
     window.exportFixture.finishAction();
   });
@@ -1123,12 +1135,22 @@ test('completion URL popup uses click-time originating tab and captured publicat
   ]);
   await configureUrl(page, projectConversation, 'send-revision');
   await page.evaluate(() => {
+    window.exportFixture.actions = [];
+    window.exportFixture.browserOutcome = null;
+  });
+  await clickAndCheck([copy(revision), activate,
+    ['work_completion_url', { url: conversation, revision, action: 'check_submission',
+      baseline: { window: [1], tab: [2], document: [3], last_user: [987654] } }]]);
+  await togglePopups();
+  await completion(45, revision);
+  const [draftCard] = await cards();
+  await page.evaluate(() => {
     const fixture = window.exportFixture;
     fixture.actions = [];
     fixture.browserFailure = { code: 'WORK_POPUP_BROWSER_DRAFT', cause: 'The conversation already contains a draft' };
   });
   await click();
-  await expect.poll(cards).toEqual([{ ...running, result: { outcome: 'failed', reason: 'existingDraft' } }]);
+  await expect.poll(cards).toEqual([{ ...draftCard, result: { outcome: 'failed', reason: 'existingDraft' } }]);
   await expect.poll(actions).toEqual([copy(revision), activate, browser(projectConversation, revision)]);
   await page.evaluate(() => {
     const fixture = window.exportFixture;
@@ -1138,7 +1160,6 @@ test('completion URL popup uses click-time originating tab and captured publicat
     fixture.activationRejected = { cause: 'SetForegroundWindow returned 0 (a different window still foreground)' };
   });
   await clickAndCheck([copy(revision), activate, browser(projectConversation, revision)]);
-  await togglePopups();
   await expect.poll(() => page.evaluate(() => window.__nativeFixture.logRecords.some(
     record => record.code === 'WORK_POPUP_ACTIVATE_FAILED' && record.actual.includes('SetForegroundWindow returned 0')))).toBe(true);
   await configureUrl(page, conversation, 'send-revision');
@@ -1185,12 +1206,12 @@ test('completion URL popup uses click-time originating tab and captured publicat
     .map(record => record.actual)).toEqual(['revision destination/incomplete route/dispatched timeout']);
   await page.evaluate(() => {
     window.exportFixture.browserFailure = {
-      code: 'WORK_POPUP_BROWSER_SEND_READY', cause: 'private-message', submission_uncertain: true,
-      diagnostic: { stage: 'send', condition: 'not_ready', route: 'dispatched', timeout: true },
+      code: 'WORK_POPUP_BROWSER_READY', cause: 'private-message', submission_uncertain: false,
+      diagnostic: { stage: 'composer', condition: 'not_ready', route: 'dispatched', timeout: true },
     };
   });
   await click();
-  await expect.poll(cards).toMatchObject([{ id: failedCard.id, result: { outcome: 'failed', reason: 'checkConversation' } }]);
+  await expect.poll(cards).toMatchObject([{ id: failedCard.id, result: { outcome: 'failed', reason: 'browserFailed' } }]);
   await page.evaluate(() => {
     window.exportFixture.browserFailure = null;
     window.exportFixture.browserOutcome = { outcome: 'interrupted', reason: 'departed',
@@ -1214,8 +1235,8 @@ test('completion URL popup uses click-time originating tab and captured publicat
   await expect.poll(cards).toMatchObject([{ result: { outcome: 'interrupted', reason: 'browserDeparted' } }]);
   await expect.poll(() => page.evaluate(() => window.exportFixture.action)).toBeNull();
   expect(await actions()).toEqual([...expectedActions, ...failed]);
-  await page.evaluate(() => { window.exportFixture.browserOutcome = { outcome: 'send_invoked',
-    diagnostic: { stage: 'send', condition: 'invoked', timeout: false,
+  await page.evaluate(() => { window.exportFixture.browserOutcome = { outcome: 'message_registered',
+    diagnostic: { stage: 'registration', condition: 'observed', timeout: false,
       route: 'reused', evidence: { phase: 'post', terminal: { check: 'private-check' } } } }; });
   await click();
   await expect.poll(cards).toEqual([]);
@@ -1251,16 +1272,16 @@ test('completion URL popup uses click-time originating tab and captured publicat
   await click();
   await expect.poll(cards).toMatchObject([{ result: { outcome: 'interrupted', reason: 'browserDeparted' } }]);
   await expect.poll(actions).toEqual([activate, browser(ordinary)]);
-  await expect.poll(() => browserLogs(page)).toHaveLength(11);
+  await expect.poll(() => browserLogs(page)).toHaveLength(12);
   const logs = await browserLogs(page);
   const attempts = logs.map(record => record.target.match(/^Chrome event\/([a-z0-9-]+) attempt\/(\d+)/i));
-  expect(attempts.map(match => Number(match[2]))).toEqual([1, 2, 3, 1, 2, 3, 4, 5, 6, 7, 1]);
-  expect(new Set(attempts.map(match => match[1])).size).toBe(3);
-  expect(attempts.slice(3, 10).every(match => match[1] === attempts[3][1])).toBe(true);
-  expect(logs[8].target).toContain('build/ff phase/pre check/empty_host');
-  expect(logs[8].target).toContain('end/1:0:11uuuuuuu0 follow/same/1:1:11u1u1u11u');
-  expect(logs[9]).toMatchObject({ code: 'WORK_POPUP_BROWSER_INVOKED', nextAction: 'none' });
-  expect(logs[9].target).toContain('check/unknown');
+  expect(attempts.map(match => Number(match[2]))).toEqual([1, 2, 1, 2, 1, 2, 3, 4, 5, 6, 7, 1]);
+  expect(new Set(attempts.map(match => match[1])).size).toBe(4);
+  expect(attempts.slice(4, 11).every(match => match[1] === attempts[4][1])).toBe(true);
+  expect(logs[9].target).toContain('build/ff phase/pre check/empty_host');
+  expect(logs[9].target).toContain('end/1:0:11uuuuuuu0 follow/same/1:1:11u1u1u11u');
+  expect(logs[10]).toMatchObject({ code: 'WORK_POPUP_BROWSER_OBSERVED', nextAction: 'none' });
+  expect(logs[10].target).toContain('check/unknown');
   expect(await page.evaluate(async () => {
     const { browserDiagnostic } = await import('/src/hub/workCompletionUrl.ts');
     return browserDiagnostic('revision', { diagnostic: { evidence: { terminal: { document: true },
@@ -1268,10 +1289,10 @@ test('completion URL popup uses click-time originating tab and captured publicat
   })).toContain('follow/unknown/');
   expect(logs.every(record => record.target.length <= 256 && /^[a-z0-9._:/ -]+$/i.test(record.target))).toBe(true);
   expect(logs.slice(-5).map(record => record.actual)).toEqual([
-    'revision send/not_ready route/dispatched timeout check_conversation',
+    'revision composer/not_ready route/dispatched timeout',
     'revision renderer/ambiguous route/dispatched',
     'revision renderer/missing route/reused',
-    'revision send/invoked route/reused delivery/unknown',
+    'revision registration/observed route/reused delivery/unknown',
     'url navigation/identity_mismatch route/reused',
   ]);
   const lifecycle = await page.evaluate(() => window.__nativeFixture.logRecords.filter(
@@ -1293,6 +1314,6 @@ test('completion URL popup uses click-time originating tab and captured publicat
   await home(page);
   await expect(page.locator('.hub-log-message.warning').filter({ hasText: 'revision focus/lost' }))
     .toContainText('check_conversation');
-  await expect(page.locator('.hub-log-message.normal').filter({ hasText: 'revision send/invoked' }).first())
+  await expect(page.locator('.hub-log-message.normal').filter({ hasText: 'revision registration/observed' }).first())
     .toContainText('delivery/unknown');
 });

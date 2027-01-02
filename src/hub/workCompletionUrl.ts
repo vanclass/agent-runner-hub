@@ -1,14 +1,14 @@
 export type WorkCompletionTrigger = 'none' | 'send-revision';
 export type BrowserActionOutcome = { outcome: 'completed'; diagnostic?: unknown }
-  | { outcome: 'send_invoked'; diagnostic?: unknown; reason?: unknown; submission_uncertain?: boolean }
-  | { outcome: 'interrupted'; reason: 'departed' | 'check_conversation'; diagnostic?: unknown };
+  | { outcome: 'message_registered'; diagnostic?: unknown; reason?: unknown; submission_uncertain?: boolean }
+  | { outcome: 'interrupted'; reason: 'departed' | 'check_conversation'; baseline?: unknown; diagnostic?: unknown };
 
 const stages = ['request', 'worker', 'automation', 'direct_launch',
-  'destination', 'navigation', 'renderer', 'composer', 'focus', 'revision_entry', 'send'];
+  'destination', 'navigation', 'renderer', 'composer', 'focus', 'revision_entry', 'send', 'registration'];
 const conditions = ['incomplete', 'rejected', 'unavailable', 'not_found', 'timeout', 'departed',
   'identity_mismatch',
   'editing', 'missing', 'ambiguous', 'navigation_mismatch', 'not_ready', 'action_unavailable', 'generating',
-  'not_acquired', 'lost', 'draft', 'not_observed', 'empty', 'not_enabled', 'unconfirmed'];
+  'not_acquired', 'lost', 'draft', 'not_observed', 'empty', 'not_enabled', 'unconfirmed', 'changed'];
 const browserCodes = ['ORIGIN', 'URL', 'MESSAGE', 'UIA', 'LAUNCH', 'TARGET', 'DOCUMENT', 'READY',
   'FOCUS', 'DRAFT', 'SEND_READY', 'INPUT', 'SUBMIT'].map(code => 'WORK_POPUP_BROWSER_' + code);
 
@@ -19,7 +19,7 @@ function known(value: unknown, allowed: string[]) {
 const checks = ['foreground', 'selection', 'window', 'traversal', 'unique_tab', 'tab', 'address_bar',
   'documents', 'empty_host', 'empty_set', 'ancillary_only', 'editing', 'conversation', 'address', 'page',
   'unique_page', 'document', 'composer', 'editor', 'ready', 'focus', 'set_focus', 'draft', 'buttons',
-  'entry', 'content', 'invoke', 'enabled', 'pattern'];
+  'entry', 'content', 'invoke', 'enabled', 'pattern', 'registration'];
 
 function observation(input: unknown) {
   if (!input || typeof input !== 'object') return 'unknown';
@@ -47,12 +47,12 @@ function revisionEvidence(detail?: Record<string, unknown>) {
 }
 
 // Only closed vocabulary reaches Hub Log, including when the bridge rejects with arbitrary data.
-export function invocationDiagnostic(value: Extract<BrowserActionOutcome, { outcome: 'send_invoked' }>) {
+export function registrationDiagnostic(value: Extract<BrowserActionOutcome, { outcome: 'message_registered' }>) {
   const detail = value.diagnostic as Record<string, unknown> | undefined;
   const route = known(detail?.route, ['dispatched', 'reused']);
   return {
-    operation: 'completion-url', code: 'WORK_POPUP_BROWSER_INVOKED',
-    cause: `revision send/invoked route/${route} delivery/unknown`, evidence: revisionEvidence(detail),
+    operation: 'completion-url', code: 'WORK_POPUP_BROWSER_OBSERVED',
+    cause: `revision registration/observed route/${route} delivery/unknown`, evidence: revisionEvidence(detail),
   };
 }
 

@@ -1042,7 +1042,7 @@
     "interrupted": "Interrupted",
     "failed": "Action Failed",
     "browserDeparted": "The Chrome window, tab, or page was left or closed.",
-    "checkConversation": "Check the conversation before retrying. Submission could not be confirmed.",
+    "checkConversation": "Check the conversation. If the revision is missing, send it manually. Retry only checks for the message.",
     "existingDraft": "The conversation already contains a draft. Review it before retrying.",
     "browserFailed": "Chrome could not finish the action. See the Hub log for details.",
     "clipboardFailed": "Could not copy the revision.",

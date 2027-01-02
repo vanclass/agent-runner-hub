@@ -8,7 +8,7 @@ import type { RunnerView } from './model';
 import type { HubPreferences } from './preferences';
 import type { RunnerSessions } from './RunnerSessions';
 import { runModeLabel } from './runModeLabel';
-import { browserDiagnostic, invocationDiagnostic, type BrowserActionOutcome } from './workCompletionUrl';
+import { browserDiagnostic, registrationDiagnostic, type BrowserActionOutcome } from './workCompletionUrl';
 
 const source = 'runner-work';
 
@@ -25,6 +25,7 @@ export function useWorkNotificationPopups(dismiss: DesktopNotificationQueue['dis
     const completion = category === 'workCompleted';
     const { preparation, operation } = work;
     let failedDestination: string | undefined;
+    let pending: { url: string; baseline?: unknown } | undefined;
     const notice: DesktopNotification = {
       id: JSON.stringify(['work', tabId, eventId]),
       source,
@@ -70,7 +71,8 @@ export function useWorkNotificationPopups(dismiss: DesktopNotificationQueue['dis
               report({ operation: 'copy-revision', code: 'WORK_POPUP_CLIPBOARD_FAILED', cause: 'Clipboard write rejected' });
             }
           }
-          const url = (!sendRevision || !clipboardFailed) ? destination : undefined;
+          const check = sendRevision ? pending : undefined;
+          const url = (!sendRevision || !clipboardFailed) ? check?.url ?? destination : undefined;
           if (desktopWorkActivateHub && isCurrent()) {
             try {
               await invoke('activate_hub');
@@ -97,25 +99,34 @@ export function useWorkNotificationPopups(dismiss: DesktopNotificationQueue['dis
             try {
               const result = await invoke<BrowserActionOutcome>('work_completion_url', {
                 url, revision: sendRevision,
-                ...(retry ? { action: 'retry_acquisition' } : {}),
+                ...(check ? { action: 'check_submission', baseline: check.baseline }
+                  : retry ? { action: 'retry_acquisition' } : {}),
               });
               if (!sendRevision && result?.outcome === 'completed') return localResult;
-              if (sendRevision && result?.outcome === 'send_invoked' && !result.reason && !result.submission_uncertain) {
-                report(invocationDiagnostic(result));
+              if (sendRevision && result?.outcome === 'message_registered' && !result.reason && !result.submission_uncertain) {
+                report(registrationDiagnostic(result));
                 return { outcome: 'completed' };
               }
               const diagnostic = browserDiagnostic(action, result, true);
-              if (!diagnostic.review) rememberAcquisition(result?.diagnostic);
+              if (sendRevision && diagnostic.review && !pending) {
+                pending = { url, baseline: result?.outcome === 'interrupted' ? result.baseline : undefined };
+              }
+              if (!diagnostic.review && !check) rememberAcquisition(result?.diagnostic);
               report(diagnostic);
               return { outcome: 'interrupted', reason: diagnostic.review ? 'checkConversation' : 'browserDeparted' };
             } catch (failure) {
-              report(browserDiagnostic(action, failure, false));
+              const diagnostic = browserDiagnostic(action, failure, false);
+              report(diagnostic);
               let reason: 'browserFailed' | 'existingDraft' | 'checkConversation' = 'browserFailed';
               if (failure && typeof failure === 'object' && 'code' in failure && typeof failure.code === 'string'
                 && 'cause' in failure && typeof failure.cause === 'string') {
                 if (failure.code === 'WORK_POPUP_BROWSER_DRAFT') reason = 'existingDraft';
                 if ('submission_uncertain' in failure && failure.submission_uncertain === true) reason = 'checkConversation';
                 if (reason === 'browserFailed' && 'diagnostic' in failure) rememberAcquisition(failure.diagnostic);
+              }
+              if (sendRevision && (check || diagnostic.review || diagnostic.code === 'WORK_POPUP_BROWSER_FAILED')) {
+                pending ??= { url };
+                reason = 'checkConversation';
               }
               return { outcome: 'failed', reason };
             }

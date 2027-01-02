@@ -1,4 +1,6 @@
 mod primary;
+mod registration;
+pub use registration::Baseline;
 pub(crate) use primary::track_chrome_windows;
 
 use super::{conversation, web_url, BrowserActionOutcome, BrowserFailure};
@@ -605,7 +607,7 @@ impl Automation {
 
     // The outer failure follows the polling rules. Ambiguity is terminal
     // even though it is not a destination interruption.
-    fn observe_send(&self, destination: &Destination, composer: Composer, saw_content: &mut bool, obs: &mut Observation)
+    fn observe_send(&self, destination: &Destination, composer: Composer, revision: &str, saw_content: &mut bool, obs: &mut Observation)
         -> Result<Result<IUIAutomationInvokePattern, BrowserFailure>, BrowserFailure> {
         let (document, edit, pattern) = composer;
         check_focus(&edit, obs)?;
@@ -615,6 +617,7 @@ impl Automation {
         if !content {
             return if *saw_content { Err(BrowserFailure::interrupt("revision_entry", "empty")) } else { Err(INPUT_NOT_OBSERVED) };
         }
+        require_revision(&pattern, revision)?;
         *saw_content = true;
         obs.check = "buttons";
         let buttons = self.enabled_send(&document).map_err(|_| BrowserFailure::interrupt("send", "incomplete"))?;
@@ -627,10 +630,7 @@ impl Automation {
         let invoke = unsafe { button.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) }
             .map_err(|_| SEND_NOT_READY)?;
         obs.check = "content";
-        if !composer_has_content(&edit, &pattern)
-            .map_err(|_| BrowserFailure::interrupt("revision_entry", "incomplete"))? {
-            return Err(BrowserFailure::interrupt("revision_entry", "empty"));
-        }
+        require_revision(&pattern, revision)?;
         obs.check = "enabled";
         let enabled = unsafe { button.CurrentIsEnabled() }.ok().map(|value| value.as_bool());
         require_match(enabled, "not_enabled").map_err(|why| BrowserFailure::interrupt("send", why))?;
@@ -978,9 +978,12 @@ fn confirm_open(uia: &Automation, destination: &Destination, url: &Url) -> Resul
     })
 }
 
-pub(super) fn run(url: &Url, action: Option<super::BrowserAction>, revision: Option<&str>)
+pub(super) fn run(url: &Url, action: Option<super::BrowserAction>, revision: Option<&str>, baseline: Option<Baseline>)
     -> Result<BrowserActionOutcome, BrowserFailure> {
     let uia = Automation::connect().map_err(|_| UIA_FAILED)?;
+    if action == Some(super::BrowserAction::CheckSubmission) || baseline.is_some() {
+        return registration::recheck(&uia, url, revision, baseline).or_else(|failure| failure.finish("reused"));
+    }
     // Placement is a preference. Only select existing tabs in a window we activated.
     let primary = uia.primary_window().filter(|(hwnd, _)| {
         activate_window(*hwnd, Instant::now() + ACTIVATION_WAIT)
@@ -1167,8 +1170,17 @@ fn attach_failure(mut failure: BrowserFailure, mut evidence: Evidence,
 fn submit(uia: &Automation, mut target: SubmissionTarget<'_>, revision: &str, route: &'static str)
     -> Result<BrowserActionOutcome, BrowserFailure> {
     let mut evidence = Evidence { phase: "pre", ..Default::default() };
-    match prepare_submission(uia, &mut target, revision, &mut evidence) {
-        Ok(send) => activate_send(&send, route, evidence),
+    let mut baseline = None;
+    match prepare_submission(uia, &mut target, revision, &mut evidence, &mut baseline) {
+        Ok(send) => {
+            let before = baseline.ok_or_else(|| BrowserFailure::interrupt("registration", "missing").after_entry())?;
+            evidence.terminal.check = "invoke";
+            if unsafe { send.Invoke() }.is_err() {
+                return Ok(uncertain(BrowserFailure::interrupt("send", "unconfirmed"), route, evidence, Some(before)));
+            }
+            Ok(registration::confirm(uia, &target.destination, target.url, revision, before, route, evidence))
+        }
+        Err(failure) if failure.submission_uncertain => Ok(uncertain(failure, route, evidence, baseline)),
         Err(failure) => Err(attach_failure(failure, evidence, || {
             // The per-command client is discarded on return. No automation follows this read.
             let mut follow = target.snapshot();
@@ -1180,11 +1192,12 @@ fn submit(uia: &Automation, mut target: SubmissionTarget<'_>, revision: &str, ro
     }
 }
 
-fn prepare_submission(uia: &Automation, target: &mut SubmissionTarget<'_>, revision: &str, evidence: &mut Evidence)
+fn prepare_submission(uia: &Automation, target: &mut SubmissionTarget<'_>, revision: &str,
+    evidence: &mut Evidence, baseline: &mut Option<Baseline>)
     -> Result<IUIAutomationInvokePattern, BrowserFailure> {
     let mut focus_requested = false;
     let deadline = Instant::now() + COMPOSER_WAIT;
-    let (pattern, has_draft) = wait_for_submission("composer", deadline, || {
+    let (_, has_draft) = wait_for_submission("composer", deadline, || {
         let current = target.composer(uia, evidence, ComposerBinding::Preparing(&mut focus_requested))?;
         let edit = &current.1;
         uia.conversation_ready(edit)?;
@@ -1237,9 +1250,16 @@ fn prepare_submission(uia: &Automation, target: &mut SubmissionTarget<'_>, revis
 
     evidence.last = Some(evidence.terminal);
     evidence.terminal.check = if has_draft { "draft" } else { "entry" };
-    enter_revision(&pattern, has_draft, revision)?;
+    if has_draft { return Err(HAS_DRAFT); }
+    evidence.terminal.check = "registration";
+    *baseline = Some(Baseline::capture(uia, target).ok_or(NOT_READY.at("registration", "unavailable"))?);
+    let (_, edit, pattern) = target.composer(uia, evidence, ComposerBinding::Entered)?;
+    check_focus(&edit, &mut evidence.terminal)?;
+    let draft = composer_has_content(&edit, &pattern)?;
+    evidence.terminal.check = "entry";
+    enter_revision(&pattern, draft, revision)?;
     evidence.phase = "post";
-    ready_send(uia, target, evidence).map_err(BrowserFailure::after_entry)
+    ready_send(uia, target, revision, evidence).map_err(BrowserFailure::after_entry)
 }
 
 fn enter_revision(pattern: &IUIAutomationValuePattern, has_draft: bool, revision: &str)
@@ -1262,12 +1282,12 @@ fn composer_has_content(edit: &IUIAutomationElement, pattern: &IUIAutomationValu
     Ok(!empty_composer(&text, || range))
 }
 
-fn ready_send(uia: &Automation, target: &mut SubmissionTarget<'_>, evidence: &mut Evidence)
+fn ready_send(uia: &Automation, target: &mut SubmissionTarget<'_>, revision: &str, evidence: &mut Evidence)
     -> Result<IUIAutomationInvokePattern, BrowserFailure> {
     let mut saw_content = false;
     wait_for_submission("send", Instant::now() + SEND_WAIT, || {
         let composer = target.composer(uia, evidence, ComposerBinding::Entered)?;
-        let result = uia.observe_send(&target.destination, composer, &mut saw_content, &mut evidence.terminal);
+        let result = uia.observe_send(&target.destination, composer, revision, &mut saw_content, &mut evidence.terminal);
         if evidence.terminal.focus == Some(true) && evidence.terminal.check != "focus" {
             if let Some(last) = &mut evidence.last { last.focus = Some(true); }
         }
@@ -1275,27 +1295,17 @@ fn ready_send(uia: &Automation, target: &mut SubmissionTarget<'_>, evidence: &mu
     })?
 }
 
-fn activate_send(send: &IUIAutomationInvokePattern, route: &'static str, mut evidence: Evidence)
-    -> Result<BrowserActionOutcome, BrowserFailure> {
-    evidence.terminal.check = "invoke";
-    invocation_outcome(unsafe { send.Invoke() }, route, evidence)
+fn require_revision(pattern: &IUIAutomationValuePattern, revision: &str) -> Result<(), BrowserFailure> {
+    let content = unsafe { pattern.CurrentValue() }
+        .map_err(|_| BrowserFailure::interrupt("revision_entry", "incomplete"))?;
+    if content == revision { Ok(()) } else { Err(BrowserFailure::interrupt("revision_entry", "changed")) }
 }
 
-fn invocation_outcome(result: windows::core::Result<()>, route: &'static str, evidence: Evidence)
-    -> Result<BrowserActionOutcome, BrowserFailure> {
-    match result {
-        Ok(()) => Ok(BrowserActionOutcome::SendInvoked { diagnostic: super::Diagnostic {
-            build: super::BUILD, stage: "send", condition: "invoked", route, timeout: false,
-            evidence: Some(Box::new(evidence)),
-        }}),
-        Err(_) => {
-            let mut failure = BrowserFailure::new(
-                "WORK_POPUP_BROWSER_SUBMIT", "Chrome did not confirm Send invocation",
-            ).at("send", "unconfirmed").after_entry().with_route(route);
-            failure.diagnostic.evidence = Some(Box::new(evidence));
-            Err(failure)
-        }
-    }
+fn uncertain(failure: BrowserFailure, route: &'static str, evidence: Evidence, baseline: Option<Baseline>)
+    -> BrowserActionOutcome {
+    let mut diagnostic = failure.with_route(route).diagnostic;
+    diagnostic.evidence = Some(Box::new(evidence));
+    BrowserActionOutcome::Interrupted { reason: super::Interruption::CheckConversation, diagnostic, baseline }
 }
 
 #[cfg(test)]
@@ -1421,7 +1431,7 @@ mod tests {
             wait(deadline, || (selected(&destination.tab.selection) == Some(false)).then_some(()))
                 .expect("fixture switched tabs");
             let mut target = SubmissionTarget { destination, url: &url, document: Some(page), editor: Some(edit) };
-            let failure = ready_send(&uia, &mut target, &mut Evidence::default()).map_err(BrowserFailure::after_entry).unwrap_err();
+            let failure = ready_send(&uia, &mut target, REVISION, &mut Evidence::default()).map_err(BrowserFailure::after_entry).unwrap_err();
             assert!(failure.interrupted && failure.submission_uncertain);
             assert_eq!(failure.diagnostic.condition, "departed");
             return;
@@ -1438,7 +1448,7 @@ mod tests {
             return;
         }
         let mut seen = false;
-        let mut observe = || uia.observe_send(&destination, verify(), &mut seen, &mut Observation::default());
+        let mut observe = || uia.observe_send(&destination, verify(), REVISION, &mut seen, &mut Observation::default());
         if case == "disabled" {
             assert_eq!(observe().unwrap_err().diagnostic.condition, "not_ready");
             assert!(seen);
@@ -1454,8 +1464,7 @@ mod tests {
         assert_eq!(value(&edit).as_deref(), Some(REVISION));
         check_focus(&edit, &mut Observation::default()).unwrap();
         destination.active().unwrap();
-        let outcome = activate_send(&send, "reused", Evidence { phase: "post", ..Default::default() }).unwrap();
-        assert!(matches!(outcome, BrowserActionOutcome::SendInvoked { .. }));
+        unsafe { send.Invoke() }.unwrap();
         eprintln!("exact value and Invoke complete panel={panel}");
     }
 
@@ -1823,25 +1832,14 @@ mod tests {
     }
 
     #[test]
-    fn invoke_result_alone_settles_send_without_another_browser_read() {
+    fn uncertain_invocation_cannot_complete_a_revision() {
         use super::*;
-        let evidence = || Evidence { phase: "post", terminal: Observation {
-            check: "invoke", ..Default::default()
-        }, ..Default::default() };
-        let success = invocation_outcome(Ok(()), "reused", evidence()).unwrap();
-        let receipt = serde_json::to_value(success).unwrap();
-        assert_eq!(receipt["outcome"], "send_invoked");
-        assert_eq!(receipt["diagnostic"]["stage"], "send");
-        assert_eq!(receipt["diagnostic"]["condition"], "invoked");
-        assert_eq!(receipt["diagnostic"]["evidence"]["terminal"]["check"], "invoke");
-        assert!(receipt.get("delivered").is_none());
-
-        let failed = invocation_outcome(Err(windows::core::Error::empty()), "dispatched", evidence()).unwrap_err();
-        assert_eq!(failed.code, "WORK_POPUP_BROWSER_SUBMIT");
-        assert!(failed.submission_uncertain && !failed.interrupted);
-        assert_eq!(failed.diagnostic.condition, "unconfirmed");
-        assert_eq!(failed.diagnostic.route, "dispatched");
-        assert_eq!(failed.diagnostic.evidence.unwrap().terminal.check, "invoke");
+        let outcome = uncertain(BrowserFailure::interrupt("send", "unconfirmed"), "dispatched",
+            Evidence { phase: "post", ..Default::default() }, None);
+        let receipt = serde_json::to_value(outcome).unwrap();
+        assert_eq!(receipt["outcome"], "interrupted");
+        assert_eq!(receipt["reason"], "check_conversation");
+        assert_eq!(receipt["diagnostic"]["condition"], "unconfirmed");
     }
 
     #[test]

@@ -91,8 +91,8 @@ export async function exportTransport(page, transport) {
         }
         if (command === 'work_completion_url') {
           if (fixture.browserFailure) throw fixture.browserFailure;
-          return fixture.browserOutcome ?? (args.revision ? { outcome: 'send_invoked',
-            diagnostic: { stage: 'send', condition: 'invoked', route: 'reused', timeout: false },
+          return fixture.browserOutcome ?? (args.revision ? { outcome: 'message_registered',
+            diagnostic: { stage: 'registration', condition: 'observed', route: 'reused', timeout: false },
           } : { outcome: 'completed' });
         }
         return;

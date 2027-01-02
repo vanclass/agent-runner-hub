@@ -6,6 +6,7 @@ pub(crate) use chrome::track_chrome_windows;
 pub enum BrowserAction {
     OpenNewTab,
     RetryAcquisition,
+    CheckSubmission,
 }
 
 use tauri::async_runtime::{spawn_blocking, Mutex};
@@ -17,8 +18,10 @@ static BROWSER_ACTION: Mutex<()> = Mutex::const_new(());
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum BrowserActionOutcome {
     Completed,
-    SendInvoked { diagnostic: Diagnostic },
-    Interrupted { reason: Interruption, diagnostic: Diagnostic },
+    MessageRegistered { diagnostic: Diagnostic },
+    Interrupted { reason: Interruption, diagnostic: Diagnostic,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        baseline: Option<chrome::Baseline> },
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -31,7 +34,7 @@ pub enum Interruption {
 // A source fingerprint distinguishes adapter builds even when the package version is unchanged.
 const BUILD: u32 = {
     let bytes = concat!(env!("CARGO_PKG_VERSION"), include_str!("work_completion_url.rs"),
-        include_str!("work_completion_url/chrome.rs")).as_bytes();
+        include_str!("work_completion_url/chrome.rs"), include_str!("work_completion_url/chrome/registration.rs")).as_bytes();
     let mut hash = 2166136261u32;
     let mut index = 0;
     while index < bytes.len() {
@@ -86,7 +89,7 @@ impl BrowserFailure {
         let failure = self.with_route(route);
         if !failure.interrupted { return Err(failure); }
         let reason = if failure.submission_uncertain { Interruption::CheckConversation } else { Interruption::Departed };
-        Ok(BrowserActionOutcome::Interrupted { reason, diagnostic: failure.diagnostic })
+        Ok(BrowserActionOutcome::Interrupted { reason, diagnostic: failure.diagnostic, baseline: None })
     }
 
     fn with_route(mut self, route: &'static str) -> Self {
@@ -106,12 +109,13 @@ pub async fn work_completion_url<R: Runtime>(
     url: String,
     revision: Option<String>,
     action: Option<BrowserAction>,
+    baseline: Option<chrome::Baseline>,
 ) -> Result<BrowserActionOutcome, BrowserFailure> {
     if window.label() != "main" {
         return Err(BrowserFailure::new("WORK_POPUP_BROWSER_ORIGIN", "Expected the Hub main window"));
     }
     let url = validate_request(&url, revision.as_deref(), action)?;
-    run_browser_action(move || chrome::run(&url, action, revision.as_deref())).await
+    run_browser_action(move || chrome::run(&url, action, revision.as_deref(), baseline)).await
 }
 
 fn validate_request(url: &str, revision: Option<&str>, action: Option<BrowserAction>)

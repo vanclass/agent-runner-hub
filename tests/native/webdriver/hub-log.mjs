@@ -51,7 +51,7 @@ async function projectedEvents() {
     optimizeDeps: { noDiscovery: true } });
   try {
     const { createHubLogCapture, captureProjectResults } = await vite.ssrLoadModule('/src/hub/HubLogCapture.ts');
-    const { invocationDiagnostic } = await vite.ssrLoadModule('/src/hub/workCompletionUrl.ts');
+    const { registrationDiagnostic } = await vite.ssrLoadModule('/src/hub/workCompletionUrl.ts');
     const rows = [], log = { start() {}, record(event) { rows.push(event); } };
     const view = { id: 'one', name: '러너', status: 'running', detail: { key: 'runner.title',
       values: { code: 'A'.repeat(128), cause: { key: 'runner.failed', values: { code: 'B'.repeat(128) } } } } };
@@ -78,7 +78,7 @@ async function projectedEvents() {
     captureProjectResults(log)({ project: '한글', operationId: 'op', effect: 'settings', outcome: 'failed',
       guidance: 'PRIVATE!', code: 'SETTINGS_FAILED' });
     const sample = { raw: 1, eligible: 1, check: 'invoke', document: true };
-    const send = invocationDiagnostic({ outcome: 'send_invoked', diagnostic: { route: 'dispatched', build: 42,
+    const send = registrationDiagnostic({ outcome: 'message_registered', diagnostic: { route: 'dispatched', build: 42,
       evidence: { phase: 'post', last: sample, terminal: sample }, url: 'PRIVATE!' } });
     rows.push({ ...rows[0], operation: 'desktop-work-popup/completion-url', actual: send.cause, code: send.code,
       target: 'Chrome event/00000000-0000-4000-8000-000000000000 attempt/1 at/1234567890123 ' + send.evidence, nextAction: 'none' });

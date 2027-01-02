@@ -1042,7 +1042,7 @@
     "interrupted": "중단됨",
     "failed": "처리 실패",
     "browserDeparted": "Chrome 창, 탭 또는 페이지에서 벗어났거나 닫혔습니다.",
-    "checkConversation": "전송 여부를 확인할 수 없습니다. 다시 시도하기 전에 대화를 확인하세요.",
+    "checkConversation": "대화를 확인하세요. 리비전이 없으면 직접 전송하세요. 다시 시도하면 메시지만 확인합니다.",
     "existingDraft": "대화에 작성 중인 메시지가 있습니다. 다시 시도하기 전에 확인하세요.",
     "browserFailed": "Chrome에서 작업을 마치지 못했습니다. 자세한 내용은 Hub 로그를 확인하세요.",
     "clipboardFailed": "리비전을 복사하지 못했습니다.",
