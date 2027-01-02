@@ -2,12 +2,13 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { defineNativeCase } from '../../../tools/native-probe/case.mjs';
+import { defineNativeCase, UnverifiedObservation } from '../../../tools/native-probe/case.mjs';
+import { noActivation } from '../../../tools/native-probe/observations.mjs';
 import { HubActions } from './hub-actions.mjs';
 import { commandMs, subagentCompletionMs } from '../../../tools/native-probe/limits.mjs';
 import { readyInstalledHub, visibleConnection, stopWatching } from './runner-flow.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
-import { prepareRunnerToast, verifyRunnerToast } from './desktop-work-toasts.mjs';
+import { prepareRunnerToast, verifyRunnerToast, zOrderFixture } from './desktop-work-toasts.mjs';
 import { bundledSoundNames, fixtureWav, readBundledSound } from '../../fixtures/notification-audio.mjs';
 import { subagentNotifications } from '../../fixtures/subagent-notifications.mjs';
 
@@ -88,7 +89,9 @@ export const subagentBindingCase = runnerRoot => defineNativeCase({
 
 export const issueInterruptionCase = (runnerRoot, source) => defineNativeCase({
   id: 'issue-interruption-events',
-  presentation: 'nonactivating',
+  // Only the explicit card clicks may activate the main window.
+  presentation: 'focus-required',
+  async settle() { return { input: 'WebDriver only', work: 'controlled observations only' }; },
   async ready(browser, { profile }) {
     if (!runnerRoot && source) {
       const { stageProducer } = await import('./issue-sidebar-lifecycle.mjs');
@@ -98,8 +101,7 @@ export const issueInterruptionCase = (runnerRoot, source) => defineNativeCase({
     await readyInstalledHub(browser, runnerRoot);
     await prepareSoundFiles(browser, profile);
   },
-  async run() {},
-  async observe(browser) {
+  async run(browser, { pid, hwnd, snapshot }) {
     const hub = new HubActions(browser);
     await hub.addRunner();
     const { session, generation, tab } = await visibleConnection(browser, runnerRoot, subagentCompletionMs);
@@ -127,12 +129,25 @@ export const issueInterruptionCase = (runnerRoot, source) => defineNativeCase({
           const card = [...document.querySelectorAll('.work-toast-card')].find(node => node.dataset.card === id);
           return !card || card.classList.contains('dismissing') || !!card.dataset.outcome;
         }, id), 'Popup activation did not settle', commandMs);
+        if (await hub.dom.state('.work-toast-card[data-outcome]')) {
+          await hub.dom.dispatch('.work-toast-card[data-outcome]', 'auxclick', { button: 1 }, 'MouseEvent');
+        }
       } finally {
         await browser.switchToWindow('main');
       }
       await hub.wait(async () => await windowState('visible') && !await windowState('minimized')
         && await browser.execute(tab => document.querySelector('.runner-row.active')?.dataset.runnerId === tab, tab),
       'The popup did not restore its originating Runner', commandMs);
+      const after = await snapshot();
+      const failures = await browser.execute(async () => {
+        const { records } = await window.__TAURI_INTERNALS__.invoke('hub_log',
+          { request: { retentionDays: 30, event: null } });
+        return records.filter(entry => entry.code === 'WORK_POPUP_ACTIVATE_FAILED');
+      });
+      const recent = failures.slice(failureCount);
+      failureCount = failures.length;
+      phases.push({ stage: 'click', foreground: after.foreground, tab, hwnd, failures: recent });
+      console.log(JSON.stringify(phases.at(-1)));
     }
     async function send(event, activity, incident = 0, groups = []) {
       const work = { observation_id: 'terminal:1', origin: 'terminal', submission_request_id: null,
@@ -148,34 +163,96 @@ export const issueInterruptionCase = (runnerRoot, source) => defineNativeCase({
       await hub.wait(() => hub.dom.state('.runner-row.active .status-dot.' + activity),
         'Missing ' + activity + ' marker', commandMs);
     }
+    const fixture = await zOrderFixture();
+    const phases = [];
+    let failureCount = 0;
+    let expected, popupHwnd;
+    async function checkpoint(stage, visible, minimized, shown) {
+      const main = await snapshot();
+      const input = await fixture.request('input');
+      const toast = shown === undefined ? undefined : (await fixture.request(`find ${pid} ${hwnd}`)).hwnd;
+      const state = toast && await fixture.request('observe ' + toast);
+      const phase = { stage, at: new Date().toISOString(), input, visible: main.visible,
+        minimized: await windowState('minimized'), toast, shown: state?.visible, firstActivation: main.firstActivation };
+      phases.push(phase);
+      console.log(JSON.stringify(phase));
+      assert.equal(main.hwnd, hwnd);
+      assert.equal(main.visible, visible);
+      assert.equal(phase.minimized, minimized);
+      assert.equal(main.foreground, expected.foreground,
+        JSON.stringify({ stage, expected, observed: input, foreground: main.foreground, firstActivation: main.firstActivation }));
+      assert.deepEqual(input, expected);
+      if (state) {
+        popupHwnd ??= toast;
+        assert.equal(toast, popupHwnd);
+        assert.equal(state.foreground, input.foreground);
+        assert.equal(state.visible, shown);
+        assert.ok(state.noactivate && state.topmost && !state.foregroundIsPopup);
+      }
+    }
     try {
       await send(1, 'running');
+      const control = await fixture.request('show input 0 1 40 40 280 120');
+      // Windows can refuse the fixture. Pin the actual independent input owner in either case.
+      expected = await fixture.request('input');
+      phases.push({ stage: 'independent window', control, expected });
+      console.log(JSON.stringify(phases.at(-1)));
+      assert.ok(expected.foreground && expected.focus && expected.pid !== pid && expected.active === expected.foreground,
+        'Independent foreground with keyboard focus unavailable');
+      await checkpoint('before creation', true, false);
       await send(2, 'suspended', 2);
+      await checkpoint('first delivery', true, false);
       await hub.wait(() => playback(1), 'First interruption sound', commandMs);
       const first = await card(1);
       await send(3, 'suspended', 2);
       await card(1);
       assert.equal(await starts(), 2); // Includes selector preview.
+      await checkpoint('repeated incident', true, false, true);
+      await browser.switchToWindow('desktop-notifications');
+      try {
+        assert.equal(await hub.dom.dispatch('.work-toast-card', 'auxclick', { button: 1 }, 'MouseEvent'), false);
+      } finally {
+        await browser.switchToWindow('main');
+      }
       await send(4, 'running');
+      const hidden = () => hub.wait(async () => !(await browser.execute(() =>
+        window.__TAURI_INTERNALS__.invoke('plugin:window|is_visible', { label: 'desktop-notifications' }))),
+      'Dismissed interruption did not hide', commandMs);
+      await hidden();
+      await checkpoint('retired', true, false, false);
       await browser.minimizeWindow();
       await hub.wait(() => windowState('minimized'), 'Window did not minimize');
+      const minimizedVisible = (await snapshot()).visible;
+      await checkpoint('before reuse', minimizedVisible, true, false);
       await send(5, 'mixed', 5);
       await hub.wait(() => playback(2), 'Second interruption sound', commandMs);
       const second = await card(2);
       assert.equal(second.main.minimized, true);
       assert.equal(await starts(), 3);
+      await checkpoint('reused', minimizedVisible, true, true);
+      noActivation(await snapshot());
       await activate();
       await send(6, 'running');
       await hub.settings.edit('closeBehavior', 'tray');
       await browser.closeWindow();
       await hub.wait(async () => !await windowState('visible'), 'Window did not hide to tray');
+      await hidden();
+      const priorActivation = (await snapshot()).firstActivation;
+      if (priorActivation) assert.equal(priorActivation.hwnd, hwnd, 'Only the main Hub may activate on click');
+      expected = await fixture.request('input');
+      assert.ok(expected.foreground && expected.focus && expected.pid !== pid && expected.active === expected.foreground,
+        'Independent foreground after hiding unavailable');
+      await checkpoint('before stack', false, false, false);
       await send(9, 'suspended', 9, [['B3-D', 9], ['', 8]]);
       await hub.wait(() => playback(4), 'Both scoped sounds must finish', commandMs);
       const parallel = await card(4, 2);
       assert.equal(parallel.main.visible, false);
+      await checkpoint('stack', false, false, true);
       await send(10, 'mixed', 8, [['', 8]]);
       await card(3, 2);
       assert.equal(await starts(), 5);
+      await checkpoint('updated stack', false, false, true);
+      if (!priorActivation) noActivation(await snapshot());
       await activate();
       if (source) {
         await hub.addRunner();
@@ -189,9 +266,26 @@ export const issueInterruptionCase = (runnerRoot, source) => defineNativeCase({
         assert.equal(sound.duration, (await playback(0)).duration);
         assert.ok(sound.duration > 0 && sound.elapsed >= sound.duration && sound.state === 'running');
       }
-      return { first, second, parallel, soundName, sounds, source: 'controlled Work on the mounted session',
+      const clicks = phases.filter(phase => phase.stage === 'click');
+      const denied = [];
+      for (const click of clicks) {
+        if (click.foreground !== hwnd && click.failures.length === 1 &&
+          click.failures[0].actual.startsWith('SetForegroundWindow returned 0')) {
+          denied.push(click);
+          continue;
+        }
+        assert.deepEqual(click.failures, []);
+        assert.equal(click.foreground, hwnd, 'Explicit interruption click did not activate the Hub');
+      }
+      if (denied.length) {
+        // WebDriver DOM clicks exercise IPC but do not confer native foreground eligibility.
+        throw new UnverifiedObservation('Windows refused foreground after WebDriver click: ' +
+          JSON.stringify({ phases, first, second, parallel, soundName, sounds }));
+      }
+      return { phases, first, second, parallel, soundName, sounds, source: 'controlled Work on the mounted session',
         output: 'Unmodified WebView audio destination', audibleOutput: 'unobserved' };
     } finally {
+      await fixture.close();
       await stopWatching(browser);
     }
   },

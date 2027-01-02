@@ -91,11 +91,30 @@ public static class ToastZOrder {
   [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT point);
   [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [StructLayout(LayoutKind.Sequential)] struct GuiThread {
+    public int size, flags;
+    public IntPtr active, focus, capture, menu, move, caret;
+    public RECT caretRect;
+  }
+  [DllImport("user32.dll", SetLastError=true)] static extern bool GetGUIThreadInfo(uint thread, ref GuiThread info);
+  static string InputState() {
+    var foreground = GetForegroundWindow();
+    uint pid;
+    var thread = GetWindowThreadProcessId(foreground, out pid);
+    var info = new GuiThread { size = Marshal.SizeOf(typeof(GuiThread)) };
+    if (!GetGUIThreadInfo(thread, ref info))
+      throw new Exception("GetGUIThreadInfo failed: " + Marshal.GetLastWin32Error());
+    return "{\"foreground\":" + Hex(foreground) + ",\"pid\":" + pid + ",\"thread\":" + thread
+      + ",\"active\":" + Hex(info.active) + ",\"focus\":" + Hex(info.focus)
+      + ",\"deactivations\":" + covers["input"].Deactivations + "}";
+  }
   [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
   [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
   [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr hwnd);
   class Cover : Form {
     public bool Quiet;
+    public int Deactivations;
+    protected override void OnDeactivate(EventArgs e) { Deactivations++; base.OnDeactivate(e); }
     protected override bool ShowWithoutActivation { get { return Quiet; } }
   }
   static readonly Dictionary<string, Cover> covers = new Dictionary<string, Cover>();
@@ -139,9 +158,11 @@ public static class ToastZOrder {
   }
   static string Activate(string name, bool activate) {
     var hwnd = covers[name].Handle;
-    if (activate) { covers[name].Activate(); SetForegroundWindow(hwnd); }
+    bool accepted = false;
+    if (activate) { covers[name].Activate(); accepted = SetForegroundWindow(hwnd); }
     else SetWindowPos(hwnd, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
-    return "{\"hwnd\":" + Hex(hwnd) + ",\"foreground\":" + (GetForegroundWindow() == hwnd ? "true" : "false") + "}";
+    return "{\"hwnd\":" + Hex(hwnd) + ",\"foreground\":" + (GetForegroundWindow() == hwnd ? "true" : "false")
+      + (name == "input" ? ",\"setForegroundWindow\":" + (accepted ? "true" : "false") : "") + "}";
   }
   static string Observe(long value) {
     var toast = new IntPtr(value);
@@ -171,6 +192,7 @@ public static class ToastZOrder {
   static string Execute(string line) {
     var parts = line.Split(' ');
     switch (parts[0]) {
+      case "input": return InputState();
       case "find": return Find(uint.Parse(parts[1]), long.Parse(parts[2]));
       case "show": return Show(parts[1], parts[2] == "1", parts[3] == "1", int.Parse(parts[4]), int.Parse(parts[5]),
         int.Parse(parts[6]), int.Parse(parts[7]));
@@ -200,7 +222,7 @@ public static class ToastZOrder {
   }
 }`;
 
-async function zOrderFixture() {
+export async function zOrderFixture() {
   const script = `$ErrorActionPreference = 'Stop'
     Add-Type -TypeDefinition $env:HUB_ZORDER_SOURCE -ReferencedAssemblies System.Windows.Forms, System.Drawing
     [ToastZOrder]::Run()`;
