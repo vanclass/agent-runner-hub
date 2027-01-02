@@ -1830,6 +1830,77 @@ async function trackReferenceFiles(page) {
   });
 }
 
+test('Pure Direct Agent artifacts bind menus to the invoked target', async ({ page }, info) => {
+  const markdown = 'Validation complete.\n\n- [**Validation ZIP**](D:/result/check.zip)\n' +
+    '- [Browser report](D:/result/index.html)\n- [Report](D:/result/check.txt) [Report](D:/result/check.png)\n' +
+    '- [Screenshots](D:/result/shots)\n- [Syntax `![`](D:/result/syntax.txt)';
+  await imagePage(page, [null], { direct: 'pure', markdown, delayed: true });
+  await chooseQuick(page, 'Run Mode', 'Pure Direct Run');
+  await expect(quickField(page, 'Run Mode')).toHaveText('Pure Direct Run');
+  await trackReferenceFiles(page);
+  await page.evaluate(() => {
+    const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    bridge.invoke = (name, args) => {
+      if (name === 'agent_reference_open') return Promise.resolve(window.fileCalls.push(args.reference));
+      if (name === 'original_file' && args.source.path === 'D:/result/shots') {
+        window.fileCalls.push(args);
+        return Promise.reject('directory');
+      }
+      if (name === 'original_file' && args.source.path === 'D:/result/index.html')
+        return new Promise((_, reject) => { window.finishInspection = () => reject('directory'); });
+      return invoke(name, args);
+    };
+    return window.pagesTest.send(window.pagesTest.publishImages());
+  });
+  const article = page.locator('.output-message');
+  const zip = article.locator('strong');
+  const menu = page.getByRole('menu');
+  const items = menu.getByRole('menuitem');
+  const right = { button: 'right' };
+  const calls = () => page.evaluate(() => window.fileCalls);
+  await expect(zip).toBeVisible();
+  await create(page);
+  await page.locator('.runner-row .nav-row').first().click();
+  await expect(zip).toBeVisible();
+  expect(await article.locator('p').first().evaluate(node => node.dispatchEvent(
+    new MouseEvent('contextmenu', { bubbles: true, cancelable: true })))).toBe(true);
+  expect(await calls()).toEqual([]);
+  const box = await zip.boundingBox();
+  await zip.click({ ...right, position: { x: box.width - 1, y: box.height - 1 } });
+  await expect(items.first()).toBeEnabled();
+  await expect(items).toHaveText(['Open File', 'Show in Folder', 'Copy File', 'Copy Path', 'Save As…']);
+  await expect(page.locator('dialog[open]')).toHaveCount(0);
+  await info.attach('pure-direct-zip', { body: await page.screenshot(), contentType: 'image/png' });
+  await zip.click();
+  await expect(menu).toHaveCount(0);
+  expect.soft(await calls()).toEqual([{ action: 'inspect', source: { path: 'D:/result/check.zip' } }]);
+  await page.keyboard.press('Escape');
+  await article.getByText('Browser report').click(right);
+  await expect(menu).toHaveAccessibleName('index.html');
+  await page.waitForFunction(() => !!window.finishInspection);
+  await page.keyboard.press('Escape');
+  const reports = article.getByText('Report', { exact: true });
+  await reports.last().click(right);
+  await page.evaluate(() => window.finishInspection());
+  await expect(menu).toHaveAccessibleName('check.png');
+  await items.first().click();
+  expect((await calls()).at(-1).source.path).toBe('D:/result/check.png');
+  await reports.first().click(right);
+  await expect(menu).toHaveAccessibleName('check.txt');
+  await page.keyboard.press('Escape');
+  await article.locator('code').click(right);
+  await expect(menu).toHaveAccessibleName('syntax.txt');
+  await page.keyboard.press('Escape');
+  const folder = article.getByText('Screenshots');
+  const bounds = await folder.boundingBox();
+  await folder.click({ ...right, position: { x: bounds.width - 1, y: bounds.height - 1 } });
+  await expect(items).toHaveText(['Open Folder', 'Copy Path']);
+  await info.attach('pure-direct-folder', { body: await page.screenshot(), contentType: 'image/png' });
+  await items.first().click();
+  await folder.click();
+  expect((await calls()).slice(-2)).toEqual(Array(2).fill({ kind: 'local', target: 'D:/result/shots' }));
+});
+
 test('Agent file menu targets only the invoked reference', async ({ page, context }, info) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   const archive = 'D:/자료/Review archive.zip';

@@ -19,7 +19,8 @@ export type ContextMenuChild = ContextMenuAction & { separatorBefore?: boolean }
 
 export type ContextMenuAnchor = { x: number; y: number; invoker: HTMLElement };
 
-export function HubContextMenu({ anchor, label, groups, onDismiss, modal }: {
+export function HubContextMenu({ anchor, label, groups, onDismiss, modal, dismissOnInvokerClick }: {
+  dismissOnInvokerClick?: boolean;
   modal?: HTMLDialogElement | null;
   anchor: ContextMenuAnchor;
   label: string;
@@ -66,8 +67,15 @@ export function HubContextMenu({ anchor, label, groups, onDismiss, modal }: {
       child.style.top = Math.max(margin, Math.min(row.getBoundingClientRect().top - child.clientTop,
         window.innerHeight - child.offsetHeight - margin)) + 'px';
     }
+    function dismissInvoker(event: MouseEvent) {
+      event.preventDefault();
+      event.stopPropagation();
+      onDismiss();
+    }
     function outside(event: PointerEvent) {
       if (panel.contains(event.target as Node) || flyout.current?.contains(event.target as Node)) return;
+      // Keep the menu mounted until we can consume the invoker's activation.
+      if (dismissOnInvokerClick && event.button === 0 && invoker.contains(event.target as Node)) return;
       onDismiss();
       // Let the pointer's default focus action settle before recovering lost focus.
       if (modal) requestAnimationFrame(() => {
@@ -97,6 +105,7 @@ export function HubContextMenu({ anchor, label, groups, onDismiss, modal }: {
     window.addEventListener('resize', place);
     window.addEventListener('blur', onDismiss);
     document.addEventListener('pointerdown', outside, true);
+    if (dismissOnInvokerClick) invoker.addEventListener('click', dismissInvoker, true);
     document.addEventListener('keydown', keydown, true);
     return () => {
       resize.disconnect();
@@ -104,6 +113,7 @@ export function HubContextMenu({ anchor, label, groups, onDismiss, modal }: {
       window.removeEventListener('resize', place);
       window.removeEventListener('blur', onDismiss);
       document.removeEventListener('pointerdown', outside, true);
+      if (dismissOnInvokerClick) invoker.removeEventListener('click', dismissInvoker, true);
       document.removeEventListener('keydown', keydown, true);
     };
   });

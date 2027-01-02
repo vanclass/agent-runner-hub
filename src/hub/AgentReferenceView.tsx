@@ -68,18 +68,27 @@ function LocalReference(props: Props & { scope: AgentReferencePreviews }) {
       setNotice(undefined);
       setAnchor({ x: event.clientX, y: event.clientY, invoker: event.currentTarget });
     }} />
-    {(anchor || notice?.key === 'originalFile.working') && <ReferenceMenu path={props.reference.target} anchor={anchor}
+    {(anchor || notice?.key === 'originalFile.working') && <ReferenceMenu reference={props.reference} anchor={anchor}
       dismiss={() => setAnchor(undefined)} notify={setNotice} />}
     {notice && <ReferenceNotice notice={notice} clear={setNotice} />}
   </>;
 }
 
-function ReferenceMenu({ path, anchor, dismiss, notify }: {
-  path: string; anchor?: ContextMenuAnchor; dismiss: () => void; notify: (value?: FileNotice) => void;
+function ReferenceMenu({ reference, anchor, dismiss, notify }: {
+  reference: AgentReference; anchor?: ContextMenuAnchor; dismiss: () => void; notify: (value?: FileNotice) => void;
 }) {
+  const path = reference.target;
   const file = useOriginalFile({ path }, anchor ? 'menu' : undefined, notify);
   if (!anchor) return null;
-  return <HubContextMenu anchor={anchor} label={attachmentName(path)} groups={file.groups} onDismiss={dismiss} />;
+  const groups = file.directory ? [[{
+    id: 'openFolder', label: t('originalFile.openFolder'), icon: file.item('reveal').icon,
+    select: () => {
+      notify({ key: 'originalFile.working' });
+      void openReference(reference).then(() => notify(), () => notify({ key: 'originalFile.failed', error: true }));
+    },
+  }], [file.item('path')]] : file.groups;
+  return <HubContextMenu anchor={anchor} label={attachmentName(path)} groups={groups} onDismiss={dismiss}
+    dismissOnInvokerClick />;
 }
 
 function ReferenceNotice({ notice, clear }: { notice: FileNotice; clear: (value: undefined) => void }) {

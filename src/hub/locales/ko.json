@@ -1771,6 +1771,7 @@
     "rotation": "회전"
   },
   "originalFile": {
+    "openFolder": "폴더 열기",
     "open": "파일 열기",
     "reveal": "파일 위치 열기",
     "copyFile": "파일 복사",

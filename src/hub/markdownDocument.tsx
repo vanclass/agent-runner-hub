@@ -127,7 +127,7 @@ export function renderParsedDocument(tokens: Token[] | null, codeAction?: (text:
       case 'link': {
         // Image labels may already contain an enlargement control.
         if (references?.standalone) return references.link(token.href, children(token.tokens), token.raw);
-        if (token.text.includes('![')) return <span>{children(token.tokens)}</span>;
+        if (token.text.includes('![') && imageNodes(token.tokens).length) return <span>{children(token.tokens)}</span>;
         const label = renderTokens(token.tokens, depth + 1, false);
         return actions && references ? references.link(token.href, label, token.raw) : <span>{label}</span>;
       }

@@ -1771,6 +1771,7 @@
     "rotation": "Rotation"
   },
   "originalFile": {
+    "openFolder": "Open Folder",
     "open": "Open File",
     "reveal": "Show in Folder",
     "copyFile": "Copy File",

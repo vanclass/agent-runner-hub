@@ -31,7 +31,7 @@ const labels: Record<Command, MessageKey> = {
 export function useOriginalFile(source: OriginalFile, demand: 'menu' | 'details' | undefined,
   notify: (notice?: Notice) => void, showInfo?: () => void, busy?: { current: boolean }) {
   const { path, byteLength, revision, digest, generated } = source;
-  const [lookup, setLookup] = useState<{ path: string; details?: Details; unavailable?: boolean }>();
+  const [lookup, setLookup] = useState<{ path: string; details?: Details; unavailable?: boolean; directory?: boolean }>();
   const request = useRef<{ path: string; result: Promise<Details> }>();
   const active = useRef<string>();
   useLayoutEffect(() => {
@@ -48,10 +48,10 @@ export function useOriginalFile(source: OriginalFile, demand: 'menu' | 'details'
     if (!request.current && path) {
       const result = invoke<Details>('original_file', { action: 'inspect', source: { path, byteLength } });
       request.current = { path, result };
-      const settle = (details?: Details) => {
-        if (active.current === path && request.current?.result === result) setLookup({ path, details });
+      const settle = (details?: Details, directory = false) => {
+        if (active.current === path && request.current?.result === result) setLookup({ path, details, directory });
       };
-      result.then(settle, () => settle());
+      result.then(settle, error => settle(undefined, error === 'directory'));
     }
     return request.current?.result;
   }
@@ -107,7 +107,8 @@ export function useOriginalFile(source: OriginalFile, demand: 'menu' | 'details'
   }
   const groups = [[item('open'), item('reveal')], [item('copyFile'), item('path')],
     showInfo ? [item('saveAs'), item('info')] : [item('saveAs')]];
-  return { groups, item, inspect, path, byteLength: byteLength ?? details?.byteLength, unavailable, generated: !!generated };
+  return { groups, item, inspect, path, byteLength: byteLength ?? details?.byteLength, unavailable,
+    directory: current?.directory, generated: !!generated };
 }
 
 function readableSize(bytes: number) {
