@@ -853,6 +853,52 @@ for (const language of ['en', 'ko']) for (const theme of ['light', 'black']) {
       assign: 'Enter', entry: 'Ctrl+0', ...addedKeys, runner: 'Ctrl+Digit' });
   });
 }
+for (const language of ['en', 'ko']) {
+  test('shortcuts name reserved editing commands in ' + language, async ({ page }, info) => {
+    const ko = language === 'ko';
+    await seed(page, JSON.stringify({ ...defaults, language, theme: ko ? 'black' : 'light' }));
+    await page.goto('/tests/fixtures/hub.html');
+    await openAppEntry(page, 'settings', 'shortcuts');
+    await page.setViewportSize({ width: 360, height: 500 });
+    const dialog = page.locator('.shortcut-settings');
+    const row = dialog.locator('[data-action=duplicate]');
+    const button = row.getByRole('button'), alert = row.getByRole('alert');
+    const save = dialog.locator('button[data-hub-primary]');
+    await button.click();
+    for (const [key, enName, koName] of [
+      ['a', 'Select All', '전체 선택'], ['c', 'Copy', '복사'], ['x', 'Cut', '잘라내기'],
+      ['v', 'Paste', '붙여넣기'], ['y', 'Redo', '다시 실행'], ['z', 'Undo', '실행 취소'],
+    ]) {
+      await page.keyboard.press('Control+' + key);
+      await expect(alert).toHaveText(ko ? '‘' + koName + '’ 명령에 예약된 단축키입니다. 다른 키를 누르세요.'
+        : 'Reserved for ' + enName + '. Press another key.');
+      await expect(alert).toBeInViewport();
+      await expect(save).toBeDisabled();
+      if (key === 'a') await info.attach('reserved-' + language, { body: await page.screenshot(), contentType: 'image/png' });
+    }
+    await page.keyboard.press('Escape');
+    await expect(alert).toHaveCount(0);
+    await expect(button).toHaveText('Ctrl+D');
+    await expect(save).toBeEnabled();
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Control+c');
+    await expect(alert).toContainText(ko ? '복사' : 'Copy');
+    await page.keyboard.press('q');
+    await expect(alert).toContainText(ko ? '기능 키' : 'function key');
+    await page.keyboard.press('Control+a');
+    await page.keyboard.press('Alt+k');
+    await expect(button).toHaveText('Alt+K');
+    await expect(alert).toHaveCount(0);
+    await expect(save).toBeEnabled();
+    for (const [key, name] of [['z', ko ? '다시 실행' : 'Redo'], ['v', ko ? '서식 없이 붙여넣기' : 'Paste as Plain Text']]) {
+      await button.click();
+      await page.keyboard.press('Control+Shift+' + key);
+      await expect(alert).toContainText(name);
+      await expect(save).toBeDisabled();
+    }
+  });
+}
+
 test('shortcuts show held and restricted legacy keys without rewriting them', async ({ page }, info) => {
   const raw = JSON.stringify({ ...defaults, shortcuts: { assign: 'Ctrl+D', entry: 'F2', runner: 'Ctrl+Digit' } });
   await seed(page, raw);

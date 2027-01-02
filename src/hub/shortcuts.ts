@@ -1,4 +1,5 @@
 import { createContext, useEffect, useMemo, useRef, type RefObject } from 'react';
+import type { MessageKey } from './i18n';
 import { logKeyAction, logKeyContext } from './runnerLogKeys';
 
 export const shortcutDefinitions = {
@@ -32,6 +33,11 @@ const reserved = [fixedShortcuts.send, fixedShortcuts.newline, fixedShortcuts.br
   selectToStart, ...tabNavigation];
 const modifiers = ['Ctrl', 'Alt', 'Shift', 'Meta'];
 const specialKeys = /^(Enter|Home|End|PageUp|PageDown|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|F([1-9]|1[0-9]|2[0-4]))$/;
+const editingCommands = new Map<string, MessageKey>([
+  ['Ctrl+A', 'shortcuts.selectAll'], ['Ctrl+C', 'shortcuts.copy'],
+  ['Ctrl+V', 'shortcuts.paste'], ['Ctrl+X', 'shortcuts.cut'],
+  ['Ctrl+Y', 'shortcuts.redo'], ['Ctrl+Z', 'shortcuts.undo'],
+]);
 function parts(value: string) {
   const tokens = value.split('+'), key = tokens.pop()!;
   if (tokens.some((token, index) => !modifiers.includes(token) || tokens.indexOf(token) !== index)
@@ -40,7 +46,7 @@ function parts(value: string) {
     if (value !== 'Ctrl+Tab' && value !== 'Ctrl+Shift+Tab') return;
   } else if (!specialKeys.test(key) && !/^[A-Z0-9]$/.test(key) && key !== 'Digit') return;
   if ((key === 'Digit' || /^[A-Z0-9]$/.test(key)) && !tokens.some(token => token !== 'Shift')) return;
-  if (tokens.join('+') === 'Ctrl' && /^[ACVXYZ]$/.test(key)) return;
+  if (editingCommands.has(value)) return;
   return { key, prefix: tokens.join('+') };
 }
 const editingMovement = /^(Ctrl\+)?(Shift\+)?(Arrow\w+|Home|End|PageUp|PageDown)$/;
@@ -81,6 +87,8 @@ export function shortcutConflict(id: Command, draft: ShortcutMap, current: Short
   if (searchKeys.includes(chord) || chord === 'Ctrl+Shift+F') return 'shortcuts.search';
   if (chord.endsWith('F2')) return 'shortcuts.rename';
   if (chord.endsWith('F10')) return 'shortcuts.context';
+  if (chord === 'Ctrl+Shift+Z') return 'shortcuts.redo';
+  if (chord === 'Ctrl+Shift+V') return 'shortcuts.pastePlain';
   return 'shortcuts.editing';
 }
 
@@ -109,14 +117,21 @@ export function projectShortcuts(value: ShortcutMap, current?: ShortcutMap): Sho
 function prefix(event: KeyboardEvent) {
   return [event.ctrlKey && 'Ctrl', event.altKey && 'Alt', event.shiftKey && 'Shift', event.metaKey && 'Meta'].filter(Boolean).join('+');
 }
-export function captureShortcut(event: KeyboardEvent, ordinal = false): string | undefined {
+function inputChord(event: KeyboardEvent, ordinal: boolean) {
   if (event.isComposing || event.keyCode === 229
     || ['Process', 'Dead', 'Unidentified'].includes(event.key) || event.getModifierState('AltGraph')) return;
   const key = /^Digit[0-9]$/.test(event.code) ? event.code.slice(-1)
     : event.key.length === 1 ? event.key.toUpperCase() : event.key;
   if (ordinal && !/^[1-9]$/.test(key)) return;
-  const value = [prefix(event), ordinal ? 'Digit' : key].filter(Boolean).join('+');
-  return parts(value) ? value : undefined;
+  return [prefix(event), ordinal ? 'Digit' : key].filter(Boolean).join('+');
+}
+export function captureShortcut(event: KeyboardEvent, ordinal = false): string | undefined {
+  const value = inputChord(event, ordinal);
+  return value && parts(value) ? value : undefined;
+}
+export function reservedEditingCommand(event: KeyboardEvent) {
+  const chord = inputChord(event, false);
+  return chord ? editingCommands.get(chord) : undefined;
 }
 export function shortcutAction(event: KeyboardEvent, shortcuts: ShortcutMap, selectedId: string | null): Command | undefined {
   const chord = captureShortcut(event);

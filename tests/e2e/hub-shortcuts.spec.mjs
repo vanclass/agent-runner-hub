@@ -331,7 +331,7 @@ test('shortcuts arbitrate xterm keydown keyup clipboard composition repeat and m
   await expect(dialog.getByRole('button', { name: 'Go to Single Entry', exact: true })).toHaveText('Ctrl+0');
   await dialog.getByRole('button', { name: 'Go to Single Entry', exact: true }).click();
   await page.keyboard.press('Control+v');
-  await expect(dialog.getByRole('alert')).toContainText('reserved');
+  await expect(dialog.getByRole('alert')).toHaveText('Reserved for Paste. Press another key.');
   await page.keyboard.press('Escape'); await page.keyboard.press('Escape');
   await expect(appTrigger(page, 'settings')).toBeFocused();
   await page.keyboard.press('Escape');

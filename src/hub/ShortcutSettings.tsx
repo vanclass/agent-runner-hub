@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { HubDialog } from './HubDialog';
 import { captureShortcut, defaultShortcuts, entryRestriction, fixedShortcuts, projectShortcuts,
-  shortcutConflict, shortcutDefinitions, type ShortcutMap } from './shortcuts';
+  reservedEditingCommand, shortcutConflict, shortcutDefinitions, type ShortcutMap } from './shortcuts';
 import { useHubTranslation, type HubText } from './i18n';
 
 const groups = [
@@ -112,7 +112,11 @@ export function ShortcutSettings({ value, onSave, onClose }: {
       event.preventDefault(); event.stopPropagation();
       if (event.repeat || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
       const chord = captureShortcut(event.nativeEvent, capturing === 'runner');
-      if (!chord) { setIssue(t('shortcuts.invalid')); return; }
+      if (!chord) {
+        const command = reservedEditingCommand(event.nativeEvent);
+        setIssue(command ? t('shortcuts.reserved', { action: t(command) }) : t('shortcuts.invalid'));
+        return;
+      }
       setDraft(current => ({ ...current, [capturing]: chord }));
       stopCapture();
     }}>
