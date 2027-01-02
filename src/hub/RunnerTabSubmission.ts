@@ -198,6 +198,8 @@ export class RunnerTabSubmission {
       if (this.control.typedRun.holdsDesign(submission.input.ticket)) continue;
       this.inputs.finish(submission.input);
       this.receipts.delete(receipt);
+      if (this.latestTicket === submission.input.ticket && (state === 'not-sent' || state === 'rejected'))
+        this.presentation.pages.cancelStartFollow();
       if ('notSent' in receipt && receipt.work?.code === 'SCOPED_DESTINATION_CHANGED')
         void this.control.fresh().catch(reason => this.submissionBlocked(reason));
       if (selection && 'notSent' in receipt && receipt.instruction && (selection.hasDraft || submission.restoreText)
@@ -313,7 +315,7 @@ export class RunnerTabSubmission {
       this.submissionBlocked(reason);
       return;
     }
-    this.presentation.pages.follow();
+    this.presentation.pages.follow(!command && !captured?.followup);
     const input = this.inputs.begin();
     this.latestTicket = input.ticket;
     this.clearSubmittedDraft(text);
@@ -339,6 +341,7 @@ export class RunnerTabSubmission {
         if (!command && revision === this.draftRevision) await this.host.fitBeforeInstruction();
         await this.deliverSubmission(intent, destination, captured, selection, input, restoreText);
       } catch (reason) {
+        if (this.latestTicket === input.ticket) this.presentation.pages.cancelStartFollow();
         selection?.finishSubmission();
         this.inputs.finish(input);
         if (selection && (selection.hasDraft || restoreText)) this.recover(text, selection);

@@ -361,6 +361,95 @@ test('retired Runner keeps selected page and navigable original history until re
   await expect(page.locator('.termination-failures')).toHaveCount(0);
 });
 
+test('five protected pages at capacity three unlock both menu actions after exact settlement', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('agent-runner-hub.preferences.v1',
+    JSON.stringify({ version: 1, language: 'en', theme: 'light', singleEntry: {}, confirmRunnerRemoval: true,
+      runnerPageRetentionCount: 3 })));
+  await setup(page, true);
+  await page.evaluate(async () => {
+    const { send, bind, packet } = window.pagesTest;
+    for (let i = 7; i <= 11; i++) await send(bind(i, String(i)) + packet(String(i), 'result ' + i));
+  });
+  const nav = page.locator('.work-pages');
+  const menu = async (number, single, bulk) => {
+    await nav.getByText(String(number), { exact: true }).click({ button: 'right' });
+    const one = page.getByRole('menuitem', { name: 'Delete Page', exact: true });
+    const earlier = page.getByRole('menuitem', { name: 'Delete All Earlier Pages' });
+    await expect(one).toBeEnabled({ enabled: single });
+    await expect(earlier).toBeEnabled({ enabled: bulk });
+    await page.keyboard.press('Escape');
+  };
+  await expect(nav).toHaveText('«‹12345›»');
+  for (let i = 1; i <= 5; i++) await menu(i, false, false);
+  await page.evaluate(async () => {
+    const { terminalWork } = await import('/tests/fixtures/work.ts');
+    const { pty } = window.pagesTest, native = window.__nativeFixture;
+    for (let i = 7; i <= 11; i++) {
+      const work = terminalWork(i, i, { run_mode: 'task-run', work_id: { kind: 'task', id: String(i) },
+        owner: 'task_completion', terminal: true, state: 'succeeded', outcome: 'succeeded' });
+      native.sessions.get(pty).feature.observations.set(work.observation_id, work);
+      native.notify(pty, 'work.changed', { work, change: 'created' });
+    }
+    await native.publish(pty);
+  });
+  await expect(nav).toHaveText('«‹123›»');
+  for (let i = 1; i <= 3; i++) {
+    await nav.getByText(String(i), { exact: true }).click();
+    await expect(page.locator('.terminal-host .xterm-rows:visible')).toContainText('result ' + (12 - i));
+    await menu(i, true, i < 3);
+  }
+  await nav.getByText('3').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Delete Page', exact: true }).click();
+  await expect(nav.locator('[aria-current]')).toHaveText('2');
+  await nav.getByText('1').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Delete All Earlier Pages' }).click();
+  await expect(nav).toHaveText('«‹1›»');
+});
+
+test('period after ir-204 follows the independent Issue and keeps the old warning local', async ({ page }) => {
+  await setup(page, true);
+  await page.evaluate(async () => {
+    const { terminalWork } = await import('/tests/fixtures/work.ts');
+    const { send, bind, packet, pty } = window.pagesTest, native = window.__nativeFixture;
+    const { feature, control } = native.sessions.get(pty);
+    feature.config.current.run_mode = control.observation.run_mode = 'issue-run';
+    const work = terminalWork(7, 7, { run_mode: 'issue-run', work_id: { kind: 'issue', id: 'ir-204' },
+      terminal: true, state: 'succeeded', outcome: 'succeeded', owner: 'issue_lifecycle' });
+    feature.observations.set(work.observation_id, work);
+    native.notify(pty, 'work.changed', { work, change: 'created' });
+    await native.publish(pty);
+    await send(bind(7, 'old', { run_mode: 'issue-run', issue_run_id: 'ir-204' })
+      + packet('old', 'row\r\n'.repeat(100), { end: false })
+      + packet('old', 'ir-204 result', { start: false, bad: true }));
+  });
+  const nav = page.locator('.work-pages'), composer = page.locator('textarea[data-instruction]');
+  await expect(nav.getByRole('status')).toBeVisible();
+  await nav.getByText('1', { exact: true }).click({ button: 'right' });
+  await expect(page.getByRole('menuitem', { name: 'Delete Page', exact: true })).toBeEnabled();
+  await page.keyboard.press('Escape');
+  await composer.fill('.');
+  await composer.press('Enter');
+  await expect.poll(() => page.evaluate(() =>
+    window.__nativeFixture.sessions.get(window.pagesTest.pty).feature.work?.work_id?.kind)).toBe('issue');
+  // Let the previous viewport move after submission but before the PTY cut.
+  await page.locator('.terminal-host .xterm-screen').hover();
+  await page.mouse.wheel(0, -900);
+  await expect(page.locator('.runner-log-latest')).toBeVisible();
+  await page.evaluate(async () => {
+    const { send, bind, packet, pty } = window.pagesTest;
+    const issue = window.__nativeFixture.sessions.get(pty).feature.work.work_id.id;
+    if (issue === 'ir-204') throw Error('Expected an independent Issue');
+    await send(bind(8, 'new', { run_mode: 'issue-run', issue_run_id: issue })
+      + packet('new', 'current Issue output', { end: false }));
+  });
+  await expect(nav.locator('[aria-current]')).toHaveText('1');
+  await expect(page.locator('.terminal-host .xterm-rows')).toContainText('current Issue output');
+  await expect(nav.getByRole('status')).toHaveCount(0);
+  await nav.getByText('2').click();
+  await expect(page.locator('.work-page-output')).toContainText('ir-204 result');
+  await expect(page.locator('.work-page-output')).toContainText('restoration could not be confirmed');
+});
+
 test('Issue Resume follows live output and preserves the previous work page', async ({ page }) => {
   await setup(page, true);
   await page.evaluate(async () => {
@@ -4421,6 +4510,84 @@ test('open and closed content survives source scrollback eviction', async ({ pag
   expect(result.history).toEqual(['begin', ...Array(30).fill('scroll'), 'still visible', 'closed']);
 });
 
+test('terminal Work stays removable across recovery refresh and replacement of earlier observations', async ({ page }) => {
+  await setup(page);
+  const result = await page.evaluate(async () => {
+    const { pages, control, settle, send, bind, packet } = window.pagesTest;
+    const recovery = control.recovery = {};
+    pages.bind(control, undefined, false, () => {});
+    for (let i = 1; i <= 5; i++) {
+      const id = 'ir-' + i, selector = { run_mode: 'issue-run', issue_run_id: id };
+      await send(bind(i, id, selector) + packet(id, id));
+      recovery.saved = { reference: { family: 'issue-run', issue_run_id: id } };
+      settle(i, i % 2 ? 'incomplete' : 'succeeded', { run_mode: 'issue-run', work_id: { kind: 'issue', id },
+        owner: i === 3 ? 'workload_detach' : 'issue_lifecycle' });
+      control.work.presentedAttempts.length = 0;
+    }
+    const eligibility = pages.savedWorkPages.map(row => row.completed);
+    pages.setCapacity(3);
+    return [eligibility, pages.savedWorkPages.map(row => row.selector.issue_run_id)];
+  });
+  expect(result).toEqual([[true, true, true, true, true], ['ir-3', 'ir-4', 'ir-5']]);
+});
+
+test('restored overflow uses committed history once and preserves detached and unreadable records', async ({ page }) => {
+  await setup(page);
+  const result = await page.evaluate(async () => {
+    const { pages, control } = window.pagesTest;
+    const rows = ['detached', 'unknown', 'partial', 'older', 'last'].map(issue_run_id =>
+      ({ selector: { run_mode: 'issue-run', issue_run_id }, completed: false }));
+    const reference = { family: 'issue-run', issue_run_id: 'detached' };
+    control.recovery = { lastDetached: { reference }, contextReconciled: true };
+    control.observationFresh = true;
+    control.snapshot.observation = { execution: {}, attention: { suspension_status: 'inactive' } };
+    const calls = [];
+    Object.assign(control.work, { historyReady: true, supports: () => true, restartEvidence: 'settled',
+      history: async ({ issue_run_id: id }) => {
+        calls.push(id);
+        if (id === 'unknown') throw Error('unavailable');
+        return { text: id, incomplete: id === 'partial' };
+      } });
+    pages.bind(control, undefined, true, () => {}, undefined, rows);
+    pages.setCapacity(3);
+    pages.observe(control);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const kept = pages.savedWorkPages.map(row => row.selector.issue_run_id);
+    pages.select(1);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const eligibility = [0, 1, 2, 3].map(i => pages.removable(i));
+    pages.delete(0, true);
+    return { calls, kept, eligibility, count: pages.count, detached: control.recovery.lastDetached.reference.issue_run_id };
+  });
+  expect(result).toEqual({ calls: ['unknown', 'partial', 'older', 'last'], kept: ['detached', 'unknown', 'last'],
+    eligibility: [false, true, false, false], count: 3, detached: 'detached' });
+});
+
+test('later start owns the page despite late terminal delivery and recovers after detach', async ({ page }) => {
+  await setup(page);
+  const result = await page.evaluate(async () => {
+    const { pages, control, settle, send, bind, packet } = window.pagesTest;
+    control.recovery = {};
+    pages.bind(control, undefined, false, () => {});
+    await send(bind(1, 'one') + packet('one', 'captured'));
+    settle(1, 'pending', { state: 'active', started_event_id: 5, event_id: 5, terminal: false });
+    settle(1, 'succeeded', { started_event_id: 1, event_id: 6 });
+    const states = [pages.removable(0)];
+    const reference = { family: 'task-run', ...pages.selector(0) };
+    control.recovery.lastDetached = { reference };
+    settle(1, 'interrupted', { owner: 'workload_detach', terminal: false, state: 'suspended', event_id: 7 });
+    states.push(pages.removable(0));
+    control.recovery.lastDetached = undefined;
+    control.recovery.connectedLifecycle = { reference, terminal: false };
+    settle(1, 'pending', { state: 'active', event_id: 8, terminal: false });
+    states.push(pages.removable(0));
+    control.recovery.connectedLifecycle.terminal = true;
+    settle(1, 'succeeded', { event_id: 9 });
+    return [...states, pages.removable(0), pages.count];
+  });
+  expect(result).toEqual([false, false, false, true, 1]);
+});
+
 test('finalized partial Issue survives incomplete coverage and replaces only eligible references', async ({ page }) => {
   await setup(page);
   const result = await page.evaluate(async () => {
@@ -4527,7 +4694,8 @@ test('a saved selector is cleared when that exact page is live again', async ({ 
     settle(2);
     return [prior, saved];
   });
-  expect(result).toEqual(['2', [null, '2']]);
+  // The first active selector is checkpointed while the older fallback still applies.
+  expect(result).toEqual(['2', ['2', null, '2']]);
 });
 
 test('incomplete intervals are evicted only after settlement', async ({ page }) => {

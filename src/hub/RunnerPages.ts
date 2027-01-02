@@ -67,6 +67,7 @@ export class RunnerPages {
   private openings = new Map<string, number>();
   private replay = new Map<string, number>();
   private following = true;
+  private followStart = false;
   private through = 0;
   private cold?: { selector: PageSelector; current?: () => boolean };
   private pendingImages?: RetainedPageImages[];
@@ -81,12 +82,18 @@ export class RunnerPages {
   private restoredStream?: string;
   private capacity = Infinity;
   private listeners = new Set<() => void>();
+  private controlListeners = new Set<() => void>();
   private revision = 0;
   private controls = 0;
   private readonly history = new RunnerHistoryViewer();
   private pendingSelection = false;
   private frame?: number;
-  get liveCoverageLimited() { return !!(this.live?.incomplete || this.live?.historyFallback) && !this.viewer; }
+  get liveCoverageLimited() {
+    return this.selected === this.live && !this.viewer && !!(this.live?.incomplete || this.live?.historyFallback);
+  }
+  get liveCoverageMessage() {
+    return this.live?.historyFallback === 'unverified' ? 'lifecycle.historyUnverified' : 'lifecycle.liveCoverageLimited';
+  }
 
   constructor(private readonly source: Terminal, private readonly liveViewport: RunnerLogViewportState,
     private readonly notifications: RunnerStatusNotifications, private readonly replayStart: () => number) {}
@@ -136,8 +143,14 @@ export class RunnerPages {
     return [...pages.values()];
   }
 
+  subscribeControls(listener: () => void) {
+    this.controlListeners.add(listener);
+    return () => { this.controlListeners.delete(listener); };
+  }
+
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
+    if (this.listeners.size === 1) this.loadSelectedHistory();
     return () => {
       this.listeners.delete(listener);
       if (!this.listeners.size) this.cancelFrame();
@@ -161,12 +174,7 @@ export class RunnerPages {
     const live = () => change(this.live ?? this.source);
     const parsed = this.source.onWriteParsed(live);
     const resized = this.source.onResize(live);
-    let controls = this.controls;
-    const unsubscribe = this.subscribe(() => {
-      if (controls === this.controls) return;
-      controls = this.controls;
-      change();
-    });
+    const unsubscribe = this.subscribeControls(() => change());
     return () => {
       parsed.dispose();
       resized.dispose();
@@ -222,6 +230,7 @@ export class RunnerPages {
   }
 
   replace(saved?: RecoveryRecord, retainLive = false) {
+    this.followStart = false;
     this.finishOutput();
     this.disconnect();
     if (this.owner) this.owner.activityChanged = undefined;
@@ -402,23 +411,36 @@ export class RunnerPages {
   }
 
   private loadSelectedHistory() {
-    const page = this.selected, control = this.owner;
+    const control = this.owner;
+    if (!control || control.tabClosing || control.snapshot.state !== 'ready'
+      || this.cold?.current || !control.work.historyReady) return;
+    const { sessionId, snapshot: { features, presentationGeneration, runnerSessionId } } = control;
+    const attempt = JSON.stringify([sessionId, features?.generation, presentationGeneration, runnerSessionId]);
+    const readable = (row: Page) => {
+      const selector = row.selector;
+      if (!selector || row.historyAttempt === attempt || row.history?.text.trim() && !row.history.retrievalFailure
+        || !control.work.supports('work.history', selector.run_mode)) return false;
+      const advisory = selector.run_mode === 'art-run' || selector.run_mode === 'subagent-run';
+      if (row === this.live && (row === this.liveOnly || !row.completed && !advisory)) return false;
+      // A captured occurrence can be browsed while Work is still catching up.
+      // Only missing output or capacity pressure needs a settlement read here.
+      if (!row.completed && !advisory && row.key && row.cells?.lines.length && !row.incomplete
+        && this.records.length <= this.capacity) return false;
+      return row.completed || !row.replayMode && settledForHistory(control, selector, row !== this.live);
+    };
+    // Missing settlement affects capacity and the visible restored page menus.
+    // Share the serial history reader and prioritize the selected transcript.
+    const page = this.selected && readable(this.selected) ? this.selected
+      : this.records.find(row => row !== this.live && !row.completed
+        && (this.records.length > this.capacity || !row.key && this.listeners.size) && readable(row));
     const selector = page?.selector;
-    const advisory = selector?.run_mode === 'art-run' || selector?.run_mode === 'subagent-run';
-    if (!control || control.tabClosing || control.snapshot.state !== 'ready' || !page || !selector
-      || page === this.live && (!page.completed && !advisory || page === this.liveOnly)
-      || page.history?.text.trim() && !page.history.retrievalFailure || this.cold?.current
-      || !control.work.historyReady || !control.work.supports('work.history', selector.run_mode)) return;
-    if (!page.completed && (page.replayMode || page.key && !advisory || !settledForHistory(control, selector))) return;
+    if (!page || !selector) return;
     const liveSettled = () => {
       const allocation = control.work.latestLiveAllocation;
       return (!allocation || allocation.terminal) && !control.work.writing
-        && (page.completed || advisory && settledForHistory(control, selector));
+        && (page.completed || settledForHistory(control, selector));
     };
     if (page === this.live && !liveSettled()) return;
-    const { sessionId, snapshot: { features, presentationGeneration, runnerSessionId } } = control;
-    const attempt = JSON.stringify([sessionId, features?.generation, presentationGeneration, runnerSessionId]);
-    if (page.historyAttempt === attempt) return;
     page.historyAttempt = attempt;
     const current = () => this.owner === control && this.records.includes(page) && page.selector === selector && page.historyAttempt === attempt
       && (page !== this.live || liveSettled()) && control.sessionId === sessionId && control.snapshot.features?.generation === features?.generation
@@ -426,6 +448,12 @@ export class RunnerPages {
       && control.snapshot.state === 'ready' && !control.tabClosing;
     void control.work.history(selector, current).then(history => {
       if (!current()) return;
+      if (!page.completed && !settledForHistory(control, selector, page !== this.live)) {
+        page.historyAttempt = undefined;
+        return;
+      }
+      // A committed result establishes settlement even with limited coverage.
+      page.completed = true;
       if (history.incomplete && this.keepOutput(page, history)) {
         page.historyFallback = history.retrievalFailure ? 'unverified' : 'incomplete';
         this.publish();
@@ -434,14 +462,13 @@ export class RunnerPages {
       page.historyFallback = undefined;
       this.releaseTranscript(page);
       page.history = history;
-      page.completed = true;
       void this.projectImages(page);
       this.publish();
     }, error => {
       if (!current()) return;
       page.historyFallback = 'unverified';
       this.publish();
-      if (this.keepOutput(page)) return;
+      if (page !== this.selected || this.keepOutput(page)) return;
       presentHistory(this.notifications, page, error instanceof HistoryReadError ? error.status : 'failed');
     }).finally(() => {
       if (!current() && page.historyAttempt === attempt) page.historyAttempt = undefined;
@@ -477,11 +504,10 @@ export class RunnerPages {
       }
       if (!page.selector) continue;
       const latest = latestPageAttempt(page.selector, this.attempts);
-      if (!latest) continue;
       const reference = control?.recovery?.connectedReference ?? control?.recovery?.saved?.reference;
-      if (page === this.live && latest.work && reference && !latest.uncertain && refersTo(page.selector, reference, latest.work)
+      if (page === this.live && latest?.work && reference && !latest.uncertain && refersTo(page.selector, reference, latest.work)
         && (!page.reference || reference.family !== 'issue-run')) page.reference = reference;
-      const completed = settledPage(page.selector, latest, control);
+      const completed = settledPage(page.selector, latest, control, page.completed);
       if (completed !== page.completed) {
         changed = true;
         page.completed = completed;
@@ -600,7 +626,7 @@ export class RunnerPages {
     if (this.capture?.requested) this.capture.received = true;
   }
 
-  private seal() {
+  private seal(followStart = false) {
     let discarded = false;
     this.continuation = undefined;
     if (!this.live && this.capture?.received) {
@@ -622,7 +648,7 @@ export class RunnerPages {
           this.notifications.publish(empty, { tone: 'warning', text: msg('lifecycle.historyUnverified') });
           discarded = true;
         }
-      } else if (this.following && (this.live.content?.scrollTop !== undefined || this.liveViewport.awayFromLatest())) {
+      } else if (this.following && !followStart && (this.live.content?.scrollTop !== undefined || this.liveViewport.awayFromLatest())) {
         this.live.top = this.source.buffer.normal.viewportY;
         this.following = false;
       }
@@ -668,6 +694,7 @@ export class RunnerPages {
         page.content ??= new PageContent();
       }
       if (!selector || !same(selector, page.selector)) return this.start(key, writer, batch, selector);
+      this.followStart = false;
       this.clearHistory(page);
       this.seen.add(key);
       this.openings.set(writer, Math.max(batch, this.openings.get(writer) ?? 0));
@@ -681,7 +708,8 @@ export class RunnerPages {
     this.cold = undefined;
     this.seen.add(key);
     const prior = this.records.find(page => page.key === key || selector && same(page.selector, selector));
-    this.seal();
+    this.seal(!prior && this.followStart);
+    this.followStart = false;
     if (this.liveViewport.search.snapshot().open) this.liveViewport.search.close();
     erase(this.source);
     // During attachment replay, cuts of deleted pages still separate bytes.
@@ -837,11 +865,18 @@ export class RunnerPages {
 
   setCapacity(value: number) {
     this.capacity = value;
-    if (this.records.length > value) this.publish();
+    if (this.settle() || this.records.length > value) this.publish();
   }
 
   removable(index: number) {
     return !!this.records[this.position(index)]?.completed;
+  }
+
+  get idle() { return !this.live; }
+
+  hasEarlier(index: number) {
+    const end = this.position(index);
+    return this.records.some((page, i) => i < end && page.completed);
   }
 
   private remove(index: number) {
@@ -856,6 +891,7 @@ export class RunnerPages {
     if (this.open?.page === page) this.open = undefined;
     this.pending = this.pending.filter(span => span.page !== page);
     if (this.live === page) {
+      if (this.liveOnly === page) this.liveOnly = undefined;
       this.continuation = undefined;
       this.capture?.dispose();
       this.capture = undefined;
@@ -879,6 +915,7 @@ export class RunnerPages {
   }
 
   select(index: number) {
+    this.followStart = false;
     const page = this.records[this.position(index)];
     const reviewLive = !!page && page === this.liveOnly;
     // A fresh selection can retry a broken read. Ordinary publication and
@@ -897,7 +934,10 @@ export class RunnerPages {
     });
   }
 
-  follow() {
+  cancelStartFollow() { this.followStart = false; }
+
+  follow(independent = false) {
+    this.followStart = independent;
     if (this.live?.content) this.live.content.scrollTop = undefined;
     if (this.live?.completed) this.liveOnly = this.live;
     this.following = true;
@@ -949,6 +989,7 @@ export class RunnerPages {
 
   private notify() {
     this.controls++;
+    this.controlListeners.forEach(listener => listener());
     this.present();
   }
 
@@ -1015,6 +1056,7 @@ export class RunnerPages {
     this.activityStore.dispose();
     this.cancelFrame();
     this.listeners.clear();
+    this.controlListeners.clear();
     for (const page of this.records) { page.content?.clear(this.connection); page.releaseImages?.(); }
     this.owner = undefined;
     this.save = undefined;

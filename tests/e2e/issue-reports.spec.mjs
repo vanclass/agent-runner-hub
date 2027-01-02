@@ -8,7 +8,7 @@ test('IssueRun report pages discard delayed lists and distinguish empty from una
     const control = { authenticatedConnection: { id: 'tab', generation: 1 }, snapshot: { features, results: [] },
       work: {}, recovery: {}, when: async read => read() };
     let change, release;
-    const pages = { index: 0, controlsRevision: 0, subscribe: callback => { change = callback; },
+    const pages = { index: 0, subscribeControls: callback => { change = callback; },
       selector: index => ({ run_mode: 'issue-run', issue_run_id: 'ir-' + index }) };
     window.__TAURI_INTERNALS__ = { invoke: async (_, { request: { request: { operation, page } } }) => {
       const id = page.issue_run_id === 'ir-0' ? 1 : 2;
@@ -24,7 +24,6 @@ test('IssueRun report pages discard delayed lists and distinguish empty from una
     features.issueReports = { version: 1, operations: ['issue_reports.list'] };
     owner.observe();
     pages.index++;
-    pages.controlsRevision++;
     change();
     release();
     await new Promise(resolve => setTimeout(resolve, 0));
@@ -47,7 +46,7 @@ test('IssueRun report pages, pagination, exact copy, restoration and failed tran
     const features = { generation: 1, results: [], issueReports: { version: 1, operations: ['issue_reports.list', 'issue_reports.read'] } };
     const control = { authenticatedConnection: { id: 'tab', generation: 1 }, snapshot: { features, results: [] },
       work: {}, recovery: {}, when: async read => read() };
-    const selection = { index: 0, selector: i => pages[i], subscribe: () => () => {} };
+    const selection = { index: 0, selector: i => pages[i], subscribeControls: () => () => {} };
     const writing = Promise.withResolvers();
     let fault, clipboard, next = 0, writes = 0, release, changed = true, final = 'pending';
     const calls = [];

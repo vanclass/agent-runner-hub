@@ -209,6 +209,9 @@ def reporter(console, root):
 
     state = IssueRunState(identity=IssueRunIdentityContext("ir-1", str(root), "fixture"))
     state.lifecycle.status = "finalized"
+    # Runner constructs the terminal artifact reference before the mocked read.
+    state.cleanup.terminal_result_path = str(root / "terminal_result.json")
+    state.cleanup.terminal_result_digest = "b" * 64
     refs = state.artifact_registry.artifacts
     for name in ("reservation", "settlement"):
         refs["reporter_" + name] = IssueRunArtifactRef("issue_run_reporter_" + name,

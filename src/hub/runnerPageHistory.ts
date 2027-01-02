@@ -1,7 +1,7 @@
 import { record, type FeatureResult } from './runnerConfigContract';
 import type { PageSelector } from './runnerPageStream';
 import type { RunnerControl } from './runnerControl';
-import type { WorkAttempt, WorkObservation } from './runnerWork';
+import { failedBeforeExecution, workStartOrder, type WorkAttempt, type WorkObservation } from './runnerWork';
 import { workReference, type RecoveryReference } from './RunnerRecovery';
 
 export class HistoryReadError extends Error {
@@ -122,61 +122,78 @@ export function latestPageAttempt(page: PageSelector, attempts: readonly WorkAtt
   let latest: WorkAttempt | undefined;
   for (const attempt of attempts) {
     const work = attempt.work;
-    if (!attempt.notSent && work && matches(page, work) && (!latest?.work || latest.work.event_id < work.event_id))
+    if (!attempt.notSent && work && matches(page, work) && (!latest?.work
+      || workStartOrder(latest.work) < workStartOrder(work)
+      || workStartOrder(latest.work) === workStartOrder(work) && latest.work.event_id < work.event_id))
       latest = attempt;
   }
   return latest;
 }
 
-export function settledPage(page: PageSelector, attempt: WorkAttempt, control?: RunnerControl) {
-  const work = attempt.work;
-  if (attempt.uncertain || !work) return false;
-  if (!work.terminal || work.state !== work.outcome || work.state === 'unknown' || work.state === 'rejected') return false;
+export function settledPage(page: PageSelector, attempt: WorkAttempt | undefined, control?: RunnerControl, retained = false) {
+  const work = attempt?.work;
   const recovery = control?.recovery;
   const lifecycle = recovery?.connectedLifecycle;
-  if (refersTo(page, recovery?.lastDetached?.reference, work)) return false;
-  if (refersTo(page, lifecycle?.reference ?? recovery?.saved?.reference, work)) {
-    return !!(lifecycle?.terminal || lifecycle?.idleConversation);
-  }
+  const owns = (ref?: RecoveryReference) => work ? refersTo(page, ref, work) : coversPage(page, ref);
+  if (owns(recovery?.lastDetached?.reference)) return false;
+  const connected = lifecycle && owns(lifecycle.reference);
+  if (connected && !lifecycle.terminal && !lifecycle.idleConversation) return false;
+  if (!connected && owns(recovery?.saved?.reference) && (recovery?.busy || recovery?.adoptionUnresolved)) return false;
+  if (!attempt) return retained || !!connected && page.run_mode !== 'direct-run' && page.run_mode !== 'pure-direct-run';
+  if (attempt.uncertain || !work || !work.terminal || work.state !== work.outcome
+    || work.state === 'unknown' || work.state === 'rejected') return false;
+  if (connected) return true;
   if (work.state === 'succeeded') return true;
   switch (work.run_mode) {
-    case 'issue-run': return work.owner === 'issue_lifecycle'
+    case 'issue-run': return (work.owner === 'issue_lifecycle' || work.owner === 'workload_detach')
       && (work.state === 'incomplete' || work.state === 'interrupted');
     case 'task-run': return work.owner === 'task_termination' && work.state === 'interrupted'
+      || work.owner === 'input_admission' && failedBeforeExecution(work)
       || work.owner === 'task_preparation' && (work.state === 'failed' || work.state === 'interrupted');
     case 'direct-run':
     case 'pure-direct-run':
       // A settled native turn may still own a recoverable Direct generation.
-      return work.owner === 'direct_settlement' && !!recovery?.contextReconciled
+      return work.owner === 'direct_settlement' && (retained || !!recovery?.contextReconciled && !owns(recovery.saved?.reference))
         && (work.state === 'failed' || work.state === 'interrupted');
     case 'language-run':
     case 'design-run':
     case 'art-run':
     case 'subagent-run': {
       const signal = control?.snapshot.observation?.subagent_run;
-      return !!(control?.observationFresh && !control.snapshot.deliveryIncomplete && signal
+      const current = control?.observationFresh && !control.snapshot.deliveryIncomplete && signal
         && control.snapshot.observation?.run_mode === work.run_mode
         && signal.runner_session_id && signal.runner_session_id === control.snapshot.runnerSessionId
         && signal.subagent_run_id === page.subagent_run_id && signal.invocation_id === page.invocation_id
-        && signal.role_id === page.role_id && signal.workload_name === page.workload_name
-        && work.owner === 'subagent_settlement'
-        && ['execution_failed', 'admission_failed', 'closed'].includes(signal.session_state));
+        && signal.role_id === page.role_id && signal.workload_name === page.workload_name;
+      return current ? work.owner === 'subagent_settlement'
+        && ['execution_failed', 'admission_failed', 'closed'].includes(signal.session_state) : retained;
     }
     default: return false;
   }
 }
 
-export function settledForHistory(control: RunnerControl, page: PageSelector) {
+export function settledForHistory(control: RunnerControl, page: PageSelector, historical = false) {
   const { recovery, work, snapshot: { observation, deliveryIncomplete, state } } = control;
   if (state !== 'ready' || !control.observationFresh || deliveryIncomplete || !observation
-    || recovery.busy || recovery.adoptionUnresolved || work.writing
+    || !recovery || recovery.busy || work.writing
     || coversPage(page, recovery.lastDetached?.reference)) return false;
   const latest = latestPageAttempt(page, work.presentedAttempts);
   const allocation = work.latestLiveAllocation;
-  const returnedAdvisor = (page.run_mode === 'subagent-run' || page.run_mode === 'art-run')
-    && allocation?.terminal && allocation.work_id?.role_id === page.role_id && work.restartEvidence === 'settled';
-  if (latest && !settledPage(page, latest, control) && !returnedAdvisor) return false;
+  if (latest && !settledPage(page, latest, control)) {
+    const returnedAdvisor = (page.run_mode === 'subagent-run' || page.run_mode === 'art-run')
+      && !latest.uncertain && allocation?.terminal && matches(page, allocation) && work.restartEvidence === 'settled';
+    if (!returnedAdvisor) return false;
+  }
   const target = recovery.saved?.reference;
+  if (historical && !latest) {
+    // A different recovered or detached workload cannot own this selector.
+    // History v2 itself requires a committed result before serving the page.
+    const lifecycle = recovery.connectedLifecycle;
+    if (lifecycle && coversPage(page, lifecycle.reference)) return lifecycle.terminal || !!lifecycle.idleConversation;
+    if (coversPage(page, target)) return false;
+    if (target || recovery.lastDetached || allocation) return true;
+  }
+  if (recovery.adoptionUnresolved) return false;
   if (target && recovery.outcome === 'recovered') return !coversPage(page, target);
   if (recovery.failure && recovery.outcome !== 'absent' || recovery.lastDetached
     || allocation && !allocation.terminal || observation.execution.owned_execution_alive

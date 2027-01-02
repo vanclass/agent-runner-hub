@@ -581,7 +581,35 @@ export function pageCase(source, coverage = false, mixed = false, latency = fals
       const next = await inspect(browser);
       assert.equal(next.current, '1');
       assert.ok(!next.output.includes('continued seven'));
-      return { old, current, next };
+      const hub = new HubActions(browser);
+      await hub.wait(async () => (await mountedRunner(browser, 'page-status')).records.at(-2)?.[2],
+        'Seventh execution did not settle');
+      const menus = [];
+      for (let number = 1; number <= 5; number++) {
+        await browser.execute(n => [...document.querySelectorAll('.work-pages button')]
+          .find(button => button.textContent === String(n))
+          .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 300, clientY: 300 })), number);
+        await hub.wait(async () => (await mountedRunner(browser, 'page-status')).menu.length === 2, 'Page menu');
+        const { menu } = await mountedRunner(browser, 'page-status');
+        assert.deepEqual(menu.map(([, disabled]) => disabled), [number === 1, false]);
+        menus.push(menu);
+        await browser.execute(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+        await hub.wait(() => browser.execute(() => !document.querySelector('.hub-context-menu')), 'Dismiss page menu');
+      }
+      await hub.settings.edit('runnerPageRetentionCount', 3);
+      await hub.wait(async () => (await inspect(browser)).labels === '«‹123›»', 'Retention reduction');
+      const retained = await mountedRunner(browser, 'page-status');
+      assert.deepEqual(retained.occurrences.map(([, task]) => task), ['6', '7', '8']);
+      await browser.execute(() => document.querySelectorAll('.work-pages button')[2]
+        .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 300, clientY: 300 })));
+      await hub.wait(() => browser.execute(() => !!document.querySelector('.hub-context-menu button:enabled')),
+        'No earlier-page deletion');
+      await browser.execute(() => document.querySelectorAll('.hub-context-menu button')[1].click());
+      await hub.wait(async () => (await inspect(browser)).labels === '«‹1›»', 'Earlier executions still retained');
+      const remaining = await mountedRunner(browser, 'page-status');
+      assert.deepEqual(remaining.identity, identity);
+      assert.equal(remaining.selectedKey, retained.liveKey);
+      return { old, current, next, menus, retained, remaining };
     },
   });
 }

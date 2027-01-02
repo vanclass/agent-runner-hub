@@ -22,7 +22,7 @@ export function reportMarks(value: unknown): ReportMark[] | undefined {
 }
 
 type Control = Pick<RunnerControl, 'snapshot' | 'authenticatedConnection' | 'when' | 'work' | 'recovery'>;
-type Pages = Pick<RunnerPages, 'selector' | 'index' | 'subscribe' | 'controlsRevision'>;
+type Pages = Pick<RunnerPages, 'selector' | 'index' | 'subscribeControls'>;
 
 export class RunnerReports {
   private marks = new Map<string, ReportMark>();
@@ -51,12 +51,7 @@ export class RunnerReports {
 
   constructor(private control: Control, private pages: Pages, private changed: () => void, saved?: ReportMark[]) {
     for (const mark of saved ?? []) this.marks.set(identity(mark), mark);
-    let revision = pages.controlsRevision;
-    this.unsubscribe = pages.subscribe(() => {
-      if (revision === pages.controlsRevision) return;
-      revision = pages.controlsRevision;
-      this.observe();
-    });
+    this.unsubscribe = pages.subscribeControls(() => this.observe());
   }
 
   dispose() {

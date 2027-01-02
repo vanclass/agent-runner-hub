@@ -9,6 +9,8 @@ export const PageNavigation = memo(function PageNavigation({ pages }: { pages: R
   const { t } = useHubTranslation();
   const [menu, setMenu] = useState<{ anchor: ContextMenuAnchor; index: number; page: object }>();
   const { index, count } = pages;
+  const removable = menu && pages.removable(menu.index);
+  const earlier = menu && pages.hasEarlier(menu.index);
   const start = Math.floor(Math.max(0, index) / 5) * 5;
   const arrow = (step: number, icon: string, label: string) => {
     const target = Math.max(0, Math.min(count - 1, index + step));
@@ -16,8 +18,8 @@ export const PageNavigation = memo(function PageNavigation({ pages }: { pages: R
       aria-label={label} title={label}>{icon}</button>;
   };
   return <nav className="work-pages" aria-label={t('terminal.pages')}>
-    {pages.liveCoverageLimited && <span role="status" title={t('lifecycle.liveCoverageLimited')}
-      aria-label={t('lifecycle.liveCoverageLimited')}>⚠</span>}
+    {pages.liveCoverageLimited && <span role="status" title={t(pages.liveCoverageMessage)}
+      aria-label={t(pages.liveCoverageMessage)}>⚠</span>}
     {arrow(-5, '«', t('terminal.backFive'))}
     {arrow(-1, '‹', t('terminal.previousPage'))}
     {Array.from({ length: Math.min(count - start, 5) }, (_, offset) => {
@@ -34,10 +36,11 @@ export const PageNavigation = memo(function PageNavigation({ pages }: { pages: R
     {arrow(5, '»', t('terminal.forwardFive'))}
     {menu && menu.page === pages.identity(menu.index) && <HubContextMenu anchor={menu.anchor} label={t('terminal.pages')}
       onDismiss={() => setMenu(undefined)} groups={[[
-        { id: 'delete', label: t('terminal.deletePage'), disabled: !pages.removable(menu.index),
+        { id: 'delete', label: t('terminal.deletePage'), disabled: !removable,
+          disabledReason: removable ? undefined : t(menu.index === 0 && pages.idle ? 'terminal.idlePage' : 'terminal.protectedPage'),
           select: () => pages.delete(menu.index, false) },
         { id: 'earlier', label: t('terminal.deleteEarlier'),
-          disabled: !Array.from({ length: count - menu.index - 1 }, (_, i) => pages.removable(menu.index + 1 + i)).some(Boolean),
+          disabled: !earlier, disabledReason: earlier ? undefined : t('terminal.noEarlier'),
           select: () => pages.delete(menu.index, true) },
       ]]} />}
   </nav>;
