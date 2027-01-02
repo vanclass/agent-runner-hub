@@ -66,7 +66,9 @@ Settings → Close Button Behavior is available in the Windows Tauri Hub. Exit H
 
 The optional `shortcuts` record shares nine editable bindings with [Hub keyboard navigation](runner_terminals.md#hub-keyboard-navigation). `shortcuts.ts` restores supported saved fields before filling defaults. Assignment, Single Entry and numbered navigation have priority over new bindings. A taken default leaves the affected command unassigned. The number family occupies positions 1 through 9 under its modifiers, leaving zero separate.
 
-Settings validates the complete draft, including fixed, editing and search conflicts. Existing Single Entry search-key mappings still yield to local search. Restore defaults changes the draft only. `HubPreferences.update` checks for competing writes and commits shortcuts before the Hub changes the active map. Failure leaves the previous map in use and keeps the dialog open.
+Restoration and unchanged drafts keep historically supported Assign Instruction and Single Entry bindings, including after a nine-action save. Settings checks changed bindings against current editing, navigation and search restrictions and checks the entire map for overlap. In the Runner log, Ctrl+F and F3 search actions retain priority. A saved Ctrl+Shift+F Single Entry binding takes precedence over opening Runner search.
+
+Restore defaults changes the draft only. `HubPreferences.update` checks for competing writes and commits shortcuts before the Hub changes the active map. Failure leaves the previous map in use and keeps the dialog open.
 
 Settings → Keyboard shortcuts initially focuses the heading. Outside capture, Save and eligible Enter apply the whole draft through the same action. Persistence failures retain the draft and show a warning. Cancel, Escape and backdrop dismissal discard the draft and restore focus to the Settings or compact Menu button. During capture, Escape ends capture, backdrop clicks leave it active, and Cancel closes the editor.
 

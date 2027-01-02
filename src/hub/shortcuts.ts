@@ -40,15 +40,18 @@ function parts(value: string) {
 }
 const editingMovement = /^(Ctrl\+)?(Shift\+)?(Arrow\w+|Home|End|PageUp|PageDown)$/;
 const searchKeys = ['F3', 'Shift+F3', 'Ctrl+F'];
-function allowed(id: Command, value: unknown): value is string {
+function allowed(id: Command, value: unknown, context: 'stored' | 'new'): value is string {
   if (typeof value !== 'string') return false;
   const parsed = parts(value);
   if (!parsed || (id === 'runner') !== (parsed.key === 'Digit')) return false;
   if (id === 'assign' && value === 'Enter' || id === 'entry' && value === selectToStart) return true;
-  if (reserved.includes(value) || value === 'Ctrl+Shift+Z' || value === 'Ctrl+Shift+V') return false;
+  if (reserved.includes(value)) return false;
+  // The original actions keep their historical key range even after a nine-field save.
+  if (context === 'stored' && (id === 'assign' || id === 'entry')) return true;
+  if (value === 'Ctrl+Shift+Z' || value === 'Ctrl+Shift+V') return false;
   if (id !== 'assign' && (parsed.key === 'F2' || value === 'Ctrl+Shift+F'
     || parsed.key === 'F10' && parsed.prefix.includes('Shift'))) return false;
-  if (id !== 'assign' && id !== 'entry' && searchKeys.includes(value)) return false;
+  if (id !== 'assign' && searchKeys.includes(value)) return false;
   if (id !== 'entry' && editingMovement.test(value)) return false;
   return true;
 }
@@ -63,7 +66,7 @@ export function restoreShortcuts(value: unknown): ShortcutMap {
   const available = (value: string) => !Object.values(result).some(taken => overlaps(value, taken));
   for (const { id } of editableShortcuts) {
     const chord = saved[id];
-    if (allowed(id, chord) && available(chord)) result[id] = chord;
+    if (allowed(id, chord, 'stored') && available(chord)) result[id] = chord;
   }
   for (const { id, chord } of editableShortcuts) {
     result[id] ??= available(chord) ? chord : '';
@@ -72,7 +75,7 @@ export function restoreShortcuts(value: unknown): ShortcutMap {
 }
 export function projectShortcuts(value: ShortcutMap, current?: ShortcutMap): ShortcutMap | undefined {
   if (!value || Object.keys(value).length !== editableShortcuts.length) return;
-  if (searchKeys.includes(value.entry) && current?.entry !== value.entry) return;
+  if (editableShortcuts.some(({ id }) => value[id] !== current?.[id] && !allowed(id, value[id], 'new'))) return;
   const effective = restoreShortcuts(value);
   if (editableShortcuts.every(({ id }) => value[id] === effective[id] || value[id] === '' && current?.[id] === '')) {
     return effective;

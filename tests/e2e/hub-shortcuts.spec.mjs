@@ -23,6 +23,48 @@ async function remap(page) {
   await page.keyboard.press('Escape');
 }
 
+test('shortcuts preserve entry priority over rename and Runner search after reload', async ({ page }) => {
+  await ready(page);
+  await create(page);
+  const runner = rows(page).first();
+  const input = page.locator('.composer textarea');
+  for (const entry of ['Alt+F2', 'Ctrl+F2', 'Ctrl+Shift+F', 'Ctrl+F']) {
+    await page.evaluate(entry => {
+      const key = 'agent-runner-hub.preferences.v1';
+      const prefs = JSON.parse(localStorage.getItem(key)) ??
+        { version: 1, language: 'en', theme: 'light', singleEntry: {}, confirmRunnerRemoval: true };
+      prefs.shortcuts = { assign: 'Ctrl+ArrowLeft', entry, runner: 'Ctrl+Digit' };
+      localStorage.setItem(key, JSON.stringify(prefs));
+    }, entry);
+    await page.reload();
+    await runner.click();
+    await expect(runner).toHaveAttribute('aria-current', 'page');
+    if (entry === 'Ctrl+F') {
+      await page.locator('.xterm-helper-textarea').press('Control+f');
+      const query = page.locator('.runner-log-search input').first();
+      await expect(query).toBeFocused();
+      await query.press('Control+f');
+      await expect(runner).toHaveAttribute('aria-current', 'page');
+      await query.press('Escape');
+    }
+    if (entry === 'Ctrl+Shift+F') {
+      await input.fill('Runner editing');
+      await input.press('Control+ArrowLeft');
+      expect(await input.evaluate(el => el.selectionStart)).toBe(7);
+    }
+    const target = entry.endsWith('F2') ? runner : input;
+    await target.press(entry.replace('Ctrl', 'Control').replace(/F$/, 'f'));
+    await expect(page.locator('.single-entry')).toHaveAttribute('aria-current', 'page');
+    await expect(page.locator('.runner-log-search, .runner-row input')).toHaveCount(0);
+    await expect(rows(page)).toHaveCount(1);
+  }
+  await input.fill('legacy assignment once');
+  await input.press('Control+ArrowLeft');
+  await expect.poll(() => page.evaluate(() => [...window.__nativeFixture.sessions.values()]
+    .flatMap(session => session.feature.requests).filter(request => request.operation === 'work.submit')
+    .map(request => request.instruction))).toEqual(['legacy assignment once']);
+});
+
 test('shortcuts execute remapped Ctrl Tab after reload and leave a saved Ctrl D exclusive', async ({ page }) => {
   await ready(page); await create(page);
   const key = 'agent-runner-hub.preferences.v1';

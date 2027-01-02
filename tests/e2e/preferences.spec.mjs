@@ -887,6 +887,74 @@ test('shortcuts capture modified Tab, keep focus travel and restore both directi
   expect(await page.evaluate(key => JSON.parse(localStorage.getItem(key)).shortcuts.entry, key)).toBe('Ctrl+D');
 });
 
+test('shortcuts retain historical keys only on their original actions', async ({ page }) => {
+  await page.goto('/tests/fixtures/hub.html');
+  const failures = await page.evaluate(async () => {
+    const { restoreShortcuts, projectShortcuts, defaultShortcuts } = await import('/src/hub/shortcuts.ts');
+    const failures = [];
+    function check(id, chord) {
+      const saved = restoreShortcuts({ [id]: chord, runner: 'Alt+Digit', menu: 42 });
+      const changed = { ...saved, menu: 'Alt+M' };
+      if (saved[id] !== chord || saved.runner !== 'Alt+Digit' || saved.menu !== defaultShortcuts.menu
+        || !projectShortcuts(saved, saved) || !projectShortcuts(changed, saved)
+        || projectShortcuts({ ...defaultShortcuts, [id]: chord }, defaultShortcuts)) failures.push([id, chord]);
+    }
+    for (const chord of ['Ctrl+Shift+V', 'Ctrl+Shift+Z']) {
+      check('assign', chord);
+      check('entry', chord);
+    }
+    for (const chord of ['End', 'Shift+PageDown', 'Ctrl+ArrowLeft', 'Ctrl+Shift+ArrowRight']) check('assign', chord);
+    for (const chord of ['F2', 'Alt+F2', 'Ctrl+F2', 'Ctrl+Alt+Shift+Meta+F2', 'Shift+F10', 'Alt+Shift+F10',
+      'Ctrl+Shift+F', 'Ctrl+F', 'F3', 'Shift+F3']) check('entry', chord);
+    return failures;
+  });
+  expect(failures).toEqual([]);
+});
+
+for (const entry of ['Alt+F2', 'Ctrl+F2', 'Ctrl+Shift+F', 'Ctrl+D']) {
+  test('shortcuts preserve legacy assignment and ' + entry + ' across preference writes', async ({ page }) => {
+    const shortcuts = { assign: 'Ctrl+ArrowLeft', entry, runner: 'Alt+Digit' };
+    const raw = JSON.stringify({ ...defaults, shortcuts });
+    const read = () => page.evaluate(key => JSON.parse(localStorage.getItem(key)), key);
+    await seed(page, raw);
+    await page.goto('/tests/fixtures/hub.html');
+    const buttons = page.locator('.shortcut-row button');
+    const save = page.getByRole('button', { name: 'Apply and save' });
+    const open = async () => {
+      await openAppEntry(page, 'settings', 'shortcuts');
+      await expect(buttons.first()).toHaveText(shortcuts.assign);
+      await expect(buttons.nth(1)).toHaveText(entry);
+      await expect(save).toBeEnabled();
+    };
+    await open();
+    await page.keyboard.press('Escape');
+    expect(await page.evaluate(key => localStorage.getItem(key), key)).toBe(raw);
+    await open();
+    await save.click();
+    await open();
+    await buttons.nth(6).click();
+    await page.keyboard.press('Alt+m');
+    await save.click();
+    expect((await read()).shortcuts).toMatchObject({ ...shortcuts, menu: 'Alt+M' });
+    await chooseAppPreference(page, 'settings', 'language', 'ko');
+    expect(await read()).toMatchObject({ language: 'ko', shortcuts: { ...shortcuts, menu: 'Alt+M' } });
+    await page.reload();
+    await chooseAppPreference(page, 'settings', 'language', 'en');
+    await open();
+    await expect(buttons.nth(6)).toHaveText('Alt+M');
+    await buttons.first().click();
+    await page.keyboard.press('Alt+Enter');
+    await save.click();
+    await openAppEntry(page, 'settings', 'shortcuts');
+    await buttons.first().click();
+    await page.keyboard.press('Control+ArrowLeft');
+    await expect(save).toBeDisabled();
+    await page.getByRole('button', { name: 'Restore defaults' }).click();
+    await save.click();
+    expect((await read()).shortcuts).toEqual({ ...addedKeys, assign: 'Enter', entry: 'Ctrl+0', runner: 'Ctrl+Digit' });
+  });
+}
+
 test('shortcuts resolve saved siblings first and reject overlapping edits', async ({ page }) => {
   await page.goto('/tests/fixtures/hub.html');
   const result = await page.evaluate(async () => {
@@ -1182,9 +1250,11 @@ test('unreadable preferences retain the original and use defaults without touchi
 });
 test('a concurrent saved record is retained instead of being overwritten by an older window', async ({ page }) => {
   await page.goto('/');
+  const black = page.getByRole('button', { name: 'Black', exact: true });
+  await expect(black).toBeVisible();
   const newer = JSON.stringify({ ...defaults, language: 'ko', theme: 'black' });
   await page.evaluate(({ key, newer }) => localStorage.setItem(key, newer), { key, newer });
-  await page.getByRole('button', { name: 'Black', exact: true }).click();
+  await black.click();
   await expect(page.locator('.preferences-error')).toContainText('changed in another window');
   expect(await page.evaluate(key => localStorage.getItem(key), key)).toBe(newer);
 });
