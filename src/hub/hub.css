@@ -555,7 +555,7 @@ button.runner-status-toggle .runner-status-summary {
 .shortcut-held, .shortcut-reason { color: var(--attention); }
 .shortcut-row > small { grid-column: 1 / -1; padding: 3px 0; font-size: 12px; }
 .shortcut-settings [role=alert] { color: var(--termination); overflow-wrap: anywhere; }
-.shortcut-settings > p[role=alert] { padding: 4px var(--gutter); max-height: 16dvh; overflow: auto; }
+.shortcut-settings > p[role=alert] { flex: none; padding: 4px var(--gutter); max-height: 16dvh; overflow: auto; }
 .shortcut-settings .composer-actions {
   flex: none; padding: 14px var(--gutter); border-top: 1px solid var(--border); justify-content: end;
 }

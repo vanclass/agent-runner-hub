@@ -1179,6 +1179,16 @@ for (const failure of ['write', 'concurrent', 'read']) {
     await expect(alert).toBeVisible();
     await expect(alert).toContainText(failure === 'concurrent' ? 'another window' : 'shortcut fixture denied');
     if (failure !== 'concurrent') await expect(alert).toContainText('previous shortcuts are still active');
+    for (const viewport of [{ width: 1250, height: 877 }, { width: 360, height: 500 }]) {
+      await page.setViewportSize(viewport);
+      const readableLines = await alert.evaluate(node => {
+        const style = getComputedStyle(node);
+        const height = node.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+        return Math.floor((height + 1) / parseFloat(style.lineHeight));
+      });
+      expect(readableLines).toBeGreaterThanOrEqual(viewport.width === 360 ? 2 : 1);
+      await expect(page.getByRole('dialog').locator('.composer-actions')).toBeInViewport({ ratio: 1 });
+    }
     await expect(page.locator('.shortcut-row button').first()).toHaveText('Alt+Enter');
     expect(await page.evaluate(key => localStorage.getItem(key), key)).toBe(raw);
     await page.keyboard.press('Escape');
