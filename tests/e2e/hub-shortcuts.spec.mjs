@@ -19,7 +19,7 @@ async function remap(page) {
     await page.getByRole('dialog').getByRole('button', { name: action, exact: true }).click();
     await page.keyboard.press(chord);
   }
-  await page.getByRole('button', { name: 'Apply and save', exact: true }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
   await page.keyboard.press('Escape');
 }
 
@@ -92,7 +92,7 @@ test('shortcuts execute remapped Ctrl Tab after reload and leave a saved Ctrl D 
     const buttons = page.locator('.shortcut-row button');
     await buttons.nth(index).click(); await page.keyboard.press(index === 3 ? 'Alt+k' : 'Alt+j');
     await buttons.nth(1).click(); await page.keyboard.press(chord);
-    await page.getByRole('button', { name: 'Apply and save' }).click();
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
     await page.reload();
     await rows(page).first().click(); await page.keyboard.press(chord);
     await expect(page.locator('.single-entry')).toHaveAttribute('aria-current', 'page');
@@ -275,7 +275,7 @@ for (const chord of ['Control+ArrowUp', 'Control+ArrowDown', 'PageDown']) {
     const dialog = page.getByRole('dialog');
     await dialog.getByRole('button', { name: 'Go to Single Entry', exact: true }).click();
     await page.keyboard.press(chord);
-    await dialog.getByRole('button', { name: 'Apply and save', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
     await page.reload();
 
     const runner = rows(page).first();
@@ -319,13 +319,13 @@ test('shortcuts arbitrate xterm keydown keyup clipboard composition repeat and m
   for (const chord of ['Control+Shift+End', 'Control+Shift+PageUp', 'Control+Shift+PageDown', 'Control+Home', 'Control+End', 'Control+PageUp', 'Control+PageDown']) {
     await dialog.getByRole('button', { name: 'Go to Single Entry', exact: true }).click();
     await page.keyboard.press(chord);
-    await expect(dialog.getByRole('button', { name: 'Apply and save' })).toBeDisabled();
+    await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
     await expect(rows(page).nth(0)).toHaveAttribute('aria-current', 'page');
   }
   await dialog.getByRole('button', { name: 'Go to Single Entry', exact: true }).click();
   await page.keyboard.press('Control+Enter');
   await expect(dialog.getByRole('alert')).toContainText('overlap');
-  await expect(dialog.getByRole('button', { name: 'Apply and save' })).toBeDisabled();
+  await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
   await expect(rows(page).nth(0)).toHaveAttribute('aria-current', 'page');
   await dialog.getByRole('button', { name: 'Restore defaults' }).click();
   await expect(dialog.getByRole('button', { name: 'Go to Single Entry', exact: true })).toHaveText('Ctrl+0');

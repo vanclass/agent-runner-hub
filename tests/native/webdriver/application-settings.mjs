@@ -17,9 +17,9 @@ const numericFields = {
   externalRunnerCount: '#external-runners-count',
 };
 const shortcutControls = {
-  assign: '.shortcut-row:nth-of-type(1) button',
-  entry: '.shortcut-row:nth-of-type(2) button',
-  runner: '.shortcut-row:nth-of-type(3) button'
+  assign: '[data-action="assign"] button',
+  entry: '[data-action="entry"] button',
+  runner: '[data-action="runner"] button'
 };
 
 export class ApplicationSettings {

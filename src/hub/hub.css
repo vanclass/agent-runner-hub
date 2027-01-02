@@ -502,14 +502,74 @@ button.runner-status-toggle .runner-status-summary {
   .workspace:has(.runner-terminal) .output { --log-block-padding: 4px; --output-inline-inset: 18px; }
   .workspace:has(.runner-terminal) .runner-terminal { margin-top: 4px; }
 }
-/* 단축키 행의 간격이다. 늘리면 더 넓고, 줄이면 더 조밀해진다. */
-.shortcut-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 16px 0; }
-/* 키 조합 버튼의 최소 너비다. 늘리면 더 넓고, 줄이면 더 좁아진다. */
-.shortcut-row button { min-width: 140px; }
-/* 단축키 버튼의 테두리·모서리·여백이다. 늘리면 더 크고, 줄이면 더 조밀해진다. */
-.shortcut-settings .shortcut-row button, .shortcut-settings .composer-actions button {
-  border: 1px solid var(--border); border-radius: 5px; background: var(--inset); padding: 7px 10px;
+/* 단축키 창의 너비와 높이 한도다. 늘리면 더 많이 보이고 줄이면 배경 여백이 커진다. */
+.hub-dialog.shortcut-settings[open] {
+  display: flex; flex-direction: column; width: min(590px, calc(100vw - 24px));
+  max-height: 80dvh; overflow: hidden; padding: 0; box-shadow: 0 14px 44px #0003;
+  /* 좌우 여백이다. 늘리면 내용이 안쪽에 모이고 줄이면 행이 넓어진다. */
+  --gutter: clamp(12px, 4vw, 26px);
 }
-.shortcut-settings .composer-actions button:last-child:not(:disabled) { background: var(--accent); color: var(--surface); }
+/* 아이콘 크기다. 늘리면 선이 커지고 줄이면 글자 공간이 넓어진다. */
+.shortcut-settings svg { width: 16px; height: 16px; flex: none; }
+.shortcut-settings :is(.hub-dialog-heading, h2, .composer-actions button) {
+  display: flex; align-items: center; gap: 8px;
+}
+/* 헤더의 세로 여백이다. 늘리면 제목이 여유롭고 줄이면 본문이 넓어진다. */
+.shortcut-settings .hub-dialog-heading { padding: 17px var(--gutter); border-bottom: 1px solid var(--border); }
+.shortcut-settings .hub-dialog-heading svg { width: 23px; height: 23px; }
+.shortcut-settings h1 { margin: 0 28px 0 0; font-weight: 600; }
+.shortcut-settings :is(h1, button):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.shortcut-list { overflow-y: auto; padding: 0 var(--gutter); overscroll-behavior: contain; }
+.shortcut-list section + section { border-top: 1px solid var(--border); }
+/* 그룹 사이 여백이다. 늘리면 구분이 뚜렷하고 줄이면 더 많은 행이 보인다. */
+.shortcut-list section { padding: 14px 0 10px; }
+.shortcut-list h2 { margin: 0 0 6px; font-size: 13px; color: var(--accent); font-weight: 600; }
+/* 단축키 행의 간격이다. 늘리면 더 넓고, 줄이면 더 조밀해진다. */
+.shortcut-row {
+  position: relative; display: grid; align-items: center; grid-template-columns: minmax(0, 1fr) fit-content(61%);
+  column-gap: 8px; min-height: 40px; padding: 3px 0; box-sizing: border-box; font-size: 14px;
+  overflow-wrap: anywhere; scroll-margin-block: 10px;
+}
+.shortcut-name small { display: block; color: var(--muted); font-size: 12px; }
+.shortcut-row button, .shortcut-row > .shortcut-keys, .shortcut-row > .shortcut-held {
+  display: flex; align-items: center; justify-content: flex-end; justify-self: end;
+  padding: 3px 26px 3px 0; box-sizing: border-box; max-width: 100%; min-width: 0;
+}
+.shortcut-row > .shortcut-keys { color: var(--muted); }
+/* 키 조합 버튼의 최소 너비다. 늘리면 더 넓고, 줄이면 더 좁아진다. */
+.shortcut-row button { min-width: min(68px, 100%); border: 0; background: transparent; text-align: right; }
+.shortcut-row button svg { position: absolute; right: 0; color: var(--muted); }
+.shortcut-row button::before { content: ""; position: absolute; inset: 0; border-radius: 6px; }
+.shortcut-row:has(button:hover) { background: var(--toolbar); border-radius: 6px; }
 /* 키 캡처 강조선의 두께다. 늘리면 더 두껍고, 줄이면 더 얇아진다. */
-.shortcut-row button[aria-pressed="true"] { outline: 2px solid var(--accent, #80aaff); }
+.shortcut-row:has(button[aria-pressed=true]) { background: var(--selected); border-radius: 6px; box-shadow: 0 0 0 2px var(--selected); }
+.shortcut-row button[aria-pressed=true] { color: var(--selected-text); font-size: 13px; font-weight: 600; }
+.shortcut-keys { display: flex; flex-wrap: wrap; align-items: center; justify-content: end; row-gap: 3px; }
+.shortcut-keys > span { display: inline-flex; align-items: center; }
+.shortcut-keys span span { color: var(--muted); margin: 0 4px; font-size: 12px; }
+/* 키캡의 여백이다. 늘리면 키가 넓어지고 줄이면 긴 조합이 더 잘 들어간다. */
+.shortcut-keys kbd {
+  font-family: inherit; font-weight: 500; font-size: 12px; line-height: 1.4;
+  padding: 2px 6px; border-radius: 5px; background: var(--toolbar); border: 1px solid var(--border);
+}
+.shortcut-held, .shortcut-reason { color: var(--attention); }
+.shortcut-row > small { grid-column: 1 / -1; padding: 3px 0; font-size: 12px; }
+.shortcut-settings [role=alert] { color: var(--termination); overflow-wrap: anywhere; }
+.shortcut-settings > p[role=alert] { padding: 4px var(--gutter); max-height: 16dvh; overflow: auto; }
+.shortcut-settings .composer-actions {
+  flex: none; padding: 14px var(--gutter); border-top: 1px solid var(--border); justify-content: end;
+}
+/* 단축키 버튼의 테두리·모서리·여백이다. 늘리면 더 크고, 줄이면 더 조밀해진다. */
+.shortcut-settings .composer-actions button {
+  border: 1px solid var(--border); border-radius: 7px; background: var(--inset); padding: 8px 16px;
+}
+.shortcut-settings .composer-actions button:first-child { margin-right: auto; padding-inline: 8px; background: transparent; border-color: transparent; }
+.shortcut-settings .composer-actions button:enabled:hover { background: var(--hover); }
+.shortcut-settings .composer-actions button:last-child:enabled { background: var(--accent); color: var(--surface); border-color: transparent; }
+/* 작은 화면의 기준 너비다. 늘리면 두 줄 배치가 일찍 적용되고 줄이면 한 줄을 더 오래 유지한다. */
+@media (max-width: 490px) {
+  .shortcut-row { grid-template-columns: 1fr; row-gap: 4px; padding: 6px 0; }
+  .shortcut-settings .composer-actions { padding-block: 8px; gap: 4px; }
+  .shortcut-settings .composer-actions button { padding: 7px 9px; }
+  .shortcut-settings .composer-actions button:first-child { padding-inline: 0; }
+}

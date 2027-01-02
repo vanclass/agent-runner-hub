@@ -845,7 +845,7 @@ for (const language of ['en', 'ko']) for (const theme of ['light', 'black']) {
       shortcuts: { assign: 'Alt+Enter', entry: 'Alt+Home', ...addedKeys, runner: 'Alt+Digit' } });
     await page.reload(); await openAppEntry(page, 'settings', 'shortcuts');
     await expect(buttons.nth(0)).toHaveText('Alt+Enter'); await expect(buttons.nth(1)).toHaveText('Alt+Home');
-    await expect(buttons.nth(2)).toContainText('Alt+1, 2, 3');
+    await expect(buttons.nth(2)).toContainText('Alt+1–9');
     await dialog.locator('.composer-actions button').first().click();
     await expect(buttons.nth(1)).toHaveText('Ctrl+0');
     await dialog.locator('.composer-actions button').last().click();
@@ -853,11 +853,108 @@ for (const language of ['en', 'ko']) for (const theme of ['light', 'black']) {
       assign: 'Enter', entry: 'Ctrl+0', ...addedKeys, runner: 'Ctrl+Digit' });
   });
 }
+test('shortcuts show held and restricted legacy keys without rewriting them', async ({ page }, info) => {
+  const raw = JSON.stringify({ ...defaults, shortcuts: { assign: 'Ctrl+D', entry: 'F2', runner: 'Ctrl+Digit' } });
+  await seed(page, raw);
+  await page.goto('/tests/fixtures/hub.html');
+  await openAppEntry(page, 'settings', 'shortcuts');
+  const dialog = page.locator('.shortcut-settings');
+  const rename = dialog.locator('[data-action=rename]');
+  await expect(rename.locator('.shortcut-reason')).toContainText('F2 · Used by Go to Single Entry');
+  await expect(dialog.locator('[data-action=duplicate] .shortcut-reason')).toContainText('Ctrl+D · Used by Assign instruction');
+  await expect(dialog.locator('button[data-hub-primary]')).toBeEnabled();
+  await rename.scrollIntoViewIfNeeded();
+  await info.attach('held', { body: await dialog.screenshot(), contentType: 'image/png' });
+  await dialog.locator('[data-action=entry] button').click();
+  await page.keyboard.press('Control+Shift+Home');
+  await expect(rename.locator('kbd')).toHaveText('F2');
+  await expect(dialog.locator('[data-action=entry] small')).toHaveText('Outside editors');
+  await page.keyboard.press('Escape');
+  expect(await page.evaluate(key => localStorage.getItem(key), key)).toBe(raw);
+});
+
+test('shortcuts keyboard editing, conflict recovery and pinned controls', async ({ page }, info) => {
+  await seed(page, JSON.stringify({ ...defaults, language: 'ko', theme: 'black' }));
+  await page.goto('/tests/fixtures/hub.html');
+  const open = () => openAppEntry(page, 'settings', 'shortcuts');
+  const press = chord => page.keyboard.press(chord);
+  const dialog = page.locator('.shortcut-settings');
+  const rows = dialog.locator('.shortcut-row');
+  const buttons = rows.locator('button');
+  const close = dialog.locator('.settings-close');
+  const footer = dialog.locator('.composer-actions');
+  const save = footer.locator('button').last();
+  const shot = async name => info.attach(name, { body: await page.screenshot(), contentType: 'image/png' });
+  await open();
+  await expect(dialog.locator('h2')).toHaveText(['지시문 입력', '탭 이동', '탭 관리', '북마크']);
+  expect(await rows.evaluateAll(items => items.map(item => item.dataset.action))).toEqual([
+    'send', 'newline', 'brief', 'assign', 'entry', 'runner', 'next', 'previous', 'nextTab',
+    'previousTab', 'lastRunner', 'duplicate', 'menu', 'rename', 'bookmark', 'openUrl',
+  ]);
+  await expect(buttons).toHaveCount(9);
+  const right = await rows.evaluateAll(items => items.map(item => [...item.querySelectorAll('kbd')].at(-1).getBoundingClientRect().right));
+  expect(Math.max(...right) - Math.min(...right)).toBeLessThan(1);
+  await shot('initial');
+  await press('Tab');
+  await expect(close).toBeFocused();
+  await press('Control+Tab');
+  await expect(buttons.first()).toBeFocused();
+  await press('Enter');
+  await expect(save).toBeDisabled();
+  await shot('capture');
+  await press('Alt+Enter');
+  await press('Tab');
+  await press('Space');
+  await press('Escape');
+  await expect(buttons.first()).toHaveText('Alt+Enter');
+  await press('Enter');
+  await press('Control+2');
+  await expect(rows.nth(4).getByRole('alert')).toContainText('번호로 러너 탭 이동');
+  await expect(save).toBeDisabled();
+  await shot('conflict');
+  await press('Enter');
+  await press('Control+Alt+Shift+PageDown');
+  await expect(save).toBeEnabled();
+  await page.setViewportSize({ width: 360, height: 500 });
+  await buttons.nth(1).scrollIntoViewIfNeeded();
+  const list = dialog.locator('.shortcut-list');
+  expect(await list.evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
+  await shot('narrow');
+  const bounds = await footer.boundingBox();
+  for (let i = 2; i < 9; i++) await press('Tab');
+  await expect(buttons.last()).toBeFocused();
+  await expect(buttons.last()).toBeInViewport();
+  expect(await footer.boundingBox()).toEqual(bounds);
+  await expect(close).toBeInViewport();
+  await shot('bottom');
+  await press('Tab');
+  await press('Enter');
+  await expect(buttons.first()).toHaveText('Enter');
+  await press('Tab');
+  await press('Enter');
+  await expect(dialog).toHaveCount(0);
+  await open();
+  await press('Tab');
+  await press('Tab');
+  await press('Enter');
+  await press('Alt+Enter');
+  await press('Shift+Tab');
+  await press('Enter');
+  await expect(dialog).toHaveCount(0);
+  await open();
+  await expect(buttons.first()).toHaveText('Enter');
+  await press('Tab');
+  await press('Shift+Tab');
+  await expect(save).toBeFocused();
+  await press('Enter');
+  await expect(dialog).toHaveCount(0);
+});
+
 test('shortcuts capture modified Tab, keep focus travel and restore both directions', async ({ page }) => {
   await seed(page, JSON.stringify({ ...defaults, shortcuts: { assign: 'Alt+Enter', entry: 'Ctrl+D', runner: 'Alt+Digit' } }));
   await page.goto('/tests/fixtures/hub.html');
   await openAppEntry(page, 'settings', 'shortcuts');
-  const buttons = page.locator('.shortcut-row button'), save = page.getByRole('button', { name: 'Apply and save' });
+  const buttons = page.locator('.shortcut-row button'), save = page.getByRole('button', { name: 'Save', exact: true });
   await expect(buttons).toHaveCount(9);
   await expect(buttons.nth(5)).toHaveText('Unassigned (conflict)');
   await buttons.nth(3).click();
@@ -883,7 +980,7 @@ test('shortcuts capture modified Tab, keep focus travel and restore both directi
   await page.getByRole('button', { name: 'Restore defaults' }).click();
   await buttons.nth(1).click(); await page.keyboard.press('Control+d');
   await expect(save).toBeDisabled();
-  await expect(page.getByRole('dialog').getByRole('alert')).toContainText('overlap');
+  await expect(page.getByRole('dialog').locator('[data-action=entry] [role=alert]')).toContainText('Duplicate Runner tab');
   expect(await page.evaluate(key => JSON.parse(localStorage.getItem(key)).shortcuts.entry, key)).toBe('Ctrl+D');
 });
 
@@ -919,7 +1016,7 @@ for (const entry of ['Alt+F2', 'Ctrl+F2', 'Ctrl+Shift+F', 'Ctrl+D']) {
     await seed(page, raw);
     await page.goto('/tests/fixtures/hub.html');
     const buttons = page.locator('.shortcut-row button');
-    const save = page.getByRole('button', { name: 'Apply and save' });
+    const save = page.getByRole('button', { name: 'Save', exact: true });
     const open = async () => {
       await openAppEntry(page, 'settings', 'shortcuts');
       await expect(buttons.first()).toHaveText(shortcuts.assign);
@@ -1030,7 +1127,7 @@ for (const failure of ['write', 'concurrent', 'read']) {
     }, { key, raw, failure });
     await openAppEntry(page, 'settings', 'shortcuts');
     await page.locator('.shortcut-row button').first().click(); await page.keyboard.press('Alt+Enter');
-    await page.getByRole('button', { name: 'Apply and save' }).click();
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(page.getByRole('dialog')).toBeVisible();
     const alert = page.getByRole('dialog').getByRole('alert');
     await expect(alert).toBeVisible();
@@ -1053,13 +1150,13 @@ for (const entry of ['Home', 'Ctrl+Home', 'Ctrl+Shift+Home']) test('saved shortc
   const buttons = page.locator('.shortcut-row button');
   await expect(buttons.nth(0)).toHaveText('Alt+Enter');
   await expect(buttons.nth(1)).toHaveText(restoredEntry);
-  await expect(buttons.nth(2)).toContainText('Alt+1, 2, 3');
+  await expect(buttons.nth(2)).toContainText('Alt+1–9');
   expect(await page.evaluate(key => localStorage.getItem(key), key)).toBe(raw);
   await page.reload();
   await openAppEntry(page, 'settings', 'shortcuts');
   await expect(buttons.nth(1)).toHaveText(restoredEntry);
   expect(await page.evaluate(key => localStorage.getItem(key), key)).toBe(raw);
-  await page.getByRole('button', { name: 'Apply and save' }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
   expect(await page.evaluate(key => JSON.parse(localStorage.getItem(key)), key)).toEqual({
     ...defaults, theme: 'black', singleEntry: { runMode: 'issue-run' },
     notificationSounds: defaultSounds,

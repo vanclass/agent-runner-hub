@@ -19,7 +19,7 @@ async function saveKeys(page, keys) {
     await page.locator('.shortcut-row button').nth(index + 3).click();
     await page.keyboard.press(key);
   }
-  await page.getByRole('button', { name: 'Apply and save' }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.locator('.shortcut-settings')).toHaveCount(0);
 }
 
@@ -167,7 +167,7 @@ test('held duplicate stays out of hints and old cycling keys retire immediately'
   await page.keyboard.press('Alt+k');
   await buttons.nth(4).click();
   await page.keyboard.press('Alt+j');
-  await page.getByRole('button', { name: 'Apply and save' }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
   const input = page.locator('.composer textarea');
   for (const old of defaults.slice(0, 2)) {
     await input.press(old);
@@ -184,6 +184,20 @@ test('held duplicate stays out of hints and old cycling keys retire immediately'
   await page.locator('.runner-row.active .nav-row').press(defaults[3]);
   await expect(page.locator('[data-context-item=duplicate]')).toBeEnabled();
   await expect(page.locator('[data-context-item=duplicate] kbd')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await openAppEntry(page, 'settings', 'shortcuts');
+  await page.locator('[data-action=menu] button').click();
+  await page.keyboard.press('Alt+m');
+  await page.locator('.shortcut-settings [data-hub-primary]').click();
+  await input.press(defaults[3]);
+  await expect(page.locator('.hub-context-menu')).toHaveCount(0);
+  await input.press('Alt+m');
+  await expect(page.locator('.hub-context-menu button:enabled').first()).toBeFocused();
+  await expect(page.locator('[data-context-item=duplicate] kbd')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await input.press('Control+d');
+  await expect(page.locator('.single-entry')).toHaveAttribute('aria-current', 'page');
+  await expect(page.locator('.runner-row .nav-row')).toHaveCount(2);
 });
 
 test('Hub commands retain composition, search and flyout ownership', async ({ page }) => {

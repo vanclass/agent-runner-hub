@@ -73,7 +73,7 @@ export function registerOrdinaryBackdrops({ test, expect, ready }) {
     }
     await openAppEntry(page, 'settings', 'shortcuts');
     const shortcuts = page.locator('.shortcut-settings[open]');
-    await expect(shortcuts.locator('.settings-close')).toHaveCount(0);
+    await expect(shortcuts.getByRole('button', { name: 'Close', exact: true })).toBeVisible();
     await shortcuts.getByRole('button', { name: 'Assign instruction', exact: true }).click();
     await page.mouse.click(5, 5); await expect(shortcuts).toBeVisible();
     await expect(shortcuts.locator('[aria-pressed=true]')).toHaveCount(1);
@@ -81,7 +81,7 @@ export function registerOrdinaryBackdrops({ test, expect, ready }) {
     await expect(shortcuts.locator('[aria-pressed=true]')).toHaveCount(0);
     await page.keyboard.press('Escape'); await expect(shortcuts).toHaveCount(0);
     await openAppEntry(page, 'settings', 'shortcuts');
-    await expect(shortcuts.getByRole('heading')).toBeFocused();
+    await expect(shortcuts.getByRole('heading', { level: 1 })).toBeFocused();
     await page.keyboard.press('Enter');
     await expect(shortcuts).toHaveCount(0);
   });

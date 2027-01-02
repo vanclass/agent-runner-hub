@@ -22,8 +22,13 @@ const lastRunner = 'Ctrl+Shift+End';
 const previousTab = 'Ctrl+Shift+PageUp';
 const nextTab = 'Ctrl+Shift+PageDown';
 const tabNavigation = [lastRunner, previousTab, nextTab];
+export const fixedShortcuts = {
+  send: 'Enter', newline: 'Shift+Enter', brief: 'Ctrl+Enter',
+  nextTab, previousTab, lastRunner, rename: 'F2',
+} as const;
 const selectToStart = 'Ctrl+Shift+Home';
-const reserved = ['Enter', 'Shift+Enter', 'Ctrl+Enter', 'Home', 'Ctrl+Home', 'Ctrl+End', 'Ctrl+PageUp', 'Ctrl+PageDown',
+const reserved = [fixedShortcuts.send, fixedShortcuts.newline, fixedShortcuts.brief,
+  'Home', 'Ctrl+Home', 'Ctrl+End', 'Ctrl+PageUp', 'Ctrl+PageDown',
   selectToStart, ...tabNavigation];
 const modifiers = ['Ctrl', 'Alt', 'Shift', 'Meta'];
 const specialKeys = /^(Enter|Home|End|PageUp|PageDown|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|F([1-9]|1[0-9]|2[0-4]))$/;
@@ -40,6 +45,10 @@ function parts(value: string) {
 }
 const editingMovement = /^(Ctrl\+)?(Shift\+)?(Arrow\w+|Home|End|PageUp|PageDown)$/;
 const searchKeys = ['F3', 'Shift+F3', 'Ctrl+F'];
+export function entryRestriction(chord: string) {
+  if (editingMovement.test(chord) || chord === selectToStart) return 'shortcuts.outside';
+  if (searchKeys.includes(chord)) return 'shortcuts.searchFirst';
+}
 function allowed(id: Command, value: unknown, context: 'stored' | 'new'): value is string {
   if (typeof value !== 'string') return false;
   const parsed = parts(value);
@@ -60,6 +69,21 @@ function overlaps(a: string, b: string) {
   const family = (value: string) => value.replace(/\+[1-9]$/, '+Digit');
   return a === b || (a.endsWith('+Digit') || b.endsWith('+Digit')) && family(a) === family(b);
 }
+export function shortcutConflict(id: Command, draft: ShortcutMap, current: ShortcutMap) {
+  const chord = draft[id];
+  if (!chord) return;
+  const other = editableShortcuts.find(action => action.id !== id && overlaps(chord, draft[action.id]));
+  if (other) return other.label;
+  if (chord === current[id] || allowed(id, draft[id], 'new')) return;
+  const fixed = (Object.keys(fixedShortcuts) as (keyof typeof fixedShortcuts)[])
+    .find(key => fixedShortcuts[key] === chord);
+  if (fixed) return `shortcuts.${fixed}` as const;
+  if (searchKeys.includes(chord) || chord === 'Ctrl+Shift+F') return 'shortcuts.search';
+  if (chord.endsWith('F2')) return 'shortcuts.rename';
+  if (chord.endsWith('F10')) return 'shortcuts.context';
+  return 'shortcuts.editing';
+}
+
 export function restoreShortcuts(value: unknown): ShortcutMap {
   const saved = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
   const result = {} as ShortcutMap;

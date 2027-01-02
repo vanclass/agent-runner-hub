@@ -70,7 +70,9 @@ Restoration and unchanged drafts keep historically supported Assign Instruction 
 
 Restore defaults changes the draft only. `HubPreferences.update` checks for competing writes and commits shortcuts before the Hub changes the active map. Failure leaves the previous map in use and keeps the dialog open.
 
-Settings → Keyboard shortcuts initially focuses the heading. Outside capture, Save and eligible Enter apply the whole draft through the same action. Persistence failures retain the draft and show a warning. Cancel, Escape and backdrop dismissal discard the draft and restore focus to the Settings or compact Menu button. During capture, Escape ends capture, backdrop clicks leave it active, and Cancel closes the editor.
+Settings → Keyboard shortcuts focuses the heading. The scrolling list groups instruction, navigation, management and bookmark actions. Seven fixed entries share the key display with editable buttons. A held default identifies its owner, including a saved Single Entry binding that takes F2 from Rename. Restrictions and draft conflicts appear beside the affected actions.
+
+Outside capture, Ctrl+Tab and Ctrl+Shift+Tab move focus locally. Save and eligible Enter apply the whole valid draft. During capture, Save is unavailable, Escape ends capture alone and backdrop clicks leave capture active. Close and Cancel always discard the draft. Outside capture, Escape and backdrop dismissal do the same. Dismissal returns focus to Settings or the compact Menu button.
 
 View → Domain display saves the optional `domainDisplay` choice in the order Unified, By Execution Mode, Custom. Absent v1 values select Unified. Malformed values retain the original preference record under the same protection boundary. Workspace storage owns the layout for each [Runner navigation projection](runner_navigation.md).
 
