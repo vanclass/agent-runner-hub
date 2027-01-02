@@ -296,8 +296,12 @@ test('generated image partial collection keeps a verified preview and independen
   await expect(image).toHaveAttribute('src', original);
   await expect(page.locator('.gallery-grid p')).toContainText('GENERATED_IMAGE_RESOLVER_UNAVAILABLE');
   await page.getByRole('button', { name: 'Enlarge generated image', exact: true }).first().click();
-  await expect(page.locator('.generated-image-dialog')).toBeVisible();
-  await page.keyboard.press('Escape'); await expect(page.locator('.generated-image-dialog')).not.toBeVisible();
+  const viewer = page.locator('.generated-image-dialog');
+  await expect(viewer).toBeVisible();
+  await expect(viewer).toHaveAccessibleName('Generated image');
+  await expect(viewer.locator('header strong')).toHaveText('Generated image');
+  await expect(viewer.locator('img')).toHaveAccessibleName('Generated image');
+  await page.keyboard.press('Escape'); await expect(viewer).not.toBeVisible();
   await info.attach('partial-image-collection', { body: await page.screenshot(), contentType: 'image/png' });
 });
 

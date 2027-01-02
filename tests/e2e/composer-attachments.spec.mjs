@@ -1,5 +1,5 @@
 import { quickField, chooseQuick } from './quick-settings-actions.mjs';
-import { appTrigger } from './application-menu.mjs';
+import { appTrigger, chooseAppPreference } from './application-menu.mjs';
 import { PNG } from 'pngjs';
 import { registerAttachmentOutcomes } from './attachment-outcomes.mjs';
 import { registerLocalPreviews } from './local-previews.mjs';
@@ -46,18 +46,37 @@ registerPreviewViews({ test, expect, ready, drop });
 
 test('pasted PNG shows its byte count without a filesystem identity', async ({ page }, info) => {
   await ready(page);
-  await paste(page);
+  const pixels = Buffer.alloc(480 * 240 * 4);
+  for (let y = 0; y < 240; y++) for (let x = 0; x < 480; x++) {
+    pixels.set([30 + y / 3, 65 + x / 4, 185, 255], (y * 480 + x) * 4);
+  }
+  const bytes = [...PNG.sync.write({ width: 480, height: 240, data: pixels })];
+  await actions(page).attachments.pasteImage('runner', { bytes, name: 'paste.png', type: 'image/png' });
   await page.locator('.attachment-open').click();
   const viewer = page.locator('.focused-viewer');
+  await expect(viewer).toHaveAccessibleName('Clipboard image');
+  await expect(viewer.locator('img')).toHaveAccessibleName('Clipboard image');
   await expect(viewer.getByRole('button', { name: 'Copy File' })).toBeDisabled();
   await expect(viewer.getByRole('button', { name: 'Show in Folder' })).toBeDisabled();
   await viewer.getByRole('button', { name: 'File Information' }).click();
   const panel = viewer.locator('.image-details');
   await expect(panel.getByText('File size', { exact: true })).toBeVisible();
-  await expect(panel.getByTitle(png.length + ' bytes', { exact: true })).toHaveText(png.length + ' B');
+  await expect(panel.getByTitle(bytes.length + ' bytes', { exact: true }))
+    .toHaveText(Number((bytes.length / 1024).toFixed(2)) + ' KiB');
   await expect(panel.locator(':scope > div > dd > bdi')).toHaveCount(0);
   await expect(panel.getByRole('button')).toHaveCount(0);
   await info.attach('paste-size', { body: await viewer.screenshot(), contentType: 'image/png' });
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await chooseAppPreference(page, 'view', 'theme', 'black');
+  await page.keyboard.press('Escape');
+  await chooseAppPreference(page, 'settings', 'language', 'ko');
+  await page.keyboard.press('Escape');
+  await page.locator('.attachment-open').click();
+  await expect(viewer.locator('header strong')).toHaveText('클립보드 이미지');
+  await expect(viewer).toHaveAccessibleName('클립보드 이미지');
+  await expect(viewer.locator('img')).toHaveAccessibleName('클립보드 이미지');
+  await page.screenshot({ path: info.outputPath('clipboard.png') });
 });
 
 test('composer attachments keep only Paste and Send before and after file and folder drops', async ({ page }) => {

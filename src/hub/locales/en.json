@@ -1801,7 +1801,8 @@
     "yes": "Yes",
     "no": "No",
     "variant": "Depends on BMP variant",
-    "zoom": "Zoom",
+    "expand": "Show more",
+    "collapse": "Show less",
     "path": "Source path",
     "copyName": "Copy filename",
     "copied": "Text copied"
@@ -1862,7 +1863,9 @@
     "waiting": "Waiting for the image from Runner",
     "missing": "Image unavailable from this Runner",
     "evicted": "Image released from memory",
-    "verifiedEnlarged": "Enlarged verified generated image"
+    "clipboard": "Clipboard image",
+    "generated": "Generated image",
+    "preview": "Image preview"
   },
   "executionActivity": {
     "resumeGroup": "Resume {{group}}",

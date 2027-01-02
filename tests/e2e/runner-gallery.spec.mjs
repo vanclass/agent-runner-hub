@@ -58,7 +58,8 @@ test('gallery follows work identity and visible demand in the mounted Runner log
       }
       if (name === 'runner_image_read') {
         window.reads.push(args.imageId);
-        const path = 'C:\\원본 폴더\\' + Number(args.imageId) + '.image';
+        const folder = Number(args.imageId) === 30 ? '겨울 여행 사진 모음\\'.repeat(10) : '';
+        const path = 'C:\\' + folder + '원본 폴더\\' + Number(args.imageId) + '.image';
         return new Uint8Array([...(args.expected.width === 60 ? data.portrait : data.generatedPng),
           0, ...new TextEncoder().encode(path)]).buffer;
       }
@@ -183,9 +184,11 @@ test('gallery follows work identity and visible demand in the mounted Runner log
   const nav = await viewer.locator('.gallery-navigation').boundingBox();
   expect(nav.x + nav.width / 2).toBeCloseTo(fixed[0].x + fixed[0].width / 2, 1);
   await expect(viewer.locator('.preview-transform')).toContainText('120% 90°');
-  await expect(viewer.locator('.image-details')).toContainText('90°');
-  await expect(viewer.locator('.image-details')).toContainText('120%');
-  await expect(viewer.locator('.image-details')).toContainText('C:\\원본 폴더\\30.image');
+  await expect(viewer.locator('.image-details')).not.toContainText('90°');
+  await expect(viewer.locator('.image-details')).not.toContainText('120%');
+  await expect(viewer.locator('.image-details')).toContainText('원본 폴더\\30.image');
+  await expect(viewer).toHaveAccessibleName('30.image');
+  await expect(viewer.locator('img')).toHaveAccessibleName('30.image');
   await expect(viewer.locator('.image-details')).toContainText('PNG');
   await capture('fullscreen-information');
   await page.keyboard.press('Escape');
@@ -211,6 +214,14 @@ test('gallery follows work identity and visible demand in the mounted Runner log
   await page.keyboard.press('F11');
   await expect.poll(() => page.evaluate(() => window.fullscreen)).toBe(true);
   await page.keyboard.press('i');
+  const expand = viewer.locator('.detail-value button');
+  await expand.click();
+  await expect(expand).toHaveAttribute('aria-expanded', 'true');
+  await page.keyboard.press('ArrowLeft');
+  await expect(expand).toHaveCount(0);
+  await expect(viewer.locator('.image-panel')).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(expand).toHaveAttribute('aria-expanded', 'false');
   await page.keyboard.press('ArrowLeft');
   await expect(viewer).toContainText('26 / 27');
   await expect(viewer.locator('.image-details')).toContainText('26.image');

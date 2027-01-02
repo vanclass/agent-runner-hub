@@ -65,7 +65,8 @@ export function ComposerAttachments({ selection, disabled, children, controls }:
     </ul>}
     </div>
     {children(readClipboardText)}
-    {focused && <LocalPreviewViewer key={focused.key} name={attachmentName(focused.path) || undefined}
+    {focused && <LocalPreviewViewer key={focused.key}
+      name={focused.source === 'clipboard' ? t('images.clipboard') : attachmentName(focused.path) || undefined}
       content={content} onDismiss={() => setFocusedKey(undefined)} />}
   </div>;
 }

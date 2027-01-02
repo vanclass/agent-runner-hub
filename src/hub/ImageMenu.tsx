@@ -173,7 +173,7 @@ export function ImageMenu({ host, source, frame, turns, change, center, selectio
       {scale && <span className="preview-transform"><span>{Number((scale * 100).toFixed(2))}%</span> <span>{turns * 90}°</span></span>}
     </PreviewFooter>
     {properties && createPortal(<Information metadata={metadata} file={file} image={frame?.image}
-      turns={turns} scale={scale} region={region} />, properties)}
+      turns={turns} region={region} />, properties)}
     {anchor && dialog && <>
       {createPortal(<div className="image-menu-shield" />, dialog)}
       <HubContextMenu modal={dialog} anchor={anchor} label={t('imageMenu.actions')}

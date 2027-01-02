@@ -118,13 +118,39 @@ function readableSize(bytes: number) {
   return Number(value.toFixed(2)) + ' ' + units[index];
 }
 
+function DetailValue({ value, lines, label }: { value: string; lines: number; label: MessageKey }) {
+  const ref = useRef<HTMLElement>(null);
+  const [overflow, setOverflow] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  useLayoutEffect(() => {
+    const node = ref.current!;
+    const measure = () => {
+      const exceeds = node.scrollHeight > Math.ceil(parseFloat(getComputedStyle(node).lineHeight) * lines);
+      setOverflow(exceeds);
+      if (!exceeds) setExpanded(false);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [value, lines]);
+
+  const action = t(expanded ? 'imageInfo.collapse' : 'imageInfo.expand');
+  return <div className="detail-value">
+    <bdi ref={ref} style={expanded ? undefined : { WebkitLineClamp: lines }}>{value}</bdi>
+    {overflow && <button type="button" aria-expanded={expanded} aria-label={action + ' · ' + t(label)}
+      onClick={() => setExpanded(!expanded)}>{action}</button>}
+  </div>;
+}
+
 export function OriginalDetails({ file }: { file: ReturnType<typeof useOriginalFile> }) {
   const { path, byteLength, unavailable } = file;
   const name = path && attachmentName(path);
   const dot = name?.lastIndexOf('.') ?? -1;
   const [result, setResult] = useState<MessageKey>();
   function copyRow(label: MessageKey, value: string, copy: MessageKey) {
-    return <div><dt>{t(label)}</dt><dd><bdi>{value}</bdi>
+    return <div><dt>{t(label)}</dt><dd>
+      <DetailValue label={label} value={value} lines={label === 'imageInfo.filename' ? 2 : 3} />
       <button type="button" title={t(copy)} aria-label={t(copy)}
         onClick={() => writeText(value).then(() => setResult('imageInfo.copied'),
           () => setResult('imageMenu.copyFailed'))}>

@@ -7,7 +7,7 @@ import './imagePanels.css';
 export type ImageMetadata = { mimeType?: string; byteLength?: number; width?: number; height?: number; revision?: string };
 type Details = {
   metadata?: ImageMetadata; file: ReturnType<typeof useOriginalFile>; image?: Frame['image'];
-  turns: number; scale?: number; region?: Region;
+  turns: number; region?: Region;
 };
 
 export function Shortcuts({ gallery }: { gallery?: boolean }) {
@@ -47,7 +47,7 @@ function aspect(w: number, h: number) {
   return `${w / a}:${h / a}`;
 }
 
-export function Information({ metadata, image, file, turns, scale, region }: Details) {
+export function Information({ metadata, image, file, turns, region }: Details) {
   const format = file.path && !file.generated ? previewFormat(file.path) : undefined;
   const mime = format?.mime ?? metadata?.mimeType;
   const type = mime?.split('/')[1]?.toUpperCase().replace('X-ICON', 'ICO').replace('SVG+XML', 'SVG');
@@ -65,8 +65,6 @@ export function Information({ metadata, image, file, turns, scale, region }: Det
     {format?.previewMime && row('imageInfo.preview', 'PNG')}
     {type && row('imageInfo.alpha', t(type === 'JPEG' ? 'imageInfo.no' :
       type === 'BMP' ? 'imageInfo.variant' : 'imageInfo.yes'))}
-    {scale && row('imageInfo.zoom', Number((scale * 100).toFixed(2)) + '%')}
-    {row('imageHelp.rotation', turns * 90 + '°')}
     {region && row('imageHelp.selection', pixels(orientedSize(region, turns)))}
   </>;
 }

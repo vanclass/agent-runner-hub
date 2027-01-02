@@ -2124,6 +2124,8 @@ test('converted Agent image retains its source size after replacement before fir
   await page.getByAltText('Diagram').click();
   const viewport = page.locator('.focused-image-viewport');
   await expect(viewport.locator('img')).toHaveJSProperty('naturalWidth', 2);
+  await expect(page.locator('.focused-viewer')).toHaveAccessibleName('diagram.svg');
+  await expect(viewport.locator('img')).toHaveAccessibleName('diagram.svg');
   await page.evaluate(() => { window.diskSize = 4096; });
   await page.keyboard.press('i');
   const size = page.locator('.image-details [title="1536 bytes"]');

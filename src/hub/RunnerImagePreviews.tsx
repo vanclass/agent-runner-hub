@@ -27,10 +27,9 @@ export function ImageButton({ item, url }: {
         loading="lazy" onError={() => rejectRendering(item, url)} />
       <span aria-hidden="true" />
     </button>
-    {enlarged && createPortal(<FocusedViewer image
+    {enlarged && createPortal(<FocusedViewer image name={t('images.generated')}
       original={{ byteLength: image.byteLength, ...images?.originalFor(item) }} className="generated-image-dialog" onDismiss={() => setEnlarged(null)}>
-      <ImageViewport key={url} url={url} metadata={image}
-        name={t('images.verifiedEnlarged')} />
+      <ImageViewport key={url} url={url} metadata={image} />
     </FocusedViewer>, enlarged)}
   </>;
 }

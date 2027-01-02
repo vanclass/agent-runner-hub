@@ -513,13 +513,16 @@ export function registerPreviewViews({ test, expect, ready, drop }) {
     await page.evaluate(() => {
       const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
       native.invoke = async (name, args) => {
+        if (name === 'plugin:clipboard-manager|write_text') { window.copiedValue = args.text; return; }
+        if (name === 'original_file' || name === 'local_file_preview') window.sourceCalls = (window.sourceCalls || 0) + 1;
         if (name !== 'local_file_preview') return invoke(name, args);
         const result = await invoke(name, { path: '/fixture/result.png' });
         return { ...result, path: args.path, original_size: 1234 };
       };
     });
-    const filename = '겨울 풍경과 여행 사진'.repeat(12) + '.svg';
-    await drop(page, ['/fixture/' + filename]);
+    const filename = '겨울 풍경과 여행 사진 '.repeat(4) + 'Seoul.svg';
+    const path = '/fixture/디자인 자료/2026 Winter/' + 'original'.repeat(6) + '/' + filename;
+    await drop(page, [path]);
     await page.locator('.attachment-open').first().click();
     const dialog = page.locator('.focused-viewer');
     const toggle = dialog.getByRole('button', { name: '파일 정보' });
@@ -563,8 +566,48 @@ export function registerPreviewViews({ test, expect, ready, drop }) {
     const content = dialog.locator('.preview-content');
     const wide = await content.boundingBox();
     expect(wide.x + wide.width).toBeLessThanOrEqual((await panel.boundingBox()).x);
+    await expect(dialog).toHaveAccessibleName(filename);
+    await expect(dialog.locator('img')).toHaveAccessibleName(filename);
+    const fields = panel.locator('.detail-value');
+    const toggles = fields.locator('button');
+    const copies = panel.locator('dd > button');
+    const lineCounts = () => fields.locator('bdi').evaluateAll(nodes => nodes.map(node =>
+      Math.round(node.clientHeight / parseFloat(getComputedStyle(node).lineHeight))));
+    const checkCopies = async () => {
+      for (const [index, value] of [filename, path].entries()) {
+        await copies.nth(index).click();
+        await expect.poll(() => page.evaluate(() => window.copiedValue)).toBe(value);
+      }
+    };
+    await expect(toggles).toHaveCount(2);
+    expect(await lineCounts()).toEqual([2, 3]);
+    const calls = await page.evaluate(() => window.sourceCalls);
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: info.outputPath('collapsed.png') });
+    await checkCopies();
+    await toggles.first().click();
+    expect((await lineCounts())[0]).toBeGreaterThan(2);
+    expect((await lineCounts())[1]).toBe(3);
+    await toggles.last().click();
     await info.attach('black-info', { body: await dialog.screenshot(), contentType: 'image/png' });
-    await page.mouse.down(); await page.mouse.up();
+    expect((await lineCounts())[1]).toBeGreaterThan(3);
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: info.outputPath('expanded.png') });
+    await checkCopies();
+    await toggles.first().click();
+    expect((await lineCounts())[0]).toBe(2);
+    expect((await lineCounts())[1]).toBeGreaterThan(3);
+    await toggles.last().click();
+    expect(await lineCounts()).toEqual([2, 3]);
+    expect(await page.evaluate(() => window.sourceCalls)).toBe(calls);
+    expect(await bounds()).toEqual(before);
+    const desktop = page.viewportSize();
+    await page.setViewportSize({ width: 730, height: 800 });
+    await expect(fields.first().locator('button')).toHaveCount(0);
+    await expect(fields.last().locator('button')).toBeVisible();
+    await page.setViewportSize(desktop);
+    await expect(toggles).toHaveCount(2);
+    await toggle.click();
     await expect(panel).toBeHidden();
     await page.setViewportSize({ width: 380, height: 640 });
     const narrow = await bounds();
@@ -574,7 +617,15 @@ export function registerPreviewViews({ test, expect, ready, drop }) {
     expect(await panel.evaluate(node => node.scrollHeight > node.clientHeight && node.scrollWidth === node.clientWidth)).toBe(true);
     expect(await bounds()).toEqual(narrow);
     await info.attach('narrow-info', { body: await dialog.screenshot(), contentType: 'image/png' });
-    await page.mouse.down(); await page.mouse.up();
+    await page.setViewportSize({ width: 380, height: 760 });
+    await page.screenshot({ path: info.outputPath('narrow.png') });
+    await page.setViewportSize({ width: 380, height: 640 });
+    await toggles.first().click();
+    await toggles.last().click();
+    await checkCopies();
+    await panel.locator('.preview-properties').scrollIntoViewIfNeeded();
+    expect(await panel.evaluate(node => node.scrollTop)).toBeGreaterThan(0);
+    await toggle.click();
     await expect(panel).toBeHidden();
     expect(await bounds()).toEqual(narrow);
     expect(await image.evaluate(node => node.isConnected && !window.reloaded)).toBe(true);
@@ -635,12 +686,14 @@ export function registerPreviewViews({ test, expect, ready, drop }) {
     await details.getByRole('button', { name: 'Copy filename' }).click();
     const pathRow = details.locator('dd').filter({ has: page.getByRole('button', { name: 'Copy File Path' }) });
     await expect(pathRow.locator('bdi')).toHaveText(sourcePath);
+    const disclosure = pathRow.locator('.detail-value button');
+    if (await disclosure.isVisible()) await disclosure.click();
     const layout = await pathRow.evaluate(row => {
       const range = document.createRange();
       range.selectNodeContents(row.querySelector('bdi'));
       const fragments = [...range.getClientRects()];
       const bounds = row.getBoundingClientRect();
-      const button = row.querySelector('button').getBoundingClientRect();
+      const button = row.querySelector(':scope > button').getBoundingClientRect();
       return {
         wrapped: fragments.some(rect => rect.top >= fragments[0].bottom),
         contained: fragments.every(rect => rect.left >= bounds.left && rect.right <= button.left &&
@@ -773,8 +826,11 @@ export function registerPreviewViews({ test, expect, ready, drop }) {
       await page.keyboard.press('r');
       await page.keyboard.press('Control+1');
       await page.keyboard.press('Control+Equal');
-      await expect(panel).toContainText('120%');
-      await expect(panel).toContainText('90°');
+      await expect(page.locator('.preview-transform')).toContainText('120% 90°');
+      await expect(panel).not.toContainText('120%');
+      await expect(panel).not.toContainText('90°');
+      await expect(panel.locator('.detail-value button')).toHaveCount(0);
+      await page.screenshot({ path: info.outputPath('ordinary.png') });
       expect(await buttons.first().boundingBox()).toEqual(first);
       await page.mouse.click(1, 1);
       await expect(panel).toBeHidden();

@@ -13,6 +13,7 @@ import { useImageFullscreen } from './useImageFullscreen';
 type Panel = 'info' | 'help';
 type Notice = { key: MessageKey; error?: boolean };
 type PreviewControls = {
+  title: string;
   toggle: () => void; close: () => void;
   panel?: Panel; setPanel: (panel: Panel) => void; dismissPanel: () => void;
   file: ReturnType<typeof useOriginalFile>;
@@ -48,10 +49,17 @@ export function FocusedViewer({ name, onKeyDown, children, onDismiss, className,
   const header = useRef<HTMLElement>(null);
   const region = useRef<HTMLElement>(null);
   const file = useOriginalFile(original, panel === 'info' ? 'details' : undefined, setNotice, () => setPanel('info'), pending);
-  const title = file.path ? attachmentName(file.path) : name || t(image ? 'images.verifiedEnlarged' : 'preview.focus');
+  const title = file.path ? attachmentName(file.path) : name || t(image ? 'images.preview' : 'preview.focus');
   const context = usePreviewMenu(file, title, text, setNotice);
   useLayoutEffect(() => { region.current?.focus({ preventScroll: true }); }, [panel]);
-  useLayoutEffect(() => { setNotice(undefined); }, [file.path]);
+  const detailsKey = original.generated?.expected.imageId ?? file.path;
+  useLayoutEffect(() => {
+    setNotice(undefined);
+    const panelNode = region.current;
+    if (!panelNode || panel !== 'info') return;
+    panelNode.scrollTop = 0;
+    if (document.activeElement === document.body) panelNode.focus({ preventScroll: true });
+  }, [detailsKey, file.path]);
   useLayoutEffect(() => {
     if (!notice || pending.current) return;
     // 알림 표시 시간을 늘리면 더 오래 보이고 줄이면 더 빨리 사라진다.
@@ -84,7 +92,7 @@ export function FocusedViewer({ name, onKeyDown, children, onDismiss, className,
   return <HubModal className={className ? 'focused-viewer ' + className : 'focused-viewer'}
     data-image-fullscreen={fullscreen.active || undefined}
     dismissOnClose={image} onContextMenu={showTitle ? context.open : undefined}
-    data-preview={showTitle || undefined} aria-label={name || title} onKeyDown={event => {
+    data-preview={showTitle || undefined} aria-label={title} onKeyDown={event => {
       if (panel === 'help' && event.key === 'Tab') {
         const help = header.current?.querySelector<HTMLButtonElement>('[data-image-panel=help]');
         if (event.shiftKey ? event.target === help : event.target === region.current) {
@@ -103,7 +111,7 @@ export function FocusedViewer({ name, onKeyDown, children, onDismiss, className,
     {fullscreen.failed && <div role="alert">{t('images.fullscreenFailed')}</div>}
     {!showTitle ? children : <PreviewContext.Provider value={{
       toggle: fullscreen.toggle, close: onDismiss, panel, setPanel, dismissPanel,
-      file, notice, pending, notify: setNotice, properties, footer,
+      title, file, notice, pending, notify: setNotice, properties, footer,
     }}>
       <header ref={header} className="preview-header">
         <AttachmentIcon item={{ path: title }} image={image} />
@@ -126,7 +134,7 @@ export function FocusedViewer({ name, onKeyDown, children, onDismiss, className,
           aria-label={t(panel === 'help' ? 'imageMenu.help' : 'originalFile.info')}>
           <h3>{t(panel === 'help' ? 'imageMenu.help' : 'originalFile.info')}</h3>
           {panel === 'help' ? <Shortcuts gallery={!!navigation} /> : <dl className="image-details">
-            <OriginalDetails key={file.path} file={file} />
+            <OriginalDetails key={detailsKey} file={file} />
             <div className="preview-properties" ref={setProperties} />
           </dl>}
         </aside>}

@@ -100,7 +100,7 @@ function Gallery({ images, inventory, close }: { images: Source; inventory: Inve
         {images.warning && !group && <p role="status">{tr(images.warning)}</p>}
       </div>
     </HubModal>
-    {current && index >= 0 && <FocusedViewer image className="generated-image-dialog" onDismiss={() => view(undefined)}
+    {current && index >= 0 && <FocusedViewer image name={t('images.generated')} className="generated-image-dialog" onDismiss={() => view(undefined)}
       original={{ byteLength: current.image?.byteLength, ...images.originalFor(current) }}
       navigation={count > 1 && <div className="gallery-navigation">
         {arrow('previous')}
@@ -115,7 +115,7 @@ function Gallery({ images, inventory, close }: { images: Source; inventory: Inve
         }
       }}>
       {current.url ? <ImageViewport key={current.imageId + current.url} url={current.url}
-        metadata={current.image} name={t('images.verifiedEnlarged')} />
+        metadata={current.image} />
         : <div className="focused-image-viewport"><Pending images={images} item={current} /></div>}
     </FocusedViewer>}
   </>;

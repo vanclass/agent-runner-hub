@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { PreviewContext } from './FocusedViewer';
 import { geometry, initialView, zoomBy, type Frame, type View } from './imageGeometry';
 import { ImageMenu } from './ImageMenu';
 import type { ImageMetadata } from './ImagePanels';
@@ -10,9 +11,8 @@ function centered(view: View, zoom: View['zoom']): View {
 }
 
 
-export function ImageViewport({ name, metadata, ...source }: ImageSource & {
-  name: string; metadata?: ImageMetadata;
-}) {
+export function ImageViewport({ metadata, ...source }: ImageSource & { metadata?: ImageMetadata }) {
+  const { title } = useContext(PreviewContext)!;
   const { url } = source;
   const host = useRef<HTMLDivElement>(null);
   const [view, setView] = useState(initialView);
@@ -63,7 +63,7 @@ export function ImageViewport({ name, metadata, ...source }: ImageSource & {
       if (event.button === 1) { event.preventDefault(); change(current => centered(current, 'fit')); }
     }}
     {...selection.pointer} style={{ cursor: selection.cursor }}>
-    <img src={url} alt={name} draggable={false}
+    <img src={url} alt={title} draggable={false}
       onLoad={event => {
         const { naturalWidth: width, naturalHeight: height } = event.currentTarget;
         const rect = host.current!.getBoundingClientRect();
