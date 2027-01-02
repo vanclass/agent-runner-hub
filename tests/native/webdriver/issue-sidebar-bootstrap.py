@@ -170,9 +170,10 @@ def main():
     harness.process.retain_history = True
     release = repository.root / "local/profiles/codex/accounts/selected-account/fixture-turn-release"
     execute = harness.process.adapter.execute
+    preparing_issue = False
 
     def hold(request):
-        if validation:
+        if validation or preparing_issue:
             return execute(request)
         if not unbound and "IssueRun Issue Interpreter discussion Turn." in request.instruction_text:
             release.unlink(missing_ok=True)
@@ -180,11 +181,23 @@ def main():
         return execute(request)
 
     stop = threading.Event()
+    complete_issue = threading.Event()
     errors = []
 
     def consume():
+        nonlocal preparing_issue
         try:
             while not stop.wait(0.002):
+                if complete_issue.is_set():
+                    complete_issue.clear()
+                    preparing_issue = True
+                    harness.submit("Implement the supplied IssueRun acceptance task.")
+                    harness.submit("/run")
+                    issue = harness.aggregate()
+                    preparing_issue = False
+                    save_json(signals / "completed-issue.json", {
+                        "issue": issue.identity.issue_run_id, "status": issue.lifecycle.status,
+                    })
                 if validation and run.is_set():
                     run.clear()
                     with system_acceptance._SystemAcceptanceGitProbeCache().operation():
@@ -193,7 +206,7 @@ def main():
                         "status", "failure_code", "operation", "actual_result")})
                 controller.backend.input_pump.poll()
         except Exception as exc:
-            if validation:
+            if validation or preparing_issue:
                 import traceback
                 save_json(signals / "failure.json", {"error": traceback.format_exc()})
             errors.append(repr(exc))
@@ -233,6 +246,9 @@ def main():
             })
             reply = signals / "reply.json"
             while not channel.closed and not stop.wait(0.05) and not (signals / "stop").exists():
+                if (signals / "complete-issue").exists():
+                    (signals / "complete-issue").rename(signals / "preparing-issue")
+                    complete_issue.set()
                 if retained and operation is None and (signals / "peer").exists():
                     operation = controller.backend.begin_active_operation(
                         operation_identity="export", operation_category="workload_export", phase_label="Fixture export")

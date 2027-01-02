@@ -509,8 +509,6 @@ export class RunnerControl {
     const observation = snapshot.observation;
     this.config.observe(this.id, snapshot.state, snapshot.features, observation?.selection.agent_id,
       observation?.session_config?.current_account.profile_name ?? observation?.selection.account,
-      observation && JSON.stringify([observation.selection, observation.run_mode,
-        observation.target, observation.context_location, observation.attention.account_setup_required]),
       observation?.attention.account_setup_required, observation);
     this.work.observe(this.id, snapshot.state, snapshot.features, observation?.run_mode);
     this.changed();

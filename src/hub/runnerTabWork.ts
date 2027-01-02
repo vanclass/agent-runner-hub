@@ -41,6 +41,15 @@ export async function detachTabWork(session: RunnerSession, inspection: DetachIn
     if (detached?.project && same(detached.reference, reference)
       && control.snapshot.features?.workloadActions?.operations.includes('workload.settle'))
       void settlementCandidate(detached, connection, session.installationRoot);
+    // The release receipt proves ownership, but carries no resulting configuration.
+    const { observation } = control.snapshot;
+    const stillBound = inspection.selection.run_mode === 'issue-run'
+      && observation?.issue_run_execution?.issue_run_id === inspection.selection.workload_id;
+    if (!control.observationFresh || serial === control.snapshot.observationSerial || stillBound
+      || control.config.pendingSettings.run_mode != null)
+      await control.fresh().catch(reason => {
+        if (sameConnection()) quick.feedback.showCommandDetail(errorText(reason), undefined, 'warning');
+      });
     return;
   }
   if ('recoveryFailure' in delivery && delivery.recoveryFailure) return;

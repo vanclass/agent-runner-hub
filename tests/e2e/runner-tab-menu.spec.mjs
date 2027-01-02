@@ -1254,8 +1254,9 @@ test('late detach receipt cannot restore a Task already settled in Workload Mana
   expect((await tab()).recovery?.reference).toBeUndefined();
 });
 
-for (const [mode, outcome] of [['task-run', 'detached'], ['issue-run', 'detached'], ['issue-run', 'not_detached'], ['issue-run', 'unknown']])
-  test(`Runner tab menu detach presents ${outcome} for ${mode} only after completion`, async ({ page }) => {
+for (const [mode, outcome, reserved] of [['task-run', 'detached'], ['issue-run', 'detached'], ['issue-run', 'detached', true],
+  ['issue-run', 'not_detached'], ['issue-run', 'unknown']])
+  test(`Runner tab menu detach presents ${outcome} for ${mode} only after completion${reserved ? ' with reserved Task' : ''}`, async ({ page }) => {
     const id = await setup(page, 2), target = row(page), neighbor = row(page, 1);
     const selection = await installDetach(page, mode);
     await page.evaluate(async mode => {
@@ -1288,7 +1289,7 @@ for (const [mode, outcome] of [['task-run', 'detached'], ['issue-run', 'detached
     await expect(neighbor.locator('.nav-row')).toHaveAttribute('aria-current', 'page');
     await target.locator('.nav-row').click();
     await expect(page.locator('.quick-feedback')).toHaveCount(0);
-    await page.evaluate(async ({ outcome, mode }) => {
+    await page.evaluate(async ({ outcome, mode, reserved }) => {
       const id = window.__tabMenuTarget, f = window.__nativeFixture, c = f.sessions.get(id).control;
       const fixture = window.__detach;
       const release = () => {
@@ -1297,6 +1298,18 @@ for (const [mode, outcome] of [['task-run', 'detached'], ['issue-run', 'detached
         f.notify(id, 'recovery.changed', fixture.connectedResult());
       };
       if (outcome === 'detached') fixture.publishWork('workload_detach', 3);
+      if (reserved) {
+        const config = f.sessions.get(id).feature.config;
+        const previous = config.configuration.bind(config);
+        fixture.beforeReceipt = f.observationReads.length;
+        config.configuration = () => ({ ...previous(), pending_settings:
+          f.observationReads.length === fixture.beforeReceipt ? { run_mode: 'task-run' } : {} });
+        const invoke = window.__TAURI_INTERNALS__.invoke;
+        window.__TAURI_INTERNALS__.invoke = (operation, args) => {
+          if (operation === 'runner_refresh_observation' && args.id === id) config.current.run_mode = 'task-run';
+          return invoke(operation, args);
+        };
+      }
       if (outcome === 'detached' && mode === 'task-run') release();
       const reply = { selection: window.__detach.selection, detach_status: outcome, outcome_unknown: outcome === 'unknown',
         owner_status: outcome === 'detached' ? 'SUCCESS' : 'REJECTED', recommended_next_action: 'Inspect current status.' };
@@ -1304,10 +1317,17 @@ for (const [mode, outcome] of [['task-run', 'detached'], ['issue-run', 'detached
         state: outcome === 'detached' ? 'accepted' : outcome === 'unknown' ? 'outcome-unknown' : 'rejected',
         code: outcome === 'not_detached' ? 'DETACH_BINDING_CHANGED' : null });
       await f.publish(id);
-    }, { outcome, mode });
+    }, { outcome, mode, reserved });
     const expected = { not_detached: 'DETACH_BINDING_CHANGED', unknown: 'Detach outcome is unknown.' };
     if (outcome !== 'detached') await expect(page.locator('.runner-output-diagnostic')
       .filter({ hasText: expected[outcome] })).toBeVisible();
+    if (reserved) {
+      await expect.poll(() => page.evaluate(() =>
+        window.__nativeFixture.observationReads.slice(window.__detach.beforeReceipt))).toContain(id);
+      await expect(page.locator('.quick-grid button[name="mode"]')).toHaveText('Task Run');
+      await expect(page.locator('.quick-grid button[name="mode"]')).not.toHaveAttribute('aria-description');
+      return;
+    }
     if (outcome === 'detached' && mode === 'issue-run') await page.evaluate(async () => {
       const id = window.__tabMenuTarget, f = window.__nativeFixture, fixture = window.__detach;
       fixture.connected = false;

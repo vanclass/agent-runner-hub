@@ -224,6 +224,108 @@ function assertDiscussionAnswers({ view, turns, markdown }, ...executions) {
   }
 }
 
+async function checkIssueMode(hub, connection, root, ready, scenario) {
+  const { browser } = hub;
+  const read = () => hub.observations.snapshot(connection);
+  const trigger = '.quick-grid button[name="mode"]';
+  const selectTask = async () => {
+    await hub.dom.click(trigger);
+    await hub.chooseQuickLabel('Task Run');
+  };
+  await hub.draft('runner', '.');
+  await hub.submit('runner');
+  const first = await waitSample(browser, connection, root, 'New Discussion', live);
+  const detach = scenario === 'mode-detach';
+  const active = (await read()).observation.session_config.setting_application.run_mode;
+  observed('active-mode', active);
+  if (detach) {
+    assert.equal(active, 'reservation');
+    for (const [label, outcome] of [['Task Run', 'registered'], ['Direct Run', 'replaced'],
+      ['Issue Run', 'cancelled'], ['Task Run', 'registered']]) {
+      const after = Math.max(0, ...(await read()).features.results.map(row => row.id));
+      await hub.dom.click(trigger);
+      const mode = await hub.chooseRunModeReservation(label);
+      const pending = outcome === 'cancelled' ? undefined : mode;
+      await hub.wait(async () => {
+        const { features, observation } = await read();
+        const result = features.results.findLast(row => row.id > after && row.operation === 'session_config.apply');
+        return result?.reply?.results?.some(step => step.setting === 'run_mode' && step.reservation_outcome === outcome)
+          && observation.run_mode === 'issue-run' && observation.session_config.pending_settings.run_mode === pending
+          && !!await hub.dom.state(trigger + ' .quick-reserved') === !!pending;
+      }, 'Missing reservation evidence for ' + label + ' ' + outcome, commandMs);
+    }
+  }
+  await hub.wait(async () => !await fs.stat(ready.release).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+  }), 'The scripted discussion did not reach its release gate', startupMs);
+  await releasePeer(ready);
+  await waitSample(browser, connection, root, 'Waiting Discussion',
+    s => discussion(s, first.execution.state_revision, first.execution.issue_run_id));
+  if (detach) {
+    await hub.tabs.openMenu(connection.tab);
+    const item = '.hub-context-menu [data-context-item="detach"]';
+    await hub.wait(async () => (await hub.dom.state(item))?.disabled === false, 'Detach unavailable')
+      .catch(async error => {
+        const { features, activity, observation } = await read();
+        const inspect = features.results.filter(row => row.operation === 'workload.detach.inspect').at(-1);
+        throw new UnverifiedObservation(error.message + ' ' + JSON.stringify({
+          menu: (await hub.dom.state('.hub-context-menu'))?.text, activity,
+          execution: observation.execution, capability: features.workloadDetach, inspect,
+        }));
+      });
+    await hub.dom.click(item);
+    const confirm = '.tab-close-dialog[open] .tab-close-confirm';
+    await hub.wait(() => hub.dom.state(confirm), 'Missing detach confirmation');
+    await hub.dom.click(confirm);
+    await hub.wait(async () => (await read()).features.results.some(row =>
+      row.operation === 'workload.detach' && row.reply?.detach_status === 'detached'), 'Missing detach receipt');
+  } else {
+    await hub.draft('runner', '/clear');
+    await hub.submit('runner');
+    await hub.wait(async () => (await read()).results.some(row => row.command === '/clear'
+      && row.phase === 'completed' && row.state === 'accepted'), 'Missing clear receipt', commandMs);
+    const decision = (await read()).observation.session_config.setting_application.run_mode;
+    observed('clear-mode', decision);
+    assert.equal(decision, 'immediate');
+    await selectTask();
+  }
+  await hub.wait(async () => {
+    const { observation: o, activity } = await read();
+    return o.run_mode === 'task-run' && !o.session_config.pending_settings.run_mode
+      && activity === 'idle' && o.execution.fresh_work_eligible && !await hub.dom.state(trigger + ' .quick-reserved')
+      && (await hub.field('mode')).value === 'task-run';
+  }, 'Task did not become ready', commandMs);
+  assert.equal(await hub.tabs.active(), connection.tab);
+  // /clear explicitly removed the Target. Bind the disposable Workspace again before new work.
+  if (!detach) {
+    await hub.edit('target', { binding_state: 'bound', owner: 'Workspace', project: '' });
+    await hub.wait(async () => (await read()).observation.target.owner === 'Workspace', 'Cannot restore cleared Target');
+  }
+  await hub.dom.click(trigger);
+  await hub.chooseQuickLabel('Issue Run');
+  await hub.wait(async () => {
+    const { observation } = await read();
+    return observation.run_mode === 'issue-run' && observation.execution.fresh_work_eligible
+      && observation.target.owner === 'Workspace';
+  }, 'Cannot switch again');
+  await hub.draft('runner', 'Discuss the next fixture goal.');
+  await hub.submit('runner');
+  const next = await waitSample(browser, connection, root, 'Next Discussion', live)
+    .catch(async error => {
+      const snapshot = await read();
+      throw new UnverifiedObservation(error.message + ' ' + JSON.stringify({
+        target: snapshot.observation.target, execution: snapshot.observation.execution,
+        diagnostic: (await hub.dom.state('.runner-output-diagnostic'))?.text,
+        receipt: snapshot.features.results.at(-1)?.code,
+      }));
+    });
+  assert.notEqual(next.execution.issue_run_id, first.execution.issue_run_id);
+  await releasePeer(ready);
+  await waitSample(browser, connection, root, 'Next Discussion committed',
+    s => discussion(s, next.execution.state_revision, next.execution.issue_run_id), subagentCompletionMs);
+  return { scenario, active, tab: connection.tab, next: next.execution.issue_run_id };
+}
+
 async function releasePeer(ready) {
   await fs.writeFile(ready.release, 'release\n', { flag: 'wx' });
 }
@@ -429,11 +531,12 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
   const tabRun = removalPresentation === 'tab-run';
   const domainContinuity = removalPresentation === 'domain-continuity';
   const repeatRestart = removalPresentation === 'restart-all-again';
-  const completion = repeatRestart || tabRun || settingsReservation || soundOnly || removalPresentation === 'completion';
+  const modeCase = ['mode-clear', 'mode-detach'].includes(removalPresentation) && removalPresentation;
+  const completion = !!modeCase || repeatRestart || tabRun || settingsReservation || soundOnly || removalPresentation === 'completion';
   if (completion || domainContinuity) removalPresentation = false;
   let installation, producer, executableSha256, sound;
   return defineNativeCase({
-    id: correction ? 'issue-correction-notifications' : validation ? 'issue-validation-notifications'
+    id: modeCase ? 'issue-' + modeCase : correction ? 'issue-correction-notifications' : validation ? 'issue-validation-notifications'
       : activity ? 'issue-activity' : startupDefaults ? 'startup-defaults' : repeatRestart ? 'restart-all-again' : tabRun ? 'issue-tab-run' : settingsReservation ? 'issue-settings-reservation' : soundOnly ? 'issue-completion-sound' : completion ? 'issue-completion-toast'
       : domainContinuity ? 'domain-work-continuity'
         : removalPresentation ? 'runner-removal-presentation' : 'issue-sidebar-lifecycle',
@@ -445,7 +548,8 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
         producer.pythonSha256 = digest(await fs.readFile(path.join(producer.envRoot, 'Scripts/python.exe')));
         await fs.writeFile(path.join(installation, 'signals/retained'), '', { flag: 'wx' });
       }
-      if (settingsReservation) await fs.writeFile(path.join(installation, 'signals/settings'), '', { flag: 'wx' });
+      if (settingsReservation || modeCase === 'mode-detach')
+        await fs.writeFile(path.join(installation, 'signals/settings'), '', { flag: 'wx' });
       const hash = createHash('sha256');
       for await (const chunk of createReadStream(executable)) hash.update(chunk);
       executableSha256 = hash.digest('hex');
@@ -509,6 +613,22 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
         const binding = { tab: connection.tab, session: connection.session, generation: connection.generation };
         observed('before-work', { executableSha256, producer, isolation: ready, binding, idle });
 
+        if (modeCase) {
+          let previous, failure;
+          if (modeCase === 'mode-clear') {
+            await fs.writeFile(path.join(signals, 'complete-issue'), '', { flag: 'wx' });
+            await browser.waitUntil(async () => {
+              failure = await record(root, 'failure');
+              if (failure) return true;
+              previous = await record(root, 'completed-issue');
+              return !!previous;
+            }, { timeout: subagentCompletionMs, interval: pollMs, timeoutMsg: 'Missing completed Issue fixture' });
+            if (failure) throw new Error(failure.error);
+            assert.equal(previous.status, 'finalized');
+          }
+          const transition = await checkIssueMode(new HubActions(browser), connection, root, ready, modeCase);
+          return { executableSha256, producer, binding, previous, transition };
+        }
         if (tabRun) return { executableSha256, producer, binding, ...await runFromTabMenu(browser, connection) };
         if (repeatRestart) {
           const hub = new HubActions(browser);

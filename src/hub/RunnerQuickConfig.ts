@@ -4,11 +4,12 @@ import { errorText, HubError, msg, type HubText } from './i18n';
 import { copy, featureDetail, isDirector, isDirectRunMode, locationFields, same, type ConfigDesired, type ConfigPlan, type SettingKey } from './runnerConfigContract';
 import type { RunMode } from './RunnerNavigation';
 import type { HubSelections } from './HubSelections';
+import { settingChanges } from './runnerConfigDefaults';
 import { appliedRunMode, confirmedSettings, planDiagnostic, type ConfigApplication, type RunnerConfigService } from './RunnerConfigService';
 import type { ControlSnapshot, RunnerControl } from './runnerControl';
 import { bindProduct, type ProductRun } from './productRun';
 import type { RunnerControlConnection } from './runnerControlTransport';
-import type { RunnerCommands } from './RunnerCommands';
+import { flattenCommands, type RunnerCommands } from './RunnerCommands';
 import { RunnerConfigConfirmation } from './RunnerConfigConfirmation';
 import { RunnerConfigProvider } from './RunnerConfigProvider';
 import { RunnerConfigReservations } from './RunnerConfigReservations';
@@ -206,12 +207,19 @@ export class RunnerQuickConfig {
     if (config.capability?.independent_quick_settings && (!this.control.observationFresh || this.control.snapshot.deliveryIncomplete))
       return { state: 'unverified', application, reason: msg('runtime.entry.freshUnavailable') } as const;
     if (assignment === undefined && (key === 'target' || key === 'root') && !locationFields(config.settings?.run_mode)[key])
-      return { state: 'unavailable', application, reason: msg('assignment.unavailable') } as const;
+      return { state: 'unavailable', application, reason: msg('quick.settingUnavailable') } as const;
     if ((config.capability?.independent_quick_settings || isDirector(key) || assignment !== undefined)
       && application === 'unavailable'
       || assignment !== undefined && key === 'provider'
-        && config.capability?.independent_quick_settings && application !== 'immediate')
-      return { state: 'unavailable', application, reason: msg('assignment.unavailable') } as const;
+        && config.capability?.independent_quick_settings && application !== 'immediate') {
+      const commandId = isDirector(key) ? 'settings' : key === 'root' ? 'run_mode'
+        : key === 'account' ? 'account.select'
+        : key === 'reasoning_effort' || key === 'service_tier' ? 'model' : key;
+      const command = flattenCommands(this.control.snapshot.observation?.commands ?? [])
+        .find(item => item.id === commandId && !item.enabled);
+      return { state: 'unavailable', application,
+        reason: command?.disabled_reason || msg('quick.settingUnavailable') } as const;
+    }
     return { state: 'available', application, reason: '' } as const;
   }
 
@@ -324,11 +332,11 @@ export class RunnerQuickConfig {
         return { failure: { status: 'unavailable' } } as const;
       }
       planRedundant = undefined;
+      const committed: ConfigDesired = {};
       const application = await config.apply(application => {
         if (initializing && !initializing()) return;
         if (assignment === undefined) this.presentApplication(application);
-        if (initializing || owner !== this.selections() || !application.result) return;
-        const committed: ConfigDesired = {};
+        if (!application.result) return;
         for (const step of application.result.results) {
           if (step.outcome !== 'success' || !step.committed || isDirector(step.setting)) continue;
           if (step.setting === 'run_mode' && application.result.current
@@ -339,6 +347,7 @@ export class RunnerQuickConfig {
             : [step.setting];
           for (const key of verified) Object.assign(committed, { [key]: step.committed[key] });
         }
+        if (initializing || owner !== this.selections()) return;
         if (typeof committed.target === 'string' && committed.target === desired.target
           && application.verification === 'verified') owner?.rememberTarget(committed.target);
         if (Object.keys(committed).some(key => key !== 'target'))
@@ -363,18 +372,17 @@ export class RunnerQuickConfig {
       const result = application?.result;
       if (result) {
         if (result.apply_status === 'applied') config.resetDraft();
-        const reserved = result.apply_status === 'applied'
-          && result.results.some(step => step.reservation_outcome || step.reservation_changed != null);
-        const accountCommit = result.results.find(step => step.setting === 'account')?.committed?.account;
-        if (reserved || accountCommit) {
+        const reserved = result.results.some(step => step.outcome === 'success'
+          && (step.reservation_outcome || step.reservation_changed != null));
+        const changed = Object.keys(settingChanges(committed, config.settings ?? {})).length > 0;
+        if (reserved || changed || !this.control.observationFresh && Object.keys(committed).length) {
           const observed = this.control.snapshot.observation?.session_config;
           const matchesReservation = observed && result.pending_settings && result.post_run_actions
             && same(observed.pending_settings, result.pending_settings)
             && same(observed.post_run_actions, result.post_run_actions)
             && same(observed.reserved_account, result.reserved_account)
             && observed.reserved_provider === result.reserved_provider;
-          await this.control.fresh((!reserved || !!matchesReservation)
-            && (!accountCommit || same(config.settings?.account, accountCommit)));
+          await this.control.fresh(!changed && (!reserved || !!matchesReservation));
         }
       }
       this.feedback.detail = application ? this.applicationDiagnostic(application, assignment !== undefined)

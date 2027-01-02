@@ -236,6 +236,56 @@ test('session submission verifies a no-op without Apply and rejects duplicate En
   expect(result.applies).toEqual([]); expect(result.submits).toHaveLength(1);
 });
 
+test('An immediate Task commit refreshes a delayed Issue observation without another edit', async ({ page }) => {
+  await open(page, { quick: true });
+  await expectQuickChoice(page, 'Run Mode', 'Issue Run');
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture, s = f.sessions.get('pty-1'), c = s.feature.config;
+    s.feature.features.sessionConfig.independent_quick_settings = true;
+    const original = c.configuration.bind(c), notify = c.changed;
+    c.current.run_mode = 'issue-run';
+    c.configuration = () => ({ ...original(), setting_application: { run_mode: 'immediate' } });
+    await f.publish('pty-1', true);
+    c.changed = () => {
+      const result = c.features.results.at(-1);
+      if (result?.operation !== 'session_config.apply' || result.phase !== 'completed') return notify();
+      c.changed = notify;
+      c.current.run_mode = 'issue-run';
+      notify();
+      c.current.run_mode = result.reply.current.run_mode;
+    };
+  });
+  await composer(page).fill('next task');
+  await chooseQuick(page, 'Run Mode', 'Task Run');
+  await expect(quickField(page, 'Run Mode')).toHaveText('Task Run');
+  await expect(composer(page)).toHaveValue('next task');
+  expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.config.requests
+    .filter(request => request.operation === 'session_config.apply'))).toHaveLength(1);
+});
+
+test('A retained mode reservation stays editable when only Target is unavailable', async ({ page }) => {
+  await open(page, { quick: true });
+  await expectQuickChoice(page, 'Run Mode', 'Issue Run');
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture, session = f.sessions.get('pty-1'), c = session.feature.config;
+    session.feature.features.sessionConfig.independent_quick_settings = true;
+    const configuration = c.configuration.bind(c);
+    c.configuration = () => ({ ...configuration(), pending_settings: { run_mode: 'issue-run' },
+      setting_application: { run_mode: 'reservation', target: 'unavailable', service_tier: 'next_execution' } });
+    session.control.observation.commands.push({ id: 'target', enabled: false,
+      disabled_reason: 'Cancel the pending change before editing Target.', children: [] });
+    await f.publish('pty-1', true);
+  });
+  await quickField(page, 'Project / Target').click();
+  await expect(quickMenu(page)).toContainText('Cancel the pending change before editing Target.');
+  await page.keyboard.press('Escape');
+  await quickField(page, 'Run Mode').click();
+  const choice = value => quickMenu(page).locator('.quick-option[value="' + value + '"]');
+  await expect(choice('issue-run')).toContainText('Reserved');
+  for (const mode of ['task-run', 'issue-run', 'direct-run', 'pure-direct-run'])
+    await expect(choice(mode)).toHaveAttribute('aria-disabled', 'false');
+});
+
 test('Retained tuning follows setting_application across suspension and resume admission', async ({ page }) => {
   await open(page, { quick: true });
   for (const mode of ['unavailable', 'reservation']) {

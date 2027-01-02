@@ -332,6 +332,57 @@ test('a complete verification page updates local and Single Entry options only',
   });
 });
 
+test('Late option inspection cannot restore an older reservation on the same connection', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { fixture, service } = (await import('/tests/fixtures/sessionConfig.ts')).createConfigHarness();
+    fixture.accounts.length = 2;
+    fixture.models = () => [{ id: 'm0', reasoning_efforts: ['medium'], service_tiers: ['default'] }];
+    const inspect = fixture.inspection.bind(fixture);
+    fixture.inspection = (...args) => ({ ...inspect(...args), pending_settings:
+      fixture.current.run_mode === 'task-run' ? { run_mode: 'issue-run' } : {} });
+    const submit = fixture.submit.bind(fixture);
+    let release, sampled;
+    const ready = new Promise(resolve => { sampled = resolve; });
+    const gate = new Promise(resolve => { release = resolve; });
+    fixture.submit = async (...args) => {
+      fixture.submit = submit;
+      fixture.hold = true;
+      const admission = await submit(...args);
+      fixture.complete();
+      fixture.hold = false;
+      sampled();
+      await gate;
+      return admission;
+    };
+    const late = service.lookupOptions(fixture.accounts[1]);
+    await ready;
+    fixture.current.run_mode = 'issue-run';
+    await service.inspect();
+    release();
+    await late;
+    return [service.settings.run_mode, service.pendingSettings, fixture.requests.length];
+  });
+  expect(result).toEqual(['issue-run', {}, 2]);
+});
+
+test('Explicit setting decisions take precedence over general reservation support', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { fixture, service } = (await import('/tests/fixtures/sessionConfig.ts')).createConfigHarness();
+    fixture.features.sessionConfig.independent_quick_settings = true;
+    fixture.reservationAvailable = fixture.providerReservationAvailable = true;
+    const inspect = fixture.inspection.bind(fixture);
+    fixture.inspection = (...args) => ({ ...inspect(...args), setting_application: {
+      account: 'immediate', provider: 'unavailable', run_mode: 'reservation', model: 'next_execution',
+    } });
+    fixture.changed();
+    await service.inspect();
+    return ['account', 'provider', 'run_mode', 'model'].map(key => service.settingApplication(key));
+  });
+  expect(result).toEqual(['immediate', 'unavailable', 'reservation', 'next_execution']);
+});
+
 test('late inspection and plan replies cannot cross a Provider change and return', async ({ page }) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {

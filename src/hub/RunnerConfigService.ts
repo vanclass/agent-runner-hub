@@ -96,8 +96,8 @@ export class RunnerConfigService {
       ? 'next_execution' : 'unavailable';
     if (this.capability?.independent_quick_settings) {
       const mode = this.projection?.setting_application?.[key];
-      if (key === 'account' && this.projection?.account_reservation_available
-        || key === 'provider' && this.projection?.provider_reservation_available) return 'reservation';
+      if (mode === undefined && (key === 'account' && this.projection?.account_reservation_available
+        || key === 'provider' && this.projection?.provider_reservation_available)) return 'reservation';
       return mode === 'immediate' || mode === 'next_execution' || mode === 'reservation' ? mode : 'unavailable';
     }
     if (key === 'provider') {
@@ -127,9 +127,8 @@ export class RunnerConfigService {
   }
   catalog?: ConfigCatalog;
   private observedAccount?: string;
-  private observedSettings?: string;
   private accountSetupRequired?: boolean;
-  private inspectedSettings?: string;
+  private configurationRequestId = 0;
   private optionsEpoch = 0;
   private catalogConnection?: string;
   private refreshEffectiveOptions = false;
@@ -248,7 +247,7 @@ export class RunnerConfigService {
       && same(this.planned.identity, this.transport.identity()) && this.transport.available();
   }
   getReceipt(id: number) { return this.receipts.get(id); }
-  observe(session: string, state: string, snapshot?: FeatureSnapshot, agentId?: string, account?: string, settings?: string,
+  observe(session: string, state: string, snapshot?: FeatureSnapshot, agentId?: string, account?: string,
     setupRequired?: boolean, observation?: RunnerObservation) {
     if (this.closed) return;
     const previousReservation = this.reservedProvider;
@@ -258,6 +257,7 @@ export class RunnerConfigService {
     const connection = this.transport.connection?.();
     const replaced = state === 'ready' && this.catalogConnection !== undefined && connection !== this.catalogConnection;
     if (previousAgentId !== this.observedAgentId || replaced) {
+      this.configurationRequestId = 0;
       this.effectiveRevision++;
       this.draftVersion++;
       this.actual = undefined;
@@ -290,7 +290,6 @@ export class RunnerConfigService {
       if (setupCompleted && this.scope && this.currentAccount)
         this.optionCatalogs.setupCompleted(this.scope, this.currentAccount);
     }
-    this.observedSettings = settings;
     this.accountSetupRequired = setupRequired;
     const previousUnsupported = this.inspectionUnsupported;
     let applicationChanged = false;
@@ -731,8 +730,9 @@ export class RunnerConfigService {
   private observeInspection(inspection: ConfigInspect) {
     const read = this.inspectionSources.get(inspection);
     if (!read || read.revision !== this.providerRevision || read.connection !== this.transport.connection?.()) return;
+    if (read.id < this.configurationRequestId) return;
+    this.configurationRequestId = read.id;
     this.actual = inspection;
-    this.inspectedSettings = this.observedSettings;
     if (inspection.current.account.agent_id !== this.observedAgentId || !this.capability
       || !validatePage(inspection, inspection, 0, this.capability.options_page_size)
       || !uniqueOptions(inspection.options)) return;
@@ -1021,6 +1021,7 @@ export class RunnerConfigService {
           ? 'unknown' : 'verified' };
       this.applications.push(application);
       const applicable = providerRevision === this.providerRevision && connection === this.transport.connection?.() && !this.closed;
+      if (applicable) this.configurationRequestId = Math.max(this.configurationRequestId, receipt.id);
       if (valid && !applicable) return;
       if (onConfirmed && applicable && (valid || receipt.phase !== 'completed' && !noEffect))
         this.confirmations.set(application, onConfirmed);

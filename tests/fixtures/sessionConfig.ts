@@ -330,7 +330,7 @@ export function createConfigHarness(session = 'fixture-a', generation = 1, catal
     backgroundAvailable: () => true,
     submit: (session, request) => fixture.submit(session, request) }, () => {}, catalogs);
   fixture.changed = () => service.observe(session, 'ready', copy(fixture.features), fixture.current.account.agent_id,
-    fixture.current.account.profile_name, JSON.stringify(fixture.current));
+    fixture.current.account.profile_name);
   fixture.changed();
   return { fixture, service, identity };
 }

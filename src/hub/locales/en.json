@@ -2046,6 +2046,7 @@
     "unsetAccount": "Unset",
     "setDefault": "Set as startup default",
     "savedDefault": "Set as startup default (current)",
+    "settingUnavailable": "Runner has paused changes to this setting. Finish the pending interaction or retry after the current operation.",
     "reservationRelease": "When a reserved change takes effect, Runner releases the current conversation.",
     "nextTier": "Next execution: {{value}}",
     "cancelReservation": "Cancel reservation",

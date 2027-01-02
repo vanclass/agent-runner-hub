@@ -2046,6 +2046,7 @@
     "unsetAccount": "미설정",
     "setDefault": "시작 기본값으로 지정",
     "savedDefault": "시작 기본값으로 지정됨",
+    "settingUnavailable": "Runner가 이 설정의 변경을 보류했습니다. 대기 중인 응답을 마치거나 현재 작업이 끝난 후 다시 시도하세요.",
     "reservationRelease": "예약한 변경 사항이 적용되면 Runner가 현재 대화를 해제합니다.",
     "nextTier": "다음 실행: {{value}}",
     "cancelReservation": "예약 취소",
