@@ -24,6 +24,7 @@ export function useWorkNotificationPopups(dismiss: DesktopNotificationQueue['dis
     const { tabId, eventId, tabName, runMode, project, revision, category } = work;
     const completion = category === 'workCompleted';
     const { preparation, operation } = work;
+    let failedDestination: string | undefined;
     const notice: DesktopNotification = {
       id: JSON.stringify(['work', tabId, eventId]),
       source,
@@ -84,9 +85,19 @@ export function useWorkNotificationPopups(dismiss: DesktopNotificationQueue['dis
           }
           if (url && isCurrent()) {
             const action = sendRevision ? 'revision' : 'url';
+            const retry = sendRevision && failedDestination === url;
+            failedDestination = undefined;
+            const rememberAcquisition = (diagnostic: unknown) => {
+              const detail = diagnostic as { stage?: string; evidence?: { phase?: string } } | null;
+              if (sendRevision && (detail?.stage === 'destination'
+                || (detail?.stage === 'renderer' && detail.evidence?.phase === 'pre'))) {
+                failedDestination = url;
+              }
+            };
             try {
               const result = await invoke<BrowserActionOutcome>('work_completion_url', {
                 url, revision: sendRevision,
+                ...(retry ? { action: 'retry_acquisition' } : {}),
               });
               if (!sendRevision && result?.outcome === 'completed') return localResult;
               if (sendRevision && result?.outcome === 'send_invoked' && !result.reason && !result.submission_uncertain) {
@@ -94,6 +105,7 @@ export function useWorkNotificationPopups(dismiss: DesktopNotificationQueue['dis
                 return { outcome: 'completed' };
               }
               const diagnostic = browserDiagnostic(action, result, true);
+              if (!diagnostic.review) rememberAcquisition(result?.diagnostic);
               report(diagnostic);
               return { outcome: 'interrupted', reason: diagnostic.review ? 'checkConversation' : 'browserDeparted' };
             } catch (failure) {
@@ -103,6 +115,7 @@ export function useWorkNotificationPopups(dismiss: DesktopNotificationQueue['dis
                 && 'cause' in failure && typeof failure.cause === 'string') {
                 if (failure.code === 'WORK_POPUP_BROWSER_DRAFT') reason = 'existingDraft';
                 if ('submission_uncertain' in failure && failure.submission_uncertain === true) reason = 'checkConversation';
+                if (reason === 'browserFailed' && 'diagnostic' in failure) rememberAcquisition(failure.diagnostic);
               }
               return { outcome: 'failed', reason };
             }

@@ -298,7 +298,7 @@ fn find_match<T>(tabs: Vec<T>, deadline: Instant, mut inspect: impl FnMut(&T) ->
 fn reuse_or_open<W, T>(action: Option<super::BrowserAction>, activated: Option<W>,
     scan: impl FnOnce(W) -> Option<T>, open: impl FnOnce() -> Result<T, BrowserFailure>)
     -> Result<T, BrowserFailure> {
-    if action.is_none() {
+    if action != Some(super::BrowserAction::OpenNewTab) {
         if let Some(tab) = activated.and_then(scan) { return Ok(tab); }
     }
     open()
@@ -437,14 +437,31 @@ impl Automation {
         active.ok_or("incomplete")
     }
 
-    fn selected_destination(&self, hwnd: HWND, url: &Url, ordinary_open: bool) -> Result<Destination, &'static str> {
+    fn selected_destination(&self, hwnd: HWND, url: &Url, ordinary_open: bool, obs: &mut Observation)
+        -> Result<Destination, &'static str> {
+        obs.check = "foreground";
         let pid = chrome_pid(hwnd).ok().flatten().ok_or("incomplete")?;
+        obs.check = "window";
         let window = self.chrome_window(hwnd, pid).ok_or("incomplete")?;
+        obs.window = Some(true);
+        obs.check = "unique_tab";
         let tab = self.selected_tab(&window)?;
+        obs.check = "address_bar";
         let (address, editing) = self.omnibox(&window).ok_or("incomplete")?;
-        let documents = self.visible_documents(&window).ok_or("incomplete")?;
+        obs.address = displayed_address_matches(&address, url);
+        obs.check = "documents";
+        let candidates = self.controls_of_type(&window, UIA_DocumentControlTypeId).map_err(|_| "incomplete")?;
+        let documents = self.native_documents(obs, &window, candidates).ok_or("incomplete")?;
+        if obs.check != "empty_host" {
+            obs.check = if editing { "editing" } else if temporary_address(&address) || obs.address == Some(false) {
+                "address"
+            } else if documents.is_empty() { "empty_set" } else { "page" };
+        }
         let request_pending = destination_evidence(&address, editing, url, documents.iter().map(value), ordinary_open)?;
-        require_match(selected(&tab.selection), "incomplete")?;
+        obs.page = (!request_pending).then_some(true);
+        obs.check = "selection";
+        obs.selected = selected(&tab.selection);
+        require_match(obs.selected, "incomplete")?;
         Ok(Destination { hwnd, window, tab, request_pending })
     }
 
@@ -472,13 +489,14 @@ impl Automation {
         }
         // An unpopulated native host can appear as a Document before Chrome
         // attaches the web tree. Never take a sibling page as its renderer.
-        for document in &documents {
+        for (index, document) in documents.iter().enumerate() {
             if !self.in_budget() { return None; }
             if unsafe { document.CurrentClassName().ok()? } == "ContentsWebView"
                 && value(document).is_none_or(|raw| raw.is_empty()) {
                 obs.check = "empty_host";
-                if documents.len() == 1 { obs.eligible = Some(0); }
-                return (documents.len() == 1).then(Vec::new);
+                if !only_ancillary_siblings(&documents, index, value) { return None; }
+                obs.eligible = Some(0);
+                return Some(Vec::new());
             }
         }
         Some(documents)
@@ -516,14 +534,20 @@ impl Automation {
         Some(ChromeTab { element, selection })
     }
 
-    fn scan_tabs(&self, window: &IUIAutomationElement, target: &Url) -> Option<ChromeTab> {
+    fn scan_tabs(&self, window: &IUIAutomationElement, target: &Url, retry: bool) -> Option<ChromeTab> {
+        let matches = || {
+            if !retry { return self.address_matches(window, target); }
+            // A prior launch can leave a tab showing the request without a usable page.
+            let (address, editing) = self.omnibox(window)?;
+            retry_match(&address, editing, target, || self.visible_documents(window), value)
+        };
         let deadline = Instant::now() + DISCOVERY_WAIT;
         let mut candidates = Vec::new();
         for element in self.controls_of_type(window, UIA_TabItemControlTypeId).ok()? {
             if Instant::now() >= deadline { return None; }
             let Some(tab) = self.native_tab(window, element) else { continue; };
             match selected(&tab.selection) {
-                Some(true) if self.address_matches(window, target) == Some(true)
+                Some(true) if matches() == Some(true)
                     && selected(&tab.selection) == Some(true) && Instant::now() < deadline => return Some(tab),
                 Some(false) => candidates.push(tab),
                 _ => continue,
@@ -534,7 +558,7 @@ impl Automation {
             wait(deadline.min(Instant::now() + SELECTION_WAIT), || {
                 (selected(&tab.selection) == Some(true)).then_some(())
             })?;
-            Some(self.address_matches(window, target)? && selected(&tab.selection)?)
+            Some(matches()? && selected(&tab.selection)?)
         })
     }
 
@@ -643,6 +667,12 @@ impl Automation {
 
 }
 
+fn only_ancillary_siblings<T>(documents: &[T], host: usize, read: impl Fn(&T) -> Option<String>) -> bool {
+    documents.iter().enumerate().all(|(index, doc)| {
+        index == host || read(doc).as_deref().is_some_and(ancillary_document)
+    })
+}
+
 fn ancillary_document(raw: &str) -> bool {
     matches!(raw, "chrome://find/" | "chrome://read-later.top-chrome/")
 }
@@ -717,6 +747,15 @@ fn submission_document<T>(obs: &mut Observation, address: &str, editing: bool, t
         return Err("incomplete");
     }
     matching.ok_or("missing")
+}
+
+fn retry_match<T>(address: &str, editing: bool, target: &Url,
+    documents: impl FnOnce() -> Option<Vec<T>>, renderer_url: impl Fn(&T) -> Option<String>) -> Option<bool> {
+    if editing || temporary_address(address) || displayed_address_matches(address, target) == Some(false) {
+        return Some(false);
+    }
+    submission_document(&mut Observation::default(), address, editing, target,
+        documents()?.into_iter(), renderer_url).ok().map(|_| true)
 }
 
 fn renderer_matches(documents: impl ExactSizeIterator<Item = Option<String>>, target: &Url) -> Option<bool> {
@@ -839,15 +878,22 @@ fn dispatch(uia: &Automation, url: &Url, route: &mut &'static str, ordinary_open
     open(url)?;
     *route = "dispatched";
     let deadline = Instant::now() + DISCOVERY_WAIT;
+    let mut terminal = Observation::default();
     wait_for_submission("destination", deadline, || {
         // Chrome may deliver the launch to a different window from the primary.
         let hwnd = unsafe { GetForegroundWindow() };
-        let destination = uia.selected_destination(hwnd, url, ordinary_open)
+        terminal = Observation::default();
+        let destination = uia.selected_destination(hwnd, url, ordinary_open, &mut terminal)
             .map_err(|why| TARGET_FAILED.at("destination", why))?;
-        if foreground_matches(hwnd) != Some(true) {
+        terminal.check = "foreground";
+        terminal.foreground = foreground_matches(hwnd);
+        if terminal.foreground != Some(true) {
             return Err(TARGET_FAILED.at("destination", "incomplete"));
         }
         Ok(destination)
+    }).map_err(|mut failure| {
+        failure.diagnostic.evidence = Some(Box::new(Evidence { phase: "pre", terminal, ..Default::default() }));
+        failure
     })
 }
 
@@ -941,7 +987,8 @@ pub(super) fn run(url: &Url, action: Option<super::BrowserAction>, revision: Opt
     });
     let mut route = "reused";
     let result = reuse_or_open(action, primary.as_ref(), |(hwnd, window)| {
-        let tab = uia.scan_tabs(window, url)?;
+        let retry = revision.is_some() && action == Some(super::BrowserAction::RetryAcquisition);
+        let tab = uia.scan_tabs(window, url, retry)?;
         Some(Destination { hwnd: *hwnd, window: window.clone(), tab, request_pending: false })
     }, || dispatch(&uia, url, &mut route, revision.is_none()));
     result.and_then(|destination| {
@@ -1280,7 +1327,7 @@ mod tests {
         let deadline = Instant::now() + DISCOVERY_WAIT;
         let destination = wait_for_submission("destination", deadline, || {
             let hwnd = unsafe { GetForegroundWindow() };
-            let target = uia.selected_destination(hwnd, &url, false)
+            let target = uia.selected_destination(hwnd, &url, false, &mut super::Observation::default())
                 .map_err(|why| TARGET_FAILED.at("destination", why))?;
             (!target.request_pending).then_some(target).ok_or(DOCUMENT_NOT_READY)
         }).expect("owned foreground fixture");
@@ -1299,7 +1346,7 @@ mod tests {
         assert!(matches!(case.as_str(), "" | "draft" | "reuse" | "departure" | "reject" | "ambiguous"
             | "disabled" | "switch" | "replace"));
         if case == "reuse" {
-            let tab = reuse_or_open(None, Some(window), |w| uia.scan_tabs(w, &url),
+            let tab = reuse_or_open(None, Some(window), |w| uia.scan_tabs(w, &url, false),
                 || panic!("fixture must not launch Chrome")).unwrap();
             assert_eq!(uia.compare(&destination.tab.element, &tab.element), Some(true));
         }
@@ -1334,7 +1381,7 @@ mod tests {
         };
         if case == "departure" {
             verify();
-            wait(deadline, || matches!(uia.selected_destination(destination.hwnd, &url, false),
+            wait(deadline, || matches!(uia.selected_destination(destination.hwnd, &url, false, &mut super::Observation::default()),
                 Err("navigation_mismatch")).then_some(())).expect("fixture navigated away");
             destination.verify(&uia).unwrap();
             assert!(uia.address_matches(window, &url) == Some(false));
@@ -1422,7 +1469,7 @@ mod tests {
             let start = Instant::now();
             let destination = super::wait(start + super::DISCOVERY_WAIT, || {
                 let hwnd = unsafe { super::GetForegroundWindow() };
-                let observed = uia.selected_destination(hwnd, &url, true);
+                let observed = uia.selected_destination(hwnd, &url, true, &mut super::Observation::default());
                 match &observed {
                     Ok(target) => eprintln!("selected pending={}", target.request_pending),
                     Err(reason) => {
@@ -1459,7 +1506,7 @@ mod tests {
             destination
         } else {
             super::unique(super::chrome_handles().unwrap().into_iter()
-                .filter_map(|(hwnd, _)| uia.selected_destination(hwnd, &url, false).ok()))
+                .filter_map(|(hwnd, _)| uia.selected_destination(hwnd, &url, false, &mut super::Observation::default()).ok()))
                 .expect("one selected fixture destination")
         };
         let window = destination.window.clone();
@@ -1527,7 +1574,7 @@ mod tests {
         }
         let mut wrong = url.clone();
         wrong.set_path("/different-destination");
-        assert!(matches!(uia.selected_destination(destination.hwnd, &wrong, false), Err("navigation_mismatch")));
+        assert!(matches!(uia.selected_destination(destination.hwnd, &wrong, false, &mut super::Observation::default()), Err("navigation_mismatch")));
     }
 
     #[test]
@@ -1557,6 +1604,20 @@ mod tests {
     }
 
     #[test]
+    fn empty_host_with_reading_list_can_pin_only_the_request() {
+        let target = web_url("https://chatgpt.com/c/target").unwrap();
+        let panel = Some("chrome://read-later.top-chrome/");
+        let pending = |docs: &[Option<&str>], host| super::only_ancillary_siblings(docs, host, |v| v.map(str::to_owned));
+        assert!(pending(&[None, panel], 0));
+        assert!(pending(&[panel, None], 1));
+        for sibling in [None, Some(""), Some("chrome://other/"), Some(target.as_str())] {
+            assert!(!pending(&[None, panel, sibling], 0));
+        }
+        assert_eq!(super::destination_evidence(target.as_str(), false, &target, std::iter::empty(), false), Ok(true));
+        assert_eq!(super::destination_evidence("chatgpt.com", false, &target, std::iter::empty(), false), Err("incomplete"));
+    }
+
+    #[test]
     fn reading_list_does_not_replace_or_conflict_with_the_selected_page() {
         let target = web_url("https://chatgpt.com/g/g-p-example/c/target").unwrap();
         let page = target.as_str();
@@ -1581,6 +1642,24 @@ mod tests {
             let (acquisition, submission, discovery) = check(&docs);
             assert!(acquisition.is_err() && submission.is_err() && discovery != Some(true), "{docs:?}");
         }
+    }
+
+    #[test]
+    fn retry_skips_an_address_only_match_before_one_dispatch() {
+        let target = web_url("https://chatgpt.com/c/target").unwrap();
+        let retry = Some(crate::work_completion_url::BrowserAction::RetryAcquisition);
+        let acquire = |tabs: Vec<Vec<&str>>| {
+            super::reuse_or_open(retry, Some(tabs), |tabs| {
+                super::find_match(tabs, Instant::now() + super::DISCOVERY_WAIT, |docs| {
+                    super::retry_match(target.as_str(), false, &target, || Some(docs.clone()), |v| Some(v.to_string()))
+                }).map(|_| "reused")
+            }, || Ok("dispatched")).unwrap()
+        };
+        let panel = "chrome://read-later.top-chrome/";
+        let page = target.as_str();
+        assert_eq!(acquire(vec![vec![], vec![panel], vec!["about:blank"], vec![page, page],
+            vec!["https://chatgpt.com/c/other"]]), "dispatched");
+        assert_eq!(acquire(vec![vec![panel], vec![panel, page]]), "reused");
     }
 
     #[test]

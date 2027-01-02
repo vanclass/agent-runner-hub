@@ -322,7 +322,7 @@ export function useDesktopNotifications(theme: DesktopToastState['theme'], langu
           cards: cards.map(card => {
             const { notice: { id, completedAt, content }, result } = card;
             return { ...content(), id, eventId: card.event.id, completedAt, promotedSlot: card.promotedSlot,
-              result, waiting: positions.get(card) || undefined };
+              result: positions.has(card) ? undefined : result, waiting: positions.get(card) || undefined };
           }) };
         void emitTo({ kind: 'WebviewWindow', label: toastWindow }, toastState, state).then(() => {
           failures.current.delete('send-cards');

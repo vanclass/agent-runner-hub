@@ -687,6 +687,44 @@ async function publish(page, first, id, published) {
   }, { first, id, published });
 }
 
+test('a retained destination timeout starts a visible new acquisition on click', async ({ page }) => {
+  await transport(page);
+  await configure(page);
+  await settings(page);
+  await appItem(page, 'notification-popups').click();
+  await appItem(page, 'work-completion-url').click();
+  await dismissMenu(page);
+  await create(page);
+  const id = await activeFixtureSession(page);
+  await configureUrl(page, conversation, 'send-revision');
+  await mountNotificationStack(page, expect);
+  await publish(page, id, 10, 'controlled-revision');
+  const card = page.locator('[data-card]');
+  await page.evaluate(() => {
+    window.exportFixture.browserFailure = { code: 'WORK_POPUP_BROWSER_TARGET', cause: 'fixture',
+      diagnostic: { stage: 'destination', condition: 'incomplete', route: 'dispatched', timeout: true,
+        evidence: { phase: 'pre', terminal: { check: 'empty_host', raw: 2 } } } };
+  });
+  await card.click();
+  await expect(card).toHaveAttribute('data-outcome', 'failed');
+  expect((await browserLogs(page))[0].target).toContain('phase/pre check/empty_host');
+  const event = await card.getAttribute('data-event');
+  await page.evaluate(() => {
+    window.exportFixture.browserFailure = null;
+    window.exportFixture.holdAction = 'work_completion_url';
+  });
+  await card.click();
+  await expect(card.locator('.work-toast-spinner')).toBeVisible();
+  await expect(card).not.toHaveAttribute('data-outcome');
+  await expect(card).toHaveAttribute('data-event', event);
+  await expect.poll(() => page.evaluate(() => window.exportFixture.actions
+    .filter(([cmd]) => cmd === 'work_completion_url').map(([, args]) => args.action))).toEqual([undefined, 'retry_acquisition']);
+  expect(await page.evaluate(() => window.exportFixture.cards[0].result)).toBeUndefined();
+  await page.evaluate(() => window.exportFixture.finishAction());
+  await expect(card).toHaveCount(0);
+  expect((await browserLogs(page))[1].actual).toBe('revision send/invoked route/reused delivery/unknown');
+});
+
 test('Send Revision closes the visible popup on Send invocation alone and retains uncertain attempts', async ({ page }) => {
   await transport(page);
   await configure(page);
@@ -980,11 +1018,11 @@ test('popup reservations isolate revisions and serialize both directions with Op
   await dismissMenu(page);
   await click(b);
   await click(a);
-  await expect.poll(cards).toEqual([{ ...interrupted, waiting: 2 }, { ...failed, waiting: 1 }]);
+  await expect.poll(cards).toEqual([{ ...a, waiting: 2 }, { ...b, waiting: 1 }]);
   await tabAction(row(page, 1), 'close');
   const close = page.locator('.tab-close-dialog');
   if (await close.isVisible()) await close.locator('.tab-close-actions button').last().click();
-  await expect.poll(cards).toEqual([{ ...interrupted, waiting: 1 }]);
+  await expect.poll(cards).toEqual([{ ...a, waiting: 1 }]);
   expect(await actions()).toEqual(expected);
   await settle(null, new Error('Open Page rejected'));
   expected.push(['plugin:clipboard-manager|write_text', { label: undefined, text: 'A' }],
@@ -1161,7 +1199,9 @@ test('completion URL popup uses click-time originating tab and captured publicat
   await click();
   await expect.poll(cards).toMatchObject([{ id: failedCard.id, result: { outcome: 'interrupted', reason: 'browserDeparted' } }]);
   await expect.poll(() => page.evaluate(() => window.exportFixture.action)).toBeNull();
-  expect(await actions()).toEqual(Array(5).fill(failed).flat());
+  const retry = [failed[0], activate, ['work_completion_url', { ...failed[2][1], action: 'retry_acquisition' }]];
+  const expectedActions = [...Array(3).fill(failed).flat(), ...retry, ...failed];
+  expect(await actions()).toEqual(expectedActions);
   await page.evaluate(() => {
     const last = { raw: 1, eligible: 1, document: true, editor: true, window: true, tab: true, page: true };
     window.exportFixture.browserOutcome = { outcome: 'interrupted', reason: 'departed',
@@ -1173,13 +1213,13 @@ test('completion URL popup uses click-time originating tab and captured publicat
   await click();
   await expect.poll(cards).toMatchObject([{ result: { outcome: 'interrupted', reason: 'browserDeparted' } }]);
   await expect.poll(() => page.evaluate(() => window.exportFixture.action)).toBeNull();
-  expect(await actions()).toEqual(Array(6).fill(failed).flat());
+  expect(await actions()).toEqual([...expectedActions, ...failed]);
   await page.evaluate(() => { window.exportFixture.browserOutcome = { outcome: 'send_invoked',
     diagnostic: { stage: 'send', condition: 'invoked', timeout: false,
       route: 'reused', evidence: { phase: 'post', terminal: { check: 'private-check' } } } }; });
   await click();
   await expect.poll(cards).toEqual([]);
-  expect(await actions()).toEqual(Array(7).fill(failed).flat());
+  expect(await actions()).toEqual([...expectedActions, ...failed, ...retry]);
   await page.evaluate(() => {
     window.exportFixture.actions = [];
     window.exportFixture.activationRejected = true;

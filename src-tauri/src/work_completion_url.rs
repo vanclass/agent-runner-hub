@@ -5,6 +5,7 @@ pub(crate) use chrome::track_chrome_windows;
 #[serde(rename_all = "snake_case")]
 pub enum BrowserAction {
     OpenNewTab,
+    RetryAcquisition,
 }
 
 use tauri::async_runtime::{spawn_blocking, Mutex};
@@ -119,7 +120,7 @@ fn validate_request(url: &str, revision: Option<&str>, action: Option<BrowserAct
         "WORK_POPUP_BROWSER_URL", "Expected an HTTP or HTTPS URL without credentials",
     ))?;
     if let Some(revision) = revision {
-        if action.is_some() {
+        if action == Some(BrowserAction::OpenNewTab) {
             return Err(BrowserFailure::new("WORK_POPUP_BROWSER_MESSAGE", "Open New Tab cannot submit a revision"));
         }
         conversation(&url).ok_or(BrowserFailure::new(
@@ -208,6 +209,7 @@ mod tests {
         assert!(validate_request(chat, Some("revision"), new_tab).is_err());
         assert!(validate_request(ordinary, Some("revision"), None).is_err());
         assert!(validate_request(chat, Some("revision"), None).is_ok());
+        assert!(validate_request(chat, Some("revision"), Some(BrowserAction::RetryAcquisition)).is_ok());
     }
 
     #[test]
