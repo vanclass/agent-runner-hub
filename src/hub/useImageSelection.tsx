@@ -130,7 +130,7 @@ export function useImageSelection(frame: Frame | undefined, transform: ReturnTyp
     onPointerCancel(event: Pointer) { if (event.pointerId === gesture.current?.id) cancel(); },
   };
   const commands = {
-    region, hidden: selection?.hidden,
+    region, armed, hidden: selection?.hidden,
     contains(point: Point) {
       if (!screen) return false;
       if (hit(point, screen, 0)) return true;

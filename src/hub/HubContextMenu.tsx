@@ -195,7 +195,9 @@ export function HubContextMenu({ anchor, label, groups, onDismiss, modal, dismis
           data-context-item={item.id} disabled={item.disabled}
           onClick={() => { restoreFocus(); onDismiss(); item.select(); }}>
           {item.icon && <span className="hub-context-menu-icon" aria-hidden="true">{item.icon}</span>}
-          {item.label}
+          {item.secondaryText ? <span>{item.label}
+            <span className="hub-context-menu-detail">{item.secondaryText}</span>
+          </span> : item.label}
         </button>
       </Fragment>)}
     </div>}

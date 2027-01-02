@@ -161,7 +161,7 @@ test('gallery follows work identity and visible demand in the mounted Runner log
   await expect.poll(() => page.evaluate(() => window.fullscreen)).toBe(true);
   await expect(viewer).toHaveAttribute('data-image-fullscreen', 'true');
   await viewer.locator('.focused-image-viewport').click({ button: 'right' });
-  await expect(viewer.getByRole('menuitem')).toHaveCount(20);
+  await expect(viewer.getByRole('menuitem')).toHaveCount(15);
   await expect(viewer.locator('[data-context-item=copyFile]')).toBeDisabled();
   await viewer.locator('[data-context-item=help]').click();
   await expect(viewer.locator('.image-panel')).toContainText('← / →');

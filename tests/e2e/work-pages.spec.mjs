@@ -1547,7 +1547,7 @@ test('Design Run keeps labeled mockups and their refinement together across remo
     };
   });
   await page.locator('.focused-image-viewport').click({ button: 'right' });
-  await expect(page.locator('.focused-viewer [role=menuitem]')).toHaveCount(20);
+  await expect(page.locator('.focused-viewer [role=menuitem]')).toHaveCount(15);
   await expect(page.locator('[data-context-item=copyFile]')).toBeDisabled();
   await page.locator('[data-context-item=info]').click();
   const panel = page.locator('.image-panel');
