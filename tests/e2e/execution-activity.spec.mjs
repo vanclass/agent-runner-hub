@@ -146,6 +146,100 @@ async function shot(panel, info, name) {
   await info.attach(name, { path, contentType: 'image/png' });
 }
 
+test('Issue handoffs preserve live siblings and distinguish verification from preparation', async ({ page }, info) => {
+  const root = activity('i', 'issue', 'issue_run', { run_id: 'ir-9' });
+  const group = activity('a', 'work_group', 'WG1', { work_group_id: 'WG1' }, '', 'i');
+  const sibling = activity('b', 'work_group', 'WG2', { work_group_id: 'WG2' }, '', 'i');
+  const role = (name, status) => activity(name, 'issue_role', name, {}, '', 'a', status);
+  await install(page, [root, group, sibling, role('planner', 'running')]);
+  const panel = page.locator('.execution-activity');
+  const header = panel.locator(':scope > button');
+  await header.click();
+  const states = panel.locator('.execution-state');
+  for (const [actor, status, detail, label] of [
+    ['planner', 'waiting_result', 'Pending: Plan validation', 'Validating plan'],
+    ['planner', 'settling', '계획 수정 대기', 'Revising plan'],
+    ['worker', 'waiting_result', 'Worker result verification', 'Verifying Worker result'],
+    ['worker', 'settling', 'Pending: Candidate validation', 'Validating candidate'],
+    ['reviewer_revision', 'starting', '후보 검토 준비 대기', 'Preparing review'],
+    ['reviewer_revision', 'waiting_result', 'Candidate review verification', 'Verifying review result'],
+    ['reviewer_revision', 'settling', 'Pending: Next cycle preparation', 'Preparing next stage'],
+  ]) {
+    await commit(page, role(actor, 'running'));
+    await expect(states.nth(2)).toHaveText('Running');
+    await commit(page, { ...group, status: 'pending', detail: 'Project · ' + detail }, role(actor, status));
+    await expect(states.nth(1)).toHaveText(label);
+    await expect(states.nth(2)).toHaveAttribute('data-status', status);
+    expect(await states.evaluateAll(nodes => nodes.map(el => el.dataset.tone)))
+      .toEqual(['success', 'transition', 'transition', 'success']);
+    await expect(panel).not.toContainText(detail);
+    if (label === 'Validating candidate') await shot(panel, info, 'worker-cleanup');
+    await commit(page, actor, group);
+    await expect(states).toHaveCount(3);
+  }
+  await commit(page, { ...group, status: 'pending', detail: 'Custom validation failed' });
+  await expect(states.nth(1)).toHaveText('Waiting');
+  await expect(states.nth(1)).toHaveAttribute('data-tone', 'neutral');
+  await commit(page, { ...group, status: 'unsettled', detail: 'Candidate validation' });
+  await expect(states.nth(1)).toHaveAttribute('data-tone', 'exception');
+  await header.click();
+  await expect(states).toHaveText(['Running']);
+  await header.click();
+  await expect(states).toHaveText(['Running', 'Unsettled', 'Running']);
+});
+
+test('Finalization, pause, recovery and missing evidence stay distinct across shared modes', async ({ page }) => {
+  await chooseAppPreference(page, 'view', 'theme', 'black');
+  await page.keyboard.press('Escape');
+  const item = activity('x', 'task', 'Main', { task_number: '42' });
+  await install(page, [item], 1);
+  const state = page.locator('.execution-activity .execution-state');
+  for (const [kind, mode, status, text, color] of [
+    ['task', 'task-run', 'paused', 'Paused', '246, 215, 75'],
+    ['task', 'task-run', 'resuming', 'Resuming', '166, 202, 255'],
+    ['direct', 'pure-direct-run', 'waiting_result', 'Checking result', '166, 202, 255'],
+    ['direct', 'direct-run', 'interrupted', 'Interrupted', '255, 160, 92'],
+    ['subagent_run', 'subagent-run', 'unverified', 'Status unverified', '255, 160, 92'],
+    ['operation', 'auto_resume', 'unsettled', 'Unsettled', '255, 160, 92'],
+    ['operation', 'auto_resume', 'checking', 'Checking', '166, 202, 255'],
+    ['operation', 'auto_resume', 'running', 'Recovering', '166, 202, 255'],
+    ['operation', 'finalize', 'settling', 'Cleaning up resources', '166, 202, 255'],
+    ['operation', 'finalize', 'failed', 'Failed', '255, 133, 133'],
+    ['task', 'task-run', 'completed', 'Completed', '126, 213, 160'],
+  ]) {
+    const associations = kind === 'operation' ? { operation_category: mode } : { run_mode: mode };
+    await commit(page, activity('x', kind, mode, associations, '', null, status));
+    await expect(state).toHaveText(text);
+    await expect(state).toHaveCSS('color', 'rgb(' + color + ')');
+  }
+});
+
+test('Ordered specialist results keep cleanup distinct from interruption', async ({ page }) => {
+  const task = activity('t', 'task', 'Main', { task_number: '42' });
+  const child = activity('s', 'specialist', 'research', {}, '', 't');
+  await install(page, [task, child]);
+  const panel = page.locator('.execution-activity');
+  await panel.getByRole('button').click();
+  const state = panel.locator('.execution-tree .execution-state');
+  const frames = [];
+  for (const [status, settlement] of [
+    ['waiting_result', 'unsettled'], ['waiting_result', 'settled'],
+    ['completed', 'unsettled'], ['settling', 'unsettled'], ['completed', 'settled'],
+  ]) {
+    await commit(page, { ...child, status, settlement, elapsed: { active_seconds: 36, running: false } });
+    frames.push(await state.evaluate(el => [el.dataset.status, el.textContent, el.dataset.tone, getComputedStyle(el).color]));
+    await expect(panel.locator(':scope > .execution-row .execution-state')).toHaveAttribute('data-tone', 'success');
+  }
+  const blue = ['transition', 'rgb(40, 95, 165)'];
+  expect(frames).toEqual([
+    ['waiting_result', 'Checking result', ...blue], ['waiting_result', 'Checking result', ...blue],
+    ['completed', 'Completed · Cleanup pending', ...blue], ['settling', 'Cleaning up resources', ...blue],
+    ['completed', 'Completed', 'success', 'rgb(35, 115, 71)'],
+  ]);
+  await commit(page, 's');
+  await expect(state).toHaveCount(0);
+});
+
 test('Task 7367 clears preparation and keeps a single provider-free row', async ({ page }, info) => {
   await chooseAppPreference(page, 'settings', 'language', 'ko');
   await page.keyboard.press('Escape');
@@ -331,7 +425,8 @@ test('Issue delegation follows each elapsed basis through collection, delivery a
   await expect(panel).toContainText(aggregate);
   await expect(workerRow).toContainText('Results delivered · Waiting for Worker execution');
   await expect(workerRow.locator('.execution-state')).toHaveText('위임 결과 대기 중');
-  await expect(childRow.locator('.execution-state')).toHaveAttribute('data-tone', 'exception');
+  await expect(childRow.locator('.execution-state')).toHaveAttribute('data-tone', 'transition');
+  await expect(childRow.locator('.execution-state')).toHaveText('완료 · 정리 대기 중');
   await page.clock.runFor(2000);
   await expect(durations).toHaveText(['00:26', '00:12', '00:12']);
   await commit(page, 'r', { ...worker, status: 'running', detail: '', elapsed: { active_seconds: 12, running: true } });
@@ -678,7 +773,7 @@ test('Action titles, actual roles and independent status do not expose transport
   await commit(page, { ...direct, detail: 'Agent: Main', status: 'running' });
   await expect(row).toHaveAttribute('title', '응답 생성 · 실행 중');
   await commit(page, { ...direct, associations: { run_mode: 'direct-run' }, status: 'waiting_result', detail: '' });
-  await expect(row).toHaveAttribute('title', '결과 확인 · 확인 중');
+  await expect(row).toHaveAttribute('title', '직접 실행 · 결과 확인 중');
   for (const [kind, title] of [['workloads', '작업 목록 조회'], ['workload_export', '작업 내보내기'],
     ['project_initialization', '프로젝트 초기화'], ['new_project_initialization', '새 프로젝트 초기화'],
     ['project_settings', '프로젝트 설정'], ['project_settings_apply', '프로젝트 설정 적용'],
@@ -699,7 +794,7 @@ test('Action titles, actual roles and independent status do not expose transport
   await install(page, [group, resolver, researcher, { ...researcher, activity_id: 'r2', status: 'verified_live' }], 1);
   await row.click();
   await expect(panel.locator('strong')).toHaveText(['WG2 #3', 'Merge Resolver', 'Researcher', 'Researcher']);
-  await expect(panel.getByTitle('Merge Resolver · 정리 중')).toHaveCount(1);
+  await expect(panel.getByTitle('Merge Resolver · 리소스 정리 중')).toHaveCount(1);
   await expect(panel.getByTitle('Researcher · 상태 미확인')).toHaveCount(1);
   await expect(panel.getByTitle('Researcher · 실행 중')).toHaveCount(1);
   await commit(page, { ...group, associations: { ...group.associations, candidate_generation_id: '3.5' } });
@@ -802,7 +897,7 @@ test('Independent roots stay separate and clipped durations sleep', async ({ pag
   await expect(tree.locator(':scope > li > [data-child="false"]')).toHaveCount(2);
   await expect(tree).not.toContainText('Issue IR-31');
   await expect(tree).toContainText('Stopping');
-  await expect(tree).toContainText('Paused · Unsettled');
+  await expect(tree).toContainText('Paused · Cleanup pending');
   await expect(tree.getByText('Export')).not.toBeInViewport();
   await expect.poll(() => clocks(page)).toBe(baseline);
   await tree.evaluate(el => { el.scrollTop = el.scrollHeight; });
@@ -947,10 +1042,10 @@ test('Role shapes follow structured subjects and statuses use localized text wit
   for (const [tone, list] of Object.entries({
     success: 'running verified_live completed resumed continued',
     transition: 'starting preparing resuming settling checking waiting_result sending writing selected checkpointed',
-    neutral: 'waiting pending waiting_for_retry resume_ready admitted settled retired suspended interrupted stopped ' +
+    neutral: 'waiting pending waiting_for_retry resume_ready admitted settled retired suspended stopped ' +
       'exited requested eligible ready claimed released',
     control: 'waiting_for_input paused interrupt_pending stopping cancelled',
-    exception: 'blocked unverified unsettled terminated authorization_required expired',
+    exception: 'blocked unverified unsettled interrupted terminated authorization_required expired',
     failure: 'failed',
   })) {
     for (const status of list.split(' ')) {
@@ -973,16 +1068,17 @@ test('Role shapes follow structured subjects and statuses use localized text wit
   await expect(state).toHaveAttribute('data-tone', 'neutral');
   const specialist = activity('s', 'specialist', 'Researcher', {}, '', null, 'completed');
   await commit(page, { ...specialist, settlement: 'unsettled' });
-  await expect(state).toHaveText('Completed · Unsettled');
+  await expect(state).toHaveText('Completed · Cleanup pending');
+  await expect(state).toHaveAttribute('data-tone', 'transition');
   await commit(page, { ...specialist, status: 'terminated', settlement: 'unsettled' });
-  await expect(state).toHaveText('Terminated · Unsettled');
+  await expect(state).toHaveText('Terminated · Cleanup pending');
   await expect(state).toHaveAttribute('data-tone', 'exception');
   await commit(page, { ...specialist, status: 'failed', settlement: 'unsettled' });
-  await expect(state).toHaveText('Failed · Unsettled');
+  await expect(state).toHaveText('Failed · Cleanup pending');
   await expect(state).toHaveAttribute('data-tone', 'failure');
   await commit(page, { ...specialist, status: 'interrupted', settlement: 'settled' });
   await expect(state).toHaveText('Interrupted');
-  await expect(state).toHaveAttribute('data-tone', 'neutral');
+  await expect(state).toHaveAttribute('data-tone', 'exception');
   await commit(page, { ...worker('Reviewer'), status: 'retained' });
   await expect(state).toHaveCount(0);
   await commit(page, activity('s', 'operation', 'recovery', { operation_category: 'recovery' },
@@ -1260,7 +1356,7 @@ test('Review active and inactive roles together with retained Researcher ancestr
     const values = await panel.locator('.execution-state').evaluateAll(states =>
       states.map(el => getComputedStyle(el).color));
     expect(new Set(values).size).toBe(6);
-    await expect(panel.locator('[data-status="interrupted"]').first()).toHaveAttribute('data-tone', 'neutral');
+    await expect(panel.locator('[data-status="interrupted"]').first()).toHaveAttribute('data-tone', 'exception');
     await expect(panel.locator('[data-status="interrupted"]').last()).toHaveAttribute('data-tone', 'exception');
     await expect(panel.locator('[data-status="cancelled"]').last()).toHaveAttribute('data-tone', 'neutral');
     await expect(panel.locator('[data-status="failed"]')).toHaveAttribute('data-tone', 'failure');

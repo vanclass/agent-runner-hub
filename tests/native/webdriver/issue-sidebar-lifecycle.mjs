@@ -518,10 +518,35 @@ async function checkCorrection(browser, hub, { root, signals, binding, connectio
   return { producer, executableSha256, binding, initial, incidents, sound, final: final.work, completed };
 }
 
+async function executionStatus(browser, binding) {
+  const blue = ['transition', 'rgb(40, 95, 165)'];
+  const green = ['success', 'rgb(35, 115, 71)'];
+  const orange = ['exception', 'rgb(174, 73, 0)'];
+  const cases = [
+    ['running', null, 'Running', ...green],
+    ['waiting_result', 'unsettled', 'Checking result', ...blue],
+    ['waiting_result', 'settled', 'Checking result', ...blue],
+    ['completed', 'unsettled', 'Completed · Cleanup pending', ...blue],
+    ['settling', 'unsettled', 'Cleaning up resources', ...blue],
+    ['completed', 'settled', 'Completed', ...green],
+    ['unverified', null, 'Status unverified', ...orange],
+    ['interrupted', 'settled', 'Interrupted', ...orange],
+    ['failed', 'unsettled', 'Failed · Cleanup pending', 'failure', 'rgb(181, 56, 56)'],
+  ];
+  const frames = await mountedRunner(browser, 'execution-status', {
+    binding, steps: cases.map(([status, settlement]) => [status, settlement]),
+  });
+  observed('execution-status', frames);
+  assert.deepEqual(frames.map(({ status, settlement, text, tone, color }) =>
+    [status, settlement, text, tone, color]), cases);
+  return frames;
+}
+
 export function issueSidebarLifecycle(source, removalPresentation = false) {
   const correction = removalPresentation === 'correction';
   const validation = correction || removalPresentation === 'validation';
-  const activity = removalPresentation === 'activity' || validation;
+  const statusProbe = removalPresentation === 'status';
+  const activity = statusProbe || removalPresentation === 'activity' || validation;
   // Exercise typed delivery with the main Hub hidden. The Worker case covers a displayed Hub.
   const displayedActivity = activity && !correction;
   if (activity) removalPresentation = false;
@@ -536,7 +561,7 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
   if (completion || domainContinuity) removalPresentation = false;
   let installation, producer, executableSha256, sound;
   return defineNativeCase({
-    id: modeCase ? 'issue-' + modeCase : correction ? 'issue-correction-notifications' : validation ? 'issue-validation-notifications'
+    id: statusProbe ? 'execution-status' : modeCase ? 'issue-' + modeCase : correction ? 'issue-correction-notifications' : validation ? 'issue-validation-notifications'
       : activity ? 'issue-activity' : startupDefaults ? 'startup-defaults' : repeatRestart ? 'restart-all-again' : tabRun ? 'issue-tab-run' : settingsReservation ? 'issue-settings-reservation' : soundOnly ? 'issue-completion-sound' : completion ? 'issue-completion-toast'
       : domainContinuity ? 'domain-work-continuity'
         : removalPresentation ? 'runner-removal-presentation' : 'issue-sidebar-lifecycle',
@@ -611,6 +636,7 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
           s.marker?.visible && s.marker.role === 'img' && s.marker.label === 'Verified idle' &&
           s.marker.state.includes('idle'));
         const binding = { tab: connection.tab, session: connection.session, generation: connection.generation };
+        if (statusProbe) return { executableSha256, producer, binding, frames: await executionStatus(browser, binding) };
         observed('before-work', { executableSha256, producer, isolation: ready, binding, idle });
 
         if (modeCase) {

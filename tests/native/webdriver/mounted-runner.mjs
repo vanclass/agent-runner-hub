@@ -54,6 +54,36 @@ export function mountedRunner(browser, operation, argument) {
           watch.unsubscribe?.();
           return watch.lost;
         }
+        case 'execution-status': {
+          const { binding, steps } = argument;
+          if (identity.tab !== binding.tab || identity.session !== binding.session ||
+              session.control.snapshot.features?.generation !== binding.generation) throw Error('Changed Runner');
+          const store = session.presentation.pages.activity;
+          // Idle sessions can retain terminal rows. Restore the latest real publication.
+          let latest = store.getSnapshot();
+          const publish = store.publish;
+          store.publish = value => { latest = value; };
+          const frames = [];
+          return (async () => {
+            try {
+              for (const [status, settlement] of steps) {
+                const record = { activity_id: 'probe', parent_id: null, parentage: 'root', kind: 'specialist',
+                  name: 'research', associations: {}, detail: '', order: 1, status, settlement,
+                  elapsed: { active_seconds: 12, running: status === 'running' }, received: performance.now() };
+                publish.call(store, { version: 2, stream: 'probe', coverage: 'complete', reasons: [],
+                  records: new Map([[record.activity_id, record]]) });
+                await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+                const el = document.querySelector('.execution-activity .execution-state');
+                frames.push({ id: record.activity_id, status: el.dataset.status, settlement,
+                  text: el.innerText, tone: el.dataset.tone, color: getComputedStyle(el).color });
+              }
+              return frames;
+            } finally {
+              delete store.publish;
+              publish.call(store, latest);
+            }
+          })();
+        }
         case 'activity': {
           const store = session.presentation.pages.activity;
           const state = store.getSnapshot();

@@ -22,7 +22,7 @@ const operations = new Map<string, Label>([
 ]);
 const directActions = new Map<string, Label>([
   ['preparing', 'executionActivity.prepareSession'], ['sending', 'executionActivity.sendMessage'], ['running', 'executionActivity.generateResponse'],
-  ['verified_live', 'executionActivity.generateResponse'], ['waiting_result', 'executionActivity.checkResult'],
+  ['verified_live', 'executionActivity.generateResponse'],
 ]);
 const recoveryPhases = new Map<string, Label>([
   ['Discovering recoverable IssueRuns', 'executionActivity.checkTarget'],
@@ -35,6 +35,25 @@ const recoveryPhases = new Map<string, Label>([
   ['Recovered Task restoration', 'executionActivity.restoreEnvironment'], ['복구 작업 복원', 'executionActivity.restoreEnvironment'],
   ['Restoring historical presentation', 'executionActivity.restoreHistory'], ['과거 표시 기록 복원 중', 'executionActivity.restoreHistory'],
 ]);
+// V1/V2 carry Issue phase captions in detail. Match only complete Runner catalog
+// entries for display, leaving the pending status and eligibility untouched.
+const pendingPhases = new Map<string, Label>();
+for (const [key, en, ko] of [
+  ['executionActivity.verifying', 'Worker result verification', 'Worker 결과 검증'],
+  ['executionActivity.reviewVerification', 'Candidate review verification', '후보 검토 결과 검증'],
+  ['executionActivity.candidateValidation', 'Candidate validation', '후보 검증'],
+  ['executionActivity.planValidation', 'Plan validation', '계획 검증'],
+  ['executionActivity.revising', 'Plan revision', '계획 수정'],
+  ['executionActivity.reviewPreparation', 'Candidate review preparation', '후보 검토 준비'],
+  ['executionActivity.validationPreparation', 'Candidate verification preparation', '후보 검증 준비'],
+  ['executionActivity.nextStage', 'Next cycle preparation', '다음 주기 준비'],
+  ['executionActivity.groupPreparation', 'Work Group execution preparation', '작업 그룹 실행 준비'],
+] as const) {
+  for (const caption of [en, ko, 'Pending: ' + en, ko + ' 대기']) {
+    pendingPhases.set(caption, key);
+  }
+}
+
 const states = new Map<string, MessageKey>([
   ['admitted', 'executionActivity.admitted'],
   ['starting', 'executionActivity.starting'],
@@ -86,7 +105,7 @@ const internal = /^(?:runner|codex|claude|main|task[_-]run|issue[_-]run|(?:pure[
 
 function statusTone({ kind, settlement, associations }: Branch['sample'], status: string, recovering: boolean) {
   if (status === 'failed') return 'failure';
-  if (settlement === 'unsettled' && status !== 'settling') return 'exception';
+  if (status === 'completed' && settlement === 'unsettled') return 'transition';
   if (recovering) return 'transition';
   switch (status) {
     case 'running': case 'verified_live': case 'continued': case 'resumed': case 'completed':
@@ -104,8 +123,6 @@ function statusTone({ kind, settlement, associations }: Branch['sample'], status
       // A specialist can also be revoked automatically when its parent ends.
       return kind === 'specialist' ? 'neutral' : 'control';
     case 'interrupted':
-      // Issue failure projection is distinct from a cancelled Direct desktop wait.
-      return kind === 'issue' || kind === 'work_group' ? 'exception' : 'neutral';
     case 'blocked': case 'unverified': case 'unsettled': case 'terminated':
     case 'authorization_required': case 'expired':
       return 'exception';
@@ -169,14 +186,18 @@ export function executionText(branch: Branch, version: number) {
   const recovering = recovery && ['running', 'verified_live', 'resuming'].includes(status);
   // Direct's retained ExecRun maps consumed desktop authorization to waiting_for_input.
   const displayStatus = direct && a.execution_id && status === 'waiting_for_input' ? 'authorization_required' : status;
-  const tone = statusTone(sample, displayStatus, recovering);
-  const statusLabel = recovering ? 'executionActivity.recovering'
-    : direct && status === 'waiting_result' ? 'executionActivity.checking'
+  const details = detail.split(' · ').map(part => part.trim());
+  const phase = status === 'pending' && ['issue', 'work_group', 'issue_role'].includes(kind)
+    ? pendingPhases.get(details.at(-1) ?? '') : undefined;
+  if (phase) details.pop();
+  const tone = phase ? 'transition' : statusTone(sample, displayStatus, recovering);
+  const statusLabel = phase ?? (recovering ? 'executionActivity.recovering'
     : (kind === 'issue' || kind === 'work_group') && status === 'interrupted' ? 'executionActivity.disrupted'
-    : states.get(displayStatus) ?? 'executionActivity.unverified';
+    : states.get(displayStatus) ?? 'executionActivity.unverified');
   const current = status === 'retained' ? '' : t(statusLabel);
-  const state = current && settlement === 'unsettled' && status !== 'unsettled'
-    ? join(current, t('executionActivity.unsettled')) : current;
+  const pendingCleanup = settlement === 'unsettled' && status !== 'unsettled' &&
+    (status === 'completed' || (tone !== 'transition' && tone !== 'success'));
+  const state = pendingCleanup && current ? join(current, t('executionActivity.cleanupPending')) : current;
 
   const redundant = new Set([title, base, group, ancestorGroup, task, issue, current, state]);
   if (role && (status === 'running' || status === 'verified_live')) {
@@ -194,7 +215,14 @@ export function executionText(branch: Branch, version: number) {
     redundant.add('Issue ' + id);
     redundant.add('이슈 ' + id);
   }
-  const parts = detail.split(' · ').map(part => part.trim()).filter(part => {
+  if (status === 'settling') {
+    for (const caption of ['Settling', '정리 중', 'Role settlement pending', '역할 실행 정산 대기 중']) redundant.add(caption);
+  }
+  if (status === 'waiting_result') {
+    redundant.add('Checking result');
+    redundant.add('결과 확인 중');
+  }
+  const parts = details.filter(part => {
     if (!part || redundant.has(part) || part === a.operation_category) return false;
     if (part === 'Agent: Main' || internal.test(part) && kind !== 'work_group') return false;
     if (role && actor(part) === base) return false;
