@@ -200,6 +200,37 @@ test('held duplicate stays out of hints and old cycling keys retire immediately'
   await expect(page.locator('.runner-row .nav-row')).toHaveCount(2);
 });
 
+test('Hub commands leave a chord begun during IME commit with the composer', async ({ page }) => {
+  await setup(page);
+  await create(page);
+  await create(page);
+  await openAppEntry(page, 'settings', 'desktop-notification-settings');
+  await appItem(page, 'work-completion-url').click();
+  await page.locator('.application-menu-shield').click({ position: { x: 1200, y: 620 } });
+  const input = page.locator('.composer textarea');
+  for (const single of [false, true]) {
+    if (single) await page.keyboard.press('Control+0');
+    await input.fill('가');
+    for (const chord of defaults) {
+      if (single && (chord === defaults[2] || chord === defaults[3])) continue;
+      await input.dispatchEvent('compositionstart');
+      await page.keyboard.down('Control');
+      await input.dispatchEvent('compositionend', { data: '가' });
+      await page.keyboard.press(chord.slice('Control+'.length));
+      await page.keyboard.up('Control');
+      await expect(input).toBeFocused();
+      await expect(input).toHaveValue('가');
+      const selected = single ? page.locator('.single-entry') : page.locator('.runner-row .nav-row').last();
+      await expect(selected).toHaveAttribute('aria-current', 'page');
+      await expect(page.locator('.runner-row')).toHaveCount(2);
+      await expect(page.locator('dialog[open], [role=menu]')).toHaveCount(0);
+    }
+    await input.press('Control+b');
+    await expect(page.locator('.work-url-dialog input')).toBeFocused();
+    await page.keyboard.press('Escape');
+  }
+});
+
 test('Hub commands retain composition, search and flyout ownership', async ({ page }) => {
   await setup(page);
   await create(page);

@@ -183,8 +183,15 @@ export function useHubShortcuts(shortcuts: ShortcutMap, runnerIds: readonly stri
   useEffect(() => {
     const held = new Set<string>();
     let composing = false;
+    let imeChord = false;
     const stop = (event: KeyboardEvent) => { event.preventDefault(); event.stopImmediatePropagation(); };
     const key = (event: KeyboardEvent) => {
+      // WebView2 can end composition between Control and the command key.
+      // Keep that chord with the IME until the modifiers are released.
+      if (!event.ctrlKey && !event.altKey && !event.metaKey) imeChord = false;
+      else if (event.type === 'keydown' && (composing || event.isComposing || event.keyCode === 229)) {
+        imeChord = true;
+      }
       const identity = event.code || event.key;
       if (held.has(identity)) {
         stop(event);
@@ -195,6 +202,13 @@ export function useHubShortcuts(shortcuts: ShortcutMap, runnerIds: readonly stri
         || document.querySelector('dialog[open], .application-menu-panel, [role="menu"]')) return;
       const state = current.current, chord = captureShortcut(event);
       if (!chord) return;
+      if (imeChord) {
+        if (shortcutAction(event, state.shortcuts, state.actions.selectedId)) {
+          stop(event);
+          held.add(identity);
+        }
+        return;
+      }
       const navigation = tabNavigation.includes(chord);
       if ((navigation || chord === selectToStart) && isEditable(event.target)) return;
       if (navigation) {
@@ -250,7 +264,7 @@ export function useHubShortcuts(shortcuts: ShortcutMap, runnerIds: readonly stri
     };
     const start = () => { composing = true; };
     const end = () => { composing = false; };
-    const blur = () => { held.clear(); composing = false; };
+    const blur = () => { held.clear(); composing = false; imeChord = false; };
     window.addEventListener('keydown', key, true);
     window.addEventListener('keyup', key, true);
     window.addEventListener('keypress', key, true);

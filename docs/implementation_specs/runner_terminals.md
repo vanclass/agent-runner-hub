@@ -236,6 +236,8 @@ On macOS, the [file-only Wry patch](../../src-tauri/vendor/wry/src/wkwebview/dra
 
 ## Hub keyboard navigation
 
+WebView2 can finish Korean composition after Control goes down but before it delivers the command key. The Hub keeps a Ctrl, Alt or Meta chord that began during composition out of shortcut dispatch through modifier release. Losing window focus also clears this guard. The next independent chord uses the active settings. See the IME commit case in `tests/e2e/hub-commands.spec.mjs`.
+
 The [shortcut preferences](hub_preferences.md#independent-preference-storage) and matcher share the editable definitions. Capture accepts Ctrl+Tab and Ctrl+Shift+Tab while Tab and Shift+Tab retain focus traversal. Outside menus, dialogs and composition, the active Runner row, instruction field and log query accept the effective bindings. Single Entry supports bookmark and cycling commands from the instruction field and enabled Paste button, excluding the sidebar.
 
 Next and Previous cycle through displayed Runners only. From Single Entry they enter at the first or last Runner respectively. Empty lists and a cycle back to the same tab leave selection unchanged. The selected row supplies the existing menu and duplication actions. A successful duplicate selects the independent copy. The mounted [bookmark](hub_preferences.md#work-completion-url-integration) handles settings and saved page opening. A held key does not repeat these actions. See `tests/e2e/hub-commands.spec.mjs` and `tests/e2e/runner-navigation-keyboard.spec.mjs`.
