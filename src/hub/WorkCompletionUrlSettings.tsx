@@ -50,17 +50,22 @@ export function WorkCompletionUrlSettings({ owner, lastTrigger, saveTrigger, sch
       const value = owner.workCompletionUrl;
       const url = value && normalizeWorkCompletionUrl(value.url, 'none');
       if (url) void openPage(url);
-      else {
-        open();
-        if (value?.url.trim()) setInvalid(true);
-      }
+      else showDraft(value, Boolean(value?.url.trim()));
     },
   }));
 
   function open() {
-    const value = saved ?? { url: '', trigger: readOnly ? 'none' : lastTrigger };
+    const value = saved ?? initialValue();
     if (!saved && !readOnly) owner.setWorkCompletionUrl(value);
-    setInvalid(false);
+    showDraft(value);
+  }
+
+  function initialValue(): WorkCompletionUrl {
+    return { url: '', trigger: readOnly ? 'none' : lastTrigger };
+  }
+
+  function showDraft(value = initialValue(), invalidUrl = false) {
+    setInvalid(invalidUrl);
     setFeedback(undefined);
     setDraft(value);
   }

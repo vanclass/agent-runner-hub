@@ -507,6 +507,34 @@ async function readConfiguration(page) {
 const attempts = page => page.evaluate(() => window.__nativeFixture.deliveredSets.map(item => item.instruction));
 const preferences = page => page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.preferences.v1')));
 
+test('opening an unset URL keeps both owners uninitialized until Save', async ({ page }) => {
+  await transport(page);
+  await configure(page);
+  await toggleIntegration(page);
+  const editor = page.locator('.composer textarea');
+  const entry = async () => (await preferences(page)).singleEntryCompletionUrl;
+  const tab = async () => (await storedTabs(page))[0].workCompletionUrl;
+  for (const record of [entry, tab]) {
+    if (record === tab) await create(page);
+    expect(await record()).toBeUndefined();
+    await editor.press('Control+Shift+b');
+    await expect(field(page)).toBeFocused();
+    await expect(field(page)).toHaveValue('');
+    expect(await record()).toBeUndefined();
+    await field(page).fill(projectConversation);
+    await trigger(page).selectOption('send-revision');
+    await page.keyboard.press('Escape');
+    await expect(dialog(page)).toHaveCount(0);
+    expect(await record()).toBeUndefined();
+    expect(await page.evaluate(() => window.exportFixture.actions)).toEqual([]);
+  }
+  await editor.press('Control+Shift+b');
+  await field(page).fill(ordinary);
+  await field(page).press('Enter');
+  await expect.poll(tab).toEqual({ url: ordinary, trigger: 'none' });
+  expect(await entry()).toBeUndefined();
+});
+
 for (const [scenario, disabled, newer] of [
   ['enabled integration', false, '  Independent B\nsecond line  '],
   ['disabled integration', true, '  Independent B\nsecond line  '],

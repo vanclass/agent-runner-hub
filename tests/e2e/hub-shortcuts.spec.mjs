@@ -217,9 +217,32 @@ test('shortcuts assign exactly once with defaults and custom restored keys throu
 test('shortcuts use current order after removal rename addition and custom reload without closing sessions', async ({ page }) => {
   await ready(page); await create(page); await create(page); await create(page); await home(page);
   await page.locator('.composer textarea').fill('retained draft');
+  const ids = await page.locator('.runner-row').evaluateAll(items => items.map(item => item.dataset.runnerId));
+  expect(new Set(ids).size).toBe(3);
+  const [firstId, middleId, thirdId] = ids;
+  const editor = page.locator('.composer textarea');
+  const cycle = async (key, id) => {
+    await editor.press(key);
+    await expect(page.locator(`[data-runner-id="${id}"] .nav-row`)).toHaveAttribute('aria-current', 'page');
+    await expect(rows(page)).toHaveCount(3);
+  };
+  await cycle('Control+Tab', firstId);
+  await editor.fill('first draft');
+  await home(page);
+  await expect(editor).toHaveValue('retained draft');
+  await cycle('Control+Shift+Tab', thirdId);
+  await editor.fill('third draft');
   await page.keyboard.press('Control+1'); await expect(rows(page).nth(0)).toHaveAttribute('aria-current', 'page');
   await page.keyboard.press('Control+2'); await expect(rows(page).nth(1)).toHaveAttribute('aria-current', 'page');
-  const thirdId = await page.locator('.runner-row').nth(2).getAttribute('data-runner-id');
+  await editor.fill('middle draft');
+  await cycle('Control+Shift+Tab', firstId);
+  await expect(editor).toHaveValue('first draft');
+  await cycle('Control+Tab', middleId);
+  await expect(editor).toHaveValue('middle draft');
+  await cycle('Control+Tab', thirdId);
+  await expect(editor).toHaveValue('third draft');
+  await cycle('Control+Shift+Tab', middleId);
+  await expect(editor).toHaveValue('middle draft');
   await rows(page).nth(1).click({ button: 'middle' });
   await page.getByRole('dialog').locator('.tab-close-confirm').click();
   await expect(rows(page)).toHaveCount(2);
