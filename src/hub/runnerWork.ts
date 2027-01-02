@@ -201,8 +201,8 @@ export type WorkAttempt = { identity: ConfigIdentity; readonly instruction?: str
   completion?: 'WORK_SUCCESS_LIVE' | 'WORK_SUCCESS_RECONCILED' | 'WORK_SUCCESS_HISTORICAL' | 'WORK_SUCCESS_DUPLICATE' };
 export type WorkActivity = 'idle' | 'running' | 'attention' | 'completed' | 'failed' | 'interrupted' | 'unknown';
 type WorkSource = 'live' | 'inventory' | 'baseline';
-export type WorkSuccess = { workId: string; revision?: string };
-export type WorkObservationListener = (attempt: WorkAttempt, success?: WorkSuccess) => void;
+export type WorkCompletion = { workId: string; revision?: string; partial?: boolean };
+export type WorkObservationListener = (attempt: WorkAttempt, completion?: WorkCompletion) => void;
 
 export function workKey(attempt: WorkAttempt, work: WorkObservation) {
   const id = work.work_id;
@@ -446,7 +446,7 @@ export class RunnerWork {
   private discoveryPaused = false;
   private viewed = false;
   unread = false;
-  private readonly notifiedSuccesses = new Set<string>();
+  private readonly notifiedCompletions = new Set<string>();
   private afterEventId = 0;
   private initialInventoryEnd?: number;
   private readonly liveObservations = new WeakSet<WorkAttempt>();
@@ -878,6 +878,8 @@ export class RunnerWork {
     else this.confirmedStarts.delete(attempt);
     attempt.uncertain = work.outcome === 'unknown' || work.admission === 'unknown';
     if (!isInputAttempt(attempt) && work.terminal && !attempt.notified
+      && !(work.run_mode === 'issue-run' && work.outcome === 'incomplete'
+        && this.notifiedCompletions.has(workKey(attempt, work)))
       && ['failed', 'interrupted', 'incomplete', 'rejected'].includes(work.outcome)) {
       attempt.notified = true;
       this.unread ||= !this.viewed && this.isPresented(attempt);
@@ -896,11 +898,11 @@ export class RunnerWork {
       const trackedStop = source === 'baseline' && work.outcome === 'interrupted'
         && work.interruption_event_id !== undefined && (previous || missed);
       if (trackedStop) attempt.historicalInterruption = Math.max(previous?.event_id ?? 0, missed ? pending.event : 0);
-      const success = this.observeSuccess(attempt, work, previous, missed ? 'inventory' : source);
+      const completion = this.classifyCompletion(attempt, work, previous, missed ? 'inventory' : source);
       // The initial inventory can race a submission or a live Resume.
       const trackedPreparation = (attempt.instruction || previous?.admission === 'admitted')
         && (taskPreparationFailed(work) || previous && taskPreparationFailed(previous));
-      if (live || missed || success || trackedPreparation || trackedStop) this.observationApplied?.(attempt, success);
+      if (live || missed || completion || trackedPreparation || trackedStop) this.observationApplied?.(attempt, completion);
       else attempt.historicalInterruption = work.event_id;
       if (!work.terminal && !publishedRevision(work) && work.admission === 'admitted'
         && (work.outcome === 'pending' || work.outcome === 'interrupted' && work.interruption_event_id !== undefined)) {
@@ -910,24 +912,28 @@ export class RunnerWork {
     }
     this.changed();
   }
-  private observeSuccess(attempt: WorkAttempt, work: WorkObservation, previous: WorkObservation | undefined,
-    source: WorkSource): WorkSuccess | undefined {
+  private classifyCompletion(attempt: WorkAttempt, work: WorkObservation, previous: WorkObservation | undefined,
+    source: WorkSource): WorkCompletion | undefined {
     if (work.run_mode === 'language-run') return;
     // Surveyor and Artist turns belong to one inspection, including retries.
     if (work.run_mode === 'art-run' && work.work_id?.role_id !== 'design_advisor') return;
     const revision = publishedRevision(work);
-    if (work.run_mode === 'task-run' ? !revision : attempt.uncertain || !successfulWork(work)) return;
+    const partial = work.run_mode === 'issue-run' && work.owner === 'issue_lifecycle'
+      && work.admission === 'admitted' && work.work_id?.kind === 'issue'
+      && work.terminal && work.state === 'incomplete' && work.outcome === 'incomplete';
+    if (work.run_mode === 'task-run' ? !revision : attempt.uncertain || !(partial || successfulWork(work))) return;
 
     const workId = workKey(attempt, work);
     // The first page can already include a result newer than the pending event we received.
     const tracked = previous && !previous.terminal && previous.admission === 'admitted'
-      && previous.outcome === 'pending' && previous.work_id && same(previous.work_id, work.work_id);
+      && (partial || previous.outcome === 'pending') && previous.work_id && same(previous.work_id, work.work_id);
     if (source === 'baseline' && !tracked && !attempt.instruction) {
-      this.notifiedSuccesses.add(workId);
-      attempt.completion = 'WORK_SUCCESS_HISTORICAL';
+      this.notifiedCompletions.add(workId);
+      if (!partial) attempt.completion = 'WORK_SUCCESS_HISTORICAL';
       return;
     }
-    if (!this.recordSuccess(workId)) {
+    if (partial) return this.recordCompletion(workId) ? { workId, partial } : undefined;
+    if (!this.recordCompletion(workId)) {
       attempt.completion = 'WORK_SUCCESS_DUPLICATE';
       return;
     }
@@ -936,12 +942,14 @@ export class RunnerWork {
   }
 
   observeCompletion(workId: string) {
-    if (this.recordSuccess(workId)) this.changed();
+    if (!this.recordCompletion(workId)) return false;
+    this.changed();
+    return true;
   }
 
-  private recordSuccess(workId: string) {
-    if (this.notifiedSuccesses.has(workId)) return false;
-    this.notifiedSuccesses.add(workId);
+  private recordCompletion(workId: string) {
+    if (this.notifiedCompletions.has(workId)) return false;
+    this.notifiedCompletions.add(workId);
     this.unread ||= !this.viewed;
     return true;
   }

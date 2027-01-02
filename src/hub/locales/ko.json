@@ -1078,6 +1078,7 @@
     "finalize": "작업 마무리",
     "settle": "정산",
     "workCompleted": "작업 완료",
+    "workPartiallyCompleted": "작업 부분 완료",
     "taskPublished": "작업 게시 완료",
     "taskPreparationFailed": "작업 준비 실패",
     "resumeRequired": "재개 필요",

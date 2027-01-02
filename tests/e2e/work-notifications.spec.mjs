@@ -3,7 +3,7 @@ import { openAppEntry, openAppMenu, appItem, chooseAppPreference } from './appli
 import { fixtureWav } from '../fixtures/notification-audio.mjs';
 import { subagentNotifications } from '../fixtures/subagent-notifications.mjs';
 import { test, expect, useRunnerTestSettings, transport, configure, create } from './runner-test-setup.mjs';
-import { exportTransport } from './work-notification-fixture.mjs';
+import { exportTransport, mountNotificationStack } from './work-notification-fixture.mjs';
 
 useRunnerTestSettings();
 
@@ -2233,6 +2233,139 @@ test('TaskRun interruption notification follows each suspension and keeps its ow
   expect((await cards())[0].id).not.toBe(first.id);
 });
 
+const partialIssue = { run_mode: 'issue-run', work_id: { kind: 'issue', id: 'ir-204' },
+  owner: 'issue_lifecycle', owner_revision: 6, admission: 'admitted', terminal: true, outcome: 'incomplete' };
+
+async function partialReceipt(page, id, fields = {}) {
+  await page.evaluate(({ id, fields }) => {
+    window.__nativeFixture.notify(id, 'run.changed', { run: {
+      revision: 6, state_revision: 6, invocation_request_id: 204, request_status: 'accepted',
+      initiation_status: 'started', dispatch_status: 'returned', issue_run_id: 'ir-204',
+      authority_digest: 'a'.repeat(64), lifecycle_status: 'finalized', lifecycle_terminal: true,
+      terminal_reason: 'issue_run_partial', outcome: '', owner_status: '', outcome_unknown: false, ...fields,
+    } });
+  }, { id, fields });
+}
+
+for (const typedFirst of [true, false]) {
+  test('ir-204 partial completion once, first via ' + (typedFirst ? '/run' : 'Work'), async ({ page }) => {
+    const id = await setupTaskNotifications(page);
+    const work = () => publishExportWork(page, id, 6, 'incomplete', partialIssue);
+    await publishExportWork(page, id, 2, 'incomplete', { ...partialIssue, terminal: false, owner_revision: 2 });
+    await partialReceipt(page, id, { revision: 3, lifecycle_terminal: false, lifecycle_status: 'suspended' });
+    await partialReceipt(page, id, { revision: 4, outcome_unknown: true });
+    await partialReceipt(page, id, { revision: 5, authority_digest: '' });
+    expect(await requestEvents(page)).toEqual({ cards: [], sounds: [] });
+    if (typedFirst) await partialReceipt(page, id);
+    else await work();
+    const expected = { cards: [['Work Partially Completed', 'Issue Run']], sounds: ['done.wav'] };
+    await expect.poll(() => requestEvents(page)).toEqual(expected);
+    await work();
+    await partialReceipt(page, id, { revision: 7 });
+    await work();
+    expect(await requestEvents(page)).toEqual(expected);
+  });
+}
+
+for (const popup of [true, false]) for (const sound of ['done.wav', null]) {
+  test(`IssueRun partial after group interruption popup=${popup} sound=${sound}`, async ({ page }) => {
+    const id = await setupTaskNotifications(page, popup, null, sound);
+    await publishExportWork(page, id, 3, 'suspended', { ...partialIssue, owner_revision: 3,
+      terminal: false, outcome: 'interrupted', interruption_event_id: 3,
+      result: { interruptions: [{ work_group_id: 'B3-D', interruption_event_id: 3 }] } });
+    await expect.poll(() => requestEvents(page)).toEqual({
+      cards: popup ? [['Work Interrupted', 'Issue Run']] : [], sounds: ['interrupt.wav'],
+    });
+    await publishExportWork(page, id, 6, 'incomplete', partialIssue);
+    await expect.poll(() => requestEvents(page)).toEqual({
+      cards: popup ? [['Work Partially Completed', 'Issue Run']] : [],
+      sounds: sound ? ['interrupt.wav', sound] : ['interrupt.wav'],
+    });
+  });
+}
+
+test('ir-204 renders Korean partial completion even when playback is unavailable', async ({ page }) => {
+  const id = await setupTaskNotifications(page);
+  await page.evaluate(async () => {
+    const { NotificationSoundPlayer } = await import('/src/hub/notificationSoundPlayback.ts');
+    NotificationSoundPlayer.prototype.notify = async sound => {
+      window.exportFixture.sounds.push(sound);
+      return false;
+    };
+  });
+  await chooseAppPreference(page, 'settings', 'language', 'ko');
+  await mountNotificationStack(page, expect);
+  await partialReceipt(page, id);
+  await expect(page.locator('.work-toast-heading')).toContainText('작업 부분 완료');
+  await expect(page.locator('.work-toast-card')).toBeVisible();
+  expect((await requestEvents(page)).sounds).toEqual(['done.wav']);
+});
+
+test('ir-204 reconciles partial Work once across lost coverage in a background tab', async ({ page }) => {
+  const id = await setupTaskNotifications(page);
+  await publishExportWork(page, id, 1, 'active', { ...partialIssue, owner_revision: 1, terminal: false, outcome: 'pending' });
+  await create(page);
+  expect(await activeFixtureSession(page)).not.toBe(id);
+  await page.evaluate(async ({ id, partialIssue }) => {
+    const { terminalWork } = await import('/tests/fixtures/work.ts');
+    const f = window.__nativeFixture, session = f.sessions.get(id);
+    Object.assign(session, { subscription: null, incomplete: true });
+    await f.publish(id);
+    session.feature.observations.set('terminal:1', terminalWork(1, 6, {
+      ...partialIssue, state: 'incomplete', started_event_id: 1,
+    }));
+    Object.assign(session, { subscription: 2, incomplete: false });
+    await f.publish(id);
+  }, { id, partialIssue });
+  await expect.poll(() => requestEvents(page)).toEqual({
+    cards: [['Work Partially Completed', 'Issue Run']], sounds: ['done.wav'],
+  });
+  const first = page.locator('.runner-row').first();
+  await expect(first.locator('.unread-completion')).toBeVisible();
+  await first.locator('.nav-row').click();
+  await expect(first.locator('.unread-completion')).toHaveCount(0);
+  await page.locator('.runner-row').nth(1).locator('.nav-row').click();
+  await partialReceipt(page, id);
+  await expect(first.locator('.unread-completion')).toHaveCount(0);
+  expect((await requestEvents(page)).sounds).toEqual(['done.wav']);
+});
+
+test('ir-204 historical partial inventory stays silent on a delayed receipt', async ({ page }) => {
+  const work = { ...partialIssue, observation_id: 'terminal:1', origin: 'terminal', submission_request_id: null,
+    execution_id: 'exec-1', state: 'incomplete', event_id: 6, started_event_id: 1, code: '' };
+  await exportTransport(page, (page, id, options) => transport(page, id, { ...options, workHistory: [work] }));
+  await page.addInitScript(() => localStorage.setItem('agent-runner-hub.preferences.v1', JSON.stringify({
+    version: 1, language: 'en', theme: 'light', singleEntry: {}, desktopWorkPopups: true,
+  })));
+  await configure(page);
+  await create(page);
+  const id = await activeFixtureSession(page);
+  await expect.poll(() => page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.requests
+    .some(request => request.operation === 'work.list'), id)).toBe(true);
+  await partialReceipt(page, id);
+  await publishExportWork(page, id, 7, 'incomplete', { ...partialIssue, owner_revision: 7 });
+  await partialReceipt(page, id, { issue_run_id: 'live', invocation_request_id: 205 });
+  await expect.poll(() => page.evaluate(() => window.exportFixture.cards.map(card => card.id)))
+    .toEqual([expect.stringContaining('live')]);
+});
+
+test('IssueRun partial needs admitted lifecycle ownership and verified initiation', async ({ page }) => {
+  const id = await setupTaskNotifications(page);
+  for (const [index, fields] of [{ admission: 'rejected' }, { admission: 'unknown' },
+    { owner: 'issue_stage_control' }, { terminal: false }].entries()) {
+    await publishExportWork(page, id, index + 1, 'incomplete', { ...partialIssue, ...fields,
+      observation_id: 'terminal:' + (index + 1), started_event_id: 0,
+      work_id: { kind: 'issue', id: 'other-' + index } });
+  }
+  await partialReceipt(page, id, { request_status: 'rejected' });
+  await partialReceipt(page, id, { initiation_status: 'not_started' });
+  await partialReceipt(page, id, { revision: 7, issue_run_id: 'verified' });
+  await expect.poll(() => requestEvents(page)).toEqual({
+    cards: [['Work Partially Completed', 'Issue Run']], sounds: ['done.wav'],
+  });
+  expect(await page.evaluate(() => window.exportFixture.cards[0].id)).toContain('verified');
+});
+
 test('IssueRun notification uses committed typed Run receipts and deduplicates matching Work', async ({ page }) => {
   await exportTransport(page, transport);
   await configure(page);
@@ -2254,15 +2387,15 @@ test('IssueRun notification uses committed typed Run receipts and deduplicates m
   await run(1, { outcome: 'completed', owner_status: 'SUCCESS' });
   await run(2, { invocation_request_id: 2, issue_run_id: 'partial-issue', lifecycle_status: 'finalized',
     lifecycle_terminal: true, terminal_reason: 'issue_run_partial' });
-  expect(await cards()).toEqual([]);
+  await expect.poll(cards).toMatchObject([{ heading: 'Work Partially Completed', context: 'Issue Run' }]);
   const terminal = { lifecycle_status: 'finalized', lifecycle_terminal: true, terminal_reason: 'issue_run_finalized' };
   await run(3, terminal);
-  await expect.poll(cards).toMatchObject([{ heading: 'Work Completed', context: 'Issue Run' }]);
+  await expect.poll(cards).toMatchObject([{ heading: 'Work Partially Completed' }, { heading: 'Work Completed', context: 'Issue Run' }]);
   await expect(page.locator('.runner-row .unread-completion')).toBeVisible();
   await run(4, { ...terminal, dispatch_status: 'returned' });
   await publishExportWork(page, id, 1, 'succeeded', { run_mode: 'issue-run', work_id: { kind: 'issue', id: 'typed-issue' },
     terminal: true, outcome: 'succeeded' });
-  await expect.poll(cards).toHaveLength(1);
+  await expect.poll(cards).toHaveLength(2);
   await run(5, { invocation_request_id: 3, issue_run_id: 'reconciled-issue' });
   await page.evaluate(async ({ id, terminal }) => {
     const { RunFixture } = await import('/tests/fixtures/run.ts');
@@ -2287,19 +2420,19 @@ test('IssueRun notification uses committed typed Run receipts and deduplicates m
     await fixture.publish(id);
     await fixture.publish(id);
   }, { id, terminal });
-  await expect.poll(cards).toHaveLength(2);
+  await expect.poll(cards).toHaveLength(3);
   expect(await page.evaluate(id => window.__nativeFixture.sessions.get(id).run.requests, id)).toEqual([
     { operation: 'run.status', api_version: 1, invocation_request_id: 3 },
   ]);
   await run(7, { invocation_request_id: 4, issue_run_id: 'aborted-issue', lifecycle_status: 'aborted',
     lifecycle_terminal: true, terminal_reason: 'issue_run_aborted' });
   await expect.poll(async () => (await cards()).map(card => card.heading))
-    .toEqual(['Work Completed', 'Work Completed', 'Work Interrupted']);
+    .toEqual(['Work Partially Completed', 'Work Completed', 'Work Completed', 'Work Interrupted']);
   const abortedWork = { observation_id: 'terminal:2', run_mode: 'issue-run',
     work_id: { kind: 'issue', id: 'aborted-issue' }, started_event_id: 2 };
   await publishExportWork(page, id, 2, 'active', abortedWork);
   await publishExportWork(page, id, 3, 'interrupted', { ...abortedWork, terminal: true, outcome: 'interrupted' });
-  await expect.poll(cards).toHaveLength(3);
+  await expect.poll(cards).toHaveLength(4);
 });
 
 test('SubagentRun notifications follow settled invocations and scoped attention', async ({ page }) => {

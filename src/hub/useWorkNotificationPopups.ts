@@ -34,6 +34,7 @@ export function useWorkNotificationPopups(dismiss: DesktopNotificationQueue['dis
         marker: completion ? 'idle' : 'attention',
         heading: operation ? t(completion ? 'notificationSounds.workCompleted' : 'notificationSounds.operationFailed')
           : preparation ? t('notificationSounds.taskPreparationFailed')
+          : work.partial ? t('notificationSounds.workPartiallyCompleted')
           : completion && runMode === 'task-run' ? t('notificationSounds.taskPublished') : t(`notificationSounds.${category}`),
         title: tabName,
         titleTooltip: tabName,

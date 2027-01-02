@@ -17,7 +17,7 @@ import { same, sameInstallation } from './runnerConfigContract';
 import type { RunnerAccountUsage } from './RunnerAccountUsage';
 import type { AccountIdentity, UsageOperation } from './accountUsageContract';
 import { SingleEntryCatalogs } from './RunnerOptionCatalogs';
-import type { WorkAttempt, WorkSuccess } from './runnerWork';
+import type { WorkAttempt, WorkCompletion } from './runnerWork';
 import { RunnerSession } from './RunnerSession';
 import type { TerminalTheme } from './terminalTheme';
 import { RunnerWorkloadDelivery } from './RunnerWorkloadDelivery';
@@ -47,8 +47,8 @@ export class RunnerSessions {
   readonly recentWork = new RecentRunnerWork(tabs => this.workloadIdentityResolved(tabs));
   private readonly sessions = new Map<string, RunnerSession>();
   private readonly listeners = new Set<(changed?: ChangedTabs) => void>();
-  private readonly workListeners = new Set<(session: RunnerSession, attempt: WorkAttempt, success?: WorkSuccess) => void>();
-  readonly subscribeWork = (listener: (session: RunnerSession, attempt: WorkAttempt, success?: WorkSuccess) => void) => {
+  private readonly workListeners = new Set<(session: RunnerSession, attempt: WorkAttempt, completion?: WorkCompletion) => void>();
+  readonly subscribeWork = (listener: (session: RunnerSession, attempt: WorkAttempt, completion?: WorkCompletion) => void) => {
     this.workListeners.add(listener);
     return () => { this.workListeners.delete(listener); };
   };
@@ -74,9 +74,9 @@ export class RunnerSessions {
     retainedPresentation?: RunnerTerminalPresentation): RunnerSession {
     const session = new RunnerSession(tab, changed ?? (() => this.sessionChanged(session)), restored, this.entryCatalogs,
       payload => this.observeAccountUsage?.(payload, tab.installationRoot), installation,
-      (attempt, success) => {
+      (attempt, completion) => {
         if (!this.disposed && this.sessions.get(session.view.id) === session)
-          this.workListeners.forEach(listener => listener(session, attempt, success));
+          this.workListeners.forEach(listener => listener(session, attempt, completion));
       }, retainedPresentation, () => {
         if (!this.disposed && this.sessions.get(session.view.id) === session) this.publish(new Set([session.view.id]));
       });

@@ -1078,6 +1078,7 @@
     "finalize": "Finalize",
     "settle": "Settlement",
     "workCompleted": "Work Completed",
+    "workPartiallyCompleted": "Work Partially Completed",
     "taskPublished": "Task Published",
     "taskPreparationFailed": "Task Preparation Failed",
     "resumeRequired": "Resume required",

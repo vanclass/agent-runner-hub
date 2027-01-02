@@ -291,6 +291,36 @@ export const issueInterruptionCase = (runnerRoot, source) => defineNativeCase({
   },
 });
 
+export const partialIssueCase = runnerRoot => defineNativeCase({
+  id: 'partial-issue-notification',
+  presentation: 'background',
+  ready: browser => readyInstalledHub(browser, runnerRoot),
+  async run(browser) {
+    const hub = new HubActions(browser);
+    await hub.addRunner();
+    const { session, generation } = await visibleConnection(browser, runnerRoot);
+    await browser.execute(observePlayback, false);
+    const playback = index => browser.execute(i => window.notificationProbe.playbacks[i], index);
+    const [selected, ...others] = await bundledSoundNames();
+    await selectSound(browser, hub, 'workCompleted', selected, others, () => playback(0));
+    const popup = await prepareRunnerToast(browser, hub, 'background', true);
+    const tabName = await browser.execute(() => document.querySelector('.runner-row.active .runner-name').textContent);
+    const work = { observation_id: 'terminal:1', origin: 'terminal', submission_request_id: null,
+      run_mode: 'issue-run', state: 'incomplete', admission: 'admitted', terminal: true, outcome: 'incomplete',
+      work_id: { kind: 'issue', id: 'ir-204' }, execution_id: 'fixture-exec',
+      event_id: 2, started_event_id: 1, owner_revision: 2, owner: 'issue_lifecycle', code: '' };
+    assert.equal(await mountedRunner(browser, 'notification-probe', { session, generation, observations: [work, work] }), true);
+    const card = await verifyRunnerToast(browser, popup, { tabName, heading: 'Work Partially Completed' });
+    console.log(JSON.stringify({ card }));
+    await hub.wait(() => playback(1), 'Partial completion sound did not finish', commandMs);
+    const sound = await playback(1);
+    assert.equal(sound.duration, (await playback(0)).duration);
+    assert.ok(sound.hasSignal && sound.elapsed >= sound.duration && sound.state === 'running');
+    assert.equal(await browser.execute(() => window.notificationProbe.starts), 2);
+    return { card, selected, sound, source: 'controlled Work observation', audibleOutput: 'unverified' };
+  },
+});
+
 export const notificationSoundEventsCase = runnerRoot => defineNativeCase({
   id: 'notification-sound-events',
   presentation: 'background',

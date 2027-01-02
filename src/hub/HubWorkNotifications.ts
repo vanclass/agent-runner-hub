@@ -6,7 +6,7 @@ import type { RunnerSession } from './RunnerSession';
 import type { ChangedTabs, RunnerSessions } from './RunnerSessions';
 import {
   bindsSubagent, browserAuthentication, issueUserAction, provisionalSubagentInvocation, taskPreparationFailed, workKey,
-  type TaskOperation, type WorkAttempt, type WorkObservation, type WorkSuccess,
+  type TaskOperation, type WorkAttempt, type WorkObservation, type WorkCompletion,
 } from './runnerWork';
 import type { DesktopNotification } from './desktopNotifications';
 import type { DispatchNotification } from './notificationDispatch';
@@ -28,6 +28,7 @@ export type RunnerNotice = {
   eventId: string | number;
   replacement?: DesktopNotification['replacement'];
   category: Outcome | 'userRequest';
+  partial?: boolean;
   requestContext?: () => string;
   requestActive?: () => boolean;
   runnerSessionId?: string;
@@ -167,9 +168,11 @@ export class HubWorkNotifications {
           const matched = current?.work && workKey(current, current.work) === key;
           const transition = matched ? progressFor(this.tabState(view.id), current) : undefined;
           if (transition && run.state_revision < transition.progress.owner) continue;
-          if (run.lifecycle_status === 'finalized' && run.terminal_reason === 'issue_run_finalized') {
-            this.complete(session, 'issue-run', key, { progress: transition?.progress, owner: run.state_revision });
-            work.observeCompletion(key);
+          const partial = run.terminal_reason === 'issue_run_partial' && !run.outcome_unknown;
+          if (run.lifecycle_status === 'finalized' && (partial || run.terminal_reason === 'issue_run_finalized')) {
+            if (partial && !work.observeCompletion(key)) continue;
+            this.complete(session, 'issue-run', key, { progress: transition?.progress, partial, owner: run.state_revision });
+            if (!partial) work.observeCompletion(key);
           } else if (run.lifecycle_status === 'aborted' && !snapshot.observation?.task_operations) {
             this.interrupt(session, 'issue-run', key, { transition });
           }
@@ -214,7 +217,7 @@ export class HubWorkNotifications {
     return () => { unsubscribeWork(); unsubscribe(); };
   }
 
-  private observeWork(session: RunnerSession, attempt: WorkAttempt, success?: WorkSuccess) {
+  private observeWork(session: RunnerSession, attempt: WorkAttempt, completion?: WorkCompletion) {
     const { view, control } = session;
     const work = attempt.work;
     if (!work || view.closing || control.tabClosing) return;
@@ -226,7 +229,9 @@ export class HubWorkNotifications {
     // A delayed incident cannot predate an already observed Resume.
     if (work.outcome === 'pending' && ['active', 'execution_started'].includes(work.state))
       progress.incident = Math.max(progress.incident ?? 0, work.event_id);
-    if (success) this.complete(session, work.run_mode, success.workId, { revision: success.revision, progress, owner: progress.owner });
+    if (completion) this.complete(session, work.run_mode, completion.workId, {
+      revision: completion.revision, partial: completion.partial, progress, owner: progress.owner,
+    });
     if (state.completed.has(key)) return;
     if (attempt.uncertain) return;
     if (work.run_mode === 'task-run' && work.admission === 'admitted' && !work.started_event_id) {
@@ -292,7 +297,7 @@ export class HubWorkNotifications {
   }
 
   private complete(session: RunnerSession, runMode: string, key: string,
-    { revision, operation, progress, owner }: Pick<RunnerNotice, 'revision' | 'operation'> & {
+    { revision, partial, operation, progress, owner }: Pick<RunnerNotice, 'partial' | 'revision' | 'operation'> & {
       progress?: WorkProgress; owner?: number;
     }) {
     const state = this.tabState(session.view.id);
@@ -312,7 +317,7 @@ export class HubWorkNotifications {
       for (const card of matching) card.keys = [];
       state.cards = state.cards?.filter(card => !matching.includes(card));
     }
-    this.deliver(session, runMode, 'workCompleted', { completionKey: key, revision, operation,
+    this.deliver(session, runMode, 'workCompleted', { completionKey: key, revision, partial, operation,
       slot, resolved: matching });
   }
 
@@ -328,8 +333,8 @@ export class HubWorkNotifications {
   }
 
   private deliver({ view, control }: RunnerSession, runMode: string, category: RunnerNotice['category'],
-    { completionKey, revision, preparation, operation, keys, contexts, scope, slot, resolved }:
-      Pick<RunnerNotice, 'revision' | 'preparation' | 'operation'> & {
+    { completionKey, revision, partial, preparation, operation, keys, contexts, scope, slot, resolved }:
+      Pick<RunnerNotice, 'partial' | 'revision' | 'preparation' | 'operation'> & {
         completionKey?: string; keys?: string[]; contexts?: Map<string, RequestKind>;
         scope?: string; slot?: string; resolved?: RequestCard[];
       }) {
@@ -345,7 +350,7 @@ export class HubWorkNotifications {
       runnerSessionId: control.snapshot.runnerSessionId ?? undefined,
       requestActive: card ? () => card.keys.length > 0 : undefined,
       requestContext: card && contexts ? () => requestLabel(card.keys.flatMap(key => contexts.get(key) ?? [])) : undefined,
-      revision, preparation, operation });
+      revision, partial, preparation, operation });
     if (card) {
       card.id = popup.id;
       (state.cards ??= []).push(card);
